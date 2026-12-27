@@ -77,13 +77,29 @@ export class DaemonServer {
   private peerHealthTimer: NodeJS.Timeout | null = null;
 
   constructor(options: DaemonServerOptions = {}) {
-    this.host = options.host ?? process.env.HOST ?? "127.0.0.1";
-    this.port = options.port ?? Number(process.env.PORT ?? DEFAULT_DAEMON_PORT);
+    this.host =
+      options.host ??
+      process.env.TAVCODE_DAEMON_HOST ??
+      process.env.HOST ??
+      "127.0.0.1";
+    this.port =
+      options.port ??
+      Number(
+        process.env.TAVCODE_DAEMON_PORT ??
+          process.env.TAVCODE_PORT ??
+          process.env.PORT ??
+          DEFAULT_DAEMON_PORT,
+      );
     this.enableBackgroundTimers = options.enableBackgroundTimers ?? true;
 
-    const currentDir = path.dirname(fileURLToPath(import.meta.url));
+    const currentDir =
+      typeof __dirname === "string"
+        ? __dirname
+        : path.dirname(fileURLToPath(import.meta.url));
     this.webDistDir =
-      options.webDistDir ?? path.resolve(currentDir, "../../web/dist");
+      options.webDistDir ??
+      process.env.TAVCODE_WEB_DIST_DIR ??
+      path.resolve(currentDir, "../../web/dist");
 
     this.paths = resolveDaemonPaths(options.appDataDir);
     ensureDaemonDirs(this.paths);

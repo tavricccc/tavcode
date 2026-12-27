@@ -1,0 +1,46 @@
+{
+  "appId": "dev.tav.tavcode",
+  "productName": "tavcode",
+  "electronVersion": "35.7.5",
+  "directories": {
+    "output": "../../release",
+    "buildResources": "build"
+  },
+  "files": [
+    "dist/**/*",
+    "package.json",
+    "!**/*.map",
+    "!**/*.d.ts"
+  ],
+  "extraResources": [
+    {
+      "from": "bundle/daemon",
+      "to": "daemon"
+    },
+    {
+      "from": "../web/dist",
+      "to": "web"
+    }
+  ],
+  "asar": true,
+  "compression": "normal",
+  "win": {
+    "target": [
+      {
+        "target": "nsis",
+        "arch": ["x64"]
+      }
+    ],
+    "icon": "build/icon.ico",
+    "signAndEditExecutable": false
+  },
+  "nsis": {
+    "oneClick": false,
+    "perMachine": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "tavcode",
+    "uninstallDisplayName": "tavcode"
+  }
+}

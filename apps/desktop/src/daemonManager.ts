@@ -157,6 +157,25 @@ function resolveTsxCliPath(): string | null {
 }
 
 function resolveDaemonLaunch(preferDev: boolean): DaemonLaunchSpec | null {
+  const packagedDaemonEntry = path.join(process.resourcesPath, "daemon", "index.cjs");
+  const packagedWebDir = path.join(process.resourcesPath, "web");
+  if (fs.existsSync(packagedDaemonEntry)) {
+    const packagedEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      TAVCODE_DAEMON_HOST: DAEMON_HOST,
+      TAVCODE_DAEMON_PORT: String(DAEMON_PORT),
+      TAVCODE_WEB_DIST_DIR: packagedWebDir,
+      ELECTRON_RUN_AS_NODE: "1",
+    };
+    return {
+      command: process.execPath,
+      args: [packagedDaemonEntry],
+      cwd: path.dirname(packagedDaemonEntry),
+      env: packagedEnv,
+      fallbackToElectronNode: false,
+    };
+  }
+
   const distEntry = path.join(DAEMON_APP_DIR, "dist", "index.js");
   const srcEntry = path.join(DAEMON_APP_DIR, "src", "index.ts");
   const hasDist = fs.existsSync(distEntry);

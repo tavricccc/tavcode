@@ -1,6 +1,8 @@
 {
   "name": "@tavcode/desktop",
   "version": "0.1.0",
+  "description": "tavcode - Personal ACP-native Agentic Development Environment",
+  "author": "tav",
   "private": true,
   "type": "commonjs",
   "main": "dist/main.js",
