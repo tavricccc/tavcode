@@ -1,5 +1,5 @@
 import type { Thread } from "@tavcode/shared";
-import { Bot, ChevronRight, Code, FileDiff, Folder, GitBranch, Server } from "lucide-react";
+import { Activity, Bot, ChevronRight, Code, FileDiff, Folder, GitBranch, Server } from "lucide-react";
 import { formatCompactCount as count, editorDisplayName } from "../lib/format";
 import { appActions as act, useAppStore } from "../store/useAppStore";
 import { DriverIcon } from "./ProviderIcons";
@@ -12,7 +12,7 @@ export function ContextCard({
   onClose?: () => void;
   exiting?: boolean;
 }) {
-  const { threads, usage, settings, localEnvironment } = useAppStore();
+  const { processes, threads, usage, settings, localEnvironment } = useAppStore();
   const children = threads.filter((x) => x.parentThreadId === t.id);
   const windows = usage.find(
     (x) => x.providerInstanceId === t.providerInstanceId && x.environmentId === t.environmentId,
@@ -72,6 +72,13 @@ export function ContextCard({
           </button>
         </section>
       )}
+      <section>
+        <button onClick={() => { onClose?.(); act.openSurface("processes"); }}>
+          <Activity />背景作業
+          <span className="ml-auto">{processes.filter(p => p.threadId === t.id && p.environmentId === t.environmentId).length}</span>
+          <ChevronRight />
+        </button>
+      </section>
       {children.length > 0 && (
         <section>
           <button

@@ -1,5 +1,7 @@
+import { ProcessesSection } from "./SettingsProcesses";
 import type { DiffFileSummary, FileEntry, Thread } from "@tavcode/shared";
 import {
+  Activity,
   ChevronDown,
   ChevronRight,
   FileCode2,
@@ -425,6 +427,7 @@ const FilesSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
 const panels = [
   ["files", "檔案", "F", Files],
   ["diff", "變更", "D", FileDiff],
+  ["processes", "背景作業", "B", Activity],
   ["subagents", "子代理", "A", Bot],
 ] as const;
 export function SurfaceDrawer({ isMobileSheet = false }: { isMobileSheet?: boolean }) {
@@ -439,7 +442,7 @@ export function SurfaceDrawer({ isMobileSheet = false }: { isMobileSheet?: boole
           {surfaceTabs.map((t) => (
             <div key={t.id} aria-current={tab === t}>
               <button onClick={() => appActions.setActiveSurfaceTab(t.id)}>
-                {t.kind === "diff" ? <FileDiff /> : t.kind === "files" ? <Files /> : <Bot />}
+                {t.kind === "processes" ? <Activity /> : t.kind === "diff" ? <FileDiff /> : t.kind === "files" ? <Files /> : <Bot />}
                 <span className="truncate">
                   {t.kind === "files"
                     ? "檔案"
@@ -483,6 +486,10 @@ export function SurfaceDrawer({ isMobileSheet = false }: { isMobileSheet?: boole
               <kbd>{key}</kbd>
             </button>
           ))}
+        </div>
+      ) : tab.kind === "processes" ? (
+        <div className="min-h-0 flex-1 overflow-auto p-3" key={parent.id}>
+          <ProcessesSection scope={parent} />
         </div>
       ) : tab.kind === "subagents" ? (
         <Subagents parent={parent} />

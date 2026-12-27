@@ -29,6 +29,7 @@ import {
 export type SettingsSection = "general" | "appearance" | "providers" | "environments" | "processes";
 
 export type SurfaceTab =
+  | { id: "processes"; kind: "processes"; title: string }
   | { id: "subagents"; kind: "subagents"; title: string }
   | { id: "diff"; kind: "diff"; title: string }
   | { id: "files"; kind: "files"; title: string }
@@ -1033,8 +1034,8 @@ export const appActions = {
   },
 
   // Surface drawer
-  openSurface(kind: "subagents" | "diff" | "files") {
-    const titles = { subagents: "子代理", diff: "變更", files: "檔案" };
+  openSurface(kind: "processes" | "subagents" | "diff" | "files") {
+    const titles = { processes: "背景作業", subagents: "子代理", diff: "變更", files: "檔案" };
     const existing = state.surfaceTabs.find((t) => t.id === kind);
     const nextTabs = existing
       ? state.surfaceTabs

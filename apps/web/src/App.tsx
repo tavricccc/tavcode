@@ -71,7 +71,7 @@ export function App() {
         surfaceOpen &&
         !(e.target as Element)?.closest?.("input,textarea,select,[contenteditable]")
       ) {
-        const kind = ({ a: "subagents", d: "diff", f: "files" } as const)[k as "a" | "d" | "f"];
+        const kind = ({ b: "processes", a: "subagents", d: "diff", f: "files" } as const)[k as "b" | "a" | "d" | "f"];
         if (kind) act.openSurface(kind);
       }
     }
