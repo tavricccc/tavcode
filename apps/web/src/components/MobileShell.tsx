@@ -343,10 +343,7 @@ const MobileUsagePage: React.FC = () => {
           const windows = accounts.flatMap((a) =>
             a.windows.map((w) => ({ ...w, account: a, remaining: Math.max(0, 100 - w.usedPercent) })),
           );
-          const visibleErrors = accounts.filter(
-            (a) => !a.windows.length && a.reason !== "not_signed_in" && a.reason !== "cli_missing",
-          );
-          if (!windows.length && !visibleErrors.length) return null;
+          if (!windows.length) return null;
           const labels = Array.from(new Set(windows.map((w) => w.label)));
           return (
             <section className="m-usage-card" key={driver}>
@@ -408,15 +405,6 @@ const MobileUsagePage: React.FC = () => {
                 );
               })}
 
-              {accounts
-                .filter((a) => !a.windows.length && a.reason !== "not_signed_in" && a.reason !== "cli_missing")
-                .map((a) => (
-                  <p key={a.environmentId + a.providerInstanceId} className="m-usage-empty">
-                    {a.displayName}
-                    {envFilter === "all" && envOptions.length > 1 ? ` (${a.environmentName})` : ""} ·{" "}
-                    {a.message || "尚無額度資料"}
-                  </p>
-                ))}
             </section>
           );
         })}

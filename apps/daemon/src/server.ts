@@ -188,7 +188,7 @@ export class DaemonServer {
       void this.tunnel.startIfConfigured().catch(() => {});
       this.usageRefreshTimer = setInterval(() => {
         void this.usage.refreshAll().catch(() => {});
-      }, 90_000);
+      }, 180_000);
       this.usageRefreshTimer.unref();
       this.autoCompactTimer = setInterval(() => {
         void this.sessions.checkAutoCompact().catch(() => {});
