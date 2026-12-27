@@ -171,6 +171,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const streamRef = useRef<MediaStream | null>(null);
   const voiceChunksRef = useRef<Blob[]>([]);
   const voiceCancelledRef = useRef(false);
+  const requestingMic = useRef(false);
 
   useEffect(() => {
     if (voiceState !== "recording") {
@@ -206,20 +207,25 @@ export const Composer: React.FC<ComposerProps> = ({
   };
 
   const startRecording = async () => {
-    if (voiceState !== "idle" || disabled) return;
+    if (voiceState !== "idle" || disabled || requestingMic.current || recorderRef.current) return;
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
       appActions.toast("目前環境不支援麥克風錄音", "error");
       return;
     }
+    requestingMic.current = true;
+    voiceCancelledRef.current = false;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (voiceCancelledRef.current) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
       streamRef.current = stream;
       const preferredTypes = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"];
       const chosenType = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t));
       const recorder = chosenType ? new MediaRecorder(stream, { mimeType: chosenType }) : new MediaRecorder(stream);
       recorderRef.current = recorder;
       voiceChunksRef.current = [];
-      voiceCancelledRef.current = false;
 
       recorder.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) voiceChunksRef.current.push(ev.data);
@@ -247,8 +253,9 @@ export const Composer: React.FC<ComposerProps> = ({
           });
           const commaIdx = dataUrl.indexOf(",");
           const audioBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+          if (voiceCancelledRef.current) return;
           const transcript = await appActions.transcribeVoice(audioBase64, mimeType, targetEnvId);
-          if (transcript) {
+          if (transcript && !voiceCancelledRef.current) {
             setText((prev) => {
               const trimmed = prev.trimEnd();
               if (!trimmed) return transcript;
@@ -269,6 +276,8 @@ export const Composer: React.FC<ComposerProps> = ({
     } catch (err) {
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
+      recorderRef.current = null;
+      if (voiceCancelledRef.current) return;
       appActions.toast(
         err instanceof Error && err.name === "NotAllowedError"
           ? "未授與麥克風權限"
@@ -278,6 +287,8 @@ export const Composer: React.FC<ComposerProps> = ({
         "error",
       );
       setVoiceState("idle");
+    } finally {
+      requestingMic.current = false;
     }
   };
 

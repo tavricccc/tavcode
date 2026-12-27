@@ -1444,7 +1444,7 @@ kbd {
   min-height: 0;
   background: var(--canvas);
   padding-top: var(--safe-top);
-  animation: peer-fade 0.14s ease-out both;
+  animation: peer-fade 0.14s ease-out backwards;
   transition: transform 0.34s var(--ios-spring), opacity 0.28s ease-out;
 }
 .m-subpage {
@@ -1453,7 +1453,9 @@ kbd {
   z-index: 24;
   background: var(--canvas);
   box-shadow: -8px 0 28px rgba(0, 0, 0, 0.14);
-  animation: ios-push-in 0.34s var(--ios-spring) both;
+  transform: translate3d(var(--slide-x, 0px), 0, 0);
+  transition: transform 0.24s var(--ios-spring);
+  animation: ios-push-in 0.34s var(--ios-spring) backwards;
   will-change: transform;
 }
 .m-subpage[data-state="exiting"] {
@@ -1470,7 +1472,7 @@ kbd {
 }
 @keyframes ios-pop-out {
   from {
-    transform: translate3d(0, 0, 0);
+    transform: translate3d(var(--slide-x, 0px), 0, 0);
   }
   to {
     transform: translate3d(100%, 0, 0);
@@ -1867,7 +1869,9 @@ kbd {
   background: var(--canvas);
   padding-top: var(--safe-top);
   box-shadow: -8px 0 28px rgba(0, 0, 0, 0.14);
-  animation: ios-push-in 0.34s var(--ios-spring) both;
+  transform: translate3d(var(--slide-x, 0px), 0, 0);
+  transition: transform 0.24s var(--ios-spring);
+  animation: ios-push-in 0.34s var(--ios-spring) backwards;
   will-change: transform;
 }
 .desk .mobile-chat[data-state="exiting"] {
@@ -1898,7 +1902,7 @@ kbd {
 }
 @keyframes sheet-down {
   from {
-    transform: translate3d(0, 0, 0);
+    transform: translate3d(0, var(--slide-y, 0px), 0);
   }
   to {
     transform: translate3d(0, 100%, 0);
@@ -1908,7 +1912,7 @@ kbd {
 .bs-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.42);
+  background: rgb(0 0 0 / calc(0.42 * var(--shade, 1)));
   animation: fade 0.22s var(--md-effects) both;
 }
 .bs-backdrop[data-state="exiting"] {
@@ -1929,7 +1933,9 @@ kbd {
   flex-direction: column;
   overflow: hidden;
   padding-bottom: var(--safe-bottom);
-  animation: sheet-up 0.36s var(--ios-spring) both;
+  transform: translate3d(0, var(--slide-y, 0px), 0);
+  transition: transform 0.24s var(--ios-spring);
+  animation: sheet-up 0.36s var(--ios-spring) backwards;
   will-change: transform;
 }
 .bs-sheet[data-state="exiting"] {

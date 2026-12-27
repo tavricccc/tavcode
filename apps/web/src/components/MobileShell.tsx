@@ -423,85 +423,67 @@ const MobileUsagePage: React.FC = () => {
 };
 
 function useEdgeSwipeBack(active: boolean, onBack: () => void) {
-  const [swipeX, setSwipeX] = useState(0);
-  const [swiping, setSwiping] = useState(false);
-  const startRef = useRef<{ x: number; y: number; time: number; locked: boolean | null } | null>(null);
+  const background = useRef<HTMLDivElement>(null);
+  const start = useRef<{ x: number; y: number; time: number; locked: boolean } | null>(null);
 
-  useEffect(() => {
-    if (!active) {
-      setSwipeX(0);
-      setSwiping(false);
-      startRef.current = null;
+  function settle(panel: HTMLElement, close = false) {
+    const locked = start.current?.locked;
+    start.current = null;
+    if (!locked) return;
+    panel.style.removeProperty("transition");
+    if (!close) panel.style.setProperty("--slide-x", "0px");
+    const bg = background.current;
+    if (bg) {
+      bg.style.removeProperty("transition");
+      bg.style.removeProperty("opacity");
+      bg.style.removeProperty("transform");
     }
-  }, [active]);
+    if (close) onBack();
+  }
 
+  // Update only the two composited layers while tracking a finger. Do not
+  // re-render the entire conversation or thread list on every touchmove.
   const handlers = {
-    onTouchStart: (e: React.TouchEvent) => {
-      if (!active || e.touches.length !== 1) return;
+    onTouchStart(e: React.TouchEvent<HTMLElement>) {
+      if (!active || e.touches.length !== 1) return settle(e.currentTarget);
       const t = e.touches[0];
-      if (t.clientX > 36) return;
-      startRef.current = { x: t.clientX, y: t.clientY, time: performance.now(), locked: null };
+      if (t.clientX > 36 || (e.target as Element).closest("input,textarea,pre,[role=slider]")) return;
+      start.current = { x: t.clientX, y: t.clientY, time: performance.now(), locked: false };
     },
-    onTouchMove: (e: React.TouchEvent) => {
-      const s = startRef.current;
-      if (!s || e.touches.length !== 1) return;
-      const t = e.touches[0];
-      const dx = t.clientX - s.x;
-      const dy = t.clientY - s.y;
-      if (s.locked === null) {
-        if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
-        s.locked = dx > 0 && dx > Math.abs(dy) * 1.25;
-        if (!s.locked) {
-          startRef.current = null;
-          return;
-        }
-        setSwiping(true);
+    onTouchMove(e: React.TouchEvent<HTMLElement>) {
+      const s = start.current;
+      if (!s) return;
+      if (!active || e.touches.length !== 1) return settle(e.currentTarget);
+      const dx = Math.max(0, e.touches[0].clientX - s.x);
+      const dy = Math.abs(e.touches[0].clientY - s.y);
+      if (!s.locked) {
+        if (dx < 8 && dy < 8) return;
+        if (dx <= dy * 1.25) return settle(e.currentTarget);
+        s.locked = true;
+        e.currentTarget.style.transition = "none";
       }
-      if (s.locked) {
-        setSwipeX(Math.max(0, dx));
-      }
-    },
-    onTouchEnd: () => {
-      const s = startRef.current;
-      startRef.current = null;
-      if (!s?.locked) return;
-      const dt = Math.max(1, performance.now() - s.time);
-      const velocity = swipeX / dt;
-      const width = window.innerWidth || 390;
-      setSwiping(false);
-      if (swipeX > width * 0.28 || velocity > 0.45) {
-        setSwipeX(0);
-        onBack();
-      } else {
-        setSwipeX(0);
+      e.currentTarget.style.setProperty("--slide-x", dx + "px");
+      const progress = Math.min(1, dx / window.innerWidth);
+      const bg = background.current;
+      if (bg) {
+        bg.style.transition = "none";
+        bg.style.transform = `translate3d(${-18 * (1 - progress)}%, 0, 0)`;
+        bg.style.opacity = String(0.72 + 0.28 * progress);
       }
     },
-    onTouchCancel: () => {
-      startRef.current = null;
-      setSwiping(false);
-      setSwipeX(0);
+    onTouchEnd(e: React.TouchEvent<HTMLElement>) {
+      const s = start.current;
+      if (!s) return;
+      const dx = e.changedTouches[0].clientX - s.x;
+      const velocity = dx / Math.max(1, performance.now() - s.time);
+      settle(e.currentTarget, active && (dx > window.innerWidth * 0.28 || (dx > 32 && velocity > 0.45)));
+    },
+    onTouchCancel(e: React.TouchEvent<HTMLElement>) {
+      settle(e.currentTarget);
     },
   };
 
-  const progress = swiping && swipeX > 0 ? Math.min(1, swipeX / (window.innerWidth || 390)) : 0;
-  const fgStyle: React.CSSProperties | undefined =
-    swiping || swipeX > 0
-      ? {
-          transform: `translate3d(${swipeX}px, 0, 0)`,
-          transition: swiping ? "none" : "transform 0.28s var(--ios-spring)",
-          animation: "none",
-        }
-      : undefined;
-  const bgStyle: React.CSSProperties | undefined =
-    swiping && swipeX > 0
-      ? {
-          transform: `translate3d(${(-18 * (1 - progress)).toFixed(2)}%, 0, 0)`,
-          opacity: Number((0.72 + 0.28 * progress).toFixed(3)),
-          transition: "none",
-        }
-      : undefined;
-
-  return { handlers, fgStyle, bgStyle };
+  return { handlers, background };
 }
 
 const MobileSettingsStack: React.FC<{
@@ -523,7 +505,7 @@ const MobileSettingsStack: React.FC<{
 
   return (
     <div className="m-stack-host">
-      <div className="m-page" data-pushed={Boolean(page)} style={swipe.bgStyle}>
+      <div className="m-page" data-pushed={Boolean(page)} ref={swipe.background}>
         <header className="m-top">
           <h1>設定</h1>
         </header>
@@ -552,7 +534,6 @@ const MobileSettingsStack: React.FC<{
         <div
           className="m-page m-subpage"
           data-state={subpage.exiting ? "exiting" : "open"}
-          style={swipe.fgStyle}
           {...swipe.handlers}
         >
           <header className="m-sub-bar">
@@ -597,7 +578,7 @@ export const MobileShell: React.FC = () => {
 
   return (
     <div className="m-shell">
-      <div className="m-root-layer" data-pushed={chatOpen} style={chatSwipe.bgStyle}>
+      <div className="m-root-layer" data-pushed={chatOpen} ref={chatSwipe.background}>
         {tab === "threads" ? (
           <MobileThreadsHome
             key="threads"
@@ -627,6 +608,7 @@ export const MobileShell: React.FC = () => {
             />
             <button
               type="button"
+              aria-label="對話"
               aria-current={tab === "threads" ? "page" : undefined}
               onClick={() => setTab("threads")}
             >
@@ -634,6 +616,7 @@ export const MobileShell: React.FC = () => {
             </button>
             <button
               type="button"
+              aria-label="用量"
               aria-current={tab === "usage" ? "page" : undefined}
               onClick={() => setTab("usage")}
             >
@@ -641,6 +624,7 @@ export const MobileShell: React.FC = () => {
             </button>
             <button
               type="button"
+              aria-label="設定"
               aria-current={tab === "settings" ? "page" : undefined}
               onClick={() => setTab("settings")}
             >
@@ -667,7 +651,6 @@ export const MobileShell: React.FC = () => {
         <main
           className="mobile-chat"
           data-state={chatPresence.exiting ? "exiting" : "open"}
-          style={chatSwipe.fgStyle}
           {...chatSwipe.handlers}
         >
           <ChatPane onBackMobile={closeChat} />

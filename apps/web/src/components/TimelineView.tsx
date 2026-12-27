@@ -1002,7 +1002,8 @@ export function TimelineView({
   const scroll = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const lastTop = useRef(0);
-  const turns = events.filter((e) => e.kind === "user_message" && e.payload.source !== "subagent");
+  const turns = useMemo(() => compact ? [] : events.filter(e =>
+    e.kind === "user_message" && e.payload.source !== "subagent"), [events, compact]);
   const [active, setActive] = useState("");
   const [away, setAway] = useState(false);
   const { openZoom, preview } = useImagePreview();
@@ -1201,16 +1202,18 @@ export function TimelineView({
           else if (el.scrollTop < lastTop.current) follow.current = false;
           lastTop.current = el.scrollTop;
           setAway(!follow.current);
-          setActive(
-            turns
-              .slice()
-              .reverse()
-              .find(
-                (e) =>
-                  (document.getElementById(e.id)?.getBoundingClientRect().top ?? Infinity) <
-                  innerHeight * 0.55,
-              )?.id ?? "",
-          );
+          if (turns.length < 2) return;
+          // User bubbles are rendered in chronological order. Find the last
+          // one above the marker without measuring every turn on each scroll.
+          let lo = 0, hi = turns.length;
+          const marker = innerHeight * 0.55;
+          while (lo < hi) {
+            const mid = (lo + hi) >>> 1;
+            const top = document.getElementById(turns[mid].id)?.getBoundingClientRect().top ?? Infinity;
+            if (top < marker) lo = mid + 1;
+            else hi = mid;
+          }
+          setActive(turns[Math.max(0, lo - 1)].id);
         }}
       >
         <div className="stream" ref={streamRef}>

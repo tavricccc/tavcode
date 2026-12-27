@@ -35,16 +35,18 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
   const effectiveOpen = isControlled ? open : true;
   const { mounted, exiting: propExiting } = usePresence(effectiveOpen, EXIT_MS);
   const [localExiting, setLocalExiting] = useState(false);
-  const [dragY, setDragY] = useState(0);
-  const [dragging, setDragging] = useState(false);
-  const dragStartRef = useRef<{ y: number; time: number } | null>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const backdrop = useRef<HTMLDivElement>(null);
+  const dragStartRef = useRef<{ id: number; y: number; time: number } | null>(null);
+  const moved = useRef(false);
   const closeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (effectiveOpen) {
       setLocalExiting(false);
-      setDragY(0);
-      setDragging(false);
+      dragStartRef.current = null;
+      panel.current?.style.removeProperty("--slide-y");
+      backdrop.current?.style.removeProperty("--shade");
     }
   }, [effectiveOpen]);
 
@@ -80,58 +82,55 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
     return () => document.removeEventListener("keydown", onKey, true);
   }, [mounted, requestClose]);
 
-  const onDragStart = (e: React.PointerEvent) => {
-    if (e.button !== 0 && e.pointerType === "mouse") return;
-    dragStartRef.current = { y: e.clientY, time: performance.now() };
-    setDragging(true);
-    e.currentTarget.setPointerCapture(e.pointerId);
+  const dragHandlers = {
+    onPointerDown(e: React.PointerEvent) {
+      if (!e.isPrimary || e.button !== 0 || (e.target as Element).closest("button,input,a")) return;
+      moved.current = false;
+      dragStartRef.current = { id: e.pointerId, y: e.clientY, time: performance.now() };
+      e.currentTarget.setPointerCapture(e.pointerId);
+    },
+    onPointerMove(e: React.PointerEvent) {
+      const start = dragStartRef.current;
+      if (!start || start.id !== e.pointerId) return;
+      const dy = e.clientY - start.y;
+      if (Math.abs(dy) >= 6) moved.current = true;
+      if (!moved.current || !panel.current) return;
+      panel.current.style.transition = "none";
+      panel.current.style.setProperty("--slide-y", Math.max(0, dy) + "px");
+      backdrop.current?.style.setProperty("--shade", String(Math.min(1, Math.max(0.15, 1 - dy / 360))));
+    },
+    onPointerUp: finishDrag,
+    onPointerCancel: finishDrag,
+    onLostPointerCapture: finishDrag,
   };
 
-  const onDragMove = (e: React.PointerEvent) => {
-    if (!dragStartRef.current) return;
-    const dy = Math.max(0, e.clientY - dragStartRef.current.y);
-    setDragY(dy);
-  };
-
-  const onDragEnd = (e: React.PointerEvent) => {
-    if (!dragStartRef.current) return;
-    const dy = Math.max(0, e.clientY - dragStartRef.current.y);
-    const dt = Math.max(1, performance.now() - dragStartRef.current.time);
-    const velocity = dy / dt;
+  function finishDrag(e: React.PointerEvent) {
+    const start = dragStartRef.current;
+    if (!start || start.id !== e.pointerId) return;
     dragStartRef.current = null;
-    setDragging(false);
-    if (dy > 84 || velocity > 0.55) {
-      setDragY(0);
+    const dy = e.clientY - start.y;
+    const velocity = dy / Math.max(1, performance.now() - start.time);
+    const cancelled = e.type !== "pointerup";
+    if (cancelled || Math.abs(dy) >= 6) moved.current = true;
+    panel.current?.style.removeProperty("transition");
+    if (!cancelled && (dy > 84 || (dy > 24 && velocity > 0.55))) {
       requestClose();
-    } else {
-      setDragY(0);
+    } else if (moved.current) {
+      panel.current?.style.setProperty("--slide-y", "0px");
+      backdrop.current?.style.setProperty("--shade", "1");
     }
-  };
+  }
 
   if (!mounted) return null;
-
-  const isClosing = propExiting || localExiting;
-  const state = isClosing ? "exiting" : "open";
-
-  const sheetStyle: React.CSSProperties = {
-    zIndex: zIndex + 1,
-    ...(dragging || dragY > 0
-      ? {
-          transform: `translate3d(0, ${dragY}px, 0)`,
-          transition: dragging ? "none" : "transform 0.28s var(--ios-spring)",
-          animation: "none",
-        }
-      : {}),
-  };
-
-  const backdropOpacity = dragging && dragY > 0 ? Math.max(0.15, 1 - dragY / 360) : undefined;
+  const state = propExiting || localExiting ? "exiting" : "open";
 
   return createPortal(
     <>
       <div
         className="bs-backdrop"
         data-state={state}
-        style={{ zIndex, ...(backdropOpacity !== undefined ? { opacity: backdropOpacity } : {}) }}
+        ref={backdrop}
+        style={{ zIndex }}
         onClick={requestClose}
       />
       <div
@@ -140,16 +139,14 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
         aria-label={title || "選單"}
         data-state={state}
         className={`bs-sheet ${tall ? "bs-tall" : ""} ${className}`}
-        style={sheetStyle}
+        ref={panel}
+        style={{ zIndex: zIndex + 1 }}
       >
         <div
           className="sheet-handle"
-          onPointerDown={onDragStart}
-          onPointerMove={onDragMove}
-          onPointerUp={onDragEnd}
-          onPointerCancel={onDragEnd}
+          {...dragHandlers}
           onClick={() => {
-            if (dragY < 6) requestClose();
+            if (!moved.current) requestClose();
           }}
         >
           <span />
@@ -157,10 +154,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
         {(title || headerRight) && (
           <header
             className="bs-head"
-            onPointerDown={onDragStart}
-            onPointerMove={onDragMove}
-            onPointerUp={onDragEnd}
-            onPointerCancel={onDragEnd}
+            {...dragHandlers}
           >
             <div className="min-w-0 flex-1">
               {title && <h3 className="truncate">{title}</h3>}
