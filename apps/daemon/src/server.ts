@@ -24,6 +24,7 @@ import {
 import { SessionManager } from "./acp/sessionManager.js";
 import { createAuthMiddleware, isAuthorizedRequest, SESSION_COOKIE_NAME } from "./auth/middleware.js";
 import { DaemonStore } from "./db/store.js";
+import { identifyProject } from "./git/project.js";
 import { GitService } from "./git/service.js";
 import { InstanceManager } from "./instances/manager.js";
 import { McpServer } from "./mcp/server.js";
@@ -272,15 +273,21 @@ export class DaemonServer {
       });
     });
 
-    this.app.get("/api/bootstrap", (_req, res) => {
+    this.app.get("/api/bootstrap", async (_req, res) => {
+      const projects = await Promise.all(this.store.listProjects().map(async (project) => ({
+        ...project, ...await identifyProject(project.path),
+      })));
+      const names = new Map(projects.map((project) => [project.id, project.name]));
       const snapshot: BootstrapSnapshot = {
         environment: this.peers.getLocalEnvironment(),
         peers: this.peers.listPeers(),
         settings: this.store.getAppSettings(),
         instances: this.instances.list(),
         runtimes: this.runtimes.list(),
-        projects: this.store.listProjects(),
-        threads: this.store.listThreads(),
+        projects,
+        threads: this.store.listThreads().map((thread) => ({
+          ...thread, projectName: names.get(thread.projectId ?? "") ?? thread.projectName,
+        })),
         usage: this.usage.listCached(),
         processes: this.tracker.list(),
       };

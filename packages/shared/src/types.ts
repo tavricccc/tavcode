@@ -63,6 +63,7 @@ export interface AcpRuntimeInfo {
 }
 
 export interface Project {
+  repoKey?: string;
   id: string;
   environmentId: string;
   name: string;

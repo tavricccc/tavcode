@@ -8,6 +8,7 @@ import { BottomSheet } from "./BottomSheet";
 export interface MdSelectOption {
   value: string;
   label: string;
+  disabled?: boolean;
 }
 
 interface MdSelectProps {
@@ -123,6 +124,7 @@ export const MdSelect: React.FC<MdSelectProps> = ({
                   key={opt.value}
                   type="button"
                   role="option"
+                  disabled={opt.disabled}
                   aria-selected={selected}
                   aria-pressed={selected}
                   className="bs-option"
@@ -159,6 +161,7 @@ export const MdSelect: React.FC<MdSelectProps> = ({
                   key={opt.value}
                   type="button"
                   role="option"
+                  disabled={opt.disabled}
                   aria-selected={selected}
                   aria-pressed={selected}
                   onClick={() => {

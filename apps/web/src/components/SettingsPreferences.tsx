@@ -7,6 +7,7 @@ import { RowField, Switch } from "./SettingsControls";
 import { MdSelect } from "./MdSelect";
 export const GeneralSection: React.FC = () => {
   const { settings } = useAppStore();
+  const [pull, setPull] = useState(() => localStorage.getItem("autoPull") !== "false");
   const [envName, setEnvName] = useState(settings.environmentName);
 
   useEffect(() => {
@@ -17,6 +18,12 @@ export const GeneralSection: React.FC = () => {
     <div className="general">
       <h3>工作環境</h3>
       <div>
+        <RowField label="預設開啟 Auto Pull" description="新對話送出時更新分支，各專案可另行設定">
+          <Switch checked={pull} onChange={(value) => {
+            localStorage.setItem("autoPull", String(value));
+            setPull(value);
+          }} />
+        </RowField>
         <RowField label="機器名稱" description="顯示在對話列與跨裝置清單中">
           <div className="flex items-center gap-2">
             <input

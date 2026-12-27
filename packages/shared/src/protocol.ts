@@ -28,6 +28,8 @@ export interface CreateThreadInput {
   thinkingLevel?: ThinkingLevel;
   runtimeMode?: RuntimeMode;
   initialPrompt?: string;
+  attachments?: SendMessageInput["attachments"];
+  autoPull?: boolean;
 }
 
 export interface SendMessageInput {

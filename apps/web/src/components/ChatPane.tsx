@@ -159,6 +159,7 @@ export function ChatPane({
     localEnvironment,
     contextCardOpen,
     surfaceOpen,
+    draftEnvironment,
     newThreadCwd,
     draftSelection,
     connectionState,
@@ -185,47 +186,49 @@ export function ChatPane({
         x.parentThreadId === t.id && ["running", "needs_approval", "waiting_subagent"].includes(x.status),
     );
   const [worktree, setWorktree] = useState(false);
-  const [targetEnvId, setTargetEnvId] = useState<string>("");
+  const [pullRevision, refreshPull] = useState(0);
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [folderBrowserOpen, setFolderBrowserOpen] = useState(false);
   const desktopProjectMenu = usePresence(projectMenuOpen && !isMobile, 180);
   const desktopContextCard = usePresence(visible && !isMobile, 180);
 
-  const envOptions = useMemo(() => {
-    const list: Array<{ id: string; name: string; isLocal: boolean }> = [];
-    if (localEnvironment) {
-      list.push({ id: localEnvironment.id, name: `${localEnvironment.name}（本機）`, isLocal: true });
-    }
-    for (const p of peers) {
-      if (p.isLocal) continue;
-      list.push({ id: p.id, name: p.name, isLocal: false });
-    }
-    return list;
-  }, [localEnvironment, peers]);
-
-  const effectiveEnvId = targetEnvId || localEnvironment?.id || "";
-  const effectiveEnvName =
-    envOptions.find((e) => e.id === effectiveEnvId)?.name || localEnvironment?.name || "本機";
-
+  const effectiveEnvId = draftEnvironment || localEnvironment?.id || "";
+  const devices = [...(localEnvironment ? [localEnvironment] : []), ...peers.filter((p) => !p.isLocal)];
   const projectChoices = useMemo(() => {
-    const map = new Map<string, { name: string; path: string }>();
-    for (const p of projects) {
-      if (effectiveEnvId && p.environmentId !== effectiveEnvId) continue;
-      if (p.path) map.set(p.path.toLowerCase(), { name: p.name, path: p.path });
+    type Location = { environmentId: string; path: string };
+    const groups = new Map<string, { key: string; name: string; path: string; locations: Location[] }>();
+    const entries = [...projects, ...threads.filter((t) => !t.worktreePath && t.cwd &&
+      !projects.some((p) => p.environmentId === t.environmentId && p.path === t.cwd))
+      .map((t) => ({ environmentId: t.environmentId, path: t.cwd, name: t.projectName || t.cwd, repoKey: undefined }))];
+    for (const p of entries) {
+      const key = p.repoKey || JSON.stringify([p.environmentId, p.path]);
+      const group = groups.get(key) ?? { key, name: p.name, path: p.path, locations: [] as Location[] };
+      if (!group.locations.some((l) => l.environmentId === p.environmentId && l.path === p.path))
+        group.locations.push(p);
+      groups.set(key, group);
     }
-    for (const th of threads) {
-      if (effectiveEnvId && th.environmentId !== effectiveEnvId) continue;
-      if (th.cwd && !map.has(th.cwd.toLowerCase())) {
-        const name = th.projectName || th.cwd.split(/[\\/]/).filter(Boolean).pop() || th.cwd;
-        map.set(th.cwd.toLowerCase(), { name, path: th.cwd });
-      }
-    }
-    return Array.from(map.values());
-  }, [projects, threads, effectiveEnvId]);
-
-  const activeFolderLabel = newThreadCwd
-    ? newThreadCwd.split(/[\\/]/).filter(Boolean).pop() || newThreadCwd
-    : "選擇專案或資料夾";
+    return [...groups.values()];
+  }, [projects, threads]);
+  const selectedProject = projectChoices.find((p) => p.locations.some((l) =>
+    l.environmentId === effectiveEnvId && l.path === newThreadCwd));
+  const envOptions = devices.filter((d) => !selectedProject ||
+    selectedProject.locations.some((l) => l.environmentId === d.id));
+  const deviceName = (d: typeof devices[number]) => d.name +
+    (d.status !== "online" ? "（離線）" : d.isLocal && window.tavcodeDesktop ? "（本機）" : "");
+  const device = devices.find((d) => d.id === effectiveEnvId);
+  const effectiveEnvName = device ? deviceName(device) : "離線";
+  const chooseProject = (project: typeof projectChoices[number], envId?: string) => {
+    const key = "device:" + project.key;
+    const preferred = envId || localStorage.getItem(key) || effectiveEnvId;
+    const online = project.locations.filter((l) =>
+      devices.some((d) => d.id === l.environmentId && d.status === "online"));
+    const location = online.find((l) => l.environmentId === preferred) ?? online[0] ?? project.locations[0];
+    localStorage.setItem(key, location.environmentId);
+    act.setNewThreadCwd(location.path, location.environmentId);
+  };
+  const activeFolderLabel = selectedProject?.name || newThreadCwd.split(/[\\/]/).filter(Boolean).pop() || "選擇專案或資料夾";
+  const pullKey = "autoPull:" + (selectedProject?.key || JSON.stringify([effectiveEnvId, newThreadCwd]));
+  const autoPull = (localStorage.getItem(pullKey) ?? localStorage.getItem("autoPull")) !== "false";
 
   return (
     <section
@@ -327,6 +330,7 @@ export function ChatPane({
                 await act.createThreadAndSend({
                   cwd: newThreadCwd,
                   prompt: content,
+                  autoPull,
                   environmentId: effectiveEnvId || undefined,
                   attachments,
                   isolation: worktree ? "worktree" : "shared",
@@ -335,24 +339,6 @@ export function ChatPane({
             }
           />
           <div className={isMobile ? "cwd cwd-mobile" : "cwd"}>
-            {(!isMobile || envOptions.length > 1) && (
-              <div className="cwd-env">
-                <Server />
-                {envOptions.length > 1 ? (
-                  <MdSelect
-                    ariaLabel="執行裝置"
-                    placement="top"
-                    align="left"
-                    value={effectiveEnvId}
-                    options={envOptions.map((env) => ({ value: env.id, label: env.name }))}
-                    onChange={setTargetEnvId}
-                  />
-                ) : (
-                  <span className="truncate text-[13px]">{effectiveEnvName}</span>
-                )}
-              </div>
-            )}
-
             <div className="cwd-picker">
               <button
                 type="button"
@@ -377,15 +363,15 @@ export function ChatPane({
                 >
                   <div className="bs-options">
                     {projectChoices.map((p) => {
-                      const selected = p.path === newThreadCwd;
+                      const selected = p.key === selectedProject?.key;
                       return (
                         <button
-                          key={p.path}
+                          key={p.key}
                           type="button"
                           className="bs-option bs-option-two-line"
                           aria-pressed={selected}
                           onClick={() => {
-                            act.setNewThreadCwd(p.path);
+                            chooseProject(p);
                             setProjectMenuOpen(false);
                           }}
                         >
@@ -423,12 +409,12 @@ export function ChatPane({
                       <div className="cwd-menu-label">專案清單</div>
                       {projectChoices.map((p) => (
                         <button
-                          key={p.path}
+                          key={p.key}
                           type="button"
-                          aria-pressed={p.path === newThreadCwd}
+                          aria-pressed={p.key === selectedProject?.key}
                           title={p.path}
                           onClick={() => {
-                            act.setNewThreadCwd(p.path);
+                            chooseProject(p);
                             setProjectMenuOpen(false);
                           }}
                         >
@@ -454,6 +440,24 @@ export function ChatPane({
               )}
             </div>
 
+            {(!isMobile || envOptions.length > 1) && (
+              <div className="cwd-env">
+                <Server />
+                {envOptions.length > 1 ? (
+                  <MdSelect
+                    ariaLabel="執行裝置"
+                    placement="top"
+                    align="left"
+                    value={effectiveEnvId}
+                    options={envOptions.map((env) => ({ value: env.id, label: deviceName(env), disabled: env.status !== "online" }))}
+                    onChange={(id) => selectedProject ? chooseProject(selectedProject, id) : act.setNewThreadCwd("", id)}
+                  />
+                ) : (
+                  <span className="truncate text-[13px]">{effectiveEnvName}</span>
+                )}
+              </div>
+            )}
+
             {!isMobile && (
               <button
                 type="button"
@@ -474,6 +478,12 @@ export function ChatPane({
               <GitBranch />
               {isMobile ? "Worktree" : "新 Worktree"}
             </button>
+            <button type="button" className="cwd-worktree-btn" aria-pressed={autoPull}
+              title="新對話首次送出時自動更新目前分支"
+              onClick={() => {
+                localStorage.setItem(pullKey, String(!autoPull));
+                refreshPull(pullRevision + 1);
+              }}>Auto Pull</button>
           </div>
 
           <FolderBrowserModal
@@ -481,7 +491,7 @@ export function ChatPane({
             initialDir={newThreadCwd}
             environmentId={effectiveEnvId || undefined}
             environmentName={effectiveEnvName}
-            onSelect={(dir) => act.setNewThreadCwd(dir)}
+            onSelect={(dir) => act.setNewThreadCwd(dir, effectiveEnvId)}
             onClose={() => setFolderBrowserOpen(false)}
           />
         </div>

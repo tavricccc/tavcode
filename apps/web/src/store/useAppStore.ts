@@ -91,6 +91,7 @@ interface StoreState {
   settingsOpen: boolean;
   settingsSection: SettingsSection;
   usageOpen: boolean;
+  draftEnvironment: string;
   newThreadCwd: string;
 
   themes: StoredTheme[];
@@ -223,6 +224,7 @@ let state: StoreState = {
   settingsOpen: false,
   settingsSection: "general",
   usageOpen: false,
+  draftEnvironment: localStorage.getItem("draftEnvironment") || "",
   newThreadCwd: loadLastCwd(),
 
   themes: initialThemes,
@@ -266,6 +268,8 @@ function pushToast(message: string, tone: ToastNotice["tone"] = "info") {
 }
 
 function upsertThread(thread: Thread) {
+  const project = state.projects.find((p) => p.environmentId === thread.environmentId && p.id === thread.projectId);
+  if (project?.repoKey) thread = { ...thread, projectName: project.name };
   const idx = state.threads.findIndex((t) => t.id === thread.id);
   const next =
     idx === -1
@@ -371,7 +375,7 @@ function appendOrPatchEvent(event: ThreadEvent, replay = false) {
 function getPeerBaseUrl(environmentId: string | undefined): string | undefined {
   if (!environmentId || state.localEnvironment?.id === environmentId) return undefined;
   const peer = state.peers.find((p) => p.id === environmentId);
-  if (!peer || peer.isLocal || peer.status !== "online" || !peer.activeUrl) return undefined;
+  if (!peer || peer.isLocal || peer.status !== "online" || !peer.activeUrl) return "offline://device";
   return peer.activeUrl.replace(/\/$/, "");
 }
 
@@ -511,11 +515,9 @@ async function syncPeerConnections(peers: EnvironmentPeer[]) {
 
     // Fetch remote snapshot safely
     try {
-      const [remoteThreads, remoteUsage, remoteProcesses] = await Promise.all([
-        api.listThreads(baseUrl).catch(() => [] as Thread[]),
-        api.getUsage(baseUrl).catch(() => [] as ProviderUsageSnapshot[]),
-        api.listProcesses(baseUrl).catch(() => [] as TrackedProcess[]),
-      ]);
+      const remote = await api.bootstrap(baseUrl);
+      if (remote.environment.id !== peer.id) throw new Error("裝置識別碼不符");
+      const { threads: remoteThreads, usage: remoteUsage, processes: remoteProcesses } = remote;
 
       const mergedThreads = [
         ...state.threads.filter((t) => t.environmentId !== peer.id),
@@ -532,6 +534,7 @@ async function syncPeerConnections(peers: EnvironmentPeer[]) {
       ];
 
       setState({
+        projects: [...state.projects.filter((p) => p.environmentId !== peer.id), ...(remote.projects ?? [])],
         threads: mergedThreads,
         usage: mergedUsage,
         processes: mergedProcesses,
@@ -811,7 +814,7 @@ export const appActions = {
       void appActions.loadThreadEvents(threadId);
       const t = state.threads.find((item) => item.id === threadId);
       if (t) {
-        setState({ newThreadCwd: t.cwd });
+        setState({ newThreadCwd: t.cwd, draftEnvironment: t.environmentId });
         if (t.unread) {
           const baseUrl = getPeerBaseUrl(t.environmentId);
           api.updateThread(threadId, { unread: false }, baseUrl).catch(() => {});
@@ -825,8 +828,9 @@ export const appActions = {
     appActions.selectThread(null);
   },
 
-  setNewThreadCwd(cwd: string) {
-    setState({ newThreadCwd: cwd });
+  setNewThreadCwd(cwd: string, draftEnvironment = state.draftEnvironment) {
+    setState({ newThreadCwd: cwd, draftEnvironment });
+    localStorage.setItem("draftEnvironment", draftEnvironment);
     try {
       localStorage.setItem(LAST_CWD_KEY, cwd);
     } catch {
@@ -852,6 +856,7 @@ export const appActions = {
   async createThreadAndSend(params: {
     cwd: string;
     prompt: string;
+    autoPull?: boolean;
     environmentId?: string;
     isolation?: "shared" | "worktree";
     attachments?: Array<{ name: string; mimeType: string; dataUrl?: string; path?: string }>;
@@ -870,16 +875,30 @@ export const appActions = {
 
     const baseUrl = getPeerBaseUrl(params.environmentId);
     try {
-      appActions.setNewThreadCwd(cwd);
+      if (baseUrl === "offline://device") throw new Error("執行裝置離線，請重新選擇");
+      let providerInstanceId = sel.providerInstanceId;
+      if (baseUrl) {
+        const remote = await api.bootstrap(baseUrl);
+        if (remote.environment.id !== params.environmentId) throw new Error("執行裝置不符");
+        const local = state.instances.find((i) => i.id === providerInstanceId);
+        const matches = remote.instances.filter((i) => i.enabled && i.driver === local?.driver);
+        const match = matches.find((i) => i.id === providerInstanceId) ??
+          matches.find((i) => i.name === local?.name) ?? (matches.length === 1 ? matches[0] : undefined);
+        if (!match) throw new Error("目標電腦沒有相符的服務供應商");
+        providerInstanceId = match.id;
+      }
+      appActions.setNewThreadCwd(cwd, params.environmentId);
       const thread = await api.createThread(
         {
           cwd,
           isolation: params.isolation ?? "shared",
-          providerInstanceId: sel.providerInstanceId,
+          providerInstanceId,
           model: sel.model || undefined,
           thinkingLevel: sel.thinkingLevel,
           runtimeMode: sel.runtimeMode,
-          initialPrompt: params.attachments?.length ? undefined : params.prompt,
+          initialPrompt: params.prompt,
+          attachments: params.attachments,
+          autoPull: params.autoPull,
         },
         baseUrl,
       );
@@ -889,20 +908,6 @@ export const appActions = {
       setState({ activeThreadId: thread.id });
       await appActions.loadThreadEvents(thread.id);
 
-      if (params.attachments?.length) {
-        await api.sendMessage(
-          thread.id,
-          {
-            content: params.prompt,
-            attachments: params.attachments,
-            model: sel.model || undefined,
-            thinkingLevel: sel.thinkingLevel,
-            runtimeMode: sel.runtimeMode,
-            providerInstanceId: sel.providerInstanceId,
-          },
-          baseUrl,
-        );
-      }
       return thread;
     } catch (err) {
       pushToast(err instanceof Error ? err.message : "建立對話失敗", "error");

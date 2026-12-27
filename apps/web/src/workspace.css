@@ -722,7 +722,7 @@
   background: var(--muted);
 }
 .cwd.cwd-mobile {
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   padding: 0;
   margin-top: 10px;
   gap: 8px;
@@ -738,7 +738,7 @@
   flex: none;
 }
 .cwd.cwd-mobile .cwd-picker {
-  min-width: 0;
+  min-width: min(155px, 100%);
   flex: 1;
 }
 .cwd.cwd-mobile .cwd-folder-trigger {

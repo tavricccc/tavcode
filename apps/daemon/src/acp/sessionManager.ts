@@ -1,3 +1,4 @@
+import { identifyProject, pullIfClean, serializeStart } from "../git/project.js";
 import bashScript from "../bashScript.cjs";
 import { configure, sessionOptions } from "./options.js";
 import { extractContextUsage } from "./contextUsage.js";
@@ -151,6 +152,10 @@ export class SessionManager {
   }
 
   async createThread(input: CreateThreadInput): Promise<Thread> {
+    return serializeStart(input.cwd, () => this.startThread(input));
+  }
+
+  private async startThread(input: CreateThreadInput): Promise<Thread> {
     const instance = this.instances.get(input.providerInstanceId);
     if (!instance) {
       throw new Error(`Provider instance "${input.providerInstanceId}" not found`);
@@ -162,6 +167,12 @@ export class SessionManager {
       ? this.store.getProject(input.projectId)
       : this.store.ensureProjectForCwd(envId, input.cwd);
 
+    const repo = await identifyProject(input.cwd);
+    const busy = this.store.listThreads().some((t) =>
+      ["running", "needs_approval", "waiting_subagent"].includes(t.status) &&
+      path.relative(t.worktreePath || t.cwd, input.cwd) === "");
+    const notice = input.autoPull !== false && !input.parentThreadId && !busy &&
+      (input.initialPrompt?.trim() || input.attachments?.length) ? await pullIfClean(input.cwd) : undefined;
     let effectiveCwd = input.cwd;
     let worktreePath: string | null = null;
     let branch = await this.git.getCurrentBranch(input.cwd);
@@ -177,7 +188,7 @@ export class SessionManager {
       environmentId: envId,
       environmentName: envName,
       projectId: project?.id ?? null,
-      projectName: project?.name ?? null,
+      projectName: repo?.name ?? project?.name ?? null,
       projectMonogram: project?.monogram ?? null,
       parentThreadId: input.parentThreadId ?? null,
       title,
@@ -221,10 +232,12 @@ export class SessionManager {
       if (parent) this.events.onThreadUpsert?.(parent);
     }
 
-    if (input.initialPrompt && input.initialPrompt.trim()) {
+    if (notice) this.emitEvent(thread.id, "system_notice", { message: notice });
+    if (input.initialPrompt?.trim() || input.attachments?.length) {
       thread = (
         await this.sendMessage(thread.id, {
-          content: input.initialPrompt,
+          content: input.initialPrompt ?? "",
+          attachments: input.attachments,
           model,
           thinkingLevel,
           runtimeMode,
