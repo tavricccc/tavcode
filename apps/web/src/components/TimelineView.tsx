@@ -1,3 +1,4 @@
+import { timelineBlocks } from "../lib/timelineBlocks";
 import type { ThreadEvent } from "@tavcode/shared";
 import {
   AlertCircle,
@@ -641,9 +642,9 @@ function WorkStepRow({ event: e }: { event: ThreadEvent }) {
 
 const WorkGroup: React.FC<{
   events: ThreadEvent[];
-  live: boolean;
-  endTimestamp?: string;
-}> = ({ events, live, endTimestamp }) => {
+  timing?: { start: string; end: string; live: boolean };
+}> = ({ events, timing }) => {
+  const live = timing?.live;
   const [expanded, setExpanded] = useState(false);
   const [now, setNow] = useState(Date.now);
 
@@ -653,35 +654,12 @@ const WorkGroup: React.FC<{
     return () => window.clearInterval(timer);
   }, [live]);
 
-  const startMs = Date.parse(events[0]?.createdAt ?? "") || now;
-  const endMs = live
-    ? now
-    : Date.parse(endTimestamp || events[events.length - 1]?.createdAt || "") || startMs;
-  const elapsedLabel = formatElapsed(Math.max(0, endMs - startMs));
+  const firstTool = events.find((event) => event.kind !== "thinking_delta");
+  const heading = timing
+    ? (live ? "處理中 " : "已處理 ") +
+      formatElapsed((live ? now : Date.parse(timing.end)) - Date.parse(timing.start))
+    : firstTool ? extractToolMeta(firstTool.payload).label : "思考與分析";
   const summaryText = useMemo(() => summarizeWorkGroup(events), [events]);
-
-  if (live) {
-    const visibleSteps = events.slice(-2);
-    const lastIsThinking = events[events.length - 1]?.kind === "thinking_delta";
-    return (
-      <div className="work-group work-group-live">
-        <div className="work-toggle work-toggle-live">
-          <span>處理中 {elapsedLabel}</span>
-        </div>
-        <div className="work-live-list">
-          {visibleSteps.map((e) => (
-            <WorkStepRow key={e.id} event={e} />
-          ))}
-          {lastIsThinking && (
-            <div className="work-thinking-pulse">
-              <Brain className="work-icon" />
-              <span>思考中…</span>
-            </div>
-          )}
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="work-group" data-expanded={expanded || undefined}>
@@ -691,7 +669,7 @@ const WorkGroup: React.FC<{
         aria-expanded={expanded}
         onClick={() => setExpanded((v) => !v)}
       >
-        <span>已處理 {elapsedLabel}</span>
+        <span className="truncate">{heading}</span>
         <ChevronRight className="work-chevron" data-open={expanded || undefined} />
       </button>
       <Disclosure open={expanded}>
@@ -865,31 +843,7 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
     }
     return map;
   }, [events]);
-  const isWorkKind = (kind: ThreadEvent["kind"]) =>
-    kind === "thinking_delta" || kind === "tool_call" || kind === "tool_update";
-  const blocks = useMemo(() => {
-    const result: Array<
-      | { type: "event"; event: ThreadEvent }
-      | { type: "work"; events: ThreadEvent[]; endTimestamp?: string }
-    > = [];
-    for (const e of events) {
-      if (isWorkKind(e.kind)) {
-        const last = result.at(-1);
-        if (last?.type === "work") {
-          last.events.push(e);
-        } else {
-          result.push({ type: "work", events: [e] });
-        }
-      } else {
-        const prev = result.at(-1);
-        if (prev?.type === "work" && !prev.endTimestamp && !e.payload.pending) {
-          prev.endTimestamp = e.createdAt;
-        }
-        result.push({ type: "event", event: e });
-      }
-    }
-    return result;
-  }, [events]);
+  const blocks = useMemo(() => timelineBlocks(events, isThreadRunning), [events, isThreadRunning]);
   return (
     <div className="history">
       <div
@@ -917,13 +871,12 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
       >
         <div className="stream">
           {loading && !events.length && <div className="turn-notice"><RefreshCw className="motion-safe:animate-spin" size={14} />載入中</div>}
-          {blocks.map((b, idx) =>
+          {blocks.map((b) =>
             b.type === "work" ? (
               <WorkGroup
                 key={b.events[0].id}
                 events={b.events}
-                live={Boolean(isThreadRunning && !b.endTimestamp)}
-                endTimestamp={b.endTimestamp}
+                timing={b.timing}
               />
             ) : (
               <Message
