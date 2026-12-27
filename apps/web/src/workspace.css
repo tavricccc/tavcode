@@ -1430,24 +1430,6 @@ kbd {
   gap: 3px;
   font-variant-numeric: tabular-nums;
 }
-.m-status-dot {
-  font-size: 11px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  font-weight: 500;
-}
-.m-status-dot.running {
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-  color: var(--accent);
-}
-.m-status-dot.warn {
-  background: rgba(217, 119, 6, 0.14);
-  color: var(--warning);
-}
-.m-status-dot.err {
-  background: rgba(220, 38, 38, 0.14);
-  color: var(--error);
-}
 .m-scroll-body {
   flex: 1;
   min-height: 0;

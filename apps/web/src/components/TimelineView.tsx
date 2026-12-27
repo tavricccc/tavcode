@@ -74,7 +74,8 @@ const ApprovalCard: React.FC<{ threadId: string; event: ThreadEvent }> = ({ thre
           <span className="truncate">{title}</span>
         </div>
         {resolved && (
-          <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+          <span className="thread-state" style={{ color: decision === "deny" ? "var(--error)" : "var(--success)" }}>
+            {decision === "deny" ? <X /> : <Check />}
             {decision === "deny" ? "已拒絕" : decision === "approve_always" ? "已永遠允許" : "已允許"}
           </span>
         )}
@@ -177,7 +178,8 @@ const SecretRequestCard: React.FC<{
           />
           <span className="truncate">{label}</span>
         </div>
-        <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+        <span className={resolved ? "thread-state" : "text-[11.5px]"} style={{ color: resolvedStatus === "submitted" ? "var(--success)" : "var(--text-muted)" }}>
+          {resolved && (resolvedStatus === "submitted" ? <Check /> : <CircleStop />)}
           {resolved
             ? resolvedStatus === "submitted"
               ? "已安全提交"
@@ -906,7 +908,7 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
         }}
       >
         <div className="stream">
-          {loading && !events.length && <p className="empty">載入中…</p>}
+          {loading && !events.length && <div className="turn-notice"><RefreshCw className="motion-safe:animate-spin" size={14} />載入中</div>}
           {blocks.map((b, idx) =>
             b.type === "work" ? (
               <WorkGroup

@@ -55,7 +55,7 @@ function Subagents({ parent }: { parent: Thread }) {
         ))}
       </div>
       <footer>
-        {running} 執行中 · 共 {children.length} 個子代理
+        {running > 0 && <><ThreadState status="running" /> {running} · </>}共 {children.length} 個子代理
       </footer>
     </div>
   );
