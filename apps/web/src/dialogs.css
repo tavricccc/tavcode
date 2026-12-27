@@ -346,13 +346,12 @@
   flex-direction: column;
   gap: 2px;
 }
-.work-summary {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 2px 4px 4px;
-  font-size: 13px;
-  color: color-mix(in srgb, var(--text) 80%, var(--text-muted));
+.work-row.work-summary {
+  min-height: 28px;
+  padding-inline: 4px;
+}
+.work-toggle:is(:hover, :focus-visible) time {
+  opacity: 0.9;
 }
 .work-steps {
   --step-height: 28px;

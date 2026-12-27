@@ -640,11 +640,32 @@ function WorkStepRow({ event: e }: { event: ThreadEvent }) {
   );
 }
 
-const WorkGroup: React.FC<{
-  events: ThreadEvent[];
-  timing?: { start: string; end: string; live: boolean };
-}> = ({ events, timing }) => {
-  const live = timing?.live;
+function WorkBatch({ events }: { events: ThreadEvent[] }) {
+  const [open, setOpen] = useState(false);
+  const summary = useMemo(() => summarizeWorkGroup(events), [events]);
+  const tool = events.find((event) => event.kind !== "thinking_delta");
+  const Icon = tool ? (extractToolMeta(tool.payload).category === "command" ? Terminal : Hammer) : Brain;
+  return (
+    <div>
+      <button type="button" className="work-row work-summary" aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}>
+        <Icon className="work-icon" />
+        <span className="truncate">{summary}</span>
+      </button>
+      <Disclosure open={open}>
+        <div className="work-steps">
+          {events.map((event) => <WorkStepRow key={event.id} event={event} />)}
+        </div>
+      </Disclosure>
+    </div>
+  );
+}
+
+function WorkGroup({ timing, children }: {
+  timing: { start: string; end: string; live: boolean };
+  children: React.ReactNode;
+}) {
+  const { live } = timing;
   const [expanded, setExpanded] = useState(false);
   const [now, setNow] = useState(Date.now);
 
@@ -654,12 +675,8 @@ const WorkGroup: React.FC<{
     return () => window.clearInterval(timer);
   }, [live]);
 
-  const firstTool = events.find((event) => event.kind !== "thinking_delta");
-  const heading = timing
-    ? (live ? "處理中 " : "已處理 ") +
-      formatElapsed((live ? now : Date.parse(timing.end)) - Date.parse(timing.start))
-    : firstTool ? extractToolMeta(firstTool.payload).label : "思考與分析";
-  const summaryText = useMemo(() => summarizeWorkGroup(events), [events]);
+  const heading = (live ? "處理中 " : "已處理 ") +
+    formatElapsed((live ? now : Date.parse(timing.end)) - Date.parse(timing.start));
 
   return (
     <div className="work-group" data-expanded={expanded || undefined}>
@@ -671,23 +688,14 @@ const WorkGroup: React.FC<{
       >
         <span className="truncate">{heading}</span>
         <ChevronRight className="work-chevron" data-open={expanded || undefined} />
+        <time className="work-row-right">{formatClockTime(timing.start)}</time>
       </button>
       <Disclosure open={expanded}>
-        <div className="work-body">
-          <div className="work-summary">
-            <Hammer className="work-icon" />
-            <span>{summaryText}</span>
-          </div>
-          <div className="work-steps">
-            {events.map((e) => (
-              <WorkStepRow key={e.id} event={e} />
-            ))}
-          </div>
-        </div>
+        <div className="work-body">{children}</div>
       </Disclosure>
     </div>
   );
-};
+}
 const Message = React.memo(function Message({
   event: e,
   onZoomImage,
@@ -843,6 +851,9 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
     }
     return map;
   }, [events]);
+  const renderMessage = (event: ThreadEvent) => (
+    <Message key={event.id} event={event} onZoomImage={openZoom} secretStatusById={secretStatusById} />
+  );
   const blocks = useMemo(() => timelineBlocks(events, isThreadRunning), [events, isThreadRunning]);
   return (
     <div className="history">
@@ -871,22 +882,15 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
       >
         <div className="stream">
           {loading && !events.length && <div className="turn-notice"><RefreshCw className="motion-safe:animate-spin" size={14} />載入中</div>}
-          {blocks.map((b) =>
-            b.type === "work" ? (
-              <WorkGroup
-                key={b.events[0].id}
-                events={b.events}
-                timing={b.timing}
-              />
-            ) : (
-              <Message
-                event={b.event}
-                key={b.event.id}
-                onZoomImage={openZoom}
-                secretStatusById={secretStatusById}
-              />
-            ),
-          )}
+          {blocks.map((block) => {
+            if (block.type === "event") return renderMessage(block.event);
+            const items = block.items.map((item) => item.type === "batch"
+              ? <WorkBatch key={item.events[0].id} events={item.events} />
+              : renderMessage(item.event));
+            return block.timing
+              ? <WorkGroup key={block.id} timing={block.timing}>{items}</WorkGroup>
+              : <React.Fragment key={block.id}>{items}</React.Fragment>;
+          })}
         </div>
       </div>
       {away && <button type="button" className="jump-latest" title="回到最新訊息" aria-label="回到最新訊息"

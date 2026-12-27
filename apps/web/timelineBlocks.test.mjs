@@ -11,9 +11,25 @@ test("streaming pauses timing and further tools resume the same turn", () => {
   const work = [...progress, event("tool_call", "5"), event("tool_call", "6")];
   const blocks = timelineBlocks(work, true);
   assert.equal(blocks[1].timing.live, true);
+  assert.equal(blocks.length, 2);
+  assert.deepEqual(blocks[1].items, [
+    { type: "batch", events: start.slice(1) },
+    { type: "event", event: progress[2] },
+    { type: "batch", events: work.slice(3) },
+  ]);
+  const reply = event("assistant_delta", "10");
+  const result = timelineBlocks([...work, reply], true);
+  assert.equal(result[1].timing.end, "10");
+  assert.deepEqual(result[2], { type: "event", event: reply });
+});
+
+test("approval stays visible and a new prompt starts its own group", () => {
+  const approval = event("approval_request", "2");
+  const blocks = timelineBlocks([...start, approval, event("tool_call", "3"), ...start], true);
+  assert.equal(blocks[2].event, approval);
   assert.equal(blocks[3].timing, undefined);
-  assert.deepEqual(blocks[3].events, work.slice(3));
-  assert.equal(timelineBlocks([...work, event("assistant_delta", "10")], true)[1].timing.end, "10");
+  assert.equal(blocks[1].timing.live, false);
+  assert.equal(blocks[5].timing.live, true);
 });
 
 test("completed output and later status retain the first chunk time", () => {
