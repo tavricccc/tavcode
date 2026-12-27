@@ -288,7 +288,13 @@ export class UsageProbeService {
     return this.store.listUsageSnapshots();
   }
 
-  async refreshAll(): Promise<ProviderUsageSnapshot[]> {
+  private refreshing?: Promise<ProviderUsageSnapshot[]>;
+
+  refreshAll(): Promise<ProviderUsageSnapshot[]> {
+    return this.refreshing ??= this.probeAll().finally(() => { this.refreshing = undefined; });
+  }
+
+  private async probeAll(): Promise<ProviderUsageSnapshot[]> {
     const envId = this.store.getEnvironmentId();
     const envName = this.store.getAppSettings().environmentName;
     const targets = this.instances.list().filter((inst) => inst.enabled && inst.showInUsage);
@@ -299,6 +305,8 @@ export class UsageProbeService {
     let instancesChanged = false;
     for (const outcome of rawOutcomes) {
       const rawSnap = outcome.snapshot;
+      const existing = this.store.getProviderInstance(rawSnap.providerInstanceId);
+      if (!existing?.enabled || !existing.showInUsage) continue;
       const prev = previousById.get(rawSnap.providerInstanceId);
       const snap: ProviderUsageSnapshot =
         !rawSnap.available &&
@@ -322,32 +330,29 @@ export class UsageProbeService {
           : snap.reason === "not_signed_in"
             ? false
             : undefined;
-      const existing = this.store.getProviderInstance(snap.providerInstanceId);
-      if (existing) {
-        const patch: {
-          signedIn?: boolean;
-          accountEmail?: string | null;
-          planLabel?: string | null;
-        } = {};
-        if (nextSignedIn !== undefined && existing.signedIn !== nextSignedIn) {
-          patch.signedIn = nextSignedIn;
+      const patch: {
+        signedIn?: boolean;
+        accountEmail?: string | null;
+        planLabel?: string | null;
+      } = {};
+      if (nextSignedIn !== undefined && existing.signedIn !== nextSignedIn) {
+        patch.signedIn = nextSignedIn;
+      }
+      if (outcome.accountEmail !== undefined) {
+        const nextEmail = outcome.accountEmail || null;
+        if ((existing.accountEmail ?? null) !== nextEmail) {
+          patch.accountEmail = nextEmail;
         }
-        if (outcome.accountEmail !== undefined) {
-          const nextEmail = outcome.accountEmail || null;
-          if ((existing.accountEmail ?? null) !== nextEmail) {
-            patch.accountEmail = nextEmail;
-          }
+      }
+      if (outcome.planLabel !== undefined) {
+        const nextPlan = outcome.planLabel || null;
+        if ((existing.planLabel ?? null) !== nextPlan) {
+          patch.planLabel = nextPlan;
         }
-        if (outcome.planLabel !== undefined) {
-          const nextPlan = outcome.planLabel || null;
-          if ((existing.planLabel ?? null) !== nextPlan) {
-            patch.planLabel = nextPlan;
-          }
-        }
-        if (Object.keys(patch).length > 0) {
-          this.store.updateProviderInstance(snap.providerInstanceId, patch);
-          instancesChanged = true;
-        }
+      }
+      if (Object.keys(patch).length > 0) {
+        this.store.updateProviderInstance(snap.providerInstanceId, patch);
+        instancesChanged = true;
       }
     }
     if (instancesChanged) {

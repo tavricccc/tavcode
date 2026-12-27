@@ -54,6 +54,31 @@ describe("Auth & Peers", () => {
     }
   });
 
+  it("coalesces concurrent health probes and never restores an unlinked peer", async t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tavcode-peer-test-"));
+    const store = new DaemonStore(path.join(dir, "peer.db"));
+    t.after(() => {
+      store.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    const peers = new PeerManager(store, new TunnelManager(store));
+    const url = "http://test.invalid";
+    const peer = store.upsertPeer({ id: "device", name: "test", urls: [url], activeUrl: url });
+    const gate = Promise.withResolvers<Response>();
+    const probe = t.mock.method(globalThis, "fetch", () => gate.promise);
+    const one = peers.racePeerHealth(peer);
+    const two = peers.racePeerHealth(peer);
+    peers.deletePeer(peer.id);
+    gate.resolve(Response.json({ environmentId: peer.id }));
+    assert.deepEqual(await Promise.all([one, two]), [null, null]);
+    assert.equal(probe.mock.callCount(), 1);
+    assert.equal(store.getPeer(peer.id), null);
+
+    const other = store.upsertPeer({ id: "other", name: "other", urls: [url], activeUrl: url });
+    assert.equal((await peers.racePeerHealth(other))?.activeUrl, null);
+    assert.equal(store.getPeer(other.id)?.status, "offline");
+  });
+
   it("generates single-use pairing codes and races candidate URLs", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tavcode-peer-test-"));
     const store = new DaemonStore(path.join(dir, "peer.db"));

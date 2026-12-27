@@ -218,9 +218,9 @@ export class DaemonServer {
       this.peerHealthTimer = setInterval(() => {
         const stored = this.store.listPeers();
         if (stored.length === 0) return;
-        void Promise.all(stored.map((p) => this.peers.racePeerHealth(p))).then((updated) => {
-          this.broadcast({ type: "peers_updated", peers: updated });
-        });
+        void Promise.all(stored.map(p => this.peers.racePeerHealth(p))).then(() => {
+          if (this.peerHealthTimer) this.broadcast({ type: "peers_updated", peers: this.peers.listPeers() });
+        }).catch(error => console.warn("裝置狀態更新失敗", error));
       }, 30_000);
       this.peerHealthTimer.unref();
     }

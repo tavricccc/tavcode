@@ -216,41 +216,39 @@ export class PeerManager {
     return this.stripToken(stored);
   }
 
-  async racePeerHealth(peer: StoredPeer): Promise<EnvironmentPeer> {
-    if (peer.urls.length === 0) {
-      const updated = this.store.upsertPeer({ ...peer, status: "offline", activeUrl: null });
-      return this.stripToken(updated);
-    }
+  private readonly healthChecks = new Map<string, Promise<EnvironmentPeer | null>>();
 
-    try {
-      const winner = await this.raceUrls<{ url: string; version: string | null }>(
-        peer.urls,
-        async (url, signal) => {
-          const res = await fetch(`${url}/api/health`, { signal });
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const data = (await res.json()) as { environmentId?: string; version?: string };
-          if (data.environmentId && data.environmentId !== peer.id) {
-            throw new Error("Environment ID mismatch");
-          }
-          return { url, version: data.version ?? null };
-        },
-        4000,
-      );
-      const updated = this.store.upsertPeer({
-        ...peer,
-        activeUrl: winner.url,
-        status: "online",
-        version: winner.version ?? peer.version,
-        lastSeenAt: new Date().toISOString(),
-      });
-      return this.stripToken(updated);
-    } catch {
-      const updated = this.store.upsertPeer({
-        ...peer,
-        status: "offline",
-      });
-      return this.stripToken(updated);
+  racePeerHealth(peer: StoredPeer): Promise<EnvironmentPeer | null> {
+    const pending = this.healthChecks.get(peer.id);
+    if (pending) return pending;
+    const check = this.checkPeer(peer).finally(() => this.healthChecks.delete(peer.id));
+    this.healthChecks.set(peer.id, check);
+    return check;
+  }
+
+  private async checkPeer(peer: StoredPeer): Promise<EnvironmentPeer | null> {
+    const winner = await this.raceUrls(peer.urls, async (url, signal) => {
+      const res = await fetch(`${url}/api/health`, { signal, redirect: "error" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json()) as { environmentId?: string; version?: string };
+      if (data.environmentId !== peer.id) throw new Error("Environment ID mismatch");
+      return { url, version: data.version };
+    }, 4000).catch(() => null);
+
+    // A health probe must not undo unlinking or overwrite a newer pairing.
+    const current = this.store.getPeer(peer.id);
+    if (!current) return null;
+    if (current.token !== peer.token || JSON.stringify(current.urls) !== JSON.stringify(peer.urls)) {
+      return this.stripToken(current);
     }
+    if (!winner && current.status === "offline" && !current.activeUrl) return this.stripToken(current);
+    return this.stripToken(this.store.upsertPeer({
+      ...current,
+      activeUrl: winner?.url ?? null,
+      status: winner ? "online" : "offline",
+      version: winner?.version ?? current.version,
+      lastSeenAt: winner ? new Date().toISOString() : current.lastSeenAt,
+    }));
   }
 
   async forwardMcpToolCall(
@@ -262,11 +260,9 @@ export class PeerManager {
     if (!peer) {
       throw new Error(`Remote peer "${environmentIdOrName}" not found`);
     }
-    const baseUrl =
-      peer.activeUrl ||
-      (await this.racePeerHealth(peer)).activeUrl ||
-      peer.urls[0];
-    if (!baseUrl) {
+    const baseUrl = peer.status === "online" && peer.activeUrl
+      ? peer.activeUrl : (await this.racePeerHealth(peer))?.activeUrl;
+    if (!baseUrl || this.store.getPeer(peer.id)?.token !== peer.token) {
       throw new Error(`No reachable URL for peer "${peer.name}"`);
     }
 

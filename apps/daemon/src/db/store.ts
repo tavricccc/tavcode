@@ -1526,7 +1526,7 @@ export class DaemonStore {
         peer.name,
         peer.isLocal ? 1 : 0,
         JSON.stringify(peer.urls),
-        peer.activeUrl ?? existing?.activeUrl ?? null,
+        peer.activeUrl === undefined ? (existing?.activeUrl ?? null) : peer.activeUrl,
         peer.status ?? existing?.status ?? "offline",
         peer.version ?? existing?.version ?? null,
         peer.lastSeenAt ?? existing?.lastSeenAt ?? null,
