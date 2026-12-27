@@ -91,9 +91,9 @@
   height: 34px;
   padding: 0 14px 0 12px;
   border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
-  background: var(--accent-surface);
-  color: var(--accent-surface-foreground);
+  border: 1px solid var(--border);
+  background: var(--surface-overlay);
+  color: var(--text);
   font-size: 13px;
   font-weight: 550;
   box-shadow:
@@ -103,15 +103,16 @@
   transform-origin: center bottom;
   animation: md-menu 0.2s var(--md-fast) both;
   transition:
-    filter 0.14s var(--md-effects),
+    background-color 0.14s var(--md-effects),
+    border-color 0.14s var(--md-effects),
+    color 0.14s var(--md-effects),
     transform 0.18s var(--md-fast);
 }
 @media (hover: hover) and (pointer: fine) {
   .quote-selection:hover {
-    filter: brightness(0.96);
-  }
-  .dark .quote-selection:hover {
-    filter: brightness(1.08);
+    background: var(--accent-surface);
+    color: var(--accent-surface-foreground);
+    border-color: color-mix(in srgb, var(--accent) 24%, transparent);
   }
 }
 .quote-selection:active {
@@ -1507,18 +1508,21 @@ summary::-webkit-details-marker { display: none; }
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 30px;
-  padding: 4px 8px;
-  border-radius: 11px;
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 12px;
   text-align: left;
   font-size: 13px;
   color: var(--text);
   transition: background-color 0.14s var(--md-effects);
 }
+.subagent-row .provider:has(b) {
+  margin-right: 14px;
+}
 .subagent-row-standalone {
   margin: 6px 0;
-  padding: 6px 10px;
-  border-radius: 14px;
+  padding: 6px 12px;
+  border-radius: 16px;
   background: var(--muted);
 }
 @media (hover: hover) and (pointer: fine) {

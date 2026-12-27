@@ -441,16 +441,16 @@
   flex-direction: column;
   justify-content: center;
   align-items: stretch;
-  gap: 3px;
+  gap: 2px;
   text-align: left;
   width: calc(100% - 16px);
-  min-height: 76px;
+  min-height: 74px;
   margin: 0 8px 4px;
   border-radius: 22px;
-  padding: 9px 12px;
+  padding: 8px 12px;
   color: var(--sidebar-muted-foreground);
   content-visibility: auto;
-  contain-intrinsic-size: 76px;
+  contain-intrinsic-size: 74px;
 }
 @media (hover: hover) and (pointer: fine) {
   [data-thread-item]:hover {
@@ -466,13 +466,14 @@
   align-items: center;
   gap: 6px;
   font-size: 12px;
-  min-height: 20px;
+  height: 18px;
+  line-height: 18px;
   white-space: nowrap;
 }
 [data-thread-item] strong {
   font-size: 14px;
-  line-height: 1.42;
-  margin-top: 1px;
+  line-height: 20px;
+  margin: 0;
   color: inherit;
 }
 [data-thread-item] svg {
@@ -554,6 +555,7 @@
   left: 68%;
   bottom: -4px;
   line-height: 12px;
+  white-space: nowrap;
   background: var(--secondary);
   color: var(--text);
   border-radius: 4px;
@@ -659,6 +661,79 @@
   grid-template-columns: 1fr 1fr;
   gap: 5px;
   font-size: 12px;
+}
+.context .context-section-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+  height: auto;
+}
+.context .context-collapse-btn {
+  flex: 1;
+  min-width: 0;
+}
+.context .context-icon-btn {
+  width: 30px;
+  min-width: 30px;
+  height: 30px;
+  padding: 0;
+  justify-content: center;
+  border-radius: 999px;
+  color: var(--text-muted);
+}
+.context .context-chevron {
+  width: 14px;
+  height: 14px;
+  opacity: 0.65;
+  transform: rotate(-90deg);
+  transition: transform 0.22s var(--ios-spring);
+}
+.context .context-chevron[data-open] {
+  transform: rotate(0deg);
+}
+.context .context-subagents {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 2px;
+}
+.context .context-subagent-row {
+  height: 32px;
+  padding: 0 10px;
+  gap: 8px;
+}
+.context .context-subagent-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+.context .context-subagent-icon .provider:has(b) {
+  margin-right: 14px;
+}
+.context .context-subagent-icon::after {
+  content: "";
+  position: absolute;
+  top: -3px;
+  left: 11px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--success);
+  box-shadow: 0 0 0 1.5px var(--muted);
+}
+.context .context-subagent-icon[data-status="running"]::after {
+  background: var(--accent);
+}
+.context .context-subagent-icon[data-status="needs_approval"]::after {
+  background: var(--warning);
+}
+.context .context-subagent-icon[data-status="error"]::after {
+  background: var(--error);
+}
+.context .context-subagent-icon[data-status="stopped"]::after {
+  background: var(--text-muted);
 }
 .mini-limits button {
   justify-content: space-between;
@@ -989,6 +1064,53 @@
   background: color-mix(in srgb, var(--text) 14%, transparent);
   color: var(--text-muted);
   opacity: 1;
+}
+.desk .controls .send[data-stop-button] {
+  position: relative;
+  background: transparent;
+  clip-path: none;
+  overflow: visible;
+}
+.desk .controls .send[data-stop-button]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--accent);
+  clip-path: polygon(
+    99% 50%, 98.52% 53.05%, 97.24% 55.97%, 95.56% 58.69%, 93.96% 61.29%, 92.80% 63.91%, 92.20% 66.71%, 91.97% 69.75%,
+    91.73% 72.94%, 91.05% 76.05%, 89.64% 78.80%, 87.46% 80.99%, 84.71% 82.60%, 81.75% 83.81%, 78.93% 84.97%, 76.45% 86.41%,
+    74.32% 88.32%, 72.34% 90.64%, 70.27% 93.09%, 67.90% 95.20%, 65.14% 96.60%, 62.09% 97.09%, 58.92% 96.77%, 55.81% 96.02%,
+    52.85% 95.29%, 50% 95%, 47.15% 95.29%, 44.19% 96.02%, 41.08% 96.77%, 37.91% 97.09%, 34.86% 96.60%, 32.10% 95.20%,
+    29.73% 93.09%, 27.66% 90.64%, 25.68% 88.32%, 23.55% 86.41%, 21.07% 84.97%, 18.25% 83.81%, 15.29% 82.60%, 12.54% 80.99%,
+    10.36% 78.80%, 8.95% 76.05%, 8.27% 72.94%, 8.03% 69.75%, 7.80% 66.71%, 7.20% 63.91%, 6.04% 61.29%, 4.44% 58.69%,
+    2.76% 55.97%, 1.48% 53.05%, 1% 50%, 1.48% 46.95%, 2.76% 44.03%, 4.44% 41.31%, 6.04% 38.71%, 7.20% 36.09%,
+    7.80% 33.29%, 8.03% 30.25%, 8.27% 27.06%, 8.95% 23.95%, 10.36% 21.20%, 12.54% 19.01%, 15.29% 17.40%, 18.25% 16.19%,
+    21.07% 15.03%, 23.55% 13.59%, 25.68% 11.68%, 27.66% 9.36%, 29.73% 6.91%, 32.10% 4.80%, 34.86% 3.40%, 37.91% 2.91%,
+    41.08% 3.23%, 44.19% 3.98%, 47.15% 4.71%, 50% 5%, 52.85% 4.71%, 55.81% 3.98%, 58.92% 3.23%, 62.09% 2.91%,
+    65.14% 3.40%, 67.90% 4.80%, 70.27% 6.91%, 72.34% 9.36%, 74.32% 11.68%, 76.45% 13.59%, 78.93% 15.03%, 81.75% 16.19%,
+    84.71% 17.40%, 87.46% 19.01%, 89.64% 21.20%, 91.05% 23.95%, 91.73% 27.06%, 91.97% 30.25%, 92.20% 33.29%, 92.80% 36.09%,
+    93.96% 38.71%, 95.56% 41.31%, 97.24% 44.03%, 98.52% 46.95%
+  );
+  animation: md-stop-spin 5.5s linear infinite;
+}
+.desk .controls .send[data-stop-button]:has(+ .send)::before {
+  background: var(--error);
+}
+.desk .controls .send[data-stop-button]:has(+ .send) {
+  color: #ffffff;
+}
+.desk .controls .send[data-stop-button] svg {
+  position: relative;
+  z-index: 1;
+}
+@keyframes md-stop-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .desk .controls .send[data-stop-button]::before {
+    animation: none;
+  }
 }
 .send svg {
   stroke-width: 2.6;

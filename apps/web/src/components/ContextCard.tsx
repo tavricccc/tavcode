@@ -1,9 +1,22 @@
 import { backgroundTasks } from "../lib/backgroundTasks";
 import type { Thread } from "@tavcode/shared";
-import { Activity, Bot, ChevronRight, Code, FileDiff, Folder, GitBranch, Server } from "lucide-react";
+import { Activity, Bot, ChevronDown, ChevronRight, Code, FileDiff, Folder, GitBranch, PanelRight, Server } from "lucide-react";
+import { useState } from "react";
 import { formatCompactCount as count, editorDisplayName } from "../lib/format";
 import { appActions as act, useAppStore } from "../store/useAppStore";
-import { DriverIcon } from "./ProviderIcons";
+import { Disclosure } from "./Disclosure";
+import { Md3eLoader } from "./Md3eLoader";
+import { DriverIcon, ProviderBadgeIcon } from "./ProviderIcons";
+
+function formatShortDuration(ms: number): string {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  if (sec < 1) return "<1s";
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return s ? `${m}m ${s}s` : `${m}m`;
+}
+
 export function ContextCard({
   thread: t,
   onClose,
@@ -14,13 +27,28 @@ export function ContextCard({
   exiting?: boolean;
 }) {
   const { eventsByThread, threads, usage, settings, localEnvironment } = useAppStore();
+  const [subagentsOpen, setSubagentsOpen] = useState(true);
+  const [limitsOpen, setLimitsOpen] = useState(true);
+
   const children = threads.filter((x) => x.parentThreadId === t.id);
+  const parentEvents = eventsByThread[t.id] ?? [];
   const windows = usage.find(
     (x) => x.providerInstanceId === t.providerInstanceId && x.environmentId === t.environmentId,
   )?.windows;
   const dir = t.worktreePath || t.cwd;
   const desktop = localEnvironment?.id === t.environmentId ? window.tavcodeDesktop : null;
   const fail = (e: Error) => act.toast(e.message, "error");
+
+  const durationForChild = (childId: string): number | undefined => {
+    for (let i = parentEvents.length - 1; i >= 0; i -= 1) {
+      const e = parentEvents[i];
+      if (e.kind === "subagent_completed" && e.payload.childThreadId === childId && typeof e.payload.durationMs === "number") {
+        return e.payload.durationMs;
+      }
+    }
+    return undefined;
+  };
+
   return (
     <aside
       data-thread-details-card=""
@@ -36,7 +64,7 @@ export function ContextCard({
           title={dir}
         >
           <Server />
-          {t.environmentName}
+          <span className="truncate">{t.environmentName}</span>
           <Folder className="ml-auto" />
         </button>
         {desktop && (
@@ -50,7 +78,8 @@ export function ContextCard({
                 desktop.openExternalEditor(dir, settings.defaultEditor.replace(/^vscode/, "code")).catch(fail)
               }
             >
-              <Code />以 {editorDisplayName(settings.defaultEditor)} 開啟
+              <Code />
+              <span className="truncate">以 {editorDisplayName(settings.defaultEditor)} 開啟</span>
             </button>
           </>
         )}
@@ -68,93 +97,138 @@ export function ContextCard({
             }}
           >
             <FileDiff />
-            變更<span className="ml-auto plus">+{count(t.diffAdded)}</span>
+            <span>變更</span>
+            <span className="ml-auto plus">+{count(t.diffAdded)}</span>
             <span className="minus">−{count(t.diffRemoved)}</span>
           </button>
         </section>
       )}
       <section>
         <button onClick={() => { onClose?.(); act.openSurface("tasks"); }}>
-          <Activity />背景作業
-          <span className="ml-auto">{backgroundTasks(eventsByThread[t.id] ?? []).filter(task => task.active).length}</span>
+          <Activity />
+          <span>背景作業</span>
+          <span className="ml-auto tabular-nums" style={{ color: "var(--text-muted)" }}>
+            {backgroundTasks(parentEvents).filter((task) => task.active).length}
+          </span>
           <ChevronRight />
         </button>
       </section>
       {children.length > 0 && (
         <section>
-          <button
-            onClick={() => {
-              onClose?.();
-              act.openSurface("subagents");
-            }}
-          >
-            <Bot />
-            子代理 · {children.length}
-            <ChevronRight className="ml-auto" />
-          </button>
-          {children
-            .filter((x) => x.status === "running")
-            .slice(0, 3)
-            .map((x) => (
-              <button
-                key={x.id}
-                onClick={() => {
-                  onClose?.();
-                  act.openSubagentTab(x);
-                }}
-              >
-                <DriverIcon driver={x.providerDriver} />
-                <span className="truncate">{x.title}</span>
-              </button>
-            ))}
+          <div className="context-section-head">
+            <button
+              type="button"
+              className="context-collapse-btn"
+              aria-expanded={subagentsOpen}
+              onClick={() => setSubagentsOpen((v) => !v)}
+            >
+              <Bot />
+              <span>子代理</span>
+              <span className="ml-auto tabular-nums" style={{ color: "var(--text-muted)" }}>
+                {children.length}
+              </span>
+              <ChevronDown className="context-chevron" data-open={subagentsOpen || undefined} />
+            </button>
+            <button
+              type="button"
+              className="context-icon-btn"
+              title="在右側開啟子代理面板"
+              onClick={() => {
+                onClose?.();
+                act.openSurface("subagents");
+              }}
+            >
+              <PanelRight />
+            </button>
+          </div>
+          <Disclosure open={subagentsOpen}>
+            <div className="context-subagents">
+              {children.map((x) => {
+                const dur = durationForChild(x.id);
+                return (
+                  <button
+                    key={x.id}
+                    type="button"
+                    className="context-subagent-row"
+                    onClick={() => {
+                      onClose?.();
+                      act.openSubagentTab(x);
+                    }}
+                  >
+                    <span className="context-subagent-icon" data-status={x.status}>
+                      <ProviderBadgeIcon driver={x.providerDriver} badge={x.providerBadge} size={15} />
+                    </span>
+                    <span className="truncate">{x.title}</span>
+                    <span className="ml-auto tabular-nums text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                      {x.status === "running" ? (
+                        <Md3eLoader size={12} />
+                      ) : dur != null ? (
+                        formatShortDuration(dur)
+                      ) : null}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </Disclosure>
         </section>
       )}
       <section>
-        <button
-          onClick={() => {
-            onClose?.();
-            act.openUsage();
-          }}
-        >
-          <DriverIcon driver={t.providerDriver} />
-          {t.providerInstanceName}
-          <ChevronRight className="ml-auto" />
-        </button>
+        <div className="context-section-head">
+          <button
+            type="button"
+            className="context-collapse-btn"
+            aria-expanded={limitsOpen}
+            onClick={() => (windows?.length ? setLimitsOpen((v) => !v) : (onClose?.(), act.openUsage()))}
+          >
+            <DriverIcon driver={t.providerDriver} />
+            <span className="truncate">{t.providerInstanceName}</span>
+            {windows?.length ? (
+              <ChevronDown className="context-chevron ml-auto" data-open={limitsOpen || undefined} />
+            ) : (
+              <ChevronRight className="ml-auto" />
+            )}
+          </button>
+        </div>
         {windows?.length ? (
-          <div className="mini-limits">
-            {windows.map((x) => (
-              <button
-                title={x.label}
-                onClick={() => {
-                  onClose?.();
-                  act.openUsage();
-                }}
-                key={x.id}
-                style={{
-                  background:
-                    "linear-gradient(to right,color-mix(in srgb,var(--accent) 26%,var(--muted)) " +
-                    (100 - x.usedPercent) +
-                    "%,var(--secondary) 0)",
-                }}
-              >
-                <span className="truncate">
-                  {x.label
-                    .replace(/session/i, "單次時段")
-                    .replace("weekly", "每週")
-                    .replace("5h", "5 小時")}
-                </span>
-                {Math.round(100 - x.usedPercent)}%
-              </button>
-            ))}
-          </div>
+          <Disclosure open={limitsOpen}>
+            <div className="mini-limits">
+              {windows.map((x) => (
+                <button
+                  title={x.label}
+                  onClick={() => {
+                    onClose?.();
+                    act.openUsage();
+                  }}
+                  key={x.id}
+                  style={{
+                    background:
+                      "linear-gradient(to right,color-mix(in srgb,var(--accent) 26%,var(--muted)) " +
+                      (100 - x.usedPercent) +
+                      "%,var(--secondary) 0)",
+                  }}
+                >
+                  <span className="truncate">
+                    {x.label
+                      .replace(/session/i, "單次時段")
+                      .replace("weekly", "每週")
+                      .replace("5h", "5 小時")}
+                  </span>
+                  {Math.round(100 - x.usedPercent)}%
+                </button>
+              ))}
+            </div>
+          </Disclosure>
         ) : null}
       </section>
       {(t.contextUsed >= 0 || t.contextMax > 0) && (
         <section>
           <div>
-            上下文
+            <span>上下文</span>
             {t.contextUsed >= 0 && t.contextMax > 0 && <meter value={t.contextUsed} max={t.contextMax} />}
-            {t.contextUsed >= 0 ? count(t.contextUsed) : "—"} / {t.contextMax > 0 ? count(t.contextMax) : "—"}
+            <span className="tabular-nums text-[12px]" style={{ color: "var(--text-muted)" }}>
+              {t.contextUsed >= 0 ? count(t.contextUsed) : "—"} / {t.contextMax > 0 ? count(t.contextMax) : "—"}
+            </span>
           </div>
         </section>
       )}
