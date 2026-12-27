@@ -1,45 +1,67 @@
-.turn-notice, .turn-limit summary {
+.turn-notice {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  font-weight: 500;
-}
-.turn-notice {
-  margin: 14px 0;
-  width: 100%;
+  gap: 8px;
+  width: fit-content;
+  max-width: 100%;
+  margin: 12px 0;
+  padding: 8px 14px;
+  border-radius: 18px;
   color: var(--text-muted);
+  background: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
 }
 .turn-notice svg { flex: none; }
-.turn-notice + .turn-notice { margin-top: -2px; }
-.turn-notice::after {
-  content: "";
-  flex: 1;
-  margin-left: 6px;
-  border-top: 1px solid var(--border);
-}
-.turn-limit {
+.turn-notice + .turn-notice { margin-top: -4px; }
+.turn-alert {
+  --tone: var(--warning);
   margin: 14px 0;
-  padding: 11px 15px;
-  border-radius: 18px;
-  background: color-mix(in srgb, var(--warning) 12%, transparent);
+  border-radius: 24px;
+  background: color-mix(in srgb, var(--tone) 8%, var(--muted));
+  color: var(--text);
 }
-.turn-limit summary { cursor: pointer; color: var(--warning); list-style: none; }
-.turn-error { background: color-mix(in srgb, var(--error) 10%, transparent); }
-.turn-error summary { color: var(--error); }
-.turn-limit summary::after {
-  content: "";
+.turn-alert[data-tone="error"] { --tone: var(--error); }
+.turn-alert button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 11px;
+  padding: 10px 16px 10px 10px;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+  border-radius: inherit;
+  transition: background-color 140ms var(--md-effects);
+}
+.turn-alert button span {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--tone) 17%, var(--canvas));
+  color: color-mix(in srgb, var(--tone) 60%, var(--text));
+}
+.turn-alert button > svg {
   margin-left: auto;
-  width: 14px;
-  height: 14px;
-  flex: none;
-  background: currentColor;
-  opacity: 0.7;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 18 6-6-6-6'/%3E%3C/svg%3E") center / contain no-repeat;
-  transition: transform 0.22s var(--ios-spring);
+  color: var(--text-muted);
+  transition: transform 200ms var(--md-effects);
 }
-.turn-limit[open] summary::after { transform: rotate(90deg); }
-.turn-limit p { margin: 8px 0 0 21px; font-size: 12.5px; line-height: 1.6; overflow-wrap: anywhere; }
+.turn-alert button[aria-expanded="true"] > svg { transform: rotate(180deg); }
+.turn-alert button:active { background: color-mix(in srgb, var(--tone) 12%, transparent); }
+@media (hover: hover) {
+  .turn-alert button:hover { background: color-mix(in srgb, var(--tone) 7%, transparent); }
+}
+.turn-alert p {
+  margin: 0;
+  padding: 0 20px 16px;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
 .bubble[data-waiting] { opacity: .55; }
 .jump-latest {
   position: absolute;
@@ -390,7 +412,7 @@
   cursor: pointer;
   padding: 5px 0;
 }
-/* Compact collapsible turn work log (Worked for Xs / Working for Xs) */
+/* Compact collapsible turn work log */
 .work-group {
   margin: 14px 0 12px;
   color: var(--text-muted);
@@ -434,9 +456,6 @@
 .work-row.work-summary {
   min-height: 30px;
   padding-inline: 6px;
-}
-.work-toggle:is(:hover, :focus-visible) time {
-  opacity: 0.9;
 }
 .work-steps {
   --step-height: 30px;
@@ -502,6 +521,8 @@
   height: 13px;
 }
 @media (hover: none), (pointer: coarse) {
+  .work-steps { --step-height: 42px; }
+  .work-toggle, .work-row.work-summary { min-height: 42px; }
   .work-row-right {
     opacity: 0.7;
   }

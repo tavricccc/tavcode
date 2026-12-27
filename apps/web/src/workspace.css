@@ -2939,6 +2939,19 @@ kbd {
 .bubble-withdraw-btn:active {
   transform: scale(0.96);
 }
+@media (max-width: 899px) {
+  .ar-head {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .ar-pulse { display: none; }
+  .ar-title-wrap { grid-column: 2 / -1; }
+  .ar-timer { grid-column: 1 / 3; justify-self: start; }
+  .ar-btn, .ar-item-edit, .ar-item-del, .bubble-withdraw-btn { height: 38px; }
+  .ar-btn-ghost, .ar-item-edit, .ar-item-del { width: 38px; }
+  .ar-item { padding: 3px 5px 3px 11px; align-items: center; }
+  .ar-item-actions svg, .ar-btn-ghost svg { width: 16px; height: 16px; }
+}
 .ar-quota-hint {
   display: flex;
   align-items: center;

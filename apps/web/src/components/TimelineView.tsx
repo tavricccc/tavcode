@@ -584,7 +584,6 @@ function WorkStepRow({ event: e }: { event: ThreadEvent }) {
           <Brain className="work-icon" />
           <span className="truncate">{firstLine}</span>
           <span className="work-row-right" data-open={open || undefined}>
-            <time>{formatClockTime(e.createdAt)}</time>
             <ChevronRight className="work-chevron" data-open={open || undefined} />
           </span>
         </button>
@@ -633,7 +632,6 @@ function WorkStepRow({ event: e }: { event: ThreadEvent }) {
         {meta.failed && <AlertCircle className="work-icon minus" />}
         {hasDetails && (
           <span className="work-row-right" data-open={open || undefined}>
-            <time>{formatClockTime(e.createdAt)}</time>
             <ChevronRight className="work-chevron" data-open={open || undefined} />
           </span>
         )}
@@ -678,24 +676,12 @@ function WorkBatch({ events }: { events: ThreadEvent[] }) {
   );
 }
 
-function WorkGroup({ timing, active, children }: {
+function WorkGroup({ active, children }: {
   active: boolean;
-  timing: { start: string; end: string; live: boolean };
   children: React.ReactNode;
 }) {
-  const { live } = timing;
   const [expanded, setExpanded] = useState(active);
   useEffect(() => setExpanded(active), [active]);
-  const [now, setNow] = useState(Date.now);
-
-  useEffect(() => {
-    if (!live) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [live]);
-
-  const heading = (active ? "處理中 " : "已處理 ") +
-    formatElapsed((live ? now : Date.parse(timing.end)) - Date.parse(timing.start));
 
   return (
     <div className="work-group" data-expanded={expanded || undefined}>
@@ -706,9 +692,8 @@ function WorkGroup({ timing, active, children }: {
         onClick={() => setExpanded((v) => !v)}
       >
         {active && <span style={{ color: "var(--accent)" }}><Md3eLoader size={13} /></span>}
-        <span className="truncate">{heading}</span>
+        <span className="truncate">{active ? "處理中" : "已處理"}</span>
         <ChevronRight className="work-chevron" data-open={expanded || undefined} />
-        <time className="work-row-right">{formatClockTime(timing.start)}</time>
       </button>
       <Disclosure open={expanded}>
         <div className="work-body">{children}</div>
@@ -835,19 +820,36 @@ function SubagentRow({
   );
 }
 
+function TurnAlert({ title, detail, limit }: { title: string; detail: string; limit: boolean }) {
+  const [open, setOpen] = useState(false);
+  const Icon = limit ? Gauge : AlertCircle;
+  return (
+    <div className="turn-alert" data-tone={limit ? "limit" : "error"}>
+      <button type="button" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+        <span><Icon size={18} /></span>
+        {title}
+        <ChevronDown size={17} />
+      </button>
+      <Disclosure open={open}>
+        <p>{detail}</p>
+      </Disclosure>
+    </div>
+  );
+}
+
 const Message = React.memo(function Message({
   event: e,
   final,
   onZoomImage,
-  secretStatusById,
-  latestSubagentOutcomeById,
+  secretStatus,
+  latestSubagentOutcome,
   inWorkGroup,
 }: {
   event: ThreadEvent;
   final?: boolean;
   onZoomImage: (src: string, alt: string) => void;
-  secretStatusById: Map<string, string>;
-  latestSubagentOutcomeById: Map<string, ThreadEvent>;
+  secretStatus?: string;
+  latestSubagentOutcome?: ThreadEvent;
   inWorkGroup?: boolean;
 }) {
   const p = e.payload,
@@ -915,7 +917,7 @@ const Message = React.memo(function Message({
         <SecretRequestCard
           threadId={e.threadId}
           event={e}
-          resolvedStatus={secretStatusById.get(String(e.payload.requestId ?? e.id))}
+          resolvedStatus={secretStatus}
         />
       );
     case "context_compacted": {
@@ -930,29 +932,29 @@ const Message = React.memo(function Message({
     }
     case "error":
     case "system_notice": {
-      const turnLimit = p.reason === "max_tokens" || p.reason === "max_turn_requests";
-      if (turnLimit || p.reason === "limit_reached" || /limit[_ ](?:reached|exceeded)|(?:rate|usage)[_ ]limit|quota exceeded|已達.{0,8}上限/i.test(text)) {
-        return <details className="turn-limit">
-          <summary><Gauge size={15} />{turnLimit ? "本回合已達上限" : "已達使用上限"}</summary>
-          <p>{turnLimit ? (p.reason === "max_tokens" ? "輸出長度已達上限" : "本回合請求次數已達上限") : text}</p>
-        </details>;
+      if (p.resumeAt && e.kind === "system_notice") {
+        return <div className="turn-notice"><RefreshCw size={14} />{text}</div>;
       }
-      if (e.kind === "error") return (
-        <details className="turn-limit turn-error">
-          <summary><AlertCircle size={15} />執行失敗</summary>
-          <p>{text}</p>
-        </details>
-      );
+      const turnLimit = p.reason === "max_tokens" || p.reason === "max_turn_requests";
+      const limit = turnLimit || p.reason === "limit_reached" ||
+        /limit[_ ](?:reached|exceeded)|(?:rate|usage)[_ ]limit|quota exceeded|resource_exhausted|已達.{0,8}上限/i.test(text);
+      if (limit || e.kind === "error") {
+        const title = turnLimit ? "本回合已達上限" : limit ? "已達使用上限" : "執行失敗";
+        const detail = turnLimit
+          ? (p.reason === "max_tokens" ? "輸出長度已達上限" : "本回合請求次數已達上限")
+          : text;
+        return <TurnAlert title={title} detail={detail} limit={limit} />;
+      }
       const Icon = text.includes("已結案") ? Archive : text.includes("重新開啟") ? ArchiveRestore : Info;
       return <div className="turn-notice"><Icon size={14} />{text}</div>;
     }
     case "status_change":
-      return p.status === "stopped" ? <div className="turn-notice"><CircleStop size={14} />已停止</div> : null;
+      return p.status === "stopped" ? <div className="turn-notice"><CircleStop size={14} />{String(p.reason || "已停止")}</div> : null;
     case "subagent_spawned":
       return (
         <SubagentRow
           event={e}
-          latestOutcome={latestSubagentOutcomeById.get(String(p.childThreadId ?? ""))}
+          latestOutcome={latestSubagentOutcome}
           inWorkGroup={inWorkGroup}
         />
       );
@@ -1024,8 +1026,8 @@ export function TimelineView({
       key={event.id}
       event={event}
       onZoomImage={openZoom}
-      secretStatusById={secretStatusById}
-      latestSubagentOutcomeById={latestSubagentOutcomeById}
+      secretStatus={secretStatusById.get(String(event.payload.requestId ?? event.id))}
+      latestSubagentOutcome={latestSubagentOutcomeById.get(String(event.payload.childThreadId ?? ""))}
       inWorkGroup={inWorkGroup}
     />
   );
@@ -1203,7 +1205,7 @@ export function TimelineView({
               ? <WorkBatch key={item.events[0].id} events={item.events} />
               : renderMessage(item.event, false, true));
             return block.timing
-              ? <WorkGroup key={block.id} timing={block.timing} active={Boolean(block.active)}>{items}</WorkGroup>
+              ? <WorkGroup key={block.id} active={Boolean(block.active)}>{items}</WorkGroup>
               : <React.Fragment key={block.id}>{items}</React.Fragment>;
           })}
         </div>
