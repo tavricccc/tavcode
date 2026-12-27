@@ -32,7 +32,7 @@
    - Pairing code / QR code exchange; peer-to-peer `/mcp` forwarding for cross-machine `thread_read` and `delegate_task`.
    - Responsive PWA for phone access.
 8. **UI & Theme Compatibility**:
-   - Mirrors the user's customized T3 Code 3-pane UI (see reference screenshots in conversation attachments and `C:\Users\tav\projects\t3theme\themes\obsidian-prism.json`).
+   - Mirrors the user's customized T3 Code 3-pane UI.
    - Supports T3 Theme JSON v1 (`colors`, `variants.dark`, `css`) + standard `data-slot` / `data-*` hooks (`[data-workspace-area="conversation"]`, `[data-slot="sidebar-inner"]`, `[data-thread-item]`, `[data-user-message-bubble]`, `[data-slot="composer-shell"]`, `[data-slot="composer-host"]`, `[data-chat-composer-form]`, `[data-thread-details-card]`, `[data-slot="popover-popup"]`, `[data-slot="dialog-popup"]`).
    - Right Surface drawer (v1): `Subagents` (list + live subagent stream tab + direct reply), `Diff` (file list + unified diff viewer), `Files` (directory tree + code/markdown/image preview).
    - One-click Copy Thread ID (`thr_...`) everywhere + `@thread` autocomplete in composer.

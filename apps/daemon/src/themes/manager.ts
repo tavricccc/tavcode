@@ -4,12 +4,10 @@ import type { ThemeJsonV1 } from "@tavcode/shared";
 
 export interface ThemeRecord {
   id: string;
-  source: "user" | "t3theme" | "imported";
+  source: "user" | "external" | "imported";
   filePath: string;
   theme: ThemeJsonV1;
 }
-
-const DEFAULT_T3THEME_DIR = "C:\\Users\\tav\\projects\\t3theme\\themes";
 
 export function isValidThemeJsonV1(value: unknown): value is ThemeJsonV1 {
   if (!value || typeof value !== "object") return false;
@@ -32,15 +30,15 @@ function slugifyThemeId(name: string): string {
 export class ThemeManager {
   constructor(
     private readonly themesDir: string,
-    private readonly extraDirs: string[] = [DEFAULT_T3THEME_DIR],
+    private readonly extraDirs: string[] = [],
   ) {}
 
   list(): ThemeRecord[] {
     const byId = new Map<string, ThemeRecord>();
 
-    // Auto-discover external dirs first (user themes override same id)
+    // Scan explicit extra dirs first (user themes override same id)
     for (const dir of this.extraDirs) {
-      this.scanDir(dir, "t3theme", byId);
+      this.scanDir(dir, "external", byId);
     }
     this.scanDir(this.themesDir, "user", byId);
 
@@ -67,7 +65,7 @@ export class ThemeManager {
     };
   }
 
-  private scanDir(dir: string, source: "user" | "t3theme", target: Map<string, ThemeRecord>): void {
+  private scanDir(dir: string, source: "user" | "external", target: Map<string, ThemeRecord>): void {
     try {
       if (!dir || !fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return;
       const files = fs.readdirSync(dir);

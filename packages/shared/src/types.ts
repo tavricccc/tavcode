@@ -206,7 +206,7 @@ export interface FileEntry {
   size?: number;
 }
 
-/** Compatible with T3 Code Theme JSON v1 (e.g. obsidian-prism.json). */
+/** Compatible with T3 Code Theme JSON v1. */
 export interface ThemeJsonV1 {
   version: 1;
   name: string;

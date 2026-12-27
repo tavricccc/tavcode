@@ -31,17 +31,32 @@ describe("ThemeManager", () => {
     }
   });
 
-  it("auto-discovers external t3theme directory when present", () => {
-    const t3Dir = "C:\\Users\\tav\\projects\\t3theme\\themes";
-    if (!fs.existsSync(t3Dir)) return;
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tavcode-theme-ext-"));
+  it("does not auto-discover external themes by default, and loads explicit extra dirs", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tavcode-theme-user-"));
+    const extraDir = fs.mkdtempSync(path.join(os.tmpdir(), "tavcode-theme-ext-"));
     try {
-      const manager = new ThemeManager(dir, [t3Dir]);
+      const defaultManager = new ThemeManager(dir);
+      assert.deepEqual(defaultManager.list(), []);
+
+      fs.writeFileSync(
+        path.join(extraDir, "custom-extra.json"),
+        JSON.stringify({
+          version: 1,
+          name: "Custom Extra",
+          appearance: "light",
+          colors: { canvas: "#FFFFFF", text: "#111111" },
+        }),
+        "utf8",
+      );
+
+      const manager = new ThemeManager(dir, [extraDir]);
       const themes = manager.list();
-      assert.ok(themes.length >= 1);
-      assert.ok(themes.some((t) => t.id === "obsidian-prism"));
+      assert.equal(themes.length, 1);
+      assert.equal(themes[0].id, "custom-extra");
+      assert.equal(themes[0].source, "external");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(extraDir, { recursive: true, force: true });
     }
   });
 });
