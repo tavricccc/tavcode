@@ -31,10 +31,10 @@ export async function pullIfClean(cwd: string) {
   });
   if ((await git("rev-parse", "--verify", "@{u}")).exitCode) return;
   const status = await git("status", "--porcelain");
-  if (status.exitCode) throw new Error("無法檢查 Git 狀態，請重試或關閉 Auto Pull");
-  if (status.stdout.trim()) return "有未提交的修改，已略過 Auto Pull";
+  if (status.exitCode) throw new Error("無法檢查 Git 狀態，請重試或關閉自動拉取");
+  if (status.stdout.trim()) return "有未提交的修改，已略過自動拉取";
   const result = await git("pull", "--ff-only", "--no-rebase", "--no-autostash");
-  if (result.exitCode) throw new Error("Auto Pull 失敗，請檢查網路或分支後重試，或關閉 Auto Pull 再送出");
+  if (result.exitCode) throw new Error("自動拉取失敗，請檢查網路或分支後重試，或關閉自動拉取再送出");
 }
 
 const pending = new Map<string, Promise<void>>();

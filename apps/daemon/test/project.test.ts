@@ -37,7 +37,7 @@ test("only clean checkouts fast-forward, with starts serialized per checkout", a
     assert.deepEqual(results, Array(2).fill(git(root, "rev-parse", "HEAD")));
     git(root, "commit", "-qm", "upstream", "--allow-empty");
     git(clone, "commit", "-qm", "local", "--allow-empty");
-    await assert.rejects(pullIfClean(clone), /Auto Pull/);
+    await assert.rejects(pullIfClean(clone), /自動拉取/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
