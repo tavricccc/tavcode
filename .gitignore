@@ -11,6 +11,12 @@ apps/desktop/build/*
 *.log
 .env
 .env.local
+.env.*.local
+.cloudflare/
+.wrangler/
+DEPLOY.local.txt
+.DS_Store
+Thumbs.db
 data/
 *.db
 *.db-shm
