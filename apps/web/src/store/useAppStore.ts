@@ -1,4 +1,4 @@
-import { mergeThreadSnapshot } from "../lib/threadSnapshot";
+import { mergeThreadSnapshot, readThreadHistory } from "../lib/threadSnapshot";
 import { mergeEvent } from "../lib/mergeEvent";
 import { alternative, entry, resolvePeers, selectEntry } from "../lib/connections";
 import { withoutHistoryReplay } from "../lib/historyReplay";
@@ -932,14 +932,9 @@ export const appActions = {
 
     try {
       const cursor = eventCursor.get(threadId);
-      const events: ThreadEvent[] = [];
-      let page: ThreadEvent[];
-      do {
-        page = await api.getThreadEvents(threadId, events.at(-1)?.seq ?? cursor, baseUrl,
-          AbortSignal.any([load.signal, AbortSignal.timeout(20_000)]));
-        if (load.signal.aborted) return;
-        events.push(...page);
-      } while (page.length === 500);
+      const events = await readThreadHistory(cursor, load.signal,
+        (after, signal) => api.getThreadEvents(threadId, after, baseUrl, signal));
+      if (load.signal.aborted) return;
 
       if (events.length) {
         const list = state.eventsByThread[threadId]?.slice() ?? [];

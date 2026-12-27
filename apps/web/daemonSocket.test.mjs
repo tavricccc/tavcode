@@ -52,7 +52,42 @@ test("resumes from the last accepted sequence, probes on wake and retires stale 
   assert.equal(sockets.length, 3);
 });
 
-import { mergeThreadSnapshot } from "./src/lib/threadSnapshot.ts";
+import { mergeThreadSnapshot, readThreadHistory } from "./src/lib/threadSnapshot.ts";
+
+test("history retries only the interrupted page and stops immediately on navigation", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const controller = new AbortController();
+  const calls = [];
+  const loading = readThreadHistory(0, controller.signal, async cursor => {
+    calls.push(cursor);
+    if (cursor === 0) return Array.from({ length: 500 }, (_, i) => ({ seq: i + 1 }));
+    if (calls.length === 2) throw new TypeError("connection reset");
+    return [{ seq: 501 }];
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, [0, 500]);
+  t.mock.timers.tick(800);
+  assert.equal((await loading).length, 501);
+  assert.deepEqual(calls, [0, 500, 500]);
+
+  const retry = readThreadHistory(501, controller.signal, async cursor => {
+    calls.push(cursor);
+    throw Object.assign(new Error("unavailable"), { status: 503 });
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  controller.abort();
+  await assert.rejects(retry, { name: "AbortError" });
+  t.mock.timers.tick(60000);
+  assert.deepEqual(calls, [0, 500, 500, 501]);
+});
+
+test("history rejects permanent errors and pages that do not advance", async () => {
+  const { signal } = new AbortController();
+  await assert.rejects(readThreadHistory(1, signal, async () => [{ seq: 1 }]), /未向前更新/);
+  await assert.rejects(readThreadHistory(1, signal, async () => {
+    throw Object.assign(new Error("unauthorized"), { status: 401 });
+  }), /unauthorized/);
+});
 
 test("late snapshots preserve concurrent additions, changes and deletions", () => {
   const row = (id, n, environmentId = "pc") => ({ id, environmentId, updatedAt: new Date(n).toISOString() });

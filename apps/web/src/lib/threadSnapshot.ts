@@ -1,4 +1,47 @@
-import type { Thread } from "@tavcode/shared";
+import type { Thread, ThreadEvent } from "@tavcode/shared";
+
+// Subscribe to live events only after a complete history read. A temporary
+// failure on a later page must not cost another download of all earlier pages.
+export async function readThreadHistory(
+  afterSeq: number | undefined,
+  signal: AbortSignal,
+  fetchPage: (cursor: number | undefined, signal: AbortSignal) => Promise<ThreadEvent[]>,
+) {
+  const events: ThreadEvent[] = [];
+  const delays = [800, 2000, 5000];
+  let retries = 0;
+  while (true) {
+    signal.throwIfAborted();
+    let page: ThreadEvent[];
+    try {
+      page = await fetchPage(afterSeq, AbortSignal.any([signal, AbortSignal.timeout(20_000)]));
+    } catch (error) {
+      signal.throwIfAborted();
+      const status = (error as { status?: number })?.status;
+      const temporary = error instanceof TypeError || (error instanceof DOMException && error.name === "TimeoutError")
+        || status === 408 || (status !== undefined && status >= 500);
+      if (!temporary || retries === delays.length) throw error;
+      await new Promise<void>(resolve => {
+        const done = () => {
+          clearTimeout(timer);
+          signal.removeEventListener("abort", done);
+          resolve();
+        };
+        const timer = setTimeout(done, delays[retries++]);
+        signal.addEventListener("abort", done, { once: true });
+      });
+      continue;
+    }
+    signal.throwIfAborted();
+    if (!page.length) return events;
+    const last = page.at(-1)!.seq;
+    if (!(last > (afterSeq ?? 0))) throw new Error("對話紀錄未向前更新");
+    events.push(...page);
+    if (page.length < 500) return events;
+    afterSeq = last;
+    retries = 0;
+  }
+}
 
 // Reconcile one device's HTTP snapshot with WS updates received while it was
 // loading. Other devices, including temporarily offline ones, keep their rows.

@@ -86,7 +86,7 @@ async function requestJson<T>(
       const text = await res.text().catch(() => "");
       if (text) msg = text.slice(0, 200);
     }
-    throw new Error(msg);
+    throw Object.assign(new Error(msg), { status: res.status });
   }
 
   if (res.status === 204) return undefined as T;
