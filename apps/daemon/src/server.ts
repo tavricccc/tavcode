@@ -77,6 +77,7 @@ export class DaemonServer {
   private readonly webDistDir: string;
   private readonly enableBackgroundTimers: boolean;
   private peerHealthTimer: NodeJS.Timeout | null = null;
+  private usageRefreshTimer: NodeJS.Timeout | null = null;
 
   constructor(options: DaemonServerOptions = {}) {
     this.host =
@@ -121,6 +122,7 @@ export class DaemonServer {
     this.themes = new ThemeManager(this.paths.themesDir, options.extraThemeDirs);
     this.usage = new UsageProbeService(this.store, this.instances, {
       onUsageUpdated: (usage) => this.broadcast({ type: "usage_updated", usage }),
+      onInstancesUpdated: (instances) => this.broadcast({ type: "instances_updated", instances }),
     });
     this.tunnel = new TunnelManager(this.store);
     this.peers = new PeerManager(this.store, this.tunnel, {
@@ -177,7 +179,12 @@ export class DaemonServer {
     if (this.enableBackgroundTimers) {
       this.tracker.start(5000);
       void this.runtimes.checkAll().catch(() => {});
+      void this.usage.refreshAll().catch(() => {});
       void this.tunnel.startIfConfigured().catch(() => {});
+      this.usageRefreshTimer = setInterval(() => {
+        void this.usage.refreshAll().catch(() => {});
+      }, 90_000);
+      this.usageRefreshTimer.unref();
       this.peerHealthTimer = setInterval(() => {
         const stored = this.store.listPeers();
         if (stored.length === 0) return;
@@ -199,6 +206,10 @@ export class DaemonServer {
     if (this.peerHealthTimer) {
       clearInterval(this.peerHealthTimer);
       this.peerHealthTimer = null;
+    }
+    if (this.usageRefreshTimer) {
+      clearInterval(this.usageRefreshTimer);
+      this.usageRefreshTimer = null;
     }
     this.tracker.stop();
     await this.sessions.shutdownAll();

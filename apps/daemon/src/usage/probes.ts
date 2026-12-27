@@ -9,6 +9,7 @@ import { resolveBinaryOnPath, runCommand } from "../util/exec.js";
 
 export interface UsageProbeEvents {
   onUsageUpdated?: (usage: ProviderUsageSnapshot[]) => void;
+  onInstancesUpdated?: (instances: ProviderInstance[]) => void;
 }
 
 function makeBaseSnapshot(
@@ -215,8 +216,25 @@ export class UsageProbeService {
     const targets = this.instances.list().filter((inst) => inst.enabled && inst.showInUsage);
 
     const results = await Promise.all(targets.map((inst) => this.probeInstance(envId, envName, inst)));
+    let instancesChanged = false;
     for (const snap of results) {
       this.store.upsertUsageSnapshot(snap);
+      const nextSignedIn =
+        snap.available || snap.windows.length > 0
+          ? true
+          : snap.reason === "not_signed_in"
+            ? false
+            : undefined;
+      if (nextSignedIn !== undefined) {
+        const existing = this.store.getProviderInstance(snap.providerInstanceId);
+        if (existing && existing.signedIn !== nextSignedIn) {
+          this.store.updateProviderInstance(snap.providerInstanceId, { signedIn: nextSignedIn });
+          instancesChanged = true;
+        }
+      }
+    }
+    if (instancesChanged) {
+      this.events.onInstancesUpdated?.(this.instances.list());
     }
     this.events.onUsageUpdated?.(results);
     return results;

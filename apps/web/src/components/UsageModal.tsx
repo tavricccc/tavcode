@@ -4,6 +4,7 @@ import React, { useMemo, useState } from "react";
 import { formatResetCountdown } from "../lib/format";
 import { appActions, getDriverLabel, useAppStore } from "../store/useAppStore";
 import { DriverIcon } from "./ProviderIcons";
+import { MdSelect } from "./MdSelect";
 
 const DRIVER_ORDER: DriverKind[] = ["codex", "claude", "antigravity"];
 
@@ -58,23 +59,24 @@ export const UsageModal: React.FC = () => {
       <div role="dialog" aria-label="用量" className="dialog usage" data-slot="dialog-popup">
         <header>
           用量<span>/</span>
-          <select aria-label="裝置" value={envFilter} onChange={(e) => setEnvFilter(e.target.value)}>
-            <option value="all">所有裝置</option>
-            {envOptions.map(([id, n]) => (
-              <option key={id} value={id}>
-                {n}
-              </option>
-            ))}
-          </select>
+          <MdSelect
+            ariaLabel="裝置"
+            align="left"
+            value={envFilter}
+            options={[{ value: "all", label: "所有裝置" }, ...envOptions.map(([id, n]) => ({ value: id, label: n }))]}
+            onChange={setEnvFilter}
+          />
           <span>/</span>
-          <select aria-label="供應商" value={driverFilter} onChange={(e) => setDriverFilter(e.target.value)}>
-            <option value="all">所有供應商</option>
-            {DRIVER_ORDER.map((d) => (
-              <option key={d} value={d}>
-                {getDriverLabel(d)}
-              </option>
-            ))}
-          </select>
+          <MdSelect
+            ariaLabel="供應商"
+            align="left"
+            value={driverFilter}
+            options={[
+              { value: "all", label: "所有供應商" },
+              ...DRIVER_ORDER.map((d) => ({ value: d, label: getDriverLabel(d) })),
+            ]}
+            onChange={setDriverFilter}
+          />
           <button
             disabled={refreshing}
             title="重新整理用量"

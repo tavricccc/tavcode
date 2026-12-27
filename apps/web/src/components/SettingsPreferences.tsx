@@ -4,6 +4,7 @@ import { parseImportedTheme } from "../lib/theme";
 import { appActions, useAppStore } from "../store/useAppStore";
 
 import { RowField, Switch } from "./SettingsControls";
+import { MdSelect } from "./MdSelect";
 export const GeneralSection: React.FC = () => {
   const { settings } = useAppStore();
   const [envName, setEnvName] = useState(settings.environmentName);
@@ -39,17 +40,19 @@ export const GeneralSection: React.FC = () => {
         </RowField>
 
         <RowField label="預設編輯器">
-          <select
+          <MdSelect
+            ariaLabel="預設編輯器"
+            className="md-select-field"
             value={settings.defaultEditor === "code" ? "vscode" : settings.defaultEditor}
-            onChange={(e) => void appActions.updateSettings({ defaultEditor: e.target.value })}
-            className="h-8 rounded-full px-3 text-[12.5px] outline-none"
-          >
-            <option value="vscode-insiders">VS Code Insiders</option>
-            <option value="vscode">VS Code</option>
-            <option value="cursor">Cursor</option>
-            <option value="windsurf">Windsurf</option>
-            <option value="zed">Zed</option>
-          </select>
+            options={[
+              { value: "vscode-insiders", label: "VS Code Insiders" },
+              { value: "vscode", label: "VS Code" },
+              { value: "cursor", label: "Cursor" },
+              { value: "windsurf", label: "Windsurf" },
+              { value: "zed", label: "Zed" },
+            ]}
+            onChange={(v) => void appActions.updateSettings({ defaultEditor: v })}
+          />
         </RowField>
       </div>
 

@@ -23,6 +23,7 @@ const THINKING_LEVELS: ThinkingLevel[] = ["low", "medium", "high", "xhigh", "max
 const RUNTIME_MODES: RuntimeMode[] = ["full-access", "auto", "auto-accept-edits", "approval-required"];
 
 import { api } from "../lib/api";
+import { MdSelect } from "./MdSelect";
 export function ModelPicker({
   providerInstanceId,
   model,
@@ -211,31 +212,31 @@ export function ModelPicker({
               </button>
             )}
             {!!selected?.thinkingLevels?.length && (
-              <select
+              <MdSelect
                 className="level-select"
-                aria-label="思考程度"
+                ariaLabel="思考程度"
+                placement="top"
+                align="right"
                 value={thinkingLevel}
-                onChange={(e) => onChange({ thinkingLevel: e.target.value as ThinkingLevel })}
-              >
-                {selected.thinkingLevels.map((level) => (
-                  <option key={level} value={level}>
-                    {thinkingLabel(level)}
-                  </option>
-                ))}
-              </select>
+                options={selected.thinkingLevels.map((level) => ({
+                  value: level,
+                  label: thinkingLabel(level),
+                }))}
+                onChange={(v) => onChange({ thinkingLevel: v as ThinkingLevel })}
+              />
             )}
             <Shield />
-            <select
-              aria-label="存取權限"
+            <MdSelect
+              ariaLabel="存取權限"
+              placement="top"
+              align="right"
               value={runtimeMode}
-              onChange={(e) => onChange({ runtimeMode: e.target.value as RuntimeMode })}
-            >
-              {RUNTIME_MODES.map((m) => (
-                <option key={m} value={m}>
-                  {runtimeModeLabel(m)}
-                </option>
-              ))}
-            </select>
+              options={RUNTIME_MODES.map((m) => ({
+                value: m,
+                label: runtimeModeLabel(m),
+              }))}
+              onChange={(v) => onChange({ runtimeMode: v as RuntimeMode })}
+            />
           </footer>
         </div>
       )}

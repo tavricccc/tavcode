@@ -421,7 +421,7 @@
   flex: none;
 }
 .provider:has(b) {
-  margin-right: 13px;
+  margin-right: 19px;
 }
 .provider b {
   position: absolute;
@@ -803,10 +803,75 @@
   position: absolute;
   bottom: 54px;
   right: 54px;
-  overflow: hidden;
+  overflow: visible;
   border-radius: 19px;
   padding: 0;
   background: var(--muted);
+}
+.md-select {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.md-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  color: var(--text);
+  font-size: 12.5px;
+  white-space: nowrap;
+  width: 100%;
+}
+.md-select-trigger svg {
+  width: 13px;
+  height: 13px;
+  opacity: 0.65;
+  transition: transform 0.24s var(--md-fast);
+}
+.md-select-field .md-select-trigger {
+  height: 32px;
+  padding: 0 12px;
+  min-width: 180px;
+  background: var(--canvas);
+}
+.md-select-menu {
+  position: absolute;
+  min-width: 152px;
+  max-height: 240px;
+  overflow: auto;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.md-select-top {
+  bottom: calc(100% + 6px);
+}
+.md-select-bottom {
+  top: calc(100% + 6px);
+}
+.md-select-left {
+  left: 0;
+}
+.md-select-right {
+  right: 0;
+}
+.md-select-menu button {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 12px;
+  font-size: 12.5px;
+  justify-content: space-between;
+  color: var(--text);
+  white-space: nowrap;
+}
+.md-select-menu button svg {
+  width: 14px;
+  height: 14px;
 }
 .models nav,
 .models section {

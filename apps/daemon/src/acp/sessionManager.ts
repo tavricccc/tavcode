@@ -91,6 +91,9 @@ export class SessionManager {
       const { raw } = await client.sessionNew({ cwd });
       const options = sessionOptions(raw);
       this.instances.recordModels(id, options.models, options.current);
+      if (instance.signedIn !== true) {
+        this.store.updateProviderInstance(id, { signedIn: true });
+      }
       return options.models;
     } finally {
       await client.dispose();
@@ -116,7 +119,7 @@ export class SessionManager {
     const tempId = undefined;
     const model = input.model || instance.defaultModel || instance.models?.[0]?.id || "default";
     const thinkingLevel = input.thinkingLevel || "medium";
-    const runtimeMode = input.runtimeMode || "auto";
+    const runtimeMode = input.runtimeMode || "full-access";
     const title = (input.title || input.initialPrompt?.slice(0, 60) || "New thread").trim();
 
     let thread = this.store.createThread({

@@ -20,6 +20,7 @@ import React, { useMemo, useState } from "react";
 import { copyText, formatCompactCount, formatRelativeTime, monogramTone } from "../lib/format";
 import { appActions, useAppStore } from "../store/useAppStore";
 import { ProviderBadgeIcon } from "./ProviderIcons";
+import { MdSelect } from "./MdSelect";
 
 export function ProjectMark({ thread: t }: { thread: Thread }) {
   const mark = (t.projectMonogram || t.projectName?.slice(0, 2) || "").toUpperCase();
@@ -144,18 +145,17 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle 
             <>
               <div className="fixed inset-0 z-20" onClick={() => setFilterOpen(false)} />
               <div data-slot="popover-popup" className="filter popup">
-                <select
-                  aria-label="裝置"
+                <MdSelect
+                  ariaLabel="裝置"
+                  align="left"
+                  className="mb-1 w-full"
                   value={filters.environmentId}
-                  onChange={(e) => appActions.setFilters({ environmentId: e.target.value })}
-                >
-                  <option value="all">所有裝置</option>
-                  {envOptions.map(([id, name]) => (
-                    <option key={id} value={id}>
-                      {name}
-                    </option>
-                  ))}
-                </select>
+                  options={[
+                    { value: "all", label: "所有裝置" },
+                    ...envOptions.map(([id, name]) => ({ value: id, label: name })),
+                  ]}
+                  onChange={(v) => appActions.setFilters({ environmentId: v })}
+                />
                 {Object.entries({ all: "全部", active: "執行中", waiting: "等待中", error: "發生錯誤" }).map(
                   ([status, name]) => (
                     <button

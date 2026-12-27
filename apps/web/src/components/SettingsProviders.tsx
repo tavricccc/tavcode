@@ -7,6 +7,7 @@ import { appActions, useAppStore } from "../store/useAppStore";
 import { DriverIcon, ProviderBadgeIcon } from "./ProviderIcons";
 
 import { RowField, Switch } from "./SettingsControls";
+import { MdSelect } from "./MdSelect";
 interface InstanceDraft {
   id?: string;
   name: string;
@@ -292,7 +293,11 @@ export const ProvidersSection: React.FC = () => {
                 </div>
                 {selectedInst && (
                   <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                    {selectedInst.signedIn ? "已登入" : "尚未確認登入狀態"}
+                    {selectedInst.signedIn === true
+                      ? "已登入"
+                      : selectedInst.signedIn === false
+                        ? "尚未登入"
+                        : "尚未確認登入狀態"}
                     {selectedInst.cliVersion ? ` · v${selectedInst.cliVersion}` : ""}
                   </div>
                 )}
@@ -356,17 +361,18 @@ export const ProvidersSection: React.FC = () => {
 
             <label className="space-y-1 text-[12px]">
               <span style={{ color: "var(--text-muted)" }}>服務類型</span>
-              <select
-                value={draft.driver}
+              <MdSelect
+                ariaLabel="服務類型"
+                className="md-select-field w-full"
                 disabled={selectedId !== "new"}
-                onChange={(e) => setDraft((d) => ({ ...d, driver: e.target.value as DriverKind }))}
-                className="h-8 w-full rounded-xl border px-3 text-[12px] outline-none disabled:opacity-60"
-                style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
-              >
-                <option value="claude">Claude (claude-agent-acp)</option>
-                <option value="codex">Codex (codex-acp)</option>
-                <option value="antigravity">Antigravity (antigravity-acp)</option>
-              </select>
+                value={draft.driver}
+                options={[
+                  { value: "claude", label: "Claude (claude-agent-acp)" },
+                  { value: "codex", label: "Codex (codex-acp)" },
+                  { value: "antigravity", label: "Antigravity (antigravity-acp)" },
+                ]}
+                onChange={(v) => setDraft((d) => ({ ...d, driver: v as DriverKind }))}
+              />
             </label>
           </div>
 

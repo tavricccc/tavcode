@@ -17,6 +17,7 @@ import { appActions as act, useAppStore } from "../store/useAppStore";
 import { Composer } from "./Composer";
 import { ContextCard } from "./ContextCard";
 import { FolderBrowserModal } from "./FolderBrowserModal";
+import { MdSelect } from "./MdSelect";
 import { ProjectMark } from "./Sidebar";
 import { TimelineView } from "./TimelineView";
 export function Reply({ thread: t, compact = false }: { thread: Thread; compact?: boolean }) {
@@ -204,17 +205,14 @@ export function ChatPane({ onOpenMobileSidebar }: { onOpenMobileSidebar?: () => 
             <div className="cwd-env">
               <Server />
               {envOptions.length > 1 ? (
-                <select
-                  aria-label="執行裝置"
+                <MdSelect
+                  ariaLabel="執行裝置"
+                  placement="top"
+                  align="left"
                   value={effectiveEnvId}
-                  onChange={(e) => setTargetEnvId(e.target.value)}
-                >
-                  {envOptions.map((env) => (
-                    <option key={env.id} value={env.id}>
-                      {env.name}
-                    </option>
-                  ))}
-                </select>
+                  options={envOptions.map((env) => ({ value: env.id, label: env.name }))}
+                  onChange={setTargetEnvId}
+                />
               ) : (
                 <span className="truncate text-[13px]">{effectiveEnvName}</span>
               )}

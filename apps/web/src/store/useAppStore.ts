@@ -199,7 +199,7 @@ let state: StoreState = {
     providerInstanceId: "",
     model: "",
     thinkingLevel: "medium",
-    runtimeMode: "approval-required",
+    runtimeMode: "full-access",
   },
   filters: {
     query: "",
@@ -587,6 +587,11 @@ export const appActions = {
 
       applyActiveTheme(preferredThemeId, preferredAppearance);
       ensureDraftSelection(snap.instances);
+
+      const expectedUsageCount = snap.instances.filter((i) => i.enabled && i.showInUsage).length;
+      if (snap.usage.length < expectedUsageCount || snap.usage.every((u) => !u.windows.length)) {
+        void appActions.refreshUsage();
+      }
 
       // Restore first top-level thread if any
       const firstRoot =
