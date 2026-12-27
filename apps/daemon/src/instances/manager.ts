@@ -1,11 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import type {
-  CreateInstanceInput,
-  DriverKind,
-  ProviderInstance,
-  UpdateInstanceInput,
-} from "@tavcode/shared";
+import type { CreateInstanceInput, DriverKind, ProviderInstance, UpdateInstanceInput } from "@tavcode/shared";
 import type { DaemonStore } from "../db/store.js";
 import { getInstanceDir, type DaemonPaths } from "../paths.js";
 import { resolveBinaryOnPath, runCommand, spawnDetachedCommand } from "../util/exec.js";
@@ -51,11 +46,13 @@ export class InstanceManager {
     return instance;
   }
 
-  recordModels(id: string, models: NonNullable<ProviderInstance["models"]>, current?:string) {
-    const instance=this.get(id);
-    if(!instance || !models.length) return;
-    const defaultModel=models.some(m=>m.id===instance.defaultModel) ? instance.defaultModel : current;
-    this.store.updateProviderInstance(id,{models,defaultModel:defaultModel??null});
+  recordModels(id: string, models: NonNullable<ProviderInstance["models"]>, current?: string) {
+    const instance = this.get(id);
+    if (!instance || !models.length) return;
+    const defaultModel = models.some((m) => m.id === instance.defaultModel) ? instance.defaultModel : current;
+    if (instance.defaultModel === defaultModel && JSON.stringify(instance.models) === JSON.stringify(models))
+      return;
+    this.store.updateProviderInstance(id, { models, defaultModel: defaultModel ?? null });
     this.notify();
   }
 
@@ -124,7 +121,9 @@ export class InstanceManager {
     return env;
   }
 
-  async launchLogin(idOrName: string): Promise<{ ok: boolean; command: string; args: string[]; pid: number | null; message: string }> {
+  async launchLogin(
+    idOrName: string,
+  ): Promise<{ ok: boolean; command: string; args: string[]; pid: number | null; message: string }> {
     const instance = this.get(idOrName);
     if (!instance) {
       throw new Error(`Provider instance "${idOrName}" not found`);
@@ -145,9 +144,13 @@ export class InstanceManager {
     // Attempt to launch in an interactive terminal window on Windows, falling back to detached spawn.
     if (process.platform === "win32") {
       const cmdLine = [binary, ...args].map((part) => (part.includes(" ") ? `"${part}"` : part)).join(" ");
-      const res = spawnDetachedCommand("cmd.exe", ["/c", "start", `tavcode login (${instance.name})`, "cmd.exe", "/k", cmdLine], {
-        env,
-      });
+      const res = spawnDetachedCommand(
+        "cmd.exe",
+        ["/c", "start", `tavcode login (${instance.name})`, "cmd.exe", "/k", cmdLine],
+        {
+          env,
+        },
+      );
       return {
         ok: true,
         command: binary,

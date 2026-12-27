@@ -631,6 +631,9 @@ export class DaemonStore {
 
   private mapProviderInstance(row: Record<string, unknown>): ProviderInstance {
     const driver = String(row.driver) as DriverKind;
+    const cached = parseJson<ProviderModelInfo[]>(row.models_json,[]);
+    // The original seed lists marked their first model as a favorite. ACP never sets that flag.
+    const legacySeed=cached.length>1 && cached[0].favorite===true && cached.slice(1).every(m=>m.favorite===undefined);
     return {
       id: String(row.id),
       name: String(row.name),
@@ -645,8 +648,8 @@ export class DaemonStore {
       command: row.command ? String(row.command) : undefined,
       launchArgs: row.launch_args_json ? parseJson<string[]>(row.launch_args_json, []) : undefined,
       env: row.env_json ? parseJson<Record<string, string>>(row.env_json, {}) : undefined,
-      defaultModel: row.default_model ? String(row.default_model) : undefined,
-      models: row.models_json ? parseJson<ProviderModelInfo[]>(row.models_json, []) : [],
+      defaultModel: row.default_model && !(legacySeed && cached[0].id===row.default_model) ? String(row.default_model) : undefined,
+      models:legacySeed?[]:cached,
       accountEmail: row.account_email ? String(row.account_email) : undefined,
       planLabel: row.plan_label ? String(row.plan_label) : undefined,
       cliVersion: row.cli_version ? String(row.cli_version) : undefined,

@@ -1,4 +1,4 @@
-import {configure, sessionOptions} from "./options.js";
+import { configure, sessionOptions } from "./options.js";
 import crypto from "node:crypto";
 import type {
   ApprovalDecisionInput,
@@ -34,8 +34,8 @@ interface ActiveSession {
   assistantBuffer: string;
   pendingPermissions: Map<string, PendingPermission>;
   firstPromptSent: boolean;
-  options:ReturnType<typeof sessionOptions>;
-  cancelled:boolean;
+  options: ReturnType<typeof sessionOptions>;
+  cancelled: boolean;
 }
 
 export interface SessionManagerEvents {
@@ -73,20 +73,28 @@ export class SessionManager {
     return token;
   }
 
-  async discoverModels(id:string,cwd:string){
-    const instance=this.instances.get(id);
-    if(!instance?.enabled)throw new Error("找不到可用的服務");
-    const executable=await this.runtimes.resolveExecutable(instance.driver,instance.command);
-    if(!executable)throw new Error("請先在設定安裝 ACP 執行環境");
-    const client=new AcpClient({command:executable.command,args:[...executable.args,...(instance.launchArgs??[])],cwd,env:this.instances.buildEnv(instance),requestTimeoutMs:20000});
-    try{
+  async discoverModels(id: string, cwd: string) {
+    const instance = this.instances.get(id);
+    if (!instance?.enabled) throw new Error("找不到可用的服務");
+    const executable = await this.runtimes.resolveExecutable(instance.driver, instance.command);
+    if (!executable) throw new Error("請先在設定安裝 ACP 執行環境");
+    const client = new AcpClient({
+      command: executable.command,
+      args: [...executable.args, ...(instance.launchArgs ?? [])],
+      cwd,
+      env: this.instances.buildEnv(instance),
+      requestTimeoutMs: 20000,
+    });
+    try {
       client.start();
       await client.initialize();
-      const {raw}=await client.sessionNew({cwd});
-      const options=sessionOptions(raw);
-      this.instances.recordModels(id,options.models,options.current);
+      const { raw } = await client.sessionNew({ cwd });
+      const options = sessionOptions(raw);
+      this.instances.recordModels(id, options.models, options.current);
       return options.models;
-    }finally{ await client.dispose(); }
+    } finally {
+      await client.dispose();
+    }
   }
 
   async createThread(input: CreateThreadInput): Promise<Thread> {
@@ -161,12 +169,14 @@ export class SessionManager {
     }
 
     if (input.initialPrompt && input.initialPrompt.trim()) {
-      thread=(await this.sendMessage(thread.id, {
-        content: input.initialPrompt,
-        model,
-        thinkingLevel,
-        runtimeMode,
-      })).thread;
+      thread = (
+        await this.sendMessage(thread.id, {
+          content: input.initialPrompt,
+          model,
+          thinkingLevel,
+          runtimeMode,
+        })
+      ).thread;
     }
 
     return thread;
@@ -200,8 +210,8 @@ export class SessionManager {
       const nextInst = this.instances.get(input.providerInstanceId);
       if (nextInst) {
         await this.stopSession(threadId);
-        patch.acpSessionId=null;
-        patch.model=input.model||nextInst.defaultModel||"default";
+        patch.acpSessionId = null;
+        patch.model = input.model || nextInst.defaultModel || "default";
         patch.providerInstanceId = nextInst.id;
         patch.providerInstanceName = nextInst.name;
         patch.providerDriver = nextInst.driver;
@@ -215,7 +225,7 @@ export class SessionManager {
 
     const active = this.sessions.get(threadId);
     if (active?.running) {
-      if (input.mode === "steer") {
+      if (input.mode === "steer" && active.sessionId) {
         active.client.sessionCancel(active.sessionId);
         active.queue.unshift(input);
       } else {
@@ -249,8 +259,9 @@ export class SessionManager {
   async stopSession(threadId: string): Promise<Thread | null> {
     const active = this.sessions.get(threadId);
     if (active) {
-      active.cancelled=true;
-      for(const requestId of active.pendingPermissions.keys())this.emitEvent(threadId,"approval_resolved",{requestId,decision:"deny"});
+      active.cancelled = true;
+      for (const requestId of active.pendingPermissions.keys())
+        this.emitEvent(threadId, "approval_resolved", { requestId, decision: "deny" });
       active.queue.length = 0;
       active.running = false;
       try {
@@ -310,7 +321,13 @@ export class SessionManager {
 
   async shutdownAll(): Promise<void> {
     const ids = Array.from(this.sessions.keys());
-    await Promise.all(ids.map((id) => this.stopSession(id)));
+    await Promise.all(
+      ids.map(async (id) => {
+        const session = this.sessions.get(id);
+        if (session?.running) await this.stopSession(id);
+        else await session?.client.dispose();
+      }),
+    );
   }
 
   private async runTurn(threadId: string, input: SendMessageInput): Promise<void> {
@@ -325,11 +342,18 @@ export class SessionManager {
       session.running = true;
       session.assistantBuffer = "";
 
-      await configure(session.client,session.sessionId,session.options, input.model || thread.model,input.thinkingLevel??thread.thinkingLevel,input.runtimeMode??thread.runtimeMode);
-      this.instances.recordModels(thread.providerInstanceId,session.options.models,session.options.current);
-      if(thread.model==="default" && session.options.current){
-        const updated=this.store.updateThread(thread.id,{model:session.options.current});
-        if(updated)this.events.onThreadUpsert?.(updated);
+      await configure(
+        session.client,
+        session.sessionId,
+        session.options,
+        input.model || thread.model,
+        input.thinkingLevel ?? thread.thinkingLevel,
+        input.runtimeMode ?? thread.runtimeMode,
+      );
+      this.instances.recordModels(thread.providerInstanceId, session.options.models, session.options.current);
+      if (thread.model === "default" && session.options.current) {
+        const updated = this.store.updateThread(thread.id, { model: session.options.current });
+        if (updated) this.events.onThreadUpsert?.(updated);
       }
 
       const contentText = !session.firstPromptSent
@@ -340,6 +364,11 @@ export class SessionManager {
       const promptBlocks: Array<Record<string, unknown>> = [{ type: "text", text: contentText }];
       if (input.attachments) {
         for (const att of input.attachments) {
+          if (att.dataUrl && !att.mimeType.startsWith("image/")) {
+            const data = Buffer.from(att.dataUrl.split(",")[1] ?? "", "base64");
+            if (data.includes(0)) throw new Error("不支援此附件格式：" + att.name);
+            promptBlocks.push({ type: "text", text: att.name + "\n" + data.toString("utf8") });
+          }
           if (att.dataUrl && att.mimeType.startsWith("image/")) {
             const base64 = att.dataUrl.split(",")[1] ?? "";
             if (base64) {
@@ -362,12 +391,11 @@ export class SessionManager {
         session.assistantBuffer = "";
       }
 
-      session.running = false;
-
       // Refresh git diff stats (best effort)
       const effectiveCwd = thread.worktreePath || thread.cwd;
       const diff = await this.git.getDiffSummary(effectiveCwd).catch(() => null);
-      if(session.cancelled)return;
+      if (session.cancelled) return;
+      session.running = false;
       const nextStatus = session.queue.length > 0 ? "running" : "idle";
       const updated = this.store.updateThread(threadId, {
         status: nextStatus,
@@ -388,7 +416,7 @@ export class SessionManager {
         this.notifyParentThread(updated, "completed", this.getLatestAssistantSummary(threadId));
       }
     } catch (err) {
-      if(session?.cancelled || this.store.getThread(threadId)?.status==="stopped")return;
+      if (session?.cancelled || this.store.getThread(threadId)?.status === "stopped") return;
       const message = err instanceof Error ? err.message : String(err);
       if (session) session.running = false;
       this.markThreadError(threadId, message);
@@ -406,7 +434,7 @@ export class SessionManager {
     }
 
     const executable = await this.runtimes.resolveExecutable(instance.driver, instance.command);
-    if(this.store.getThread(thread.id)?.status==="stopped") throw new Error("已停止");
+    if (this.store.getThread(thread.id)?.status === "stopped") throw new Error("已停止");
     if (!executable) {
       throw new Error(
         `No ACP runtime found for driver "${instance.driver}". Install it in Settings → Providers → ACP Runtimes.`,
@@ -445,11 +473,15 @@ export class SessionManager {
       queue: [],
       assistantBuffer: "",
       pendingPermissions: new Map(),
-      firstPromptSent: false,options:sessionOptions({}),cancelled:false,
+      firstPromptSent: false,
+      options: sessionOptions({}),
+      cancelled: false,
     };
 
     client.on("update", (params: Record<string, unknown>) => this.handleAcpUpdate(session, params));
-    client.on("permission_request", (req: AcpPermissionRequest) => this.handlePermissionRequest(session, req));
+    client.on("permission_request", (req: AcpPermissionRequest) =>
+      this.handlePermissionRequest(session, req),
+    );
     client.on("exit", () => {
       if (client.pid) this.tracker.unregisterRoot(client.pid);
       this.mcpTokens.delete(mcpToken);
@@ -458,56 +490,59 @@ export class SessionManager {
       }
     });
 
-    this.sessions.set(thread.id,session);
+    this.sessions.set(thread.id, session);
     try {
-    await client.initialize();
-    let raw:Record<string,unknown>;
+      await client.initialize();
+      let raw: Record<string, unknown>;
 
-    const mcpServers: AcpMcpServerConfig[] = [
-      {
-        name: "tavcode",
-        type: "http",
-        url: this.mcpEndpointUrl,
-        headers: [{ name: "Authorization", value: `Bearer ${mcpToken}` }],
-      },
-    ];
+      const mcpServers: AcpMcpServerConfig[] = [
+        {
+          name: "tavcode",
+          type: "http",
+          url: this.mcpEndpointUrl,
+          headers: [{ name: "Authorization", value: `Bearer ${mcpToken}` }],
+        },
+      ];
 
-    if (thread.acpSessionId) {
-      try {
-        raw=await client.sessionLoad({
-          sessionId: thread.acpSessionId,
-          cwd: effectiveCwd,
-          mcpServers,
-        });
-        session.sessionId = thread.acpSessionId;
-      } catch {
+      if (thread.acpSessionId) {
+        try {
+          raw = await client.sessionLoad({
+            sessionId: thread.acpSessionId,
+            cwd: effectiveCwd,
+            mcpServers,
+          });
+          session.sessionId = thread.acpSessionId;
+        } catch {
+          const created = await client.sessionNew({ cwd: effectiveCwd, mcpServers });
+          raw = created.raw;
+          session.sessionId = created.sessionId;
+        }
+      } else {
         const created = await client.sessionNew({ cwd: effectiveCwd, mcpServers });
-        raw=created.raw;session.sessionId = created.sessionId;
+        raw = created.raw;
+        session.sessionId = created.sessionId;
       }
-    } else {
-      const created = await client.sessionNew({ cwd: effectiveCwd, mcpServers });
-      raw=created.raw;session.sessionId = created.sessionId;
-    }
 
-    const updated = this.store.updateThread(thread.id, { acpSessionId: session.sessionId });
-    if (updated) this.events.onThreadUpsert?.(updated);
+      const updated = this.store.updateThread(thread.id, { acpSessionId: session.sessionId });
+      if (updated) this.events.onThreadUpsert?.(updated);
 
-    session.options=sessionOptions(raw);
-    return session;
-    }catch(error){
+      session.options = sessionOptions(raw);
+      return session;
+    } catch (error) {
       await client.dispose();
       throw error;
     }
   }
 
   private handleAcpUpdate(session: ActiveSession, params: Record<string, unknown>): void {
-    if(!session.sessionId || session.cancelled)return;
+    if (!session.sessionId || session.cancelled) return;
     const update = (params.update as Record<string, unknown> | undefined) ?? params;
     const kind = String(update.sessionUpdate ?? update.type ?? "");
 
     if (kind === "agent_message_chunk") {
       const content = update.content as { type?: string; text?: string } | undefined;
-      const text = typeof content?.text === "string" ? content.text : typeof update.text === "string" ? update.text : "";
+      const text =
+        typeof content?.text === "string" ? content.text : typeof update.text === "string" ? update.text : "";
       if (text) {
         session.assistantBuffer += text;
         this.emitEvent(session.threadId, "assistant_delta", { text });
@@ -517,7 +552,8 @@ export class SessionManager {
 
     if (kind === "agent_thought_chunk") {
       const content = update.content as { type?: string; text?: string } | undefined;
-      const text = typeof content?.text === "string" ? content.text : typeof update.text === "string" ? update.text : "";
+      const text =
+        typeof content?.text === "string" ? content.text : typeof update.text === "string" ? update.text : "";
       if (text) {
         this.emitEvent(session.threadId, "thinking_delta", { text });
       }
@@ -525,9 +561,9 @@ export class SessionManager {
     }
 
     if (kind === "tool_call") {
-      if(session.assistantBuffer){
-        this.emitEvent(session.threadId,"assistant_message",{content:session.assistantBuffer});
-        session.assistantBuffer="";
+      if (session.assistantBuffer) {
+        this.emitEvent(session.threadId, "assistant_message", { content: session.assistantBuffer });
+        session.assistantBuffer = "";
       }
       this.emitEvent(session.threadId, "tool_call", update);
       return;
@@ -538,7 +574,10 @@ export class SessionManager {
       return;
     }
 
-    if (kind === "context_compacted"){this.emitEvent(session.threadId,"context_compacted",update);return;}
+    if (kind === "context_compacted") {
+      this.emitEvent(session.threadId, "context_compacted", update);
+      return;
+    }
     if (kind === "usage_update" || kind === "context_update") {
       const used = Number(update.used ?? update.contextUsed ?? 0);
       const max = Number(update.size ?? update.contextMax ?? 0);
@@ -559,8 +598,8 @@ export class SessionManager {
       ? (req.params.options as Array<{ optionId?: string; kind?: string; name?: string }>)
       : [];
 
-    // Auto-approve when runtimeMode is full-access or auto
-    if (thread && (thread.runtimeMode === "full-access" || thread.runtimeMode === "auto")) {
+    // Delegate auto mode to the adapter. Explicit permission requests still need a decision.
+    if (thread?.runtimeMode === "full-access") {
       const allowOpt = this.pickPermissionOption(options, "approve");
       session.client.respondPermission(
         req.rpcId,
@@ -598,7 +637,7 @@ export class SessionManager {
         options.find((o) => /allow/i.test(String(o.kind ?? o.name ?? "")))
       );
     }
-    return options.find(o=>o.kind==="allow_once") ?? options.find(o=>o.kind==="allow");
+    return options.find((o) => o.kind === "allow_once") ?? options.find((o) => o.kind === "allow");
   }
 
   private markThreadError(threadId: string, message: string): void {
@@ -642,7 +681,11 @@ export class SessionManager {
     return "Finished";
   }
 
-  private emitEvent(threadId: string, kind: ThreadEvent["kind"], payload: Record<string, unknown>): ThreadEvent {
+  private emitEvent(
+    threadId: string,
+    kind: ThreadEvent["kind"],
+    payload: Record<string, unknown>,
+  ): ThreadEvent {
     const evt = this.store.appendEvent(threadId, kind, payload);
     this.events.onThreadEvent?.(evt);
     return evt;

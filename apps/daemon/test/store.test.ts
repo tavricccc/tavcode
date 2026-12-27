@@ -21,6 +21,9 @@ describe("DaemonStore", () => {
     withTempStore((store) => {
       const list = store.listProviderInstances();
       assert.equal(list.length, 3);
+      assert.ok(list.every(i=>!i.defaultModel&&!i.models?.length));
+      assert.equal(store.getAppSettings().activeThemeId,"default");
+      assert.equal(store.getAppSettings().appearance,"light");
       assert.deepEqual(
         list.map((i) => i.name).sort(),
         ["agy", "claude", "codex"],

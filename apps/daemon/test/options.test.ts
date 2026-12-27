@@ -30,10 +30,7 @@ it("changes the actual session even when the thread already stores the selection
   await configure(client, "s", options, "two", "low", "approval-required");
   await configure(client, "s", options, "two", "low", "approval-required");
   assert.deepEqual(calls, [
-    [
-      "session/set_config_option",
-      { sessionId: "s", configId: "model", value: "two" },
-    ],
+    ["session/set_config_option", { sessionId: "s", configId: "model", value: "two" }],
   ]);
 });
 it("keeps agy quota groups and reset times, converting remaining to used once", () => {
@@ -61,4 +58,15 @@ it("keeps agy quota groups and reset times, converting remaining to used once", 
   assert.equal(bucket.kind, "session");
   assert.equal(bucket.label, "Shared 5h");
   assert.equal(bucket.resetsAt, "2027-01-01T00:00:00Z");
+});
+
+import { codexWindows } from "../src/usage/probes.js";
+it("preserves Codex percent-used and handles a missing secondary window", () => {
+  const [window] = codexWindows({
+    primary: { usedPercent: 20, windowDurationMins: 300, resetsAt: 1700000000 },
+    secondary: null,
+  });
+  assert.equal(window.usedPercent, 20);
+  assert.equal(window.kind, "session");
+  assert.equal(window.resetsAt, "2023-11-14T22:13:20.000Z");
 });

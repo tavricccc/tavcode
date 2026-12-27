@@ -187,7 +187,11 @@ export class AcpClient extends EventEmitter {
     this.child = null;
   }
 
-  request(method: string, params: Record<string, unknown>, timeoutMs = this.requestTimeoutMs): Promise<unknown> {
+  request(
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs = this.requestTimeoutMs,
+  ): Promise<unknown> {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       const timer =
@@ -252,8 +256,17 @@ export class AcpClient extends EventEmitter {
       this.pending.delete(id);
       clearTimeout(pending.timer);
       if (msg.error && typeof msg.error === "object") {
-        const errObj = msg.error as { message?: string; code?: number; data?:unknown };
-        pending.reject(new Error([errObj.message || `ACP error (${errObj.code ?? -1})`, typeof errObj.data==="string"?errObj.data:""].filter(Boolean).join(" · ")));
+        const errObj = msg.error as { message?: string; code?: number; data?: unknown };
+        pending.reject(
+          new Error(
+            [
+              errObj.message || `ACP error (${errObj.code ?? -1})`,
+              typeof errObj.data === "string" ? errObj.data : "",
+            ]
+              .filter(Boolean)
+              .join(" · "),
+          ),
+        );
       } else {
         pending.resolve(msg.result);
       }

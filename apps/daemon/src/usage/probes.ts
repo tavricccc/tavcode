@@ -1,3 +1,4 @@
+import { AcpClient } from "../acp/client.js";
 import type { ProviderInstance, ProviderUsageSnapshot, UsageWindow } from "@tavcode/shared";
 import type { DaemonStore } from "../db/store.js";
 import type { InstanceManager } from "../instances/manager.js";
@@ -28,7 +29,12 @@ function makeBaseSnapshot(
 
 function classifyWindowKind(label: string): UsageWindow["kind"] {
   const lower = label.toLowerCase();
-  if (lower.includes("5h") || lower.includes("5-hour") || lower.includes("session") || lower.includes("hour")) {
+  if (
+    lower.includes("5h") ||
+    lower.includes("5-hour") ||
+    lower.includes("session") ||
+    lower.includes("hour")
+  ) {
     return "session";
   }
   if (lower.includes("week") || lower.includes("7d")) return "weekly";
@@ -57,16 +63,21 @@ export function parseAgyUsageJson(raw: string): UsageWindow[] {
   const windows: UsageWindow[] = [];
 
   const pushEntry = (entry: Record<string, unknown>, fallbackLabel: string, index: number) => {
-    const label = String(entry.label ?? entry.name ?? entry.window ?? entry.bucket ?? entry.id ?? fallbackLabel);
+    const label = String(
+      entry.label ?? entry.name ?? entry.window ?? entry.bucket ?? entry.id ?? fallbackLabel,
+    );
     const pct = extractPercent(entry);
     if (pct === null) return;
-    const resetsAt = typeof entry.reset_time === "string" ? entry.reset_time : typeof entry.resetsAt === "string"
-      ? entry.resetsAt
-      : typeof entry.reset_at === "string"
-        ? entry.reset_at
-        : typeof entry.resets_at === "string"
-          ? entry.resets_at
-          : undefined;
+    const resetsAt =
+      typeof entry.reset_time === "string"
+        ? entry.reset_time
+        : typeof entry.resetsAt === "string"
+          ? entry.resetsAt
+          : typeof entry.reset_at === "string"
+            ? entry.reset_at
+            : typeof entry.resets_at === "string"
+              ? entry.resets_at
+              : undefined;
     windows.push({
       id: String(entry.id ?? `${classifyWindowKind(label)}_${index}`),
       kind: classifyWindowKind(label),
@@ -77,8 +88,8 @@ export function parseAgyUsageJson(raw: string): UsageWindow[] {
   };
 
   if (parsed && typeof parsed === "object") {
-    const envelope = parsed as {command?:{data?:Record<string,unknown>}};
-    const root = envelope.command?.data ?? parsed as Record<string, unknown>;
+    const envelope = parsed as { command?: { data?: Record<string, unknown> } };
+    const root = envelope.command?.data ?? (parsed as Record<string, unknown>);
     if (Array.isArray(root.groups)) {
       let i = 0;
       for (const group of root.groups) {
@@ -90,7 +101,7 @@ export function parseAgyUsageJson(raw: string): UsageWindow[] {
             if (!bucket || typeof bucket !== "object") continue;
             const b = bucket as Record<string, unknown>;
             const bLabel = String(b.label ?? b.window ?? b.name ?? "");
-            pushEntry({...b, label: [groupName, b.window ?? bLabel].join(" ").trim()}, groupName, i++);
+            pushEntry({ ...b, label: [groupName, b.window ?? bLabel].join(" ").trim() }, groupName, i++);
           }
         } else {
           pushEntry(g, groupName, i++);
@@ -109,6 +120,28 @@ export function parseAgyUsageJson(raw: string): UsageWindow[] {
   return windows;
 }
 
+interface RateLimit {
+  usedPercent?: number;
+  windowDurationMins?: number;
+  resetsAt?: number;
+}
+export function codexWindows(limits: Record<string, RateLimit | null>): UsageWindow[] {
+  const windows: UsageWindow[] = [];
+  for (const id of ["primary", "secondary"]) {
+    const bucket = limits[id];
+    if (!bucket || typeof bucket.usedPercent !== "number") continue;
+    const minutes = bucket.windowDurationMins;
+    const kind = minutes === 10080 ? "weekly" : minutes === 300 ? "session" : "scoped";
+    windows.push({
+      id,
+      kind,
+      label: kind === "scoped" ? (minutes ? minutes + " 分鐘" : id) : kind,
+      usedPercent: Math.max(0, Math.min(100, bucket.usedPercent)),
+      resetsAt: bucket.resetsAt ? new Date(bucket.resetsAt * 1000).toISOString() : undefined,
+    });
+  }
+  return windows;
+}
 export class UsageProbeService {
   constructor(
     private readonly store: DaemonStore,
@@ -192,21 +225,31 @@ export class UsageProbeService {
     if (!bin) {
       return { ...base, reason: "cli_missing", message: "codex CLI not found on PATH" };
     }
-    const statusRes = await runCommand(bin, ["login", "status"], { env, timeoutMs: 8000 });
-    const out = (statusRes.stdout || statusRes.stderr).trim();
-    if (statusRes.exitCode !== 0 || /not logged in|sign in/i.test(out)) {
+    const client = new AcpClient({
+      command: bin,
+      args: ["app-server"],
+      cwd: process.cwd(),
+      env,
+      requestTimeoutMs: 10000,
+    });
+    try {
+      client.start();
+      await client.request("initialize", { clientInfo: { name: "tavcode", version: "0.1.0" } });
+      client.notify("initialized", {});
+      const result = (await client.request("account/rateLimits/read", {})) as {
+        rateLimits?: Record<string, RateLimit | null>;
+      };
+      const windows = codexWindows(result.rateLimits ?? {});
+      return { ...base, windows, available: windows.length > 0 };
+    } catch (error) {
       return {
         ...base,
-        reason: "not_signed_in",
-        message: out.split(/\r?\n/)[0]?.slice(0, 200) || "Codex CLI is not signed in",
+        reason: "probe_failed",
+        message: error instanceof Error ? error.message : String(error),
       };
+    } finally {
+      await client.dispose();
     }
-    return {
-      ...base,
-      available: false,
-      reason: "unsupported_probe",
-      message: "Signed in; direct CLI rate-limit JSON probe unavailable on this Codex version",
-    };
   }
 
   private async probeClaude(
@@ -219,7 +262,7 @@ export class UsageProbeService {
     }
     const authRes = await runCommand(bin, ["auth", "status"], { env, timeoutMs: 8000 });
     const out = (authRes.stdout || authRes.stderr).trim();
-    if (authRes.exitCode !== 0 || /not logged in|logged out|false/i.test(out)) {
+    if (authRes.exitCode !== 0 || /not logged in|logged out|"loggedIn"\s*:\s*false/i.test(out)) {
       return {
         ...base,
         reason: "not_signed_in",
