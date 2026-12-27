@@ -118,6 +118,11 @@
   border-color: var(--border);
 }
 
+::selection {
+  background: var(--accent-surface);
+  color: var(--accent-surface-foreground);
+}
+
 html,
 body,
 #root {
