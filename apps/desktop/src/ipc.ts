@@ -15,6 +15,7 @@ import { getAutoStart, setAutoStart } from "./autoStart";
 import { IPC_CHANNELS, titleBarOverlay } from "./constants";
 
 export interface IpcHandlerContext {
+  notificationIcon?: string;
   getDaemonUrl: () => string;
   getAllowedOrigins: () => string[];
   getMainWindow: () => BrowserWindow | null;
@@ -342,9 +343,11 @@ export function registerIpcHandlers(ctx: IpcHandlerContext): void {
     if (!Notification.isSupported()) {
       return;
     }
-    const safeTitle = typeof title === "string" ? title : "tavcode";
+    const characters = Array.from(typeof title === "string" ? title.replace(/\s+/g, " ").trim() : "");
+    const safeTitle = characters.length > 22 ? characters.slice(0, 21).join("") + "…" : characters.join("") || "tavcode";
     const safeBody = typeof body === "string" ? body : "";
     const notification = new Notification({
+      icon: ctx.notificationIcon,
       title: safeTitle,
       body: safeBody,
     });

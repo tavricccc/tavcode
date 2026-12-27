@@ -376,7 +376,7 @@ if (!gotSingleInstanceLock) {
   });
 
   if (process.platform === "win32") {
-    app.setAppUserModelId("dev.tavcode.desktop");
+    app.setAppUserModelId("dev.tav.tavcode");
   }
 
   app.on("before-quit", () => {
@@ -402,6 +402,7 @@ if (!gotSingleInstanceLock) {
     configureAppMenu();
 
     registerIpcHandlers({
+      notificationIcon: resolveAppIconPath(),
       getDaemonUrl: () => DAEMON_URL,
       getAllowedOrigins,
       getMainWindow: () => mainWindow,
