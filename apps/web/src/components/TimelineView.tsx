@@ -409,7 +409,6 @@ const MarkdownMessage: React.FC<{
     <div data-timeline-row-kind="assistant" className="group my-3">
       <div
         className="chat-markdown"
-        data-streaming={!showActions ? "" : undefined}
         onClick={handleClick}
         dangerouslySetInnerHTML={{ __html: html }}
       />

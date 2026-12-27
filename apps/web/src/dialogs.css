@@ -48,9 +48,6 @@
     transform: translateY(6px);
   }
 }
-.chat-markdown[data-streaming] > * {
-  animation: peer-fade 0.16s ease-out both;
-}
 .chat-inline-figure {
   margin: 10px 0;
   display: inline-block;
