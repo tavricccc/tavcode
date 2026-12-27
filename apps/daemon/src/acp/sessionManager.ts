@@ -1,3 +1,4 @@
+import {configure, sessionOptions} from "./options.js";
 import crypto from "node:crypto";
 import type {
   ApprovalDecisionInput,
@@ -33,6 +34,8 @@ interface ActiveSession {
   assistantBuffer: string;
   pendingPermissions: Map<string, PendingPermission>;
   firstPromptSent: boolean;
+  options:ReturnType<typeof sessionOptions>;
+  cancelled:boolean;
 }
 
 export interface SessionManagerEvents {
@@ -68,6 +71,22 @@ export class SessionManager {
     const token = `mcp_${crypto.randomBytes(18).toString("base64url")}`;
     this.mcpTokens.set(token, threadId);
     return token;
+  }
+
+  async discoverModels(id:string,cwd:string){
+    const instance=this.instances.get(id);
+    if(!instance?.enabled)throw new Error("找不到可用的服務");
+    const executable=await this.runtimes.resolveExecutable(instance.driver,instance.command);
+    if(!executable)throw new Error("請先在設定安裝 ACP 執行環境");
+    const client=new AcpClient({command:executable.command,args:[...executable.args,...(instance.launchArgs??[])],cwd,env:this.instances.buildEnv(instance),requestTimeoutMs:20000});
+    try{
+      client.start();
+      await client.initialize();
+      const {raw}=await client.sessionNew({cwd});
+      const options=sessionOptions(raw);
+      this.instances.recordModels(id,options.models,options.current);
+      return options.models;
+    }finally{ await client.dispose(); }
   }
 
   async createThread(input: CreateThreadInput): Promise<Thread> {
@@ -142,14 +161,12 @@ export class SessionManager {
     }
 
     if (input.initialPrompt && input.initialPrompt.trim()) {
-      void this.sendMessage(thread.id, {
+      thread=(await this.sendMessage(thread.id, {
         content: input.initialPrompt,
         model,
         thinkingLevel,
         runtimeMode,
-      }).catch((err) => {
-        this.markThreadError(thread.id, err instanceof Error ? err.message : String(err));
-      });
+      })).thread;
     }
 
     return thread;
@@ -182,6 +199,9 @@ export class SessionManager {
     if (input.providerInstanceId && input.providerInstanceId !== thread.providerInstanceId) {
       const nextInst = this.instances.get(input.providerInstanceId);
       if (nextInst) {
+        await this.stopSession(threadId);
+        patch.acpSessionId=null;
+        patch.model=input.model||nextInst.defaultModel||"default";
         patch.providerInstanceId = nextInst.id;
         patch.providerInstanceName = nextInst.name;
         patch.providerDriver = nextInst.driver;
@@ -229,6 +249,8 @@ export class SessionManager {
   async stopSession(threadId: string): Promise<Thread | null> {
     const active = this.sessions.get(threadId);
     if (active) {
+      active.cancelled=true;
+      for(const requestId of active.pendingPermissions.keys())this.emitEvent(threadId,"approval_resolved",{requestId,decision:"deny"});
       active.queue.length = 0;
       active.running = false;
       try {
@@ -303,8 +325,11 @@ export class SessionManager {
       session.running = true;
       session.assistantBuffer = "";
 
-      if (input.model && input.model !== thread.model) {
-        await session.client.sessionSetModel(session.sessionId, input.model);
+      await configure(session.client,session.sessionId,session.options, input.model || thread.model,input.thinkingLevel??thread.thinkingLevel,input.runtimeMode??thread.runtimeMode);
+      this.instances.recordModels(thread.providerInstanceId,session.options.models,session.options.current);
+      if(thread.model==="default" && session.options.current){
+        const updated=this.store.updateThread(thread.id,{model:session.options.current});
+        if(updated)this.events.onThreadUpsert?.(updated);
       }
 
       const contentText = !session.firstPromptSent
@@ -342,6 +367,7 @@ export class SessionManager {
       // Refresh git diff stats (best effort)
       const effectiveCwd = thread.worktreePath || thread.cwd;
       const diff = await this.git.getDiffSummary(effectiveCwd).catch(() => null);
+      if(session.cancelled)return;
       const nextStatus = session.queue.length > 0 ? "running" : "idle";
       const updated = this.store.updateThread(threadId, {
         status: nextStatus,
@@ -362,6 +388,7 @@ export class SessionManager {
         this.notifyParentThread(updated, "completed", this.getLatestAssistantSummary(threadId));
       }
     } catch (err) {
+      if(session?.cancelled || this.store.getThread(threadId)?.status==="stopped")return;
       const message = err instanceof Error ? err.message : String(err);
       if (session) session.running = false;
       this.markThreadError(threadId, message);
@@ -379,6 +406,7 @@ export class SessionManager {
     }
 
     const executable = await this.runtimes.resolveExecutable(instance.driver, instance.command);
+    if(this.store.getThread(thread.id)?.status==="stopped") throw new Error("已停止");
     if (!executable) {
       throw new Error(
         `No ACP runtime found for driver "${instance.driver}". Install it in Settings → Providers → ACP Runtimes.`,
@@ -413,11 +441,11 @@ export class SessionManager {
       client,
       sessionId: "",
       mcpToken,
-      running: false,
+      running: true,
       queue: [],
       assistantBuffer: "",
       pendingPermissions: new Map(),
-      firstPromptSent: this.store.countThreadEvents(thread.id) > 1,
+      firstPromptSent: false,options:sessionOptions({}),cancelled:false,
     };
 
     client.on("update", (params: Record<string, unknown>) => this.handleAcpUpdate(session, params));
@@ -430,7 +458,10 @@ export class SessionManager {
       }
     });
 
+    this.sessions.set(thread.id,session);
+    try {
     await client.initialize();
+    let raw:Record<string,unknown>;
 
     const mcpServers: AcpMcpServerConfig[] = [
       {
@@ -443,7 +474,7 @@ export class SessionManager {
 
     if (thread.acpSessionId) {
       try {
-        await client.sessionLoad({
+        raw=await client.sessionLoad({
           sessionId: thread.acpSessionId,
           cwd: effectiveCwd,
           mcpServers,
@@ -451,21 +482,26 @@ export class SessionManager {
         session.sessionId = thread.acpSessionId;
       } catch {
         const created = await client.sessionNew({ cwd: effectiveCwd, mcpServers });
-        session.sessionId = created.sessionId;
+        raw=created.raw;session.sessionId = created.sessionId;
       }
     } else {
       const created = await client.sessionNew({ cwd: effectiveCwd, mcpServers });
-      session.sessionId = created.sessionId;
+      raw=created.raw;session.sessionId = created.sessionId;
     }
 
     const updated = this.store.updateThread(thread.id, { acpSessionId: session.sessionId });
     if (updated) this.events.onThreadUpsert?.(updated);
 
-    this.sessions.set(thread.id, session);
+    session.options=sessionOptions(raw);
     return session;
+    }catch(error){
+      await client.dispose();
+      throw error;
+    }
   }
 
   private handleAcpUpdate(session: ActiveSession, params: Record<string, unknown>): void {
+    if(!session.sessionId || session.cancelled)return;
     const update = (params.update as Record<string, unknown> | undefined) ?? params;
     const kind = String(update.sessionUpdate ?? update.type ?? "");
 
@@ -489,6 +525,10 @@ export class SessionManager {
     }
 
     if (kind === "tool_call") {
+      if(session.assistantBuffer){
+        this.emitEvent(session.threadId,"assistant_message",{content:session.assistantBuffer});
+        session.assistantBuffer="";
+      }
       this.emitEvent(session.threadId, "tool_call", update);
       return;
     }
@@ -498,6 +538,7 @@ export class SessionManager {
       return;
     }
 
+    if (kind === "context_compacted"){this.emitEvent(session.threadId,"context_compacted",update);return;}
     if (kind === "usage_update" || kind === "context_update") {
       const used = Number(update.used ?? update.contextUsed ?? 0);
       const max = Number(update.size ?? update.contextMax ?? 0);
@@ -557,7 +598,7 @@ export class SessionManager {
         options.find((o) => /allow/i.test(String(o.kind ?? o.name ?? "")))
       );
     }
-    return options.find((o) => /allow_once|allow/i.test(String(o.kind ?? o.name ?? ""))) ?? options[0];
+    return options.find(o=>o.kind==="allow_once") ?? options.find(o=>o.kind==="allow");
   }
 
   private markThreadError(threadId: string, message: string): void {

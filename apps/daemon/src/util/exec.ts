@@ -22,7 +22,9 @@ export async function runCommand(
   } = {},
 ): Promise<ExecResult> {
   try {
-    const { stdout, stderr } = await execFileAsyncInternal(command, args, {
+    // npm on Windows is a batch shim. Only pass fixed package-manager arguments to cmd.
+    const npmShim=process.platform==="win32" && path.basename(command).toLowerCase()==="npm.cmd";
+    const { stdout, stderr } = await execFileAsyncInternal(npmShim?"cmd.exe":command, npmShim?["/d","/c",command,...args]:args, {
       cwd: options.cwd,
       env: options.env ?? process.env,
       timeout: options.timeoutMs ?? 15_000,

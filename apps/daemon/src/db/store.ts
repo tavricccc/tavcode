@@ -74,23 +74,6 @@ export interface ThreadListFilter {
   limit?: number;
 }
 
-export const DEFAULT_MODELS: Record<DriverKind, ProviderModelInfo[]> = {
-  claude: [
-    { id: "claude-sonnet-4-5", label: "Claude Sonnet 4.5", thinkingLevels: ["low", "medium", "high"], defaultThinkingLevel: "medium", favorite: true },
-    { id: "claude-opus-4-5", label: "Claude Opus 4.5", thinkingLevels: ["low", "medium", "high"], defaultThinkingLevel: "high" },
-    { id: "claude-haiku-4-5", label: "Claude Haiku 4.5", thinkingLevels: ["low", "medium"], defaultThinkingLevel: "low" },
-  ],
-  codex: [
-    { id: "gpt-5.3-codex", label: "GPT-5.3 Codex", thinkingLevels: ["low", "medium", "high", "xhigh"], defaultThinkingLevel: "high", favorite: true },
-    { id: "gpt-5.2-codex", label: "GPT-5.2 Codex", thinkingLevels: ["low", "medium", "high"], defaultThinkingLevel: "medium" },
-    { id: "o4-mini", label: "o4-mini", thinkingLevels: ["low", "medium", "high"], defaultThinkingLevel: "medium" },
-  ],
-  antigravity: [
-    { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro", thinkingLevels: ["low", "medium", "high"], defaultThinkingLevel: "high", favorite: true },
-    { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash", thinkingLevels: ["low", "medium"], defaultThinkingLevel: "medium" },
-  ],
-};
-
 function nowIso(): string {
   return new Date().toISOString();
 }
@@ -282,8 +265,6 @@ export class DaemonStore {
         configMode: "shared",
         enabled: true,
         showInUsage: true,
-        defaultModel: DEFAULT_MODELS.claude[0].id,
-        models: DEFAULT_MODELS.claude,
       });
       this.createProviderInstance({
         id: "inst_codex_shared",
@@ -294,8 +275,6 @@ export class DaemonStore {
         configMode: "shared",
         enabled: true,
         showInUsage: true,
-        defaultModel: DEFAULT_MODELS.codex[0].id,
-        models: DEFAULT_MODELS.codex,
       });
       this.createProviderInstance({
         id: "inst_agy_shared",
@@ -306,8 +285,6 @@ export class DaemonStore {
         configMode: "shared",
         enabled: true,
         showInUsage: true,
-        defaultModel: DEFAULT_MODELS.antigravity[0].id,
-        models: DEFAULT_MODELS.antigravity,
       });
     }
   }
@@ -365,8 +342,8 @@ export class DaemonStore {
   getAppSettings(): AppSettings {
     const defaults: AppSettings = {
       environmentName: os.hostname() || "tavcode",
-      appearance: "dark",
-      activeThemeId: "obsidian-prism",
+      appearance: "light",
+      activeThemeId: "default",
       autoStartDaemon: false,
       closeToTray: true,
       notificationsEnabled: true,
@@ -510,7 +487,7 @@ export class DaemonStore {
     const id = input.id ?? `inst_${crypto.randomBytes(5).toString("hex")}`;
     const displayName = (input.displayName ?? name).trim() || name;
     const badge = (input.badge ?? deriveBadge(displayName)).toUpperCase().slice(0, 3);
-    const models = input.models ?? DEFAULT_MODELS[input.driver];
+    const models = input.models ?? [];
     const defaultModel = input.defaultModel ?? models[0]?.id;
     const ts = nowIso();
 
@@ -669,7 +646,7 @@ export class DaemonStore {
       launchArgs: row.launch_args_json ? parseJson<string[]>(row.launch_args_json, []) : undefined,
       env: row.env_json ? parseJson<Record<string, string>>(row.env_json, {}) : undefined,
       defaultModel: row.default_model ? String(row.default_model) : undefined,
-      models: row.models_json ? parseJson<ProviderModelInfo[]>(row.models_json, DEFAULT_MODELS[driver]) : DEFAULT_MODELS[driver],
+      models: row.models_json ? parseJson<ProviderModelInfo[]>(row.models_json, []) : [],
       accountEmail: row.account_email ? String(row.account_email) : undefined,
       planLabel: row.plan_label ? String(row.plan_label) : undefined,
       cliVersion: row.cli_version ? String(row.cli_version) : undefined,

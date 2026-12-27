@@ -289,6 +289,11 @@ export class DaemonServer {
       res.json({ ok: true });
     });
 
+    this.app.post("/api/instances/:id/models",async(req,res)=>{
+      try{res.json(await this.sessions.discoverModels(String(req.params.id),req.body.cwd||this.paths.appDataDir));}
+      catch(err){this.sendError(res,err,400);}
+    });
+
     this.app.post("/api/instances/:id/login", async (req, res) => {
       try {
         const result = await this.instances.launchLogin(String(req.params.id));
@@ -363,10 +368,14 @@ export class DaemonServer {
       }
     });
 
-    this.app.patch("/api/threads/:id", (req, res) => {
+    this.app.patch("/api/threads/:id", async (req, res) => {
       const id = String(req.params.id);
       const body = req.body as Record<string, unknown>;
+      const instance=typeof body.providerInstanceId==="string"?this.instances.get(body.providerInstanceId):null;
+      const change=instance && this.store.getThread(id)?.providerInstanceId!==instance.id;
+      if(change)await this.sessions.stopSession(id);
       const updated = this.store.updateThread(id, {
+        ...(change?{providerInstanceId:instance.id,providerInstanceName:instance.displayName,providerDriver:instance.driver,providerBadge:instance.badge,acpSessionId:null,status:"idle" as const}:{}),
         title: typeof body.title === "string" ? body.title : undefined,
         unread: typeof body.unread === "boolean" ? body.unread : undefined,
         model: typeof body.model === "string" ? body.model : undefined,

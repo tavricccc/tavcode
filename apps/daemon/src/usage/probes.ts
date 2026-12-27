@@ -60,7 +60,7 @@ export function parseAgyUsageJson(raw: string): UsageWindow[] {
     const label = String(entry.label ?? entry.name ?? entry.window ?? entry.bucket ?? entry.id ?? fallbackLabel);
     const pct = extractPercent(entry);
     if (pct === null) return;
-    const resetsAt = typeof entry.resetsAt === "string"
+    const resetsAt = typeof entry.reset_time === "string" ? entry.reset_time : typeof entry.resetsAt === "string"
       ? entry.resetsAt
       : typeof entry.reset_at === "string"
         ? entry.reset_at
@@ -77,7 +77,8 @@ export function parseAgyUsageJson(raw: string): UsageWindow[] {
   };
 
   if (parsed && typeof parsed === "object") {
-    const root = parsed as Record<string, unknown>;
+    const envelope = parsed as {command?:{data?:Record<string,unknown>}};
+    const root = envelope.command?.data ?? parsed as Record<string, unknown>;
     if (Array.isArray(root.groups)) {
       let i = 0;
       for (const group of root.groups) {
@@ -89,7 +90,7 @@ export function parseAgyUsageJson(raw: string): UsageWindow[] {
             if (!bucket || typeof bucket !== "object") continue;
             const b = bucket as Record<string, unknown>;
             const bLabel = String(b.label ?? b.window ?? b.name ?? "");
-            pushEntry(b, bLabel ? `${groupName} ${bLabel}` : groupName, i++);
+            pushEntry({...b, label: [groupName, b.window ?? bLabel].join(" ").trim()}, groupName, i++);
           }
         } else {
           pushEntry(g, groupName, i++);

@@ -51,6 +51,14 @@ export class InstanceManager {
     return instance;
   }
 
+  recordModels(id: string, models: NonNullable<ProviderInstance["models"]>, current?:string) {
+    const instance=this.get(id);
+    if(!instance || !models.length) return;
+    const defaultModel=models.some(m=>m.id===instance.defaultModel) ? instance.defaultModel : current;
+    this.store.updateProviderInstance(id,{models,defaultModel:defaultModel??null});
+    this.notify();
+  }
+
   update(id: string, patch: UpdateInstanceInput): ProviderInstance | null {
     const updated = this.store.updateProviderInstance(id, patch);
     if (!updated) return null;

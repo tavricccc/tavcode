@@ -26,7 +26,7 @@ const DRIVER_SPECS: Record<DriverKind, DriverRuntimeSpec> = {
   codex: {
     driver: "codex",
     label: "Codex ACP",
-    packageName: "@zed-industries/codex-acp",
+    packageName: "@agentclientprotocol/codex-acp",
     binNames: ["codex-acp"],
     pathFallbackNames: ["codex-acp"],
     installableViaNpm: true,

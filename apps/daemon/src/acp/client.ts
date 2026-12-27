@@ -84,9 +84,9 @@ export class AcpClient extends EventEmitter {
       });
     }
     child.on("error", (err) => {
-      this.emit("error", err);
+      this.rejectAllPending(err);
     });
-    child.on("exit", (code, signal) => {
+    child.on("close", (code, signal) => {
       this.rejectAllPending(new Error(`ACP process exited (code=${code}, signal=${signal})`));
       this.emit("exit", code, signal);
     });
@@ -136,11 +136,7 @@ export class AcpClient extends EventEmitter {
   }
 
   async sessionSetModel(sessionId: string, modelId: string): Promise<void> {
-    try {
-      await this.request("session/set_model", { sessionId, modelId }, 15_000);
-    } catch {
-      // Optional method; older adapters may not support runtime model switching.
-    }
+    await this.request("session/set_model", { sessionId, modelId }, 15_000);
   }
 
   async sessionPrompt(params: {
@@ -256,8 +252,8 @@ export class AcpClient extends EventEmitter {
       this.pending.delete(id);
       clearTimeout(pending.timer);
       if (msg.error && typeof msg.error === "object") {
-        const errObj = msg.error as { message?: string; code?: number };
-        pending.reject(new Error(errObj.message || `ACP error (${errObj.code ?? -1})`));
+        const errObj = msg.error as { message?: string; code?: number; data?:unknown };
+        pending.reject(new Error([errObj.message || `ACP error (${errObj.code ?? -1})`, typeof errObj.data==="string"?errObj.data:""].filter(Boolean).join(" · ")));
       } else {
         pending.resolve(msg.result);
       }
