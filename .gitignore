@@ -15,3 +15,5 @@ data/
 *.db
 *.db-shm
 *.db-wal
+!apps/desktop/build/installer.nsh
+!apps/desktop/build/close-app.ps1
