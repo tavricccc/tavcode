@@ -154,18 +154,6 @@ export const ProcessesSection: React.FC = () => {
                         style={{ color: "var(--text-muted)" }}
                       >
                         {mode === "agent" && thread?.projectName && <span>{thread.projectName}</span>}
-                        {proc.threadId && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              appActions.selectThread(proc.threadId!);
-                              appActions.closeSettings();
-                            }}
-                            className="thread-ref-chip"
-                          >
-                            {thread?.title || proc.threadTitle || proc.threadId}
-                          </button>
-                        )}
                         {proc.ports.length > 0 && <span>連接埠 {proc.ports.join(", ")}</span>}
                         {proc.memoryMb !== null && <span>{Math.round(proc.memoryMb)} MB</span>}
                         <span>{formatUptime(proc.startedAt)}</span>
