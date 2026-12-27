@@ -119,7 +119,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
               <PanelLeft />
             </button>
           )}
-          <strong>tavcode</strong>
+          <strong className="flex items-center gap-2">
+            <img src="/icon.svg" width={22} height={22} alt="" />
+            tavcode
+          </strong>
         </header>
         <div className="searchline">
           <label>
