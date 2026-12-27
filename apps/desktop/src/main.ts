@@ -6,6 +6,7 @@ import {
   VITE_DEV_URL,
   WINDOW_MIN_HEIGHT,
   WINDOW_MIN_WIDTH,
+  titleBarOverlay,
 } from "./constants";
 import {
   checkHealth,
@@ -74,7 +75,7 @@ function escapeHtml(raw: string): string {
 
 function buildOfflinePageDataUrl(errorMessage: string): string {
   const html = `<!doctype html>
-<html lang="en">
+<html lang="zh-Hant">
 <head>
   <meta charset="utf-8" />
   <title>tavcode</title>
@@ -124,9 +125,9 @@ function buildOfflinePageDataUrl(errorMessage: string): string {
 </head>
 <body>
   <div class="card">
-    <h1>tavcode daemon is unavailable</h1>
+    <h1>無法連上背景服務</h1>
     <p>${escapeHtml(errorMessage)}</p>
-    <button onclick="location.href=${JSON.stringify(DAEMON_URL)}">Retry</button>
+    <button onclick="location.href=${JSON.stringify(DAEMON_URL)}">重試</button>
   </div>
 </body>
 </html>`;
@@ -173,7 +174,9 @@ function createMainWindow(): BrowserWindow {
     minHeight: WINDOW_MIN_HEIGHT,
     title: "tavcode",
     backgroundColor: "#f2f1f5",
-    ...(process.platform==="win32"?{titleBarStyle:"hidden" as const,titleBarOverlay:{color:"#00000000",symbolColor:"#433f50",height:40}}:{}),
+    ...(process.platform === "win32"
+      ? { titleBarStyle: "hidden" as const, titleBarOverlay: titleBarOverlay(false) }
+      : {}),
     autoHideMenuBar: true,
     show: false,
     webPreferences: {

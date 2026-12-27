@@ -183,8 +183,11 @@ export function ModelPicker({
               </p>
             )}
           </section>
-          <section>
-            <header>思考程度</header>
+          <section className="levels">
+            <header>
+              思考程度
+              <span className="truncate ml-auto">{selected?.label}</span>
+            </header>
             {selected?.thinkingLevels?.map((level) => (
               <button
                 type="button"
@@ -205,6 +208,20 @@ export function ModelPicker({
               <button type="button" disabled={!!busy} onClick={() => void load(rail)}>
                 {busy ? "讀取中…" : "重新整理"}
               </button>
+            )}
+            {!!selected?.thinkingLevels?.length && (
+              <select
+                className="level-select"
+                aria-label="思考程度"
+                value={thinkingLevel}
+                onChange={(e) => onChange({ thinkingLevel: e.target.value as ThinkingLevel })}
+              >
+                {selected.thinkingLevels.map((level) => (
+                  <option key={level} value={level}>
+                    {thinkingLabel(level)}
+                  </option>
+                ))}
+              </select>
             )}
             <Shield />
             <select

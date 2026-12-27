@@ -25,7 +25,7 @@ export function ProjectMark({ thread: t }: { thread: Thread }) {
   const mark = (t.projectMonogram || t.projectName?.slice(0, 2) || "").toUpperCase();
   const tone = monogramTone(mark);
   return mark ? (
-    <b className="mono" style={{ background: tone.bg, color: tone.fg }}>
+    <b className="mono" style={{ background: tone.bg, "--tone": tone.fg } as React.CSSProperties}>
       {mark.slice(0, 2)}
     </b>
   ) : (

@@ -1,8 +1,8 @@
 import { contextBridge, ipcRenderer } from "electron";
 
 export interface TavcodeDesktopApi {
-  setDark(dark:boolean):void;
   readonly isElectron: true;
+  setDark(dark: boolean): Promise<void>;
   getDaemonUrl(): Promise<string>;
   openExternalEditor(dirPath: string, editor?: string): Promise<void>;
   openFolder(dirPath: string): Promise<void>;
@@ -21,7 +21,7 @@ export interface TavcodeDesktopApi {
 // Keep preload self-contained (no relative runtime imports) so sandbox: true works cleanly.
 const desktopApi: TavcodeDesktopApi = {
   isElectron: true,
-  setDark:(dark)=>ipcRenderer.invoke("tavcode:dark",dark),
+  setDark: (dark) => ipcRenderer.invoke("tavcode:dark", dark),
   getDaemonUrl: () => ipcRenderer.invoke("tavcode:get-daemon-url"),
   openExternalEditor: (dirPath, editor) =>
     ipcRenderer.invoke("tavcode:open-external-editor", dirPath, editor),

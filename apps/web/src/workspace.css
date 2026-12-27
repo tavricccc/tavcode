@@ -39,11 +39,22 @@
   outline-offset: -2px;
 }
 .desk select {
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='%238a8596' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");
+  appearance: none;
   appearance: base-select;
+  field-sizing: content;
   cursor: pointer;
   border-radius: 24px;
-  padding: 4px 10px;
+  padding: 4px 26px 4px 10px;
   color: inherit;
+  background: var(--chevron) no-repeat right 9px center;
+}
+.desk select::picker-icon {
+  display: none;
+}
+.desk select option {
+  background-color: var(--surface-overlay);
+  color: var(--text);
 }
 .desk select::picker(select) {
   appearance: base-select;
@@ -308,6 +319,10 @@
   width: 15px;
   height: 15px;
   flex: none;
+  color: var(--tone);
+}
+.dark .mono {
+  color: color-mix(in srgb, var(--tone) 45%, white);
 }
 .side-wrap footer {
   display: flex;
@@ -449,7 +464,15 @@
 }
 @container (1030px <= width < 1350px) {
   .details-on .reading {
-    margin-right: clamp(150px, calc(945px - 66cqw), 270px);
+    --room: clamp(150px, calc(945px - 66cqw), 270px);
+  }
+  .details-on .scroll {
+    padding-right: var(--room);
+  }
+  .details-on .compose-zone {
+    --column: min(720px, calc(100% - 54px - var(--room)));
+    width: var(--column);
+    margin-right: calc(var(--room) + (100% - var(--room) - var(--column)) / 2);
   }
 }
 @container (width < 1030px) {
@@ -751,6 +774,9 @@
 .models footer button {
   width: auto;
 }
+.models footer .level-select {
+  display: none;
+}
 kbd {
   font: 12px var(--font-sans);
   border-radius: 5px;
@@ -760,7 +786,17 @@ kbd {
 @container (width < 610px) {
   .models {
     right: 1cqw;
-    grid-template-columns: 40px minmax(0, 1fr) 86px;
+    grid-template-columns: 40px minmax(0, 1fr);
+  }
+  .models .levels {
+    display: none;
+  }
+  .models footer .level-select {
+    display: block;
+    margin-left: auto;
+  }
+  .models footer .level-select + svg {
+    margin-left: 0;
   }
   .models section {
     padding: 0 5px;

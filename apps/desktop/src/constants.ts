@@ -36,4 +36,12 @@ export const IPC_CHANNELS = {
   setAutoStart: "tavcode:set-auto-start",
   showNotification: "tavcode:show-notification",
   quitAll: "tavcode:quit-all",
+  setDark: "tavcode:dark",
 } as const;
+
+/** Native window buttons drawn over the app's own 40px header row. */
+export const titleBarOverlay = (dark: boolean) => ({
+  color: "#00000000",
+  symbolColor: dark ? "#eeeaf5" : "#433f50",
+  height: 40,
+});
