@@ -185,6 +185,21 @@ export function ChatPane({ onOpenMobileSidebar }: { onOpenMobileSidebar?: () => 
         <div className="new-chat">
           <h1>新對話</h1>
           {error && <p className="minus mb-2 text-center text-[13px]">{error}</p>}
+          <Composer
+            {...draftSelection}
+            onModelChange={act.setDraftSelection}
+            onSubmit={async ({ content, attachments }) =>
+              Boolean(
+                await act.createThreadAndSend({
+                  cwd: newThreadCwd,
+                  prompt: content,
+                  environmentId: effectiveEnvId || undefined,
+                  attachments,
+                  isolation: worktree ? "worktree" : "shared",
+                }),
+              )
+            }
+          />
           <div className="cwd">
             <div className="cwd-env">
               <Server />
@@ -274,22 +289,6 @@ export function ChatPane({ onOpenMobileSidebar }: { onOpenMobileSidebar?: () => 
               新 Worktree
             </button>
           </div>
-
-          <Composer
-            {...draftSelection}
-            onModelChange={act.setDraftSelection}
-            onSubmit={async ({ content, attachments }) =>
-              Boolean(
-                await act.createThreadAndSend({
-                  cwd: newThreadCwd,
-                  prompt: content,
-                  environmentId: effectiveEnvId || undefined,
-                  attachments,
-                  isolation: worktree ? "worktree" : "shared",
-                }),
-              )
-            }
-          />
 
           {folderBrowserOpen && (
             <FolderBrowserModal
