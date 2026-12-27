@@ -5,7 +5,7 @@ export function formatRelativeTime(iso: string | null | undefined, nowMs = Date.
   const ts = Date.parse(iso);
   if (Number.isNaN(ts)) return "";
   const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
-  if (diffSec < 45) return "now";
+  if (diffSec < 60) return "剛剛";
   const diffMin = Math.floor(diffSec / 60);
   if (diffMin < 60) return `${diffMin}m`;
   const diffHr = Math.floor(diffMin / 60);
@@ -42,7 +42,7 @@ export function formatResetCountdown(iso: string | undefined, nowMs = Date.now()
   const ts = Date.parse(iso);
   if (Number.isNaN(ts)) return "";
   const diff = ts - nowMs;
-  if (diff <= 0) return "resets now";
+  if (diff <= 0) return "即將重設";
   return formatCompactDuration(diff);
 }
 
@@ -124,30 +124,30 @@ export function monogramTone(monogram: string): { bg: string; fg: string } {
 export function thinkingLabel(level: string | undefined): string {
   switch (level) {
     case "low":
-      return "Low";
+      return "低";
     case "medium":
-      return "Medium";
+      return "中";
     case "high":
-      return "High";
+      return "高";
     case "xhigh":
-      return "Extra";
+      return "極高";
     default:
-      return "Medium";
+      return "中";
   }
 }
 
 export function runtimeModeLabel(mode: string | undefined): string {
   switch (mode) {
     case "approval-required":
-      return "Approval required";
+      return "逐次核准";
     case "auto-accept-edits":
-      return "Auto-accept edits";
+      return "自動允許編輯";
     case "auto":
-      return "Auto";
+      return "自動";
     case "full-access":
-      return "Full access";
+      return "完整存取";
     default:
-      return "Full access";
+      return "完整存取";
   }
 }
 
@@ -155,6 +155,7 @@ export function buildEditorUri(editor: string | undefined, filePath: string): st
   const normalized = filePath.replace(/\\/g, "/");
   const prefixed = normalized.startsWith("/") ? normalized : `/${normalized}`;
   switch ((editor || "vscode-insiders").toLowerCase()) {
+    case "code":
     case "vscode":
       return `vscode://file${prefixed}`;
     case "cursor":
@@ -171,6 +172,7 @@ export function buildEditorUri(editor: string | undefined, filePath: string): st
 
 export function editorDisplayName(editor: string | undefined): string {
   switch ((editor || "vscode-insiders").toLowerCase()) {
+    case "code":
     case "vscode":
       return "VS Code";
     case "cursor":

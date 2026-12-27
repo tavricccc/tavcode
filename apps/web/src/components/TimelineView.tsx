@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import type { ThreadEvent } from "@tavcode/shared";
 import {
   AlertCircle,
   Check,
@@ -7,150 +7,26 @@ import {
   Copy,
   Minimize2,
   ShieldAlert,
-  Sparkles,
   Terminal,
-  X,
 } from "lucide-react";
-import type { ThreadEvent } from "@tavcode/shared";
-import { appActions } from "../store/useAppStore";
-import { copyText, formatClockTime, formatCompactCount } from "../lib/format";
+import React, { useMemo, useRef, useState } from "react";
+import { copyText, formatClockTime } from "../lib/format";
 import { renderMarkdown, renderTextWithThreadRefs } from "../lib/markdown";
+import { appActions, useThreadEvents } from "../store/useAppStore";
 
 interface TimelineViewProps {
   threadId: string;
-  events: ThreadEvent[];
-  loading: boolean;
+
   compact?: boolean;
 }
-
-const ToolCallCard: React.FC<{ event: ThreadEvent }> = ({ event }) => {
-  const [expanded, setExpanded] = useState(false);
-  const p = event.payload;
-  const title = String(p.title ?? p.name ?? p.toolName ?? "Tool call");
-  const status = String(p.status ?? "completed").toLowerCase();
-  const isRunning = status === "running" || status === "pending" || status === "in_progress";
-  const isError = status === "error" || status === "failed";
-  const rawInput = p.input ?? p.arguments ?? p.args ?? p.rawInput;
-  const rawOutput = p.output ?? p.result ?? p.rawOutput ?? p.content;
-
-  return (
-    <div
-      data-timeline-row-kind="tool"
-      className="my-1.5 overflow-hidden rounded-xl border text-[12px]"
-      style={{
-        background: "var(--surface)",
-        borderColor: "var(--border)",
-      }}
-    >
-      <button
-        type="button"
-        onClick={() => setExpanded((v) => !v)}
-        aria-expanded={expanded}
-        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left hover:bg-black/[0.025] dark:hover:bg-white/[0.03]"
-      >
-        <div className="flex min-w-0 items-center gap-2">
-          {expanded ? (
-            <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-60" />
-          ) : (
-            <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-60" />
-          )}
-          <Terminal className="h-3.5 w-3.5 shrink-0 opacity-60" />
-          <span className="truncate font-medium" style={{ color: "var(--text)" }}>
-            {title}
-          </span>
-        </div>
-
-        <span
-          className="flex shrink-0 items-center gap-1.5 text-[11px]"
-          style={{
-            color: isError ? "var(--error)" : isRunning ? "var(--accent)" : "var(--text-muted)",
-          }}
-        >
-          <span
-            className={`h-1.5 w-1.5 rounded-full ${isRunning ? "animate-pulse" : ""}`}
-            style={{
-              background: isError
-                ? "var(--error)"
-                : isRunning
-                  ? "var(--accent)"
-                  : "var(--success)",
-            }}
-          />
-          {isRunning ? "執行中" : isError ? "失敗" : "完成"}
-        </span>
-      </button>
-
-      {expanded && (
-        <div
-          className="space-y-2 border-t px-3 py-2 font-mono text-[11.5px]"
-          style={{
-            borderColor: "var(--border)",
-            background: "var(--code-background)",
-            color: "var(--code-foreground)",
-          }}
-        >
-          {rawInput !== undefined && (
-            <div>
-              <div className="mb-1 text-[10.5px] opacity-60">Input</div>
-              <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all">
-                {typeof rawInput === "string" ? rawInput : JSON.stringify(rawInput, null, 2)}
-              </pre>
-            </div>
-          )}
-          {rawOutput !== undefined && (
-            <div>
-              <div className="mb-1 text-[10.5px] opacity-60">Output</div>
-              <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-all">
-                {typeof rawOutput === "string" ? rawOutput : JSON.stringify(rawOutput, null, 2)}
-              </pre>
-            </div>
-          )}
-          {rawInput === undefined && rawOutput === undefined && (
-            <div className="opacity-60">無詳細參數或輸出</div>
-          )}
-        </div>
-      )}
-    </div>
-  );
-};
-
-const ThinkingBlock: React.FC<{ text: string }> = ({ text }) => {
-  const [open, setOpen] = useState(false);
-  return (
-    <div data-timeline-row-kind="thinking" className="my-1.5">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        className="inline-flex items-center gap-1.5 rounded-full px-2 py-1 text-[11.5px] hover:bg-black/5 dark:hover:bg-white/5"
-        style={{ color: "var(--text-muted)" }}
-      >
-        <Sparkles className="h-3 w-3 opacity-70" />
-        <span>思考過程</span>
-        {open ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-      </button>
-      {open && (
-        <div
-          className="mt-1 whitespace-pre-wrap rounded-xl border px-3 py-2 text-[12px] leading-relaxed"
-          style={{
-            background: "var(--muted)",
-            borderColor: "var(--border)",
-            color: "var(--text-muted)",
-          }}
-        >
-          {text}
-        </div>
-      )}
-    </div>
-  );
-};
 
 const ApprovalCard: React.FC<{ threadId: string; event: ThreadEvent }> = ({ threadId, event }) => {
   const [busy, setBusy] = useState(false);
   const p = event.payload;
   const requestId = String(p.requestId ?? event.id);
-  const title = String(p.title ?? p.toolName ?? "請求權限核准");
-  const description = String(p.description ?? p.command ?? "");
+  const tool = p.toolCall as { title?: string; rawInput?: unknown } | undefined;
+  const title = String(tool?.title ?? p.title ?? p.toolName ?? "請求權限核准");
+  const description = String(p.description ?? p.command ?? JSON.stringify(tool?.rawInput, null, 2) ?? "");
   const resolved = Boolean(p.resolved);
   const decision = p.decision ? String(p.decision) : null;
 
@@ -212,16 +88,17 @@ const ApprovalCard: React.FC<{ threadId: string; event: ThreadEvent }> = ({ thre
           >
             允許一次
           </button>
-          <button
-            type="button"
-            data-slot="button"
-            disabled={busy}
-            onClick={() => void decide("approve_always")}
-            className="rounded-full border px-3 py-1 text-[12px] font-medium hover:bg-black/5 disabled:opacity-50 dark:hover:bg-white/5"
-            style={{ borderColor: "var(--border)", color: "var(--text)" }}
-          >
-            總是允許
-          </button>
+          {Array.isArray(p.options) && p.options.some((o) => o.kind === "allow_always") && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void decide("approve_always")}
+              className="rounded-full border px-3 py-1 text-[12px] font-medium hover:bg-black/5 disabled:opacity-50 dark:hover:bg-white/5"
+              style={{ borderColor: "var(--border)", color: "var(--text)" }}
+            >
+              總是允許
+            </button>
+          )}
           <button
             type="button"
             data-slot="button"
@@ -270,14 +147,10 @@ const MarkdownMessage: React.FC<{ text: string; createdAt: string; showActions?:
 
   return (
     <div data-timeline-row-kind="assistant" className="group my-3">
-      <div
-        className="chat-markdown"
-        onClick={handleClick}
-        dangerouslySetInnerHTML={{ __html: html }}
-      />
+      <div className="chat-markdown" onClick={handleClick} dangerouslySetInnerHTML={{ __html: html }} />
       {showActions && (
         <div
-          className="mt-1.5 flex items-center gap-2 text-[11px] opacity-0 transition-opacity group-hover:opacity-100"
+          className="mt-1.5 flex items-center gap-2 text-[11px] opacity-80"
           style={{ color: "var(--text-muted)" }}
         >
           <button
@@ -302,243 +175,171 @@ const MarkdownMessage: React.FC<{ text: string; createdAt: string; showActions?:
   );
 };
 
-export const TimelineView: React.FC<TimelineViewProps> = ({
-  threadId,
-  events,
-  loading,
-  compact = false,
-}) => {
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const stickBottomRef = useRef(true);
-
-  const handleScroll = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    stickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 96;
-  };
-
-  // Auto-scroll on new events or streaming deltas when user is near the bottom
-  const lastEvent = events[events.length - 1];
-  const lastSig = lastEvent
-    ? `${events.length}:${lastEvent.seq}:${String(lastEvent.payload.text ?? "").length}`
-    : "0";
-
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el || !stickBottomRef.current) return;
-    el.scrollTop = el.scrollHeight;
-  }, [threadId, lastSig]);
-
-  useEffect(() => {
-    stickBottomRef.current = true;
-    const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [threadId]);
-
-  if (loading && events.length === 0) {
-    return (
-      <div className="flex flex-1 items-center justify-center text-[12.5px]" style={{ color: "var(--text-muted)" }}>
-        載入對話紀錄中…
-      </div>
-    );
-  }
-
+function Tool({ event: e }: { event: ThreadEvent }) {
+  const [open, toggle] = useState(false);
+  const p = e.payload;
+  const output = p.rawOutput ?? p.content ?? p.result ?? p.output;
   return (
-    <div
-      ref={scrollRef}
-      onScroll={handleScroll}
-      className={`messages-timeline-scroll min-h-0 flex-1 overflow-y-auto ${
-        compact ? "px-3.5 pb-6 pt-3" : "px-4 pb-20 pt-5 sm:px-8"
-      }`}
-    >
-      <div className={compact ? "mx-auto w-full" : "mx-auto w-full max-w-[760px]"}>
-        {events.length === 0 ? (
-          <div className="py-12 text-center text-[12.5px]" style={{ color: "var(--text-muted)" }}>
-            尚無訊息
-          </div>
-        ) : (
-          events.map((ev) => {
-            const p = ev.payload;
-            switch (ev.kind) {
-              case "user_message": {
-                const content = String(p.content ?? p.text ?? "");
-                const attachments = Array.isArray(p.attachments)
-                  ? (p.attachments as Array<{ name: string; mimeType?: string; dataUrl?: string }>)
-                  : [];
-                return (
-                  <div
-                    key={ev.id}
-                    data-timeline-row-kind="user"
-                    className="my-3.5 flex flex-col items-end gap-1.5"
-                  >
-                    {attachments.length > 0 && (
-                      <div className="flex flex-wrap justify-end gap-2">
-                        {attachments.map((att, idx) =>
-                          att.dataUrl && att.mimeType?.startsWith("image/") ? (
-                            <img
-                              key={idx}
-                              src={att.dataUrl}
-                              alt={att.name}
-                              className="max-h-52 max-w-xs rounded-2xl border object-contain"
-                              style={{ borderColor: "var(--border)" }}
-                            />
-                          ) : (
-                            <span
-                              key={idx}
-                              className="rounded-xl border px-2.5 py-1 text-[11.5px]"
-                              style={{ background: "var(--surface)", borderColor: "var(--border)" }}
-                            >
-                              {att.name}
-                            </span>
-                          )
-                        )}
-                      </div>
-                    )}
-                    <div
-                      data-user-message-bubble=""
-                      className="max-w-[88%] whitespace-pre-wrap break-words rounded-[20px] border px-4 py-2.5 text-[13.5px] leading-[1.55]"
-                      style={{
-                        background: "var(--message-surface)",
-                        color: "var(--message-foreground)",
-                        borderColor: "var(--border)",
-                      }}
-                      onClick={(e) => {
-                        const target = e.target as HTMLElement;
-                        const btn = target.closest("[data-thread-ref]") as HTMLElement | null;
-                        if (btn?.dataset.threadRef) {
-                          appActions.selectThread(btn.dataset.threadRef);
-                        }
-                      }}
-                      dangerouslySetInnerHTML={{ __html: renderTextWithThreadRefs(content) }}
-                    />
-                  </div>
-                );
-              }
-
-              case "assistant_message":
-              case "assistant_delta": {
-                const text = String(p.content ?? p.text ?? p.delta ?? "");
-                if (!text) return null;
-                return (
-                  <MarkdownMessage
-                    key={ev.id}
-                    text={text}
-                    createdAt={ev.createdAt}
-                    showActions={ev.kind === "assistant_message"}
-                  />
-                );
-              }
-
-              case "thinking_delta": {
-                const text = String(p.text ?? p.delta ?? "");
-                if (!text) return null;
-                return <ThinkingBlock key={ev.id} text={text} />;
-              }
-
-              case "tool_call":
-              case "tool_update":
-                return <ToolCallCard key={ev.id} event={ev} />;
-
-              case "approval_request":
-                return <ApprovalCard key={ev.id} threadId={threadId} event={ev} />;
-
-              case "approval_resolved":
-              case "status_change":
-                return null;
-
-              case "context_compacted": {
-                const from = Number(p.fromTokens ?? p.before ?? 0);
-                const to = Number(p.toTokens ?? p.after ?? 0);
-                return (
-                  <div
-                    key={ev.id}
-                    data-timeline-row-kind="compacted"
-                    className="my-3 flex items-center gap-2 text-[11.5px] tabular-nums"
-                    style={{ color: "var(--text-muted)" }}
-                  >
-                    <Minimize2 className="h-3.5 w-3.5 opacity-70" />
-                    <span>
-                      Context compacted
-                      {from > 0 || to > 0
-                        ? ` (${formatCompactCount(from)} → ${formatCompactCount(to)} tokens)`
-                        : ""}
-                    </span>
-                  </div>
-                );
-              }
-
-              case "subagent_spawned":
-              case "subagent_completed": {
-                const childId = String(p.childThreadId ?? p.threadId ?? "");
-                const label = String(p.title ?? p.label ?? childId);
-                return (
-                  <div
-                    key={ev.id}
-                    data-timeline-row-kind="subagent"
-                    className="my-2 flex items-center gap-2 text-[11.5px]"
-                    style={{ color: "var(--text-muted)" }}
-                  >
-                    <span
-                      className="h-1.5 w-1.5 rounded-full"
-                      style={{
-                        background:
-                          ev.kind === "subagent_completed" ? "var(--success)" : "var(--warning)",
-                      }}
-                    />
-                    <span>
-                      {ev.kind === "subagent_completed" ? "Subagent 完成：" : "已派發 Subagent："}
-                    </span>
-                    {childId ? (
-                      <button
-                        type="button"
-                        onClick={() => appActions.selectThread(childId)}
-                        className="thread-ref-chip"
-                      >
-                        {label}
-                      </button>
-                    ) : (
-                      <span>{label}</span>
-                    )}
-                  </div>
-                );
-              }
-
-              case "error":
-                return (
-                  <div
-                    key={ev.id}
-                    data-timeline-row-kind="error"
-                    className="my-2 flex items-start gap-2 rounded-xl border px-3 py-2 text-[12.5px]"
-                    style={{
-                      background: "color-mix(in srgb, var(--error) 8%, transparent)",
-                      borderColor: "color-mix(in srgb, var(--error) 28%, transparent)",
-                      color: "var(--error)",
-                    }}
-                  >
-                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                    <span className="whitespace-pre-wrap break-words">
-                      {String(p.message ?? p.error ?? "發生未知錯誤")}
-                    </span>
-                  </div>
-                );
-
-              case "system_notice":
-              default:
-                return (
-                  <div
-                    key={ev.id}
-                    data-timeline-row-kind="notice"
-                    className="my-2 flex items-center gap-1.5 text-[11.5px]"
-                    style={{ color: "var(--text-muted)" }}
-                  >
-                    {p.dismissible ? <X className="h-3 w-3" /> : null}
-                    <span>{String(p.message ?? p.text ?? "")}</span>
-                  </div>
-                );
-            }
-          })
-        )}
-      </div>
+    <div className="tool">
+      <button aria-expanded={open} onClick={() => toggle(!open)}>
+        <Terminal />
+        <span className="truncate">{String(p.title || p.name || p.toolName || "執行工具")}</span>
+        {p.status === "failed" && <AlertCircle className="minus" />}
+        {open ? <ChevronDown /> : <ChevronRight />}
+      </button>
+      {open && (
+        <pre>
+          {[p.rawInput, p.terminalOutput, output]
+            .filter(Boolean)
+            .map((x) => (typeof x === "string" ? x : JSON.stringify(x, null, 2)))
+            .join("\n") || String(p.status ?? "等待結果")}
+        </pre>
+      )}
     </div>
   );
-};
+}
+const Message = React.memo(function Message({ event: e }: { event: ThreadEvent }) {
+  const p = e.payload,
+    text = String(p.content ?? p.text ?? p.message ?? "");
+  switch (e.kind) {
+    case "assistant_delta":
+    case "assistant_message":
+      return (
+        <MarkdownMessage text={text} createdAt={e.createdAt} showActions={e.kind === "assistant_message"} />
+      );
+    case "user_message":
+      return (
+        <div data-user-message-bubble="" id={e.id} className="bubble">
+          {Array.isArray(p.attachments) &&
+            p.attachments.map((a, i) =>
+              a.mimeType?.startsWith("image/") ? (
+                <img key={i} src={a.dataUrl} alt={a.name} />
+              ) : (
+                <span key={i}>{a.name}</span>
+              ),
+            )}
+          <div
+            onClick={(ev) => {
+              const id = (ev.target as HTMLElement).dataset.threadRef;
+              if (id) appActions.selectThread(id);
+            }}
+            dangerouslySetInnerHTML={{ __html: renderTextWithThreadRefs(text) }}
+          />
+        </div>
+      );
+    case "approval_request":
+      return <ApprovalCard threadId={e.threadId} event={e} />;
+    case "thinking_delta":
+      return (
+        <details>
+          <summary>思考過程</summary>
+          <p className="whitespace-pre-wrap">{text}</p>
+        </details>
+      );
+    case "tool_call":
+    case "tool_update":
+      return <Tool event={e} />;
+    case "context_compacted":
+      return (
+        <div className="waiting">
+          <Minimize2 />
+          已壓縮上下文 {String(p.beforeTokens ?? p.before ?? "")} → {String(p.afterTokens ?? p.after ?? "")}
+        </div>
+      );
+    case "error":
+      return <p className="minus break-words">{text}</p>;
+    case "system_notice":
+      return <p>{text}</p>;
+    case "status_change":
+      return p.status === "stopped" ? <small>已停止</small> : null;
+    case "subagent_spawned":
+    case "subagent_completed":
+      return (
+        <button className="waiting" onClick={() => appActions.openSurface("subagents")}>
+          Subagents · {String(p.title)}{" "}
+          {e.kind === "subagent_completed" ? (p.outcome === "error" ? "失敗" : "已完成") : ""}
+        </button>
+      );
+    default:
+      return null;
+  }
+});
+export function TimelineView({ threadId, compact }: TimelineViewProps) {
+  const { events, loading } = useThreadEvents(threadId);
+  const scroll = useRef<HTMLDivElement>(null),
+    follow = useRef(true);
+  const turns = events.filter((e) => e.kind === "user_message");
+  const [active, setActive] = useState("");
+  React.useLayoutEffect(() => {
+    const el = scroll.current!;
+    const sync = () => {
+      if (follow.current) el.scrollTop = el.scrollHeight;
+    };
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(el.firstElementChild!);
+    return () => ro.disconnect();
+  }, [threadId]);
+  const groups = useMemo(() => {
+    const result: ThreadEvent[][] = [];
+    for (const e of events) {
+      const last = result.at(-1);
+      if (e.kind === "tool_call" && last?.[0].kind === "tool_call") last.push(e);
+      else result.push([e]);
+    }
+    return result;
+  }, [events]);
+  return (
+    <div className="history">
+      <div
+        className="scroll"
+        ref={scroll}
+        onScroll={(ev) => {
+          const el = ev.currentTarget;
+          follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 50;
+          setActive(
+            turns
+              .slice()
+              .reverse()
+              .find(
+                (e) =>
+                  (document.getElementById(e.id)?.getBoundingClientRect().top ?? Infinity) <
+                  innerHeight * 0.55,
+              )?.id ?? "",
+          );
+        }}
+      >
+        <div className="stream">
+          {loading && !events.length && <p className="empty">載入中…</p>}
+          {groups.map((g) =>
+            g.length === 1 ? (
+              <Message event={g[0]} key={g[0].id} />
+            ) : (
+              <details className="tools" key={g[0].id}>
+                <summary>執行 {g.length} 項工具</summary>
+                {g.map((e) => (
+                  <Message event={e} key={e.id} />
+                ))}
+              </details>
+            ),
+          )}
+        </div>
+      </div>
+      {!compact && turns.length > 1 && (
+        <nav className="turns">
+          {turns.map((e) => (
+            <button
+              key={e.id}
+              aria-current={(active || turns.at(-1)?.id) === e.id}
+              title={String(e.payload.content)}
+              onClick={() => {
+                follow.current = false;
+                document.getElementById(e.id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+              }}
+            />
+          ))}
+        </nav>
+      )}
+    </div>
+  );
+}

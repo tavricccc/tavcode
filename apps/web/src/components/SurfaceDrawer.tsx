@@ -1,255 +1,94 @@
-import React, { useEffect, useMemo, useState } from "react";
+import type { DiffFileSummary, FileEntry, Thread } from "@tavcode/shared";
 import {
-  Check,
   ChevronDown,
   ChevronRight,
-  Copy,
   FileCode2,
   FileDiff,
   Folder,
   FolderOpen,
-  GitBranch,
   Maximize2,
   Minimize2,
   Plus,
   RefreshCw,
-  Square,
   X,
 } from "lucide-react";
-import type { DiffFileSummary, FileEntry, Thread } from "@tavcode/shared";
+import React, { useEffect, useState } from "react";
 import { api, type FileContentResponse } from "../lib/api";
 import {
   copyText,
   fileLanguageHint,
   formatCompactCount,
-  formatDuration,
   formatRelativeTime,
   isImagePath,
   isMarkdownPath,
 } from "../lib/format";
 import { renderMarkdown } from "../lib/markdown";
-import { appActions, useAppStore, useThreadEvents } from "../store/useAppStore";
-import { Composer } from "./Composer";
+import { appActions, useAppStore } from "../store/useAppStore";
 import { ProviderBadgeIcon } from "./ProviderIcons";
 import { TimelineView } from "./TimelineView";
 
-/** Subagents list tab matching screenshot 4. */
-const SubagentsSurface: React.FC<{ parentThread: Thread }> = ({ parentThread }) => {
-  const { threads } = useAppStore();
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-
-  const subagents = useMemo(
-    () =>
-      threads
-        .filter((t) => t.parentThreadId === parentThread.id)
-        .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)),
-    [threads, parentThread.id]
-  );
-
-  const workingCount = subagents.filter(
-    (s) => s.status === "running" || s.status === "waiting_subagent" || s.status === "needs_approval"
-  ).length;
-  const doneCount = subagents.length - workingCount;
-
+import { ArrowLeft, Bot, Files, PanelRight } from "lucide-react";
+import { Reply } from "./ChatPane";
+function Subagents({ parent }: { parent: Thread }) {
+  const children = useAppStore().threads.filter((t) => t.parentThreadId === parent.id);
+  const running = children.filter((t) => t.status === "running").length;
   return (
-    <div className="flex h-full flex-col">
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
-        {subagents.length === 0 ? (
-          <div className="px-4 py-12 text-center text-[12.5px]" style={{ color: "var(--text-muted)" }}>
-            此對話尚未派發任何 Subagent
-          </div>
-        ) : (
-          <div className="flex flex-col gap-1">
-            {subagents.map((sub) => {
-              const isWorking =
-                sub.status === "running" ||
-                sub.status === "waiting_subagent" ||
-                sub.status === "needs_approval";
-              return (
-                <div
-                  key={sub.id}
-                  onClick={() => appActions.openSubagentTab(sub)}
-                  className="group flex cursor-pointer items-start gap-2.5 rounded-xl px-2.5 py-2.5 transition-colors hover:bg-black/5 dark:hover:bg-white/5"
-                >
-                  <div className="mt-0.5 shrink-0">
-                    <ProviderBadgeIcon
-                      driver={sub.providerDriver}
-                      badge={sub.providerBadge}
-                      size={16}
-                    />
-                  </div>
-
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-[13px] font-medium" style={{ color: "var(--text)" }}>
-                        {sub.title || sub.id}
-                      </span>
-                      <div className="flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums">
-                        {isWorking ? (
-                          <span style={{ color: "var(--accent)" }}>
-                            Running · {formatDuration(Date.now() - Date.parse(sub.createdAt))}
-                          </span>
-                        ) : sub.status === "error" ? (
-                          <span style={{ color: "var(--error)" }}>Error</span>
-                        ) : (
-                          <span style={{ color: "var(--text-muted)" }}>
-                            {formatRelativeTime(sub.updatedAt)}
-                          </span>
-                        )}
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void copyText(sub.id).then((ok) => {
-                              if (ok) {
-                                setCopiedId(sub.id);
-                                appActions.toast(`已複製 ${sub.id}`, "success");
-                                window.setTimeout(() => setCopiedId(null), 1500);
-                              }
-                            });
-                          }}
-                          className="hidden rounded p-0.5 opacity-70 hover:opacity-100 group-hover:inline-flex"
-                          title={`複製 ${sub.id}`}
-                        >
-                          {copiedId === sub.id ? (
-                            <Check className="h-3 w-3" style={{ color: "var(--success)" }} />
-                          ) : (
-                            <Copy className="h-3 w-3" />
-                          )}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div
-                      className="flex flex-wrap items-center gap-1.5 text-[11.5px]"
-                      style={{ color: "var(--text-muted)" }}
-                    >
-                      <span className="truncate">{sub.model}</span>
-                      {sub.branch && (
-                        <>
-                          <span>·</span>
-                          <span className="inline-flex items-center gap-0.5 truncate font-mono text-[11px]">
-                            <GitBranch className="h-3 w-3" />
-                            {sub.branch}
-                          </span>
-                        </>
-                      )}
-                      {(sub.diffAdded > 0 || sub.diffRemoved > 0) && (
-                        <span className="inline-flex items-center gap-1 font-mono text-[10.5px] tabular-nums">
-                          <span style={{ color: "var(--success)" }}>+{formatCompactCount(sub.diffAdded)}</span>
-                          <span style={{ color: "var(--error)" }}>-{formatCompactCount(sub.diffRemoved)}</span>
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      <div
-        className="flex h-8 shrink-0 items-center justify-between border-t px-3 text-[11px] tabular-nums"
-        style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}
-      >
-        <span>
-          {workingCount} working · {doneCount} done · {subagents.length} subagents
-        </span>
-      </div>
-    </div>
-  );
-};
-
-/** Live streaming subagent thread tab with direct reply composer. */
-const LiveSubagentSurface: React.FC<{ threadId: string }> = ({ threadId }) => {
-  const { threads } = useAppStore();
-  const thread = threads.find((t) => t.id === threadId) ?? null;
-  const { events, loading } = useThreadEvents(threadId);
-  const [copied, setCopied] = useState(false);
-
-  if (!thread) {
-    return (
-      <div className="flex h-full items-center justify-center text-[12.5px]" style={{ color: "var(--text-muted)" }}>
-        找不到該 Subagent ({threadId})
-      </div>
-    );
-  }
-
-  const isRunning = thread.status === "running" || thread.status === "waiting_subagent";
-
-  return (
-    <div className="flex h-full flex-col">
-      <div
-        className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2 text-[12px]"
-        style={{ borderColor: "var(--border)" }}
-      >
-        <div className="flex min-w-0 items-center gap-2">
-          <ProviderBadgeIcon driver={thread.providerDriver} badge={thread.providerBadge} size={14} />
-          <span className="truncate font-medium">{thread.model}</span>
-          {isRunning && (
-            <span className="inline-flex items-center gap-1 text-[11px]" style={{ color: "var(--accent)" }}>
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-current" />
-              執行中
+    <div className="children">
+      <div>
+        {!children.length && <p className="empty">尚無 Subagents</p>}
+        {children.map((t) => (
+          <button key={t.id} onClick={() => appActions.openSubagentTab(t)}>
+            <span data-status={t.status}>
+              <ProviderBadgeIcon driver={t.providerDriver} badge={t.providerBadge} />
             </span>
-          )}
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1">
-          <button
-            type="button"
-            onClick={() => {
-              void copyText(thread.id).then((ok) => {
-                if (ok) {
-                  setCopied(true);
-                  window.setTimeout(() => setCopied(false), 1400);
-                }
-              });
-            }}
-            className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10.5px] hover:bg-black/5 dark:hover:bg-white/5"
-            style={{ borderColor: "var(--border)", color: copied ? "var(--success)" : "var(--text-muted)" }}
-            title="複製 Thread ID"
-          >
-            {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-            {thread.id}
+            <div>
+              <strong className="truncate">{t.title}</strong>
+              <small className="truncate">
+                {t.model}　{t.branch}
+              </small>
+            </div>
+            <small>
+              {
+                {
+                  running: "執行中",
+                  needs_approval: "待核准",
+                  idle: "已完成",
+                  waiting_subagent: "等待中",
+                  error: "錯誤",
+                  stopped: "已停止",
+                }[t.status]
+              }{" "}
+              · {formatRelativeTime(t.lastMessageAt)}
+            </small>
           </button>
-          {isRunning && (
-            <button
-              type="button"
-              onClick={() => void appActions.stopThread(thread.id)}
-              className="flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
-              style={{ color: "var(--error)" }}
-              title="停止 Subagent"
-            >
-              <Square className="h-3 w-3 fill-current" />
-            </button>
-          )}
-        </div>
+        ))}
       </div>
-
-      <TimelineView threadId={thread.id} events={events} loading={loading} compact />
-
-      <div className="shrink-0 border-t p-2.5" style={{ borderColor: "var(--border)" }}>
-        <Composer
-          compact
-          placeholder={`回覆 ${thread.title || thread.id}…`}
-          isRunning={isRunning}
-          onStop={() => void appActions.stopThread(thread.id)}
-          providerInstanceId={thread.providerInstanceId}
-          model={thread.model}
-          thinkingLevel={thread.thinkingLevel}
-          runtimeMode={thread.runtimeMode}
-          onModelChange={(patch) => void appActions.updateThreadModel(thread.id, patch)}
-          onSubmit={async ({ content, attachments, mode }) =>
-            appActions.sendMessage(thread.id, content, { attachments, mode })
-          }
-        />
+      <footer>
+        {running} 執行中 · 共 {children.length} 個 Subagents
+      </footer>
+    </div>
+  );
+}
+function Live({ thread: t }: { thread: Thread }) {
+  return (
+    <div className="reading live">
+      <div className="live-title">
+        <button title="返回 Subagents" onClick={() => appActions.openSurface("subagents")}>
+          <ArrowLeft />
+        </button>
+        <ProviderBadgeIcon driver={t.providerDriver} badge={t.providerBadge} />
+        <button className="truncate" title="複製對話 ID" onClick={() => void copyText(t.id)}>
+          {t.title}
+        </button>
+        <small>{t.status === "running" ? "執行中" : formatRelativeTime(t.lastMessageAt)}</small>
+      </div>
+      <TimelineView threadId={t.id} compact />
+      <div className="compose-zone">
+        <Reply thread={t} compact />
       </div>
     </div>
   );
-};
-
-/** Diff surface matching screenshot 8 with expandable unified diff lines. */
+}
 const DiffSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
   const [files, setFiles] = useState<DiffFileSummary[]>([]);
   const [loading, setLoading] = useState(false);
@@ -264,7 +103,8 @@ const DiffSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
     try {
       const list = await api.getThreadDiff(thread.id, baseUrl);
       setFiles(list);
-    } catch {
+    } catch (error) {
+      appActions.toast(String(error), "error");
       setFiles([]);
     } finally {
       setLoading(false);
@@ -284,7 +124,7 @@ const DiffSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
       setLoadingFile((prev) => ({ ...prev, [filePath]: true }));
       try {
         const res = await api.getThreadFileDiff(thread.id, filePath, baseUrl);
-        const text = typeof res === "string" ? res : res.diff ?? "";
+        const text = typeof res === "string" ? res : (res.diff ?? "");
         setDiffs((prev) => ({ ...prev, [filePath]: text }));
       } catch (err) {
         setDiffs((prev) => ({
@@ -307,9 +147,9 @@ const DiffSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
         style={{ borderColor: "var(--border)" }}
       >
         <div className="flex items-center gap-2">
-          <span className="font-medium">Changes</span>
+          <span className="font-medium">變更</span>
           <span className="text-[11.5px] tabular-nums" style={{ color: "var(--text-muted)" }}>
-            {files.length} files
+            {files.length} 個檔案
           </span>
           {(totalAdded > 0 || totalRemoved > 0) && (
             <span className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums">
@@ -320,7 +160,11 @@ const DiffSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
         </div>
         <button
           type="button"
-          onClick={() => void loadList()}
+          onClick={() => {
+            setDiffs({});
+            setExpanded({});
+            void loadList();
+          }}
           className="flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
           title="重新整理 Diff"
         >
@@ -359,11 +203,14 @@ const DiffSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
                     ) : (
                       <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-55" />
                     )}
-                    <span
-                      className="h-2 w-2 shrink-0 rounded-full"
-                      style={{ background: statusColor }}
-                    />
-                    <span className="truncate font-mono text-[11.5px]">{f.path}</span>
+                    <span className="diff-symbol" style={{ color: statusColor }}>
+                      {f.status === "deleted"
+                        ? "−"
+                        : f.status === "added" || f.status === "untracked"
+                          ? "+"
+                          : "•"}
+                    </span>
+                    <span className="truncate text-[12px]">{f.path}</span>
                   </div>
                   <span className="shrink-0 space-x-1.5 font-mono text-[11px] tabular-nums">
                     <span style={{ color: "var(--success)" }}>+{f.added}</span>
@@ -436,7 +283,8 @@ const FilesSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
         return a.name.localeCompare(b.name);
       });
       setTree((prev) => ({ ...prev, [dir]: sorted }));
-    } catch {
+    } catch (error) {
+      appActions.toast(String(error), "error");
       setTree((prev) => ({ ...prev, [dir]: [] }));
     }
   };
@@ -462,7 +310,11 @@ const FilesSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
     setLoadingPreview(true);
     try {
       const data = await api.readThreadFile(thread.id, filePath, baseUrl);
-      setPreview(data);
+      setPreview(
+        data.content.startsWith("data:image/") && data.mimeType?.startsWith("image/")
+          ? { ...data, dataUrl: data.content }
+          : data,
+      );
     } catch (err) {
       setPreview({
         path: filePath,
@@ -509,10 +361,13 @@ const FilesSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="max-h-[45%] min-h-[140px] overflow-y-auto border-b p-1.5" style={{ borderColor: "var(--border)" }}>
+      <div
+        className="max-h-[45%] min-h-[140px] overflow-y-auto border-b p-1.5"
+        style={{ borderColor: "var(--border)" }}
+      >
         {(tree[""] ?? []).length === 0 ? (
           <div className="py-8 text-center text-[12px]" style={{ color: "var(--text-muted)" }}>
-            載入檔案樹中…
+            {tree[""] ? "空資料夾" : "讀取中…"}
           </div>
         ) : (
           renderNodes("", 0)
@@ -546,6 +401,8 @@ const FilesSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
               className="max-h-full max-w-full rounded-lg border object-contain"
               style={{ borderColor: "var(--border)" }}
             />
+          ) : preview?.binary ? (
+            <p className="empty">{preview.truncated ? "檔案過大" : "無法預覽二進位檔案"}</p>
           ) : isMarkdownPath(selectedPath) ? (
             <div
               className="chat-markdown"
@@ -565,214 +422,67 @@ const FilesSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
   );
 };
 
-export const SurfaceDrawer: React.FC = () => {
-  const {
-    threads,
-    activeThreadId,
-    surfaceTabs,
-    activeSurfaceTabId,
-    surfaceExpanded,
-  } = useAppStore();
-
-  const [menuOpen, setMenuOpen] = useState(false);
-
-  const activeThread = useMemo(
-    () => threads.find((t) => t.id === activeThreadId) ?? null,
-    [threads, activeThreadId]
-  );
-
-  const activeTab = useMemo(
-    () => surfaceTabs.find((t) => t.id === activeSurfaceTabId) ?? null,
-    [surfaceTabs, activeSurfaceTabId]
-  );
-
-  const openMenuItems = [
-    { kind: "subagents" as const, label: "Subagents", shortcut: "A", icon: GitBranch },
-    { kind: "diff" as const, label: "Diff", shortcut: "D", icon: FileDiff },
-    { kind: "files" as const, label: "Files", shortcut: "F", icon: FileCode2 },
-  ];
-
+const panels = [
+  ["files", "檔案", "F", Files],
+  ["diff", "Diff", "D", FileDiff],
+  ["subagents", "Subagents", "A", Bot],
+] as const;
+export function SurfaceDrawer() {
+  const { surfaceTabs, activeSurfaceTabId, activeThreadId, threads, surfaceExpanded } = useAppStore();
+  const parent = threads.find((x) => x.id === activeThreadId);
+  const tab = surfaceTabs.find((x) => x.id === activeSurfaceTabId);
+  const child = threads.find((x) => tab?.kind === "subagent" && x.id === tab.threadId);
   return (
-    <aside
-      data-slot="sidebar"
-      data-side="right"
-      className={`flex h-full flex-col border-l ${surfaceExpanded ? "w-full" : "w-full"}`}
-      style={{
-        background: "var(--surface)",
-        borderColor: "var(--border)",
-        color: "var(--text)",
-      }}
-    >
-      {/* Tab bar */}
-      <div
-        className="relative flex h-11 shrink-0 items-center justify-between gap-1 border-b px-2"
-        style={{ borderColor: "var(--border)" }}
-      >
-        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
-          {surfaceTabs.map((tab) => {
-            const isActive = tab.id === activeSurfaceTabId;
-            return (
-              <div
-                key={tab.id}
-                onClick={() => appActions.setActiveSurfaceTab(tab.id)}
-                className="group flex h-7 max-w-[160px] shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-[12px] transition-colors"
-                style={{
-                  background: isActive ? "var(--secondary)" : "transparent",
-                  color: isActive ? "var(--text)" : "var(--text-muted)",
-                  fontWeight: isActive ? 550 : 450,
-                }}
-              >
-                {tab.kind === "subagents" && <GitBranch className="h-3.5 w-3.5 shrink-0" />}
-                {tab.kind === "diff" && <FileDiff className="h-3.5 w-3.5 shrink-0" />}
-                {tab.kind === "files" && <FileCode2 className="h-3.5 w-3.5 shrink-0" />}
-                {tab.kind === "subagent" && (
-                  <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: "var(--accent)" }} />
-                )}
-                <span className="truncate">{tab.title}</span>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    appActions.closeSurfaceTab(tab.id);
-                  }}
-                  className="rounded p-0.5 opacity-60 hover:bg-black/10 hover:opacity-100 dark:hover:bg-white/10"
-                  aria-label="關閉分頁"
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              </div>
-            );
-          })}
-
-          <button
-            type="button"
-            data-slot="button"
-            onClick={() => setMenuOpen((v) => !v)}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
-            style={{ color: "var(--text-muted)" }}
-            title="開啟面板"
-            aria-label="開啟面板"
-          >
-            <Plus className="h-4 w-4" />
-          </button>
+    <section className="surface">
+      <header className="bar">
+        <div className="tabs">
+          {surfaceTabs.map((t) => (
+            <div key={t.id} aria-current={tab === t}>
+              <button onClick={() => appActions.setActiveSurfaceTab(t.id)}>
+                {t.kind === "diff" ? <FileDiff /> : t.kind === "files" ? <Files /> : <Bot />}
+                <span className="truncate">{t.kind === "files" ? "檔案" : t.title}</span>
+              </button>
+              <button title="關閉分頁" onClick={() => appActions.closeSurfaceTab(t.id)}>
+                <X />
+              </button>
+            </div>
+          ))}
         </div>
-
-        <div className="flex shrink-0 items-center gap-0.5">
-          <button
-            type="button"
-            data-slot="button"
-            onClick={() => appActions.toggleSurfaceExpanded()}
-            className="hidden h-7 w-7 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 lg:flex"
-            style={{ color: "var(--text-muted)" }}
-            title={surfaceExpanded ? "縮小" : "放大"}
-          >
-            {surfaceExpanded ? (
-              <Minimize2 className="h-3.5 w-3.5" />
-            ) : (
-              <Maximize2 className="h-3.5 w-3.5" />
-            )}
-          </button>
-          <button
-            type="button"
-            data-slot="button"
-            onClick={() => appActions.setSurfaceOpen(false)}
-            className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
-            style={{ color: "var(--text-muted)" }}
-            title="關閉面板"
-            aria-label="關閉面板"
-          >
-            <X className="h-4 w-4" />
-          </button>
+        <button title="開啟面板" onClick={() => appActions.setActiveSurfaceTab("")}>
+          <Plus />
+        </button>
+        <i className="grow" />
+        <button className="expand" title="切換面板大小" onClick={appActions.toggleSurfaceExpanded}>
+          {surfaceExpanded ? <Minimize2 /> : <Maximize2 />}
+        </button>
+        <button aria-pressed title="關閉右側面板" onClick={appActions.toggleSurface}>
+          <PanelRight />
+        </button>
+      </header>
+      {!parent ? (
+        <p className="empty">請先選擇對話</p>
+      ) : !tab ? (
+        <div className="launch">
+          <h3>開啟面板</h3>
+          {panels.map(([kind, title, key, Icon]) => (
+            <button key={kind} onClick={() => appActions.openSurface(kind)}>
+              <Icon />
+              {title}
+              <kbd>{key}</kbd>
+            </button>
+          ))}
         </div>
-
-        {menuOpen && (
-          <div
-            data-slot="menu-popup"
-            className="absolute left-2 top-10 z-50 w-48 rounded-2xl border p-1.5 shadow-xl"
-            style={{
-              background: "var(--surface-overlay)",
-              borderColor: "var(--border)",
-            }}
-          >
-            <div className="px-2 py-1 text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>
-              Open a surface
-            </div>
-            {openMenuItems.map((item) => {
-              const Icon = item.icon;
-              return (
-                <button
-                  key={item.kind}
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    appActions.openSurface(item.kind);
-                    setMenuOpen(false);
-                  }}
-                  className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-[12.5px] hover:bg-black/5 dark:hover:bg-white/5"
-                >
-                  <span className="flex items-center gap-2">
-                    <Icon className="h-4 w-4 opacity-70" />
-                    {item.label}
-                  </span>
-                  <kbd
-                    className="rounded border px-1.5 py-0.5 font-mono text-[10px]"
-                    style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}
-                  >
-                    {item.shortcut}
-                  </kbd>
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      {/* Surface body */}
-      <div className="min-h-0 flex-1 overflow-hidden" onClick={() => menuOpen && setMenuOpen(false)}>
-        {!activeTab ? (
-          <div className="flex h-full flex-col items-center justify-center p-6">
-            <div className="mb-3 text-[13px] font-medium" style={{ color: "var(--text)" }}>
-              Open a surface
-            </div>
-            <div className="flex w-full max-w-[240px] flex-col gap-1">
-              {openMenuItems.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <button
-                    key={item.kind}
-                    type="button"
-                    onClick={() => appActions.openSurface(item.kind)}
-                    className="flex items-center justify-between rounded-xl px-3 py-2.5 text-[13px] hover:bg-black/5 dark:hover:bg-white/5"
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <Icon className="h-4 w-4 opacity-70" />
-                      {item.label}
-                    </span>
-                    <kbd
-                      className="rounded border px-1.5 py-0.5 font-mono text-[10px]"
-                      style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}
-                    >
-                      {item.shortcut}
-                    </kbd>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        ) : activeTab.kind === "subagent" ? (
-          <LiveSubagentSurface threadId={activeTab.threadId} />
-        ) : !activeThread ? (
-          <div className="flex h-full items-center justify-center text-[12.5px]" style={{ color: "var(--text-muted)" }}>
-            請先選擇一個對話
-          </div>
-        ) : activeTab.kind === "subagents" ? (
-          <SubagentsSurface parentThread={activeThread} />
-        ) : activeTab.kind === "diff" ? (
-          <DiffSurface thread={activeThread} />
-        ) : (
-          <FilesSurface thread={activeThread} />
-        )}
-      </div>
-    </aside>
+      ) : tab.kind === "subagents" ? (
+        <Subagents parent={parent} />
+      ) : tab.kind === "subagent" ? (
+        child ? (
+          <Live thread={child} key={child.id} />
+        ) : null
+      ) : (
+        <div className="min-h-0 flex-1" key={parent.id}>
+          {tab.kind === "files" ? <FilesSurface thread={parent} /> : <DiffSurface thread={parent} />}
+        </div>
+      )}
+    </section>
   );
-};
+}

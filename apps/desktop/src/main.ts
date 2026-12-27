@@ -172,7 +172,8 @@ function createMainWindow(): BrowserWindow {
     minWidth: WINDOW_MIN_WIDTH,
     minHeight: WINDOW_MIN_HEIGHT,
     title: "tavcode",
-    backgroundColor: "#0b0c0f",
+    backgroundColor: "#f2f1f5",
+    ...(process.platform==="win32"?{titleBarStyle:"hidden" as const,titleBarOverlay:{color:"#00000000",symbolColor:"#433f50",height:40}}:{}),
     autoHideMenuBar: true,
     show: false,
     webPreferences: {

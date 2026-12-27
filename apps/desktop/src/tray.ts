@@ -208,7 +208,7 @@ export function createAppTray(options: TrayOptions): TrayController {
       return;
     }
     tray.setToolTip(
-      daemonOnline ? "tavcode (daemon running)" : "tavcode (daemon offline)",
+      daemonOnline ? "tavcode (背景服務執行中)" : "tavcode (背景服務離線)",
     );
   };
 
@@ -219,18 +219,18 @@ export function createAppTray(options: TrayOptions): TrayController {
     const autoStartEnabled = getAutoStart();
     const menu = Menu.buildFromTemplate([
       {
-        label: "Show tavcode",
+        label: "顯示 tavcode",
         click: () => options.onShowWindow(),
       },
       {
-        label: `Open in Browser (${options.daemonUrl})`,
+        label: `在瀏覽器開啟 (${options.daemonUrl})`,
         click: () => {
           void shell.openExternal(options.daemonUrl);
         },
       },
       { type: "separator" },
       {
-        label: "Auto-start at Login",
+        label: "登入時自動啟動",
         type: "checkbox",
         checked: autoStartEnabled,
         click: (menuItem) => {
@@ -240,11 +240,11 @@ export function createAppTray(options: TrayOptions): TrayController {
       },
       { type: "separator" },
       {
-        label: "Quit UI (Keep Daemon Running)",
+        label: "關閉介面，保留背景服務",
         click: () => options.onQuitUiOnly(),
       },
       {
-        label: "Quit & Stop Daemon",
+        label: "結束並停止背景服務",
         click: () => options.onQuitAndStopDaemon(),
       },
     ]);

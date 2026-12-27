@@ -24,12 +24,7 @@ import {
   type StoredTheme,
 } from "../lib/theme";
 
-export type SettingsSection =
-  | "general"
-  | "appearance"
-  | "providers"
-  | "environments"
-  | "processes";
+export type SettingsSection = "general" | "appearance" | "providers" | "environments" | "processes";
 
 export type SurfaceTab =
   | { id: "subagents"; kind: "subagents"; title: string }
@@ -169,8 +164,7 @@ const initialLocalThemes = loadLocalThemes();
 const initialThemeId = loadSavedThemeId();
 const initialAppearance = loadSavedAppearance();
 const initialThemes = mergeThemeLists([], initialLocalThemes);
-const initialTheme =
-  initialThemes.find((t) => t.id === initialThemeId)?.theme ?? BUILTIN_DEFAULT_THEME.theme;
+const initialTheme = initialThemes.find((t) => t.id === initialThemeId)?.theme ?? BUILTIN_DEFAULT_THEME.theme;
 
 let state: StoreState = {
   initialized: false,
@@ -200,7 +194,7 @@ let state: StoreState = {
     providerInstanceId: "",
     model: "",
     thinkingLevel: "medium",
-    runtimeMode: "full-access",
+    runtimeMode: "approval-required",
   },
   filters: {
     query: "",
@@ -222,9 +216,7 @@ let state: StoreState = {
 
   themes: initialThemes,
   activeThemeId: initialThemeId,
-  resolvedAppearance: typeof document !== "undefined"
-    ? applyTheme(initialTheme, initialAppearance)
-    : "light",
+  resolvedAppearance: typeof document !== "undefined" ? applyTheme(initialTheme, initialAppearance) : "light",
 
   favoriteModels: loadFavorites(),
   toasts: [],
@@ -268,92 +260,67 @@ function upsertThread(thread: Thread) {
     idx === -1
       ? [thread, ...state.threads]
       : state.threads.map((t, i) => (i === idx ? { ...t, ...thread } : t));
-  next.sort((a, b) => Date.parse(b.lastMessageAt || b.updatedAt) - Date.parse(a.lastMessageAt || a.updatedAt));
+  next.sort(
+    (a, b) => Date.parse(b.lastMessageAt || b.updatedAt) - Date.parse(a.lastMessageAt || a.updatedAt),
+  );
   setState({ threads: next });
 }
 
-function appendOrPatchEvent(event: ThreadEvent) {
+const eventCursor = new Map<string, number>();
+function appendOrPatchEvent(event: ThreadEvent, replay = false) {
   const threadId = event.threadId;
   const existing = state.eventsByThread[threadId] ?? [];
 
-  // Deduplicate by seq or id when not streaming delta
-  if (event.kind !== "assistant_delta" && event.kind !== "thinking_delta") {
-    if (existing.some((e) => e.id === event.id || (e.seq > 0 && e.seq === event.seq))) {
-      return;
-    }
-  }
-
-  let nextList: ThreadEvent[];
-
-  if (event.kind === "assistant_delta") {
-    const chunk = String(event.payload.text ?? event.payload.delta ?? "");
-    const last = existing[existing.length - 1];
-    if (last && last.kind === "assistant_delta" && last.payload._streamKey === event.payload._streamKey) {
-      nextList = existing.slice(0, -1);
-      nextList.push({
+  if (event.seq && event.seq <= (eventCursor.get(threadId) ?? 0)) return;
+  eventCursor.set(threadId, event.seq);
+  const nextList = replay ? existing : existing.slice();
+  const last = nextList.at(-1);
+  if (event.kind === "assistant_delta" || event.kind === "thinking_delta") {
+    const text = String(event.payload.text ?? event.payload.delta ?? "");
+    if (last?.kind === event.kind && last.payload._streamKey === event.payload._streamKey) {
+      nextList[nextList.length - 1] = {
         ...last,
-        seq: event.seq || last.seq,
-        payload: {
-          ...last.payload,
-          text: String(last.payload.text ?? last.payload.delta ?? "") + chunk,
-        },
-      });
-    } else {
-      nextList = [...existing, { ...event, payload: { ...event.payload, text: chunk } }];
-    }
-  } else if (event.kind === "thinking_delta") {
-    const chunk = String(event.payload.text ?? event.payload.delta ?? "");
-    const last = existing[existing.length - 1];
-    if (last && last.kind === "thinking_delta") {
-      nextList = existing.slice(0, -1);
-      nextList.push({
-        ...last,
-        seq: event.seq || last.seq,
-        payload: {
-          ...last.payload,
-          text: String(last.payload.text ?? last.payload.delta ?? "") + chunk,
-        },
-      });
-    } else {
-      nextList = [...existing, { ...event, payload: { ...event.payload, text: chunk } }];
-    }
-  } else if (event.kind === "assistant_message") {
-    // Replace trailing assistant_delta block with the finalized message cleanly.
-    const trimmed =
-      existing.length > 0 && existing[existing.length - 1].kind === "assistant_delta"
-        ? existing.slice(0, -1)
-        : existing;
-    nextList = [...trimmed, event];
-  } else if (event.kind === "tool_update") {
-    const callId = event.payload.toolCallId ?? event.payload.callId ?? event.payload.id;
-    const matchIdx = callId
-      ? existing.findIndex(
-          (e) =>
-            e.kind === "tool_call" &&
-            (e.payload.toolCallId === callId || e.payload.callId === callId || e.payload.id === callId)
+        seq: event.seq,
+        payload: { ...last.payload, text: String(last.payload.text ?? "") + text },
+      };
+    } else nextList.push({ ...event, payload: { ...event.payload, text } });
+  } else if (event.kind === "tool_update" || event.kind === "tool_call") {
+    const id = event.payload.toolCallId ?? event.payload.callId ?? event.payload.id;
+    const index = id
+      ? nextList.findIndex(
+          (e) => e.kind === "tool_call" && (e.payload.toolCallId ?? e.payload.callId ?? e.payload.id) === id,
         )
       : -1;
-    if (matchIdx >= 0) {
-      nextList = existing.slice();
-      nextList[matchIdx] = {
-        ...nextList[matchIdx],
-        payload: { ...nextList[matchIdx].payload, ...event.payload },
+    if (index < 0) nextList.push(event);
+    else {
+      const call = nextList[index];
+      const delta = (event.payload._meta as { terminal_output_delta?: { data?: string } })
+        ?.terminal_output_delta?.data;
+      nextList[index] = {
+        ...call,
+        payload: {
+          ...call.payload,
+          ...event.payload,
+          terminalOutput: String(call.payload.terminalOutput ?? "") + (delta ?? ""),
+        },
       };
-    } else {
-      nextList = [...existing, event];
     }
   } else if (event.kind === "approval_resolved") {
-    const requestId = event.payload.requestId;
-    nextList = existing.map((e) =>
-      e.kind === "approval_request" && (!requestId || e.payload.requestId === requestId)
-        ? { ...e, payload: { ...e.payload, resolved: true, decision: event.payload.decision } }
-        : e
+    const index = nextList.findIndex(
+      (e) => e.kind === "approval_request" && e.payload.requestId === event.payload.requestId,
     );
-    nextList.push(event);
+    if (index >= 0) {
+      const request = nextList[index];
+      nextList[index] = {
+        ...request,
+        payload: { ...request.payload, resolved: true, decision: event.payload.decision },
+      };
+    }
   } else {
-    nextList = [...existing, event];
+    if (event.kind === "assistant_message" && last?.kind === "assistant_delta") nextList.pop();
+    nextList.push(event);
   }
-
+  if (replay) return;
   state = {
     ...state,
     eventsByThread: {
@@ -381,14 +348,36 @@ function handleWsMessage(msg: WsServerMessage, sourceEnvId?: string) {
     case "pong":
       break;
     case "thread_upsert":
-      upsertThread(msg.thread);
+      {
+        const t = msg.thread,
+          previous = state.threads.find((x) => x.id === t.id);
+        if (
+          previous &&
+          previous.status !== t.status &&
+          !document.hasFocus() &&
+          state.settings.notificationsEnabled
+        ) {
+          const status =
+            t.status === "needs_approval"
+              ? "等待核准"
+              : t.status === "error"
+                ? "執行失敗"
+                : t.status === "idle" &&
+                    previous.status === "running" &&
+                    !state.settings.onlyNotifyWhenNeedsYou
+                  ? "已完成"
+                  : "";
+          if (status) void window.tavcodeDesktop?.showNotification(t.title, status);
+        }
+        upsertThread(t);
+      }
       break;
     case "thread_deleted":
       setState({
         threads: state.threads.filter((t) => t.id !== msg.threadId),
         activeThreadId: state.activeThreadId === msg.threadId ? null : state.activeThreadId,
         surfaceTabs: state.surfaceTabs.filter(
-          (tab) => !(tab.kind === "subagent" && tab.threadId === msg.threadId)
+          (tab) => !(tab.kind === "subagent" && tab.threadId === msg.threadId),
         ),
       });
       break;
@@ -452,10 +441,7 @@ function ensureDraftSelection(instances: ProviderInstance[]) {
 }
 
 function applyActiveTheme(themeId: string, appearance: "light" | "dark" | "system") {
-  const match =
-    state.themes.find((t) => t.id === themeId) ??
-    state.themes.find((t) => t.id === "obsidian-prism") ??
-    BUILTIN_DEFAULT_THEME;
+  const match = state.themes.find((t) => t.id === themeId) ?? BUILTIN_DEFAULT_THEME;
   const resolved = applyTheme(match.theme, appearance);
   try {
     localStorage.setItem(THEME_KEY, match.id);
@@ -501,12 +487,11 @@ async function syncPeerConnections(peers: EnvironmentPeer[]) {
       const mergedThreads = [
         ...state.threads.filter((t) => t.environmentId !== peer.id),
         ...remoteThreads,
-      ].sort((a, b) => Date.parse(b.lastMessageAt || b.updatedAt) - Date.parse(a.lastMessageAt || a.updatedAt));
+      ].sort(
+        (a, b) => Date.parse(b.lastMessageAt || b.updatedAt) - Date.parse(a.lastMessageAt || a.updatedAt),
+      );
 
-      const mergedUsage = [
-        ...state.usage.filter((u) => u.environmentId !== peer.id),
-        ...remoteUsage,
-      ];
+      const mergedUsage = [...state.usage.filter((u) => u.environmentId !== peer.id), ...remoteUsage];
 
       const mergedProcesses = [
         ...state.processes.filter((p) => p.environmentId !== peer.id),
@@ -554,21 +539,15 @@ export const appActions = {
 
     try {
       const snap = await api.bootstrap();
+      if (window.tavcodeDesktop?.getAutoStart)
+        snap.settings.autoStartDaemon = await window.tavcodeDesktop
+          .getAutoStart()
+          .catch(() => snap.settings.autoStartDaemon);
       const sortedThreads = [...snap.threads].sort(
-        (a, b) => Date.parse(b.lastMessageAt || b.updatedAt) - Date.parse(a.lastMessageAt || a.updatedAt)
+        (a, b) => Date.parse(b.lastMessageAt || b.updatedAt) - Date.parse(a.lastMessageAt || a.updatedAt),
       );
 
-      // Prefer Obsidian Prism automatically if user hasn't picked one yet and daemon ships it
-      let preferredThemeId = loadSavedThemeId();
-      if (
-        !localStorage.getItem(THEME_KEY) &&
-        mergedThemes.some((t) => t.id === "obsidian-prism")
-      ) {
-        preferredThemeId = "obsidian-prism";
-      } else if (snap.settings.activeThemeId && !localStorage.getItem(THEME_KEY)) {
-        preferredThemeId = snap.settings.activeThemeId;
-      }
-
+      const preferredThemeId = localStorage.getItem(THEME_KEY) || snap.settings.activeThemeId || "default";
       const preferredAppearance = localStorage.getItem(APPEARANCE_KEY)
         ? loadSavedAppearance()
         : snap.settings.appearance;
@@ -589,7 +568,10 @@ export const appActions = {
       ensureDraftSelection(snap.instances);
 
       // Restore first top-level thread if any
-      const firstRoot = sortedThreads.find((t) => !t.parentThreadId) ?? sortedThreads[0];
+      const firstRoot =
+        sortedThreads.find((t) => t.id === localStorage.getItem("lastThread")) ??
+        sortedThreads.find((t) => !t.parentThreadId) ??
+        sortedThreads[0];
       if (firstRoot) {
         appActions.selectThread(firstRoot.id);
       }
@@ -610,7 +592,8 @@ export const appActions = {
         onState: (connectionState) => {
           const prev = state.connectionState;
           setState({ connectionState });
-          if (connectionState === "connected" && prev === "disconnected") {
+          if (connectionState === "connected" && socket?.reconnected) {
+            for (const id of socket.subscriptions) void appActions.loadThreadEvents(id, true);
             void appActions.refreshAll();
           }
         },
@@ -623,8 +606,12 @@ export const appActions = {
   async refreshAll() {
     try {
       const snap = await api.bootstrap();
+      if (window.tavcodeDesktop?.getAutoStart)
+        snap.settings.autoStartDaemon = await window.tavcodeDesktop
+          .getAutoStart()
+          .catch(() => snap.settings.autoStartDaemon);
       const sortedThreads = [...snap.threads].sort(
-        (a, b) => Date.parse(b.lastMessageAt || b.updatedAt) - Date.parse(a.lastMessageAt || a.updatedAt)
+        (a, b) => Date.parse(b.lastMessageAt || b.updatedAt) - Date.parse(a.lastMessageAt || a.updatedAt),
       );
       setState({
         error: null,
@@ -700,10 +687,18 @@ export const appActions = {
     emitThreadEvents(threadId);
 
     try {
-      const events = await api.getThreadEvents(threadId, undefined, baseUrl);
+      const events: ThreadEvent[] = [];
+      let page: ThreadEvent[];
+      do {
+        page = await api.getThreadEvents(threadId, events.at(-1)?.seq, baseUrl);
+        events.push(...page);
+      } while (page.length === 500);
+      eventCursor.delete(threadId);
+      state = { ...state, eventsByThread: { ...state.eventsByThread, [threadId]: [] } };
+      for (const event of events) appendOrPatchEvent(event, true);
       state = {
         ...state,
-        eventsByThread: { ...state.eventsByThread, [threadId]: events },
+
         eventsVersion: {
           ...state.eventsVersion,
           [threadId]: (state.eventsVersion[threadId] ?? 0) + 1,
@@ -712,13 +707,14 @@ export const appActions = {
       };
       emitThreadEvents(threadId);
 
-      const lastSeq = events.length > 0 ? events[events.length - 1].seq : undefined;
+      const lastSeq = events.length > 0 ? events[events.length - 1].seq : 0;
       if (baseUrl && thread?.environmentId) {
         peerSockets.get(thread.environmentId)?.subscribeThread(threadId, lastSeq);
       } else {
         socket?.subscribeThread(threadId, lastSeq);
       }
-    } catch {
+    } catch (error) {
+      pushToast(String(error), "error");
       state = {
         ...state,
         eventsLoading: { ...state.eventsLoading, [threadId]: false },
@@ -731,13 +727,14 @@ export const appActions = {
     const prev = state.activeThreadId;
     if (prev && prev !== threadId) {
       const stillOpenInDrawer = state.surfaceTabs.some(
-        (tab) => tab.kind === "subagent" && tab.threadId === prev
+        (tab) => tab.kind === "subagent" && tab.threadId === prev,
       );
       if (!stillOpenInDrawer) {
         socket?.unsubscribeThread(prev);
       }
     }
 
+    localStorage.setItem("lastThread", threadId ?? "");
     setState({ activeThreadId: threadId });
     if (threadId) {
       void appActions.loadThreadEvents(threadId);
@@ -754,7 +751,7 @@ export const appActions = {
   },
 
   startNewThread() {
-    setState({ activeThreadId: null });
+    appActions.selectThread(null);
   },
 
   setNewThreadCwd(cwd: string) {
@@ -776,9 +773,7 @@ export const appActions = {
 
   toggleFavoriteModel(key: string) {
     const exists = state.favoriteModels.includes(key);
-    const next = exists
-      ? state.favoriteModels.filter((k) => k !== key)
-      : [...state.favoriteModels, key];
+    const next = exists ? state.favoriteModels.filter((k) => k !== key) : [...state.favoriteModels, key];
     saveFavorites(next);
     setState({ favoriteModels: next });
   },
@@ -813,10 +808,12 @@ export const appActions = {
         initialPrompt: params.attachments?.length ? undefined : params.prompt,
       });
       upsertThread(thread);
+      localStorage.setItem("lastThread", thread.id);
+      if (state.activeThreadId) socket?.unsubscribeThread(state.activeThreadId);
       setState({ activeThreadId: thread.id });
       await appActions.loadThreadEvents(thread.id);
 
-      if (params.attachments?.length && params.prompt.trim()) {
+      if (params.attachments?.length) {
         await api.sendMessage(thread.id, {
           content: params.prompt,
           attachments: params.attachments,
@@ -839,7 +836,7 @@ export const appActions = {
     options?: {
       attachments?: Array<{ name: string; mimeType: string; dataUrl?: string; path?: string }>;
       mode?: "queue" | "steer";
-    }
+    },
   ) {
     const thread = state.threads.find((t) => t.id === threadId);
     const baseUrl = getPeerBaseUrl(thread?.environmentId);
@@ -855,7 +852,7 @@ export const appActions = {
           runtimeMode: thread?.runtimeMode,
           providerInstanceId: thread?.providerInstanceId,
         },
-        baseUrl
+        baseUrl,
       );
       return true;
     } catch (err) {
@@ -874,11 +871,7 @@ export const appActions = {
     }
   },
 
-  async approveTool(
-    threadId: string,
-    requestId: string,
-    decision: "approve" | "approve_always" | "deny"
-  ) {
+  async approveTool(threadId: string, requestId: string, decision: "approve" | "approve_always" | "deny") {
     const thread = state.threads.find((t) => t.id === threadId);
     const baseUrl = getPeerBaseUrl(thread?.environmentId);
     try {
@@ -890,7 +883,7 @@ export const appActions = {
 
   async updateThreadModel(
     threadId: string,
-    patch: Partial<Pick<Thread, "providerInstanceId" | "model" | "thinkingLevel" | "runtimeMode">>
+    patch: Partial<Pick<Thread, "providerInstanceId" | "model" | "thinkingLevel" | "runtimeMode">>,
   ) {
     const thread = state.threads.find((t) => t.id === threadId);
     if (!thread) return;
@@ -956,7 +949,12 @@ export const appActions = {
       ? state.surfaceTabs
       : [
           ...state.surfaceTabs,
-          { id: tabId, kind: "subagent", threadId: thread.id, title: thread.title || thread.id } as SurfaceTab,
+          {
+            id: tabId,
+            kind: "subagent",
+            threadId: thread.id,
+            title: thread.title || thread.id,
+          } as SurfaceTab,
         ];
     setState({
       surfaceOpen: true,
@@ -1076,6 +1074,8 @@ export const appActions = {
 
   async updateSettings(patch: Partial<AppSettings> & { tunnelToken?: string }) {
     try {
+      if (patch.autoStartDaemon !== undefined && window.tavcodeDesktop)
+        await window.tavcodeDesktop.setAutoStart(patch.autoStartDaemon);
       const updated = await api.patchSettings(patch);
       setState({ settings: updated });
       if (patch.appearance || patch.activeThemeId) {
@@ -1109,7 +1109,7 @@ export function useAppStore(): StoreState {
       allListeners.add(cb);
       return () => allListeners.delete(cb);
     },
-    () => state
+    () => state,
   );
 }
 
@@ -1131,7 +1131,8 @@ export function useThreadEvents(threadId: string | null | undefined): {
         set?.delete(cb);
       };
     },
-    () => (threadId ? `${state.eventsVersion[threadId] ?? 0}:${state.eventsLoading[threadId] ? 1 : 0}` : "0:0")
+    () =>
+      threadId ? `${state.eventsVersion[threadId] ?? 0}:${state.eventsLoading[threadId] ? 1 : 0}` : "0:0",
   );
   void version;
   if (!threadId) return { events: EMPTY_EVENTS, loading: false };

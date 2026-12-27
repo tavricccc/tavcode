@@ -56,7 +56,7 @@ renderer.code = ({ text, lang }) => {
 };
 
 renderer.link = ({ href, title, tokens }) => {
-  const text = markedInstance.parser(tokens);
+  const text = markedInstance.Parser.parseInline(tokens);
   const safeHref = href && /^(https?:|mailto:|vscode:|vscode-insiders:|cursor:|#)/i.test(href) ? href : "#";
   const titleAttr = title ? ` title="${escapeAttr(title)}"` : "";
   return `<a href="${escapeAttr(safeHref)}" target="_blank" rel="noopener noreferrer"${titleAttr}>${text}</a>`;

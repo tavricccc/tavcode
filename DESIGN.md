@@ -51,3 +51,10 @@
 - `GET /api/themes`, `POST /api/themes/import`
 - `POST /mcp` (Streamable HTTP / JSON-RPC MCP endpoint)
 - `WS /ws` (`WsClientMessage` / `WsServerMessage`)
+
+## Workspace controls
+
+- Ctrl+N starts a thread. Ctrl+, opens settings. Open the right panel and press F (Files), D (Diff), or A (Subagents) outside text fields. Drag either divider to resize or double-click to reset.
+- The built-in light theme is the first-run default. An explicit selection under 設定 → 外觀 persists. Theme CSS can decorate the composer using the hooks above.
+- In the model picker, choose an instance to discover its models. Ctrl+1 through Ctrl+9 select the visible results. POST /api/instances/:id/models opens a short-lived ACP session with an optional cwd and sends no prompt. Model and effort choices come from ACP configOptions or the older models response.
+- The dashboard displays remaining quota. Codex uses app-server and Antigravity uses agy usage --json. Claude auth status alone does not report quota. Missing limits are left blank.

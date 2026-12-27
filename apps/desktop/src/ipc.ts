@@ -285,6 +285,7 @@ export function registerIpcHandlers(ctx: IpcHandlerContext): void {
     });
   };
 
+  handle("tavcode:dark",(_event,dark)=>{if(process.platform==="win32")ctx.getMainWindow()?.setTitleBarOverlay({color:"#00000000",symbolColor:dark?"#eeeaf5":"#433f50",height:40})});
   handle(IPC_CHANNELS.getDaemonUrl, () => ctx.getDaemonUrl());
 
   handle(IPC_CHANNELS.openExternalEditor, (_event, dirPath, editor) =>

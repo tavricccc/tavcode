@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, Paperclip, Square, X } from "lucide-react";
 import type { RuntimeMode, ThinkingLevel } from "@tavcode/shared";
+import { ArrowUp, Paperclip, Square, X } from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useAppStore } from "../store/useAppStore";
 import { ModelPicker } from "./ModelPicker";
 import { ProviderBadgeIcon } from "./ProviderIcons";
@@ -12,6 +12,7 @@ export interface ComposerAttachment {
 }
 
 interface ComposerProps {
+  draftId?: string;
   placeholder?: string;
   isRunning?: boolean;
   onStop?: () => void;
@@ -36,7 +37,8 @@ interface ComposerProps {
 }
 
 export const Composer: React.FC<ComposerProps> = ({
-  placeholder = "輸入訊息… 使用 @ 引用對話 (thr_...)",
+  draftId = "new",
+  placeholder = "輸入訊息，使用 @ 引用對話",
   isRunning = false,
   onStop,
   onSubmit,
@@ -50,13 +52,20 @@ export const Composer: React.FC<ComposerProps> = ({
   disabled = false,
 }) => {
   const { threads } = useAppStore();
-  const [text, setText] = useState("");
+  const draftKey = "draft:" + draftId;
+  const [text, setText] = useState(() => localStorage.getItem(draftKey) || "");
+  useEffect(() => {
+    if (text) localStorage.setItem(draftKey, text);
+    else localStorage.removeItem(draftKey);
+  }, [text, draftKey]);
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const [sendMode, setSendMode] = useState<"queue" | "steer">("steer");
   const [sending, setSending] = useState(false);
 
   // @ thread autocomplete state
-  const [mentionRange, setMentionRange] = useState<{ start: number; end: number; query: string } | null>(null);
+  const [mentionRange, setMentionRange] = useState<{ start: number; end: number; query: string } | null>(
+    null,
+  );
   const [mentionIdx, setMentionIdx] = useState(0);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -138,6 +147,7 @@ export const Composer: React.FC<ComposerProps> = ({
     try {
       const result = await onSubmit({ content, attachments, mode: sendMode });
       if (result !== false) {
+        localStorage.removeItem(draftKey);
         setText("");
         setAttachments([]);
         setMentionRange(null);
@@ -148,6 +158,7 @@ export const Composer: React.FC<ComposerProps> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing) return;
     if (mentionRange && mentionMatches.length > 0) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -185,7 +196,7 @@ export const Composer: React.FC<ComposerProps> = ({
         <form
           {...(!compact ? { "data-chat-composer-form": "" } : {})}
           onSubmit={handleSubmit}
-          className="relative flex flex-col"
+          className="compose relative flex flex-col"
         >
           {/* @thread autocomplete popover */}
           {mentionRange && mentionMatches.length > 0 && (
@@ -236,11 +247,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   style={{ background: "var(--surface)", borderColor: "var(--border)" }}
                 >
                   {att.mimeType.startsWith("image/") ? (
-                    <img
-                      src={att.dataUrl}
-                      alt={att.name}
-                      className="h-9 w-9 rounded-lg object-cover"
-                    />
+                    <img src={att.dataUrl} alt={att.name} className="h-9 w-9 rounded-lg object-cover" />
                   ) : (
                     <div
                       className="flex h-9 w-9 items-center justify-center rounded-lg text-[10px] font-bold uppercase"
@@ -283,14 +290,14 @@ export const Composer: React.FC<ComposerProps> = ({
                 }
               }}
               placeholder={placeholder}
-              disabled={disabled}
+              disabled={disabled || sending}
               className="composer-tiptap w-full resize-none bg-transparent text-[13.5px] leading-[1.55] outline-none placeholder:opacity-60"
               style={{ color: "var(--text)", minHeight: compact ? "24px" : "42px" }}
             />
           </div>
 
           {/* Bottom actions bar */}
-          <div className="flex items-center justify-between gap-2 px-2.5 pb-2.5 pt-0.5">
+          <div className="controls">
             <div className="flex items-center gap-1">
               <input
                 ref={fileInputRef}
@@ -314,7 +321,7 @@ export const Composer: React.FC<ComposerProps> = ({
                 <Paperclip className="h-4 w-4" />
               </button>
 
-              {isRunning && (
+              {isRunning && text && (
                 <div
                   className="ml-1 inline-flex rounded-full border p-0.5 text-[11px]"
                   style={{ borderColor: "var(--border)", background: "var(--muted)" }}
@@ -358,37 +365,15 @@ export const Composer: React.FC<ComposerProps> = ({
               )}
 
               {isRunning && onStop && (
-                <button
-                  type="button"
-                  data-slot="button"
-                  onClick={onStop}
-                  aria-label="Stop generation"
-                  title="停止執行"
-                  className="flex h-8 w-8 items-center justify-center rounded-full border transition-colors hover:opacity-90"
-                  style={{
-                    background: "var(--surface)",
-                    borderColor: "var(--border)",
-                    color: "var(--error)",
-                  }}
-                >
-                  <Square className="h-3.5 w-3.5 fill-current" />
+                <button type="button" className="send" onClick={onStop} title="停止執行">
+                  <Square size={11} fill="currentColor" />
                 </button>
               )}
-
-              <button
-                type="submit"
-                data-slot="button"
-                disabled={!canSend}
-                aria-label="送出訊息"
-                title="送出 (Enter)"
-                className="flex h-8 w-8 items-center justify-center rounded-full transition-all disabled:cursor-not-allowed disabled:opacity-35"
-                style={{
-                  background: canSend ? "var(--accent)" : "var(--secondary)",
-                  color: canSend ? "var(--accent-foreground)" : "var(--text-muted)",
-                }}
-              >
-                <ArrowUp className="h-4 w-4" />
-              </button>
+              {(!isRunning || canSend) && (
+                <button type="submit" className="send" disabled={!canSend} title="送出訊息">
+                  <ArrowUp size={16} />
+                </button>
+              )}
             </div>
           </div>
         </form>

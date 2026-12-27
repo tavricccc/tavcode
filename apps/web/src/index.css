@@ -3,7 +3,7 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-sans: "Inter", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, -apple-system, sans-serif;
+  --font-sans: "SweiInter", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, ui-monospace, monospace;
 }
 
@@ -121,7 +121,7 @@ body,
   background-color: var(--canvas);
   color: var(--text);
   font-family: var(--font-sans);
-  font-size: 13.5px;
+  font-size: 14px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -332,9 +332,8 @@ body,
 [data-slot="composer-host"] {
   position: relative;
   z-index: 2;
-  background: var(--surface-raised);
-  border: 1px solid var(--border);
-  border-radius: 22px;
+  background: var(--message-surface);
+  border-radius: 31px;
 }
 [data-chat-composer-form] {
   position: relative;
@@ -342,9 +341,7 @@ body,
 
 /* Modal backdrop */
 .modal-backdrop {
-  background: rgba(15, 23, 42, 0.28);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
+  background: #0005;
 }
 .dark .modal-backdrop {
   background: rgba(0, 0, 0, 0.56);

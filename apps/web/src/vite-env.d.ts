@@ -1,1 +1,13 @@
 /// <reference types="vite/client" />
+
+interface Window {
+  tavcodeDesktop?: {
+    pickDirectory(): Promise<string | null>;
+    openFolder(dir: string): Promise<void>;
+    openExternalEditor(dir: string, editor?: string): Promise<void>;
+    setAutoStart(enabled: boolean): Promise<boolean>;
+    getAutoStart(): Promise<boolean>;
+    setDark(dark: boolean): void;
+    showNotification(title: string, body: string): Promise<void>;
+  };
+}

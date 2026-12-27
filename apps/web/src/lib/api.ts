@@ -29,6 +29,7 @@ export interface FileDiffResponse {
 }
 
 export interface FileContentResponse {
+ binary?:boolean;truncated?:boolean;
   path: string;
   content: string;
   mimeType?: string;
@@ -86,6 +87,7 @@ export const api = {
   bootstrap: (baseUrl?: string) => requestJson<BootstrapSnapshot>("/api/bootstrap", { baseUrl }),
 
   // Instances
+  discoverModels:(id:string,cwd:string)=>requestJson<NonNullable<ProviderInstance["models"]>>(`/api/instances/${encodeURIComponent(id)}/models`,{method:"POST",body:JSON.stringify({cwd})}),
   listInstances: (baseUrl?: string) => requestJson<ProviderInstance[]>("/api/instances", { baseUrl }),
   createInstance: (input: CreateInstanceInput, baseUrl?: string) =>
     requestJson<ProviderInstance>("/api/instances", {
@@ -260,6 +262,8 @@ export class DaemonSocket {
   private pingTimer: number | null = null;
   private attempts = 0;
   private disposed = false;
+  reconnected=false;
+  get subscriptions(){return this.subscribedThreads.values()}
   private subscribedThreads = new Set<string>();
   private readonly baseOrigin?: string;
   private readonly onMessage: (msg: WsServerMessage) => void;
@@ -285,6 +289,7 @@ export class DaemonSocket {
       this.ws = ws;
 
       ws.onopen = () => {
+        this.reconnected=this.attempts>0;
         this.attempts = 0;
         this.onState?.("connected");
         for (const threadId of this.subscribedThreads) {
