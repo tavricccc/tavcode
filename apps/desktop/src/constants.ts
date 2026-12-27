@@ -30,6 +30,7 @@ export const IPC_CHANNELS = {
   getDaemonUrl: "tavcode:get-daemon-url",
   openExternalEditor: "tavcode:open-external-editor",
   openFolder: "tavcode:open-folder",
+  revealFile: "tavcode:reveal-file",
   pickDirectory: "tavcode:pick-directory",
   launchLoginTerminal: "tavcode:launch-login-terminal",
   getAutoStart: "tavcode:get-auto-start",

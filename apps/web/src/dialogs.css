@@ -48,6 +48,25 @@
   cursor: pointer;
 }
 .jump-latest:hover { background: var(--surface-raised); }
+.message-file {
+  color: var(--accent);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  vertical-align: baseline;
+  text-align: left;
+}
+.message-file:hover { text-decoration: underline; }
+.message-file b {
+  display: inline-block;
+  margin-right: 4px;
+  padding: 2px 3px;
+  border-radius: 4px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  font: 700 9px/1.1 var(--font-mono);
+  vertical-align: 1px;
+}
+.message-file[data-kind="image"] b { color: #db4778; }
+.message-file[data-kind="script"] b { color: #288dcc; }
 .history {
   flex: 1;
   min-height: 0;

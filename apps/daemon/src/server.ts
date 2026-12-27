@@ -1,3 +1,4 @@
+import { mentionsFile } from "./messageFile.js";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -734,6 +735,30 @@ export class DaemonServer {
       } catch (err) {
         this.sendError(res, err, 400);
       }
+    });
+
+    this.app.get("/api/threads/:id/messages/:eventId/file", async (req, res) => {
+      const thread = this.store.getThread(req.params.id);
+      const event = this.store.getAssistantMessage(req.params.id, req.params.eventId);
+      const requested = String(req.query.path ?? "");
+      if (!thread || !event || !requested || !mentionsFile(String(event.payload.content ?? event.payload.text ?? ""), requested)) {
+        res.sendStatus(403);
+        return;
+      }
+      const file = path.resolve(thread.worktreePath || thread.cwd, requested);
+      const stat = await fs.promises.stat(file).catch(() => null);
+      if (!stat?.isFile()) {
+        res.sendStatus(404);
+        return;
+      }
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+      res.setHeader("Cache-Control", "private, no-store");
+      const mime = getImageMimeType(file);
+      if (mime) res.type(mime);
+      else res.attachment(path.basename(file)).type("application/octet-stream");
+      res.setHeader("Content-Length", stat.size);
+      fs.createReadStream(file).on("error", () => res.destroy()).pipe(res);
     });
 
     // Local media endpoint for inline conversation images

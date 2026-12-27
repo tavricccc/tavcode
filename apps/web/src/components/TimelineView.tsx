@@ -377,16 +377,46 @@ const HtmlRenderFrame: React.FC<{ event: ThreadEvent }> = ({ event }) => {
 };
 
 const MarkdownMessage: React.FC<{
+  event: ThreadEvent;
   text: string;
   createdAt: string;
   showActions?: boolean;
   onZoomImage?: (src: string, alt: string) => void;
-}> = ({ text, createdAt, showActions = true, onZoomImage }) => {
+}> = ({ event, text, createdAt, showActions = true, onZoomImage }) => {
   const [copied, setCopied] = useState(false);
-  const html = useMemo(() => renderMarkdown(text), [text]);
+  const state = appActions.getState();
+  const thread = state.threads.find(t => t.id === event.threadId);
+  const local = thread && thread.environmentId === state.localEnvironment?.id;
+  const base = appActions.getPeerBaseUrl(thread?.environmentId);
+  const fileUrl = showActions && (local || base)
+    ? `${base ?? ""}/api/threads/${encodeURIComponent(event.threadId)}/messages/${encodeURIComponent(event.id)}/file?path=`
+    : "";
+  const html = useMemo(() => renderMarkdown(text, fileUrl), [text, fileUrl]);
 
   const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
+    const file = target.closest<HTMLElement>("[data-file]");
+    if (file?.dataset.file) {
+      const path = file.dataset.file;
+      if (!thread) return;
+      if (!local && !base) return appActions.toast("裝置離線", "error");
+      if (file.dataset.kind !== "image" && local && window.tavcodeDesktop) {
+        void window.tavcodeDesktop.revealFile(path, thread.worktreePath || thread.cwd)
+          .catch(() => appActions.toast("找不到檔案或無法開啟檔案總管", "error"));
+        return;
+      }
+      if (!showActions) return appActions.toast("訊息完成後即可開啟檔案", "info");
+      const url = fileUrl + encodeURIComponent(path);
+      const name = path.split("/").pop()!;
+      if (file.dataset.kind === "image") onZoomImage?.(url, name);
+      else {
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = name;
+        link.click();
+      }
+      return;
+    }
     const zoomImg = target.closest("[data-zoom-src]") as HTMLElement | null;
     if (zoomImg?.dataset.zoomSrc && onZoomImage) {
       onZoomImage(zoomImg.dataset.zoomSrc, zoomImg.dataset.zoomAlt || "");
@@ -694,6 +724,7 @@ const Message = React.memo(function Message({
     case "assistant_message":
       return (
         <MarkdownMessage
+          event={e}
           text={text}
           createdAt={e.createdAt}
           showActions={e.kind === "assistant_message"}
@@ -922,7 +953,10 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
             <button type="button" className="lightbox-close" title="關閉" onClick={() => setZoomed(null)}>
               <X />
             </button>
-            <img src={zoomed.src} alt={zoomed.alt} />
+            <img src={zoomed.src} alt={zoomed.alt} onError={() => {
+              setZoomed(null);
+              appActions.toast("無法載入圖片", "error");
+            }} />
             {zoomed.alt && <figcaption>{zoomed.alt}</figcaption>}
           </div>
         </div>

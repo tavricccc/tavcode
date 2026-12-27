@@ -298,6 +298,12 @@ export function registerIpcHandlers(ctx: IpcHandlerContext): void {
     ),
   );
 
+  handle(IPC_CHANNELS.revealFile, async (_event, file, cwd) => {
+    const resolved = path.resolve(assertNonEmptyString(cwd, "cwd"), assertNonEmptyString(file, "file"));
+    await fs.promises.access(resolved);
+    shell.showItemInFolder(resolved);
+  });
+
   handle(IPC_CHANNELS.openFolder, async (_event, dirPath) => {
     const resolved = path.resolve(assertNonEmptyString(dirPath, "dirPath"));
     const errorMessage = await shell.openPath(resolved);

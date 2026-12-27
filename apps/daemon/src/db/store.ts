@@ -1117,6 +1117,12 @@ export class DaemonStore {
     return rows.reverse().map((r) => this.mapEvent(r));
   }
 
+  getAssistantMessage(threadId: string, id: string) {
+    const row = this.db.prepare("SELECT * FROM events WHERE thread_id = ? AND id = ? AND kind = 'assistant_message'")
+      .get(threadId, id) as Record<string, unknown> | undefined;
+    return row && this.mapEvent(row);
+  }
+
   countThreadEvents(threadId: string): number {
     const row = this.db
       .prepare("SELECT COUNT(*) AS cnt FROM events WHERE thread_id = ?")

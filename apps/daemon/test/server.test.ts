@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { after, before, describe, it } from "node:test";
 import WebSocket from "ws";
 import { DaemonServer } from "../src/server.js";
@@ -28,6 +29,33 @@ describe("DaemonServer HTTP & WS", () => {
   after(async () => {
     await daemon.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("serves only files referenced by the assistant, including outside the project", async () => {
+    const cwd = path.join(tmpDir, "project");
+    fs.mkdirSync(cwd);
+    const response = await fetch(baseUrl + "/api/threads", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "File links", cwd, providerInstanceId: "inst_claude_shared" }),
+    });
+    const { id } = await response.json() as { id: string };
+    const file = path.join(tmpDir, "測試 file.txt");
+    fs.writeFileSync(file, "attachment");
+    fs.writeFileSync(path.join(cwd, "sample.svg"), "<svg/>");
+    const content = "[file](" + pathToFileURL(file).href + "#L5) ![image](sample.svg)";
+    const event = daemon.store.appendEvent(id, "assistant_message", { content });
+    const user = daemon.store.appendEvent(id, "user_message", { content });
+    const get = (name: string, eventId = event.id) =>
+      fetch(baseUrl + "/api/threads/" + id + "/messages/" + eventId + "/file?path=" + encodeURIComponent(name));
+    const absolute = file.replaceAll("\\", "/");
+    const download = await get(absolute);
+    assert.equal(await download.text(), "attachment");
+    assert.match(download.headers.get("content-disposition") ?? "", /^attachment/);
+    assert.equal((await get(absolute, user.id)).status, 403);
+    assert.equal((await get("../other.txt")).status, 403);
+    const image = await get("sample.svg");
+    assert.match(image.headers.get("content-type") ?? "", /^image\/svg/);
+    assert.equal(await image.text(), "<svg/>");
   });
 
   it("serves health, bootstrap, instances, threads, and settings endpoints", async () => {

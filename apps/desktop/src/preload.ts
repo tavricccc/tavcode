@@ -6,6 +6,7 @@ export interface TavcodeDesktopApi {
   getDaemonUrl(): Promise<string>;
   openExternalEditor(dirPath: string, editor?: string): Promise<void>;
   openFolder(dirPath: string): Promise<void>;
+  revealFile(file: string, cwd: string): Promise<void>;
   pickDirectory(): Promise<string | null>;
   launchLoginTerminal(
     command: string,
@@ -26,6 +27,7 @@ const desktopApi: TavcodeDesktopApi = {
   openExternalEditor: (dirPath, editor) =>
     ipcRenderer.invoke("tavcode:open-external-editor", dirPath, editor),
   openFolder: (dirPath) => ipcRenderer.invoke("tavcode:open-folder", dirPath),
+  revealFile: (file, cwd) => ipcRenderer.invoke("tavcode:reveal-file", file, cwd),
   pickDirectory: () => ipcRenderer.invoke("tavcode:pick-directory"),
   launchLoginTerminal: (command, args, env) =>
     ipcRenderer.invoke("tavcode:launch-login-terminal", command, args, env),

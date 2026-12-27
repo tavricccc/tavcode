@@ -1,4 +1,5 @@
 import { Marked, Renderer } from "marked";
+import { bareFilePattern, parseFileRef } from "@tavcode/shared";
 import { THREAD_ID_REGEX } from "./format";
 
 function escapeHtml(text: string): string {
@@ -96,9 +97,47 @@ const markedInstance = new Marked({
   breaks: true,
 });
 
-export function renderMarkdown(source: string): string {
+function fileButton(file: NonNullable<ReturnType<typeof parseFileRef>>) {
+  const tag = file.image ? "IMG" : file.ext.slice(0, 4).toUpperCase();
+  const kind = file.image ? "image" : /^(tsx?|jsx?)$/.test(file.ext) ? "script" : "file";
+  return `<button type="button" class="message-file" data-file="${escapeAttr(file.path)}" data-kind="${kind}" title="${escapeAttr(file.path)}"><b>${escapeHtml(tag)}</b>${escapeHtml(file.name + file.lines)}</button>`;
+}
+
+const chatRenderer = new Renderer();
+chatRenderer.html = renderer.html;
+chatRenderer.code = renderer.code;
+chatRenderer.image = renderer.image;
+chatRenderer.link = token => {
+  const file = parseFileRef(token.href, token.text);
+  return file ? fileButton(file) : renderer.link(token);
+};
+chatRenderer.codespan = token => {
+  const file = parseFileRef(token.text);
+  return file && /^(?:[a-z]:\/|\/|[.\w-]+\/)/i.test(file.path) && /\.\w+$/.test(file.name) ? fileButton(file) : renderer.codespan(token);
+};
+chatRenderer.text = function(token) {
+  const html = Renderer.prototype.text.call(this, token);
+  if (!token.raw || ("tokens" in token && token.tokens)) return html;
+  return html.replace(bareFilePattern, raw => {
+    const file = parseFileRef(raw);
+    return file ? fileButton(file) : raw;
+  });
+};
+
+export function renderMarkdown(source: string, fileUrl?: string): string {
   if (!source) return "";
-  const rawHtml = markedInstance.parse(source, { async: false }) as string;
+  const selected = fileUrl === undefined ? renderer : Object.create(chatRenderer) as Renderer;
+  if (fileUrl !== undefined) {
+    selected.image = token => {
+      const file = parseFileRef(token.href);
+      if (!file?.image) return renderer.image(token);
+      if (!fileUrl) return fileButton(file);
+      const src = escapeAttr(fileUrl + encodeURIComponent(file.path));
+      const alt = escapeAttr(token.text || file.name);
+      return `<img class="chat-inline-img" src="${src}" alt="${alt}" loading="lazy" data-zoom-src="${src}" data-zoom-alt="${alt}" />`;
+    };
+  }
+  const rawHtml = markedInstance.parse(source, { async: false, renderer: selected }) as string;
   return linkifyThreadIds(rawHtml);
 }
 

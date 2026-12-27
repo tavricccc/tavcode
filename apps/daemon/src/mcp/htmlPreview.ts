@@ -8,6 +8,7 @@ const MAX_INLINE_IMAGE_BYTES = 15 * 1024 * 1024;
 
 export const IMAGE_MIME_BY_EXT: Record<string, string> = {
   ".png": "image/png",
+  ".avif": "image/avif",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".webp": "image/webp",
