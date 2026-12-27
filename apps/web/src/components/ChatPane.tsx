@@ -165,7 +165,6 @@ export function ChatPane({
         x.parentThreadId === t.id && ["running", "needs_approval", "waiting_subagent"].includes(x.status),
     );
   const [worktree, setWorktree] = useState(false);
-  const [pullRevision, refreshPull] = useState(0);
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [folderBrowserOpen, setFolderBrowserOpen] = useState(false);
   const desktopProjectMenu = usePresence(projectMenuOpen && !isMobile, 180);
@@ -206,8 +205,15 @@ export function ChatPane({
     act.setNewThreadCwd(location.path, location.environmentId);
   };
   const activeFolderLabel = selectedProject?.name || newThreadCwd.split(/[\\/]/).filter(Boolean).pop() || "選擇專案或資料夾";
-  const pullKey = "autoPull:" + (selectedProject?.key || JSON.stringify([effectiveEnvId, newThreadCwd]));
-  const autoPull = (localStorage.getItem(pullKey) ?? localStorage.getItem("autoPull")) !== "false";
+  const autoPull = localStorage.getItem("autoPull") !== "false";
+  const projectSubLabel = (p: typeof projectChoices[number]) => {
+    const names = p.locations
+      .map((l) => devices.find((d) => d.id === l.environmentId)?.name)
+      .filter(Boolean);
+    if (p.locations.length > 1) return names.join(" · ");
+    if (devices.length > 1 && names[0]) return `${names[0]} · ${p.path}`;
+    return p.path;
+  };
 
   return (
     <section
@@ -357,7 +363,7 @@ export function ChatPane({
                           <Folder className="shrink-0 opacity-70" />
                           <div className="min-w-0 flex-1">
                             <div className="truncate font-medium">{p.name}</div>
-                            <div className="truncate text-[11.5px] opacity-60">{p.path}</div>
+                            <div className="truncate text-[11.5px] opacity-60">{projectSubLabel(p)}</div>
                           </div>
                           {selected && <Check className="ml-auto shrink-0" />}
                         </button>
@@ -399,7 +405,7 @@ export function ChatPane({
                         >
                           <Folder />
                           <span className="truncate">{p.name}</span>
-                          <small className="ml-auto truncate opacity-60">{p.path}</small>
+                          <small className="ml-auto truncate opacity-60">{projectSubLabel(p)}</small>
                         </button>
                       ))}
                       <button
@@ -419,7 +425,7 @@ export function ChatPane({
               )}
             </div>
 
-            {(!isMobile || envOptions.length > 1) && (
+            {(!isMobile || devices.length > 1) && (
               <div className="cwd-env">
                 <Server />
                 {envOptions.length > 1 ? (
@@ -437,16 +443,6 @@ export function ChatPane({
               </div>
             )}
 
-            {!isMobile && (
-              <button
-                type="button"
-                title="瀏覽資料夾"
-                onClick={() => setFolderBrowserOpen(true)}
-              >
-                <FolderOpen />
-              </button>
-            )}
-
             <button
               type="button"
               className="cwd-worktree-btn"
@@ -457,12 +453,6 @@ export function ChatPane({
               <GitBranch />
               {isMobile ? "Worktree" : "新 Worktree"}
             </button>
-            <button type="button" className="cwd-worktree-btn" aria-pressed={autoPull}
-              title="新對話首次送出時自動更新目前分支"
-              onClick={() => {
-                localStorage.setItem(pullKey, String(!autoPull));
-                refreshPull(pullRevision + 1);
-              }}>自動拉取</button>
           </div>
 
           <FolderBrowserModal
@@ -470,7 +460,7 @@ export function ChatPane({
             initialDir={newThreadCwd}
             environmentId={effectiveEnvId || undefined}
             environmentName={effectiveEnvName}
-            onSelect={(dir) => act.setNewThreadCwd(dir, effectiveEnvId)}
+            onSelect={(dir, envId) => act.setNewThreadCwd(dir, envId ?? effectiveEnvId)}
             onClose={() => setFolderBrowserOpen(false)}
           />
         </div>

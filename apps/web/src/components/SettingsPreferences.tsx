@@ -18,7 +18,7 @@ export const GeneralSection: React.FC = () => {
     <div className="general">
       <h3>工作環境</h3>
       <div>
-        <RowField label="預設開啟自動拉取" description="新對話送出時更新分支，各專案可另行設定">
+        <RowField label="自動拉取" description="新對話首次送出時自動更新目前分支">
           <Switch checked={pull} onChange={(value) => {
             localStorage.setItem("autoPull", String(value));
             setPull(value);

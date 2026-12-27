@@ -1,18 +1,19 @@
-import { ArrowUp, Check, ChevronRight, Folder, FolderOpen, Home, RefreshCw, X } from "lucide-react";
-import React, { useEffect, useMemo, useState } from "react";
+import { ArrowUp, Check, ChevronRight, Folder, FolderOpen, Home, RefreshCw, Server, X } from "lucide-react";
+import React, { useEffect, useState } from "react";
 import { api, type BrowseDirResponse } from "../lib/api";
 import { useIsMobile } from "../lib/useIsMobile";
 import { usePresence } from "../lib/usePresence";
 import { appActions, useAppStore } from "../store/useAppStore";
 import { BottomSheet } from "./BottomSheet";
 import { Md3eLoader } from "./Md3eLoader";
+import { MdSelect } from "./MdSelect";
 
 interface FolderBrowserModalProps {
   open?: boolean;
   initialDir: string;
   environmentId?: string;
   environmentName: string;
-  onSelect: (dir: string) => void;
+  onSelect: (dir: string, environmentId?: string) => void;
   onClose: () => void;
 }
 
@@ -26,34 +27,26 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
 }) => {
   const isMobile = useIsMobile();
   const desktopModal = usePresence(open && !isMobile, 220);
-  const { projects, threads } = useAppStore();
-  const baseUrl = appActions.getPeerBaseUrl(environmentId);
+  const { localEnvironment, peers } = useAppStore();
 
+  const devices = [...(localEnvironment ? [localEnvironment] : []), ...peers.filter((p) => !p.isLocal)];
+  const deviceLabel = (d: (typeof devices)[number]) =>
+    d.name + (d.status !== "online" ? "（離線）" : d.isLocal && window.tavcodeDesktop ? "（本機）" : "");
+
+  const [selectedEnvId, setSelectedEnvId] = useState(environmentId || localEnvironment?.id || "");
   const [data, setData] = useState<BrowseDirResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [manualPath, setManualPath] = useState(initialDir);
 
-  const recentProjects = useMemo(() => {
-    const map = new Map<string, { name: string; path: string }>();
-    for (const p of projects) {
-      if (environmentId && p.environmentId !== environmentId) continue;
-      if (p.path) map.set(p.path.toLowerCase(), { name: p.name, path: p.path });
-    }
-    for (const t of threads) {
-      if (environmentId && t.environmentId !== environmentId) continue;
-      if (t.cwd && !map.has(t.cwd.toLowerCase())) {
-        const name = t.projectName || t.cwd.split(/[\\/]/).filter(Boolean).pop() || t.cwd;
-        map.set(t.cwd.toLowerCase(), { name, path: t.cwd });
-      }
-    }
-    return Array.from(map.values()).slice(0, 12);
-  }, [projects, threads, environmentId]);
+  const activeDevice = devices.find((d) => d.id === selectedEnvId);
+  const activeEnvName = activeDevice ? deviceLabel(activeDevice) : environmentName;
 
-  const browse = async (target?: string) => {
+  const browse = async (target?: string, envId = selectedEnvId) => {
     setLoading(true);
     setError("");
     try {
+      const baseUrl = appActions.getPeerBaseUrl(envId || undefined);
       const res = await api.browseDirectories(target, baseUrl);
       setData(res);
       setManualPath(res.dir);
@@ -66,7 +59,11 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
 
   useEffect(() => {
     if (!open) return;
-    void browse(initialDir || undefined);
+    const nextEnv = environmentId || localEnvironment?.id || "";
+    setSelectedEnvId(nextEnv);
+    setData(null);
+    setManualPath(initialDir);
+    void browse(initialDir || undefined, nextEnv);
   }, [open, environmentId]);
 
   useEffect(() => {
@@ -78,28 +75,39 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, isMobile, onClose]);
 
+  const handleSwitchEnv = (nextEnvId: string) => {
+    if (nextEnvId === selectedEnvId) return;
+    setSelectedEnvId(nextEnvId);
+    setData(null);
+    setManualPath("");
+    void browse(undefined, nextEnvId);
+  };
+
+  const homeRoot = data?.roots?.[0];
+  const driveRoots = (data?.roots ?? []).slice(1);
+  const activeDrive =
+    driveRoots.find((r) => (data?.dir || "").toLowerCase().startsWith(r.toLowerCase())) ?? driveRoots[0] ?? "";
+
+  const envOptions = devices.map((d) => ({
+    value: d.id,
+    label: deviceLabel(d),
+    disabled: d.status !== "online",
+  }));
+
   const bodyContent = (
     <div className="folder-body">
-      {recentProjects.length > 0 && (
-        <div className="folder-projects">
-          <div className="folder-section-label">專案清單</div>
-          <div className="folder-project-chips">
-            {recentProjects.map((p) => (
-              <button
-                key={p.path}
-                type="button"
-                className="folder-project-chip"
-                title={p.path}
-                onClick={() => {
-                  onSelect(p.path);
-                  onClose();
-                }}
-              >
-                <Folder />
-                <span className="truncate">{p.name}</span>
-              </button>
-            ))}
-          </div>
+      {isMobile && devices.length > 1 && (
+        <div className="folder-mobile-env">
+          <Server />
+          <MdSelect
+            ariaLabel="選擇電腦"
+            placement="bottom"
+            align="left"
+            className="folder-env-select"
+            value={selectedEnvId}
+            options={envOptions}
+            onChange={handleSwitchEnv}
+          />
         </div>
       )}
 
@@ -112,6 +120,39 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
         >
           <ArrowUp />
         </button>
+        {homeRoot && (
+          <button
+            type="button"
+            aria-pressed={data?.dir === homeRoot}
+            title={homeRoot}
+            onClick={() => void browse(homeRoot)}
+          >
+            <Home />
+          </button>
+        )}
+        {driveRoots.length > 1 ? (
+          <MdSelect
+            ariaLabel="切換磁碟"
+            placement="bottom"
+            align="left"
+            className="folder-drive-select"
+            value={activeDrive}
+            options={driveRoots.map((root) => ({
+              value: root,
+              label: root.replace(/\\$/, ""),
+            }))}
+            onChange={(root) => void browse(root)}
+          />
+        ) : driveRoots.length === 1 ? (
+          <button
+            type="button"
+            aria-pressed={data?.dir === driveRoots[0]}
+            title={driveRoots[0]}
+            onClick={() => void browse(driveRoots[0])}
+          >
+            {driveRoots[0].replace(/\\$/, "")}
+          </button>
+        ) : null}
         <form
           className="folder-path-form"
           onSubmit={(e) => {
@@ -126,21 +167,6 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
             placeholder="輸入路徑後按 Enter 前往"
           />
         </form>
-        {data?.roots && data.roots.length > 0 && (
-          <div className="folder-roots">
-            {data.roots.map((root, idx) => (
-              <button
-                key={root}
-                type="button"
-                aria-pressed={data.dir === root}
-                title={root}
-                onClick={() => void browse(root)}
-              >
-                {idx === 0 ? <Home /> : root.replace(/\\$/, "")}
-              </button>
-            ))}
-          </div>
-        )}
       </div>
 
       <div className="folder-list">
@@ -187,7 +213,7 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
         onClick={() => {
           const chosen = data?.dir || manualPath.trim();
           if (chosen) {
-            onSelect(chosen);
+            onSelect(chosen, selectedEnvId || undefined);
             onClose();
           }
         }}
@@ -203,7 +229,7 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
       <BottomSheet
         open={open}
         title="選擇工作目錄"
-        subtitle={environmentName}
+        subtitle={devices.length <= 1 ? activeEnvName : undefined}
         tall
         zIndex={125}
         onClose={onClose}
@@ -245,7 +271,19 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
         <header>
           <FolderOpen />
           <span>選擇工作目錄</span>
-          <span className="folder-env-pill">{environmentName}</span>
+          {devices.length > 1 ? (
+            <MdSelect
+              ariaLabel="選擇電腦"
+              placement="bottom"
+              align="left"
+              className="folder-env-select"
+              value={selectedEnvId}
+              options={envOptions}
+              onChange={handleSwitchEnv}
+            />
+          ) : (
+            <span className="folder-env-pill">{activeEnvName}</span>
+          )}
           <button
             type="button"
             title="重新整理"

@@ -818,6 +818,26 @@
   background: var(--accent-surface);
   color: var(--accent-surface-foreground) !important;
 }
+.folder-env-select .md-select-trigger {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: var(--accent-surface);
+  color: var(--accent-surface-foreground);
+  font-size: 12px;
+  font-weight: 500;
+}
+.folder-mobile-env {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-muted);
+}
+.folder-mobile-env .folder-env-select .md-select-trigger {
+  height: 32px;
+  padding: 0 12px;
+  font-size: 13px;
+}
 .folder-body {
   display: flex;
   flex-direction: column;
@@ -826,41 +846,12 @@
   padding: 14px 16px;
   gap: 12px;
 }
-.folder-section-label {
-  font-size: 11.5px;
-  color: var(--text-muted);
-  margin-bottom: 6px;
-}
-.folder-project-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.folder-project-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 200px;
-  padding: 5px 11px;
-  border-radius: 999px;
-  background: var(--muted);
-  color: var(--text);
-  font-size: 12.5px;
-}
-@media (hover: hover) and (pointer: fine) {
-  .folder-project-chip:hover {
-    background: var(--accent-surface);
-    color: var(--accent-surface-foreground);
-  }
-}
 .folder-nav {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
 }
-.folder-nav > button,
-.folder-roots button {
+.folder-nav > button {
   height: 32px;
   min-width: 32px;
   padding: 0 9px;
@@ -871,16 +862,28 @@
   background: var(--muted);
   color: var(--text);
   font-size: 12px;
+  flex: none;
 }
 @media (hover: hover) and (pointer: fine) {
-  .folder-nav > button:hover:not(:disabled),
-  .folder-roots button:hover:not([aria-pressed="true"]) {
+  .folder-nav > button:hover:not(:disabled) {
     background: var(--hover);
   }
 }
+.folder-drive-select {
+  flex: none;
+}
+.folder-drive-select .md-select-trigger {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--muted);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+}
 .folder-path-form {
   flex: 1;
-  min-width: 160px;
+  min-width: 0;
 }
 .folder-path-form input {
   width: 100%;
@@ -890,11 +893,6 @@
   background: var(--muted);
   color: var(--text);
   font-size: 12px;
-}
-.folder-roots {
-  display: flex;
-  gap: 4px;
-  flex-wrap: wrap;
 }
 .folder-list {
   flex: 1;
