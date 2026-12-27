@@ -329,7 +329,7 @@ export const ProvidersSection: React.FC = () => {
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">
-          <h3 className="!m-0 text-[16px] font-semibold">服務供應商</h3>
+          <h3 className="m-hide-subpage-title !m-0 text-[16px] font-semibold">服務供應商</h3>
           {deviceOptions.length > 1 && (
             <MdSelect
               ariaLabel="切換裝置"
@@ -411,11 +411,11 @@ export const ProvidersSection: React.FC = () => {
           {/* Detail editor */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-2 pb-1">
-              <div className="flex items-center gap-2.5">
-                <DriverIcon driver={draft.driver} size={20} />
-                <div>
-                  <div className="flex items-center gap-2 text-[14.5px] font-semibold">
-                    <span>{selectedId === "new" ? "新增服務供應商" : draft.displayName || draft.name}</span>
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <DriverIcon driver={draft.driver} size={18} />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-[14px] font-semibold">
+                    <span className="truncate">{selectedId === "new" ? "新增服務供應商" : draft.displayName || draft.name}</span>
                     {selectedInst && (
                       <span className="md-status" data-tone="muted">
                         {getDriverLabel(selectedInst.driver)}
@@ -450,14 +450,14 @@ export const ProvidersSection: React.FC = () => {
                             ? "尚未登入"
                             : "狀態未確認"}
                       </span>
-                      {selectedInst.accountEmail ? <span>{selectedInst.accountEmail}</span> : null}
+                      {selectedInst.accountEmail ? <span className="truncate">{selectedInst.accountEmail}</span> : null}
                       {selectedInst.cliVersion ? <span>v{selectedInst.cliVersion}</span> : null}
                     </div>
                   )}
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex shrink-0 items-center gap-1.5">
                 {selectedId !== "new" && (
                   <button
                     type="button"

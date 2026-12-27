@@ -226,7 +226,7 @@ const MobileThreadsHome: React.FC<{ onOpenThread: (t: Thread) => void }> = ({ on
             <div className="m-thread-sub">
               <Server />
               <span className="truncate">{t.environmentName}</span>
-              <ThreadState status={t.status} />
+              <ThreadState status={t.status} showIdle={t.unread} />
               <i className="grow" />
               {!!t.totalSubagents && (
                 <span className="m-stat">
@@ -584,7 +584,6 @@ export const MobileShell: React.FC = () => {
     return () => window.removeEventListener("keydown", onKey);
   }, [surfaceOpen, chatOpen, settingsPage]);
 
-  const showTabBar = !chatOpen && !settingsPage;
   const tabIndex = tab === "threads" ? 0 : tab === "usage" ? 1 : 2;
 
   return (
@@ -609,6 +608,50 @@ export const MobileShell: React.FC = () => {
             onBack={() => setSettingsPage(null)}
           />
         )}
+
+        <div className="m-dock">
+          <nav className="m-tabbar" aria-label="主導覽">
+            <span
+              className="m-tabbar-pill"
+              aria-hidden="true"
+              style={{ transform: `translate3d(${tabIndex * 100}%, 0, 0)` }}
+            />
+            <button
+              type="button"
+              aria-current={tab === "threads" ? "page" : undefined}
+              onClick={() => setTab("threads")}
+            >
+              <MessageSquare />
+            </button>
+            <button
+              type="button"
+              aria-current={tab === "usage" ? "page" : undefined}
+              onClick={() => setTab("usage")}
+            >
+              <BarChart3 />
+            </button>
+            <button
+              type="button"
+              aria-current={tab === "settings" ? "page" : undefined}
+              onClick={() => setTab("settings")}
+            >
+              <Settings />
+            </button>
+          </nav>
+
+          <button
+            type="button"
+            className="m-fab"
+            title="新對話"
+            onClick={() => {
+              act.startNewThread();
+              act.setSurfaceOpen(false);
+              setChatOpen(true);
+            }}
+          >
+            <SquarePen />
+          </button>
+        </div>
       </div>
 
       {chatPresence.mounted && (
@@ -621,50 +664,6 @@ export const MobileShell: React.FC = () => {
           <ChatPane onBackMobile={closeChat} />
         </main>
       )}
-
-      <div className="m-dock" data-hidden={!showTabBar}>
-        <nav className="m-tabbar" aria-label="主導覽">
-          <span
-            className="m-tabbar-pill"
-            aria-hidden="true"
-            style={{ transform: `translate3d(${tabIndex * 100}%, 0, 0)` }}
-          />
-          <button
-            type="button"
-            aria-current={tab === "threads" ? "page" : undefined}
-            onClick={() => setTab("threads")}
-          >
-            <MessageSquare />
-          </button>
-          <button
-            type="button"
-            aria-current={tab === "usage" ? "page" : undefined}
-            onClick={() => setTab("usage")}
-          >
-            <BarChart3 />
-          </button>
-          <button
-            type="button"
-            aria-current={tab === "settings" ? "page" : undefined}
-            onClick={() => setTab("settings")}
-          >
-            <Settings />
-          </button>
-        </nav>
-
-        <button
-          type="button"
-          className="m-fab"
-          title="新對話"
-          onClick={() => {
-            act.startNewThread();
-            act.setSurfaceOpen(false);
-            setChatOpen(true);
-          }}
-        >
-          <SquarePen />
-        </button>
-      </div>
 
       <BottomSheet
         open={surfaceOpen}

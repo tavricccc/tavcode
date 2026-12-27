@@ -234,7 +234,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
                 <ProjectMark thread={t} />
                 <span className="truncate">{t.projectName || "無專案"}</span>
                 <i className="grow" />
-                <ThreadState status={t.status} />
+                <ThreadState status={t.status} showIdle={t.unread} />
                 <time className="thread-time">{formatRelativeTime(t.lastMessageAt)}</time>
               </span>
               <strong

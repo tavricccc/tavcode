@@ -1203,21 +1203,194 @@ export function TimelineView({
           syncBottom();
         }}><ArrowDown size={17} /></button>}
       {!compact && turns.length > 1 && (
-        <nav className="turns">
-          {turns.map((e) => (
-            <button
-              key={e.id}
-              aria-current={(active || turns.at(-1)?.id) === e.id}
-              title={String(e.payload.content)}
-              onClick={() => {
-                follow.current = false;
-                document.getElementById(e.id)?.scrollIntoView({ behavior: "smooth", block: "start" });
-              }}
-            />
-          ))}
-        </nav>
+        <TurnsScrubber
+          turns={turns}
+          activeId={active || turns.at(-1)?.id || ""}
+          scrollRef={scroll}
+          onDetachFollow={() => {
+            follow.current = false;
+            setAway(true);
+          }}
+          onSelectActive={setActive}
+        />
       )}
       {preview}
     </div>
+  );
+}
+
+function TurnsScrubber({
+  turns,
+  activeId,
+  scrollRef,
+  onDetachFollow,
+  onSelectActive,
+}: {
+  turns: ThreadEvent[];
+  activeId: string;
+  scrollRef: React.RefObject<HTMLDivElement | null>;
+  onDetachFollow: () => void;
+  onSelectActive: (id: string) => void;
+}) {
+  const navRef = useRef<HTMLElement>(null);
+  const [scrub, setScrub] = useState<{ idx: number; y: number } | null>(null);
+  const dragRef = useRef<{
+    pointerId: number;
+    startY: number;
+    moved: boolean;
+    stops: number[];
+    targetTop: number;
+    rafId: number | null;
+  } | null>(null);
+
+  const stopRaf = React.useCallback(() => {
+    const d = dragRef.current;
+    if (d?.rafId != null) {
+      cancelAnimationFrame(d.rafId);
+      d.rafId = null;
+    }
+  }, []);
+
+  React.useEffect(() => stopRaf, [stopRaf]);
+
+  const computeStops = () => {
+    const sc = scrollRef.current;
+    if (!sc) return turns.map(() => 0);
+    const scRect = sc.getBoundingClientRect();
+    const maxTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
+    return turns.map((t) => {
+      const el = document.getElementById(t.id);
+      if (!el) return 0;
+      const top = el.getBoundingClientRect().top - scRect.top + sc.scrollTop - 12;
+      return Math.max(0, Math.min(maxTop, top));
+    });
+  };
+
+  const pumpSmoothScroll = () => {
+    const d = dragRef.current;
+    const sc = scrollRef.current;
+    if (!d || !sc) return;
+    const diff = d.targetTop - sc.scrollTop;
+    if (Math.abs(diff) <= 0.6) {
+      sc.scrollTop = d.targetTop;
+      d.rafId = null;
+      return;
+    }
+    sc.scrollTop += diff * 0.3;
+    d.rafId = requestAnimationFrame(pumpSmoothScroll);
+  };
+
+  const positionToTurn = (clientY: number) => {
+    const nav = navRef.current;
+    if (!nav || turns.length < 2) return { floatIdx: 0, clampedY: 0 };
+    const rect = nav.getBoundingClientRect();
+    const pad = 4;
+    const span = Math.max(1, rect.height - pad * 2);
+    const ratio = Math.max(0, Math.min(1, (clientY - (rect.top + pad)) / span));
+    return {
+      floatIdx: ratio * (turns.length - 1),
+      clampedY: Math.max(0, Math.min(rect.height, clientY - rect.top)),
+    };
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLElement>) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const stops = computeStops();
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startY: e.clientY,
+      moved: false,
+      stops,
+      targetTop: scrollRef.current?.scrollTop ?? 0,
+      rafId: null,
+    };
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    const d = dragRef.current;
+    if (!d || d.pointerId !== e.pointerId) return;
+    if (!d.moved && Math.abs(e.clientY - d.startY) < 4) return;
+    d.moved = true;
+    onDetachFollow();
+    const { floatIdx, clampedY } = positionToTurn(e.clientY);
+    const lo = Math.floor(floatIdx);
+    const hi = Math.min(d.stops.length - 1, Math.ceil(floatIdx));
+    const frac = floatIdx - lo;
+    d.targetTop = d.stops[lo] + (d.stops[hi] - d.stops[lo]) * frac;
+    const nearestIdx = Math.round(floatIdx);
+    setScrub({ idx: nearestIdx, y: clampedY });
+    const nearest = turns[nearestIdx];
+    if (nearest) onSelectActive(nearest.id);
+    if (d.rafId == null) {
+      d.rafId = requestAnimationFrame(pumpSmoothScroll);
+    }
+  };
+
+  const finishDrag = (e: React.PointerEvent<HTMLElement>) => {
+    const d = dragRef.current;
+    if (!d || d.pointerId !== e.pointerId) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    stopRaf();
+    const wasMoved = d.moved;
+    const stops = d.stops;
+    dragRef.current = null;
+    setScrub(null);
+    if (!wasMoved) {
+      const { floatIdx } = positionToTurn(e.clientY);
+      const idx = Math.round(floatIdx);
+      const target = turns[idx];
+      const sc = scrollRef.current;
+      if (target && sc) {
+        onDetachFollow();
+        onSelectActive(target.id);
+        sc.scrollTo({ top: stops[idx] ?? 0, behavior: "smooth" });
+      }
+    }
+  };
+
+  const activeTurn = scrub ? turns[scrub.idx] : null;
+  const previewText = activeTurn
+    ? String(activeTurn.payload.content ?? "").replace(/\s+/g, " ").trim().slice(0, 44)
+    : "";
+  const itemHeight = turns.length > 36 ? Math.max(4, Math.floor(288 / turns.length)) : 8;
+
+  return (
+    <nav
+      ref={navRef}
+      className="turns"
+      data-scrubbing={scrub ? "true" : undefined}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={finishDrag}
+      onPointerCancel={finishDrag}
+    >
+      {turns.map((e, idx) => {
+        const dist = scrub ? Math.abs(idx - scrub.idx) : Infinity;
+        const isCurrent = scrub ? idx === scrub.idx : activeId === e.id;
+        return (
+          <button
+            key={e.id}
+            type="button"
+            style={{ height: `${itemHeight}px` }}
+            aria-current={isCurrent}
+            data-near={dist === 1 ? "1" : dist === 2 ? "2" : undefined}
+            title={String(e.payload.content)}
+            tabIndex={-1}
+          />
+        );
+      })}
+      {scrub && activeTurn && (
+        <div className="turns-preview" style={{ top: `${scrub.y}px` }}>
+          <span className="turns-preview-idx">
+            {scrub.idx + 1}/{turns.length}
+          </span>
+          {previewText && <span className="turns-preview-text">{previewText}</span>}
+        </div>
+      )}
+    </nav>
   );
 }

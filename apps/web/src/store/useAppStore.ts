@@ -438,7 +438,21 @@ function handleWsMessage(msg: WsServerMessage, sourceEnvId?: string) {
                   : "";
           if (status) void window.tavcodeDesktop?.showNotification(t.title, status);
         }
-        upsertThread(t);
+        const viewingInDesktop =
+          t.unread &&
+          t.status === "idle" &&
+          t.id === state.activeThreadId &&
+          typeof window !== "undefined" &&
+          window.innerWidth >= 900 &&
+          document.visibilityState === "visible" &&
+          document.hasFocus();
+        if (viewingInDesktop) {
+          const baseUrl = getPeerBaseUrl(t.environmentId);
+          api.updateThread(t.id, { unread: false }, baseUrl).catch(() => {});
+          upsertThread({ ...t, unread: false });
+        } else {
+          upsertThread(t);
+        }
       }
       break;
     case "thread_deleted":

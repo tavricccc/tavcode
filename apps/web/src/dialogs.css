@@ -298,32 +298,83 @@
 .turns {
   position: absolute;
   top: 50%;
-  left: 22px;
+  left: 18px;
   transform: translateY(-50%);
   max-height: 70%;
-  overflow: auto;
+  padding: 4px 2px;
+  overflow: visible;
   scrollbar-width: none;
+  touch-action: none;
+  user-select: none;
+  cursor: ns-resize;
+  z-index: 12;
+}
+.turns[data-scrubbing="true"] {
+  cursor: grabbing;
 }
 .turns button {
   display: grid;
   width: 26px;
   height: 8px;
   place-items: center;
+  pointer-events: none;
 }
 .turns button:before {
   content: "";
   width: 8px;
   height: 2.5px;
+  border-radius: 999px;
   background: var(--text-muted);
-  opacity: 0.3;
-  transition: width 0.1s;
+  opacity: 0.32;
+  transition: width 0.14s cubic-bezier(0.2, 0, 0, 1), opacity 0.14s ease, background-color 0.14s ease;
+}
+.turns button[data-near="2"]:before {
+  width: 11px;
+  opacity: 0.55;
+}
+.turns button[data-near="1"]:before {
+  width: 15px;
+  opacity: 0.78;
 }
 .turns button[aria-current="true"]:before,
-.turns button:hover:before {
+.turns:hover button[aria-current="true"]:before {
   opacity: 1;
+  width: 16px;
+  background: var(--accent);
 }
-.turns button:hover:before {
-  width: 19px;
+.turns[data-scrubbing="true"] button[aria-current="true"]:before {
+  width: 22px;
+}
+.turns-preview {
+  position: absolute;
+  left: 34px;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(240px, 58vw);
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface-overlay) 90%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--border);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.turns-preview-idx {
+  font-weight: 600;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+.turns-preview-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 @container (width < 930px) {
   .turns {
@@ -1394,6 +1445,8 @@ summary::-webkit-details-marker { display: none; }
   border: 0;
   font-size: 12.5px;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   background: var(--secondary);
   color: var(--secondary-foreground);
   transition:
