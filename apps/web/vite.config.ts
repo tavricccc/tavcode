@@ -35,6 +35,10 @@ export default defineConfig({
   build: {
     outDir: "dist",
     sourcemap: false,
+    // Keep the runtime cached across app-only PWA updates.
+    rollupOptions: {
+      output: { manualChunks: { react: ["react", "react-dom", "react-dom/client"] } },
+    },
     emptyOutDir: true,
   },
 });
