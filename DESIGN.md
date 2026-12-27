@@ -1,0 +1,53 @@
+# tavcode Design & Implementation Spec
+
+`tavcode` is a personal, ACP-native Agentic Development Environment (ADE) built as a TypeScript monorepo (`shared` + `daemon` + `web` + `desktop` Electron).
+
+## Core Requirements
+1. **100% ACP Execution Layer**: Supports `claude` (`@zed-industries/claude-code-acp`), `codex` (Zed `codex-acp`), and `antigravity` (`antigravity-acp`).
+2. **Named Multi-Instance Providers**: Users can create multiple named instances per driver (e.g., `shared`, `nice`, `codex-work`, `codex-personal`) with short badges (`SH`, `NI`, `CW`). Each instance chooses `configMode`:
+   - `shared`: uses host default config (`~/.claude`, `~/.codex`, default AGY).
+   - `isolated`: uses dedicated `<appData>/instances/<id>/` directory (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, AGY userdata).
+   - Runtime processes are ALWAYS isolated per instance.
+   - One-click official CLI login launcher per instance.
+3. **Independent ACP Runtime Updater**: Settings → Providers includes an ACP Runtimes section showing installed version, latest version, binary path, custom path override, and per-driver one-click update into `<appData>/runtimes/<driver>/`.
+4. **Usage / Limits Dashboard**: Independent lightweight usage probes per driver (`agy usage --json`, `codex app-server` rate-limit query, Claude SDK/CLI usage) displayed in a multi-account Usage & Limits modal.
+5. **Built-in Orchestration MCP Server**: Auto-injected into every ACP session via `mcpServers` with caller thread auth token. Tools:
+   - `list_instances` (returns named instances, driver, models, remaining quota)
+   - `thread_list`
+   - `thread_read` (structured overview with cwd, branch, changed files, lineage, last turns + paginated range read; supports `thr_...` copy-paste handoff)
+   - `thread_search` (keyword search inside a thread's history)
+   - `thread_send` (message another thread or wake a finished subagent)
+   - `delegate_task` (spawn child thread on any named instance + model + thinking level + `isolation: "shared" | "worktree"` + optional `environment`; notifies parent on completion)
+   - `task_status` / `task_cancel`
+   - `register_background_process` (lets agents label intentionally detached long-running servers)
+6. **Background Daemon, Auto-Start & Orphan Process Tracker**:
+   - Electron closes to system tray; Node daemon stays alive in background so agents never stop.
+   - Windows auto-start toggle (no console flash).
+   - Strict process tree cleanup (`taskkill /PID <pid> /T /F` on Windows) when stopping sessions.
+   - Tracks descendant PIDs & listening TCP ports; surfaces surviving detached/orphan processes in a Processes panel with thread attribution, port, RAM, uptime, Kill & Kill All Orphans.
+7. **Cross-Device (Desktop ↔ Laptop Peer Mesh + Mobile PWA)**:
+   - Symmetric peers: each machine runs `tavcode-daemon`.
+   - Multi-URL racing (LAN IP + Cloudflare Tunnel 443 WSS; no Tailscale required because school Wi-Fi blocks VPNs).
+   - Managed `cloudflared` tunnel runner in daemon (paste token once in Settings).
+   - Pairing code / QR code exchange; peer-to-peer `/mcp` forwarding for cross-machine `thread_read` and `delegate_task`.
+   - Responsive PWA for phone access.
+8. **UI & Theme Compatibility**:
+   - Mirrors the user's customized T3 Code 3-pane UI (see reference screenshots in conversation attachments and `C:\Users\tav\projects\t3theme\themes\obsidian-prism.json`).
+   - Supports T3 Theme JSON v1 (`colors`, `variants.dark`, `css`) + standard `data-slot` / `data-*` hooks (`[data-workspace-area="conversation"]`, `[data-slot="sidebar-inner"]`, `[data-thread-item]`, `[data-user-message-bubble]`, `[data-slot="composer-shell"]`, `[data-slot="composer-host"]`, `[data-chat-composer-form]`, `[data-thread-details-card]`, `[data-slot="popover-popup"]`, `[data-slot="dialog-popup"]`).
+   - Right Surface drawer (v1): `Subagents` (list + live subagent stream tab + direct reply), `Diff` (file list + unified diff viewer), `Files` (directory tree + code/markdown/image preview).
+   - One-click Copy Thread ID (`thr_...`) everywhere + `@thread` autocomplete in composer.
+
+## REST & WS API Contract (Daemon on `127.0.0.1:4380`)
+- `GET /api/health`
+- `GET /api/bootstrap` -> `BootstrapSnapshot`
+- `GET/POST/PATCH/DELETE /api/instances`, `POST /api/instances/:id/login`
+- `GET /api/runtimes`, `POST /api/runtimes/:driver/check`, `POST /api/runtimes/:driver/update`, `PATCH /api/runtimes/:driver`
+- `GET/POST/PATCH/DELETE /api/threads`, `GET /api/threads/:id/events`, `POST /api/threads/:id/messages`, `POST /api/threads/:id/stop`, `POST /api/threads/:id/approve`
+- `GET /api/threads/:id/diff`, `GET /api/threads/:id/diff/file?path=...`, `GET /api/threads/:id/files?dir=...`, `GET /api/threads/:id/file?path=...`
+- `GET /api/usage`, `POST /api/usage/refresh`
+- `GET /api/processes`, `POST /api/processes/:id/kill`, `POST /api/processes/kill-orphans`
+- `GET /api/peers`, `POST /api/peers/pair-code`, `POST /api/peers/link`, `DELETE /api/peers/:id`
+- `GET/PATCH /api/settings`, `POST /api/tunnel/restart`
+- `GET /api/themes`, `POST /api/themes/import`
+- `POST /mcp` (Streamable HTTP / JSON-RPC MCP endpoint)
+- `WS /ws` (`WsClientMessage` / `WsServerMessage`)

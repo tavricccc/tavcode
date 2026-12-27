@@ -1,0 +1,21 @@
+{
+  "name": "tavcode",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:daemon": "npm --workspace=@tavcode/daemon run dev",
+    "dev:web": "npm --workspace=@tavcode/web run dev",
+    "dev:desktop": "npm --workspace=@tavcode/desktop run dev",
+    "build": "npm --workspace=@tavcode/shared run build && npm --workspace=@tavcode/daemon run build && npm --workspace=@tavcode/web run build && npm --workspace=@tavcode/desktop run build",
+    "typecheck": "npm --workspace=@tavcode/shared run typecheck && npm --workspace=@tavcode/daemon run typecheck && npm --workspace=@tavcode/web run typecheck && npm --workspace=@tavcode/desktop run typecheck",
+    "test": "npm --workspace=@tavcode/daemon run test"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2"
+  }
+}

@@ -1,0 +1,237 @@
+export type DriverKind = "claude" | "codex" | "antigravity";
+
+export type ConfigMode = "shared" | "isolated";
+
+export type RuntimeMode =
+  | "approval-required"
+  | "auto-accept-edits"
+  | "auto"
+  | "full-access";
+
+export type ThinkingLevel = "low" | "medium" | "high" | "xhigh";
+
+export interface ProviderModelInfo {
+  id: string;
+  label: string;
+  thinkingLevels?: ThinkingLevel[];
+  defaultThinkingLevel?: ThinkingLevel;
+  favorite?: boolean;
+}
+
+export interface ProviderInstance {
+  id: string;
+  /** Unique human-friendly alias used by users & MCP delegate_task (e.g. "shared", "nice", "codex-work"). */
+  name: string;
+  /** UI display label (defaults to name). */
+  displayName: string;
+  /** Short 2-3 char badge shown on icons/sidebar rows (e.g. "SH", "NI", "CD"). */
+  badge: string;
+  driver: DriverKind;
+  enabled: boolean;
+  showInUsage: boolean;
+  /** "shared" uses host default config (~/.claude, ~/.codex, default AGY); "isolated" uses dedicated instance dir. */
+  configMode: ConfigMode;
+  /** Optional custom config folder override. */
+  configDir?: string;
+  /** Optional separate account folder when isolated. */
+  accountDir?: string;
+  /** Optional command override (defaults to managed ACP runtime binary). */
+  command?: string;
+  launchArgs?: string[];
+  env?: Record<string, string>;
+  defaultModel?: string;
+  models?: ProviderModelInfo[];
+  accountEmail?: string;
+  planLabel?: string;
+  cliVersion?: string;
+  signedIn?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AcpRuntimeInfo {
+  driver: DriverKind;
+  label: string;
+  packageName: string;
+  installedVersion: string | null;
+  latestVersion: string | null;
+  binaryPath: string | null;
+  customBinaryPath: string | null;
+  status: "installed" | "missing" | "updating" | "error";
+  error?: string;
+  lastCheckedAt: string | null;
+}
+
+export interface Project {
+  id: string;
+  environmentId: string;
+  name: string;
+  monogram: string;
+  path: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ThreadStatus =
+  | "idle"
+  | "running"
+  | "waiting_subagent"
+  | "needs_approval"
+  | "error"
+  | "stopped";
+
+export interface Thread {
+  id: string;
+  environmentId: string;
+  environmentName: string;
+  projectId: string | null;
+  projectName: string | null;
+  projectMonogram: string | null;
+  parentThreadId: string | null;
+  title: string;
+  cwd: string;
+  worktreePath: string | null;
+  branch: string | null;
+  providerInstanceId: string;
+  providerInstanceName: string;
+  providerDriver: DriverKind;
+  providerBadge: string;
+  model: string;
+  thinkingLevel: ThinkingLevel;
+  runtimeMode: RuntimeMode;
+  acpSessionId: string | null;
+  status: ThreadStatus;
+  unread: boolean;
+  diffAdded: number;
+  diffRemoved: number;
+  activeSubagents: number;
+  totalSubagents: number;
+  contextUsed: number;
+  contextMax: number;
+  createdAt: string;
+  updatedAt: string;
+  lastMessageAt: string;
+}
+
+export type ThreadEventKind =
+  | "user_message"
+  | "assistant_delta"
+  | "assistant_message"
+  | "thinking_delta"
+  | "tool_call"
+  | "tool_update"
+  | "approval_request"
+  | "approval_resolved"
+  | "status_change"
+  | "subagent_spawned"
+  | "subagent_completed"
+  | "context_compacted"
+  | "error"
+  | "system_notice";
+
+export interface ThreadEvent {
+  seq: number;
+  id: string;
+  threadId: string;
+  kind: ThreadEventKind;
+  payload: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface UsageWindow {
+  id: string;
+  kind: "session" | "weekly" | "monthly" | "scoped";
+  label: string;
+  usedPercent: number;
+  resetsAt?: string;
+}
+
+export interface ProviderUsageSnapshot {
+  environmentId: string;
+  environmentName: string;
+  providerInstanceId: string;
+  providerInstanceName: string;
+  driver: DriverKind;
+  displayName: string;
+  badge: string;
+  available: boolean;
+  reason?: string;
+  message?: string;
+  windows: UsageWindow[];
+  checkedAt: string;
+}
+
+export interface TrackedProcess {
+  id: string;
+  environmentId: string;
+  environmentName: string;
+  pid: number;
+  creationTime: string;
+  threadId: string | null;
+  threadTitle: string | null;
+  label: string;
+  commandLine: string;
+  cwd: string | null;
+  ports: number[];
+  memoryMb: number | null;
+  startedAt: string;
+  status: "running" | "orphan" | "detached";
+}
+
+export interface EnvironmentPeer {
+  id: string;
+  name: string;
+  isLocal: boolean;
+  urls: string[];
+  activeUrl: string | null;
+  status: "online" | "offline" | "connecting";
+  version: string | null;
+  lastSeenAt: string | null;
+  tunnelHostname: string | null;
+  tunnelRunning: boolean;
+}
+
+export interface DiffFileSummary {
+  path: string;
+  status: "added" | "modified" | "deleted" | "renamed" | "untracked";
+  added: number;
+  removed: number;
+  oldPath?: string;
+}
+
+export interface FileEntry {
+  name: string;
+  path: string;
+  isDirectory: boolean;
+  size?: number;
+}
+
+/** Compatible with T3 Code Theme JSON v1 (e.g. obsidian-prism.json). */
+export interface ThemeJsonV1 {
+  version: 1;
+  name: string;
+  appearance: "light" | "dark";
+  canvas?: string;
+  accent?: string;
+  colors: Record<string, string>;
+  variants?: {
+    light?: Record<string, string>;
+    dark?: Record<string, string>;
+  };
+  css?: string;
+}
+
+export interface AppSettings {
+  environmentName: string;
+  appearance: "light" | "dark" | "system";
+  activeThemeId: string;
+  autoStartDaemon: boolean;
+  closeToTray: boolean;
+  notificationsEnabled: boolean;
+  onlyNotifyWhenNeedsYou: boolean;
+  defaultEditor: string;
+  tunnelEnabled: boolean;
+  tunnelHostname: string;
+  hasTunnelToken: boolean;
+  remoteAuthEnabled: boolean;
+}
