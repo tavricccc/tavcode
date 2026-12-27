@@ -633,7 +633,7 @@
 .context section + section {
   border-top: 1px solid var(--border);
 }
-.context section > div,
+.context section > div:not(.disclosure),
 .context button,
 .waiting {
   display: flex;
@@ -1838,7 +1838,7 @@ kbd {
   width: 21px;
   height: 21px;
 }
-.mobile-chat {
+.desk .mobile-chat {
   position: absolute;
   inset: 0;
   z-index: 26;
@@ -1850,7 +1850,7 @@ kbd {
   animation: ios-push-in 0.34s var(--ios-spring) both;
   will-change: transform;
 }
-.mobile-chat[data-state="exiting"] {
+.desk .mobile-chat[data-state="exiting"] {
   animation: ios-pop-out 0.24s var(--ios-spring) forwards;
   pointer-events: none;
 }
@@ -2150,7 +2150,7 @@ kbd {
 .context.context-in-sheet section {
   padding: 10px 14px;
 }
-.context.context-in-sheet section > div,
+.context.context-in-sheet section > div:not(.disclosure),
 .context.context-in-sheet button {
   min-height: 44px;
   font-size: 14.5px;
