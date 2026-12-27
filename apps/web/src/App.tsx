@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { usePresence } from "./lib/usePresence";
+import { entry, selectEntry } from "./lib/connections";
 import { appActions as act, useAppStore } from "./store/useAppStore";
 import { Sidebar } from "./components/Sidebar";
 import { ChatPane } from "./components/ChatPane";
@@ -32,7 +33,8 @@ function Splitter({ left = false }: { left?: boolean }) {
 }
 export function App() {
   const { surfaceOpen, surfaceExpanded, toasts, settingsOpen, usageOpen, needsPairing } = useAppStore();
-  const [pairCode, setPairCode] = useState(""),
+  const [pairHost, setPairHost] = useState(() => entry()),
+    [pairCode, setPairCode] = useState(""),
     [pairBusy, setPairBusy] = useState(false),
     [pairError, setPairError] = useState("");
   const [phone, setPhone] = useState(innerWidth < 900),
@@ -98,6 +100,8 @@ export function App() {
             setPairBusy(true);
             setPairError("");
             try {
+              const target = pairHost.trim().replace(/\/+$/, "");
+              if (target) selectEntry(target);
               await act.redeemPairingCode(pairCode);
               setPairCode("");
             } catch (err) {
@@ -110,9 +114,17 @@ export function App() {
           <div className="space-y-1 text-center">
             <h1 className="text-[18px] font-semibold">連線到 tavcode</h1>
             <p className="text-[12.5px]" style={{ color: "var(--text-muted)" }}>
-              請在電腦版「設定 → 裝置與連線」產生配對碼後輸入
+              在任一台電腦的「設定 → 裝置與連線」產生配對碼，輸入主機網址與配對碼即可連線
             </p>
           </div>
+          <input
+            type="url"
+            value={pairHost}
+            onChange={(e) => setPairHost(e.target.value)}
+            placeholder="主機網址（例如 https://pc.example.com）"
+            className="h-10 w-full rounded-full px-4 text-center text-[13.5px]"
+            style={{ background: "var(--canvas)", color: "var(--text)" }}
+          />
           <input
             type="text"
             value={pairCode}

@@ -37,7 +37,7 @@ export const QrCodeSvg: React.FC<{ value: string; size?: number }> = ({ value, s
           }
         }
       }
-      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" style="display:block;border-radius:10px;background:#fff;padding:8px;">${rects.join("")}</svg>`;
+      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" style="display:block;width:${size}px;height:${size}px;box-sizing:content-box;border-radius:10px;background:#fff;padding:8px;">${rects.join("")}</svg>`;
     } catch {
       return "";
     }
