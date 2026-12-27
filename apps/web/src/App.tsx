@@ -4,6 +4,7 @@ import { appActions as act, useAppStore } from "./store/useAppStore";
 import { Sidebar } from "./components/Sidebar";
 import { ChatPane } from "./components/ChatPane";
 import { SurfaceDrawer } from "./components/SurfaceDrawer";
+import { MobileShell } from "./components/MobileShell";
 import { SettingsModal } from "./components/SettingsModal";
 import { UsageModal } from "./components/UsageModal";
 import "./workspace.css";
@@ -34,7 +35,6 @@ export function App() {
     [pairBusy, setPairBusy] = useState(false),
     [pairError, setPairError] = useState("");
   const [phone, setPhone] = useState(innerWidth < 900),
-    [mobileView, setMobileView] = useState<"home" | "chat">("home"),
     [hidden, setHidden] = useState(localStorage.hideSidebar === "1");
   useEffect(() => {
     void act.init();
@@ -53,17 +53,13 @@ export function App() {
         if (settingsOpen) act.closeSettings();
         else if (usageOpen) act.closeUsage();
         else if (surfaceOpen) act.setSurfaceOpen(false);
-        else if (phone && mobileView === "chat") setMobileView("home");
         return;
       }
       if (settingsOpen || usageOpen) return;
       if (ctrl && k === "n") {
         e.preventDefault();
         act.startNewThread();
-        if (phone) {
-          act.setSurfaceOpen(false);
-          setMobileView("chat");
-        }
+        if (phone) act.setSurfaceOpen(false);
       } else if (ctrl && k === ",") {
         e.preventDefault();
         act.openSettings();
@@ -80,7 +76,7 @@ export function App() {
     }
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [phone, mobileView, settingsOpen, usageOpen, surfaceOpen]);
+  }, [phone, settingsOpen, usageOpen, surfaceOpen]);
   const toggleDesktopSidebar = () => {
     localStorage.hideSidebar = hidden ? "0" : "1";
     setHidden(!hidden);
@@ -144,27 +140,7 @@ export function App() {
       }
     >
       {phone ? (
-        mobileView === "home" ? (
-          <div className="mobile-home">
-            <Sidebar
-              isMobileHome
-              onToggle={() => {}}
-              onSelectMobileClose={() => {
-                act.setSurfaceOpen(false);
-                setMobileView("chat");
-              }}
-            />
-          </div>
-        ) : (
-          <main className="mobile-chat">
-            <ChatPane
-              onBackMobile={() => {
-                act.setSurfaceOpen(false);
-                setMobileView("home");
-              }}
-            />
-          </main>
-        )
+        <MobileShell />
       ) : (
         <>
           {desktopSideVisible && (
@@ -176,27 +152,16 @@ export function App() {
           <main>
             <ChatPane onOpenMobileSidebar={desktopSideVisible ? undefined : toggleDesktopSidebar} />
           </main>
+          {surfaceOpen && (
+            <div className={"drawer " + (surfaceExpanded ? "wide" : "")}>
+              {!surfaceExpanded && <Splitter />}
+              <SurfaceDrawer />
+            </div>
+          )}
+          {settingsOpen && <SettingsModal />}
+          {usageOpen && <UsageModal />}
         </>
       )}
-      {surfaceOpen &&
-        (phone ? (
-          <>
-            <div className="sheet-backdrop" onClick={() => act.setSurfaceOpen(false)} />
-            <div className="sheet-drawer">
-              <div className="sheet-handle" onClick={() => act.setSurfaceOpen(false)}>
-                <span />
-              </div>
-              <SurfaceDrawer isMobileSheet />
-            </div>
-          </>
-        ) : (
-          <div className={"drawer " + (surfaceExpanded ? "wide" : "")}>
-            {!surfaceExpanded && <Splitter />}
-            <SurfaceDrawer />
-          </div>
-        ))}
-      {settingsOpen && <SettingsModal />}
-      {usageOpen && <UsageModal />}
       <div className="notices">
         {toasts.map((t) => (
           <button key={t.id} onClick={() => act.dismissToast(t.id)}>

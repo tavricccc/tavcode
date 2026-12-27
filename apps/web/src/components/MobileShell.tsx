@@ -1,0 +1,555 @@
+import type { DriverKind, Thread } from "@tavcode/shared";
+import {
+  Activity,
+  ArrowLeft,
+  BarChart3,
+  Bot,
+  ChevronRight,
+  ListFilter,
+  MessageSquare,
+  Moon,
+  Palette,
+  RefreshCw,
+  Search,
+  Server,
+  Settings,
+  SlidersHorizontal,
+  SquarePen,
+  Sun,
+  X,
+} from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import { formatCompactCount, formatRelativeTime, formatResetCountdown } from "../lib/format";
+import { appActions as act, getDriverLabel, useAppStore } from "../store/useAppStore";
+import { ChatPane } from "./ChatPane";
+import { MdSelect } from "./MdSelect";
+import { DriverIcon, ProviderBadgeIcon } from "./ProviderIcons";
+import { EnvironmentsSection } from "./SettingsEnvironments";
+import { AppearanceSection, GeneralSection } from "./SettingsPreferences";
+import { ProcessesSection } from "./SettingsProcesses";
+import { ProvidersSection } from "./SettingsProviders";
+import { ProjectMark } from "./Sidebar";
+import { SurfaceDrawer } from "./SurfaceDrawer";
+
+type MobileTab = "threads" | "usage" | "settings";
+type SettingsPageId = "general" | "appearance" | "providers" | "environments" | "processes";
+
+const DRIVER_ORDER: DriverKind[] = ["codex", "claude", "antigravity"];
+
+function barTintForDriver(driver: DriverKind): string {
+  switch (driver) {
+    case "claude":
+      return "rgba(217, 119, 87, 0.55)";
+    case "antigravity":
+      return "rgba(124, 92, 230, 0.48)";
+    case "codex":
+    default:
+      return "rgba(100, 116, 139, 0.55)";
+  }
+}
+
+const SETTINGS_GROUPS: Array<{
+  title?: string;
+  items: Array<{ id: SettingsPageId; label: string; icon: React.ComponentType<{ className?: string }> }>;
+}> = [
+  {
+    items: [
+      { id: "general", label: "一般", icon: SlidersHorizontal },
+      { id: "appearance", label: "外觀", icon: Palette },
+    ],
+  },
+  {
+    title: "代理程式",
+    items: [{ id: "providers", label: "服務供應商", icon: Bot }],
+  },
+  {
+    title: "連線與維護",
+    items: [
+      { id: "environments", label: "裝置與連線", icon: Server },
+      { id: "processes", label: "處理程序", icon: Activity },
+    ],
+  },
+];
+
+const SETTINGS_COMPONENTS: Record<SettingsPageId, { title: string; Component: React.FC }> = {
+  general: { title: "一般", Component: GeneralSection },
+  appearance: { title: "外觀", Component: AppearanceSection },
+  providers: { title: "服務供應商", Component: ProvidersSection },
+  environments: { title: "裝置與連線", Component: EnvironmentsSection },
+  processes: { title: "處理程序", Component: ProcessesSection },
+};
+
+const MobileThreadsHome: React.FC<{ onOpenThread: (t: Thread) => void }> = ({ onOpenThread }) => {
+  const { threads, activeThreadId, filters, peers, localEnvironment, resolvedAppearance } = useAppStore();
+  const [searchOpen, setSearchOpen] = useState(Boolean(filters.query));
+  const [, tick] = useState(0);
+
+  useEffect(() => {
+    const timer = setInterval(() => tick((n) => n + 1), 30_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const envOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    if (localEnvironment) map.set(localEnvironment.id, localEnvironment.name);
+    for (const p of peers) map.set(p.id, p.name);
+    for (const t of threads) map.set(t.environmentId, t.environmentName);
+    return Array.from(map.entries());
+  }, [localEnvironment, peers, threads]);
+
+  const filteredThreads = useMemo(() => {
+    const q = filters.query.trim().toLowerCase();
+    return threads.filter((t) => {
+      if (!filters.includeSubagents && t.parentThreadId) return false;
+      if (filters.environmentId !== "all" && t.environmentId !== filters.environmentId) return false;
+      if (filters.status === "active" && t.status !== "running" && t.status !== "waiting_subagent")
+        return false;
+      if (filters.status === "waiting" && t.status !== "waiting_subagent" && t.status !== "needs_approval")
+        return false;
+      if (filters.status === "error" && t.status !== "error") return false;
+      if (q) {
+        const hay =
+          `${t.id} ${t.title} ${t.projectName ?? ""} ${t.branch ?? ""} ${t.environmentName} ${t.providerInstanceName}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [threads, filters]);
+
+  return (
+    <div className="m-page">
+      <header className="m-top">
+        <h1>tavcode</h1>
+        <div className="m-top-pill">
+          <button type="button" title="切換外觀" onClick={act.toggleAppearance}>
+            {resolvedAppearance === "dark" ? <Sun /> : <Moon />}
+          </button>
+          <button
+            type="button"
+            title="搜尋"
+            aria-pressed={searchOpen}
+            onClick={() => {
+              if (searchOpen && filters.query) act.setFilters({ query: "" });
+              setSearchOpen((v) => !v);
+            }}
+          >
+            {searchOpen ? <X /> : <Search />}
+          </button>
+        </div>
+      </header>
+
+      {searchOpen && (
+        <div className="m-search">
+          <Search />
+          <input
+            autoFocus
+            placeholder="搜尋對話、專案或裝置"
+            value={filters.query}
+            onChange={(e) => act.setFilters({ query: e.target.value })}
+          />
+          {filters.query && (
+            <button type="button" title="清除" onClick={() => act.setFilters({ query: "" })}>
+              <X />
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className="m-filters">
+        <MdSelect
+          ariaLabel="裝置"
+          align="left"
+          className="m-chip-select"
+          value={filters.environmentId}
+          options={[{ value: "all", label: "所有裝置" }, ...envOptions.map(([id, name]) => ({ value: id, label: name }))]}
+          onChange={(v) => act.setFilters({ environmentId: v })}
+        />
+        <MdSelect
+          ariaLabel="狀態"
+          align="left"
+          className="m-chip-select"
+          value={filters.status}
+          options={[
+            { value: "all", label: "全部狀態" },
+            { value: "active", label: "執行中" },
+            { value: "waiting", label: "等待中" },
+            { value: "error", label: "發生錯誤" },
+          ]}
+          onChange={(v) => act.setFilters({ status: v as typeof filters.status })}
+        />
+        <button
+          type="button"
+          className="m-chip-btn"
+          aria-pressed={filters.includeSubagents}
+          onClick={() => act.setFilters({ includeSubagents: !filters.includeSubagents })}
+        >
+          含子代理
+        </button>
+      </div>
+
+      <div className="m-list">
+        {filteredThreads.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            className="m-thread-row"
+            data-active={activeThreadId === t.id}
+            onClick={() => onOpenThread(t)}
+          >
+            <div className="m-thread-top">
+              <ProjectMark thread={t} />
+              <strong className="truncate">{t.title}</strong>
+              <span className="m-thread-time">{formatRelativeTime(t.lastMessageAt)}</span>
+            </div>
+            <div className="m-thread-sub">
+              <Server />
+              <span className="truncate">{t.environmentName}</span>
+              {t.status === "running" && <span className="m-status-dot running">執行中</span>}
+              {t.status === "needs_approval" && <span className="m-status-dot warn">待核准</span>}
+              {t.status === "error" && <span className="m-status-dot err">錯誤</span>}
+              <i className="grow" />
+              {!!t.totalSubagents && (
+                <span className="m-stat">
+                  <Bot />
+                  {t.totalSubagents}
+                </span>
+              )}
+              {!!t.diffAdded && <em className="plus">+{formatCompactCount(t.diffAdded)}</em>}
+              {!!t.diffRemoved && <em className="minus">−{formatCompactCount(t.diffRemoved)}</em>}
+              <ProviderBadgeIcon driver={t.providerDriver} badge={t.providerBadge} size={15} />
+            </div>
+          </button>
+        ))}
+        {!filteredThreads.length && (
+          <p className="empty">{threads.length ? "找不到符合的對話" : "尚無對話"}</p>
+        )}
+      </div>
+    </div>
+  );
+};
+
+const MobileUsagePage: React.FC = () => {
+  const { usage, peers, localEnvironment } = useAppStore();
+  const [envFilter, setEnvFilter] = useState("all");
+  const [driverFilter, setDriverFilter] = useState("all");
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [now, setNow] = useState(Date.now);
+
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const envOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    if (localEnvironment) map.set(localEnvironment.id, localEnvironment.name);
+    for (const p of peers) map.set(p.id, p.name);
+    for (const u of usage) map.set(u.environmentId, u.environmentName);
+    return Array.from(map.entries());
+  }, [localEnvironment, peers, usage]);
+
+  const filtered = useMemo(
+    () =>
+      usage.filter((u) => {
+        if (envFilter !== "all" && u.environmentId !== envFilter) return false;
+        if (driverFilter !== "all" && u.driver !== driverFilter) return false;
+        return true;
+      }),
+    [usage, envFilter, driverFilter],
+  );
+
+  return (
+    <div className="m-page">
+      <header className="m-top">
+        <h1>用量</h1>
+        <div className="m-top-pill">
+          <button
+            type="button"
+            title="重新整理"
+            disabled={refreshing}
+            onClick={async () => {
+              setRefreshing(true);
+              await act.refreshUsage();
+              setRefreshing(false);
+            }}
+          >
+            <RefreshCw className={refreshing ? "animate-spin" : ""} />
+          </button>
+          <button
+            type="button"
+            title="篩選"
+            aria-pressed={filterOpen || envFilter !== "all" || driverFilter !== "all"}
+            onClick={() => setFilterOpen((v) => !v)}
+          >
+            <ListFilter />
+          </button>
+        </div>
+      </header>
+
+      {filterOpen && (
+        <div className="m-filters">
+          <MdSelect
+            ariaLabel="裝置"
+            align="left"
+            className="m-chip-select"
+            value={envFilter}
+            options={[{ value: "all", label: "所有裝置" }, ...envOptions.map(([id, n]) => ({ value: id, label: n }))]}
+            onChange={setEnvFilter}
+          />
+          <MdSelect
+            ariaLabel="供應商"
+            align="left"
+            className="m-chip-select"
+            value={driverFilter}
+            options={[
+              { value: "all", label: "所有供應商" },
+              ...DRIVER_ORDER.map((d) => ({ value: d, label: getDriverLabel(d) })),
+            ]}
+            onChange={setDriverFilter}
+          />
+        </div>
+      )}
+
+      <div className="m-scroll-body">
+        {!filtered.length && <p className="empty">{refreshing ? "讀取中…" : "尚無用量資料"}</p>}
+        {DRIVER_ORDER.map((driver) => {
+          const accounts = filtered.filter((x) => x.driver === driver);
+          if (!accounts.length) return null;
+          const windows = accounts.flatMap((a) =>
+            a.windows.map((w) => ({ ...w, account: a, remaining: Math.max(0, 100 - w.usedPercent) })),
+          );
+          const labels = Array.from(new Set(windows.map((w) => w.label)));
+          return (
+            <section className="m-usage-card" key={driver}>
+              <header className="m-usage-head">
+                <DriverIcon driver={driver} size={18} />
+                <h2>{getDriverLabel(driver)}</h2>
+              </header>
+
+              {labels.map((label) => {
+                const list = windows.filter((w) => w.label === label);
+                const avg = Math.round(list.reduce((v, x) => v + x.remaining, 0) / list.length);
+                const displayLabel = label
+                  .replace(/session/i, "單次時段")
+                  .replace(/weekly/i, "每週")
+                  .replace("5h", "5 小時");
+                const firstReset = list.find((x) => x.resetsAt)?.resetsAt;
+                return (
+                  <div className="m-usage-group" key={label}>
+                    <div className="m-usage-row-head">
+                      <span>{displayLabel}</span>
+                      <strong>{avg}% 剩餘</strong>
+                    </div>
+                    <div className="m-usage-bars">
+                      {list.map((x) => {
+                        const duration = x.kind === "weekly" ? 168 : x.kind === "session" ? 5 : 0;
+                        const pace =
+                          x.resetsAt && duration ? (Date.parse(x.resetsAt) - now) / 36000 / duration : NaN;
+                        return (
+                          <div
+                            key={x.account.environmentId + x.account.providerInstanceId}
+                            className="m-usage-track"
+                            style={{ "--tint": barTintForDriver(driver) } as React.CSSProperties}
+                          >
+                            <i style={{ width: `${x.remaining}%` }} />
+                            {pace > 0 && pace < 100 && <b style={{ left: `${pace}%` }} />}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    {list.length === 1 && firstReset && (
+                      <div className="m-usage-meta">↻ {formatResetCountdown(firstReset, now)}</div>
+                    )}
+                    {list.length > 1 && (
+                      <div className="m-usage-accounts">
+                        {list.map((x, idx) => (
+                          <div key={x.account.environmentId + x.account.providerInstanceId} className="m-usage-acc">
+                            <span className="m-usage-acc-idx">{idx + 1}</span>
+                            <span className="truncate">{x.account.displayName}</span>
+                            <span className="ml-auto tabular-nums">{Math.round(x.remaining)}%</span>
+                            {x.resetsAt && <time>↻ {formatResetCountdown(x.resetsAt, now)}</time>}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {accounts
+                .filter((a) => !a.windows.length)
+                .map((a) => (
+                  <p key={a.environmentId + a.providerInstanceId} className="m-usage-empty">
+                    {a.displayName} ·{" "}
+                    {a.reason === "not_signed_in"
+                      ? "尚未登入"
+                      : a.reason === "cli_missing"
+                        ? "找不到 CLI"
+                        : "尚無額度資料"}
+                  </p>
+                ))}
+            </section>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
+const MobileSettingsStack: React.FC<{
+  page: SettingsPageId | null;
+  onOpenPage: (p: SettingsPageId) => void;
+  onBack: () => void;
+}> = ({ page, onOpenPage, onBack }) => {
+  const { processes } = useAppStore();
+  const orphanCount = processes.filter((p) => p.status === "orphan").length;
+
+  if (page) {
+    const { title, Component } = SETTINGS_COMPONENTS[page];
+    return (
+      <div className="m-page m-subpage">
+        <header className="m-sub-bar">
+          <button type="button" title="返回設定" onClick={onBack}>
+            <ArrowLeft />
+          </button>
+          <h2>{title}</h2>
+        </header>
+        <div className="m-scroll-body m-settings-detail">
+          <Component />
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="m-page">
+      <header className="m-top">
+        <h1>設定</h1>
+      </header>
+      <div className="m-scroll-body">
+        {SETTINGS_GROUPS.map((group, idx) => (
+          <div key={idx} className="m-settings-group">
+            {group.title && <small>{group.title}</small>}
+            <div className="m-settings-card">
+              {group.items.map(({ id, label, icon: Icon }) => (
+                <button key={id} type="button" className="m-settings-row" onClick={() => onOpenPage(id)}>
+                  <Icon />
+                  <span>{label}</span>
+                  {id === "processes" && orphanCount > 0 && (
+                    <span className="m-badge-warn">{orphanCount}</span>
+                  )}
+                  <ChevronRight className="ml-auto opacity-45" />
+                </button>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+export const MobileShell: React.FC = () => {
+  const { surfaceOpen } = useAppStore();
+  const [tab, setTab] = useState<MobileTab>("threads");
+  const [chatOpen, setChatOpen] = useState(false);
+  const [settingsPage, setSettingsPage] = useState<SettingsPageId | null>(null);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (surfaceOpen) act.setSurfaceOpen(false);
+      else if (chatOpen) setChatOpen(false);
+      else if (settingsPage) setSettingsPage(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [surfaceOpen, chatOpen, settingsPage]);
+
+  const showTabBar = !chatOpen && !settingsPage;
+
+  return (
+    <div className="m-shell">
+      {chatOpen ? (
+        <main className="mobile-chat">
+          <ChatPane
+            onBackMobile={() => {
+              act.setSurfaceOpen(false);
+              setChatOpen(false);
+            }}
+          />
+        </main>
+      ) : tab === "threads" ? (
+        <MobileThreadsHome
+          onOpenThread={(t) => {
+            act.selectThread(t.id);
+            act.setSurfaceOpen(false);
+            setChatOpen(true);
+          }}
+        />
+      ) : tab === "usage" ? (
+        <MobileUsagePage />
+      ) : (
+        <MobileSettingsStack
+          page={settingsPage}
+          onOpenPage={setSettingsPage}
+          onBack={() => setSettingsPage(null)}
+        />
+      )}
+
+      {showTabBar && (
+        <div className="m-dock">
+          <nav className="m-tabbar" aria-label="主導覽">
+            <button
+              type="button"
+              aria-current={tab === "threads" ? "page" : undefined}
+              onClick={() => setTab("threads")}
+            >
+              <MessageSquare />
+            </button>
+            <button
+              type="button"
+              aria-current={tab === "usage" ? "page" : undefined}
+              onClick={() => setTab("usage")}
+            >
+              <BarChart3 />
+            </button>
+            <button
+              type="button"
+              aria-current={tab === "settings" ? "page" : undefined}
+              onClick={() => setTab("settings")}
+            >
+              <Settings />
+            </button>
+          </nav>
+
+          <button
+            type="button"
+            className="m-fab"
+            title="新對話"
+            onClick={() => {
+              act.startNewThread();
+              act.setSurfaceOpen(false);
+              setChatOpen(true);
+            }}
+          >
+            <SquarePen />
+          </button>
+        </div>
+      )}
+
+      {surfaceOpen && (
+        <>
+          <div className="sheet-backdrop" onClick={() => act.setSurfaceOpen(false)} />
+          <div className="sheet-drawer">
+            <div className="sheet-handle" onClick={() => act.setSurfaceOpen(false)}>
+              <span />
+            </div>
+            <SurfaceDrawer isMobileSheet />
+          </div>
+        </>
+      )}
+    </div>
+  );
+};
