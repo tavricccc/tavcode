@@ -495,10 +495,6 @@
   padding: 0 9px;
   flex: none;
 }
-[data-slot="sidebar"] button svg {
-  width: 14px;
-  height: 14px;
-}
 .filter-check {
   display: grid;
   place-items: center;
@@ -518,7 +514,7 @@
 }
 @media (hover: hover) and (pointer: fine) {
   .side-wrap footer button:hover svg {
-    scale: 1.06;
+    scale: 1.14;
   }
   .side-wrap footer button:hover svg.lucide-settings {
     rotate: 60deg;
