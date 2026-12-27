@@ -118,6 +118,9 @@ body,
   margin: 0;
   padding: 0;
   overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
   background-color: var(--canvas);
   color: var(--text);
   font-family: var(--font-sans);

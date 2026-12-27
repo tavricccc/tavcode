@@ -229,9 +229,11 @@
   width: 100%;
   transition: background-color 0.14s var(--md-effects), color 0.14s var(--md-effects);
 }
-.tool button:hover {
-  color: var(--text);
-  background: var(--hover);
+@media (hover: hover) {
+  .tool button:hover {
+    color: var(--text);
+    background: var(--hover);
+  }
 }
 .tool pre {
   max-height: 240px;
@@ -461,9 +463,11 @@
   color: var(--text);
   font-size: 12.5px;
 }
-.folder-project-chip:hover {
-  background: var(--accent-surface);
-  color: var(--accent-surface-foreground);
+@media (hover: hover) {
+  .folder-project-chip:hover {
+    background: var(--accent-surface);
+    color: var(--accent-surface-foreground);
+  }
 }
 .folder-nav {
   display: flex;
@@ -527,8 +531,10 @@
   color: var(--text);
   font-size: 13px;
 }
-.folder-entry:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .folder-entry:hover {
+    background: var(--hover);
+  }
 }
 .folder-footer {
   display: flex;
@@ -607,10 +613,12 @@
   margin-bottom: 3px;
   color: var(--text-muted);
 }
-.settings > nav button:hover,
-.dialog header button:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .settings > nav button:hover,
+  .dialog header button:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 .settings > nav button[aria-current="true"] {
   background: var(--accent-surface);
