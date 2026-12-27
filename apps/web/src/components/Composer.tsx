@@ -1,9 +1,10 @@
 import { useImagePreview } from "./useImagePreview";
 import type { RuntimeMode, ThinkingLevel } from "@tavcode/shared";
-import { ArrowUp, Clock3, Paperclip, Square, X } from "lucide-react";
+import { ArrowUp, Clock3, Mic, Paperclip, Square, X } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { slashCommands, type SlashCommand } from "../lib/slashCommands";
 import { appActions, useAppStore } from "../store/useAppStore";
+import { Md3eLoader } from "./Md3eLoader";
 import { ModelPicker } from "./ModelPicker";
 import { QuoteSelection } from "./QuoteSelection";
 import { ProviderBadgeIcon } from "./ProviderIcons";
@@ -139,6 +140,123 @@ export const Composer: React.FC<ComposerProps> = ({
   }, [attachments, draftId]);
   const [sendMode, setSendMode] = useState<"queue" | "steer">("steer");
   const [sending, setSending] = useState(false);
+
+  // Voice input state (records audio and transcribes on target computer's daemon via Gemini REST)
+  const [voiceState, setVoiceState] = useState<"idle" | "recording" | "transcribing">("idle");
+  const [voiceSeconds, setVoiceSeconds] = useState(0);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const voiceChunksRef = useRef<Blob[]>([]);
+  const voiceCancelledRef = useRef(false);
+
+  useEffect(() => {
+    if (voiceState !== "recording") {
+      setVoiceSeconds(0);
+      return;
+    }
+    const timer = window.setInterval(() => setVoiceSeconds((s) => s + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [voiceState]);
+
+  useEffect(() => {
+    return () => {
+      voiceCancelledRef.current = true;
+      try {
+        recorderRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+    };
+  }, []);
+
+  const stopRecording = (cancel = false) => {
+    voiceCancelledRef.current = cancel;
+    const rec = recorderRef.current;
+    if (rec && rec.state !== "inactive") {
+      rec.stop();
+    } else {
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+      setVoiceState("idle");
+    }
+  };
+
+  const startRecording = async () => {
+    if (voiceState !== "idle" || disabled) return;
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      appActions.toast("目前環境不支援麥克風錄音", "error");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      const preferredTypes = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"];
+      const chosenType = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t));
+      const recorder = chosenType ? new MediaRecorder(stream, { mimeType: chosenType }) : new MediaRecorder(stream);
+      recorderRef.current = recorder;
+      voiceChunksRef.current = [];
+      voiceCancelledRef.current = false;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) voiceChunksRef.current.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+        recorderRef.current = null;
+        const chunks = voiceChunksRef.current;
+        voiceChunksRef.current = [];
+        if (voiceCancelledRef.current || chunks.length === 0) {
+          setVoiceState("idle");
+          return;
+        }
+        const mimeType = recorder.mimeType || chosenType || "audio/webm";
+        const blob = new Blob(chunks, { type: mimeType });
+        setVoiceState("transcribing");
+        try {
+          const dataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result ?? ""));
+            reader.onerror = () => reject(new Error("讀取音訊失敗"));
+            reader.readAsDataURL(blob);
+          });
+          const commaIdx = dataUrl.indexOf(",");
+          const audioBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+          const transcript = await appActions.transcribeVoice(audioBase64, mimeType, targetEnvId);
+          if (transcript) {
+            setText((prev) => {
+              const trimmed = prev.trimEnd();
+              if (!trimmed) return transcript;
+              const sep = /[\n\s]$/.test(prev) ? "" : " ";
+              return `${prev}${sep}${transcript}`;
+            });
+            window.requestAnimationFrame(() => textareaRef.current?.focus());
+          }
+        } catch (err) {
+          appActions.toast(err instanceof Error ? err.message : "語音轉寫失敗", "error");
+        } finally {
+          setVoiceState("idle");
+        }
+      };
+
+      recorder.start();
+      setVoiceState("recording");
+    } catch (err) {
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+      appActions.toast(
+        err instanceof Error && err.name === "NotAllowedError"
+          ? "未授與麥克風權限"
+          : err instanceof Error
+            ? err.message
+            : "無法啟動麥克風",
+        "error",
+      );
+      setVoiceState("idle");
+    }
+  };
 
   // @ thread autocomplete state
   const [mentionRange, setMentionRange] = useState<{ start: number; end: number; query: string } | null>(
@@ -547,6 +665,44 @@ export const Composer: React.FC<ComposerProps> = ({
                   <Square size={11} fill="currentColor" />
                 </button>
               )}
+
+              {voiceState === "recording" ? (
+                <div className="voice-rec-group">
+                  <button
+                    type="button"
+                    className="voice-cancel-btn"
+                    title="取消錄音"
+                    aria-label="取消錄音"
+                    onClick={() => stopRecording(true)}
+                  >
+                    <X size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className="voice-btn is-recording"
+                    title="結束錄音並轉成文字"
+                    aria-label="結束錄音並轉成文字"
+                    onClick={() => stopRecording(false)}
+                  >
+                    <span className="voice-rec-dot" aria-hidden="true" />
+                    <span className="voice-rec-time">
+                      {Math.floor(voiceSeconds / 60)}:{String(voiceSeconds % 60).padStart(2, "0")}
+                    </span>
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className={`voice-btn ${voiceState === "transcribing" ? "is-busy" : ""}`}
+                  disabled={disabled || voiceState === "transcribing"}
+                  title={voiceState === "transcribing" ? "語音轉寫中…" : "語音輸入（Gemini）"}
+                  aria-label={voiceState === "transcribing" ? "語音轉寫中" : "語音輸入"}
+                  onClick={() => void startRecording()}
+                >
+                  {voiceState === "transcribing" ? <Md3eLoader size={14} /> : <Mic size={15} />}
+                </button>
+              )}
+
               {(!isRunning || canSend) && (
                 <button
                   type="submit"

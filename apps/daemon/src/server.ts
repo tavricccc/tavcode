@@ -35,6 +35,7 @@ import { ProcessTracker } from "./processes/tracker.js";
 import { RuntimeManager } from "./runtimes/manager.js";
 import { ThemeManager } from "./themes/manager.js";
 import { TunnelManager } from "./tunnel/manager.js";
+import { transcribeAudioWithGemini } from "./voice/transcribe.js";
 import { UsageProbeService } from "./usage/probes.js";
 
 const VALID_DRIVERS = new Set<DriverKind>(["claude", "codex", "antigravity"]);
@@ -637,6 +638,32 @@ export class DaemonServer {
     });
 
     // Usage Probes
+    this.app.post("/api/voice/transcribe", async (req, res) => {
+      try {
+        const body = req.body as Record<string, unknown>;
+        const audioBase64 = typeof body.audioBase64 === "string" ? body.audioBase64.trim() : "";
+        const mimeType = typeof body.mimeType === "string" ? body.mimeType : "audio/webm";
+        if (!audioBase64) {
+          res.status(400).json({ error: "缺少音訊資料" });
+          return;
+        }
+        const settings = this.store.getAppSettings();
+        const apiKey = this.store.getVoiceApiKey();
+        const text = await transcribeAudioWithGemini({
+          baseUrl: settings.voiceBaseUrl,
+          apiKey,
+          model: settings.voiceModel,
+          thinkingLevel: settings.voiceThinkingLevel,
+          prompt: settings.voicePrompt,
+          audioBase64,
+          mimeType,
+        });
+        res.json({ text });
+      } catch (err) {
+        res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
     this.app.get("/api/usage", (_req, res) => {
       res.json(this.usage.listCached());
     });

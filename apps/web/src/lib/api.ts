@@ -317,11 +317,23 @@ export const api = {
     }),
 
   // Settings
-  getSettings: () => requestJson<AppSettings>("/api/settings"),
-  patchSettings: (patch: Partial<AppSettings> & { tunnelToken?: string }) =>
+  getSettings: (baseUrl?: string) => requestJson<AppSettings>("/api/settings", { baseUrl }),
+  patchSettings: (
+    patch: Partial<AppSettings> & { tunnelToken?: string | null; voiceApiKey?: string | null },
+    baseUrl?: string,
+  ) =>
     requestJson<AppSettings>("/api/settings", {
       method: "PATCH",
       body: JSON.stringify(patch),
+      baseUrl,
+    }),
+
+  // Voice transcription (runs on target computer's daemon using its Gemini REST settings)
+  transcribeVoice: (input: { audioBase64: string; mimeType: string }, baseUrl?: string) =>
+    requestJson<{ text: string }>("/api/voice/transcribe", {
+      method: "POST",
+      body: JSON.stringify(input),
+      baseUrl,
     }),
 
   // Filesystem & Media

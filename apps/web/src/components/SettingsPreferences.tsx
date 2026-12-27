@@ -1,10 +1,227 @@
 import { Check, RefreshCw, Trash2, Upload } from "lucide-react";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import type { AppSettings } from "@tavcode/shared";
+import { api } from "../lib/api";
 import { parseImportedTheme } from "../lib/theme";
 import { appActions, useAppStore } from "../store/useAppStore";
 
 import { RowField, Switch } from "./SettingsControls";
 import { MdSelect } from "./MdSelect";
+
+const VoiceSettingsSection: React.FC = () => {
+  const { settings, localEnvironment, peers } = useAppStore();
+  const deviceOptions = useMemo(() => {
+    const list: Array<{ value: string; label: string }> = [];
+    if (localEnvironment) {
+      list.push({ value: localEnvironment.id, label: `${localEnvironment.name}（本機）` });
+    }
+    for (const p of peers) {
+      if (p.isLocal) continue;
+      list.push({
+        value: p.id,
+        label: p.status === "online" ? p.name : `${p.name}（離線）`,
+      });
+    }
+    return list;
+  }, [localEnvironment, peers]);
+
+  const [targetEnvId, setTargetEnvId] = useState(() => localEnvironment?.id ?? "");
+  useEffect(() => {
+    if (!targetEnvId && localEnvironment?.id) setTargetEnvId(localEnvironment.id);
+  }, [localEnvironment?.id, targetEnvId]);
+
+  const isLocal = !targetEnvId || targetEnvId === localEnvironment?.id;
+  const [remoteSettings, setRemoteSettings] = useState<AppSettings | null>(null);
+  const [loadingRemote, setLoadingRemote] = useState(false);
+
+  useEffect(() => {
+    if (isLocal) {
+      setRemoteSettings(null);
+      return;
+    }
+    const baseUrl = appActions.getPeerBaseUrl(targetEnvId);
+    if (!baseUrl || baseUrl === "offline://device") {
+      setRemoteSettings(null);
+      return;
+    }
+    let cancelled = false;
+    setLoadingRemote(true);
+    api
+      .getSettings(baseUrl)
+      .then((s) => {
+        if (!cancelled) setRemoteSettings(s);
+      })
+      .catch(() => {
+        if (!cancelled) setRemoteSettings(null);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingRemote(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isLocal, targetEnvId]);
+
+  const activeSettings = isLocal ? settings : (remoteSettings ?? settings);
+  const [baseUrl, setBaseUrl] = useState(activeSettings.voiceBaseUrl);
+  const [model, setModel] = useState(activeSettings.voiceModel);
+  const [prompt, setPrompt] = useState(activeSettings.voicePrompt);
+  const [apiKeyInput, setApiKeyInput] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setBaseUrl(activeSettings.voiceBaseUrl);
+    setModel(activeSettings.voiceModel);
+    setPrompt(activeSettings.voicePrompt);
+    setApiKeyInput("");
+  }, [
+    targetEnvId,
+    activeSettings.voiceBaseUrl,
+    activeSettings.voiceModel,
+    activeSettings.voicePrompt,
+    activeSettings.hasVoiceApiKey,
+  ]);
+
+  const savePatch = async (patch: Partial<AppSettings> & { voiceApiKey?: string | null }) => {
+    setSaving(true);
+    try {
+      const updated = await appActions.updateSettings(patch, isLocal ? undefined : targetEnvId);
+      if (updated && !isLocal) setRemoteSettings(updated);
+      if (updated) appActions.toast("已儲存語音設定", "success");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const dirtyText =
+    baseUrl.trim() !== activeSettings.voiceBaseUrl ||
+    model.trim() !== activeSettings.voiceModel ||
+    prompt !== activeSettings.voicePrompt ||
+    Boolean(apiKeyInput.trim());
+
+  return (
+    <>
+      <div className="flex items-center justify-between gap-2">
+        <h3>語音輸入（Gemini REST）</h3>
+        {deviceOptions.length > 1 && (
+          <MdSelect
+            ariaLabel="選擇要設定語音的電腦"
+            className="md-select-field"
+            value={targetEnvId}
+            options={deviceOptions}
+            onChange={setTargetEnvId}
+          />
+        )}
+      </div>
+      <div>
+        <RowField
+          label="REST URL"
+          description="對話在哪台電腦就會送往該電腦並使用其設定；可填自訂中轉 URL"
+        >
+          <input
+            type="url"
+            value={baseUrl}
+            disabled={loadingRemote}
+            onChange={(e) => setBaseUrl(e.target.value)}
+            placeholder="https://generativelanguage.googleapis.com/v1beta"
+            className="h-8 w-64 max-w-full rounded-full px-3 text-[12.5px] outline-none"
+          />
+        </RowField>
+
+        <RowField
+          label="Gemini API Key"
+          description={activeSettings.hasVoiceApiKey ? "已設定（留空維持不變）" : "尚未設定，請填入 API Key"}
+        >
+          <div className="flex items-center gap-1.5">
+            <input
+              type="password"
+              value={apiKeyInput}
+              disabled={loadingRemote}
+              onChange={(e) => setApiKeyInput(e.target.value)}
+              placeholder={activeSettings.hasVoiceApiKey ? "••••••••••••" : "AIza..."}
+              className="h-8 w-44 max-w-full rounded-full px-3 text-[12.5px] outline-none"
+            />
+            {activeSettings.hasVoiceApiKey && (
+              <button
+                type="button"
+                data-slot="button"
+                disabled={saving}
+                onClick={() => void savePatch({ voiceApiKey: null })}
+                className="md-btn md-btn-sm md-btn-danger"
+                title="清除已儲存的 API Key"
+              >
+                清除
+              </button>
+            )}
+          </div>
+        </RowField>
+
+        <RowField label="模型" description="支援 Gemini 2.5 / 3.x 等所有支援音訊輸入的 REST 模型">
+          <input
+            type="text"
+            value={model}
+            disabled={loadingRemote}
+            onChange={(e) => setModel(e.target.value)}
+            placeholder="gemini-2.5-flash"
+            className="h-8 w-52 max-w-full rounded-full px-3 text-[12.5px] outline-none"
+          />
+        </RowField>
+
+        <RowField label="思考檔位" description="自動對應 Gemini 3 的 thinkingLevel 與 2.5 的 thinkingBudget">
+          <MdSelect
+            ariaLabel="語音轉寫思考檔位"
+            className="md-select-field"
+            value={activeSettings.voiceThinkingLevel ?? "off"}
+            options={[
+              { value: "off", label: "關閉（最快）" },
+              { value: "minimal", label: "極低 (minimal)" },
+              { value: "low", label: "低 (low)" },
+              { value: "medium", label: "中 (medium)" },
+              { value: "high", label: "高 (high)" },
+            ]}
+            onChange={(v) =>
+              void savePatch({ voiceThinkingLevel: v as AppSettings["voiceThinkingLevel"] })
+            }
+          />
+        </RowField>
+
+        <div className="setting-row !flex-col !items-stretch gap-2">
+          <div>
+            <div>自訂 Prompt</div>
+            <div>轉錄與口語整理指令</div>
+          </div>
+          <textarea
+            rows={3}
+            value={prompt}
+            disabled={loadingRemote}
+            onChange={(e) => setPrompt(e.target.value)}
+            className="w-full resize-y rounded-xl p-2.5 text-[12.5px] leading-relaxed outline-none"
+            style={{ background: "var(--canvas)", color: "var(--text)", border: "1px solid var(--border)" }}
+          />
+          <div className="flex justify-end">
+            <button
+              type="button"
+              data-slot="button"
+              disabled={saving || loadingRemote || !dirtyText}
+              onClick={() =>
+                void savePatch({
+                  voiceBaseUrl: baseUrl.trim() || "https://generativelanguage.googleapis.com/v1beta",
+                  voiceModel: model.trim() || "gemini-2.5-flash",
+                  voicePrompt: prompt,
+                  ...(apiKeyInput.trim() ? { voiceApiKey: apiKeyInput.trim() } : {}),
+                })
+              }
+              className="md-btn md-btn-sm md-btn-filled"
+            >
+              {saving ? "儲存中…" : "儲存語音設定"}
+            </button>
+          </div>
+        </div>
+      </div>
+    </>
+  );
+};
+
 export const GeneralSection: React.FC = () => {
   const { settings } = useAppStore();
   const [pull, setPull] = useState(() => localStorage.getItem("autoPull") !== "false");
@@ -122,6 +339,8 @@ export const GeneralSection: React.FC = () => {
           />
         </RowField>
       </div>
+
+      <VoiceSettingsSection />
 
       <h3>通知</h3>
       <div>

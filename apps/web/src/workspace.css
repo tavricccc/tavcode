@@ -2979,3 +2979,60 @@ kbd {
   white-space: nowrap;
   flex: none;
 }
+
+/* Voice input button (left of send button) */
+.voice-rec-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.voice-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 7px;
+  border-radius: 999px;
+  color: var(--text-muted);
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.voice-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  color: var(--text);
+}
+.voice-btn.is-recording {
+  padding: 0 10px;
+  background: color-mix(in srgb, var(--error) 14%, transparent);
+  color: var(--error);
+}
+.voice-btn.is-busy {
+  color: var(--accent);
+}
+.voice-rec-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--error);
+  animation: ar-breathe 1.3s ease-in-out infinite;
+}
+.voice-rec-time {
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.voice-cancel-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  color: var(--text-muted);
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+.voice-cancel-btn:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 12%, transparent);
+}

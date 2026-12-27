@@ -378,6 +378,14 @@ export class DaemonStore {
     this.setKv("customRuntimePaths", current);
   }
 
+  getVoiceApiKey(): string {
+    return this.getKv<string>("voiceApiKey", "");
+  }
+
+  setVoiceApiKey(apiKey: string): void {
+    this.setKv("voiceApiKey", apiKey.trim());
+  }
+
   getAppSettings(): AppSettings {
     const defaults: AppSettings = {
       environmentName: os.hostname() || "tavcode",
@@ -391,6 +399,12 @@ export class DaemonStore {
       autoCompactIdleMinutes: 45,
       autoCompactMinTokens: 30_000,
       autoResumeEnabled: true,
+      voiceBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      voiceModel: "gemini-2.5-flash",
+      voiceThinkingLevel: "off",
+      voicePrompt:
+        "請將這段語音精準轉錄為繁體中文（保留原本的英文專有名詞、技術術語、程式碼與路徑）。去除明顯贅字與口吃，直接輸出整理後的純文字，不要加任何說明或引號。",
+      hasVoiceApiKey: false,
       tunnelEnabled: false,
       tunnelHostname: "",
       hasTunnelToken: false,
@@ -398,21 +412,36 @@ export class DaemonStore {
     };
     const saved = this.getKv<Partial<AppSettings>>("appSettings", {});
     const tunnelToken = this.getTunnelToken();
+    const voiceApiKey = this.getVoiceApiKey();
     return {
       ...defaults,
       ...saved,
       hasTunnelToken: Boolean(tunnelToken),
+      hasVoiceApiKey: Boolean(voiceApiKey),
     };
   }
 
-  updateAppSettings(patch: Partial<AppSettings> & { tunnelToken?: string | null }): AppSettings {
+  updateAppSettings(
+    patch: Partial<AppSettings> & { tunnelToken?: string | null; voiceApiKey?: string | null },
+  ): AppSettings {
     if (typeof patch.tunnelToken === "string") {
       this.setTunnelToken(patch.tunnelToken);
     } else if (patch.tunnelToken === null) {
       this.setTunnelToken("");
     }
+    if (typeof patch.voiceApiKey === "string") {
+      this.setVoiceApiKey(patch.voiceApiKey);
+    } else if (patch.voiceApiKey === null) {
+      this.setVoiceApiKey("");
+    }
     const current = this.getKv<Partial<AppSettings>>("appSettings", {});
-    const { hasTunnelToken: _ignored, tunnelToken: _tok, ...rest } = patch;
+    const {
+      hasTunnelToken: _ignored,
+      tunnelToken: _tok,
+      hasVoiceApiKey: _ignoredVoice,
+      voiceApiKey: _vkey,
+      ...rest
+    } = patch;
     this.setKv("appSettings", { ...current, ...rest });
     return this.getAppSettings();
   }

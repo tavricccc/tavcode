@@ -258,6 +258,11 @@ export interface AppSettings {
   autoCompactIdleMinutes: number;
   autoCompactMinTokens: number;
   autoResumeEnabled: boolean;
+  voiceBaseUrl: string;
+  voiceModel: string;
+  voiceThinkingLevel: "off" | "minimal" | "low" | "medium" | "high";
+  voicePrompt: string;
+  hasVoiceApiKey: boolean;
   tunnelEnabled: boolean;
   tunnelHostname: string;
   hasTunnelToken: boolean;

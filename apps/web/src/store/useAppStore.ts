@@ -119,6 +119,12 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoCompactIdleMinutes: 45,
   autoCompactMinTokens: 30_000,
   autoResumeEnabled: true,
+  voiceBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
+  voiceModel: "gemini-2.5-flash",
+  voiceThinkingLevel: "off",
+  voicePrompt:
+    "請將這段語音精準轉錄為繁體中文（保留原本的英文專有名詞、技術術語、程式碼與路徑）。去除明顯贅字與口吃，直接輸出整理後的純文字，不要加任何說明或引號。",
+  hasVoiceApiKey: false,
   tunnelEnabled: false,
   tunnelHostname: "",
   hasTunnelToken: false,
@@ -1547,19 +1553,41 @@ export const appActions = {
     }
   },
 
-  async updateSettings(patch: Partial<AppSettings> & { tunnelToken?: string }) {
+  async updateSettings(
+    patch: Partial<AppSettings> & { tunnelToken?: string | null; voiceApiKey?: string | null },
+    environmentId?: string,
+  ) {
     try {
-      if (patch.autoStartDaemon !== undefined && window.tavcodeDesktop)
+      const baseUrl = environmentId ? getPeerBaseUrl(environmentId) : undefined;
+      if (baseUrl === "offline://device") throw new Error("目標裝置目前離線");
+      if (!baseUrl && patch.autoStartDaemon !== undefined && window.tavcodeDesktop)
         await window.tavcodeDesktop.setAutoStart(patch.autoStartDaemon);
-      const updated = await api.patchSettings(patch);
-      setState({ settings: updated });
-      if (patch.appearance || patch.activeThemeId) {
-        applyActiveTheme(updated.activeThemeId, updated.appearance);
+      const updated = await api.patchSettings(patch, baseUrl);
+      if (!baseUrl) {
+        setState({ settings: updated });
+        if (patch.appearance || patch.activeThemeId) {
+          applyActiveTheme(updated.activeThemeId, updated.appearance);
+        }
       }
       pushToast("已儲存設定", "success");
       return updated;
     } catch (err) {
       pushToast(err instanceof Error ? err.message : "儲存設定失敗", "error");
+      return null;
+    }
+  },
+
+  async transcribeVoice(audioBase64: string, mimeType: string, environmentId?: string): Promise<string | null> {
+    const baseUrl = getPeerBaseUrl(environmentId);
+    if (baseUrl === "offline://device") {
+      pushToast("該對話所屬電腦目前離線，無法進行語音轉寫", "error");
+      return null;
+    }
+    try {
+      const res = await api.transcribeVoice({ audioBase64, mimeType }, baseUrl);
+      return res.text;
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "語音轉寫失敗", "error");
       return null;
     }
   },
