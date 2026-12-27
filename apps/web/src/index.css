@@ -11,7 +11,7 @@
 
 @theme {
   --font-sans: "SweiInter", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, -apple-system, sans-serif;
-  --font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, ui-monospace, monospace;
+  --font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, "SweiInter", "Noto Sans TC", "Microsoft JhengHei", ui-monospace, monospace;
 }
 
 :root {
@@ -253,8 +253,8 @@ body,
   margin: 1em 0;
 }
 .chat-markdown :not(pre) > code {
-  font-family: var(--font-mono);
-  font-size: 0.87em;
+  font-family: inherit;
+  font-size: inherit;
   background: var(--code-background);
   color: var(--code-foreground);
   border: 1px solid var(--border);
