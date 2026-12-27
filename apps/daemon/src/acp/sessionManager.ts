@@ -479,8 +479,10 @@ export class SessionManager {
 
       const intro = !session.firstPromptSent ? `${buildFirstTurnIntro(thread)}\n\n` : "";
       const ctxBlock = buildTurnContextBlock(input, this.store);
-      const contentText = `${intro}${ctxBlock}${input.content}`;
-      session.firstPromptSent = true;
+      // ACP adapters parse slash commands from the very first character.
+      const command = /^\/[\w.:-]+(?:\s|$)/u.test(input.content);
+      const contentText = command ? input.content : intro + ctxBlock + input.content;
+      if (!command) session.firstPromptSent = true;
 
       const promptBlocks: Array<Record<string, unknown>> = [{ type: "text", text: contentText }];
       if (input.attachments) {
@@ -685,6 +687,9 @@ export class SessionManager {
       if (updated) this.events.onThreadUpsert?.(updated);
       this.applyContextUsage(thread.id, raw);
 
+      if (Array.isArray(raw.availableCommands)) {
+        this.handleAcpUpdate(session, { sessionUpdate: "available_commands_update", availableCommands: raw.availableCommands });
+      }
       session.options = sessionOptions(raw);
       return session;
     } catch (error) {
@@ -700,9 +705,18 @@ export class SessionManager {
   }
 
   private handleAcpUpdate(session: ActiveSession, params: Record<string, unknown>): void {
-    if (!session.sessionId || session.cancelled) return;
+    if (session.cancelled) return;
     const update = (params.update as Record<string, unknown> | undefined) ?? params;
     const kind = String(update.sessionUpdate ?? update.type ?? "");
+    // Some adapters announce commands before session/new or session/load resolves.
+    if (kind === "available_commands_update" && Array.isArray(update.availableCommands)) {
+      this.emitEvent(session.threadId, "status_change", {
+        status: "commands", providerInstanceId: this.store.getThread(session.threadId)?.providerInstanceId,
+        commands: update.availableCommands,
+      });
+      return;
+    }
+    if (!session.sessionId) return;
     if (["agent_message_chunk", "agent_thought_chunk", "tool_call"].includes(kind)) {
       this.finishPending(session, "started");
     }

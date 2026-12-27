@@ -2,7 +2,8 @@ import { useImagePreview } from "./useImagePreview";
 import type { RuntimeMode, ThinkingLevel } from "@tavcode/shared";
 import { ArrowUp, Paperclip, Square, X } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { useAppStore } from "../store/useAppStore";
+import { slashCommands, type SlashCommand } from "../lib/slashCommands";
+import { appActions, useAppStore } from "../store/useAppStore";
 import { ModelPicker } from "./ModelPicker";
 import { QuoteSelection } from "./QuoteSelection";
 import { ProviderBadgeIcon } from "./ProviderIcons";
@@ -40,7 +41,7 @@ interface ComposerProps {
 
 export const Composer: React.FC<ComposerProps> = ({
   draftId = "new",
-  placeholder = "輸入訊息，使用 @ 引用對話",
+  placeholder = "輸入訊息，/ 開啟指令，@ 引用對話",
   isRunning = false,
   onStop,
   onSubmit,
@@ -53,7 +54,7 @@ export const Composer: React.FC<ComposerProps> = ({
   hideModelPicker = false,
   disabled = false,
 }) => {
-  const { threads } = useAppStore();
+  const { threads, eventsByThread, newThreadCwd, draftEnvironment, localEnvironment } = useAppStore();
   const draftKey = "draft:" + draftId;
   const [text, setText] = useState(() => localStorage.getItem(draftKey) || "");
   useEffect(() => {
@@ -142,10 +143,45 @@ export const Composer: React.FC<ComposerProps> = ({
     if (next.length > 0) setAttachments((prev) => [...prev, ...next]);
   };
 
+  const [commandIndex, setCommandIndex] = useState(0);
+  const [dismissed, setDismissed] = useState(false);
+  // A draft has no ACP session yet. Reuse only a matching project's announcements.
+  const source = draftId === "new" ? threads.find(t =>
+    t.cwd === newThreadCwd && t.environmentId === (draftEnvironment || localEnvironment?.id) &&
+    t.providerInstanceId === providerInstanceId && !t.worktreePath &&
+    eventsByThread[t.id]?.some(e => e.kind === "status_change" && e.payload.status === "commands")
+  )?.id : draftId;
+  const history = source ? eventsByThread[source] : undefined;
+  const commands = useMemo(() => slashCommands(history ?? [], providerInstanceId, draftId !== "new"),
+    [history, providerInstanceId, draftId]);
+  const query = !dismissed && /^\/[^\s/]*$/.test(text) ? text.slice(1).toLowerCase() : null;
+  const matches = query === null ? [] : commands.filter(c =>
+    c.name.toLowerCase().startsWith(query) || c.description.toLowerCase().includes(query));
+  const selected = Math.min(commandIndex, matches.length - 1);
+  const menu = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    menu.current?.children[selected]?.scrollIntoView({ block: "nearest" });
+  }, [selected, query]);
+
+  const chooseCommand = (command: SlashCommand) => {
+    if (command.action) {
+      setText("");
+      localStorage.removeItem(draftKey);
+      if (command.action === "attach") fileInputRef.current?.click();
+      else if (command.action === "new") appActions.startNewThread();
+      else appActions.openSurface(command.action);
+    } else {
+      setText("/" + command.name + " ");
+    }
+    textareaRef.current?.focus();
+  };
+
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const content = text.trim();
     if ((!content && attachments.length === 0) || sending || disabled) return;
+    const local = commands.find(c => c.action && content === "/" + c.name);
+    if (local) return chooseCommand(local);
     setSending(true);
     try {
       const result = await onSubmit({ content, attachments, mode: sendMode });
@@ -162,6 +198,23 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return;
+    if (matches.length && !e.shiftKey) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setDismissed(true);
+        return;
+      }
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        setCommandIndex((selected + (e.key === "ArrowDown" ? 1 : -1) + matches.length) % matches.length);
+        return;
+      }
+      if (e.key === "Tab" || e.key === "Enter") {
+        e.preventDefault();
+        chooseCommand(matches[selected]);
+        return;
+      }
+    }
     if (mentionRange && mentionMatches.length > 0) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -212,6 +265,21 @@ export const Composer: React.FC<ComposerProps> = ({
           onSubmit={handleSubmit}
           className="compose relative flex flex-col"
         >
+          {matches.length > 0 && (
+            <div ref={menu} role="listbox" aria-label="指令"
+              className="absolute bottom-full left-2 right-2 z-40 mb-2 max-h-60 overflow-y-auto rounded-2xl border p-1.5 shadow-xl"
+              style={{ background: "var(--surface-overlay)", borderColor: "var(--border)" }}>
+              {matches.map((c, i) => (
+                <button type="button" role="option" aria-selected={selected === i} key={c.name}
+                  className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-sm"
+                  style={{ background: selected === i ? "var(--accent-surface)" : undefined }}
+                  onMouseDown={e => e.preventDefault()} onClick={() => chooseCommand(c)}>
+                  <strong>/{c.name}</strong>
+                  <span className="truncate opacity-70">{c.description} {c.input?.hint}</span>
+                </button>
+              ))}
+            </div>
+          )}
           {/* @thread autocomplete popover */}
           {mentionRange && mentionMatches.length > 0 && (
             <div
@@ -296,6 +364,8 @@ export const Composer: React.FC<ComposerProps> = ({
               value={text}
               onChange={(e) => {
                 const v = e.target.value;
+                setDismissed(false);
+                setCommandIndex(0);
                 setText(v);
                 detectMention(v, e.target.selectionStart ?? v.length);
               }}
