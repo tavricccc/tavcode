@@ -1,5 +1,6 @@
 import type { Thread } from "@tavcode/shared";
 import {
+  ArrowLeft,
   ChevronDown,
   CircleDashed,
   Copy,
@@ -38,7 +39,13 @@ export function Reply({ thread: t, compact = false }: { thread: Thread; compact?
     />
   );
 }
-export function ChatPane({ onOpenMobileSidebar }: { onOpenMobileSidebar?: () => void }) {
+export function ChatPane({
+  onOpenMobileSidebar,
+  onBackMobile,
+}: {
+  onOpenMobileSidebar?: () => void;
+  onBackMobile?: () => void;
+}) {
   const {
     activeThreadId,
     threads,
@@ -120,10 +127,16 @@ export function ChatPane({ onOpenMobileSidebar }: { onOpenMobileSidebar?: () => 
       data-chat-workspace-drop-target=""
     >
       <header data-chat-header="" className="bar">
-        {onOpenMobileSidebar && (
-          <button title="開啟側邊欄" onClick={onOpenMobileSidebar}>
-            <PanelLeft />
+        {onBackMobile ? (
+          <button title="返回對話清單" onClick={onBackMobile}>
+            <ArrowLeft />
           </button>
+        ) : (
+          onOpenMobileSidebar && (
+            <button title="開啟側邊欄" onClick={onOpenMobileSidebar}>
+              <PanelLeft />
+            </button>
+          )
         )}
         {t ? (
           <>

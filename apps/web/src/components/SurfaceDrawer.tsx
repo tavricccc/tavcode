@@ -427,7 +427,7 @@ const panels = [
   ["diff", "變更", "D", FileDiff],
   ["subagents", "子代理", "A", Bot],
 ] as const;
-export function SurfaceDrawer() {
+export function SurfaceDrawer({ isMobileSheet = false }: { isMobileSheet?: boolean }) {
   const { surfaceTabs, activeSurfaceTabId, activeThreadId, threads, surfaceExpanded } = useAppStore();
   const parent = threads.find((x) => x.id === activeThreadId);
   const tab = surfaceTabs.find((x) => x.id === activeSurfaceTabId);
@@ -463,8 +463,12 @@ export function SurfaceDrawer() {
         <button className="expand" title="切換面板大小" onClick={appActions.toggleSurfaceExpanded}>
           {surfaceExpanded ? <Minimize2 /> : <Maximize2 />}
         </button>
-        <button aria-pressed title="關閉右側面板" onClick={appActions.toggleSurface}>
-          <PanelRight />
+        <button
+          aria-pressed={!isMobileSheet}
+          title="關閉面板"
+          onClick={appActions.toggleSurface}
+        >
+          {isMobileSheet ? <X /> : <PanelRight />}
         </button>
       </header>
       {!parent ? (

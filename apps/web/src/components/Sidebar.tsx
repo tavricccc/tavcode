@@ -36,9 +36,10 @@ export function ProjectMark({ thread: t }: { thread: Thread }) {
 interface SidebarProps {
   onToggle: () => void;
   onSelectMobileClose?: () => void;
+  isMobileHome?: boolean;
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle }) => {
+export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle, isMobileHome }) => {
   const {
     threads,
     activeThreadId,
@@ -105,9 +106,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle 
     <aside data-slot="sidebar" data-side="left">
       <div data-slot="sidebar-inner">
         <header className="bar">
-          <button title="收合側邊欄" onClick={onToggle}>
-            <PanelLeft />
-          </button>
+          {!isMobileHome && (
+            <button title="收合側邊欄" onClick={onToggle}>
+              <PanelLeft />
+            </button>
+          )}
           <strong>tavcode</strong>
         </header>
         <div className="searchline">

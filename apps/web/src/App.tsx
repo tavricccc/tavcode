@@ -34,7 +34,7 @@ export function App() {
     [pairBusy, setPairBusy] = useState(false),
     [pairError, setPairError] = useState("");
   const [phone, setPhone] = useState(innerWidth < 900),
-    [drawer, setDrawer] = useState(false),
+    [mobileView, setMobileView] = useState<"home" | "chat">("home"),
     [hidden, setHidden] = useState(localStorage.hideSidebar === "1");
   useEffect(() => {
     void act.init();
@@ -52,23 +52,25 @@ export function App() {
       if (k === "escape") {
         if (settingsOpen) act.closeSettings();
         else if (usageOpen) act.closeUsage();
-        else if (drawer) setDrawer(false);
-        else act.setSurfaceOpen(false);
+        else if (surfaceOpen) act.setSurfaceOpen(false);
+        else if (phone && mobileView === "chat") setMobileView("home");
         return;
       }
       if (settingsOpen || usageOpen) return;
       if (ctrl && k === "n") {
         e.preventDefault();
         act.startNewThread();
-        setDrawer(false);
-        if (phone) act.setSurfaceOpen(false);
+        if (phone) {
+          act.setSurfaceOpen(false);
+          setMobileView("chat");
+        }
       } else if (ctrl && k === ",") {
         e.preventDefault();
         act.openSettings();
       } else if (
         !ctrl &&
         !e.altKey &&
-        !drawer &&
+        !phone &&
         surfaceOpen &&
         !(e.target as Element)?.closest?.("input,textarea,select,[contenteditable]")
       ) {
@@ -78,15 +80,12 @@ export function App() {
     }
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [drawer, phone, settingsOpen, usageOpen, surfaceOpen]);
-  const toggle = () => {
-    if (phone) setDrawer(!drawer);
-    else {
-      localStorage.hideSidebar = hidden ? "0" : "1";
-      setHidden(!hidden);
-    }
+  }, [phone, mobileView, settingsOpen, usageOpen, surfaceOpen]);
+  const toggleDesktopSidebar = () => {
+    localStorage.hideSidebar = hidden ? "0" : "1";
+    setHidden(!hidden);
   };
-  const visible = phone ? drawer : !hidden;
+  const desktopSideVisible = !phone && !hidden;
   if (needsPairing) {
     return (
       <div className="desk items-center justify-center p-6">
@@ -140,26 +139,62 @@ export function App() {
       className={
         "desk " +
         (window.tavcodeDesktop && navigator.userAgent.includes("Windows") ? "windows " : "") +
-        (surfaceOpen ? "split " : "") +
-        (visible ? "with-side" : "")
+        (!phone && surfaceOpen ? "split " : "") +
+        (desktopSideVisible ? "with-side" : "")
       }
     >
-      {phone && drawer && <div className="modal-backdrop fixed inset-0 z-40" onClick={toggle} />}
-      {visible && (
-        <div className="side-wrap">
-          <Sidebar onToggle={toggle} onSelectMobileClose={phone ? () => setDrawer(false) : undefined} />
-          {!phone && <Splitter left />}
-        </div>
+      {phone ? (
+        mobileView === "home" ? (
+          <div className="mobile-home">
+            <Sidebar
+              isMobileHome
+              onToggle={() => {}}
+              onSelectMobileClose={() => {
+                act.setSurfaceOpen(false);
+                setMobileView("chat");
+              }}
+            />
+          </div>
+        ) : (
+          <main className="mobile-chat">
+            <ChatPane
+              onBackMobile={() => {
+                act.setSurfaceOpen(false);
+                setMobileView("home");
+              }}
+            />
+          </main>
+        )
+      ) : (
+        <>
+          {desktopSideVisible && (
+            <div className="side-wrap">
+              <Sidebar onToggle={toggleDesktopSidebar} />
+              <Splitter left />
+            </div>
+          )}
+          <main>
+            <ChatPane onOpenMobileSidebar={desktopSideVisible ? undefined : toggleDesktopSidebar} />
+          </main>
+        </>
       )}
-      <main>
-        <ChatPane onOpenMobileSidebar={visible ? undefined : toggle} />
-      </main>
-      {surfaceOpen && (
-        <div className={"drawer " + (surfaceExpanded ? "wide" : "")}>
-          {!phone && !surfaceExpanded && <Splitter />}
-          <SurfaceDrawer />
-        </div>
-      )}
+      {surfaceOpen &&
+        (phone ? (
+          <>
+            <div className="sheet-backdrop" onClick={() => act.setSurfaceOpen(false)} />
+            <div className="sheet-drawer">
+              <div className="sheet-handle" onClick={() => act.setSurfaceOpen(false)}>
+                <span />
+              </div>
+              <SurfaceDrawer isMobileSheet />
+            </div>
+          </>
+        ) : (
+          <div className={"drawer " + (surfaceExpanded ? "wide" : "")}>
+            {!surfaceExpanded && <Splitter />}
+            <SurfaceDrawer />
+          </div>
+        ))}
       {settingsOpen && <SettingsModal />}
       {usageOpen && <UsageModal />}
       <div className="notices">
