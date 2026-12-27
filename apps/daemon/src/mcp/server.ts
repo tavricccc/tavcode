@@ -7,6 +7,7 @@ import type { InstanceManager } from "../instances/manager.js";
 import type { PeerManager } from "../peers/manager.js";
 import type { ProcessTracker } from "../processes/tracker.js";
 import type { UsageProbeService } from "../usage/probes.js";
+import { loadAndPrepareHtml, previewHtml } from "./htmlPreview.js";
 
 interface JsonRpcRequest {
   jsonrpc?: string;
@@ -102,7 +103,7 @@ const MCP_TOOLS = [
         title: { type: "string" },
         cwd: { type: "string" },
         model: { type: "string" },
-        thinkingLevel: { type: "string", enum: ["low", "medium", "high", "xhigh"] },
+        thinkingLevel: { type: "string", enum: ["low", "medium", "high", "xhigh", "max"] },
         runtimeMode: {
           type: "string",
           enum: ["approval-required", "auto-accept-edits", "auto", "full-access"],
@@ -149,6 +150,37 @@ const MCP_TOOLS = [
         label: { type: "string" },
         port: { type: "number" },
         cwd: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "html_preview",
+    description:
+      "Check self-contained HTML before calling html_render. Returns PNG screenshot, contentHeight, and console output. Inline <style> and <script>; local absolute image paths are automatically inlined as data URIs. Avoid vh/vb/vmax units; let content determine height.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Absolute path to a full HTML document." },
+        html: { type: "string", description: "Self-contained HTML document." },
+        width: { type: "number", description: "CSS pixels, 240 to 1600. Default 728." },
+        appearance: { type: "string", enum: ["light", "dark"] },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "html_render",
+    description:
+      "Show a finished HTML page (chart, diagram, mockup) inline in the current thread conversation. Frame fits content height and inherits live theme CSS variables (--background, --foreground, --muted, --card, --border, --primary, --accent, --destructive, --warning, --success, --chart-1..--chart-6, --radius, --font-sans, --font-mono).",
+    inputSchema: {
+      type: "object",
+      required: ["title", "height"],
+      properties: {
+        path: { type: "string", description: "Absolute path to a full HTML document." },
+        html: { type: "string", description: "Self-contained HTML document." },
+        title: { type: "string", description: "Short title for the rendered preview." },
+        height: { type: "number", description: "Initial frame height in CSS pixels, 80 to 2000." },
       },
       additionalProperties: false,
     },
@@ -299,6 +331,10 @@ export class McpServer {
           return await this.handleTaskCancel(args);
         case "register_background_process":
           return this.handleRegisterBackgroundProcess(args, callerThreadId);
+        case "html_preview":
+          return await this.handleHtmlPreview(args);
+        case "html_render":
+          return this.handleHtmlRender(args, callerThreadId);
         default:
           return toolResult({ error: `Unknown tool: ${name}` }, true);
       }
@@ -579,5 +615,57 @@ export class McpServer {
       threadTitle: callerThread?.title ?? null,
     });
     return toolResult({ ok: true, process: proc });
+  }
+
+  private async handleHtmlPreview(args: Record<string, unknown>) {
+    const result = await previewHtml({
+      path: typeof args.path === "string" ? args.path : undefined,
+      html: typeof args.html === "string" ? args.html : undefined,
+      width: typeof args.width === "number" ? args.width : undefined,
+      appearance: args.appearance === "dark" ? "dark" : "light",
+    });
+    const content: Array<Record<string, unknown>> = [
+      {
+        type: "text",
+        text: JSON.stringify(
+          {
+            ok: true,
+            contentHeight: result.contentHeight,
+            width: result.width,
+            console: result.console,
+            ...(result.note ? { note: result.note } : {}),
+          },
+          null,
+          2,
+        ),
+      },
+    ];
+    if (result.pngBase64) {
+      content.push({
+        type: "image",
+        data: result.pngBase64,
+        mimeType: "image/png",
+      });
+    }
+    return { content };
+  }
+
+  private handleHtmlRender(args: Record<string, unknown>, callerThreadId: string | null) {
+    const title = String(args.title ?? "").trim();
+    const height = Math.max(80, Math.min(2000, Math.round(Number(args.height ?? 420))));
+    if (!title) throw new Error("title is required");
+    const html = loadAndPrepareHtml({
+      path: typeof args.path === "string" ? args.path : undefined,
+      html: typeof args.html === "string" ? args.html : undefined,
+    });
+    if (!callerThreadId) {
+      throw new Error("html_render must be called from an active thread session");
+    }
+    const event = this.sessions.emitCustomEvent(callerThreadId, "html_render", {
+      title,
+      height,
+      html,
+    });
+    return toolResult({ ok: true, eventId: event.id, threadId: callerThreadId, title, height });
   }
 }

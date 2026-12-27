@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { AcpClient } from "../acp/client.js";
 import type { ProviderInstance, ProviderUsageSnapshot, UsageWindow } from "@tavcode/shared";
 import type { DaemonStore } from "../db/store.js";
@@ -142,6 +145,59 @@ export function codexWindows(limits: Record<string, RateLimit | null>): UsageWin
   }
   return windows;
 }
+interface ClaudeBucket {
+  utilization?: number | null;
+  utilization_precise?: number | null;
+  resets_at?: string | null;
+}
+
+export function parseClaudeUsageJson(raw: unknown): UsageWindow[] {
+  if (!raw || typeof raw !== "object") return [];
+  const data = raw as Record<string, unknown>;
+  const specs: Array<{ key: string; kind: UsageWindow["kind"]; label: string }> = [
+    { key: "five_hour", kind: "session", label: "5 小時" },
+    { key: "seven_day", kind: "weekly", label: "每週" },
+    { key: "seven_day_opus", kind: "scoped", label: "每週 Opus" },
+    { key: "seven_day_sonnet", kind: "scoped", label: "每週 Sonnet" },
+  ];
+  const windows: UsageWindow[] = [];
+  for (const spec of specs) {
+    const bucket = data[spec.key] as ClaudeBucket | null | undefined;
+    if (!bucket || typeof bucket !== "object") continue;
+    const rawPct =
+      typeof bucket.utilization_precise === "number" && Number.isFinite(bucket.utilization_precise)
+        ? bucket.utilization_precise
+        : typeof bucket.utilization === "number" && Number.isFinite(bucket.utilization)
+          ? bucket.utilization
+          : null;
+    if (rawPct === null) continue;
+    const pct = Math.round(rawPct * 10) / 10;
+    windows.push({
+      id: spec.key,
+      kind: spec.kind,
+      label: spec.label,
+      usedPercent: Math.max(0, Math.min(100, pct)),
+      resetsAt: typeof bucket.resets_at === "string" ? bucket.resets_at : undefined,
+    });
+  }
+  return windows;
+}
+
+function readClaudeOAuthToken(env: NodeJS.ProcessEnv): string | null {
+  const configDir = env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
+  const credPath = path.join(configDir, ".credentials.json");
+  try {
+    if (!fs.existsSync(credPath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(credPath, "utf8")) as {
+      claudeAiOauth?: { accessToken?: string };
+    };
+    const token = parsed.claudeAiOauth?.accessToken?.trim();
+    return token || null;
+  } catch {
+    return null;
+  }
+}
+
 export class UsageProbeService {
   constructor(
     private readonly store: DaemonStore,
@@ -256,9 +312,42 @@ export class UsageProbeService {
     base: ProviderUsageSnapshot,
     env: NodeJS.ProcessEnv,
   ): Promise<ProviderUsageSnapshot> {
+    const token = readClaudeOAuthToken(env);
+    if (token) {
+      try {
+        const res = await fetch("https://api.anthropic.com/api/oauth/usage", {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "anthropic-beta": "oauth-2025-04-20",
+            Accept: "application/json",
+          },
+          signal: AbortSignal.timeout(8000),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as unknown;
+          const windows = parseClaudeUsageJson(data);
+          return {
+            ...base,
+            available: windows.length > 0,
+            windows,
+            message: windows.length === 0 ? "尚無有效額度時段" : undefined,
+          };
+        }
+        if (res.status === 401 || res.status === 403) {
+          return {
+            ...base,
+            reason: "not_signed_in",
+            message: `Claude OAuth 驗證失敗 (${res.status})`,
+          };
+        }
+      } catch {
+        // fall back to CLI auth status below
+      }
+    }
+
     const bin = await resolveBinaryOnPath(["claude"]);
     if (!bin) {
-      return { ...base, reason: "cli_missing", message: "claude CLI not found on PATH" };
+      return { ...base, reason: "cli_missing", message: "找不到 claude CLI" };
     }
     const authRes = await runCommand(bin, ["auth", "status"], { env, timeoutMs: 8000 });
     const out = (authRes.stdout || authRes.stderr).trim();
@@ -266,14 +355,14 @@ export class UsageProbeService {
       return {
         ...base,
         reason: "not_signed_in",
-        message: out.split(/\r?\n/)[0]?.slice(0, 200) || "Claude CLI is not signed in",
+        message: out.split(/\r?\n/)[0]?.slice(0, 200) || "尚未登入 Claude",
       };
     }
     return {
       ...base,
       available: false,
-      reason: "unsupported_probe",
-      message: "Signed in; direct CLI quota probe unavailable on this Claude version",
+      reason: "probe_failed",
+      message: "已登入，但無法取得 Claude 額度資訊",
     };
   }
 }

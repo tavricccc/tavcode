@@ -56,7 +56,7 @@ export const BUILTIN_DEFAULT_THEME: StoredTheme = {
   builtin: true,
   theme: {
     version: 1,
-    name: "tavcode Default",
+    name: "預設主題",
     appearance: "light",
     canvas: "#FFFFFF",
     accent: "#6750A4",

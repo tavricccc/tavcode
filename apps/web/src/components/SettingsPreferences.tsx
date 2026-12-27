@@ -15,18 +15,14 @@ export const GeneralSection: React.FC = () => {
   return (
     <div className="general">
       <h3>工作環境</h3>
-      <div
-        className="divide-y rounded-2xl border px-4"
-        style={{ background: "var(--surface)", borderColor: "var(--border)" }}
-      >
+      <div>
         <RowField label="機器名稱" description="顯示在對話列與跨裝置清單中">
           <div className="flex items-center gap-2">
             <input
               type="text"
               value={envName}
               onChange={(e) => setEnvName(e.target.value)}
-              className="h-8 w-44 rounded-full border px-3 text-[12.5px] outline-none focus:border-[var(--focus)]"
-              style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
+              className="h-8 w-44 rounded-full px-3 text-[12.5px] outline-none"
             />
             {envName.trim() && envName !== settings.environmentName && (
               <button
@@ -46,8 +42,7 @@ export const GeneralSection: React.FC = () => {
           <select
             value={settings.defaultEditor === "code" ? "vscode" : settings.defaultEditor}
             onChange={(e) => void appActions.updateSettings({ defaultEditor: e.target.value })}
-            className="h-8 rounded-full border px-3 text-[12.5px] outline-none"
-            style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
+            className="h-8 rounded-full px-3 text-[12.5px] outline-none"
           >
             <option value="vscode-insiders">VS Code Insiders</option>
             <option value="vscode">VS Code</option>
@@ -107,15 +102,12 @@ export const AppearanceSection: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6">
-      <div
-        className="rounded-2xl border px-4"
-        style={{ background: "var(--surface)", borderColor: "var(--border)" }}
-      >
+    <div className="general space-y-6">
+      <div>
         <RowField label="外觀模式">
           <div
-            className="inline-flex rounded-full border p-0.5 text-[12px]"
-            style={{ background: "var(--muted)", borderColor: "var(--border)" }}
+            className="inline-flex rounded-full p-0.5 text-[12px]"
+            style={{ background: "var(--secondary)" }}
           >
             {(["system", "light", "dark"] as const).map((m) => (
               <button
@@ -135,9 +127,9 @@ export const AppearanceSection: React.FC = () => {
         </RowField>
       </div>
 
-      <div className="space-y-2.5">
+      <section className="space-y-2.5 !p-0 !overflow-visible">
         <div className="flex items-center justify-between">
-          <span className="text-[13px] font-medium">Theme JSON v1 主題</span>
+          <span className="text-[13px] font-medium">主題</span>
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -183,10 +175,10 @@ export const AppearanceSection: React.FC = () => {
               <div
                 key={item.id}
                 onClick={() => appActions.selectTheme(item.id)}
-                className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border p-3 transition-colors hover:opacity-95"
+                className="theme-card flex cursor-pointer items-center justify-between gap-3 rounded-2xl p-3 transition-colors"
                 style={{
-                  background: active ? "var(--accent-surface)" : "var(--surface)",
-                  borderColor: active ? "var(--accent)" : "var(--border)",
+                  background: active ? "var(--accent-surface)" : "var(--muted)",
+                  color: active ? "var(--accent-surface-foreground)" : "var(--text)",
                 }}
               >
                 <div className="flex min-w-0 items-center gap-2.5">
@@ -232,7 +224,7 @@ export const AppearanceSection: React.FC = () => {
             );
           })}
         </div>
-      </div>
+      </section>
     </div>
   );
 };

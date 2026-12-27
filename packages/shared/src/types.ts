@@ -8,7 +8,7 @@ export type RuntimeMode =
   | "auto"
   | "full-access";
 
-export type ThinkingLevel = "low" | "medium" | "high" | "xhigh";
+export type ThinkingLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
 export interface ProviderModelInfo {
   id: string;
@@ -126,6 +126,7 @@ export type ThreadEventKind =
   | "subagent_spawned"
   | "subagent_completed"
   | "context_compacted"
+  | "html_render"
   | "error"
   | "system_notice";
 

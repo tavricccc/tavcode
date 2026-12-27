@@ -372,7 +372,7 @@ body,
   border-radius: 999px;
   background: #ffffff;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
-  transition: translate 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: translate 0.3s linear(0, 0.075, 0.249, 0.458, 0.659, 0.827, 0.952, 1.034, 1.078, 1.094, 1.091, 1.076, 1.056, 1.037, 1.02, 1.007, 0.998, 0.993, 0.991, 0.991, 0.992, 0.994, 1), scale 0.24s ease;
   translate: 0 0;
 }
 [data-slot="switch"][data-checked="true"] > span {

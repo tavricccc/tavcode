@@ -16,7 +16,7 @@ import type { RuntimeManager } from "../runtimes/manager.js";
 import { AcpClient, type AcpMcpServerConfig, type AcpPermissionRequest } from "./client.js";
 
 const THREAD_REFERENCE_INSTRUCTION =
-  "[System note: When a user mentions a thread ID matching `thr_...`, proactively call the `thread_read` tool on the `tavcode` MCP server to inspect its context before answering.]";
+  "[System note: When a user mentions a thread ID matching `thr_...`, proactively call the `thread_read` tool on the `tavcode` MCP server to inspect its context before answering. You also have `html_preview` and `html_render` on the `tavcode` MCP server to preview and render charts, diagrams, or interactive HTML pages inline in the conversation, and you can embed local images via standard Markdown `![caption](/abs/path/to/image.png)`.]";
 
 interface PendingPermission {
   requestId: string;
@@ -679,6 +679,14 @@ export class SessionManager {
       }
     }
     return "Finished";
+  }
+
+  emitCustomEvent(
+    threadId: string,
+    kind: ThreadEvent["kind"],
+    payload: Record<string, unknown>,
+  ): ThreadEvent {
+    return this.emitEvent(threadId, kind, payload);
   }
 
   private emitEvent(

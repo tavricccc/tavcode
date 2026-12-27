@@ -19,7 +19,7 @@ interface ModelPickerProps {
   compact?: boolean;
 }
 
-const THINKING_LEVELS: ThinkingLevel[] = ["low", "medium", "high", "xhigh"];
+const THINKING_LEVELS: ThinkingLevel[] = ["low", "medium", "high", "xhigh", "max"];
 const RUNTIME_MODES: RuntimeMode[] = ["full-access", "auto", "auto-accept-edits", "approval-required"];
 
 import { api } from "../lib/api";
@@ -192,6 +192,7 @@ export function ModelPicker({
               <button
                 type="button"
                 key={level}
+                aria-pressed={thinkingLevel === level}
                 onClick={() => {
                   onChange({ thinkingLevel: level });
                   setOpen(false);

@@ -135,7 +135,7 @@ export const EnvironmentsSection: React.FC = () => {
               value={tunnelToken}
               onChange={(e) => setTunnelToken(e.target.value)}
               placeholder="貼上 cloudflared token"
-              className="h-8 w-full rounded-xl border px-3 font-mono text-[11.5px] outline-none focus:border-[var(--focus)]"
+              className="h-8 w-full rounded-xl border px-3 font-mono text-[11.5px] outline-none"
               style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
             />
           </label>
@@ -146,7 +146,7 @@ export const EnvironmentsSection: React.FC = () => {
               value={tunnelHostname}
               onChange={(e) => setTunnelHostname(e.target.value)}
               placeholder="tavcode.example.com"
-              className="h-8 w-full rounded-xl border px-3 font-mono text-[11.5px] outline-none focus:border-[var(--focus)]"
+              className="h-8 w-full rounded-xl border px-3 font-mono text-[11.5px] outline-none"
               style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
             />
           </label>
@@ -221,7 +221,7 @@ export const EnvironmentsSection: React.FC = () => {
             type="text"
             value={pairUrl}
             onChange={(e) => setPairUrl(e.target.value)}
-            placeholder="URL（例如 https://pc.example.com 或 http://192.168.1.10:4380）"
+            placeholder="網址（例如 https://pc.example.com 或 http://192.168.1.10:4380）"
             className="h-8 w-full rounded-xl border px-3 font-mono text-[11.5px] outline-none"
             style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
           />
@@ -291,7 +291,7 @@ export const EnvironmentsSection: React.FC = () => {
                     <span className="truncate">{peer.name}</span>
                   </div>
                   <div className="truncate font-mono text-[11px]" style={{ color: "var(--text-muted)" }}>
-                    {peer.activeUrl || peer.urls[0] || "offline"}
+                    {peer.activeUrl || peer.urls[0] || "離線"}
                   </div>
                 </div>
                 <button

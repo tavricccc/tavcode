@@ -5,14 +5,17 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Maximize2,
   Minimize2,
+  RefreshCw,
   ShieldAlert,
   Terminal,
+  X,
 } from "lucide-react";
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { copyText, formatClockTime } from "../lib/format";
 import { renderMarkdown, renderTextWithThreadRefs } from "../lib/markdown";
-import { appActions, useThreadEvents } from "../store/useAppStore";
+import { appActions, useAppStore, useThreadEvents } from "../store/useAppStore";
 
 interface TimelineViewProps {
   threadId: string;
@@ -115,16 +118,165 @@ const ApprovalCard: React.FC<{ threadId: string; event: ThreadEvent }> = ({ thre
   );
 };
 
-const MarkdownMessage: React.FC<{ text: string; createdAt: string; showActions?: boolean }> = ({
-  text,
-  createdAt,
-  showActions = true,
-}) => {
+function buildLiveHtmlDoc(rawHtml: string, frameId: string, appearance: "light" | "dark"): string {
+  const cs = getComputedStyle(document.documentElement);
+  const v = (name: string, fallback: string) => cs.getPropertyValue(name).trim() || fallback;
+  const dark = appearance === "dark";
+  const baseStyle = `<style data-tavcode-live>
+:root {
+  --background: ${v("--canvas", dark ? "#19181E" : "#FFFFFF")};
+  --foreground: ${v("--text", dark ? "#ECECEF" : "#222126")};
+  --muted: ${v("--muted", dark ? "#222129" : "#F5F4F8")};
+  --muted-foreground: ${v("--text-muted", dark ? "#ADAAB8" : "#605C68")};
+  --card: ${v("--surface", dark ? "#121216" : "#FFFFFF")};
+  --card-foreground: ${v("--text", dark ? "#ECECEF" : "#222126")};
+  --popover: ${v("--surface-overlay", dark ? "#26242F" : "#F5F4F8")};
+  --popover-foreground: ${v("--text", dark ? "#ECECEF" : "#222126")};
+  --secondary: ${v("--secondary", dark ? "#1C1C23" : "#E9E7EE")};
+  --secondary-foreground: ${v("--secondary-foreground", dark ? "#E4E4E7" : "#393642")};
+  --border: ${v("--border", dark ? "#22222A" : "#E8E6EE")};
+  --ring: ${v("--focus", dark ? "#B49AEF" : "#6750A4")};
+  --primary: ${v("--accent", dark ? "#B49AEF" : "#6750A4")};
+  --primary-foreground: ${v("--accent-foreground", dark ? "#211831" : "#FFFFFF")};
+  --accent: ${v("--accent", dark ? "#B49AEF" : "#6750A4")};
+  --accent-foreground: ${v("--accent-foreground", dark ? "#211831" : "#FFFFFF")};
+  --accent-surface: ${v("--accent-surface", dark ? "#3C3256" : "#E3DCF2")};
+  --accent-surface-foreground: ${v("--accent-surface-foreground", dark ? "#E9DFFF" : "#302440")};
+  --destructive: ${v("--error", dark ? "#F87171" : "#DC2626")};
+  --destructive-foreground: ${dark ? "#2A0A0A" : "#FFFFFF"};
+  --destructive-surface: ${dark ? "rgba(248,113,113,.16)" : "rgba(220,38,38,.12)"};
+  --warning: ${v("--warning", dark ? "#FBBF24" : "#D97706")};
+  --warning-foreground: ${dark ? "#2A1A00" : "#FFFFFF"};
+  --warning-surface: ${dark ? "rgba(251,191,36,.16)" : "rgba(217,119,6,.12)"};
+  --success: ${v("--success", dark ? "#4ADE80" : "#16A34A")};
+  --info: ${dark ? "#60A5FA" : "#2563EB"};
+  --code-background: ${v("--code-background", dark ? "#0A0A0D" : "#EDEBF1")};
+  --code-foreground: ${v("--code-foreground", dark ? "#D4D4DA" : "#36343C")};
+  --chart-1: ${v("--accent", dark ? "#B49AEF" : "#6750A4")};
+  --chart-2: ${dark ? "#60A5FA" : "#2563EB"};
+  --chart-3: ${v("--success", dark ? "#4ADE80" : "#16A34A")};
+  --chart-4: ${v("--warning", dark ? "#FBBF24" : "#D97706")};
+  --chart-5: ${dark ? "#F472B6" : "#DB2777"};
+  --chart-6: ${dark ? "#34D399" : "#0D9488"};
+  --radius: 12px;
+  --font-sans: ${v("--font-sans", "system-ui, sans-serif")};
+  --font-mono: ${v("--font-mono", "ui-monospace, monospace")};
+  color-scheme: ${appearance};
+}
+html { padding: 8px; box-sizing: border-box; background: transparent; color: var(--foreground); font-family: var(--font-sans); }
+body { margin: 0; background: transparent; color: var(--foreground); font-family: var(--font-sans); }
+*, *::before, *::after { box-sizing: border-box; }
+</style>
+<script data-tavcode-resize>
+(function(){
+  var id=${JSON.stringify(frameId)};
+  function report(){
+    var b=document.body;
+    var h=Math.ceil(b?b.getBoundingClientRect().height+16:document.documentElement.scrollHeight);
+    if(h>0) parent.postMessage({type:"tavcode:html-height",id:id,height:h},"*");
+  }
+  window.addEventListener("load",function(){report();setTimeout(report,100);setTimeout(report,400);});
+  if(typeof ResizeObserver!=="undefined"){
+    var ro=new ResizeObserver(report);
+    window.addEventListener("DOMContentLoaded",function(){if(document.body)ro.observe(document.body);ro.observe(document.documentElement);report();});
+  }
+})();
+</script>`;
+  if (/<head\b[^>]*>/i.test(rawHtml)) {
+    return rawHtml.replace(/<head\b[^>]*>/i, (m) => `${m}\n${baseStyle}`);
+  }
+  if (/<html\b[^>]*>/i.test(rawHtml)) {
+    return rawHtml.replace(/<html\b[^>]*>/i, (m) => `${m}\n<head>${baseStyle}</head>`);
+  }
+  return `<!doctype html><html><head><meta charset="utf-8">${baseStyle}</head><body>${rawHtml}</body></html>`;
+}
+
+const HtmlRenderFrame: React.FC<{ event: ThreadEvent }> = ({ event }) => {
+  const { resolvedAppearance, activeThemeId } = useAppStore();
+  const title = String(event.payload.title ?? "HTML 預覽");
+  const rawHtml = String(event.payload.html ?? "");
+  const initialHeight = Math.max(80, Math.min(2000, Number(event.payload.height) || 360));
+  const [height, setHeight] = useState(initialHeight);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [fullscreen, setFullscreen] = useState(false);
+
+  const srcDoc = useMemo(
+    () => buildLiveHtmlDoc(rawHtml, event.id, resolvedAppearance),
+    [rawHtml, event.id, resolvedAppearance, activeThemeId, reloadKey],
+  );
+
+  useEffect(() => {
+    const onMsg = (ev: MessageEvent) => {
+      const d = ev.data as { type?: string; id?: string; height?: number } | null;
+      if (d?.type === "tavcode:html-height" && d.id === event.id && typeof d.height === "number") {
+        setHeight(Math.max(80, Math.min(20000, Math.ceil(d.height))));
+      }
+    };
+    window.addEventListener("message", onMsg);
+    return () => window.removeEventListener("message", onMsg);
+  }, [event.id]);
+
+  return (
+    <>
+      <div className="html-preview-wrap" data-timeline-row-kind="html_render">
+        <div className="html-preview-bar">
+          <span className="truncate">{title}</span>
+          <button type="button" title="重新載入" onClick={() => setReloadKey((k) => k + 1)}>
+            <RefreshCw />
+          </button>
+          <button type="button" title="全螢幕檢視" onClick={() => setFullscreen(true)}>
+            <Maximize2 />
+          </button>
+        </div>
+        <iframe
+          key={reloadKey}
+          title={title}
+          srcDoc={srcDoc}
+          sandbox="allow-scripts"
+          className="html-preview-frame"
+          style={{ height }}
+        />
+      </div>
+      {fullscreen && (
+        <div className="veil" onMouseDown={(e) => e.target === e.currentTarget && setFullscreen(false)}>
+          <div className="dialog html-fullscreen" role="dialog" aria-label={title}>
+            <header>
+              <span className="truncate" style={{ color: "var(--text)" }}>
+                {title}
+              </span>
+              <button type="button" title="關閉全螢幕" onClick={() => setFullscreen(false)}>
+                <X />
+              </button>
+            </header>
+            <iframe
+              title={title}
+              srcDoc={srcDoc}
+              sandbox="allow-scripts"
+              className="min-h-0 w-full flex-1 border-0"
+            />
+          </div>
+        </div>
+      )}
+    </>
+  );
+};
+
+const MarkdownMessage: React.FC<{
+  text: string;
+  createdAt: string;
+  showActions?: boolean;
+  onZoomImage?: (src: string, alt: string) => void;
+}> = ({ text, createdAt, showActions = true, onZoomImage }) => {
   const [copied, setCopied] = useState(false);
   const html = useMemo(() => renderMarkdown(text), [text]);
 
   const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
+    const zoomImg = target.closest("[data-zoom-src]") as HTMLElement | null;
+    if (zoomImg?.dataset.zoomSrc && onZoomImage) {
+      onZoomImage(zoomImg.dataset.zoomSrc, zoomImg.dataset.zoomAlt || "");
+      return;
+    }
     const threadBtn = target.closest("[data-thread-ref]") as HTMLElement | null;
     if (threadBtn?.dataset.threadRef) {
       appActions.selectThread(threadBtn.dataset.threadRef);
@@ -147,7 +299,12 @@ const MarkdownMessage: React.FC<{ text: string; createdAt: string; showActions?:
 
   return (
     <div data-timeline-row-kind="assistant" className="group my-3">
-      <div className="chat-markdown" onClick={handleClick} dangerouslySetInnerHTML={{ __html: html }} />
+      <div
+        className="chat-markdown"
+        data-streaming={!showActions ? "" : undefined}
+        onClick={handleClick}
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
       {showActions && (
         <div
           className="mt-1.5 flex items-center gap-2 text-[11px] opacity-80"
@@ -198,14 +355,25 @@ function Tool({ event: e }: { event: ThreadEvent }) {
     </div>
   );
 }
-const Message = React.memo(function Message({ event: e }: { event: ThreadEvent }) {
+const Message = React.memo(function Message({
+  event: e,
+  onZoomImage,
+}: {
+  event: ThreadEvent;
+  onZoomImage: (src: string, alt: string) => void;
+}) {
   const p = e.payload,
     text = String(p.content ?? p.text ?? p.message ?? "");
   switch (e.kind) {
     case "assistant_delta":
     case "assistant_message":
       return (
-        <MarkdownMessage text={text} createdAt={e.createdAt} showActions={e.kind === "assistant_message"} />
+        <MarkdownMessage
+          text={text}
+          createdAt={e.createdAt}
+          showActions={e.kind === "assistant_message"}
+          onZoomImage={onZoomImage}
+        />
       );
     case "user_message":
       return (
@@ -213,7 +381,13 @@ const Message = React.memo(function Message({ event: e }: { event: ThreadEvent }
           {Array.isArray(p.attachments) &&
             p.attachments.map((a, i) =>
               a.mimeType?.startsWith("image/") ? (
-                <img key={i} src={a.dataUrl} alt={a.name} />
+                <img
+                  key={i}
+                  src={a.dataUrl}
+                  alt={a.name}
+                  className="cursor-zoom-in"
+                  onClick={() => onZoomImage(a.dataUrl, a.name || "")}
+                />
               ) : (
                 <span key={i}>{a.name}</span>
               ),
@@ -227,6 +401,8 @@ const Message = React.memo(function Message({ event: e }: { event: ThreadEvent }
           />
         </div>
       );
+    case "html_render":
+      return <HtmlRenderFrame event={e} />;
     case "approval_request":
       return <ApprovalCard threadId={e.threadId} event={e} />;
     case "thinking_delta":
@@ -256,7 +432,7 @@ const Message = React.memo(function Message({ event: e }: { event: ThreadEvent }
     case "subagent_completed":
       return (
         <button className="waiting" onClick={() => appActions.openSurface("subagents")}>
-          Subagents · {String(p.title)}{" "}
+          子代理 · {String(p.title)}{" "}
           {e.kind === "subagent_completed" ? (p.outcome === "error" ? "失敗" : "已完成") : ""}
         </button>
       );
@@ -270,6 +446,16 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
     follow = useRef(true);
   const turns = events.filter((e) => e.kind === "user_message");
   const [active, setActive] = useState("");
+  const [zoomed, setZoomed] = useState<{ src: string; alt: string } | null>(null);
+  const openZoom = React.useCallback((src: string, alt: string) => setZoomed({ src, alt }), []);
+  useEffect(() => {
+    if (!zoomed) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setZoomed(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [zoomed]);
   React.useLayoutEffect(() => {
     const el = scroll.current!;
     const sync = () => {
@@ -313,12 +499,12 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
           {loading && !events.length && <p className="empty">載入中…</p>}
           {groups.map((g) =>
             g.length === 1 ? (
-              <Message event={g[0]} key={g[0].id} />
+              <Message event={g[0]} key={g[0].id} onZoomImage={openZoom} />
             ) : (
               <details className="tools" key={g[0].id}>
                 <summary>執行 {g.length} 項工具</summary>
                 {g.map((e) => (
-                  <Message event={e} key={e.id} />
+                  <Message event={e} key={e.id} onZoomImage={openZoom} />
                 ))}
               </details>
             ),
@@ -339,6 +525,17 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
             />
           ))}
         </nav>
+      )}
+      {zoomed && (
+        <div className="veil lightbox-veil" onMouseDown={(e) => e.target === e.currentTarget && setZoomed(null)}>
+          <div className="lightbox" role="dialog" aria-label={zoomed.alt || "圖片預覽"}>
+            <button type="button" className="lightbox-close" title="關閉" onClick={() => setZoomed(null)}>
+              <X />
+            </button>
+            <img src={zoomed.src} alt={zoomed.alt} />
+            {zoomed.alt && <figcaption>{zoomed.alt}</figcaption>}
+          </div>
+        </div>
       )}
     </div>
   );

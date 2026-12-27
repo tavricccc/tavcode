@@ -28,6 +28,13 @@ export interface FileDiffResponse {
   diff: string;
 }
 
+export interface BrowseDirResponse {
+  dir: string;
+  parent: string | null;
+  roots: string[];
+  entries: Array<{ name: string; path: string }>;
+}
+
 export interface FileContentResponse {
  binary?:boolean;truncated?:boolean;
   path: string;
@@ -241,6 +248,14 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(patch),
     }),
+
+  // Filesystem & Media
+  browseDirectories: (dir?: string, baseUrl?: string) => {
+    const qs = dir ? `?dir=${encodeURIComponent(dir)}` : "";
+    return requestJson<BrowseDirResponse>(`/api/fs/browse${qs}`, { baseUrl });
+  },
+  getMediaUrl: (absPath: string, baseUrl?: string) =>
+    `${baseUrl ?? getBaseUrl()}/api/media?path=${encodeURIComponent(absPath)}`,
 
   // Themes
   listThemes: async (): Promise<StoredTheme[]> => {

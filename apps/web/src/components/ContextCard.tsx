@@ -53,7 +53,7 @@ export function ContextCard({ thread: t }: { thread: Thread }) {
         <section>
           <button onClick={() => act.openSurface("subagents")}>
             <Bot />
-            Subagents · {children.length}
+            子代理 · {children.length}
             <ChevronRight className="ml-auto" />
           </button>
           {children

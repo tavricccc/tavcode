@@ -4,6 +4,7 @@ import type {
   ConfigMode,
   DriverKind,
   EnvironmentPeer,
+  Project,
   ProviderInstance,
   ProviderUsageSnapshot,
   RuntimeMode,
@@ -93,6 +94,7 @@ export interface BootstrapSnapshot {
   settings: AppSettings;
   instances: ProviderInstance[];
   runtimes: AcpRuntimeInfo[];
+  projects?: Project[];
   threads: Thread[];
   usage: ProviderUsageSnapshot[];
   processes: TrackedProcess[];

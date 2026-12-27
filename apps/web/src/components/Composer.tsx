@@ -365,7 +365,14 @@ export const Composer: React.FC<ComposerProps> = ({
               )}
 
               {isRunning && onStop && (
-                <button type="button" className="send" onClick={onStop} title="停止執行">
+                <button
+                  type="button"
+                  className="send"
+                  data-stop-button=""
+                  aria-label="停止執行"
+                  onClick={onStop}
+                  title="停止執行"
+                >
                   <Square size={11} fill="currentColor" />
                 </button>
               )}

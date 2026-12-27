@@ -17,10 +17,10 @@ interface DriverRuntimeSpec {
 const DRIVER_SPECS: Record<DriverKind, DriverRuntimeSpec> = {
   claude: {
     driver: "claude",
-    label: "Claude Code ACP",
-    packageName: "@zed-industries/claude-code-acp",
-    binNames: ["claude-code-acp"],
-    pathFallbackNames: ["claude-code-acp"],
+    label: "Claude Agent ACP",
+    packageName: "@agentclientprotocol/claude-agent-acp",
+    binNames: ["claude-agent-acp", "claude-code-acp"],
+    pathFallbackNames: ["claude-agent-acp", "claude-code-acp"],
     installableViaNpm: true,
   },
   codex: {

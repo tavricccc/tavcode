@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import cors from "cors";
@@ -24,6 +25,7 @@ import { DaemonStore } from "./db/store.js";
 import { GitService } from "./git/service.js";
 import { InstanceManager } from "./instances/manager.js";
 import { McpServer } from "./mcp/server.js";
+import { getImageMimeType, normalizeLocalFilePath } from "./mcp/htmlPreview.js";
 import { ensureDaemonDirs, resolveDaemonPaths, type DaemonPaths } from "./paths.js";
 import { DAEMON_VERSION, PeerManager } from "./peers/manager.js";
 import { ProcessTracker } from "./processes/tracker.js";
@@ -246,6 +248,7 @@ export class DaemonServer {
         settings: this.store.getAppSettings(),
         instances: this.instances.list(),
         runtimes: this.runtimes.list(),
+        projects: this.store.listProjects(),
         threads: this.store.listThreads(),
         usage: this.usage.listCached(),
         processes: this.tracker.list(),
@@ -621,6 +624,79 @@ export class DaemonServer {
       setTimeout(() => {
         void this.close().finally(() => process.exit(0));
       }, 50);
+    });
+
+    // In-app directory browser (works on desktop, mobile PWA, and remote peers)
+    this.app.get("/api/fs/browse", (req, res) => {
+      try {
+        const homeDir = os.homedir();
+        const rawDir = String(req.query.dir ?? "").trim();
+        let targetDir = rawDir ? path.resolve(rawDir) : homeDir;
+        if (!fs.existsSync(targetDir) || !fs.statSync(targetDir).isDirectory()) {
+          targetDir = homeDir;
+        }
+        const parsed = path.parse(targetDir);
+        const parent = targetDir === parsed.root ? null : path.dirname(targetDir);
+
+        const roots: string[] = [homeDir];
+        if (process.platform === "win32") {
+          for (const letter of "ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
+            const drive = `${letter}:\\`;
+            try {
+              if (fs.existsSync(drive)) roots.push(drive);
+            } catch {
+              // ignore inaccessible drive
+            }
+          }
+        } else {
+          roots.push("/");
+        }
+
+        const dirents = fs.readdirSync(targetDir, { withFileTypes: true });
+        const entries = dirents
+          .filter((d) => {
+            if (!d.isDirectory()) return false;
+            if (d.name === "." || d.name === ".." || d.name.startsWith("$")) return false;
+            return true;
+          })
+          .map((d) => ({
+            name: d.name,
+            path: path.join(targetDir, d.name),
+          }))
+          .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+
+        res.json({
+          dir: targetDir,
+          parent,
+          roots: Array.from(new Set(roots)),
+          entries,
+        });
+      } catch (err) {
+        this.sendError(res, err, 400);
+      }
+    });
+
+    // Local media endpoint for inline conversation images
+    this.app.get("/api/media", (req, res) => {
+      const rawPath = String(req.query.path ?? "");
+      const localPath = normalizeLocalFilePath(rawPath);
+      if (!localPath) {
+        res.status(400).json({ error: "Valid absolute image path is required" });
+        return;
+      }
+      const mime = getImageMimeType(localPath);
+      if (!mime) {
+        res.status(403).json({ error: "Only image files are supported" });
+        return;
+      }
+      if (!fs.existsSync(localPath) || !fs.statSync(localPath).isFile()) {
+        res.status(404).json({ error: "Image not found" });
+        return;
+      }
+      res.setHeader("Content-Type", mime);
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Cache-Control", "no-cache");
+      fs.createReadStream(localPath).pipe(res);
     });
 
     // Themes

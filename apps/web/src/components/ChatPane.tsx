@@ -1,10 +1,22 @@
 import type { Thread } from "@tavcode/shared";
-import { CircleDashed, Copy, FolderOpen, PanelLeft, PanelRight, SquareMenu } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import {
+  ChevronDown,
+  CircleDashed,
+  Copy,
+  Folder,
+  FolderOpen,
+  GitBranch,
+  PanelLeft,
+  PanelRight,
+  Server,
+  SquareMenu,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { copyText } from "../lib/format";
 import { appActions as act, useAppStore } from "../store/useAppStore";
 import { Composer } from "./Composer";
 import { ContextCard } from "./ContextCard";
+import { FolderBrowserModal } from "./FolderBrowserModal";
 import { ProjectMark } from "./Sidebar";
 import { TimelineView } from "./TimelineView";
 export function Reply({ thread: t, compact = false }: { thread: Thread; compact?: boolean }) {
@@ -29,6 +41,9 @@ export function ChatPane({ onOpenMobileSidebar }: { onOpenMobileSidebar?: () => 
   const {
     activeThreadId,
     threads,
+    projects,
+    peers,
+    localEnvironment,
     contextCardOpen,
     surfaceOpen,
     newThreadCwd,
@@ -56,6 +71,46 @@ export function ChatPane({ onOpenMobileSidebar }: { onOpenMobileSidebar?: () => 
         x.parentThreadId === t.id && ["running", "needs_approval", "waiting_subagent"].includes(x.status),
     );
   const [worktree, setWorktree] = useState(false);
+  const [targetEnvId, setTargetEnvId] = useState<string>("");
+  const [projectMenuOpen, setProjectMenuOpen] = useState(false);
+  const [folderBrowserOpen, setFolderBrowserOpen] = useState(false);
+
+  const envOptions = useMemo(() => {
+    const list: Array<{ id: string; name: string; isLocal: boolean }> = [];
+    if (localEnvironment) {
+      list.push({ id: localEnvironment.id, name: `${localEnvironment.name}（本機）`, isLocal: true });
+    }
+    for (const p of peers) {
+      if (p.isLocal) continue;
+      list.push({ id: p.id, name: p.name, isLocal: false });
+    }
+    return list;
+  }, [localEnvironment, peers]);
+
+  const effectiveEnvId = targetEnvId || localEnvironment?.id || "";
+  const effectiveEnvName =
+    envOptions.find((e) => e.id === effectiveEnvId)?.name || localEnvironment?.name || "本機";
+
+  const projectChoices = useMemo(() => {
+    const map = new Map<string, { name: string; path: string }>();
+    for (const p of projects) {
+      if (effectiveEnvId && p.environmentId !== effectiveEnvId) continue;
+      if (p.path) map.set(p.path.toLowerCase(), { name: p.name, path: p.path });
+    }
+    for (const th of threads) {
+      if (effectiveEnvId && th.environmentId !== effectiveEnvId) continue;
+      if (th.cwd && !map.has(th.cwd.toLowerCase())) {
+        const name = th.projectName || th.cwd.split(/[\\/]/).filter(Boolean).pop() || th.cwd;
+        map.set(th.cwd.toLowerCase(), { name, path: th.cwd });
+      }
+    }
+    return Array.from(map.values());
+  }, [projects, threads, effectiveEnvId]);
+
+  const activeFolderLabel = newThreadCwd
+    ? newThreadCwd.split(/[\\/]/).filter(Boolean).pop() || newThreadCwd
+    : "選擇專案或資料夾";
+
   return (
     <section
       ref={pane}
@@ -113,7 +168,7 @@ export function ChatPane({ onOpenMobileSidebar }: { onOpenMobileSidebar?: () => 
               {(child || t.status === "waiting_subagent") && (
                 <div className="waiting">
                   <CircleDashed />
-                  <span className="truncate">等待中 · {child?.title || "Subagents"}</span>
+                  <span className="truncate">等待中 · {child?.title || "子代理"}</span>
                   <button onClick={() => (child ? act.openSubagentTab(child) : act.openSurface("subagents"))}>
                     查看
                   </button>
@@ -129,33 +184,97 @@ export function ChatPane({ onOpenMobileSidebar }: { onOpenMobileSidebar?: () => 
       ) : (
         <div className="new-chat">
           <h1>新對話</h1>
-          {error && <p>{error}</p>}
+          {error && <p className="minus mb-2 text-center text-[13px]">{error}</p>}
           <div className="cwd">
-            {window.tavcodeDesktop ? (
+            <div className="cwd-env">
+              <Server />
+              {envOptions.length > 1 ? (
+                <select
+                  aria-label="執行裝置"
+                  value={effectiveEnvId}
+                  onChange={(e) => setTargetEnvId(e.target.value)}
+                >
+                  {envOptions.map((env) => (
+                    <option key={env.id} value={env.id}>
+                      {env.name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="truncate text-[13px]">{effectiveEnvName}</span>
+              )}
+            </div>
+
+            <div className="cwd-picker">
               <button
-                title="選擇資料夾"
-                onClick={async () => {
-                  const cwd = await window.tavcodeDesktop?.pickDirectory();
-                  if (cwd) act.setNewThreadCwd(cwd);
-                }}
+                type="button"
+                className="cwd-folder-trigger"
+                title={newThreadCwd || "選擇專案或資料夾"}
+                onClick={() =>
+                  projectChoices.length > 0 ? setProjectMenuOpen((v) => !v) : setFolderBrowserOpen(true)
+                }
               >
                 <FolderOpen />
+                <span className="truncate">{activeFolderLabel}</span>
+                <ChevronDown />
               </button>
-            ) : (
+
+              {projectMenuOpen && (
+                <>
+                  <div className="fixed inset-0 z-20" onClick={() => setProjectMenuOpen(false)} />
+                  <div data-slot="popover-popup" className="popup cwd-menu">
+                    <div className="cwd-menu-label">專案清單</div>
+                    {projectChoices.map((p) => (
+                      <button
+                        key={p.path}
+                        type="button"
+                        aria-pressed={p.path === newThreadCwd}
+                        title={p.path}
+                        onClick={() => {
+                          act.setNewThreadCwd(p.path);
+                          setProjectMenuOpen(false);
+                        }}
+                      >
+                        <Folder />
+                        <span className="truncate">{p.name}</span>
+                        <small className="ml-auto truncate opacity-60">{p.path}</small>
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className="cwd-browse-action"
+                      onClick={() => {
+                        setProjectMenuOpen(false);
+                        setFolderBrowserOpen(true);
+                      }}
+                    >
+                      <FolderOpen />
+                      瀏覽其他資料夾…
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+
+            <button
+              type="button"
+              title="瀏覽資料夾"
+              onClick={() => setFolderBrowserOpen(true)}
+            >
               <FolderOpen />
-            )}
-            <input
-              placeholder="工作目錄"
-              value={newThreadCwd}
-              onChange={(e) => act.setNewThreadCwd(e.target.value)}
-            />
-            <button aria-pressed={!worktree} onClick={() => setWorktree(false)}>
-              本機
             </button>
-            <button aria-pressed={worktree} onClick={() => setWorktree(true)}>
-              Worktree
+
+            <button
+              type="button"
+              aria-pressed={worktree}
+              title="自動建立獨立的 Git Worktree"
+              onClick={() => setWorktree(!worktree)}
+            >
+              <GitBranch />
+              新 Worktree
             </button>
           </div>
+
           <Composer
             {...draftSelection}
             onModelChange={act.setDraftSelection}
@@ -164,12 +283,23 @@ export function ChatPane({ onOpenMobileSidebar }: { onOpenMobileSidebar?: () => 
                 await act.createThreadAndSend({
                   cwd: newThreadCwd,
                   prompt: content,
+                  environmentId: effectiveEnvId || undefined,
                   attachments,
                   isolation: worktree ? "worktree" : "shared",
                 }),
               )
             }
           />
+
+          {folderBrowserOpen && (
+            <FolderBrowserModal
+              initialDir={newThreadCwd}
+              environmentId={effectiveEnvId || undefined}
+              environmentName={effectiveEnvName}
+              onSelect={(dir) => act.setNewThreadCwd(dir)}
+              onClose={() => setFolderBrowserOpen(false)}
+            />
+          )}
         </div>
       )}
     </section>

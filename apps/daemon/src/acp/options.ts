@@ -21,7 +21,7 @@ export function sessionOptions(raw: Capabilities) {
   const effort = config.find((o) => /thought_level|thinking|reasoning|effort/.test(o.category + " " + o.id));
   const levels = effort?.options
     ?.map((o) => o.value)
-    .filter((v): v is ThinkingLevel => ["low", "medium", "high", "xhigh"].includes(v));
+    .filter((v): v is ThinkingLevel => ["low", "medium", "high", "xhigh", "max"].includes(v));
   const models: ProviderModelInfo[] = (
     model?.options?.filter((o) => o.value).map((o) => ({ id: o.value, label: o.name })) ??
     raw.models?.availableModels?.map((o) => ({

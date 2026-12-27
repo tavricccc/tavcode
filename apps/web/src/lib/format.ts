@@ -124,15 +124,17 @@ export function monogramTone(monogram: string): { bg: string; fg: string } {
 export function thinkingLabel(level: string | undefined): string {
   switch (level) {
     case "low":
-      return "低";
+      return "Low";
     case "medium":
-      return "中";
+      return "Medium";
     case "high":
-      return "高";
+      return "High";
     case "xhigh":
-      return "極高";
+      return "XHigh";
+    case "max":
+      return "Max";
     default:
-      return "中";
+      return "Medium";
   }
 }
 

@@ -35,7 +35,7 @@ function Subagents({ parent }: { parent: Thread }) {
   return (
     <div className="children">
       <div>
-        {!children.length && <p className="empty">尚無 Subagents</p>}
+        {!children.length && <p className="empty">尚無子代理</p>}
         {children.map((t) => (
           <button key={t.id} onClick={() => appActions.openSubagentTab(t)}>
             <span data-status={t.status}>
@@ -64,7 +64,7 @@ function Subagents({ parent }: { parent: Thread }) {
         ))}
       </div>
       <footer>
-        {running} 執行中 · 共 {children.length} 個 Subagents
+        {running} 執行中 · 共 {children.length} 個子代理
       </footer>
     </div>
   );
@@ -73,7 +73,7 @@ function Live({ thread: t }: { thread: Thread }) {
   return (
     <div className="reading live">
       <div className="live-title">
-        <button title="返回 Subagents" onClick={() => appActions.openSurface("subagents")}>
+        <button title="返回子代理清單" onClick={() => appActions.openSurface("subagents")}>
           <ArrowLeft />
         </button>
         <ProviderBadgeIcon driver={t.providerDriver} badge={t.providerBadge} />
@@ -129,7 +129,7 @@ const DiffSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
       } catch (err) {
         setDiffs((prev) => ({
           ...prev,
-          [filePath]: err instanceof Error ? err.message : "無法載入 diff",
+          [filePath]: err instanceof Error ? err.message : "無法載入變更內容",
         }));
       } finally {
         setLoadingFile((prev) => ({ ...prev, [filePath]: false }));
@@ -166,7 +166,7 @@ const DiffSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
             void loadList();
           }}
           className="flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
-          title="重新整理 Diff"
+          title="重新整理變更"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
         </button>
@@ -424,8 +424,8 @@ const FilesSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
 
 const panels = [
   ["files", "檔案", "F", Files],
-  ["diff", "Diff", "D", FileDiff],
-  ["subagents", "Subagents", "A", Bot],
+  ["diff", "變更", "D", FileDiff],
+  ["subagents", "子代理", "A", Bot],
 ] as const;
 export function SurfaceDrawer() {
   const { surfaceTabs, activeSurfaceTabId, activeThreadId, threads, surfaceExpanded } = useAppStore();
@@ -440,7 +440,15 @@ export function SurfaceDrawer() {
             <div key={t.id} aria-current={tab === t}>
               <button onClick={() => appActions.setActiveSurfaceTab(t.id)}>
                 {t.kind === "diff" ? <FileDiff /> : t.kind === "files" ? <Files /> : <Bot />}
-                <span className="truncate">{t.kind === "files" ? "檔案" : t.title}</span>
+                <span className="truncate">
+                  {t.kind === "files"
+                    ? "檔案"
+                    : t.kind === "diff"
+                      ? "變更"
+                      : t.kind === "subagents"
+                        ? "子代理"
+                        : t.title}
+                </span>
               </button>
               <button title="關閉分頁" onClick={() => appActions.closeSurfaceTab(t.id)}>
                 <X />

@@ -4,6 +4,7 @@ import type {
   AppSettings,
   DriverKind,
   EnvironmentPeer,
+  Project,
   ProviderInstance,
   ProviderUsageSnapshot,
   RuntimeMode,
@@ -63,6 +64,7 @@ interface StoreState {
   settings: AppSettings;
   instances: ProviderInstance[];
   runtimes: AcpRuntimeInfo[];
+  projects: Project[];
   threads: Thread[];
   usage: ProviderUsageSnapshot[];
   processes: TrackedProcess[];
@@ -181,6 +183,7 @@ let state: StoreState = {
   },
   instances: [],
   runtimes: [],
+  projects: [],
   threads: [],
   usage: [],
   processes: [],
@@ -559,6 +562,7 @@ export const appActions = {
         settings: { ...snap.settings, appearance: preferredAppearance, activeThemeId: preferredThemeId },
         instances: snap.instances,
         runtimes: snap.runtimes,
+        projects: snap.projects ?? [],
         threads: sortedThreads,
         usage: snap.usage,
         processes: snap.processes,
@@ -620,6 +624,7 @@ export const appActions = {
         settings: snap.settings,
         instances: snap.instances,
         runtimes: snap.runtimes,
+        projects: snap.projects ?? [],
         threads: sortedThreads,
         usage: snap.usage,
         processes: snap.processes,
@@ -781,32 +786,37 @@ export const appActions = {
   async createThreadAndSend(params: {
     cwd: string;
     prompt: string;
+    environmentId?: string;
     isolation?: "shared" | "worktree";
     attachments?: Array<{ name: string; mimeType: string; dataUrl?: string; path?: string }>;
   }) {
     const sel = state.draftSelection;
     const cwd = params.cwd.trim();
     if (!cwd) {
-      pushToast("請先填寫工作目錄路徑", "error");
+      pushToast("請先選擇或輸入工作目錄路徑", "error");
       return null;
     }
     if (!sel.providerInstanceId) {
-      pushToast("尚未設定可用的 Provider 實例", "error");
+      pushToast("尚未設定可用的服務供應商", "error");
       appActions.openSettings("providers");
       return null;
     }
 
+    const baseUrl = getPeerBaseUrl(params.environmentId);
     try {
       appActions.setNewThreadCwd(cwd);
-      const thread = await api.createThread({
-        cwd,
-        isolation: params.isolation ?? "shared",
-        providerInstanceId: sel.providerInstanceId,
-        model: sel.model || undefined,
-        thinkingLevel: sel.thinkingLevel,
-        runtimeMode: sel.runtimeMode,
-        initialPrompt: params.attachments?.length ? undefined : params.prompt,
-      });
+      const thread = await api.createThread(
+        {
+          cwd,
+          isolation: params.isolation ?? "shared",
+          providerInstanceId: sel.providerInstanceId,
+          model: sel.model || undefined,
+          thinkingLevel: sel.thinkingLevel,
+          runtimeMode: sel.runtimeMode,
+          initialPrompt: params.attachments?.length ? undefined : params.prompt,
+        },
+        baseUrl,
+      );
       upsertThread(thread);
       localStorage.setItem("lastThread", thread.id);
       if (state.activeThreadId) socket?.unsubscribeThread(state.activeThreadId);
@@ -814,14 +824,18 @@ export const appActions = {
       await appActions.loadThreadEvents(thread.id);
 
       if (params.attachments?.length) {
-        await api.sendMessage(thread.id, {
-          content: params.prompt,
-          attachments: params.attachments,
-          model: sel.model || undefined,
-          thinkingLevel: sel.thinkingLevel,
-          runtimeMode: sel.runtimeMode,
-          providerInstanceId: sel.providerInstanceId,
-        });
+        await api.sendMessage(
+          thread.id,
+          {
+            content: params.prompt,
+            attachments: params.attachments,
+            model: sel.model || undefined,
+            thinkingLevel: sel.thinkingLevel,
+            runtimeMode: sel.runtimeMode,
+            providerInstanceId: sel.providerInstanceId,
+          },
+          baseUrl,
+        );
       }
       return thread;
     } catch (err) {
@@ -930,7 +944,7 @@ export const appActions = {
 
   // Surface drawer
   openSurface(kind: "subagents" | "diff" | "files") {
-    const titles = { subagents: "Subagents", diff: "Diff", files: "Files" };
+    const titles = { subagents: "子代理", diff: "變更", files: "檔案" };
     const existing = state.surfaceTabs.find((t) => t.id === kind);
     const nextTabs = existing
       ? state.surfaceTabs

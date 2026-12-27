@@ -62,6 +62,32 @@ renderer.link = ({ href, title, tokens }) => {
   return `<a href="${escapeAttr(safeHref)}" target="_blank" rel="noopener noreferrer"${titleAttr}>${text}</a>`;
 };
 
+function resolveImageSrc(rawHref: string | null | undefined): string | null {
+  if (!rawHref) return null;
+  const trimmed = rawHref.trim();
+  if (/^(https?:|data:image\/|\/api\/media\?)/i.test(trimmed)) return trimmed;
+  let local = trimmed;
+  if (/^file:\/\//i.test(local)) {
+    try {
+      local = decodeURIComponent(local.replace(/^file:\/+/i, ""));
+    } catch {
+      return null;
+    }
+  }
+  if (/^[a-zA-Z]:[\\/]/.test(local) || local.startsWith("/")) {
+    return `/api/media?path=${encodeURIComponent(local)}`;
+  }
+  return null;
+}
+
+renderer.image = ({ href, title, text }) => {
+  const src = resolveImageSrc(href);
+  if (!src) return escapeHtml(text || href || "");
+  const alt = escapeAttr(text || title || "");
+  const titleAttr = title ? ` title="${escapeAttr(title)}"` : "";
+  return `<figure class="chat-inline-figure"><img class="chat-inline-img" src="${escapeAttr(src)}" alt="${alt}"${titleAttr} loading="lazy" data-zoom-src="${escapeAttr(src)}" data-zoom-alt="${alt}" />${text ? `<figcaption>${escapeHtml(text)}</figcaption>` : ""}</figure>`;
+};
+
 renderer.html = ({ text }) => escapeHtml(text);
 
 const markedInstance = new Marked({

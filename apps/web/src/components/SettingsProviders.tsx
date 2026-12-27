@@ -103,7 +103,7 @@ export const ProvidersSection: React.FC = () => {
   const handleSave = async () => {
     const name = normalizeInstanceName(draft.name);
     if (!name) {
-      appActions.toast("請輸入實例別名 (name)", "error");
+      appActions.toast("請輸入實例別名", "error");
       return;
     }
     const envObj: Record<string, string> = {};
@@ -288,7 +288,7 @@ export const ProvidersSection: React.FC = () => {
               <DriverIcon driver={draft.driver} size={20} />
               <div>
                 <div className="text-[14px] font-semibold">
-                  {selectedId === "new" ? "新增 服務供應商" : draft.displayName || draft.name}
+                  {selectedId === "new" ? "新增服務供應商" : draft.displayName || draft.name}
                 </div>
                 {selectedInst && (
                   <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
@@ -324,7 +324,7 @@ export const ProvidersSection: React.FC = () => {
                 value={draft.name}
                 onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))}
                 placeholder="例如 shared, nice, codex-work"
-                className="h-8 w-full rounded-xl border px-3 font-mono text-[12px] outline-none focus:border-[var(--focus)]"
+                className="h-8 w-full rounded-xl border px-3 font-mono text-[12px] outline-none"
                 style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
               />
             </label>
@@ -336,7 +336,7 @@ export const ProvidersSection: React.FC = () => {
                 value={draft.displayName}
                 onChange={(e) => setDraft((d) => ({ ...d, displayName: e.target.value }))}
                 placeholder="例如 Shared Claude"
-                className="h-8 w-full rounded-xl border px-3 text-[12px] outline-none focus:border-[var(--focus)]"
+                className="h-8 w-full rounded-xl border px-3 text-[12px] outline-none"
                 style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
               />
             </label>
@@ -349,7 +349,7 @@ export const ProvidersSection: React.FC = () => {
                 value={draft.badge}
                 onChange={(e) => setDraft((d) => ({ ...d, badge: e.target.value.toUpperCase() }))}
                 placeholder="SH / NI"
-                className="h-8 w-full rounded-xl border px-3 font-mono text-[12px] uppercase outline-none focus:border-[var(--focus)]"
+                className="h-8 w-full rounded-xl border px-3 font-mono text-[12px] uppercase outline-none"
                 style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
               />
             </label>
@@ -363,7 +363,7 @@ export const ProvidersSection: React.FC = () => {
                 className="h-8 w-full rounded-xl border px-3 text-[12px] outline-none disabled:opacity-60"
                 style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
               >
-                <option value="claude">Claude (claude-code-acp)</option>
+                <option value="claude">Claude (claude-agent-acp)</option>
                 <option value="codex">Codex (codex-acp)</option>
                 <option value="antigravity">Antigravity (antigravity-acp)</option>
               </select>
@@ -409,7 +409,7 @@ export const ProvidersSection: React.FC = () => {
                 value={draft.configDir}
                 onChange={(e) => setDraft((d) => ({ ...d, configDir: e.target.value }))}
                 placeholder="預設使用 ~/.claude、~/.codex 或專屬隔離目錄"
-                className="h-8 w-full rounded-xl border px-3 font-mono text-[11.5px] outline-none focus:border-[var(--focus)]"
+                className="h-8 w-full rounded-xl border px-3 font-mono text-[11.5px] outline-none"
                 style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
               />
             </label>
@@ -420,7 +420,7 @@ export const ProvidersSection: React.FC = () => {
                 value={draft.accountDir}
                 onChange={(e) => setDraft((d) => ({ ...d, accountDir: e.target.value }))}
                 placeholder="第二帳號獨立目錄"
-                className="h-8 w-full rounded-xl border px-3 font-mono text-[11.5px] outline-none focus:border-[var(--focus)]"
+                className="h-8 w-full rounded-xl border px-3 font-mono text-[11.5px] outline-none"
                 style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
               />
             </label>
@@ -431,8 +431,8 @@ export const ProvidersSection: React.FC = () => {
                   type="text"
                   value={draft.command}
                   onChange={(e) => setDraft((d) => ({ ...d, command: e.target.value }))}
-                  placeholder="留空使用託管 ACP runtime"
-                  className="h-8 w-full rounded-xl border px-3 font-mono text-[11.5px] outline-none focus:border-[var(--focus)]"
+                  placeholder="留空使用託管 ACP 執行環境"
+                  className="h-8 w-full rounded-xl border px-3 font-mono text-[11.5px] outline-none"
                   style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
                 />
               </label>
@@ -443,7 +443,7 @@ export const ProvidersSection: React.FC = () => {
                   value={draft.launchArgs}
                   onChange={(e) => setDraft((d) => ({ ...d, launchArgs: e.target.value }))}
                   placeholder="以空白分隔"
-                  className="h-8 w-full rounded-xl border px-3 font-mono text-[11.5px] outline-none focus:border-[var(--focus)]"
+                  className="h-8 w-full rounded-xl border px-3 font-mono text-[11.5px] outline-none"
                   style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
                 />
               </label>
@@ -455,7 +455,7 @@ export const ProvidersSection: React.FC = () => {
                 value={draft.defaultModel}
                 onChange={(e) => setDraft((d) => ({ ...d, defaultModel: e.target.value }))}
                 placeholder="由服務供應商決定"
-                className="h-8 w-full rounded-xl border px-3 font-mono text-[11.5px] outline-none focus:border-[var(--focus)]"
+                className="h-8 w-full rounded-xl border px-3 font-mono text-[11.5px] outline-none"
                 style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
               />
             </label>
@@ -484,7 +484,7 @@ export const ProvidersSection: React.FC = () => {
                         env: d.env.map((item, i) => (i === idx ? { ...item, key: e.target.value } : item)),
                       }))
                     }
-                    placeholder="KEY"
+                    placeholder="名稱"
                     className="h-7 w-2/5 rounded-lg border px-2 font-mono text-[11.5px] outline-none"
                     style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
                   />
@@ -497,7 +497,7 @@ export const ProvidersSection: React.FC = () => {
                         env: d.env.map((item, i) => (i === idx ? { ...item, value: e.target.value } : item)),
                       }))
                     }
-                    placeholder="value"
+                    placeholder="數值"
                     className="h-7 flex-1 rounded-lg border px-2 font-mono text-[11.5px] outline-none"
                     style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
                   />
@@ -553,7 +553,7 @@ export const ProvidersSection: React.FC = () => {
               className="rounded-2xl border px-4 py-6 text-center text-[12.5px]"
               style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}
             >
-              尚未取得 ACP Runtime 資訊
+              尚未取得 ACP 執行環境資訊
             </div>
           ) : (
             runtimes.map((rt) => {
@@ -644,7 +644,7 @@ export const ProvidersSection: React.FC = () => {
                       value={customPaths[rt.driver] ?? ""}
                       onChange={(e) => setCustomPaths((prev) => ({ ...prev, [rt.driver]: e.target.value }))}
                       placeholder={rt.binaryPath || "自訂執行檔路徑（留空使用預設託管路徑）"}
-                      className="h-7 flex-1 rounded-lg border px-2.5 font-mono text-[11px] outline-none focus:border-[var(--focus)]"
+                      className="h-7 flex-1 rounded-lg border px-2.5 font-mono text-[11px] outline-none"
                       style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
                     />
                     <button

@@ -173,7 +173,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle 
                     checked={filters.includeSubagents}
                     onChange={(e) => appActions.setFilters({ includeSubagents: e.target.checked })}
                   />
-                  包含 Subagents
+                  包含子代理
                 </label>
               </div>
             </>
