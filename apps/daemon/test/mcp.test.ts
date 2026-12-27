@@ -77,15 +77,16 @@ describe("MCP server", () => {
     const names = list.json.result.tools.map((t: any) => t.name);
     assert.deepEqual(
       names.sort(),
-      ["delegate_task", "list_instances", "task_cancel", "task_status", "tool_call", "tool_search"],
+      ["delegate_cancel", "delegate_status", "delegate_task", "list_instances", "tool_call", "tool_search"],
     );
 
     const search = await mcpCall(baseUrl, mcpToken, "tools/call", {
       name: "tool_search",
-      arguments: { query: "html secret schedule settle mcp" },
+      arguments: { query: "create html secret schedule settle mcp" },
     });
     const foundNames = parseToolPayload(search).tools.map((t: any) => t.name);
     for (const expected of [
+      "thread_create",
       "html_preview",
       "html_render",
       "request_secret",
@@ -193,7 +194,7 @@ describe("MCP server", () => {
     assert.ok(!afterEvents.includes("super-secret-value"));
   });
 
-  it("supports delegate_task, task_status, task_cancel, and register_background_process", async () => {
+  it("supports delegate_task, delegate_status, delegate_cancel, thread_create, and register_background_process", async () => {
     const delRes = await mcpCall(baseUrl, mcpToken, "tools/call", {
       name: "delegate_task",
       arguments: {
@@ -209,19 +210,33 @@ describe("MCP server", () => {
     assert.equal(delPayload.providerInstanceName, "codex");
 
     const statusRes = await mcpCall(baseUrl, mcpToken, "tools/call", {
-      name: "task_status",
+      name: "delegate_status",
       arguments: { threadId: delPayload.childThreadId },
     });
     const statusPayload = parseToolPayload(statusRes);
     assert.equal(statusPayload.threadId, delPayload.childThreadId);
 
     const cancelRes = await mcpCall(baseUrl, mcpToken, "tools/call", {
-      name: "task_cancel",
+      name: "delegate_cancel",
       arguments: { threadId: delPayload.childThreadId },
     });
     const cancelPayload = parseToolPayload(cancelRes);
     assert.equal(cancelPayload.ok, true);
     assert.equal(cancelPayload.status, "stopped");
+
+    // Independent top-level thread (NOT a subagent)
+    const createRes = await mcpCall(baseUrl, mcpToken, "tools/call", {
+      name: "tool_call",
+      arguments: {
+        name: "thread_create",
+        arguments: { title: "Handoff Thread", instance: "codex" },
+      },
+    });
+    const createPayload = parseToolPayload(createRes);
+    assert.equal(createPayload.ok, true);
+    assert.equal(createPayload.parentThreadId, null);
+    assert.equal(createPayload.title, "Handoff Thread");
+    assert.equal(createPayload.providerInstanceName, "codex");
 
     const procRes = await mcpCall(baseUrl, mcpToken, "tools/call", {
       name: "register_background_process",

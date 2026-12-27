@@ -58,8 +58,8 @@ const EAGER_MCP_TOOLS: McpToolDef[] = [
     },
   },
   {
-    name: "task_status",
-    description: "Read status and latest output of a child thread.",
+    name: "delegate_status",
+    description: "Read status and latest output of a delegated child thread.",
     inputSchema: {
       type: "object",
       required: ["threadId"],
@@ -68,8 +68,8 @@ const EAGER_MCP_TOOLS: McpToolDef[] = [
     },
   },
   {
-    name: "task_cancel",
-    description: "Stop a child thread and its process tree.",
+    name: "delegate_cancel",
+    description: "Stop a delegated child thread and its process tree.",
     inputSchema: {
       type: "object",
       required: ["threadId"],
@@ -80,7 +80,7 @@ const EAGER_MCP_TOOLS: McpToolDef[] = [
   {
     name: "tool_search",
     description:
-      "Find deferred tavcode tools by name/purpose: thread_* (read/list/search/send/organize/settle), html_preview, html_render, request_secret, schedule_* (task/list/cancel), mcp_server_update, register_background_process.",
+      "Find deferred tavcode tools by name/purpose: thread_* (create/read/list/search/send/organize/settle), html_preview, html_render, request_secret, schedule_* (task/list/cancel), mcp_server_update, register_background_process.",
     inputSchema: {
       type: "object",
       required: ["query"],
@@ -104,6 +104,30 @@ const EAGER_MCP_TOOLS: McpToolDef[] = [
 ];
 
 const DEFERRED_MCP_TOOLS: McpToolDef[] = [
+  {
+    name: "thread_create",
+    description:
+      "Create an independent top-level thread (NOT a subagent) for handoff or starting separate work, optionally on another provider/model/worktree/device.",
+    keywords: ["thread", "create", "launch", "new", "handoff", "開新對話", "接續"],
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        prompt: { type: "string", description: "Optional initial prompt to start immediately." },
+        instance: { type: "string", description: "Provider instance name/id; defaults to current thread's." },
+        model: { type: "string" },
+        thinkingLevel: { type: "string", enum: ["low", "medium", "high", "xhigh", "max"] },
+        runtimeMode: {
+          type: "string",
+          enum: ["approval-required", "auto-accept-edits", "auto", "full-access"],
+        },
+        cwd: { type: "string", description: "Working directory; defaults to current project root." },
+        isolation: { type: "string", enum: ["shared", "worktree"] },
+        environment: { type: "string", description: "Optional target device/environment ID." },
+      },
+      additionalProperties: false,
+    },
+  },
   {
     name: "thread_list",
     description: "List threads filtered by project, environment, status, or settled state.",
@@ -478,6 +502,8 @@ export class McpServer {
         }
         case "list_instances":
           return this.handleListInstances();
+        case "thread_create":
+          return await this.handleThreadCreate(args, callerThreadId);
         case "thread_list":
           return this.handleThreadList(args);
         case "thread_read":
@@ -490,8 +516,10 @@ export class McpServer {
           return this.handleThreadOrganize(args, callerThreadId);
         case "delegate_task":
           return await this.handleDelegateTask(args, callerThreadId);
+        case "delegate_status":
         case "task_status":
           return this.handleTaskStatus(args);
+        case "delegate_cancel":
         case "task_cancel":
           return await this.handleTaskCancel(args);
         case "register_background_process":
@@ -698,6 +726,75 @@ export class McpServer {
     const mode = args.mode === "steer" ? "steer" : "queue";
     const res = await this.sessions.sendMessage(threadId, { content: message, mode });
     return toolResult({ ok: true, threadId: res.thread.id, status: res.thread.status, queued: res.queued });
+  }
+
+  private async handleThreadCreate(args: Record<string, unknown>, callerThreadId: string | null) {
+    const localEnvId = this.store.getEnvironmentId();
+    const requestedEnv = typeof args.environment === "string" ? args.environment.trim() : "";
+    if (requestedEnv && requestedEnv !== localEnvId) {
+      return await this.peers.forwardMcpToolCall(requestedEnv, "thread_create", {
+        ...args,
+        environment: undefined,
+      });
+    }
+
+    const callerThread = callerThreadId ? this.store.getThread(callerThreadId) : null;
+    const requestedInstance = typeof args.instance === "string" ? args.instance.trim() : "";
+    const instance = requestedInstance
+      ? this.instances.get(requestedInstance)
+      : (callerThread ? this.instances.get(callerThread.providerInstanceId) : null) ??
+        this.instances.list().find((i) => i.enabled) ??
+        this.instances.list()[0];
+    if (!instance) {
+      throw new Error(
+        requestedInstance
+          ? `Provider instance "${requestedInstance}" not found`
+          : "No provider instance available",
+      );
+    }
+
+    const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
+    const cwd =
+      typeof args.cwd === "string" && args.cwd.trim()
+        ? args.cwd.trim()
+        : callerThread?.cwd || process.cwd();
+
+    const created = await this.sessions.createThread({
+      parentThreadId: null,
+      projectId: callerThread?.projectId ?? null,
+      title:
+        typeof args.title === "string" && args.title.trim()
+          ? args.title.trim()
+          : prompt
+            ? prompt.slice(0, 64)
+            : "新對話",
+      cwd,
+      isolation: args.isolation === "worktree" ? "worktree" : "shared",
+      providerInstanceId: instance.id,
+      model: typeof args.model === "string" ? args.model : undefined,
+      thinkingLevel:
+        typeof args.thinkingLevel === "string"
+          ? (args.thinkingLevel as ThinkingLevel)
+          : undefined,
+      runtimeMode:
+        typeof args.runtimeMode === "string"
+          ? (args.runtimeMode as RuntimeMode)
+          : undefined,
+      initialPrompt: prompt || undefined,
+    });
+
+    return toolResult({
+      ok: true,
+      threadId: created.id,
+      parentThreadId: created.parentThreadId,
+      title: created.title,
+      providerInstanceName: created.providerInstanceName,
+      model: created.model,
+      cwd: created.cwd,
+      worktreePath: created.worktreePath,
+      branch: created.branch,
+      status: created.status,
+    });
   }
 
   private async handleDelegateTask(args: Record<string, unknown>, callerThreadId: string | null) {

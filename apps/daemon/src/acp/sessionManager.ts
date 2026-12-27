@@ -23,8 +23,8 @@ import { AcpClient, type AcpMcpServerConfig, type AcpPermissionRequest } from ".
 
 function buildFirstTurnIntro(thread: Thread): string {
   return `<runtime_info>tavcode · ${thread.providerInstanceName}/${thread.model} (${thread.thinkingLevel}) · cwd=${thread.worktreePath || thread.cwd}
-Deferred MCP tools (tool_search/tool_call): thread_read/list/search/send/organize(settle|unsettle|rename), html_preview/html_render, request_secret, schedule_task/list/cancel, mcp_server_update.
-Link files as [name:line](file:///abs/path); embed images as ![alt](/abs/path). Use thread_organize(settle) when a thread is finished or asked to settle.</runtime_info>`;
+Deferred MCP (tool_search/tool_call): thread_create/read/list/search/send/organize, html_preview/html_render, request_secret, schedule_task/list/cancel, mcp_server_update.
+Use: delegate_task for subagents; thread_create for new independent threads; thread_read on thr_... refs; html_preview→html_render for charts/visuals; request_secret for passwords/tokens (never ask in chat); schedule_task for timers/cron; thread_organize(settle) when finished or asked to settle. Link files as [name:line](file:///abs/path), images as ![alt](/abs/path).</runtime_info>`;
 }
 
 function buildTurnContextBlock(input: SendMessageInput, store: DaemonStore): string {
