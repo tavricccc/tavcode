@@ -6,7 +6,8 @@ import { runInNewContext } from "node:vm";
 test("shell checks share downloads, repair missing files and keep the last working version offline", async () => {
   const handlers = {};
   const files = new Map();
-  let html = '<script src="/assets/one.js"></script>';
+  const preload = '<link rel="modulepreload" href="/assets/react.js">';
+  let html = preload + '<script src="/assets/one.js"></script>';
   let requests = 0;
   let unavailable = false;
   const downloads = [];
@@ -36,13 +37,13 @@ test("shell checks share downloads, repair missing files and keep the last worki
   }
   await Promise.all([check(), check()]);
   assert.equal(requests, 1);
-  assert.equal(downloads.length, 3);
-  await check();
-  assert.equal(downloads.length, 3);
-  files.delete("/assets/one.js");
+  assert.deepEqual(downloads, ["/assets/one.js", "/assets/react.js", "/manifest.json", "/fonts/fonts.css"]);
   await check();
   assert.equal(downloads.length, 4);
-  html = '<script src="/assets/two.js"></script>';
+  files.delete("/assets/one.js");
+  await check();
+  assert.deepEqual(downloads.slice(4), ["/assets/one.js"]);
+  html = preload + '<script src="/assets/two.js"></script>';
   unavailable = true;
   await check();
   assert.match(await cache.match("/").text(), /one.js/);
@@ -50,6 +51,8 @@ test("shell checks share downloads, repair missing files and keep the last worki
   unavailable = false;
   await check();
   assert.equal(messages.length, 1);
+  assert.equal(downloads.filter(path => path === "/assets/react.js").length, 1);
+  assert.ok(files.has("/assets/react.js"));
   assert.equal(files.has("/assets/one.js"), false);
   assert.match(await cache.match("/").text(), /two.js/);
 });
