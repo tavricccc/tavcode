@@ -68,25 +68,32 @@ describe("MCP server", () => {
     assert.equal(invalid.status, 401);
   });
 
-  it("supports initialize and tools/list", async () => {
+  it("supports initialize and compact eager tools/list + deferred tool_search", async () => {
     const init = await mcpCall(baseUrl, mcpToken, "initialize");
     assert.equal(init.status, 200);
     assert.equal(init.json.result.serverInfo.name, "tavcode-mcp");
 
     const list = await mcpCall(baseUrl, mcpToken, "tools/list");
     const names = list.json.result.tools.map((t: any) => t.name);
+    assert.deepEqual(
+      names.sort(),
+      ["delegate_task", "list_instances", "task_cancel", "task_status", "tool_call", "tool_search"],
+    );
+
+    const search = await mcpCall(baseUrl, mcpToken, "tools/call", {
+      name: "tool_search",
+      arguments: { query: "html secret schedule settle mcp" },
+    });
+    const foundNames = parseToolPayload(search).tools.map((t: any) => t.name);
     for (const expected of [
-      "list_instances",
-      "thread_list",
-      "thread_read",
-      "thread_search",
-      "thread_send",
-      "delegate_task",
-      "task_status",
-      "task_cancel",
-      "register_background_process",
+      "html_preview",
+      "html_render",
+      "request_secret",
+      "schedule_task",
+      "thread_organize",
+      "mcp_server_update",
     ]) {
-      assert.ok(names.includes(expected), `Missing tool ${expected}`);
+      assert.ok(foundNames.includes(expected), `Missing deferred tool ${expected}`);
     }
   });
 
@@ -118,6 +125,72 @@ describe("MCP server", () => {
     });
     const searchPayload = parseToolPayload(search);
     assert.equal(searchPayload.count, 1);
+  });
+
+  it("supports deferred tool_call for settle, schedule_task, mcp_server_update, and request_secret", async () => {
+    // Settle & unsettle via tool_call
+    const settleRes = await mcpCall(baseUrl, mcpToken, "tools/call", {
+      name: "tool_call",
+      arguments: { name: "thread_organize", arguments: { action: "settle" } },
+    });
+    assert.equal(parseToolPayload(settleRes).settled, true);
+    assert.equal(daemon.store.getThread(parentThreadId)?.settled, true);
+
+    const unsettleRes = await mcpCall(baseUrl, mcpToken, "tools/call", {
+      name: "tool_call",
+      arguments: { name: "thread_organize", arguments: { action: "unsettle" } },
+    });
+    assert.equal(parseToolPayload(unsettleRes).settled, false);
+
+    // Schedule task + list + cancel
+    const schRes = await mcpCall(baseUrl, mcpToken, "tools/call", {
+      name: "tool_call",
+      arguments: { name: "schedule_task", arguments: { prompt: "Check build", delaySeconds: 60 } },
+    });
+    const taskId = parseToolPayload(schRes).task.id;
+    assert.ok(taskId.startsWith("sch_"));
+    const cancelRes = await mcpCall(baseUrl, mcpToken, "tools/call", {
+      name: "tool_call",
+      arguments: { name: "schedule_cancel", arguments: { taskId } },
+    });
+    assert.equal(parseToolPayload(cancelRes).ok, true);
+
+    // Dynamic MCP server management
+    const upsertMcp = await mcpCall(baseUrl, mcpToken, "tools/call", {
+      name: "tool_call",
+      arguments: {
+        name: "mcp_server_update",
+        arguments: { action: "upsert", name: "demo", type: "http", url: "http://127.0.0.1:9999/mcp" },
+      },
+    });
+    assert.equal(parseToolPayload(upsertMcp).servers.length, 1);
+    const removeMcp = await mcpCall(baseUrl, mcpToken, "tools/call", {
+      name: "tool_call",
+      arguments: { name: "mcp_server_update", arguments: { action: "remove", name: "demo" } },
+    });
+    assert.equal(parseToolPayload(removeMcp).servers.length, 0);
+
+    // Masked secret request + HTTP submission (never persisted in events)
+    const secretPromise = mcpCall(baseUrl, mcpToken, "tools/call", {
+      name: "tool_call",
+      arguments: { name: "request_secret", arguments: { label: "API Key", delivery: "value" } },
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    const events = daemon.store.getRecentThreadEvents(parentThreadId, 10);
+    const reqEvt = [...events].reverse().find((e) => e.kind === "secret_request");
+    assert.ok(reqEvt);
+    const reqId = String(reqEvt.payload.requestId);
+    const submitRes = await fetch(`${baseUrl}/api/threads/${parentThreadId}/secret`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ requestId: reqId, value: "super-secret-value" }),
+    });
+    assert.equal(submitRes.status, 200);
+    const secretResult = parseToolPayload(await secretPromise);
+    assert.equal(secretResult.ok, true);
+    assert.equal(secretResult.value, "super-secret-value");
+    const afterEvents = JSON.stringify(daemon.store.getRecentThreadEvents(parentThreadId, 20));
+    assert.ok(!afterEvents.includes("super-secret-value"));
   });
 
   it("supports delegate_task, task_status, task_cancel, and register_background_process", async () => {

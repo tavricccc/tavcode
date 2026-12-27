@@ -101,6 +101,7 @@ export interface Thread {
   runtimeMode: RuntimeMode;
   acpSessionId: string | null;
   status: ThreadStatus;
+  settled: boolean;
   unread: boolean;
   diffAdded: number;
   diffRemoved: number;
@@ -122,6 +123,8 @@ export type ThreadEventKind =
   | "tool_update"
   | "approval_request"
   | "approval_resolved"
+  | "secret_request"
+  | "secret_resolved"
   | "status_change"
   | "subagent_spawned"
   | "subagent_completed"
@@ -236,4 +239,34 @@ export interface AppSettings {
   tunnelHostname: string;
   hasTunnelToken: boolean;
   remoteAuthEnabled: boolean;
+}
+
+export interface CustomMcpServerConfig {
+  name: string;
+  type: "http" | "sse" | "stdio";
+  url?: string;
+  headers?: Array<{ name: string; value: string }>;
+  command?: string;
+  args?: string[];
+  env?: Array<{ name: string; value: string }>;
+  enabled?: boolean;
+}
+
+export interface ScheduledTaskRecord {
+  id: string;
+  threadId: string;
+  prompt: string;
+  runAt: string;
+  cron?: string | null;
+  maxRuns?: number | null;
+  runs: number;
+  active: boolean;
+  createdAt: string;
+  lastRunAt?: string | null;
+}
+
+export interface SecretSubmissionInput {
+  requestId: string;
+  value?: string;
+  cancelled?: boolean;
 }

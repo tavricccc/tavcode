@@ -170,6 +170,26 @@ export const api = {
       method: "POST",
       baseUrl,
     }),
+  organizeThread: (
+    id: string,
+    input: { action: "settle" | "unsettle" | "rename"; title?: string },
+    baseUrl?: string,
+  ) =>
+    requestJson<Thread>(`/api/threads/${encodeURIComponent(id)}/organize`, {
+      method: "POST",
+      body: JSON.stringify(input),
+      baseUrl,
+    }),
+  submitSecret: (
+    id: string,
+    input: { requestId: string; value?: string; cancelled?: boolean },
+    baseUrl?: string,
+  ) =>
+    requestJson<{ ok: boolean }>(`/api/threads/${encodeURIComponent(id)}/secret`, {
+      method: "POST",
+      body: JSON.stringify(input),
+      baseUrl,
+    }),
   approveTool: (id: string, input: ApprovalDecisionInput, baseUrl?: string) =>
     requestJson<{ ok: boolean }>(`/api/threads/${encodeURIComponent(id)}/approve`, {
       method: "POST",

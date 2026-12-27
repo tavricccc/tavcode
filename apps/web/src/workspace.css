@@ -1180,7 +1180,7 @@ kbd {
 }
 .m-top h1 {
   font-size: 24px;
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: -0.02em;
   color: var(--text);
 }
@@ -1907,6 +1907,112 @@ kbd {
   }
   .desk .controls button {
     min-height: 36px;
+  }
+
+  /* Unified mobile typography, weight hierarchy & 16px-friendly form scale */
+  .m-settings-detail {
+    font-size: 15px;
+    font-weight: 400;
+  }
+  .m-settings-detail h3,
+  .m-settings-detail h4 {
+    font-size: 13.5px !important;
+    font-weight: 600 !important;
+    color: var(--text-muted);
+    margin: 20px 6px 10px !important;
+    letter-spacing: 0.01em;
+  }
+  .m-settings-detail .general h3:first-child {
+    margin-top: 4px !important;
+  }
+  .m-settings-detail input[type="text"],
+  .m-settings-detail input[type="password"],
+  .m-settings-detail input[type="url"],
+  .m-settings-detail input:not([type]),
+  .bs-sheet input[type="text"],
+  .bs-sheet input[type="password"],
+  .bs-sheet input:not([type]) {
+    min-height: 44px !important;
+    height: auto !important;
+    padding: 10px 14px !important;
+    border-radius: 14px !important;
+    font-size: 16px !important;
+    font-weight: 400 !important;
+    line-height: 1.35 !important;
+  }
+  .m-settings-detail .md-select-field .md-select-trigger {
+    min-height: 42px;
+    padding: 0 14px;
+    font-size: 15px;
+    font-weight: 400;
+    border-radius: 14px;
+  }
+  .m-settings-detail button:not([data-slot="switch"]):not(.md-select-trigger):not(.w-7):not(.w-8) {
+    min-height: 40px;
+    font-size: 14px !important;
+    font-weight: 500 !important;
+  }
+  .m-settings-detail button.w-7,
+  .m-settings-detail button.w-8 {
+    width: 38px !important;
+    height: 38px !important;
+    min-height: 38px;
+    padding: 0 !important;
+  }
+  .m-settings-detail .setting-row {
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 14px 16px;
+    min-height: 60px;
+  }
+  .m-settings-detail .setting-row > div:first-child div:first-child {
+    font-size: 15px;
+    font-weight: 500;
+  }
+  .m-settings-detail .setting-row > div:first-child div:nth-child(2) {
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 1.45;
+  }
+  .m-settings-detail .provider-grid {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+  .m-settings-detail .provider-grid > div {
+    border-radius: 20px;
+    padding: 14px;
+  }
+  .m-settings-detail .provider-grid label:not(:has(label)) {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding: 8px 0;
+    min-height: 0;
+  }
+  .m-settings-detail .provider-grid label > span:first-child {
+    font-size: 14px !important;
+    font-weight: 500 !important;
+    color: var(--text-muted) !important;
+  }
+  .m-settings-detail .provider-grid label :is(input, select, .md-select) {
+    width: 100% !important;
+  }
+  .m-settings-detail .font-semibold,
+  .m-settings-detail .font-bold {
+    font-weight: 600 !important;
+  }
+  .m-settings-detail .text-\[11px\],
+  .m-settings-detail .text-\[11\.5px\] {
+    font-size: 13px !important;
+    line-height: 1.45 !important;
+  }
+  .m-settings-detail .text-\[12px\],
+  .m-settings-detail .text-\[12\.5px\] {
+    font-size: 13.5px !important;
+    line-height: 1.45 !important;
+  }
+  .m-settings-detail .text-\[13px\] {
+    font-size: 15px !important;
   }
 }
 

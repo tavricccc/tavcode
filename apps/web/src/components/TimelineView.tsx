@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  KeyRound,
   Maximize2,
   Minimize2,
   RefreshCw,
@@ -113,6 +114,107 @@ const ApprovalCard: React.FC<{ threadId: string; event: ThreadEvent }> = ({ thre
             拒絕
           </button>
         </div>
+      )}
+    </div>
+  );
+};
+
+const SecretRequestCard: React.FC<{
+  threadId: string;
+  event: ThreadEvent;
+  resolvedStatus?: string;
+}> = ({ threadId, event, resolvedStatus }) => {
+  const [value, setValue] = useState("");
+  const [busy, setBusy] = useState(false);
+  const p = event.payload;
+  const requestId = String(p.requestId ?? event.id);
+  const label = String(p.label ?? "請輸入密鑰");
+  const reason = p.reason ? String(p.reason) : "";
+  const delivery = p.delivery === "file" ? "file" : "value";
+  const resolved = Boolean(resolvedStatus);
+
+  const submit = async (cancelled: boolean) => {
+    setBusy(true);
+    try {
+      await appActions.submitSecret(threadId, {
+        requestId,
+        value: cancelled ? undefined : value,
+        cancelled,
+      });
+      setValue("");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      data-timeline-row-kind="secret"
+      className="my-2 rounded-2xl border p-3.5 text-[13px]"
+      style={{
+        background: "var(--surface-raised)",
+        borderColor: resolved ? "var(--border)" : "color-mix(in srgb, var(--accent) 45%, var(--border))",
+      }}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2 font-medium" style={{ color: "var(--text)" }}>
+          <KeyRound
+            className="h-4 w-4 shrink-0"
+            style={{ color: resolved ? "var(--text-muted)" : "var(--accent)" }}
+          />
+          <span className="truncate">{label}</span>
+        </div>
+        <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+          {resolved
+            ? resolvedStatus === "submitted"
+              ? "已安全提交"
+              : resolvedStatus === "timeout"
+                ? "已逾時"
+                : "已取消"
+            : delivery === "file"
+              ? "暫存檔傳遞 · 不留紀錄"
+              : "一次性傳遞 · 不留紀錄"}
+        </span>
+      </div>
+      {reason && (
+        <p className="mt-1.5 text-[12.5px]" style={{ color: "var(--text-muted)" }}>
+          {reason}
+        </p>
+      )}
+      {!resolved && (
+        <form
+          className="mt-3 flex flex-wrap items-center gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (value && !busy) void submit(false);
+          }}
+        >
+          <input
+            type="password"
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+            placeholder="輸入密鑰（不會寫入對話紀錄）"
+            className="h-9 min-w-[180px] flex-1 rounded-full px-3.5 text-[13px] outline-none"
+            style={{ background: "var(--muted)", color: "var(--text)" }}
+          />
+          <button
+            type="submit"
+            disabled={busy || !value}
+            className="h-9 rounded-full px-4 text-[13px] font-medium text-white disabled:opacity-50"
+            style={{ background: "var(--accent)" }}
+          >
+            送出
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void submit(true)}
+            className="h-9 rounded-full border px-3.5 text-[13px] font-medium disabled:opacity-50"
+            style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}
+          >
+            取消
+          </button>
+        </form>
       )}
     </div>
   );
@@ -358,9 +460,11 @@ function Tool({ event: e }: { event: ThreadEvent }) {
 const Message = React.memo(function Message({
   event: e,
   onZoomImage,
+  secretStatusById,
 }: {
   event: ThreadEvent;
   onZoomImage: (src: string, alt: string) => void;
+  secretStatusById: Map<string, string>;
 }) {
   const p = e.payload,
     text = String(p.content ?? p.text ?? p.message ?? "");
@@ -405,6 +509,14 @@ const Message = React.memo(function Message({
       return <HtmlRenderFrame event={e} />;
     case "approval_request":
       return <ApprovalCard threadId={e.threadId} event={e} />;
+    case "secret_request":
+      return (
+        <SecretRequestCard
+          threadId={e.threadId}
+          event={e}
+          resolvedStatus={secretStatusById.get(String(e.payload.requestId ?? e.id))}
+        />
+      );
     case "thinking_delta":
       return (
         <details>
@@ -466,6 +578,15 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
     ro.observe(el.firstElementChild!);
     return () => ro.disconnect();
   }, [threadId]);
+  const secretStatusById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const e of events) {
+      if (e.kind === "secret_resolved" && e.payload.requestId) {
+        map.set(String(e.payload.requestId), String(e.payload.status ?? "submitted"));
+      }
+    }
+    return map;
+  }, [events]);
   const groups = useMemo(() => {
     const result: ThreadEvent[][] = [];
     for (const e of events) {
@@ -499,12 +620,12 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
           {loading && !events.length && <p className="empty">載入中…</p>}
           {groups.map((g) =>
             g.length === 1 ? (
-              <Message event={g[0]} key={g[0].id} onZoomImage={openZoom} />
+              <Message event={g[0]} key={g[0].id} onZoomImage={openZoom} secretStatusById={secretStatusById} />
             ) : (
               <details className="tools" key={g[0].id}>
                 <summary>執行 {g.length} 項工具</summary>
                 {g.map((e) => (
-                  <Message event={e} key={e.id} onZoomImage={openZoom} />
+                  <Message event={e} key={e.id} onZoomImage={openZoom} secretStatusById={secretStatusById} />
                 ))}
               </details>
             ),

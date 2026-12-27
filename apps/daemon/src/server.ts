@@ -13,6 +13,7 @@ import {
   type CreateInstanceInput,
   type CreateThreadInput,
   type DriverKind,
+  type SecretSubmissionInput,
   type SendMessageInput,
   type ThreadStatus,
   type UpdateInstanceInput,
@@ -79,6 +80,7 @@ export class DaemonServer {
   private peerHealthTimer: NodeJS.Timeout | null = null;
   private usageRefreshTimer: NodeJS.Timeout | null = null;
   private autoCompactTimer: NodeJS.Timeout | null = null;
+  private schedulerTimer: NodeJS.Timeout | null = null;
 
   constructor(options: DaemonServerOptions = {}) {
     this.host =
@@ -190,6 +192,10 @@ export class DaemonServer {
         void this.sessions.checkAutoCompact().catch(() => {});
       }, 60_000);
       this.autoCompactTimer.unref();
+      this.schedulerTimer = setInterval(() => {
+        void this.sessions.runDueScheduledTasks().catch(() => {});
+      }, 15_000);
+      this.schedulerTimer.unref();
       this.peerHealthTimer = setInterval(() => {
         const stored = this.store.listPeers();
         if (stored.length === 0) return;
@@ -219,6 +225,10 @@ export class DaemonServer {
     if (this.autoCompactTimer) {
       clearInterval(this.autoCompactTimer);
       this.autoCompactTimer = null;
+    }
+    if (this.schedulerTimer) {
+      clearInterval(this.schedulerTimer);
+      this.schedulerTimer = null;
     }
     this.tracker.stop();
     await this.sessions.shutdownAll();
@@ -462,6 +472,36 @@ export class DaemonServer {
         return;
       }
       res.json({ ok: true });
+    });
+
+    this.app.post("/api/threads/:id/secret", (req, res) => {
+      const ok = this.sessions.submitSecret(String(req.params.id), req.body as SecretSubmissionInput);
+      if (!ok) {
+        res.status(404).json({ error: "Pending secret request not found" });
+        return;
+      }
+      res.json({ ok: true });
+    });
+
+    this.app.post("/api/threads/:id/organize", (req, res) => {
+      try {
+        const body = req.body as { action?: "settle" | "unsettle" | "rename"; title?: string };
+        if (!body?.action) {
+          res.status(400).json({ error: "action is required" });
+          return;
+        }
+        const updated = this.sessions.organizeThread(String(req.params.id), {
+          action: body.action,
+          title: body.title,
+        });
+        if (!updated) {
+          res.status(404).json({ error: "Thread not found" });
+          return;
+        }
+        res.json(updated);
+      } catch (err) {
+        this.sendError(res, err, 400);
+      }
     });
 
     // Git Diff & Safe Files Preview

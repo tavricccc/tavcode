@@ -45,6 +45,7 @@ export interface ThreadFilters {
   environmentId: string | "all";
   status: "all" | "active" | "waiting" | "error";
   includeSubagents: boolean;
+  showSettled: boolean;
 }
 
 export interface ToastNotice {
@@ -207,6 +208,7 @@ let state: StoreState = {
     environmentId: "all",
     status: "all",
     includeSubagents: false,
+    showSettled: false,
   },
 
   surfaceOpen: false,
@@ -978,6 +980,35 @@ export const appActions = {
       pushToast("已刪除對話", "success");
     } catch (err) {
       pushToast(err instanceof Error ? err.message : "刪除對話失敗", "error");
+    }
+  },
+
+  async organizeThread(
+    threadId: string,
+    input: { action: "settle" | "unsettle" | "rename"; title?: string },
+  ) {
+    const thread = state.threads.find((t) => t.id === threadId);
+    const baseUrl = getPeerBaseUrl(thread?.environmentId);
+    try {
+      const updated = await api.organizeThread(threadId, input, baseUrl);
+      upsertThread(updated);
+      if (input.action === "settle") pushToast("已結案收納", "success");
+      else if (input.action === "unsettle") pushToast("已重新開啟對話", "success");
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "更新對話狀態失敗", "error");
+    }
+  },
+
+  async submitSecret(
+    threadId: string,
+    input: { requestId: string; value?: string; cancelled?: boolean },
+  ) {
+    const thread = state.threads.find((t) => t.id === threadId);
+    const baseUrl = getPeerBaseUrl(thread?.environmentId);
+    try {
+      await api.submitSecret(threadId, input, baseUrl);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "提交密鑰失敗", "error");
     }
   },
 

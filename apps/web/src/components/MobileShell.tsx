@@ -101,6 +101,7 @@ const MobileThreadsHome: React.FC<{ onOpenThread: (t: Thread) => void }> = ({ on
     const q = filters.query.trim().toLowerCase();
     return threads.filter((t) => {
       if (!filters.includeSubagents && t.parentThreadId) return false;
+      if (!filters.showSettled && !q && t.settled) return false;
       if (filters.environmentId !== "all" && t.environmentId !== filters.environmentId) return false;
       if (filters.status === "active" && t.status !== "running" && t.status !== "waiting_subagent")
         return false;
@@ -183,6 +184,14 @@ const MobileThreadsHome: React.FC<{ onOpenThread: (t: Thread) => void }> = ({ on
           onClick={() => act.setFilters({ includeSubagents: !filters.includeSubagents })}
         >
           含子代理
+        </button>
+        <button
+          type="button"
+          className="m-chip-btn"
+          aria-pressed={filters.showSettled}
+          onClick={() => act.setFilters({ showSettled: !filters.showSettled })}
+        >
+          已結案
         </button>
       </div>
 

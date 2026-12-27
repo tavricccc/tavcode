@@ -1,9 +1,14 @@
 import { configure, sessionOptions } from "./options.js";
 import { extractContextUsage } from "./contextUsage.js";
+import { computeNextCronRun } from "../mcp/scheduler.js";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import type {
   ApprovalDecisionInput,
   CreateThreadInput,
+  SecretSubmissionInput,
   SendMessageInput,
   Thread,
   ThreadEvent,
@@ -16,8 +21,38 @@ import type { ProcessTracker } from "../processes/tracker.js";
 import type { RuntimeManager } from "../runtimes/manager.js";
 import { AcpClient, type AcpMcpServerConfig, type AcpPermissionRequest } from "./client.js";
 
-const THREAD_REFERENCE_INSTRUCTION =
-  "[System note: When a user mentions a thread ID matching `thr_...`, proactively call the `thread_read` tool on the `tavcode` MCP server to inspect its context before answering. You also have `html_preview` and `html_render` on the `tavcode` MCP server to preview and render charts, diagrams, or interactive HTML pages inline in the conversation, and you can embed local images via standard Markdown `![caption](/abs/path/to/image.png)`.]";
+function buildFirstTurnIntro(thread: Thread): string {
+  return `<runtime_info>tavcode · ${thread.providerInstanceName}/${thread.model} (${thread.thinkingLevel}) · cwd=${thread.worktreePath || thread.cwd}
+Deferred MCP tools (tool_search/tool_call): thread_read/list/search/send/organize(settle|unsettle|rename), html_preview/html_render, request_secret, schedule_task/list/cancel, mcp_server_update.
+Link files as [name:line](file:///abs/path); embed images as ![alt](/abs/path). Use thread_organize(settle) when a thread is finished or asked to settle.</runtime_info>`;
+}
+
+function buildTurnContextBlock(input: SendMessageInput, store: DaemonStore): string {
+  const parts: string[] = [];
+  const refMatches = Array.from(new Set(input.content.match(/\bthr_[a-zA-Z0-9]{6,}\b/g) ?? []));
+  for (const refId of refMatches) {
+    const ref = store.getThread(refId);
+    parts.push(
+      ref
+        ? `<thread id="${ref.id}" env="${ref.environmentId}" title="${ref.title.replace(/"/g, "'")}" />`
+        : `<thread id="${refId}" />`,
+    );
+  }
+  if (input.attachments?.length) {
+    for (const att of input.attachments) {
+      parts.push(`<attachment name="${att.name.replace(/"/g, "'")}" mime="${att.mimeType}" />`);
+    }
+  }
+  return parts.length ? `<tavcode_context>${parts.join("")}</tavcode_context>\n` : "";
+}
+
+interface PendingSecret {
+  requestId: string;
+  threadId: string;
+  delivery: "value" | "file";
+  timer: NodeJS.Timeout;
+  resolve: (res: { ok: boolean; delivery: "value" | "file"; value?: string; filePath?: string; status: string }) => void;
+}
 
 interface PendingPermission {
   requestId: string;
@@ -49,6 +84,7 @@ export interface SessionManagerEvents {
 
 export class SessionManager {
   private readonly sessions = new Map<string, ActiveSession>();
+  private readonly pendingSecrets = new Map<string, PendingSecret>();
   private readonly mcpTokens = new Map<string, string>(); // token -> threadId
   private mcpEndpointUrl = "http://127.0.0.1:4380/mcp";
 
@@ -251,7 +287,8 @@ export class SessionManager {
       attachments: input.attachments ?? [],
     });
 
-    const runningThread = this.store.updateThread(threadId, { status: "running", unread: false }) ?? thread;
+    const runningThread =
+      this.store.updateThread(threadId, { status: "running", unread: false, settled: false }) ?? thread;
     this.events.onThreadUpsert?.(runningThread);
     if (runningThread.parentThreadId) {
       const parent = this.store.recomputeSubagentCounts(runningThread.parentThreadId);
@@ -405,9 +442,9 @@ export class SessionManager {
         if (updated) this.events.onThreadUpsert?.(updated);
       }
 
-      const contentText = !session.firstPromptSent
-        ? `${THREAD_REFERENCE_INSTRUCTION}\n\n${input.content}`
-        : input.content;
+      const intro = !session.firstPromptSent ? `${buildFirstTurnIntro(thread)}\n\n` : "";
+      const ctxBlock = buildTurnContextBlock(input, this.store);
+      const contentText = `${intro}${ctxBlock}${input.content}`;
       session.firstPromptSent = true;
 
       const promptBlocks: Array<Record<string, unknown>> = [{ type: "text", text: contentText }];
@@ -551,6 +588,19 @@ export class SessionManager {
       await client.initialize();
       let raw: Record<string, unknown>;
 
+      const customMcp: AcpMcpServerConfig[] = this.store
+        .getCustomMcpServers()
+        .filter((s) => s.enabled !== false)
+        .map((s) => ({
+          name: s.name,
+          type: s.type,
+          url: s.url,
+          headers: s.headers,
+          command: s.command,
+          args: s.args,
+          env: s.env,
+        }));
+
       const mcpServers: AcpMcpServerConfig[] = [
         {
           name: "tavcode",
@@ -558,6 +608,7 @@ export class SessionManager {
           url: this.mcpEndpointUrl,
           headers: [{ name: "Authorization", value: `Bearer ${mcpToken}` }],
         },
+        ...customMcp,
       ];
 
       if (thread.acpSessionId) {
@@ -734,6 +785,113 @@ export class SessionManager {
       }
     }
     return "Finished";
+  }
+
+  organizeThread(
+    threadId: string,
+    input: { action: "settle" | "unsettle" | "rename"; title?: string },
+  ): Thread | null {
+    const existing = this.store.getThread(threadId);
+    if (!existing) return null;
+    const patch: Parameters<DaemonStore["updateThread"]>[1] = {};
+    if (input.action === "settle") patch.settled = true;
+    else if (input.action === "unsettle") patch.settled = false;
+    else if (input.action === "rename") {
+      const nextTitle = input.title?.trim();
+      if (!nextTitle) throw new Error("title is required for rename");
+      patch.title = nextTitle;
+    } else {
+      throw new Error(`Unknown organize action: ${String(input.action)}`);
+    }
+    const updated = this.store.updateThread(threadId, patch);
+    if (updated) {
+      this.events.onThreadUpsert?.(updated);
+      if (input.action === "settle" || input.action === "unsettle") {
+        this.emitEvent(threadId, "system_notice", {
+          message: input.action === "settle" ? "已結案收納此對話" : "已重新開啟此對話",
+        });
+      }
+    }
+    return updated;
+  }
+
+  requestSecret(
+    threadId: string,
+    opts: { label: string; reason?: string; delivery: "value" | "file"; timeoutMs: number },
+  ): Promise<{ ok: boolean; delivery: "value" | "file"; value?: string; filePath?: string; status: string }> {
+    const requestId = `sec_${crypto.randomBytes(6).toString("hex")}`;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (!this.pendingSecrets.delete(requestId)) return;
+        this.emitEvent(threadId, "secret_resolved", { requestId, status: "timeout" });
+        const active = this.sessions.get(threadId);
+        const restored = this.store.updateThread(threadId, { status: active?.running ? "running" : "idle" });
+        if (restored) this.events.onThreadUpsert?.(restored);
+        resolve({ ok: false, delivery: opts.delivery, status: "timeout" });
+      }, opts.timeoutMs);
+      timer.unref?.();
+
+      this.pendingSecrets.set(requestId, {
+        requestId,
+        threadId,
+        delivery: opts.delivery,
+        timer,
+        resolve,
+      });
+
+      this.emitEvent(threadId, "secret_request", {
+        requestId,
+        label: opts.label,
+        reason: opts.reason ?? "",
+        delivery: opts.delivery,
+      });
+      const updated = this.store.updateThread(threadId, { status: "needs_approval", unread: true });
+      if (updated) this.events.onThreadUpsert?.(updated);
+    });
+  }
+
+  submitSecret(threadId: string, input: SecretSubmissionInput): boolean {
+    const pending = this.pendingSecrets.get(input.requestId);
+    if (!pending || pending.threadId !== threadId) return false;
+    this.pendingSecrets.delete(input.requestId);
+    clearTimeout(pending.timer);
+
+    const active = this.sessions.get(threadId);
+    const restored = this.store.updateThread(threadId, { status: active?.running ? "running" : "idle" });
+    if (restored) this.events.onThreadUpsert?.(restored);
+
+    if (input.cancelled || !input.value) {
+      this.emitEvent(threadId, "secret_resolved", { requestId: input.requestId, status: "cancelled" });
+      pending.resolve({ ok: false, delivery: pending.delivery, status: "cancelled" });
+      return true;
+    }
+
+    this.emitEvent(threadId, "secret_resolved", { requestId: input.requestId, status: "submitted" });
+    if (pending.delivery === "file") {
+      const filePath = path.join(os.tmpdir(), `tavcode-secret-${input.requestId}.txt`);
+      fs.writeFileSync(filePath, input.value, { encoding: "utf8", mode: 0o600 });
+      pending.resolve({ ok: true, delivery: "file", filePath, status: "submitted" });
+    } else {
+      pending.resolve({ ok: true, delivery: "value", value: input.value, status: "submitted" });
+    }
+    return true;
+  }
+
+  async runDueScheduledTasks(nowDate = new Date()): Promise<string[]> {
+    const due = this.store.listDueScheduledTasks(nowDate.toISOString());
+    const triggered: string[] = [];
+    for (const task of due) {
+      const next = task.cron ? computeNextCronRun(task.cron, nowDate) : null;
+      this.store.markScheduledTaskRun(task.id, next ? next.toISOString() : null);
+      const thread = this.store.getThread(task.threadId);
+      if (!thread) continue;
+      triggered.push(task.id);
+      this.emitEvent(task.threadId, "system_notice", {
+        message: `排程任務觸發：${task.prompt.slice(0, 80)}`,
+      });
+      void this.sendMessage(task.threadId, { content: task.prompt, mode: "queue" }).catch(() => {});
+    }
+    return triggered;
   }
 
   emitCustomEvent(

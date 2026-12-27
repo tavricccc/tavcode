@@ -1,6 +1,8 @@
 import type { Thread } from "@tavcode/shared";
 import {
   Activity,
+  Archive,
+  ArchiveRestore,
   BarChart3,
   Bot,
   Copy,
@@ -61,6 +63,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
     const q = filters.query.trim().toLowerCase();
     return threads.filter((t) => {
       if (!filters.includeSubagents && t.parentThreadId) return false;
+      if (!filters.showSettled && !q && t.settled) return false;
       if (filters.environmentId !== "all" && t.environmentId !== filters.environmentId) return false;
       if (filters.status === "active" && t.status !== "running" && t.status !== "waiting_subagent")
         return false;
@@ -95,7 +98,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
   };
 
   const hasActiveFilter =
-    filters.environmentId !== "all" || filters.status !== "all" || filters.includeSubagents;
+    filters.environmentId !== "all" ||
+    filters.status !== "all" ||
+    filters.includeSubagents ||
+    filters.showSettled;
 
   const [, tick] = React.useState(0);
   React.useEffect(() => {
@@ -177,6 +183,14 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
                     onChange={(e) => appActions.setFilters({ includeSubagents: e.target.checked })}
                   />
                   包含子代理
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={filters.showSettled}
+                    onChange={(e) => appActions.setFilters({ showSettled: e.target.checked })}
+                  />
+                  顯示已結案
                 </label>
               </div>
             </>
@@ -265,6 +279,16 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
               className="popup fixed"
               style={{ top: contextMenu.y, left: contextMenu.x }}
             >
+              <button
+                onClick={() =>
+                  void appActions.organizeThread(contextMenu.thread.id, {
+                    action: contextMenu.thread.settled ? "unsettle" : "settle",
+                  })
+                }
+              >
+                {contextMenu.thread.settled ? <ArchiveRestore /> : <Archive />}
+                {contextMenu.thread.settled ? "取消結案" : "結案收納"}
+              </button>
               <button
                 onClick={() =>
                   void copyText(contextMenu.thread.id).then((ok) => {

@@ -1,5 +1,7 @@
 import type { Thread } from "@tavcode/shared";
 import {
+  Archive,
+  ArchiveRestore,
   ArrowLeft,
   Check,
   ChevronDown,
@@ -167,6 +169,15 @@ export function ChatPane({
           <span className="conn-indicator" title="重新連線中…" aria-label="重新連線中…">
             <WifiOff />
           </span>
+        )}
+        {t && (
+          <button
+            title={t.settled ? "取消結案" : "結案收納"}
+            aria-pressed={t.settled}
+            onClick={() => void act.organizeThread(t.id, { action: t.settled ? "unsettle" : "settle" })}
+          >
+            {t.settled ? <ArchiveRestore /> : <Archive />}
+          </button>
         )}
         {t && (
           <button

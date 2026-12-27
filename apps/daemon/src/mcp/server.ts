@@ -1,5 +1,5 @@
 import type { Request, Response } from "express";
-import type { RuntimeMode, ThinkingLevel, ThreadStatus } from "@tavcode/shared";
+import type { CustomMcpServerConfig, RuntimeMode, ThinkingLevel, ThreadStatus } from "@tavcode/shared";
 import type { SessionManager } from "../acp/sessionManager.js";
 import type { DaemonStore } from "../db/store.js";
 import type { GitService } from "../git/service.js";
@@ -8,6 +8,7 @@ import type { PeerManager } from "../peers/manager.js";
 import type { ProcessTracker } from "../processes/tracker.js";
 import type { UsageProbeService } from "../usage/probes.js";
 import { loadAndPrepareHtml, previewHtml } from "./htmlPreview.js";
+import { computeNextCronRun } from "./scheduler.js";
 
 interface JsonRpcRequest {
   jsonrpc?: string;
@@ -16,20 +17,97 @@ interface JsonRpcRequest {
   params?: Record<string, unknown>;
 }
 
-const MCP_TOOLS = [
+interface McpToolDef {
+  name: string;
+  description: string;
+  keywords?: string[];
+  inputSchema: Record<string, unknown>;
+}
+
+/**
+ * Eager core tools returned in `tools/list`. Kept intentionally compact to minimize per-turn prompt tokens.
+ * All other tools live in DEFERRED_MCP_TOOLS and are discovered via `tool_search` and invoked via `tool_call`.
+ */
+const EAGER_MCP_TOOLS: McpToolDef[] = [
   {
     name: "list_instances",
-    description:
-      "List configured provider instances with name, driver, enabled state, models, and latest cached usage limits.",
+    description: "List provider instances, models, and cached usage.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "delegate_task",
+    description: "Spawn a child subagent on a provider instance (isolation: shared|worktree).",
     inputSchema: {
       type: "object",
-      properties: {},
+      required: ["instance", "task"],
+      properties: {
+        instance: { type: "string" },
+        task: { type: "string" },
+        title: { type: "string" },
+        cwd: { type: "string" },
+        model: { type: "string" },
+        thinkingLevel: { type: "string", enum: ["low", "medium", "high", "xhigh", "max"] },
+        runtimeMode: {
+          type: "string",
+          enum: ["approval-required", "auto-accept-edits", "auto", "full-access"],
+        },
+        isolation: { type: "string", enum: ["shared", "worktree"] },
+        environment: { type: "string" },
+      },
       additionalProperties: false,
     },
   },
   {
+    name: "task_status",
+    description: "Read status and latest output of a child thread.",
+    inputSchema: {
+      type: "object",
+      required: ["threadId"],
+      properties: { threadId: { type: "string" } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "task_cancel",
+    description: "Stop a child thread and its process tree.",
+    inputSchema: {
+      type: "object",
+      required: ["threadId"],
+      properties: { threadId: { type: "string" } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "tool_search",
+    description:
+      "Find deferred tavcode tools by name/purpose: thread_* (read/list/search/send/organize/settle), html_preview, html_render, request_secret, schedule_* (task/list/cancel), mcp_server_update, register_background_process.",
+    inputSchema: {
+      type: "object",
+      required: ["query"],
+      properties: { query: { type: "string" } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "tool_call",
+    description: "Invoke any deferred tavcode tool by exact name (use tool_search first for schema).",
+    inputSchema: {
+      type: "object",
+      required: ["name"],
+      properties: {
+        name: { type: "string" },
+        arguments: { type: "object" },
+      },
+      additionalProperties: false,
+    },
+  },
+];
+
+const DEFERRED_MCP_TOOLS: McpToolDef[] = [
+  {
     name: "thread_list",
-    description: "List threads filtered by project, environment, or status.",
+    description: "List threads filtered by project, environment, status, or settled state.",
+    keywords: ["thread", "list", "settle", "archive"],
     inputSchema: {
       type: "object",
       properties: {
@@ -39,6 +117,7 @@ const MCP_TOOLS = [
           type: "string",
           enum: ["idle", "running", "waiting_subagent", "needs_approval", "error", "stopped"],
         },
+        includeSettled: { type: "boolean" },
         limit: { type: "number" },
       },
       additionalProperties: false,
@@ -47,7 +126,8 @@ const MCP_TOOLS = [
   {
     name: "thread_read",
     description:
-      "Read a thread by ID (e.g. thr_xxxxxxxx). Supports mode 'overview' (title, cwd, branch, changed files, subagent lineage, last turns) or 'range' (paginated events). Forwards automatically to a peer daemon when environmentId is remote.",
+      "Read a thread by ID (thr_...). mode: 'overview' or 'range' (paginated). Forwards to remote peer if environmentId is remote.",
+    keywords: ["thread", "read", "context", "history"],
     inputSchema: {
       type: "object",
       required: ["threadId"],
@@ -64,7 +144,8 @@ const MCP_TOOLS = [
   },
   {
     name: "thread_search",
-    description: "Keyword search inside a thread's persisted event history.",
+    description: "Keyword search inside a thread's persisted events.",
+    keywords: ["thread", "search", "grep"],
     inputSchema: {
       type: "object",
       required: ["threadId", "query"],
@@ -78,7 +159,8 @@ const MCP_TOOLS = [
   },
   {
     name: "thread_send",
-    description: "Send a prompt message to another thread or wake a finished subagent thread.",
+    description: "Send a prompt to another thread or wake a finished subagent.",
+    keywords: ["thread", "send", "message"],
     inputSchema: {
       type: "object",
       required: ["threadId", "message"],
@@ -91,65 +173,17 @@ const MCP_TOOLS = [
     },
   },
   {
-    name: "delegate_task",
+    name: "thread_organize",
     description:
-      "Spawn a child subagent thread on any named provider instance, model, thinking level, and isolation mode ('shared' or 'worktree'). Notifies the caller parent thread when done.",
+      "Organize a thread (defaults to current thread): settle (archive/done), unsettle (reopen), or rename.",
+    keywords: ["thread", "organize", "settle", "unsettle", "archive", "rename", "結案"],
     inputSchema: {
       type: "object",
-      required: ["instance", "task"],
+      required: ["action"],
       properties: {
-        instance: { type: "string", description: "Provider instance id or unique name slug." },
-        task: { type: "string" },
-        title: { type: "string" },
-        cwd: { type: "string" },
-        model: { type: "string" },
-        thinkingLevel: { type: "string", enum: ["low", "medium", "high", "xhigh", "max"] },
-        runtimeMode: {
-          type: "string",
-          enum: ["approval-required", "auto-accept-edits", "auto", "full-access"],
-        },
-        isolation: { type: "string", enum: ["shared", "worktree"] },
-        environment: { type: "string", description: "Optional remote peer environmentId or name." },
-      },
-      additionalProperties: false,
-    },
-  },
-  {
-    name: "task_status",
-    description: "Check the status, latest output, and diff stats of a delegated child thread.",
-    inputSchema: {
-      type: "object",
-      required: ["threadId"],
-      properties: {
-        threadId: { type: "string" },
-      },
-      additionalProperties: false,
-    },
-  },
-  {
-    name: "task_cancel",
-    description: "Stop and cancel a delegated child thread and its process tree.",
-    inputSchema: {
-      type: "object",
-      required: ["threadId"],
-      properties: {
-        threadId: { type: "string" },
-      },
-      additionalProperties: false,
-    },
-  },
-  {
-    name: "register_background_process",
-    description:
-      "Register an intentionally detached long-running background process (such as a dev server) so it is attributed and visible in the Processes panel.",
-    inputSchema: {
-      type: "object",
-      required: ["pid", "label"],
-      properties: {
-        pid: { type: "number" },
-        label: { type: "string" },
-        port: { type: "number" },
-        cwd: { type: "string" },
+        threadId: { type: "string", description: "Target thread ID; omits to target current thread." },
+        action: { type: "string", enum: ["settle", "unsettle", "rename"] },
+        title: { type: "string", description: "Required when action is 'rename'." },
       },
       additionalProperties: false,
     },
@@ -157,13 +191,14 @@ const MCP_TOOLS = [
   {
     name: "html_preview",
     description:
-      "Check self-contained HTML before calling html_render. Returns PNG screenshot, contentHeight, and console output. Inline <style> and <script>; local absolute image paths are automatically inlined as data URIs. Avoid vh/vb/vmax units; let content determine height.",
+      "Preview self-contained HTML before html_render. Returns PNG, contentHeight, console. Inline <style>/<script>; local image paths auto-inline. Avoid vh/vb/vmax.",
+    keywords: ["html", "preview", "chart", "visual", "render"],
     inputSchema: {
       type: "object",
       properties: {
-        path: { type: "string", description: "Absolute path to a full HTML document." },
-        html: { type: "string", description: "Self-contained HTML document." },
-        width: { type: "number", description: "CSS pixels, 240 to 1600. Default 728." },
+        path: { type: "string" },
+        html: { type: "string" },
+        width: { type: "number", description: "240..1600, default 728" },
         appearance: { type: "string", enum: ["light", "dark"] },
       },
       additionalProperties: false,
@@ -172,15 +207,127 @@ const MCP_TOOLS = [
   {
     name: "html_render",
     description:
-      "Show a finished HTML page (chart, diagram, mockup) inline in the current thread conversation. Frame fits content height and inherits live theme CSS variables (--background, --foreground, --muted, --card, --border, --primary, --accent, --destructive, --warning, --success, --chart-1..--chart-6, --radius, --font-sans, --font-mono).",
+      "Render finished HTML inline in the conversation. Inherits theme CSS vars (--background, --foreground, --muted, --card, --border, --primary, --accent, --chart-1..6, --font-sans, --font-mono).",
+    keywords: ["html", "render", "chart", "visual", "preview"],
     inputSchema: {
       type: "object",
       required: ["title", "height"],
       properties: {
-        path: { type: "string", description: "Absolute path to a full HTML document." },
-        html: { type: "string", description: "Self-contained HTML document." },
-        title: { type: "string", description: "Short title for the rendered preview." },
-        height: { type: "number", description: "Initial frame height in CSS pixels, 80 to 2000." },
+        path: { type: "string" },
+        html: { type: "string" },
+        title: { type: "string" },
+        height: { type: "number", description: "80..2000 px" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "request_secret",
+    description:
+      "Ask the user for a password, token, PIN, or sudo secret via a masked UI prompt (never stored in chat history). delivery='file' writes to a 0600 temp file and returns its path.",
+    keywords: ["secret", "password", "token", "sudo", "pin", "auth", "密鑰"],
+    inputSchema: {
+      type: "object",
+      required: ["label"],
+      properties: {
+        label: { type: "string", description: "Short prompt label, e.g. 'GitHub Token' or 'sudo password'." },
+        reason: { type: "string" },
+        delivery: { type: "string", enum: ["value", "file"], description: "Default 'value'." },
+        timeoutSeconds: { type: "number", description: "Wait timeout, default 300." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "schedule_task",
+    description:
+      "Schedule a one-shot (delaySeconds) or recurring (5-field cron) prompt that wakes this thread automatically.",
+    keywords: ["schedule", "cron", "timer", "remind", "排程"],
+    inputSchema: {
+      type: "object",
+      required: ["prompt"],
+      properties: {
+        prompt: { type: "string" },
+        delaySeconds: { type: "number", description: "One-shot delay in seconds." },
+        cron: { type: "string", description: "5-field cron expression, e.g. '0 9 * * *'." },
+        maxRuns: { type: "number", description: "Optional max trigger count for cron." },
+        threadId: { type: "string", description: "Defaults to current thread." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "schedule_list",
+    description: "List active scheduled tasks (optionally filtered by threadId).",
+    keywords: ["schedule", "list", "cron", "timer"],
+    inputSchema: {
+      type: "object",
+      properties: {
+        threadId: { type: "string" },
+        includeInactive: { type: "boolean" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "schedule_cancel",
+    description: "Cancel an active scheduled task by ID.",
+    keywords: ["schedule", "cancel", "delete", "cron", "timer"],
+    inputSchema: {
+      type: "object",
+      required: ["taskId"],
+      properties: { taskId: { type: "string" } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "mcp_server_update",
+    description:
+      "Manage shared MCP servers injected into tavcode agent sessions: action 'list', 'upsert', or 'remove'.",
+    keywords: ["mcp", "server", "plugin", "tool"],
+    inputSchema: {
+      type: "object",
+      required: ["action"],
+      properties: {
+        action: { type: "string", enum: ["list", "upsert", "remove"] },
+        name: { type: "string" },
+        type: { type: "string", enum: ["http", "sse", "stdio"] },
+        url: { type: "string" },
+        headers: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["name", "value"],
+            properties: { name: { type: "string" }, value: { type: "string" } },
+          },
+        },
+        command: { type: "string" },
+        args: { type: "array", items: { type: "string" } },
+        env: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["name", "value"],
+            properties: { name: { type: "string" }, value: { type: "string" } },
+          },
+        },
+        enabled: { type: "boolean" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "register_background_process",
+    description: "Register a detached background process (e.g. dev server) in the Processes panel.",
+    keywords: ["process", "background", "pid", "server"],
+    inputSchema: {
+      type: "object",
+      required: ["pid", "label"],
+      properties: {
+        pid: { type: "number" },
+        label: { type: "string" },
+        port: { type: "number" },
+        cwd: { type: "string" },
       },
       additionalProperties: false,
     },
@@ -294,7 +441,13 @@ export class McpServer {
     }
 
     if (method === "tools/list") {
-      return { tools: MCP_TOOLS };
+      return {
+        tools: EAGER_MCP_TOOLS.map(({ name, description, inputSchema }) => ({
+          name,
+          description,
+          inputSchema,
+        })),
+      };
     }
 
     if (method === "tools/call") {
@@ -313,6 +466,16 @@ export class McpServer {
   ): Promise<unknown> {
     try {
       switch (name) {
+        case "tool_search":
+          return this.handleToolSearch(args);
+        case "tool_call": {
+          const targetName = String(args.name ?? "").trim();
+          if (!targetName || targetName === "tool_call") {
+            return toolResult({ error: "Valid target tool name is required" }, true);
+          }
+          const targetArgs = (args.arguments as Record<string, unknown> | undefined) ?? {};
+          return await this.callTool(targetName, targetArgs, callerThreadId);
+        }
         case "list_instances":
           return this.handleListInstances();
         case "thread_list":
@@ -323,6 +486,8 @@ export class McpServer {
           return this.handleThreadSearch(args);
         case "thread_send":
           return await this.handleThreadSend(args);
+        case "thread_organize":
+          return this.handleThreadOrganize(args, callerThreadId);
         case "delegate_task":
           return await this.handleDelegateTask(args, callerThreadId);
         case "task_status":
@@ -335,12 +500,35 @@ export class McpServer {
           return await this.handleHtmlPreview(args);
         case "html_render":
           return this.handleHtmlRender(args, callerThreadId);
+        case "request_secret":
+          return await this.handleRequestSecret(args, callerThreadId);
+        case "schedule_task":
+          return this.handleScheduleTask(args, callerThreadId);
+        case "schedule_list":
+          return this.handleScheduleList(args, callerThreadId);
+        case "schedule_cancel":
+          return this.handleScheduleCancel(args);
+        case "mcp_server_update":
+          return this.handleMcpServerUpdate(args);
         default:
           return toolResult({ error: `Unknown tool: ${name}` }, true);
       }
     } catch (err) {
       return toolResult({ error: err instanceof Error ? err.message : String(err) }, true);
     }
+  }
+
+  private handleToolSearch(args: Record<string, unknown>) {
+    const q = String(args.query ?? "").trim().toLowerCase();
+    const terms = q.split(/\s+/).filter(Boolean);
+    const matches = DEFERRED_MCP_TOOLS.filter((tool) => {
+      if (!terms.length) return true;
+      const hay = `${tool.name} ${tool.description} ${(tool.keywords ?? []).join(" ")}`.toLowerCase();
+      return terms.some((t) => hay.includes(t));
+    });
+    return toolResult({
+      tools: matches.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
+    });
   }
 
   private handleListInstances() {
@@ -361,17 +549,21 @@ export class McpServer {
   }
 
   private handleThreadList(args: Record<string, unknown>) {
-    const threads = this.store.listThreads({
-      projectId: typeof args.projectId === "string" ? args.projectId : undefined,
-      environmentId: typeof args.environmentId === "string" ? args.environmentId : undefined,
-      status: typeof args.status === "string" ? (args.status as ThreadStatus) : undefined,
-      limit: typeof args.limit === "number" ? args.limit : 50,
-    });
+    const includeSettled = Boolean(args.includeSettled);
+    const threads = this.store
+      .listThreads({
+        projectId: typeof args.projectId === "string" ? args.projectId : undefined,
+        environmentId: typeof args.environmentId === "string" ? args.environmentId : undefined,
+        status: typeof args.status === "string" ? (args.status as ThreadStatus) : undefined,
+        limit: typeof args.limit === "number" ? args.limit : 50,
+      })
+      .filter((t) => includeSettled || !t.settled);
     return toolResult({
       threads: threads.map((t) => ({
         id: t.id,
         title: t.title,
         status: t.status,
+        settled: t.settled,
         environmentId: t.environmentId,
         environmentName: t.environmentName,
         projectId: t.projectId,
@@ -667,5 +859,143 @@ export class McpServer {
       html,
     });
     return toolResult({ ok: true, eventId: event.id, threadId: callerThreadId, title, height });
+  }
+
+  private handleThreadOrganize(args: Record<string, unknown>, callerThreadId: string | null) {
+    const action = String(args.action ?? "").trim();
+    const threadId =
+      typeof args.threadId === "string" && args.threadId.trim()
+        ? args.threadId.trim()
+        : callerThreadId;
+    if (!threadId) throw new Error("threadId is required");
+
+    const updated = this.sessions.organizeThread(threadId, {
+      action: action as "settle" | "unsettle" | "rename",
+      title: typeof args.title === "string" ? args.title : undefined,
+    });
+    if (!updated) return toolResult({ error: `Thread "${threadId}" not found` }, true);
+    return toolResult({
+      ok: true,
+      threadId: updated.id,
+      title: updated.title,
+      settled: updated.settled,
+    });
+  }
+
+  private async handleRequestSecret(args: Record<string, unknown>, callerThreadId: string | null) {
+    if (!callerThreadId) {
+      throw new Error("request_secret must be called from an active thread session");
+    }
+    const label = String(args.label ?? "").trim();
+    if (!label) throw new Error("label is required");
+    const reason = typeof args.reason === "string" ? args.reason.trim() : undefined;
+    const delivery = args.delivery === "file" ? "file" : "value";
+    const timeoutMs = Math.max(15, Math.min(900, Number(args.timeoutSeconds ?? 300))) * 1000;
+    const res = await this.sessions.requestSecret(callerThreadId, {
+      label,
+      reason,
+      delivery,
+      timeoutMs,
+    });
+    return toolResult(res);
+  }
+
+  private handleScheduleTask(args: Record<string, unknown>, callerThreadId: string | null) {
+    const threadId =
+      typeof args.threadId === "string" && args.threadId.trim()
+        ? args.threadId.trim()
+        : callerThreadId;
+    if (!threadId) throw new Error("threadId is required");
+    const prompt = String(args.prompt ?? "").trim();
+    if (!prompt) throw new Error("prompt is required");
+
+    const delaySeconds =
+      typeof args.delaySeconds === "number" && Number.isFinite(args.delaySeconds)
+        ? args.delaySeconds
+        : undefined;
+    const cron = typeof args.cron === "string" && args.cron.trim() ? args.cron.trim() : undefined;
+    if (delaySeconds !== undefined && cron) {
+      throw new Error("Specify either delaySeconds or cron, not both");
+    }
+    if (delaySeconds === undefined && !cron) {
+      throw new Error("Either delaySeconds or cron is required");
+    }
+
+    let runAt: string;
+    if (cron) {
+      const next = computeNextCronRun(cron);
+      if (!next) throw new Error(`Invalid 5-field cron expression: ${cron}`);
+      runAt = next.toISOString();
+    } else {
+      const clamped = Math.max(5, Math.min(30 * 86400, delaySeconds!));
+      runAt = new Date(Date.now() + clamped * 1000).toISOString();
+    }
+
+    const maxRuns =
+      typeof args.maxRuns === "number" && Number.isInteger(args.maxRuns) && args.maxRuns > 0
+        ? args.maxRuns
+        : cron
+          ? null
+          : 1;
+
+    const task = this.store.createScheduledTask({
+      threadId,
+      prompt,
+      runAt,
+      cron: cron ?? null,
+      maxRuns,
+    });
+    return toolResult({ ok: true, task });
+  }
+
+  private handleScheduleList(args: Record<string, unknown>, callerThreadId: string | null) {
+    const threadId =
+      typeof args.threadId === "string" && args.threadId.trim()
+        ? args.threadId.trim()
+        : callerThreadId ?? undefined;
+    const tasks = this.store.listScheduledTasks(threadId, !args.includeInactive);
+    return toolResult({ tasks });
+  }
+
+  private handleScheduleCancel(args: Record<string, unknown>) {
+    const taskId = String(args.taskId ?? "").trim();
+    if (!taskId) throw new Error("taskId is required");
+    const ok = this.store.cancelScheduledTask(taskId);
+    return toolResult({ ok, taskId });
+  }
+
+  private handleMcpServerUpdate(args: Record<string, unknown>) {
+    const action = String(args.action ?? "").trim();
+    if (action === "list") {
+      return toolResult({ servers: this.store.getCustomMcpServers() });
+    }
+    const name = String(args.name ?? "").trim();
+    if (!name) throw new Error("name is required");
+    if (action === "remove") {
+      const servers = this.store.removeCustomMcpServer(name);
+      return toolResult({ ok: true, removed: name, servers });
+    }
+    if (action === "upsert") {
+      const type = args.type === "sse" || args.type === "stdio" ? args.type : "http";
+      const cfg: CustomMcpServerConfig = {
+        name,
+        type,
+        url: typeof args.url === "string" ? args.url.trim() : undefined,
+        headers: Array.isArray(args.headers) ? (args.headers as Array<{ name: string; value: string }>) : undefined,
+        command: typeof args.command === "string" ? args.command.trim() : undefined,
+        args: Array.isArray(args.args) ? args.args.map(String) : undefined,
+        env: Array.isArray(args.env) ? (args.env as Array<{ name: string; value: string }>) : undefined,
+        enabled: args.enabled !== false,
+      };
+      if ((type === "http" || type === "sse") && !cfg.url) {
+        throw new Error("url is required for http/sse MCP server");
+      }
+      if (type === "stdio" && !cfg.command) {
+        throw new Error("command is required for stdio MCP server");
+      }
+      const servers = this.store.upsertCustomMcpServer(cfg);
+      return toolResult({ ok: true, server: cfg, servers });
+    }
+    throw new Error(`Unsupported action: ${action}`);
   }
 }

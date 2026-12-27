@@ -8,6 +8,7 @@ import {
   normalizeInstanceName,
   type AppSettings,
   type ConfigMode,
+  type CustomMcpServerConfig,
   type DriverKind,
   type EnvironmentPeer,
   type Project,
@@ -15,6 +16,7 @@ import {
   type ProviderModelInfo,
   type ProviderUsageSnapshot,
   type RuntimeMode,
+  type ScheduledTaskRecord,
   type ThinkingLevel,
   type Thread,
   type ThreadEvent,
@@ -159,6 +161,7 @@ export class DaemonStore {
         runtime_mode TEXT NOT NULL,
         acp_session_id TEXT,
         status TEXT NOT NULL DEFAULT 'idle',
+        settled INTEGER NOT NULL DEFAULT 0,
         unread INTEGER NOT NULL DEFAULT 0,
         diff_added INTEGER NOT NULL DEFAULT 0,
         diff_removed INTEGER NOT NULL DEFAULT 0,
@@ -241,7 +244,30 @@ export class DaemonStore {
         value_json TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS scheduled_tasks (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        run_at TEXT NOT NULL,
+        cron TEXT,
+        max_runs INTEGER,
+        runs INTEGER NOT NULL DEFAULT 0,
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        last_run_at TEXT,
+        FOREIGN KEY (thread_id) REFERENCES threads(id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_scheduled_active_run ON scheduled_tasks(active, run_at);
     `);
+
+    // Safe migration for existing databases created before settled column existed
+    try {
+      this.db.exec("ALTER TABLE threads ADD COLUMN settled INTEGER NOT NULL DEFAULT 0;");
+    } catch {
+      // column already exists
+    }
   }
 
   private ensureDefaults(): void {
@@ -374,6 +400,123 @@ export class DaemonStore {
     const { hasTunnelToken: _ignored, tunnelToken: _tok, ...rest } = patch;
     this.setKv("appSettings", { ...current, ...rest });
     return this.getAppSettings();
+  }
+
+  // -------------------- Custom MCP Servers --------------------
+
+  getCustomMcpServers(): CustomMcpServerConfig[] {
+    return this.getKv<CustomMcpServerConfig[]>("customMcpServers", []);
+  }
+
+  upsertCustomMcpServer(server: CustomMcpServerConfig): CustomMcpServerConfig[] {
+    const name = server.name.trim();
+    if (!name || name === "tavcode") {
+      throw new Error("Invalid MCP server name");
+    }
+    const list = this.getCustomMcpServers().filter((s) => s.name !== name);
+    list.push({ ...server, name, enabled: server.enabled !== false });
+    this.setKv("customMcpServers", list);
+    return list;
+  }
+
+  removeCustomMcpServer(name: string): CustomMcpServerConfig[] {
+    const list = this.getCustomMcpServers().filter((s) => s.name !== name.trim());
+    this.setKv("customMcpServers", list);
+    return list;
+  }
+
+  // -------------------- Scheduled Tasks --------------------
+
+  createScheduledTask(input: {
+    threadId: string;
+    prompt: string;
+    runAt: string;
+    cron?: string | null;
+    maxRuns?: number | null;
+  }): ScheduledTaskRecord {
+    const id = `sch_${crypto.randomBytes(5).toString("hex")}`;
+    const createdAt = nowIso();
+    this.db
+      .prepare(
+        `INSERT INTO scheduled_tasks (id, thread_id, prompt, run_at, cron, max_runs, runs, active, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 0, 1, ?)`,
+      )
+      .run(
+        id,
+        input.threadId,
+        input.prompt,
+        input.runAt,
+        input.cron ?? null,
+        input.maxRuns ?? null,
+        createdAt,
+      );
+    return this.getScheduledTask(id)!;
+  }
+
+  getScheduledTask(id: string): ScheduledTaskRecord | null {
+    const row = this.db.prepare("SELECT * FROM scheduled_tasks WHERE id = ?").get(id) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? this.mapScheduledTask(row) : null;
+  }
+
+  listScheduledTasks(threadId?: string, activeOnly = true): ScheduledTaskRecord[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (threadId) {
+      clauses.push("thread_id = ?");
+      params.push(threadId);
+    }
+    if (activeOnly) {
+      clauses.push("active = 1");
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+    const rows = this.db
+      .prepare(`SELECT * FROM scheduled_tasks ${where} ORDER BY run_at ASC`)
+      .all(...params) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapScheduledTask(r));
+  }
+
+  listDueScheduledTasks(nowIsoStr = nowIso()): ScheduledTaskRecord[] {
+    const rows = this.db
+      .prepare("SELECT * FROM scheduled_tasks WHERE active = 1 AND run_at <= ? ORDER BY run_at ASC")
+      .all(nowIsoStr) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapScheduledTask(r));
+  }
+
+  markScheduledTaskRun(id: string, nextRunAt: string | null): ScheduledTaskRecord | null {
+    const existing = this.getScheduledTask(id);
+    if (!existing) return null;
+    const runs = existing.runs + 1;
+    const exhausted = existing.maxRuns !== null && existing.maxRuns !== undefined && runs >= existing.maxRuns;
+    const active = !exhausted && Boolean(nextRunAt);
+    const ts = nowIso();
+    this.db
+      .prepare(
+        `UPDATE scheduled_tasks SET runs = ?, last_run_at = ?, run_at = ?, active = ? WHERE id = ?`,
+      )
+      .run(runs, ts, nextRunAt ?? existing.runAt, active ? 1 : 0, id);
+    return this.getScheduledTask(id);
+  }
+
+  cancelScheduledTask(id: string): boolean {
+    const res = this.db.prepare("UPDATE scheduled_tasks SET active = 0 WHERE id = ? AND active = 1").run(id);
+    return res.changes > 0;
+  }
+
+  private mapScheduledTask(row: Record<string, unknown>): ScheduledTaskRecord {
+    return {
+      id: String(row.id),
+      threadId: String(row.thread_id),
+      prompt: String(row.prompt),
+      runAt: String(row.run_at),
+      cron: row.cron ? String(row.cron) : null,
+      maxRuns: row.max_runs === null || row.max_runs === undefined ? null : Number(row.max_runs),
+      runs: Number(row.runs || 0),
+      active: Boolean(row.active),
+      createdAt: String(row.created_at),
+      lastRunAt: row.last_run_at ? String(row.last_run_at) : null,
+    };
   }
 
   // -------------------- Projects --------------------
@@ -781,6 +924,7 @@ export class DaemonStore {
       runtimeMode: RuntimeMode;
       acpSessionId: string | null;
       status: ThreadStatus;
+      settled: boolean;
       unread: boolean;
       diffAdded: number;
       diffRemoved: number;
@@ -810,6 +954,7 @@ export class DaemonStore {
           runtime_mode = ?,
           acp_session_id = ?,
           status = ?,
+          settled = ?,
           unread = ?,
           diff_added = ?,
           diff_removed = ?,
@@ -834,6 +979,7 @@ export class DaemonStore {
         patch.runtimeMode ?? existing.runtimeMode,
         patch.acpSessionId === undefined ? existing.acpSessionId : patch.acpSessionId,
         patch.status ?? existing.status,
+        (patch.settled ?? existing.settled) ? 1 : 0,
         (patch.unread ?? existing.unread) ? 1 : 0,
         patch.diffAdded ?? existing.diffAdded,
         patch.diffRemoved ?? existing.diffRemoved,
@@ -901,6 +1047,7 @@ export class DaemonStore {
       runtimeMode: String(row.runtime_mode) as RuntimeMode,
       acpSessionId: row.acp_session_id ? String(row.acp_session_id) : null,
       status: String(row.status) as ThreadStatus,
+      settled: Boolean(row.settled),
       unread: Boolean(row.unread),
       diffAdded: Number(row.diff_added || 0),
       diffRemoved: Number(row.diff_removed || 0),
