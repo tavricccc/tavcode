@@ -1,6 +1,7 @@
 import type { Thread } from "@tavcode/shared";
 import {
   ArrowLeft,
+  Check,
   ChevronDown,
   CircleDashed,
   Copy,
@@ -11,10 +12,13 @@ import {
   PanelRight,
   Server,
   SquareMenu,
+  WifiOff,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { copyText } from "../lib/format";
+import { useIsMobile } from "../lib/useIsMobile";
 import { appActions as act, useAppStore } from "../store/useAppStore";
+import { BottomSheet } from "./BottomSheet";
 import { Composer } from "./Composer";
 import { ContextCard } from "./ContextCard";
 import { FolderBrowserModal } from "./FolderBrowserModal";
@@ -60,6 +64,7 @@ export function ChatPane({
     error,
   } = useAppStore();
   const pane = useRef<HTMLElement>(null);
+  const isMobile = useIsMobile();
   const [room, resize] = useState(false),
     [floating, show] = useState(false);
   useEffect(() => {
@@ -158,7 +163,11 @@ export function ChatPane({
           <span>新對話</span>
         )}
         <i className="grow" />
-        {connectionState === "disconnected" && <small>重新連線中…</small>}
+        {connectionState === "disconnected" && (
+          <span className="conn-indicator" title="重新連線中…" aria-label="重新連線中…">
+            <WifiOff />
+          </span>
+        )}
         {t && (
           <button
             title="對話資訊"
@@ -192,8 +201,17 @@ export function ChatPane({
               <Reply thread={t} />
             </div>
           </div>
-          {visible && !room && <div className="absolute inset-0 z-[3]" onClick={() => show(false)} />}
-          {visible && <ContextCard thread={t} />}
+          {visible && !isMobile && !room && (
+            <div className="absolute inset-0 z-[3]" onClick={() => show(false)} />
+          )}
+          {visible &&
+            (isMobile ? (
+              <BottomSheet title="對話資訊" zIndex={110} onClose={() => show(false)}>
+                <ContextCard thread={t} onClose={() => show(false)} />
+              </BottomSheet>
+            ) : (
+              <ContextCard thread={t} />
+            ))}
         </div>
       ) : (
         <div className="new-chat">
@@ -214,22 +232,24 @@ export function ChatPane({
               )
             }
           />
-          <div className="cwd">
-            <div className="cwd-env">
-              <Server />
-              {envOptions.length > 1 ? (
-                <MdSelect
-                  ariaLabel="執行裝置"
-                  placement="top"
-                  align="left"
-                  value={effectiveEnvId}
-                  options={envOptions.map((env) => ({ value: env.id, label: env.name }))}
-                  onChange={setTargetEnvId}
-                />
-              ) : (
-                <span className="truncate text-[13px]">{effectiveEnvName}</span>
-              )}
-            </div>
+          <div className={isMobile ? "cwd cwd-mobile" : "cwd"}>
+            {(!isMobile || envOptions.length > 1) && (
+              <div className="cwd-env">
+                <Server />
+                {envOptions.length > 1 ? (
+                  <MdSelect
+                    ariaLabel="執行裝置"
+                    placement="top"
+                    align="left"
+                    value={effectiveEnvId}
+                    options={envOptions.map((env) => ({ value: env.id, label: env.name }))}
+                    onChange={setTargetEnvId}
+                  />
+                ) : (
+                  <span className="truncate text-[13px]">{effectiveEnvName}</span>
+                )}
+              </div>
+            )}
 
             <div className="cwd-picker">
               <button
@@ -245,59 +265,106 @@ export function ChatPane({
                 <ChevronDown />
               </button>
 
-              {projectMenuOpen && (
-                <>
-                  <div className="fixed inset-0 z-20" onClick={() => setProjectMenuOpen(false)} />
-                  <div data-slot="popover-popup" className="popup cwd-menu">
-                    <div className="cwd-menu-label">專案清單</div>
-                    {projectChoices.map((p) => (
+              {projectMenuOpen &&
+                (isMobile ? (
+                  <BottomSheet
+                    title="選擇專案"
+                    subtitle={effectiveEnvName}
+                    zIndex={115}
+                    onClose={() => setProjectMenuOpen(false)}
+                  >
+                    <div className="bs-options">
+                      {projectChoices.map((p) => {
+                        const selected = p.path === newThreadCwd;
+                        return (
+                          <button
+                            key={p.path}
+                            type="button"
+                            className="bs-option bs-option-two-line"
+                            aria-pressed={selected}
+                            onClick={() => {
+                              act.setNewThreadCwd(p.path);
+                              setProjectMenuOpen(false);
+                            }}
+                          >
+                            <Folder className="shrink-0 opacity-70" />
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate font-medium">{p.name}</div>
+                              <div className="truncate font-mono text-[11.5px] opacity-60">{p.path}</div>
+                            </div>
+                            {selected && <Check className="ml-auto shrink-0" />}
+                          </button>
+                        );
+                      })}
                       <button
-                        key={p.path}
                         type="button"
-                        aria-pressed={p.path === newThreadCwd}
-                        title={p.path}
+                        className="bs-option bs-option-accent"
                         onClick={() => {
-                          act.setNewThreadCwd(p.path);
                           setProjectMenuOpen(false);
+                          setFolderBrowserOpen(true);
                         }}
                       >
-                        <Folder />
-                        <span className="truncate">{p.name}</span>
-                        <small className="ml-auto truncate opacity-60">{p.path}</small>
+                        <FolderOpen className="shrink-0" />
+                        <span>瀏覽其他資料夾…</span>
                       </button>
-                    ))}
-                    <button
-                      type="button"
-                      className="cwd-browse-action"
-                      onClick={() => {
-                        setProjectMenuOpen(false);
-                        setFolderBrowserOpen(true);
-                      }}
-                    >
-                      <FolderOpen />
-                      瀏覽其他資料夾…
-                    </button>
-                  </div>
-                </>
-              )}
+                    </div>
+                  </BottomSheet>
+                ) : (
+                  <>
+                    <div className="fixed inset-0 z-20" onClick={() => setProjectMenuOpen(false)} />
+                    <div data-slot="popover-popup" className="popup cwd-menu">
+                      <div className="cwd-menu-label">專案清單</div>
+                      {projectChoices.map((p) => (
+                        <button
+                          key={p.path}
+                          type="button"
+                          aria-pressed={p.path === newThreadCwd}
+                          title={p.path}
+                          onClick={() => {
+                            act.setNewThreadCwd(p.path);
+                            setProjectMenuOpen(false);
+                          }}
+                        >
+                          <Folder />
+                          <span className="truncate">{p.name}</span>
+                          <small className="ml-auto truncate opacity-60">{p.path}</small>
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        className="cwd-browse-action"
+                        onClick={() => {
+                          setProjectMenuOpen(false);
+                          setFolderBrowserOpen(true);
+                        }}
+                      >
+                        <FolderOpen />
+                        瀏覽其他資料夾…
+                      </button>
+                    </div>
+                  </>
+                ))}
             </div>
 
-            <button
-              type="button"
-              title="瀏覽資料夾"
-              onClick={() => setFolderBrowserOpen(true)}
-            >
-              <FolderOpen />
-            </button>
+            {!isMobile && (
+              <button
+                type="button"
+                title="瀏覽資料夾"
+                onClick={() => setFolderBrowserOpen(true)}
+              >
+                <FolderOpen />
+              </button>
+            )}
 
             <button
               type="button"
+              className="cwd-worktree-btn"
               aria-pressed={worktree}
               title="自動建立獨立的 Git Worktree"
               onClick={() => setWorktree(!worktree)}
             >
               <GitBranch />
-              新 Worktree
+              {isMobile ? "Worktree" : "新 Worktree"}
             </button>
           </div>
 

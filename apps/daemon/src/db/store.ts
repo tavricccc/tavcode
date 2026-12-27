@@ -349,6 +349,7 @@ export class DaemonStore {
       notificationsEnabled: true,
       onlyNotifyWhenNeedsYou: false,
       defaultEditor: "code",
+      autoCompactIdleMinutes: 45,
       tunnelEnabled: false,
       tunnelHostname: "",
       hasTunnelToken: false,

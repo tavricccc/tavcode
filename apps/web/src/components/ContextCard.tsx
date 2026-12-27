@@ -3,7 +3,7 @@ import { Bot, ChevronRight, Code, FileDiff, Folder, GitBranch, Server } from "lu
 import { formatCompactCount as count, editorDisplayName } from "../lib/format";
 import { appActions as act, useAppStore } from "../store/useAppStore";
 import { DriverIcon } from "./ProviderIcons";
-export function ContextCard({ thread: t }: { thread: Thread }) {
+export function ContextCard({ thread: t, onClose }: { thread: Thread; onClose?: () => void }) {
   const { threads, usage, settings, localEnvironment } = useAppStore();
   const children = threads.filter((x) => x.parentThreadId === t.id);
   const windows = usage.find(
@@ -13,9 +13,15 @@ export function ContextCard({ thread: t }: { thread: Thread }) {
   const desktop = localEnvironment?.id === t.environmentId ? window.tavcodeDesktop : null;
   const fail = (e: Error) => act.toast(e.message, "error");
   return (
-    <aside data-thread-details-card="" className="context">
+    <aside data-thread-details-card="" className={`context ${onClose ? "context-in-sheet" : ""}`}>
       <section>
-        <button onClick={() => act.openSurface("files")} title={dir}>
+        <button
+          onClick={() => {
+            onClose?.();
+            act.openSurface("files");
+          }}
+          title={dir}
+        >
           <Server />
           {t.environmentName}
           <Folder className="ml-auto" />
@@ -42,7 +48,12 @@ export function ContextCard({ thread: t }: { thread: Thread }) {
             <GitBranch />
             <span className="truncate">{t.branch}</span>
           </div>
-          <button onClick={() => act.openSurface("diff")}>
+          <button
+            onClick={() => {
+              onClose?.();
+              act.openSurface("diff");
+            }}
+          >
             <FileDiff />
             變更<span className="ml-auto plus">+{count(t.diffAdded)}</span>
             <span className="minus">−{count(t.diffRemoved)}</span>
@@ -51,7 +62,12 @@ export function ContextCard({ thread: t }: { thread: Thread }) {
       )}
       {children.length > 0 && (
         <section>
-          <button onClick={() => act.openSurface("subagents")}>
+          <button
+            onClick={() => {
+              onClose?.();
+              act.openSurface("subagents");
+            }}
+          >
             <Bot />
             子代理 · {children.length}
             <ChevronRight className="ml-auto" />
@@ -60,7 +76,13 @@ export function ContextCard({ thread: t }: { thread: Thread }) {
             .filter((x) => x.status === "running")
             .slice(0, 3)
             .map((x) => (
-              <button key={x.id} onClick={() => act.openSubagentTab(x)}>
+              <button
+                key={x.id}
+                onClick={() => {
+                  onClose?.();
+                  act.openSubagentTab(x);
+                }}
+              >
                 <DriverIcon driver={x.providerDriver} />
                 <span className="truncate">{x.title}</span>
               </button>
@@ -68,7 +90,12 @@ export function ContextCard({ thread: t }: { thread: Thread }) {
         </section>
       )}
       <section>
-        <button onClick={act.openUsage}>
+        <button
+          onClick={() => {
+            onClose?.();
+            act.openUsage();
+          }}
+        >
           <DriverIcon driver={t.providerDriver} />
           {t.providerInstanceName}
           <ChevronRight className="ml-auto" />
@@ -78,7 +105,10 @@ export function ContextCard({ thread: t }: { thread: Thread }) {
             {windows.map((x) => (
               <button
                 title={x.label}
-                onClick={act.openUsage}
+                onClick={() => {
+                  onClose?.();
+                  act.openUsage();
+                }}
                 key={x.id}
                 style={{
                   background:

@@ -56,6 +56,34 @@ export const GeneralSection: React.FC = () => {
         </RowField>
       </div>
 
+      <h3>上下文與快取</h3>
+      <div>
+        <RowField
+          label="快取過期前自動壓縮"
+          description="對話閒置達指定分鐘數時自動送出 /compact，避免快取過期重算"
+        >
+          <MdSelect
+            ariaLabel="快取過期前自動壓縮"
+            className="md-select-field"
+            value={String(settings.autoCompactIdleMinutes ?? 45)}
+            options={[
+              { value: "0", label: "關閉" },
+              { value: "15", label: "15 分鐘" },
+              { value: "25", label: "25 分鐘" },
+              { value: "30", label: "30 分鐘" },
+              { value: "40", label: "40 分鐘" },
+              { value: "45", label: "45 分鐘（預設）" },
+              { value: "50", label: "50 分鐘" },
+              { value: "55", label: "55 分鐘" },
+              { value: "60", label: "60 分鐘" },
+              { value: "90", label: "90 分鐘" },
+              { value: "120", label: "120 分鐘" },
+            ]}
+            onChange={(v) => void appActions.updateSettings({ autoCompactIdleMinutes: Number(v) })}
+          />
+        </RowField>
+      </div>
+
       <h3>通知</h3>
       <div>
         <RowField label="系統通知">

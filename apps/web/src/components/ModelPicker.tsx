@@ -1,5 +1,5 @@
 import type { RuntimeMode, ThinkingLevel } from "@tavcode/shared";
-import { Check, Plus, Search, Shield, Star } from "lucide-react";
+import { Check, Plus, RefreshCw, Search, Shield, Star } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { runtimeModeLabel, thinkingLabel } from "../lib/format";
 import { appActions, useAppStore } from "../store/useAppStore";
@@ -23,6 +23,8 @@ const THINKING_LEVELS: ThinkingLevel[] = ["low", "medium", "high", "xhigh", "max
 const RUNTIME_MODES: RuntimeMode[] = ["full-access", "auto", "auto-accept-edits", "approval-required"];
 
 import { api } from "../lib/api";
+import { useIsMobile } from "../lib/useIsMobile";
+import { BottomSheet } from "./BottomSheet";
 import { MdSelect } from "./MdSelect";
 export function ModelPicker({
   providerInstanceId,
@@ -31,6 +33,7 @@ export function ModelPicker({
   runtimeMode,
   onChange,
 }: ModelPickerProps) {
+  const isMobile = useIsMobile();
   const { instances, favoriteModels, newThreadCwd } = useAppStore();
   const [open, setOpen] = useState(false),
     [rail, setRail] = useState(""),
@@ -77,7 +80,7 @@ export function ModelPicker({
     if (id && !providers.find((i) => i.id === id)?.models?.length && !busy) void load(id);
   };
   useEffect(() => {
-    if (!open) return;
+    if (!open || isMobile) return;
     function click(e: PointerEvent) {
       const target = e.target as Element | null;
       if (target?.closest?.(".md-select-menu")) return;
@@ -117,131 +120,275 @@ export function ModelPicker({
           {selected?.thinkingLevels?.length ? thinkingLabel(thinkingLevel) : ""}
         </span>
       </button>
-      {open && (
-        <div data-slot="popover-popup" className="models popup">
-          <nav>
-            <button type="button" title="收藏" aria-pressed={!rail} onClick={() => switchRail("")}>
-              <Star fill="currentColor" />
-            </button>
-            {providers.map((i) => (
-              <button
-                type="button"
-                key={i.id}
-                title={i.displayName}
-                aria-pressed={rail === i.id}
-                onClick={() => switchRail(i.id)}
-              >
-                <ProviderBadgeIcon driver={i.driver} badge={i.badge} size={19} />
-              </button>
-            ))}
-            <button
-              type="button"
-              title="管理服務供應商"
-              onClick={() => {
-                setOpen(false);
-                appActions.openSettings("providers");
-              }}
-            >
-              <Plus />
-            </button>
-          </nav>
-          <section>
-            <label>
-              <Search />
-              <input
-                autoFocus={typeof window !== "undefined" && window.matchMedia("(hover: hover) and (pointer: fine)").matches}
-                placeholder="搜尋模型…"
-                value={query}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    if (!e.nativeEvent.isComposing && rows.length) choose(rows[0]);
-                  }
-                }}
-                onChange={(e) => search(e.target.value)}
-              />
-            </label>
-            {rows.map((r, n) => (
-              <div
-                key={r.key}
-                className="model-row"
-                data-current={r.i.id === providerInstanceId && model === r.m.id}
-              >
-                <button type="button" onClick={() => choose(r)}>
-                  <ProviderBadgeIcon driver={r.i.driver} badge={r.i.badge} />
-                  <span className="truncate">{r.m.label}</span>
-                  {model === r.m.id && r.i.id === providerInstanceId && <Check />}
-                </button>
-                <button type="button" title="收藏模型" onClick={() => appActions.toggleFavoriteModel(r.key)}>
-                  <Star fill={favoriteModels.includes(r.key) ? "currentColor" : "none"} />
-                </button>
-                {n < 9 && <kbd>Ctrl+{n + 1}</kbd>}
+      {open &&
+        (isMobile ? (
+          <BottomSheet
+            title="選擇模型"
+            tall
+            zIndex={115}
+            onClose={() => setOpen(false)}
+            footer={
+              <div className="bs-model-footer">
+                {rail && (
+                  <button
+                    type="button"
+                    className="bs-icon-btn"
+                    title="重新整理模型"
+                    aria-label="重新整理模型"
+                    disabled={!!busy}
+                    onClick={() => void load(rail)}
+                  >
+                    <RefreshCw className={busy ? "animate-spin" : ""} />
+                  </button>
+                )}
+                <div className="ml-auto flex items-center gap-1.5">
+                  <Shield className="h-4 w-4 opacity-60" />
+                  <MdSelect
+                    ariaLabel="存取權限"
+                    value={runtimeMode}
+                    options={RUNTIME_MODES.map((m) => ({
+                      value: m,
+                      label: runtimeModeLabel(m),
+                    }))}
+                    onChange={(v) => onChange({ runtimeMode: v as RuntimeMode })}
+                  />
+                </div>
               </div>
-            ))}
-            {!rows.length && (
-              <p className="empty">
-                {busy
-                  ? "讀取模型中…"
-                  : error || (query ? "查無模型" : rail ? "尚未取得模型" : "尚未收藏模型")}
-              </p>
-            )}
-          </section>
-          <section className="levels">
-            <header>
-              思考程度
-              <span className="truncate ml-auto">{selected?.label}</span>
-            </header>
-            {selected?.thinkingLevels?.map((level) => (
+            }
+          >
+            <div className="bs-models">
+              <div className="bs-provider-tabs">
+                <button
+                  type="button"
+                  aria-pressed={!rail}
+                  onClick={() => switchRail("")}
+                >
+                  <Star fill="currentColor" />
+                  <span>收藏</span>
+                </button>
+                {providers.map((i) => (
+                  <button
+                    type="button"
+                    key={i.id}
+                    aria-pressed={rail === i.id}
+                    onClick={() => switchRail(i.id)}
+                  >
+                    <ProviderBadgeIcon driver={i.driver} badge={i.badge} size={16} />
+                    <span>{i.displayName}</span>
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  title="管理服務供應商"
+                  onClick={() => {
+                    setOpen(false);
+                    appActions.openSettings("providers");
+                  }}
+                >
+                  <Plus />
+                </button>
+              </div>
+
+              <label className="bs-search">
+                <Search />
+                <input
+                  placeholder="搜尋模型…"
+                  value={query}
+                  onChange={(e) => search(e.target.value)}
+                />
+              </label>
+
+              {!!selected?.thinkingLevels?.length && (
+                <div className="bs-levels-bar">
+                  <small>思考程度</small>
+                  <div className="bs-levels-pills">
+                    {selected.thinkingLevels.map((level) => (
+                      <button
+                        type="button"
+                        key={level}
+                        aria-pressed={thinkingLevel === level}
+                        onClick={() => onChange({ thinkingLevel: level })}
+                      >
+                        {thinkingLabel(level)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="bs-options">
+                {rows.map((r) => {
+                  const isCurrent = r.i.id === providerInstanceId && model === r.m.id;
+                  return (
+                    <div key={r.key} className="bs-model-row" data-current={isCurrent}>
+                      <button
+                        type="button"
+                        className="bs-option flex-1"
+                        aria-pressed={isCurrent}
+                        onClick={() => {
+                          choose(r);
+                          setOpen(false);
+                        }}
+                      >
+                        <ProviderBadgeIcon driver={r.i.driver} badge={r.i.badge} />
+                        <span className="truncate">{r.m.label}</span>
+                        {isCurrent && <Check className="ml-auto shrink-0" />}
+                      </button>
+                      <button
+                        type="button"
+                        className="bs-star-btn"
+                        title="收藏模型"
+                        onClick={() => appActions.toggleFavoriteModel(r.key)}
+                      >
+                        <Star fill={favoriteModels.includes(r.key) ? "currentColor" : "none"} />
+                      </button>
+                    </div>
+                  );
+                })}
+                {!rows.length && (
+                  <p className="empty">
+                    {busy
+                      ? "讀取模型中…"
+                      : error || (query ? "查無模型" : rail ? "尚未取得模型" : "尚未收藏模型")}
+                  </p>
+                )}
+              </div>
+            </div>
+          </BottomSheet>
+        ) : (
+          <div data-slot="popover-popup" className="models popup">
+            <nav>
+              <button type="button" title="收藏" aria-pressed={!rail} onClick={() => switchRail("")}>
+                <Star fill="currentColor" />
+              </button>
+              {providers.map((i) => (
+                <button
+                  type="button"
+                  key={i.id}
+                  title={i.displayName}
+                  aria-pressed={rail === i.id}
+                  onClick={() => switchRail(i.id)}
+                >
+                  <ProviderBadgeIcon driver={i.driver} badge={i.badge} size={19} />
+                </button>
+              ))}
               <button
                 type="button"
-                key={level}
-                aria-pressed={thinkingLevel === level}
+                title="管理服務供應商"
                 onClick={() => {
-                  onChange({ thinkingLevel: level });
                   setOpen(false);
+                  appActions.openSettings("providers");
                 }}
               >
-                {thinkingLabel(level)}
-                {thinkingLevel === level && <Check />}
+                <Plus />
               </button>
-            ))}
-            {!selected?.thinkingLevels?.length && <p className="empty">由模型決定</p>}
-          </section>
-          <footer>
-            {rail && (
-              <button type="button" disabled={!!busy} onClick={() => void load(rail)}>
-                {busy ? "讀取中…" : "重新整理"}
-              </button>
-            )}
-            {!!selected?.thinkingLevels?.length && (
+            </nav>
+            <section>
+              <label>
+                <Search />
+                <input
+                  autoFocus={
+                    typeof window !== "undefined" &&
+                    window.matchMedia("(hover: hover) and (pointer: fine)").matches
+                  }
+                  placeholder="搜尋模型…"
+                  value={query}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      if (!e.nativeEvent.isComposing && rows.length) choose(rows[0]);
+                    }
+                  }}
+                  onChange={(e) => search(e.target.value)}
+                />
+              </label>
+              {rows.map((r, n) => (
+                <div
+                  key={r.key}
+                  className="model-row"
+                  data-current={r.i.id === providerInstanceId && model === r.m.id}
+                >
+                  <button type="button" onClick={() => choose(r)}>
+                    <ProviderBadgeIcon driver={r.i.driver} badge={r.i.badge} />
+                    <span className="truncate">{r.m.label}</span>
+                    {model === r.m.id && r.i.id === providerInstanceId && <Check />}
+                  </button>
+                  <button type="button" title="收藏模型" onClick={() => appActions.toggleFavoriteModel(r.key)}>
+                    <Star fill={favoriteModels.includes(r.key) ? "currentColor" : "none"} />
+                  </button>
+                  {n < 9 && <kbd>Ctrl+{n + 1}</kbd>}
+                </div>
+              ))}
+              {!rows.length && (
+                <p className="empty">
+                  {busy
+                    ? "讀取模型中…"
+                    : error || (query ? "查無模型" : rail ? "尚未取得模型" : "尚未收藏模型")}
+                </p>
+              )}
+            </section>
+            <section className="levels">
+              <header>
+                思考程度
+                <span className="truncate ml-auto">{selected?.label}</span>
+              </header>
+              {selected?.thinkingLevels?.map((level) => (
+                <button
+                  type="button"
+                  key={level}
+                  aria-pressed={thinkingLevel === level}
+                  onClick={() => {
+                    onChange({ thinkingLevel: level });
+                    setOpen(false);
+                  }}
+                >
+                  {thinkingLabel(level)}
+                  {thinkingLevel === level && <Check />}
+                </button>
+              ))}
+              {!selected?.thinkingLevels?.length && <p className="empty">由模型決定</p>}
+            </section>
+            <footer>
+              {rail && (
+                <button
+                  type="button"
+                  title="重新整理模型"
+                  aria-label="重新整理模型"
+                  disabled={!!busy}
+                  onClick={() => void load(rail)}
+                >
+                  <RefreshCw className={busy ? "animate-spin" : ""} />
+                </button>
+              )}
+              {!!selected?.thinkingLevels?.length && (
+                <MdSelect
+                  className="level-select"
+                  ariaLabel="思考程度"
+                  placement="top"
+                  align="right"
+                  value={thinkingLevel}
+                  options={selected.thinkingLevels.map((level) => ({
+                    value: level,
+                    label: thinkingLabel(level),
+                  }))}
+                  onChange={(v) => onChange({ thinkingLevel: v as ThinkingLevel })}
+                />
+              )}
+              <Shield />
               <MdSelect
-                className="level-select"
-                ariaLabel="思考程度"
+                ariaLabel="存取權限"
                 placement="top"
                 align="right"
-                value={thinkingLevel}
-                options={selected.thinkingLevels.map((level) => ({
-                  value: level,
-                  label: thinkingLabel(level),
+                value={runtimeMode}
+                options={RUNTIME_MODES.map((m) => ({
+                  value: m,
+                  label: runtimeModeLabel(m),
                 }))}
-                onChange={(v) => onChange({ thinkingLevel: v as ThinkingLevel })}
+                onChange={(v) => onChange({ runtimeMode: v as RuntimeMode })}
               />
-            )}
-            <Shield />
-            <MdSelect
-              ariaLabel="存取權限"
-              placement="top"
-              align="right"
-              value={runtimeMode}
-              options={RUNTIME_MODES.map((m) => ({
-                value: m,
-                label: runtimeModeLabel(m),
-              }))}
-              onChange={(v) => onChange({ runtimeMode: v as RuntimeMode })}
-            />
-          </footer>
-        </div>
-      )}
+            </footer>
+          </div>
+        ))}
     </div>
   );
 }

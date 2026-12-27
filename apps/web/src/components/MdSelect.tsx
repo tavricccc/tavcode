@@ -1,6 +1,8 @@
 import { Check, ChevronDown } from "lucide-react";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useIsMobile } from "../lib/useIsMobile";
+import { BottomSheet } from "./BottomSheet";
 
 export interface MdSelectOption {
   value: string;
@@ -28,6 +30,7 @@ export const MdSelect: React.FC<MdSelectProps> = ({
   placement = "bottom",
   align = "right",
 }) => {
+  const isMobile = useIsMobile();
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<React.CSSProperties>({});
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -35,7 +38,7 @@ export const MdSelect: React.FC<MdSelectProps> = ({
   const active = options.find((o) => o.value === value) ?? options[0];
 
   useLayoutEffect(() => {
-    if (!open || !wrapRef.current) return;
+    if (!open || isMobile || !wrapRef.current) return;
     const update = () => {
       const rect = wrapRef.current?.getBoundingClientRect();
       if (!rect) return;
@@ -64,10 +67,10 @@ export const MdSelect: React.FC<MdSelectProps> = ({
       window.removeEventListener("resize", update);
       window.removeEventListener("scroll", update, true);
     };
-  }, [open, placement, align]);
+  }, [open, isMobile, placement, align]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || isMobile) return;
     const onPointer = (e: PointerEvent) => {
       const target = e.target as Node;
       if (!wrapRef.current?.contains(target) && !menuRef.current?.contains(target)) {
@@ -86,7 +89,7 @@ export const MdSelect: React.FC<MdSelectProps> = ({
       document.removeEventListener("pointerdown", onPointer);
       document.removeEventListener("keydown", onKey, true);
     };
-  }, [open]);
+  }, [open, isMobile]);
 
   return (
     <div ref={wrapRef} className={`md-select ${className}`}>
@@ -104,37 +107,68 @@ export const MdSelect: React.FC<MdSelectProps> = ({
       </button>
 
       {open &&
-        createPortal(
-          <div
-            ref={menuRef}
-            role="listbox"
-            aria-label={ariaLabel}
-            data-slot="popover-popup"
-            className="popup md-select-menu"
-            style={pos}
+        (isMobile ? (
+          <BottomSheet
+            title={ariaLabel || "請選擇"}
+            zIndex={140}
+            onClose={() => setOpen(false)}
           >
-            {options.map((opt) => {
-              const selected = opt.value === value;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  role="option"
-                  aria-selected={selected}
-                  aria-pressed={selected}
-                  onClick={() => {
-                    onChange(opt.value);
-                    setOpen(false);
-                  }}
-                >
-                  <span className="truncate">{opt.label}</span>
-                  {selected && <Check className="ml-auto" />}
-                </button>
-              );
-            })}
-          </div>,
-          document.body,
-        )}
+            <div role="listbox" aria-label={ariaLabel} className="bs-options">
+              {options.map((opt) => {
+                const selected = opt.value === value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    aria-pressed={selected}
+                    className="bs-option"
+                    onClick={() => {
+                      onChange(opt.value);
+                      setOpen(false);
+                    }}
+                  >
+                    <span className="truncate">{opt.label}</span>
+                    {selected && <Check className="ml-auto shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+          </BottomSheet>
+        ) : (
+          createPortal(
+            <div
+              ref={menuRef}
+              role="listbox"
+              aria-label={ariaLabel}
+              data-slot="popover-popup"
+              className="popup md-select-menu"
+              style={pos}
+            >
+              {options.map((opt) => {
+                const selected = opt.value === value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    aria-pressed={selected}
+                    onClick={() => {
+                      onChange(opt.value);
+                      setOpen(false);
+                    }}
+                  >
+                    <span className="truncate">{opt.label}</span>
+                    {selected && <Check className="ml-auto" />}
+                  </button>
+                );
+              })}
+            </div>,
+            document.body,
+          )
+        ))}
     </div>
   );
 };

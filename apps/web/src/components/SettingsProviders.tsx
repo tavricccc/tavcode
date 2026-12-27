@@ -613,12 +613,13 @@ export const ProvidersSection: React.FC = () => {
                         type="button"
                         data-slot="button"
                         disabled={busy}
+                        title="檢查更新"
+                        aria-label="檢查更新"
                         onClick={() => void handleRuntimeAction(rt.driver, "check")}
-                        className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[11.5px] font-medium hover:bg-black/5 disabled:opacity-50 dark:hover:bg-white/5"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-full border hover:bg-black/5 disabled:opacity-50 dark:hover:bg-white/5"
                         style={{ borderColor: "var(--border)" }}
                       >
-                        <RefreshCw className={`h-3 w-3 ${busy ? "animate-spin" : ""}`} />
-                        檢查
+                        <RefreshCw className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} />
                       </button>
                       {rt.driver !== "antigravity" && (
                         <button

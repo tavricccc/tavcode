@@ -78,6 +78,7 @@ export class DaemonServer {
   private readonly enableBackgroundTimers: boolean;
   private peerHealthTimer: NodeJS.Timeout | null = null;
   private usageRefreshTimer: NodeJS.Timeout | null = null;
+  private autoCompactTimer: NodeJS.Timeout | null = null;
 
   constructor(options: DaemonServerOptions = {}) {
     this.host =
@@ -185,6 +186,10 @@ export class DaemonServer {
         void this.usage.refreshAll().catch(() => {});
       }, 90_000);
       this.usageRefreshTimer.unref();
+      this.autoCompactTimer = setInterval(() => {
+        void this.sessions.checkAutoCompact().catch(() => {});
+      }, 60_000);
+      this.autoCompactTimer.unref();
       this.peerHealthTimer = setInterval(() => {
         const stored = this.store.listPeers();
         if (stored.length === 0) return;
@@ -210,6 +215,10 @@ export class DaemonServer {
     if (this.usageRefreshTimer) {
       clearInterval(this.usageRefreshTimer);
       this.usageRefreshTimer = null;
+    }
+    if (this.autoCompactTimer) {
+      clearInterval(this.autoCompactTimer);
+      this.autoCompactTimer = null;
     }
     this.tracker.stop();
     await this.sessions.shutdownAll();

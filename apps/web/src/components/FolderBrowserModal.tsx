@@ -1,7 +1,9 @@
 import { ArrowUp, Check, ChevronRight, Folder, FolderOpen, Home, RefreshCw, X } from "lucide-react";
 import React, { useEffect, useMemo, useState } from "react";
 import { api, type BrowseDirResponse } from "../lib/api";
+import { useIsMobile } from "../lib/useIsMobile";
 import { appActions, useAppStore } from "../store/useAppStore";
+import { BottomSheet } from "./BottomSheet";
 
 interface FolderBrowserModalProps {
   initialDir: string;
@@ -18,6 +20,7 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
   onSelect,
   onClose,
 }) => {
+  const isMobile = useIsMobile();
   const { projects, threads } = useAppStore();
   const baseUrl = appActions.getPeerBaseUrl(environmentId);
 
@@ -68,6 +71,149 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
+  const bodyContent = (
+    <div className="folder-body">
+      {recentProjects.length > 0 && (
+        <div className="folder-projects">
+          <div className="folder-section-label">專案清單</div>
+          <div className="folder-project-chips">
+            {recentProjects.map((p) => (
+              <button
+                key={p.path}
+                type="button"
+                className="folder-project-chip"
+                title={p.path}
+                onClick={() => {
+                  onSelect(p.path);
+                  onClose();
+                }}
+              >
+                <Folder />
+                <span className="truncate">{p.name}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="folder-nav">
+        <button
+          type="button"
+          disabled={!data?.parent || loading}
+          title="上一層資料夾"
+          onClick={() => data?.parent && void browse(data.parent)}
+        >
+          <ArrowUp />
+        </button>
+        <form
+          className="folder-path-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void browse(manualPath.trim() || undefined);
+          }}
+        >
+          <input
+            type="text"
+            value={manualPath}
+            onChange={(e) => setManualPath(e.target.value)}
+            placeholder="輸入路徑後按 Enter 前往"
+          />
+        </form>
+        {data?.roots && data.roots.length > 0 && (
+          <div className="folder-roots">
+            {data.roots.map((root, idx) => (
+              <button
+                key={root}
+                type="button"
+                aria-pressed={data.dir === root}
+                title={root}
+                onClick={() => void browse(root)}
+              >
+                {idx === 0 ? <Home /> : root.replace(/\\$/, "")}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="folder-list">
+        {loading && !data ? (
+          <p className="empty">讀取資料夾中…</p>
+        ) : error ? (
+          <p className="empty minus">{error}</p>
+        ) : !data?.entries.length ? (
+          <p className="empty">此目錄下沒有子資料夾</p>
+        ) : (
+          data.entries.map((entry) => (
+            <button
+              key={entry.path}
+              type="button"
+              className="folder-entry"
+              onClick={() => void browse(entry.path)}
+            >
+              <Folder />
+              <span className="truncate">{entry.name}</span>
+              <ChevronRight className="ml-auto opacity-50" />
+            </button>
+          ))
+        )}
+      </div>
+    </div>
+  );
+
+  const footerContent = (
+    <div className="folder-footer">
+      <span className="truncate font-mono text-[12px]" style={{ color: "var(--text-muted)" }}>
+        {data?.dir || manualPath || "尚未選擇"}
+      </span>
+      {!isMobile && (
+        <button type="button" className="folder-cancel" onClick={onClose}>
+          取消
+        </button>
+      )}
+      <button
+        type="button"
+        className="folder-confirm"
+        disabled={!(data?.dir || manualPath.trim())}
+        onClick={() => {
+          const chosen = data?.dir || manualPath.trim();
+          if (chosen) {
+            onSelect(chosen);
+            onClose();
+          }
+        }}
+      >
+        <Check />
+        選擇此資料夾
+      </button>
+    </div>
+  );
+
+  if (isMobile) {
+    return (
+      <BottomSheet
+        title="選擇工作目錄"
+        subtitle={environmentName}
+        tall
+        zIndex={125}
+        onClose={onClose}
+        headerRight={
+          <button
+            type="button"
+            className="bs-close"
+            title="重新整理"
+            onClick={() => void browse(data?.dir || manualPath || undefined)}
+          >
+            <RefreshCw className={loading ? "animate-spin" : ""} />
+          </button>
+        }
+        footer={footerContent}
+      >
+        {bodyContent}
+      </BottomSheet>
+    );
+  }
+
   return (
     <div
       className="modal-backdrop veil"
@@ -97,117 +243,8 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
           </button>
         </header>
 
-        <div className="folder-body">
-          {recentProjects.length > 0 && (
-            <div className="folder-projects">
-              <div className="folder-section-label">專案清單</div>
-              <div className="folder-project-chips">
-                {recentProjects.map((p) => (
-                  <button
-                    key={p.path}
-                    type="button"
-                    className="folder-project-chip"
-                    title={p.path}
-                    onClick={() => {
-                      onSelect(p.path);
-                      onClose();
-                    }}
-                  >
-                    <Folder />
-                    <span className="truncate">{p.name}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          <div className="folder-nav">
-            <button
-              type="button"
-              disabled={!data?.parent || loading}
-              title="上一層資料夾"
-              onClick={() => data?.parent && void browse(data.parent)}
-            >
-              <ArrowUp />
-            </button>
-            <form
-              className="folder-path-form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void browse(manualPath.trim() || undefined);
-              }}
-            >
-              <input
-                type="text"
-                value={manualPath}
-                onChange={(e) => setManualPath(e.target.value)}
-                placeholder="輸入路徑後按 Enter 前往"
-              />
-            </form>
-            {data?.roots && data.roots.length > 0 && (
-              <div className="folder-roots">
-                {data.roots.map((root, idx) => (
-                  <button
-                    key={root}
-                    type="button"
-                    aria-pressed={data.dir === root}
-                    title={root}
-                    onClick={() => void browse(root)}
-                  >
-                    {idx === 0 ? <Home /> : root.replace(/\\$/, "")}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="folder-list">
-            {loading && !data ? (
-              <p className="empty">讀取資料夾中…</p>
-            ) : error ? (
-              <p className="empty minus">{error}</p>
-            ) : !data?.entries.length ? (
-              <p className="empty">此目錄下沒有子資料夾</p>
-            ) : (
-              data.entries.map((entry) => (
-                <button
-                  key={entry.path}
-                  type="button"
-                  className="folder-entry"
-                  onClick={() => void browse(entry.path)}
-                >
-                  <Folder />
-                  <span className="truncate">{entry.name}</span>
-                  <ChevronRight className="ml-auto opacity-50" />
-                </button>
-              ))
-            )}
-          </div>
-        </div>
-
-        <footer className="folder-footer">
-          <span className="truncate font-mono text-[12px]" style={{ color: "var(--text-muted)" }}>
-            {data?.dir || manualPath || "尚未選擇"}
-          </span>
-          <button type="button" className="folder-cancel" onClick={onClose}>
-            取消
-          </button>
-          <button
-            type="button"
-            className="folder-confirm"
-            disabled={!(data?.dir || manualPath.trim())}
-            onClick={() => {
-              const chosen = data?.dir || manualPath.trim();
-              if (chosen) {
-                onSelect(chosen);
-                onClose();
-              }
-            }}
-          >
-            <Check />
-            選擇此資料夾
-          </button>
-        </footer>
+        {bodyContent}
+        {footerContent}
       </div>
     </div>
   );

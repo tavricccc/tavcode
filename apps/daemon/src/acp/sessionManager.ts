@@ -1,4 +1,5 @@
 import { configure, sessionOptions } from "./options.js";
+import { extractContextUsage } from "./contextUsage.js";
 import crypto from "node:crypto";
 import type {
   ApprovalDecisionInput,
@@ -36,6 +37,8 @@ interface ActiveSession {
   firstPromptSent: boolean;
   options: ReturnType<typeof sessionOptions>;
   cancelled: boolean;
+  lastTurnCompletedAt: number;
+  hasUserActivitySinceCompact: boolean;
 }
 
 export interface SessionManagerEvents {
@@ -255,7 +258,8 @@ export class SessionManager {
       if (parent) this.events.onThreadUpsert?.(parent);
     }
 
-    void this.runTurn(threadId, input);
+    const isManualCompact = input.content.trim().toLowerCase().startsWith("/compact");
+    void this.runTurn(threadId, input, { isCompact: isManualCompact });
     return { queued: false, thread: runningThread };
   }
 
@@ -333,7 +337,49 @@ export class SessionManager {
     );
   }
 
-  private async runTurn(threadId: string, input: SendMessageInput): Promise<void> {
+  async checkAutoCompact(nowMs = Date.now()): Promise<string[]> {
+    const idleMinutes = this.store.getAppSettings().autoCompactIdleMinutes ?? 45;
+    if (!Number.isFinite(idleMinutes) || idleMinutes <= 0) return [];
+    const thresholdMs = idleMinutes * 60_000;
+    const triggered: string[] = [];
+
+    for (const [threadId, session] of this.sessions.entries()) {
+      if (session.running || session.cancelled || !session.client.isRunning) continue;
+      if (!session.hasUserActivitySinceCompact || !session.lastTurnCompletedAt) continue;
+      if (nowMs - session.lastTurnCompletedAt < thresholdMs) continue;
+
+      const thread = this.store.getThread(threadId);
+      if (!thread || thread.status !== "idle") continue;
+      if (thread.contextUsed > 0 && thread.contextUsed < 4_000) continue;
+
+      session.hasUserActivitySinceCompact = false;
+      triggered.push(threadId);
+      this.emitEvent(threadId, "system_notice", {
+        message: `對話閒置已達 ${idleMinutes} 分鐘，快取過期前自動壓縮上下文…`,
+      });
+      const running = this.store.updateThread(threadId, { status: "running" });
+      if (running) this.events.onThreadUpsert?.(running);
+      void this.runTurn(threadId, { content: "/compact" }, { silent: true, isCompact: true });
+    }
+    return triggered;
+  }
+
+  private applyContextUsage(threadId: string, payload: unknown): void {
+    const extracted = extractContextUsage(payload);
+    if (!extracted) return;
+    const patch: Parameters<DaemonStore["updateThread"]>[1] = {};
+    if (extracted.used !== undefined) patch.contextUsed = extracted.used;
+    if (extracted.max !== undefined) patch.contextMax = extracted.max;
+    if (Object.keys(patch).length === 0) return;
+    const updated = this.store.updateThread(threadId, patch);
+    if (updated) this.events.onThreadUpsert?.(updated);
+  }
+
+  private async runTurn(
+    threadId: string,
+    input: SendMessageInput,
+    opts: { silent?: boolean; isCompact?: boolean } = {},
+  ): Promise<void> {
     const thread = this.store.getThread(threadId);
     if (!thread) return;
 
@@ -386,6 +432,8 @@ export class SessionManager {
         prompt: promptBlocks,
       });
 
+      this.applyContextUsage(threadId, result);
+
       if (session.assistantBuffer.trim()) {
         this.emitEvent(threadId, "assistant_message", {
           content: session.assistantBuffer,
@@ -399,10 +447,12 @@ export class SessionManager {
       const diff = await this.git.getDiffSummary(effectiveCwd).catch(() => null);
       if (session.cancelled) return;
       session.running = false;
+      session.lastTurnCompletedAt = Date.now();
+      session.hasUserActivitySinceCompact = !opts.isCompact;
       const nextStatus = session.queue.length > 0 ? "running" : "idle";
       const updated = this.store.updateThread(threadId, {
         status: nextStatus,
-        unread: true,
+        ...(opts.silent ? {} : { unread: true }),
         diffAdded: diff?.added ?? thread.diffAdded,
         diffRemoved: diff?.removed ?? thread.diffRemoved,
         branch: diff?.branch ?? thread.branch,
@@ -411,7 +461,8 @@ export class SessionManager {
 
       if (session.queue.length > 0) {
         const nextInput = session.queue.shift()!;
-        void this.runTurn(threadId, nextInput);
+        const isManualCompact = nextInput.content.trim().toLowerCase().startsWith("/compact");
+        void this.runTurn(threadId, nextInput, { isCompact: isManualCompact });
         return;
       }
 
@@ -479,6 +530,8 @@ export class SessionManager {
       firstPromptSent: false,
       options: sessionOptions({}),
       cancelled: false,
+      lastTurnCompletedAt: 0,
+      hasUserActivitySinceCompact: false,
     };
 
     client.on("update", (params: Record<string, unknown>) => this.handleAcpUpdate(session, params));
@@ -509,12 +562,12 @@ export class SessionManager {
 
       if (thread.acpSessionId) {
         try {
+          session.sessionId = thread.acpSessionId;
           raw = await client.sessionLoad({
             sessionId: thread.acpSessionId,
             cwd: effectiveCwd,
             mcpServers,
           });
-          session.sessionId = thread.acpSessionId;
         } catch {
           const created = await client.sessionNew({ cwd: effectiveCwd, mcpServers });
           raw = created.raw;
@@ -528,6 +581,7 @@ export class SessionManager {
 
       const updated = this.store.updateThread(thread.id, { acpSessionId: session.sessionId });
       if (updated) this.events.onThreadUpsert?.(updated);
+      this.applyContextUsage(thread.id, raw);
 
       session.options = sessionOptions(raw);
       return session;
@@ -578,20 +632,18 @@ export class SessionManager {
     }
 
     if (kind === "context_compacted") {
+      session.hasUserActivitySinceCompact = false;
+      this.applyContextUsage(session.threadId, update);
       this.emitEvent(session.threadId, "context_compacted", update);
       return;
     }
-    if (kind === "usage_update" || kind === "context_update") {
-      const used = Number(update.used ?? update.contextUsed ?? 0);
-      const max = Number(update.size ?? update.contextMax ?? 0);
-      if (used > 0 || max > 0) {
-        const patch: Parameters<DaemonStore["updateThread"]>[1] = {};
-        if (used > 0) patch.contextUsed = used;
-        if (max > 0) patch.contextMax = max;
-        const thread = this.store.updateThread(session.threadId, patch);
-        if (thread) this.events.onThreadUpsert?.(thread);
-      }
+    if (kind === "usage_update" || kind === "context_update" || kind === "token_usage" || kind === "usage") {
+      this.applyContextUsage(session.threadId, update);
       return;
+    }
+    // Also capture usage / context window metadata attached to any other ACP update
+    if ("usage" in update || "contextWindow" in update || ("used" in update && "size" in update)) {
+      this.applyContextUsage(session.threadId, update);
     }
   }
 
