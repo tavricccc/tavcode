@@ -1,6 +1,8 @@
 import type { ThreadEvent } from "@tavcode/shared";
 import {
   AlertCircle,
+  CircleStop,
+  Gauge,
   Brain,
   Check,
   ChevronRight,
@@ -739,11 +741,18 @@ const Message = React.memo(function Message({
         </div>
       );
     case "error":
-      return <p className="minus break-words">{text}</p>;
-    case "system_notice":
-      return <p>{text}</p>;
+    case "system_notice": {
+      const turnLimit = p.reason === "max_tokens" || p.reason === "max_turn_requests";
+      if (turnLimit || p.reason === "limit_reached" || /limit[_ ](?:reached|exceeded)|(?:rate|usage)[_ ]limit|quota exceeded|已達.{0,8}上限/i.test(text)) {
+        return <details className="turn-limit">
+          <summary><Gauge size={15} />{turnLimit ? "本回合已達上限" : "已達使用上限"}</summary>
+          <p>{turnLimit ? (p.reason === "max_tokens" ? "輸出長度已達上限" : "本回合請求次數已達上限") : text}</p>
+        </details>;
+      }
+      return e.kind === "error" ? <p className="minus break-words">{text}</p> : <p>{text}</p>;
+    }
     case "status_change":
-      return p.status === "stopped" ? <small>已停止</small> : null;
+      return p.status === "stopped" ? <div className="turn-stop"><CircleStop size={14} />已停止</div> : null;
     case "subagent_spawned":
     case "subagent_completed":
       return (

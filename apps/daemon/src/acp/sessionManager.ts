@@ -488,6 +488,7 @@ export class SessionManager {
         prompt: promptBlocks,
       });
 
+      if (session.cancelled) return;
       // Prompt usage can sum multiple model calls within one turn.
       this.applyContextUsage(threadId, result);
 
@@ -499,6 +500,9 @@ export class SessionManager {
         session.assistantBuffer = "";
       }
 
+      if (["max_tokens", "max_turn_requests", "limit_reached"].includes(String(result?.stopReason))) {
+        this.emitEvent(threadId, "system_notice", { message: "本回合已達上限", reason: result.stopReason });
+      }
       // Refresh git diff stats (best effort)
       const effectiveCwd = thread.worktreePath || thread.cwd;
       const diff = await this.git.getDiffSummary(effectiveCwd).catch(() => null);
@@ -638,12 +642,13 @@ export class SessionManager {
 
       if (thread.acpSessionId) {
         try {
-          session.sessionId = thread.acpSessionId;
+          // session/load replays history. Enable live updates only after it finishes.
           raw = await client.sessionLoad({
             sessionId: thread.acpSessionId,
             cwd: effectiveCwd,
             mcpServers,
           });
+          session.sessionId = thread.acpSessionId;
         } catch {
           const created = await client.sessionNew({ cwd: effectiveCwd, mcpServers });
           raw = created.raw;

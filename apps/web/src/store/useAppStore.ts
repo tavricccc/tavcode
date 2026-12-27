@@ -1,3 +1,4 @@
+import { withoutHistoryReplay } from "../lib/historyReplay";
 import { useSyncExternalStore } from "react";
 import type {
   AcpRuntimeInfo,
@@ -742,7 +743,7 @@ export const appActions = {
       } while (page.length === 500);
       eventCursor.delete(threadId);
       state = { ...state, eventsByThread: { ...state.eventsByThread, [threadId]: [] } };
-      for (const event of events) appendOrPatchEvent(event, true);
+      for (const event of withoutHistoryReplay(events)) appendOrPatchEvent(event, true);
       state = {
         ...state,
 

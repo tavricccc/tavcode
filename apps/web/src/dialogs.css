@@ -1,3 +1,30 @@
+.turn-stop, .turn-limit summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.turn-stop {
+  margin: 16px 0;
+  color: var(--text-muted);
+}
+.turn-stop::after {
+  content: "";
+  flex: 1;
+  margin-left: 6px;
+  border-top: 1px solid var(--border);
+}
+.turn-limit {
+  margin: 14px 0;
+  padding: 9px 13px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--warning) 10%, transparent);
+}
+.turn-limit summary { cursor: pointer; color: var(--warning); }
+.turn-limit summary::after { content: "＋"; margin-left: auto; }
+.turn-limit[open] summary::after { content: "−"; }
+.turn-limit p { margin: 6px 0 0 21px; font-size: 12px; overflow-wrap: anywhere; }
 .history {
   flex: 1;
   min-height: 0;
