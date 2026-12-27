@@ -9,57 +9,32 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-function positiveInt(value: unknown): number | undefined {
+function tokenCount(value: unknown): number | undefined {
   if (typeof value !== "number" && typeof value !== "string") return undefined;
   const n = Number(value);
-  return Number.isFinite(n) && n > 0 ? Math.round(n) : undefined;
+  return String(value).trim() && Number.isSafeInteger(n) && n >= 0 ? n : undefined;
 }
 
-function extractFromObject(obj: Record<string, unknown>, allowEstimate: boolean): ContextUsagePatch {
-  let used =
-    positiveInt(obj.used) ??
-    positiveInt(obj.contextUsed) ??
-    positiveInt(obj.context_used) ??
-    positiveInt(obj.contextTokens) ??
-    positiveInt(obj.context_tokens);
+function positiveInt(value: unknown): number | undefined {
+  return tokenCount(value) || undefined;
+}
 
-  let max =
+function extractFromObject(obj: Record<string, unknown>): ContextUsagePatch {
+  const used =
+    tokenCount(obj.used) ??
+    tokenCount(obj.contextUsed) ??
+    tokenCount(obj.context_used) ??
+    tokenCount(obj.contextTokens) ??
+    tokenCount(obj.context_tokens);
+
+  const max =
     positiveInt(obj.size) ??
     positiveInt(obj.contextMax) ??
     positiveInt(obj.context_max) ??
     positiveInt(obj.contextWindow) ??
     positiveInt(obj.context_window) ??
     positiveInt(obj.maxContextTokens) ??
-    positiveInt(obj.max_context_tokens) ??
-    positiveInt(obj.maxTokens) ??
-    positiveInt(obj.max_tokens);
-
-  // If token breakdown is present on this object (ACP PromptResponse.usage / Anthropic / OpenAI)
-  if (allowEstimate && used === undefined) {
-    const input =
-      positiveInt(obj.inputTokens) ??
-      positiveInt(obj.input_tokens) ??
-      positiveInt(obj.promptTokens) ??
-      positiveInt(obj.prompt_tokens) ??
-      0;
-    const cacheRead =
-      positiveInt(obj.cachedReadTokens) ??
-      positiveInt(obj.cacheReadTokens) ??
-      positiveInt(obj.cache_read_input_tokens) ??
-      positiveInt(obj.cached_input_tokens) ??
-      0;
-    const cacheWrite =
-      positiveInt(obj.cachedWriteTokens) ??
-      positiveInt(obj.cacheWriteTokens) ??
-      positiveInt(obj.cache_creation_input_tokens) ??
-      0;
-    const sumInput = input + cacheRead + cacheWrite;
-    if (sumInput > 0) {
-      used = sumInput;
-    } else {
-      used = positiveInt(obj.totalTokens) ?? positiveInt(obj.total_tokens);
-    }
-  }
+    positiveInt(obj.max_context_tokens);
 
   return { used, max };
 }
@@ -69,7 +44,7 @@ function extractFromObject(obj: Record<string, unknown>, allowEstimate: boolean)
  * from ACP `usage_update`, `context_update`, `session/prompt` response,
  * `session/new` / `session/load` responses, or nested `usage` / `_meta` objects.
  */
-export function extractContextUsage(payload: unknown, { allowEstimate = true } = {}): ContextUsagePatch | null {
+export function extractContextUsage(payload: unknown): ContextUsagePatch | null {
   const root = asRecord(payload);
   if (!root) return null;
 
@@ -87,7 +62,7 @@ export function extractContextUsage(payload: unknown, { allowEstimate = true } =
   let max: number | undefined;
 
   for (const src of sources) {
-    const found = extractFromObject(src, allowEstimate);
+    const found = extractFromObject(src);
     if (used === undefined && found.used !== undefined) used = found.used;
     if (max === undefined && found.max !== undefined) max = found.max;
   }

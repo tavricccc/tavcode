@@ -141,12 +141,12 @@ export function ContextCard({
           </div>
         ) : null}
       </section>
-      {t.contextMax > 0 && (
+      {(t.contextUsed >= 0 || t.contextMax > 0) && (
         <section>
           <div>
             上下文
-            <meter value={t.contextUsed} max={t.contextMax} />
-            {count(t.contextUsed)} / {count(t.contextMax)}
+            {t.contextUsed >= 0 && t.contextMax > 0 && <meter value={t.contextUsed} max={t.contextMax} />}
+            {t.contextUsed >= 0 ? count(t.contextUsed) : "—"} / {t.contextMax > 0 ? count(t.contextMax) : "—"}
           </div>
         </section>
       )}

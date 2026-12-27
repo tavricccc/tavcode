@@ -7,48 +7,16 @@ import { extractContextUsage } from "../src/acp/contextUsage.js";
 import { DaemonStore } from "../src/db/store.js";
 
 describe("Context window usage extraction & persistence", () => {
-  it("ignores turn totals after a context snapshot but accepts explicit window updates", () => {
-    const usage = { inputTokens: 223662, totalTokens: 224856 };
-    const options = { allowEstimate: false };
-    assert.equal(extractContextUsage({ usage }, options), null);
-    assert.deepEqual(extractContextUsage({ usage, context: { used: 29757, size: 258400 } }, options),
+  it("uses only reported context values, including zero", () => {
+    const usage = { inputTokens: 223662, cachedReadTokens: 190000, totalTokens: 224856, maxTokens: 8192 };
+    assert.equal(extractContextUsage({ usage }), null);
+    assert.equal(extractContextUsage({ usage: { input_tokens: 4000, cache_read_input_tokens: 16000 } }), null);
+    assert.deepEqual(extractContextUsage({ usage, context: { used: 29757, size: 258400 } }),
       { used: 29757, max: 258400 });
-    assert.equal(extractContextUsage({ usage })?.used, 223662);
-  });
-
-  it("extracts official ACP usage_update and PromptResponse.usage shapes", () => {
-    assert.deepEqual(extractContextUsage({ sessionUpdate: "usage_update", used: 42350, size: 200000 }), {
-      used: 42350,
-      max: 200000,
-    });
-
-    assert.deepEqual(
-      extractContextUsage({
-        stopReason: "end_turn",
-        usage: {
-          inputTokens: 12000,
-          cachedReadTokens: 35000,
-          cachedWriteTokens: 3000,
-          outputTokens: 800,
-        },
-        _meta: { contextWindow: 1000000 },
-      }),
-      { used: 50000, max: 1000000 },
-    );
-
-    assert.deepEqual(
-      extractContextUsage({
-        usage: {
-          input_tokens: 4000,
-          cache_read_input_tokens: 16000,
-          cache_creation_input_tokens: 2000,
-          context_window: 200000,
-        },
-      }),
-      { used: 22000, max: 200000 },
-    );
-
-    assert.equal(extractContextUsage({ stopReason: "end_turn" }), null);
+    assert.deepEqual(extractContextUsage({ sessionUpdate: "usage_update", used: 0, size: 200000 }),
+      { used: 0, max: 200000 });
+    assert.deepEqual(extractContextUsage({ usage, _meta: { contextWindow: 1000000 } }),
+      { used: undefined, max: 1000000 });
   });
 
   it("persists contextUsed, contextMax, and autoCompactIdleMinutes across store restarts", () => {
@@ -72,6 +40,8 @@ describe("Context window usage extraction & persistence", () => {
         thinkingLevel: "medium",
         runtimeMode: "full-access",
       });
+      assert.equal(thread.contextUsed, -1);
+      assert.equal(thread.contextMax, 0);
       store1.updateThread(thread.id, { contextUsed: 64120, contextMax: 1000000 });
       store1.close();
 

@@ -167,8 +167,8 @@ export class DaemonStore {
         diff_removed INTEGER NOT NULL DEFAULT 0,
         active_subagents INTEGER NOT NULL DEFAULT 0,
         total_subagents INTEGER NOT NULL DEFAULT 0,
-        context_used INTEGER NOT NULL DEFAULT 0,
-        context_max INTEGER NOT NULL DEFAULT 200000,
+        context_used INTEGER NOT NULL DEFAULT -1,
+        context_max INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         last_message_at TEXT NOT NULL
@@ -830,7 +830,7 @@ export class DaemonStore {
           model, thinking_level, runtime_mode, acp_session_id, status,
           unread, diff_added, diff_removed, active_subagents, total_subagents,
           context_used, context_max, created_at, updated_at, last_message_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 200000, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, -1, 0, ?, ?, ?)`,
       )
       .run(
         id,
@@ -1054,8 +1054,8 @@ export class DaemonStore {
       diffRemoved: Number(row.diff_removed || 0),
       activeSubagents: Number(row.active_subagents || 0),
       totalSubagents: Number(row.total_subagents || 0),
-      contextUsed: Number(row.context_used || 0),
-      contextMax: Number(row.context_max || 200000),
+      contextUsed: Number(row.context_used ?? -1),
+      contextMax: Number(row.context_max ?? 0),
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
       lastMessageAt: String(row.last_message_at),
