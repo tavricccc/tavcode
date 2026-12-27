@@ -1,6 +1,7 @@
 @import "tailwindcss";
 
 @custom-variant dark (&:where(.dark, .dark *));
+@custom-variant hover (@media (hover: hover) and (pointer: fine) { &:hover });
 
 @theme {
   --font-sans: "SweiInter", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, -apple-system, sans-serif;
@@ -323,8 +324,10 @@ body,
   vertical-align: baseline;
   transition: opacity 0.12s ease, transform 0.12s ease;
 }
-.thread-ref-chip:hover {
-  opacity: 0.85;
+@media (hover: hover) and (pointer: fine) {
+  .thread-ref-chip:hover {
+    opacity: 0.85;
+  }
 }
 
 /* Composer shell base positioning so theme ::after aura layers behind host */

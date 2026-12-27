@@ -86,8 +86,13 @@
   background: var(--chevron) no-repeat right 9px center;
   transition: background-color 0.14s var(--md-effects), border-radius 0.24s var(--md-fast);
 }
-.desk select:hover {
-  background-color: var(--hover);
+@media (hover: hover) and (pointer: fine) {
+  .desk select:hover {
+    background-color: var(--hover);
+  }
+  .desk option:hover {
+    background: var(--hover);
+  }
 }
 .desk select::picker-icon {
   display: none;
@@ -109,9 +114,6 @@
   padding: 6px 10px;
   border-radius: 12px;
   transition: background-color 0.12s var(--md-effects);
-}
-.desk option:hover {
-  background: var(--hover);
 }
 .desk option:checked {
   background: var(--accent-surface);
@@ -152,7 +154,7 @@
   color: var(--text-muted);
   gap: 6px;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .desk :is(.bar, footer, .cwd, .searchline, .context, .controls, .popup, .waiting, .surface) button:not(.send, .new, .folder-confirm, [aria-pressed="true"], .model-row button):hover {
     background-color: var(--hover);
   }
@@ -316,13 +318,15 @@
 .desk .searchline button.new svg {
   transition: rotate 0.36s var(--md-fast), scale 0.36s var(--md-fast);
 }
-.desk .searchline button.new:hover svg {
-  rotate: -8deg;
-  scale: 1.12;
-}
-.desk .searchline button.new:hover,
-.desk .controls .send:hover:not(:disabled) {
-  filter: brightness(1.08);
+@media (hover: hover) and (pointer: fine) {
+  .desk .searchline button.new:hover svg {
+    rotate: -8deg;
+    scale: 1.12;
+  }
+  .desk .searchline button.new:hover,
+  .desk .controls .send:hover:not(:disabled) {
+    filter: brightness(1.08);
+  }
 }
 .popup {
   background: var(--surface-overlay);
@@ -376,7 +380,7 @@
   content-visibility: auto;
   contain-intrinsic-size: 76px;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   [data-thread-item]:hover {
     background: var(--sidebar-row-hover);
   }
@@ -427,7 +431,7 @@
 .side-wrap footer button svg {
   transition: rotate 0.42s var(--md-fast), scale 0.3s var(--md-fast);
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .side-wrap footer button:hover svg {
     scale: 1.14;
   }
@@ -491,8 +495,10 @@
   opacity: 0;
   width: 13px;
 }
-.thread-title:hover svg {
-  opacity: 1;
+@media (hover: hover) and (pointer: fine) {
+  .thread-title:hover svg {
+    opacity: 1;
+  }
 }
 .project,
 .slash {
@@ -960,7 +966,7 @@
   padding-right: 8px;
   transition: background-color 0.14s var(--md-effects);
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .model-row:hover {
     background: var(--hover);
   }
@@ -1198,9 +1204,6 @@ kbd {
   text-align: left;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
   color: var(--text);
-}
-.m-thread-row[data-active="true"] {
-  background: color-mix(in srgb, var(--accent-surface) 38%, transparent);
 }
 .m-thread-top,
 .m-thread-sub {
@@ -1644,9 +1647,11 @@ kbd {
 .desk .model-row button + button {
   justify-content: center;
 }
-.desk .model-row button + button:hover {
-  color: var(--warning);
-  opacity: 1;
+@media (hover: hover) and (pointer: fine) {
+  .desk .model-row button + button:hover {
+    color: var(--warning);
+    opacity: 1;
+  }
 }
 .desk .quota {
   background-color: var(--muted);

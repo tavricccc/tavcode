@@ -147,7 +147,7 @@ export function ModelPicker({
             <label>
               <Search />
               <input
-                autoFocus
+                autoFocus={typeof window !== "undefined" && window.matchMedia("(hover: hover) and (pointer: fine)").matches}
                 placeholder="搜尋模型…"
                 value={query}
                 onKeyDown={(e) => {

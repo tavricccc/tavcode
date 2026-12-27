@@ -64,9 +64,11 @@
   cursor: zoom-in;
   transition: transform 0.24s var(--md-fast), box-shadow 0.2s var(--md-effects);
 }
-.chat-inline-img:hover {
-  transform: scale(1.01);
-  box-shadow: 0 8px 24px #0002;
+@media (hover: hover) and (pointer: fine) {
+  .chat-inline-img:hover {
+    transform: scale(1.01);
+    box-shadow: 0 8px 24px #0002;
+  }
 }
 .chat-inline-figure figcaption {
   margin-top: 6px;
@@ -99,10 +101,21 @@
   transition: opacity 0.18s var(--md-effects), transform 0.24s var(--md-fast);
   max-width: 70%;
 }
-.html-preview-wrap:hover .html-preview-bar,
-.html-preview-wrap:focus-within .html-preview-bar {
-  opacity: 1;
-  transform: none;
+@media (hover: hover) and (pointer: fine) {
+  .html-preview-wrap:hover .html-preview-bar,
+  .html-preview-wrap:focus-within .html-preview-bar {
+    opacity: 1;
+    transform: none;
+  }
+  .html-preview-bar button:hover {
+    background: var(--hover);
+  }
+}
+@media (hover: none), (pointer: coarse) {
+  .html-preview-bar {
+    opacity: 1;
+    transform: none;
+  }
 }
 .html-preview-bar button {
   width: 24px;
@@ -111,9 +124,6 @@
   display: grid;
   place-items: center;
   color: var(--text);
-}
-.html-preview-bar button:hover {
-  background: var(--hover);
 }
 .html-preview-bar svg {
   width: 13px;
@@ -229,7 +239,7 @@
   width: 100%;
   transition: background-color 0.14s var(--md-effects), color 0.14s var(--md-effects);
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .tool button:hover {
     color: var(--text);
     background: var(--hover);
@@ -463,7 +473,7 @@
   color: var(--text);
   font-size: 12.5px;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .folder-project-chip:hover {
     background: var(--accent-surface);
     color: var(--accent-surface-foreground);
@@ -488,9 +498,11 @@
   color: var(--text);
   font-size: 12px;
 }
-.folder-nav > button:hover:not(:disabled),
-.folder-roots button:hover:not([aria-pressed="true"]) {
-  background: var(--hover);
+@media (hover: hover) and (pointer: fine) {
+  .folder-nav > button:hover:not(:disabled),
+  .folder-roots button:hover:not([aria-pressed="true"]) {
+    background: var(--hover);
+  }
 }
 .folder-path-form {
   flex: 1;
@@ -531,7 +543,7 @@
   color: var(--text);
   font-size: 13px;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .folder-entry:hover {
     background: var(--hover);
   }
@@ -554,8 +566,10 @@
   color: var(--text-muted);
   font-size: 13px;
 }
-.folder-cancel:hover {
-  background: var(--hover);
+@media (hover: hover) and (pointer: fine) {
+  .folder-cancel:hover {
+    background: var(--hover);
+  }
 }
 .folder-confirm {
   height: 34px;
@@ -569,8 +583,10 @@
   font-size: 13px;
   font-weight: 500;
 }
-.folder-confirm:hover:not(:disabled) {
-  filter: brightness(1.08);
+@media (hover: hover) and (pointer: fine) {
+  .folder-confirm:hover:not(:disabled) {
+    filter: brightness(1.08);
+  }
 }
 .settings > nav {
   width: 235px;
@@ -613,7 +629,7 @@
   margin-bottom: 3px;
   color: var(--text-muted);
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .settings > nav button:hover,
   .dialog header button:hover {
     background: var(--hover);
@@ -712,11 +728,13 @@
 .dialog article input:focus {
   background: var(--surface-raised) !important;
 }
-.theme-card:hover {
-  filter: brightness(0.97);
-}
-.dark .theme-card:hover {
-  filter: brightness(1.08);
+@media (hover: hover) and (pointer: fine) {
+  .theme-card:hover {
+    filter: brightness(0.97);
+  }
+  .dark .theme-card:hover {
+    filter: brightness(1.08);
+  }
 }
 .setting-row select,
 .setting-row input {

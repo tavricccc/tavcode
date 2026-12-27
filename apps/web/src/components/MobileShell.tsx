@@ -142,7 +142,6 @@ const MobileThreadsHome: React.FC<{ onOpenThread: (t: Thread) => void }> = ({ on
         <div className="m-search">
           <Search />
           <input
-            autoFocus
             placeholder="搜尋對話、專案或裝置"
             value={filters.query}
             onChange={(e) => act.setFilters({ query: e.target.value })}

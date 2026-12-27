@@ -110,7 +110,6 @@ export function App() {
             </p>
           </div>
           <input
-            autoFocus
             type="text"
             value={pairCode}
             onChange={(e) => setPairCode(e.target.value.toUpperCase())}
