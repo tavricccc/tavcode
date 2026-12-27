@@ -1,5 +1,5 @@
 import { ThreadState } from "./ThreadState";
-import { ProcessesSection } from "./SettingsProcesses";
+import { backgroundTasks } from "../lib/backgroundTasks";
 import type { DiffFileSummary, FileEntry, Thread } from "@tavcode/shared";
 import {
   Activity,
@@ -32,6 +32,20 @@ import { TimelineView } from "./TimelineView";
 
 import { ArrowLeft, Bot, Files, PanelRight } from "lucide-react";
 import { Reply } from "./ChatPane";
+function TaskList({ threadId }: { threadId: string }) {
+  const tasks = backgroundTasks(useAppStore().eventsByThread[threadId] ?? []);
+  if (!tasks.length) return <p className="p-4 text-center text-sm opacity-60">此對話沒有背景作業</p>;
+  return tasks.map(task => (
+    <details key={task.id} className="border-b py-3 text-sm" style={{ borderColor: "var(--border)" }}>
+      <summary className="cursor-pointer break-all">
+        <span className="mr-2 text-xs opacity-70">{task.status}</span>{task.label}
+      </summary>
+      <time className="text-xs opacity-60">{new Date(task.createdAt).toLocaleString()}</time>
+      <pre className="mt-2 whitespace-pre-wrap break-all text-xs">{task.output || "尚無輸出"}</pre>
+    </details>
+  ));
+}
+
 function Subagents({ parent }: { parent: Thread }) {
   const children = useAppStore().threads.filter((t) => t.parentThreadId === parent.id);
   const running = children.filter((t) => t.status === "running").length;
@@ -416,7 +430,7 @@ const FilesSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
 const panels = [
   ["files", "檔案", "F", Files],
   ["diff", "變更", "D", FileDiff],
-  ["processes", "背景作業", "B", Activity],
+  ["tasks", "背景作業", "B", Activity],
   ["subagents", "子代理", "A", Bot],
 ] as const;
 export function SurfaceDrawer({ isMobileSheet = false }: { isMobileSheet?: boolean }) {
@@ -431,7 +445,7 @@ export function SurfaceDrawer({ isMobileSheet = false }: { isMobileSheet?: boole
           {surfaceTabs.map((t) => (
             <div key={t.id} aria-current={tab === t}>
               <button onClick={() => appActions.setActiveSurfaceTab(t.id)}>
-                {t.kind === "processes" ? <Activity /> : t.kind === "diff" ? <FileDiff /> : t.kind === "files" ? <Files /> : <Bot />}
+                {t.kind === "tasks" ? <Activity /> : t.kind === "diff" ? <FileDiff /> : t.kind === "files" ? <Files /> : <Bot />}
                 <span className="truncate">
                   {t.kind === "files"
                     ? "檔案"
@@ -476,9 +490,9 @@ export function SurfaceDrawer({ isMobileSheet = false }: { isMobileSheet?: boole
             </button>
           ))}
         </div>
-      ) : tab.kind === "processes" ? (
+      ) : tab.kind === "tasks" ? (
         <div className="min-h-0 flex-1 overflow-auto p-3" key={parent.id}>
-          <ProcessesSection scope={parent} />
+          <TaskList threadId={parent.id} />
         </div>
       ) : tab.kind === "subagents" ? (
         <Subagents parent={parent} />

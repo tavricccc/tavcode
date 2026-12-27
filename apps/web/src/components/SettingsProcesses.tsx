@@ -1,5 +1,4 @@
 import { confirmAction } from "./confirmAction";
-import type { Thread } from "@tavcode/shared";
 import { Bot, ChevronRight, Folder, RefreshCw } from "lucide-react";
 import { groupProcesses, type ProcessGrouping } from "../lib/processGroups";
 import { DriverIcon } from "./ProviderIcons";
@@ -8,9 +7,8 @@ import { api } from "../lib/api";
 import { formatUptime } from "../lib/format";
 import { appActions, useAppStore } from "../store/useAppStore";
 
-export const ProcessesSection: React.FC<{ scope?: Thread }> = ({ scope }) => {
-  const { processes: all, threads } = useAppStore();
-  const processes = scope ? all.filter(p => p.threadId === scope.id && p.environmentId === scope.environmentId) : all;
+export const ProcessesSection: React.FC = () => {
+  const { processes, threads } = useAppStore();
   const [mode, setMode] = useState<ProcessGrouping>("agent");
   const groups = groupProcesses(processes, threads, mode);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -51,10 +49,10 @@ export const ProcessesSection: React.FC<{ scope?: Thread }> = ({ scope }) => {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-[13px]" style={{ color: "var(--text-muted)" }}>
-          共 {processes.length} 個背景程序 · {orphanCount} 個孤兒程序
+          共 {processes.length} 個處理程序 · {orphanCount} 個孤兒程序
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {!scope && <div role="group"
+          <div role="group"
             aria-label="分組方式"
             className="flex rounded-full border p-0.5"
             style={{ borderColor: "var(--border)" }}
@@ -75,7 +73,7 @@ export const ProcessesSection: React.FC<{ scope?: Thread }> = ({ scope }) => {
                 {value === "agent" ? "依 Agent" : "依專案"}
               </button>
             ))}
-          </div>}
+          </div>
           <button type="button" data-slot="button" onClick={() => void appActions.refreshProcesses()}
             className="flex h-8 w-8 items-center justify-center rounded-full border hover:bg-black/5 dark:hover:bg-white/5"
             style={{ borderColor: "var(--border)" }}
@@ -83,7 +81,7 @@ export const ProcessesSection: React.FC<{ scope?: Thread }> = ({ scope }) => {
           >
             <RefreshCw className="h-3.5 w-3.5" />
           </button>
-          {!scope && orphanCount > 0 && (
+          {orphanCount > 0 && (
             <button
               type="button"
               data-slot="button"
@@ -171,8 +169,8 @@ export const ProcessesSection: React.FC<{ scope?: Thread }> = ({ scope }) => {
                       className="flex flex-wrap items-center gap-2 text-[11px] tabular-nums"
                       style={{ color: "var(--text-muted)" }}
                     >
-                      {!scope && mode === "agent" && thread?.projectName && <span>{thread.projectName}</span>}
-                      {!scope && proc.threadId && (
+                      {mode === "agent" && thread?.projectName && <span>{thread.projectName}</span>}
+                      {proc.threadId && (
                         <button
                           type="button"
                           onClick={() => {

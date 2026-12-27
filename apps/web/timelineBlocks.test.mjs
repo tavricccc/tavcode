@@ -48,3 +48,24 @@ test("the outer group stays active through streaming and folds all progress on c
   assert.equal(blocks[1].items[0].event, progress);
   assert.equal(blocks[2].event, final);
 });
+import { backgroundTasks } from "./src/lib/backgroundTasks.ts";
+
+test("only explicit agent tasks count, never processes or foreground calls", () => {
+  const tasks = backgroundTasks([
+    event("tool_call", "1", { rawInput: { command: "node" }, pid: 123 }),
+    event("tool_call", "2", { rawInput: { run_in_background: true, command: "build" } }),
+    event("tool_call", "3", { background: true, status: "completed" }),
+  ]);
+  assert.deepEqual(tasks.filter(t => t.active).map(t => t.label), ["build"]);
+  assert.equal(tasks.length, 2);
+});
+
+test("only a finished turn's final report gets actions", () => {
+  const events = [...start, event("assistant_message", "2"), event("tool_call", "3"),
+    event("assistant_message", "4", { stopReason: "end_turn" })];
+  assert.equal(timelineBlocks(events, true).at(-1).final, undefined);
+  const done = timelineBlocks(events, false);
+  assert.equal(done[1].items[1].final, undefined);
+  assert.equal(done.at(-1).final, true);
+  assert.equal(timelineBlocks([...events, ...start], true)[2].final, true);
+});

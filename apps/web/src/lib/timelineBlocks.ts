@@ -1,7 +1,7 @@
 import type { ThreadEvent } from "@tavcode/shared";
 
 type Turn = { start: string; end: string; live: boolean };
-type MessageBlock = { type: "event"; event: ThreadEvent };
+type MessageBlock = { final?: boolean; type: "event"; event: ThreadEvent };
 type WorkItem = MessageBlock | { type: "batch"; events: ThreadEvent[] };
 type TimelineBlock =
   | MessageBlock
@@ -9,6 +9,7 @@ type TimelineBlock =
 
 export function timelineBlocks(events: ThreadEvent[], running: boolean) {
   const blocks: TimelineBlock[] = [];
+  let report: MessageBlock | undefined;
   let turn: Turn | undefined;
   let firstBatch = true;
   let groupIndex = -1;
@@ -21,6 +22,8 @@ export function timelineBlocks(events: ThreadEvent[], running: boolean) {
       continue;
     }
     if (!turn || kind === "user_message") {
+      if (report) report.final = true;
+      report = undefined;
       turn = { start: createdAt, end: createdAt, live: false };
       groupIndex = -1;
       firstBatch = true;
@@ -28,6 +31,7 @@ export function timelineBlocks(events: ThreadEvent[], running: boolean) {
     }
     // ACP also streams progress messages. Further work resumes the original clock.
     const isWork = kind === "thinking_delta" || kind === "tool_call" || kind === "tool_update";
+    if (isWork || kind === "error" || payload.status === "stopped") report = undefined;
     if (isWork) outputStarted = false;
     const isText = kind === "assistant_delta" || kind === "assistant_message";
     if (isText) {
@@ -62,9 +66,12 @@ export function timelineBlocks(events: ThreadEvent[], running: boolean) {
       }
     } else {
       if (!isText) groupIndex = -1;
-      blocks.push({ type: "event", event });
+      const block: MessageBlock = { type: "event", event };
+      if (isText) report = kind === "assistant_message" && payload.stopReason === "end_turn" ? block : undefined;
+      blocks.push(block);
     }
   }
+  if (!running && report) report.final = true;
   if (turn) turn.live = running && !outputStarted;
   for (const block of blocks) {
     if (block.type === "work" && block.timing) block.active = running && block.timing === turn;

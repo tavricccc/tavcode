@@ -1,3 +1,4 @@
+import { backgroundTasks } from "../lib/backgroundTasks";
 import type { Thread } from "@tavcode/shared";
 import { Activity, Bot, ChevronRight, Code, FileDiff, Folder, GitBranch, Server } from "lucide-react";
 import { formatCompactCount as count, editorDisplayName } from "../lib/format";
@@ -12,7 +13,7 @@ export function ContextCard({
   onClose?: () => void;
   exiting?: boolean;
 }) {
-  const { processes, threads, usage, settings, localEnvironment } = useAppStore();
+  const { eventsByThread, threads, usage, settings, localEnvironment } = useAppStore();
   const children = threads.filter((x) => x.parentThreadId === t.id);
   const windows = usage.find(
     (x) => x.providerInstanceId === t.providerInstanceId && x.environmentId === t.environmentId,
@@ -73,9 +74,9 @@ export function ContextCard({
         </section>
       )}
       <section>
-        <button onClick={() => { onClose?.(); act.openSurface("processes"); }}>
+        <button onClick={() => { onClose?.(); act.openSurface("tasks"); }}>
           <Activity />背景作業
-          <span className="ml-auto">{processes.filter(p => p.threadId === t.id && p.environmentId === t.environmentId).length}</span>
+          <span className="ml-auto">{backgroundTasks(eventsByThread[t.id] ?? []).filter(task => task.active).length}</span>
           <ChevronRight />
         </button>
       </section>

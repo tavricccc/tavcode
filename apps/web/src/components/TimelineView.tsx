@@ -384,9 +384,10 @@ const MarkdownMessage: React.FC<{
   event: ThreadEvent;
   text: string;
   createdAt: string;
+  final?: boolean;
   showActions?: boolean;
   onZoomImage?: (src: string, alt: string) => void;
-}> = ({ event, text, createdAt, showActions = true, onZoomImage }) => {
+}> = ({ event, text, createdAt, final, showActions = true, onZoomImage }) => {
   const [copied, setCopied] = useState(false);
   const state = appActions.getState();
   const thread = state.threads.find(t => t.id === event.threadId);
@@ -453,7 +454,7 @@ const MarkdownMessage: React.FC<{
         onClick={handleClick}
         dangerouslySetInnerHTML={{ __html: html }}
       />
-      {showActions && (
+      {final && (
         <div
           className="mt-1.5 flex items-center gap-2 text-[12.5px] tabular-nums"
           style={{ color: "var(--text-muted)" }}
@@ -716,10 +717,12 @@ function WorkGroup({ timing, active, children }: {
 }
 const Message = React.memo(function Message({
   event: e,
+  final,
   onZoomImage,
   secretStatusById,
 }: {
   event: ThreadEvent;
+  final?: boolean;
   onZoomImage: (src: string, alt: string) => void;
   secretStatusById: Map<string, string>;
 }) {
@@ -733,6 +736,7 @@ const Message = React.memo(function Message({
           event={e}
           text={text}
           createdAt={e.createdAt}
+          final={final}
           showActions={e.kind === "assistant_message"}
           onZoomImage={onZoomImage}
         />
@@ -860,8 +864,8 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
     }
     return map;
   }, [events]);
-  const renderMessage = (event: ThreadEvent) => (
-    <Message key={event.id} event={event} onZoomImage={openZoom} secretStatusById={secretStatusById} />
+  const renderMessage = (event: ThreadEvent, final = false) => (
+    <Message final={final} key={event.id} event={event} onZoomImage={openZoom} secretStatusById={secretStatusById} />
   );
   const blocks = useMemo(() => timelineBlocks(events, isThreadRunning), [events, isThreadRunning]);
   return (
@@ -892,7 +896,7 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
         <div className="stream">
           {loading && !events.length && <div className="turn-notice"><RefreshCw className="motion-safe:animate-spin" size={14} />載入中</div>}
           {blocks.map((block) => {
-            if (block.type === "event") return renderMessage(block.event);
+            if (block.type === "event") return renderMessage(block.event, block.final);
             const items = block.items.map((item) => item.type === "batch"
               ? <WorkBatch key={item.events[0].id} events={item.events} />
               : renderMessage(item.event));

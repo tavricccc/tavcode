@@ -1,3 +1,4 @@
+import { backgroundTasks } from "../lib/backgroundTasks";
 import type { Thread } from "@tavcode/shared";
 import {
   Archive,
@@ -35,22 +36,7 @@ const BackgroundTaskStrip: React.FC<{ thread: Thread; child?: Thread }> = ({ thr
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [now, setNow] = useState(Date.now);
 
-  const activeTool = useMemo(() => {
-    if (thread.status !== "running") return null;
-    for (let i = events.length - 1; i >= 0; i -= 1) {
-      const e = events[i];
-      if (e.kind === "user_message" && !e.payload.pending) break;
-      if (e.kind === "tool_call" || e.kind === "tool_update") {
-        const st = String(e.payload.status ?? "").toLowerCase();
-        if (["completed", "failed", "cancelled", "canceled"].includes(st)) continue;
-        const input = e.payload.rawInput as Record<string, unknown> | undefined;
-        if (input?.run_in_background !== true && input?.background !== true &&
-            e.payload.background !== true && e.payload.kind !== "background_task") continue;
-        return e;
-      }
-    }
-    return null;
-  }, [events, thread.status]);
+  const activeTool = useMemo(() => backgroundTasks(events).find(task => task.active), [events]);
 
   const visible = Boolean(activeTool || child || thread.status === "waiting_subagent");
 
@@ -91,17 +77,7 @@ const BackgroundTaskStrip: React.FC<{ thread: Thread; child?: Thread }> = ({ thr
     );
   }
 
-  const p = activeTool!.payload;
-  const input = (p.rawInput && typeof p.rawInput === "object" ? p.rawInput : null) as Record<
-    string,
-    unknown
-  > | null;
-  const label = String(
-    input?.CommandLine ?? input?.command ?? p.command ?? p.title ?? p.name ?? p.toolName ?? "背景任務",
-  )
-    .replace(/\s+/g, " ")
-    .trim();
-  const output = String(p.terminalOutput ?? p.rawOutput ?? p.output ?? "").trim();
+  const { label, output } = activeTool!;
   const startMs = Date.parse(activeTool!.createdAt) || now;
   const sec = Math.max(0, Math.floor((now - startMs) / 1000));
   const elapsed = sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m ${sec % 60}s`;
@@ -118,8 +94,8 @@ const BackgroundTaskStrip: React.FC<{ thread: Thread; child?: Thread }> = ({ thr
         <button type="button" onClick={() => setDetailsOpen((v) => !v)}>
           {detailsOpen ? "收合" : "詳情"}
         </button>
-        <button type="button" onClick={() => void act.stopThread(thread.id)}>
-          停止
+        <button type="button" onClick={() => act.openSurface("tasks")}>
+          全部作業
         </button>
       </div>
     </div>
@@ -483,7 +459,7 @@ export function ChatPane({
               onClick={() => {
                 localStorage.setItem(pullKey, String(!autoPull));
                 refreshPull(pullRevision + 1);
-              }}>Auto Pull</button>
+              }}>自動拉取</button>
           </div>
 
           <FolderBrowserModal
