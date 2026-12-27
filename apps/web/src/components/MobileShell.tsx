@@ -1,3 +1,4 @@
+import { ThreadState } from "./ThreadState";
 import type { DriverKind, Thread } from "@tavcode/shared";
 import {
   Activity,
@@ -215,9 +216,7 @@ const MobileThreadsHome: React.FC<{ onOpenThread: (t: Thread) => void }> = ({ on
             <div className="m-thread-sub">
               <Server />
               <span className="truncate">{t.environmentName}</span>
-              {t.status === "running" && <span className="m-status-dot running">執行中</span>}
-              {t.status === "needs_approval" && <span className="m-status-dot warn">待核准</span>}
-              {t.status === "error" && <span className="m-status-dot err">錯誤</span>}
+              <ThreadState status={t.status} />
               <i className="grow" />
               {!!t.totalSubagents && (
                 <span className="m-stat">

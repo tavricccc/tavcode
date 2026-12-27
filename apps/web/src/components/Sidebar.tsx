@@ -1,3 +1,4 @@
+import { ThreadState } from "./ThreadState";
 import type { Thread } from "@tavcode/shared";
 import {
   Activity,
@@ -229,16 +230,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
                 <ProjectMark thread={t} />
                 <span className="truncate">{t.projectName || "無專案"}</span>
                 <i className="grow" />
-                {t.status === "needs_approval"
-                  ? "待核准"
-                  : t.status === "waiting_subagent"
-                    ? "◌ 等待中"
-                    : t.status === "running"
-                      ? "執行中"
-                      : t.status === "error"
-                        ? "錯誤"
-                        : ""}{" "}
-                {formatRelativeTime(t.lastMessageAt)}
+                <ThreadState status={t.status} />
+                <time className="thread-time">{formatRelativeTime(t.lastMessageAt)}</time>
               </span>
               <strong
                 className="truncate"

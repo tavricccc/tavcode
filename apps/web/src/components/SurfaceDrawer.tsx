@@ -1,3 +1,4 @@
+import { ThreadState } from "./ThreadState";
 import { ProcessesSection } from "./SettingsProcesses";
 import type { DiffFileSummary, FileEntry, Thread } from "@tavcode/shared";
 import {
@@ -49,19 +50,7 @@ function Subagents({ parent }: { parent: Thread }) {
                 {t.model}　{t.branch}
               </small>
             </div>
-            <small>
-              {
-                {
-                  running: "執行中",
-                  needs_approval: "待核准",
-                  idle: "已完成",
-                  waiting_subagent: "等待中",
-                  error: "錯誤",
-                  stopped: "已停止",
-                }[t.status]
-              }{" "}
-              · {formatRelativeTime(t.lastMessageAt)}
-            </small>
+            <small><ThreadState status={t.status} showIdle /> <time className="thread-time">{formatRelativeTime(t.lastMessageAt)}</time></small>
           </button>
         ))}
       </div>
@@ -82,7 +71,7 @@ function Live({ thread: t }: { thread: Thread }) {
         <button className="truncate" title="複製對話 ID" onClick={() => void copyText(t.id)}>
           {t.title}
         </button>
-        <small>{t.status === "running" ? "執行中" : formatRelativeTime(t.lastMessageAt)}</small>
+        <ThreadState status={t.status} showIdle />
       </div>
       <TimelineView threadId={t.id} compact />
       <div className="compose-zone">

@@ -2381,3 +2381,19 @@ kbd {
     opacity: 1;
   }
 }
+.thread-state {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 99px;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 550;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.thread-state svg { width: 12px; height: 12px; }
+.thread-time { font-variant-numeric: tabular-nums; opacity: .76; font-size: 11px; }
