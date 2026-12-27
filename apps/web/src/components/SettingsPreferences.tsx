@@ -128,21 +128,25 @@ export const GeneralSection: React.FC = () => {
           />
         </RowField>
       </div>
-      <h3>啟動與關閉</h3>
-      <div>
-        <RowField label="開機自動啟動背景服務" description="背景常駐執行，無終端視窗閃爍">
-          <Switch
-            checked={settings.autoStartDaemon}
-            onChange={(v) => void appActions.updateSettings({ autoStartDaemon: v })}
-          />
-        </RowField>
-        <RowField label="關閉視窗時縮到系統列" description="關閉視窗後仍會繼續執行任務">
-          <Switch
-            checked={settings.closeToTray}
-            onChange={(v) => void appActions.updateSettings({ closeToTray: v })}
-          />
-        </RowField>
-      </div>
+      {Boolean(window.tavcodeDesktop) && (
+        <>
+          <h3>啟動與關閉</h3>
+          <div>
+            <RowField label="開機自動啟動背景服務" description="背景常駐執行，無終端視窗閃爍">
+              <Switch
+                checked={settings.autoStartDaemon}
+                onChange={(v) => void appActions.updateSettings({ autoStartDaemon: v })}
+              />
+            </RowField>
+            <RowField label="關閉視窗時縮到系統列" description="關閉視窗後仍會繼續執行任務">
+              <Switch
+                checked={settings.closeToTray}
+                onChange={(v) => void appActions.updateSettings({ closeToTray: v })}
+              />
+            </RowField>
+          </div>
+        </>
+      )}
     </div>
   );
 };
