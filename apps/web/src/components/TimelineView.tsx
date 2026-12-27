@@ -824,8 +824,9 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
     thread?.status === "waiting_subagent" ||
     thread?.status === "needs_approval";
   const { events, loading } = useThreadEvents(threadId);
-  const scroll = useRef<HTMLDivElement>(null),
-    follow = useRef(true);
+  const scroll = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  const lastTop = useRef(0);
   const turns = events.filter((e) => e.kind === "user_message");
   const [active, setActive] = useState("");
   const [away, setAway] = useState(false);
@@ -839,19 +840,22 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [zoomed]);
+  const syncBottom = React.useCallback(() => {
+    const el = scroll.current;
+    if (!el || !follow.current) return;
+    el.scrollTop = el.scrollHeight;
+    lastTop.current = el.scrollTop;
+  }, []);
   React.useLayoutEffect(() => {
     const el = scroll.current!;
     follow.current = true;
     setAway(false);
-    const sync = () => {
-      if (follow.current) el.scrollTop = el.scrollHeight;
-    };
-    sync();
-    const ro = new ResizeObserver(sync);
+    const ro = new ResizeObserver(syncBottom);
     ro.observe(el.firstElementChild!);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [threadId]);
+  }, [threadId, syncBottom]);
+  React.useLayoutEffect(syncBottom, [threadId, events, syncBottom]);
   const secretStatusById = useMemo(() => {
     const map = new Map<string, string>();
     for (const e of events) {
@@ -893,7 +897,11 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
         ref={scroll}
         onScroll={(ev) => {
           const el = ev.currentTarget;
-          follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 50;
+          // A queued scroll event can arrive after the next chunk has grown the
+          // stream. Only an upward move should detach a pinned viewport.
+          if (el.scrollHeight - el.scrollTop - el.clientHeight <= 2) follow.current = true;
+          else if (el.scrollTop < lastTop.current) follow.current = false;
+          lastTop.current = el.scrollTop;
           setAway(!follow.current);
           setActive(
             turns
@@ -932,7 +940,7 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
         onClick={() => {
           follow.current = true;
           setAway(false);
-          if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
+          syncBottom();
         }}><ArrowDown size={17} /></button>}
       {!compact && turns.length > 1 && (
         <nav className="turns">
