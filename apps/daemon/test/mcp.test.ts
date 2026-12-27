@@ -51,6 +51,8 @@ describe("MCP server", () => {
     });
     parentThreadId = parent.id;
     daemon.store.appendEvent(parentThreadId, "user_message", { content: "Find the login timeout issue" });
+    daemon.store.appendEvent(parentThreadId, "thinking_delta", { text: "Checking auth flow..." });
+    daemon.store.appendEvent(parentThreadId, "tool_call", { title: "read_file", toolCallId: "tc_1" });
     daemon.store.appendEvent(parentThreadId, "assistant_message", { content: "Investigating auth middleware." });
     mcpToken = daemon.sessions.mintMcpToken(parentThreadId);
   });
@@ -110,15 +112,28 @@ describe("MCP server", () => {
     const ovPayload = parseToolPayload(overview);
     assert.equal(ovPayload.mode, "overview");
     assert.equal(ovPayload.thread.id, parentThreadId);
-    assert.equal(ovPayload.stats.totalEvents, 2);
+    assert.equal(ovPayload.stats.totalEvents, 4);
+    assert.deepEqual(
+      ovPayload.recentEvents.map((e: any) => e.kind),
+      ["user_message", "assistant_message"],
+    );
 
     const range = await mcpCall(baseUrl, mcpToken, "tools/call", {
       name: "thread_read",
-      arguments: { threadId: parentThreadId, mode: "range", limit: 1 },
+      arguments: { threadId: parentThreadId, mode: "range", limit: 10 },
     });
     const rangePayload = parseToolPayload(range);
     assert.equal(rangePayload.mode, "range");
-    assert.equal(rangePayload.events.length, 1);
+    assert.deepEqual(
+      rangePayload.events.map((e: any) => e.kind),
+      ["user_message", "assistant_message"],
+    );
+
+    const rangeWithAll = await mcpCall(baseUrl, mcpToken, "tools/call", {
+      name: "thread_read",
+      arguments: { threadId: parentThreadId, mode: "range", includeTools: true, includeThinking: true },
+    });
+    assert.equal(parseToolPayload(rangeWithAll).events.length, 4);
 
     const search = await mcpCall(baseUrl, mcpToken, "tools/call", {
       name: "thread_search",
@@ -209,12 +224,35 @@ describe("MCP server", () => {
     assert.equal(delPayload.parentThreadId, parentThreadId);
     assert.equal(delPayload.providerInstanceName, "codex");
 
+    daemon.store.appendEvent(delPayload.childThreadId, "thinking_delta", { text: "Internal thought" });
+    daemon.store.appendEvent(delPayload.childThreadId, "tool_call", { title: "grep" });
+    daemon.store.appendEvent(delPayload.childThreadId, "assistant_message", { content: "All tests look clean." });
+
     const statusRes = await mcpCall(baseUrl, mcpToken, "tools/call", {
       name: "delegate_status",
       arguments: { threadId: delPayload.childThreadId },
     });
     const statusPayload = parseToolPayload(statusRes);
     assert.equal(statusPayload.threadId, delPayload.childThreadId);
+    assert.equal(statusPayload.lastMessage, "All tests look clean.");
+    assert.equal(statusPayload.process, undefined);
+
+    const statusProcessRes = await mcpCall(baseUrl, mcpToken, "tools/call", {
+      name: "delegate_status",
+      arguments: { threadId: delPayload.childThreadId, includeProcess: true },
+    });
+    const processKinds = parseToolPayload(statusProcessRes).process.map((e: any) => e.kind);
+    assert.ok(!processKinds.includes("tool_call"));
+    assert.ok(!processKinds.includes("thinking_delta"));
+    assert.ok(processKinds.includes("assistant_message"));
+
+    const statusToolsRes = await mcpCall(baseUrl, mcpToken, "tools/call", {
+      name: "delegate_status",
+      arguments: { threadId: delPayload.childThreadId, includeTools: true },
+    });
+    const toolKinds = parseToolPayload(statusToolsRes).process.map((e: any) => e.kind);
+    assert.ok(toolKinds.includes("tool_call"));
+    assert.ok(toolKinds.includes("thinking_delta"));
 
     const cancelRes = await mcpCall(baseUrl, mcpToken, "tools/call", {
       name: "delegate_cancel",

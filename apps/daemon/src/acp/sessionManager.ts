@@ -24,7 +24,15 @@ import { AcpClient, type AcpMcpServerConfig, type AcpPermissionRequest } from ".
 function buildFirstTurnIntro(thread: Thread): string {
   return `<runtime_info>tavcode · ${thread.providerInstanceName}/${thread.model} (${thread.thinkingLevel}) · cwd=${thread.worktreePath || thread.cwd}
 Deferred MCP (tool_search/tool_call): thread_create/read/list/search/send/organize, html_preview/html_render, request_secret, schedule_task/list/cancel, mcp_server_update.
-Use: delegate_task for subagents; thread_create for new independent threads; thread_read on thr_... refs; html_preview→html_render for charts/visuals; request_secret for passwords/tokens (never ask in chat); schedule_task for timers/cron; thread_organize(settle) when finished or asked to settle. Link files as [name:line](file:///abs/path), images as ![alt](/abs/path).</runtime_info>`;
+Rules:
+- delegate_task: use when user asks; only poll delegate_status when user asks (default returns final report only; pass includeProcess=true for text-only process, or includeTools=true for tool calls/thinking).
+- thread_create: only when user asks to open/hand off to a new independent thread; after handing off the whole task, you may settle this thread via thread_organize(settle).
+- thread_read: read thr_... refs before answering (text-only by default; pass includeTools/includeThinking only if needed).
+- html_preview→html_render: for charts, comparisons, visuals, or visual/UI demos (never start a server for it).
+- request_secret: for any login, token, PIN, pairing code, or sudo password only the user can give (never ask in chat; use delivery="file" for sudo -S).
+- schedule_task: when only asked to schedule, set the schedule without running the prompt immediately.
+- mcp_server_update: when user asks to add or change MCP servers for agents (never edit config files manually).
+- Link files as [name:line](file:///abs/path), images as ![alt](/abs/path).</runtime_info>`;
 }
 
 function buildTurnContextBlock(input: SendMessageInput, store: DaemonStore): string {

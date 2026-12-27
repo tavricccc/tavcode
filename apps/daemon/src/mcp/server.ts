@@ -59,11 +59,16 @@ const EAGER_MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: "delegate_status",
-    description: "Read status and latest output of a delegated child thread.",
+    description:
+      "Read status and final report of a delegated child thread. Default returns final report only; set includeProcess=true for text-only process or includeTools=true to include tool calls/thinking.",
     inputSchema: {
       type: "object",
       required: ["threadId"],
-      properties: { threadId: { type: "string" } },
+      properties: {
+        threadId: { type: "string" },
+        includeProcess: { type: "boolean", description: "Include intermediate text messages (no tool calls/thinking)." },
+        includeTools: { type: "boolean", description: "Also include tool calls and thinking." },
+      },
       additionalProperties: false,
     },
   },
@@ -150,7 +155,7 @@ const DEFERRED_MCP_TOOLS: McpToolDef[] = [
   {
     name: "thread_read",
     description:
-      "Read a thread by ID (thr_...). mode: 'overview' or 'range' (paginated). Forwards to remote peer if environmentId is remote.",
+      "Read a thread by ID (thr_...). Text messages only by default (omits tool calls & thinking unless includeTools/includeThinking is true). mode: 'overview' or 'range'.",
     keywords: ["thread", "read", "context", "history"],
     inputSchema: {
       type: "object",
@@ -162,6 +167,8 @@ const DEFERRED_MCP_TOOLS: McpToolDef[] = [
         afterSeq: { type: "number" },
         offset: { type: "number" },
         limit: { type: "number" },
+        includeTools: { type: "boolean", description: "Include tool_call/tool_update events (default false)." },
+        includeThinking: { type: "boolean", description: "Include thinking events (default false)." },
       },
       additionalProperties: false,
     },
@@ -609,6 +616,18 @@ export class McpServer {
     });
   }
 
+  private filterReadableEvents<T extends { kind: string }>(
+    events: T[],
+    opts: { includeTools: boolean; includeThinking: boolean },
+  ): T[] {
+    return events.filter((e) => {
+      if (e.kind === "assistant_delta") return false;
+      if (!opts.includeTools && (e.kind === "tool_call" || e.kind === "tool_update")) return false;
+      if (!opts.includeThinking && e.kind === "thinking_delta") return false;
+      return true;
+    });
+  }
+
   private async handleThreadRead(args: Record<string, unknown>) {
     const threadId = String(args.threadId ?? "").trim();
     if (!threadId) throw new Error("threadId is required");
@@ -628,6 +647,8 @@ export class McpServer {
     }
 
     const mode = args.mode === "range" ? "range" : "overview";
+    const includeTools = Boolean(args.includeTools);
+    const includeThinking = Boolean(args.includeThinking);
     const stats = this.store.getThreadSummaryStats(thread.id);
     const children = this.store.listChildThreads(thread.id).map((c) => ({
       id: c.id,
@@ -639,16 +660,21 @@ export class McpServer {
     }));
 
     if (mode === "range") {
-      const events = this.store.getThreadEvents(thread.id, {
+      const limit = typeof args.limit === "number" ? Math.min(200, args.limit) : 50;
+      const rawLimit = includeTools && includeThinking ? limit : Math.min(500, limit * 4);
+      const rawEvents = this.store.getThreadEvents(thread.id, {
         afterSeq: typeof args.afterSeq === "number" ? args.afterSeq : 0,
         offset: typeof args.offset === "number" ? args.offset : 0,
-        limit: typeof args.limit === "number" ? Math.min(200, args.limit) : 50,
+        limit: rawLimit,
       });
+      const events = this.filterReadableEvents(rawEvents, { includeTools, includeThinking }).slice(0, limit);
       return toolResult({
         mode: "range",
         threadId: thread.id,
         title: thread.title,
         totalEvents: stats.totalEvents,
+        includeTools,
+        includeThinking,
         events,
       });
     }
@@ -660,20 +686,23 @@ export class McpServer {
       removed: thread.diffRemoved,
       files: [],
     }));
-    const recentEvents = this.store.getRecentThreadEvents(thread.id, 12).map((e) => ({
-      seq: e.seq,
-      kind: e.kind,
-      payload:
-        e.kind === "assistant_message" || e.kind === "user_message"
-          ? {
-              content:
-                typeof e.payload.content === "string"
-                  ? e.payload.content.slice(0, 800)
-                  : e.payload.content,
-            }
-          : e.payload,
-      createdAt: e.createdAt,
-    }));
+    const rawRecent = this.store.getRecentThreadEvents(thread.id, includeTools ? 24 : 80);
+    const recentEvents = this.filterReadableEvents(rawRecent, { includeTools, includeThinking })
+      .slice(-12)
+      .map((e) => ({
+        seq: e.seq,
+        kind: e.kind,
+        payload:
+          e.kind === "assistant_message" || e.kind === "user_message"
+            ? {
+                content:
+                  typeof e.payload.content === "string"
+                    ? e.payload.content.slice(0, 800)
+                    : e.payload.content,
+              }
+            : e.payload,
+        createdAt: e.createdAt,
+      }));
 
     return toolResult({
       mode: "overview",
@@ -862,9 +891,13 @@ export class McpServer {
     if (!threadId) throw new Error("threadId is required");
     const thread = this.store.getThread(threadId);
     if (!thread) return toolResult({ error: `Thread "${threadId}" not found` }, true);
-    const recent = this.store.getRecentThreadEvents(threadId, 10);
+
+    const includeProcess = Boolean(args.includeProcess);
+    const includeTools = Boolean(args.includeTools);
+    const recent = this.store.getRecentThreadEvents(threadId, 80);
     const lastAssistant = [...recent].reverse().find((e) => e.kind === "assistant_message");
-    return toolResult({
+
+    const base: Record<string, unknown> = {
       threadId: thread.id,
       title: thread.title,
       status: thread.status,
@@ -874,7 +907,30 @@ export class McpServer {
       diffRemoved: thread.diffRemoved,
       lastMessage: lastAssistant ? lastAssistant.payload.content : null,
       updatedAt: thread.updatedAt,
-    });
+    };
+
+    if (includeProcess || includeTools) {
+      const filtered = this.filterReadableEvents(recent, {
+        includeTools,
+        includeThinking: includeTools,
+      });
+      base.process = filtered.slice(-30).map((e) => ({
+        seq: e.seq,
+        kind: e.kind,
+        payload:
+          e.kind === "assistant_message" || e.kind === "user_message"
+            ? {
+                content:
+                  typeof e.payload.content === "string"
+                    ? e.payload.content.slice(0, 1200)
+                    : e.payload.content,
+              }
+            : e.payload,
+        createdAt: e.createdAt,
+      }));
+    }
+
+    return toolResult(base);
   }
 
   private async handleTaskCancel(args: Record<string, unknown>) {
