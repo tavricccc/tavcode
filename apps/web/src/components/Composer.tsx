@@ -14,6 +14,44 @@ export interface ComposerAttachment {
   dataUrl: string;
 }
 
+const draftAttachmentsCache = new Map<string, ComposerAttachment[]>();
+const draftAttachmentsKey = (draftId: string) => "draft:attachments:" + draftId;
+
+function loadDraftAttachments(draftId: string): ComposerAttachment[] {
+  const cached = draftAttachmentsCache.get(draftId);
+  if (cached) return cached;
+  try {
+    const raw = sessionStorage.getItem(draftAttachmentsKey(draftId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      draftAttachmentsCache.set(draftId, parsed);
+      return parsed;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return [];
+}
+
+function saveDraftAttachments(draftId: string, list: ComposerAttachment[]) {
+  if (list.length > 0) {
+    draftAttachmentsCache.set(draftId, list);
+    try {
+      sessionStorage.setItem(draftAttachmentsKey(draftId), JSON.stringify(list));
+    } catch {
+      // Large images may exceed sessionStorage quota; in-memory cache still preserves them across thread switches.
+    }
+  } else {
+    draftAttachmentsCache.delete(draftId);
+    try {
+      sessionStorage.removeItem(draftAttachmentsKey(draftId));
+    } catch {
+      // ignore
+    }
+  }
+}
+
 interface ComposerProps {
   draftId?: string;
   placeholder?: string;
@@ -62,7 +100,10 @@ export const Composer: React.FC<ComposerProps> = ({
     else localStorage.removeItem(draftKey);
   }, [text, draftKey]);
   const { openZoom, preview } = useImagePreview();
-  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  const [attachments, setAttachments] = useState<ComposerAttachment[]>(() => loadDraftAttachments(draftId));
+  useEffect(() => {
+    saveDraftAttachments(draftId, attachments);
+  }, [attachments, draftId]);
   const [sendMode, setSendMode] = useState<"queue" | "steer">("steer");
   const [sending, setSending] = useState(false);
 
@@ -187,6 +228,7 @@ export const Composer: React.FC<ComposerProps> = ({
       const result = await onSubmit({ content, attachments, mode: sendMode });
       if (result !== false) {
         localStorage.removeItem(draftKey);
+        saveDraftAttachments(draftId, []);
         setText("");
         setAttachments([]);
         setMentionRange(null);

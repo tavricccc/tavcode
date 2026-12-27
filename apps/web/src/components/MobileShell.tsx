@@ -381,7 +381,10 @@ const MobileUsagePage: React.FC = () => {
                         {list.map((x, idx) => (
                           <div key={x.account.environmentId + x.account.providerInstanceId} className="m-usage-acc">
                             <span className="m-usage-acc-idx">{idx + 1}</span>
-                            <span className="truncate">{x.account.displayName}</span>
+                            <span className="truncate">
+                              {x.account.displayName}
+                              {envFilter === "all" && envOptions.length > 1 ? ` (${x.account.environmentName})` : ""}
+                            </span>
                             <span className="ml-auto tabular-nums">{Math.round(x.remaining)}%</span>
                             {x.resetsAt && <time>↻ {formatResetCountdown(x.resetsAt, now)}</time>}
                           </div>
@@ -396,12 +399,13 @@ const MobileUsagePage: React.FC = () => {
                 .filter((a) => !a.windows.length)
                 .map((a) => (
                   <p key={a.environmentId + a.providerInstanceId} className="m-usage-empty">
-                    {a.displayName} ·{" "}
+                    {a.displayName}
+                    {envFilter === "all" && envOptions.length > 1 ? ` (${a.environmentName})` : ""} ·{" "}
                     {a.reason === "not_signed_in"
                       ? "尚未登入"
                       : a.reason === "cli_missing"
                         ? "找不到 CLI"
-                        : "尚無額度資料"}
+                        : a.message || "尚無額度資料"}
                   </p>
                 ))}
             </section>

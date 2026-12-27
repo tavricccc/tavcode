@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -184,19 +185,43 @@ export function parseClaudeUsageJson(raw: unknown): UsageWindow[] {
   return windows;
 }
 
-function readClaudeOAuthToken(env: NodeJS.ProcessEnv): string | null {
+async function readClaudeOAuthToken(env: NodeJS.ProcessEnv): Promise<string | null> {
   const configDir = env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
   const credPath = path.join(configDir, ".credentials.json");
   try {
-    if (!fs.existsSync(credPath)) return null;
-    const parsed = JSON.parse(fs.readFileSync(credPath, "utf8")) as {
-      claudeAiOauth?: { accessToken?: string };
-    };
-    const token = parsed.claudeAiOauth?.accessToken?.trim();
-    return token || null;
+    if (fs.existsSync(credPath)) {
+      const parsed = JSON.parse(fs.readFileSync(credPath, "utf8")) as {
+        claudeAiOauth?: { accessToken?: string };
+      };
+      const token = parsed.claudeAiOauth?.accessToken?.trim();
+      if (token) return token;
+    }
   } catch {
-    return null;
+    // fall through
   }
+  if (process.platform === "darwin") {
+    const services = env.CLAUDE_CONFIG_DIR
+      ? [
+          `Claude Code-credentials-${crypto.createHash("sha256").update(configDir).digest("hex").slice(0, 8)}`,
+        ]
+      : ["Claude Code-credentials"];
+    for (const service of services) {
+      try {
+        const res = await runCommand("security", ["find-generic-password", "-s", service, "-w"], {
+          timeoutMs: 3000,
+        });
+        if (res.exitCode !== 0 || !res.stdout.trim()) continue;
+        const parsed = JSON.parse(res.stdout.trim()) as {
+          claudeAiOauth?: { accessToken?: string };
+        };
+        const token = parsed.claudeAiOauth?.accessToken?.trim();
+        if (token) return token;
+      } catch {
+        // ignore keychain errors
+      }
+    }
+  }
+  return null;
 }
 
 export class UsageProbeService {
@@ -214,10 +239,28 @@ export class UsageProbeService {
     const envId = this.store.getEnvironmentId();
     const envName = this.store.getAppSettings().environmentName;
     const targets = this.instances.list().filter((inst) => inst.enabled && inst.showInUsage);
+    const previousById = new Map(this.store.listUsageSnapshots().map((s) => [s.providerInstanceId, s]));
 
-    const results = await Promise.all(targets.map((inst) => this.probeInstance(envId, envName, inst)));
+    const rawResults = await Promise.all(targets.map((inst) => this.probeInstance(envId, envName, inst)));
+    const results: ProviderUsageSnapshot[] = [];
     let instancesChanged = false;
-    for (const snap of results) {
+    for (const rawSnap of rawResults) {
+      const prev = previousById.get(rawSnap.providerInstanceId);
+      const snap: ProviderUsageSnapshot =
+        !rawSnap.available &&
+        rawSnap.windows.length === 0 &&
+        rawSnap.reason === "probe_failed" &&
+        prev &&
+        prev.windows.length > 0
+          ? {
+              ...prev,
+              environmentName: envName,
+              displayName: rawSnap.displayName,
+              badge: rawSnap.badge,
+              message: rawSnap.message,
+            }
+          : rawSnap;
+      results.push(snap);
       this.store.upsertUsageSnapshot(snap);
       const nextSignedIn =
         snap.available || snap.windows.length > 0
@@ -330,7 +373,7 @@ export class UsageProbeService {
     base: ProviderUsageSnapshot,
     env: NodeJS.ProcessEnv,
   ): Promise<ProviderUsageSnapshot> {
-    const token = readClaudeOAuthToken(env);
+    const token = await readClaudeOAuthToken(env);
     if (token) {
       try {
         const res = await fetch("https://api.anthropic.com/api/oauth/usage", {
@@ -356,6 +399,13 @@ export class UsageProbeService {
             ...base,
             reason: "not_signed_in",
             message: `Claude OAuth 驗證失敗 (${res.status})`,
+          };
+        }
+        if (res.status === 429) {
+          return {
+            ...base,
+            reason: "probe_failed",
+            message: "Claude 額度查詢過於頻繁（429），稍後重試",
           };
         }
       } catch {

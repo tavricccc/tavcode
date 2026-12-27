@@ -148,7 +148,10 @@ export const UsageModal: React.FC<{ exiting?: boolean }> = ({ exiting = false })
                                 )}
                                 {list.length > 1 && (
                                   <span className="truncate">
-                                    {x.account.displayName}　{Math.round(x.remaining)}%
+                                    {x.account.displayName}
+                                    {envFilter === "all" && envOptions.length > 1 ? ` (${x.account.environmentName})` : ""}
+                                    {"　"}
+                                    {Math.round(x.remaining)}%
                                   </span>
                                 )}
                                 {x.resetsAt && (
@@ -171,12 +174,13 @@ export const UsageModal: React.FC<{ exiting?: boolean }> = ({ exiting = false })
                         className="unavailable"
                         title={a.message}
                       >
-                        {a.displayName} ·{" "}
+                        {a.displayName}
+                        {envFilter === "all" && envOptions.length > 1 ? ` (${a.environmentName})` : ""} ·{" "}
                         {a.reason === "not_signed_in"
                           ? "尚未登入"
                           : a.reason === "cli_missing"
                             ? "找不到 CLI"
-                            : "尚無額度資料"}
+                            : a.message || "尚無額度資料"}
                       </p>
                     ))}
                 </div>
