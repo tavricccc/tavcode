@@ -494,6 +494,8 @@ function shortenPath(raw: string): string {
   return m ? m[1] : norm;
 }
 
+import { editPaths } from "../lib/editPaths";
+
 function extractToolMeta(p: Record<string, unknown>) {
   const rawName = String(p.title || p.name || p.toolName || "執行工具");
   const kindStr = String(p.kind ?? p.toolName ?? p.name ?? rawName).toLowerCase();
@@ -519,7 +521,9 @@ function extractToolMeta(p: Record<string, unknown>) {
           : "";
 
   let category: "read" | "edit" | "command" | "search" | "other" = "other";
-  if (cmd || /run_command|bash|shell|terminal|exec|command/.test(kindStr)) category = "command";
+  const paths = editPaths(p);
+  if (paths.length) category = "edit";
+  else if (cmd || /run_command|bash|shell|terminal|exec|command/.test(kindStr)) category = "command";
   else if (/edit|write|patch|create_file|replace|update_file/.test(kindStr)) category = "edit";
   else if (/read|view|open|cat/.test(kindStr)) category = "read";
   else if (/search|grep|find|glob|list/.test(kindStr)) category = "search";
@@ -543,7 +547,7 @@ function extractToolMeta(p: Record<string, unknown>) {
   const inputText =
     !cmd && input && Object.keys(input).length > 0 ? JSON.stringify(input, null, 2) : "";
 
-  return { category, label, cmd, outputText, inputText, failed: p.status === "failed" };
+  return { category, paths, label, cmd, outputText, inputText, failed: p.status === "failed" };
 }
 
 function summarizeWorkGroup(events: ThreadEvent[]): string {
@@ -553,7 +557,7 @@ function summarizeWorkGroup(events: ThreadEvent[]): string {
   for (const e of events) {
     if (e.kind === "thinking_delta") continue;
     const meta = extractToolMeta(e.payload);
-    if (meta.category === "edit") editedFiles.add(meta.label);
+    if (meta.category === "edit") for (const path of meta.paths.length ? meta.paths : [meta.label]) editedFiles.add(path);
     else if (meta.category === "command") commandCount += 1;
     else otherCount += 1;
   }
@@ -590,6 +594,17 @@ function WorkStepRow({ event: e }: { event: ThreadEvent }) {
   }
 
   const meta = extractToolMeta(e.payload);
+  if (meta.paths.length) return (
+    <div className="work-step">
+      {meta.paths.map((path) => (
+        <div key={path} className="work-row" title={path}>
+          <SquarePen className="work-icon" />
+          <span className="truncate">{path}</span>
+          {meta.failed && <AlertCircle className="work-icon minus" />}
+        </div>
+      ))}
+    </div>
+  );
   const Icon =
     meta.category === "read"
       ? Eye
