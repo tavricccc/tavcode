@@ -171,3 +171,17 @@ test("a disabled schedule stays editable and only one device can withdraw an ite
   assert.equal(sessions.removeAutoResumeItem(id, item.id)?.autoResume, null);
   assert.equal(sessions.removeAutoResumeItem(id, item.id), null);
 });
+
+test("a stale device cannot silently switch the provider or elevate access by sending", async t => {
+  const { daemon, sessions, id, events } = await fixture(t);
+  const thread = daemon.store.getThread(id)!;
+  const before = events().length;
+  await assert.rejects(sessions.sendMessage(id, {
+    content: "old composer",
+    expectedSelection: {
+      providerInstanceId: "another", model: thread.model, thinkingLevel: thread.thinkingLevel, runtimeMode: "full-access",
+    },
+  }), /模型或權限已變更/);
+  assert.equal(events().length, before);
+  assert.deepEqual(daemon.store.getThread(id), thread);
+});

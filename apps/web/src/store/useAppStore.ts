@@ -311,6 +311,7 @@ function upsertThread(thread: Thread) {
 
 const eventCursor = new Map<string, number>();
 const eventLoads = new Map<string, AbortController>();
+const modelWrites = new Map<string, Promise<boolean>>();
 
 function stopWatching(threadId: string) {
   eventLoads.get(threadId)?.abort();
@@ -1233,8 +1234,11 @@ export const appActions = {
       mode?: "queue" | "steer";
     },
   ) {
-    const thread = state.threads.find((t) => t.id === threadId);
-    const baseUrl = getPeerBaseUrl(thread?.environmentId);
+    const pending = modelWrites.get(threadId);
+    if (pending && !(await pending)) return false;
+    const thread = state.threads.find(t => t.id === threadId);
+    if (!thread) return false;
+    const baseUrl = getPeerBaseUrl(thread.environmentId);
     try {
       await api.sendMessage(
         threadId,
@@ -1242,10 +1246,12 @@ export const appActions = {
           content,
           attachments: options?.attachments,
           mode: options?.mode,
-          model: thread?.model,
-          thinkingLevel: thread?.thinkingLevel,
-          runtimeMode: thread?.runtimeMode,
-          providerInstanceId: thread?.providerInstanceId,
+          expectedSelection: {
+            model: thread.model,
+            thinkingLevel: thread.thinkingLevel,
+            runtimeMode: thread.runtimeMode,
+            providerInstanceId: thread.providerInstanceId,
+          },
         },
         baseUrl,
       );
@@ -1280,31 +1286,44 @@ export const appActions = {
     threadId: string,
     patch: Partial<Pick<Thread, "providerInstanceId" | "model" | "thinkingLevel" | "runtimeMode">>,
   ) {
-    const thread = state.threads.find((t) => t.id === threadId);
-    if (!thread) return;
-    const inst = patch.providerInstanceId
-      ? (state.instancesByEnv[thread.environmentId] ?? state.instances).find((i) => i.id === patch.providerInstanceId)
-      : undefined;
-    const optimistic: Thread = {
-      ...thread,
-      ...patch,
-      ...(inst
-        ? {
-            providerInstanceId: inst.id,
-            providerInstanceName: inst.displayName || inst.name,
-            providerDriver: inst.driver,
-            providerBadge: inst.badge,
-          }
-        : {}),
+    const previous = modelWrites.get(threadId);
+    const write = async () => {
+      if (previous && !(await previous)) return false;
+      const thread = state.threads.find(t => t.id === threadId);
+      if (!thread) return false;
+      const inst = patch.providerInstanceId
+        ? (state.instancesByEnv[thread.environmentId] ?? state.instances).find((i) => i.id === patch.providerInstanceId)
+        : undefined;
+      const optimistic: Thread = {
+        ...thread,
+        ...patch,
+        ...(inst
+          ? {
+              providerInstanceId: inst.id,
+              providerInstanceName: inst.displayName || inst.name,
+              providerDriver: inst.driver,
+              providerBadge: inst.badge,
+            }
+          : {}),
+      };
+      upsertThread(optimistic);
+      const baseUrl = getPeerBaseUrl(thread.environmentId);
+      try {
+        const updated = await api.updateThread(threadId, patch, baseUrl);
+        if (state.threads.some(t => t.id === threadId)) upsertThread(updated);
+        return true;
+      } catch (err) {
+        if (state.threads.some(t => t.id === threadId)) upsertThread(thread);
+        pushToast(err instanceof Error ? err.message : "更新模型設定失敗", "error");
+        return false;
+      }
     };
-    upsertThread(optimistic);
-    const baseUrl = getPeerBaseUrl(thread.environmentId);
+    const pending = write();
+    modelWrites.set(threadId, pending);
     try {
-      const updated = await api.updateThread(threadId, patch, baseUrl);
-      upsertThread(updated);
-    } catch (err) {
-      upsertThread(thread);
-      pushToast(err instanceof Error ? err.message : "更新模型設定失敗", "error");
+      await pending;
+    } finally {
+      if (modelWrites.get(threadId) === pending) modelWrites.delete(threadId);
     }
   },
 

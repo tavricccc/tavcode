@@ -34,6 +34,8 @@ export interface CreateThreadInput {
 
 export interface SendMessageInput {
   content: string;
+  /** Reject a stale composer without changing the thread or cancelling a running provider. */
+  expectedSelection?: Pick<Thread, "providerInstanceId" | "runtimeMode" | "model" | "thinkingLevel">;
   attachments?: Array<{
     name: string;
     mimeType: string;

@@ -334,6 +334,14 @@ export class SessionManager {
     let thread = this.store.getThread(threadId);
     if (!thread) throw new Error(`Thread "${threadId}" not found`);
 
+    const expected = input.expectedSelection;
+    if (expected && (expected.providerInstanceId !== thread.providerInstanceId ||
+        expected.runtimeMode !== thread.runtimeMode || expected.model !== thread.model ||
+        expected.thinkingLevel !== thread.thinkingLevel)) {
+      this.events.onThreadUpsert?.(thread);
+      throw new Error("對話的模型或權限已變更，請確認後再送出");
+    }
+
     // Allow changing model/thinking/mode/provider before or between turns
     const patch: Parameters<DaemonStore["updateThread"]>[1] = {};
     if (input.model && input.model !== thread.model) patch.model = input.model;
@@ -367,7 +375,7 @@ export class SessionManager {
         mode: input.mode ?? "queue",
         ...(meta?.source ? { source: meta.source } : {}),
       });
-      const item = { ...input, queuedId: queued.id };
+      const item = { ...input, ...expected, queuedId: queued.id };
       if (input.mode === "steer" && active?.sessionId) {
         active.queue.unshift(item);
         active.client.sessionCancel(active.sessionId);
@@ -564,8 +572,10 @@ export class SessionManager {
     const extracted = extractContextUsage(payload);
     if (!extracted) return;
     const patch: Parameters<DaemonStore["updateThread"]>[1] = {};
-    if (extracted.used !== undefined) patch.contextUsed = extracted.used;
-    if (extracted.max !== undefined) patch.contextMax = extracted.max;
+    const current = this.store.getThread(threadId);
+    if (!current) return;
+    if (extracted.used !== undefined && extracted.used !== current.contextUsed) patch.contextUsed = extracted.used;
+    if (extracted.max !== undefined && extracted.max !== current.contextMax) patch.contextMax = extracted.max;
     if (Object.keys(patch).length === 0) return;
     const updated = this.store.updateThread(threadId, patch);
     if (updated) this.events.onThreadUpsert?.(updated);
