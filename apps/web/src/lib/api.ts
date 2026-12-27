@@ -229,6 +229,11 @@ export const api = {
   },
   generatePairCode: () =>
     requestJson<PairingBundle>("/api/peers/pair-code", { method: "POST" }),
+  redeemPairCode: (pairingCode: string) =>
+    requestJson<{ token?: string; environmentId?: string }>("/api/peers/redeem", {
+      method: "POST",
+      body: JSON.stringify({ pairingCode }),
+    }),
   linkPeer: (input: { url?: string; urls?: string[]; pairingCode: string; name?: string }) =>
     requestJson<EnvironmentPeer>("/api/peers/link", {
       method: "POST",

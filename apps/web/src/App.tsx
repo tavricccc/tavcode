@@ -29,7 +29,10 @@ function Splitter({ left = false }: { left?: boolean }) {
   );
 }
 export function App() {
-  const { surfaceOpen, surfaceExpanded, toasts, settingsOpen, usageOpen } = useAppStore();
+  const { surfaceOpen, surfaceExpanded, toasts, settingsOpen, usageOpen, needsPairing } = useAppStore();
+  const [pairCode, setPairCode] = useState(""),
+    [pairBusy, setPairBusy] = useState(false),
+    [pairError, setPairError] = useState("");
   const [phone, setPhone] = useState(innerWidth < 900),
     [drawer, setDrawer] = useState(false),
     [hidden, setHidden] = useState(localStorage.hideSidebar === "1");
@@ -84,6 +87,54 @@ export function App() {
     }
   };
   const visible = phone ? drawer : !hidden;
+  if (needsPairing) {
+    return (
+      <div className="desk items-center justify-center p-6">
+        <form
+          className="w-full max-w-sm space-y-4 rounded-3xl p-6"
+          style={{ background: "var(--muted)" }}
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!pairCode.trim() || pairBusy) return;
+            setPairBusy(true);
+            setPairError("");
+            try {
+              await act.redeemPairingCode(pairCode);
+              setPairCode("");
+            } catch (err) {
+              setPairError(err instanceof Error ? err.message : "配對碼無效或已過期");
+            } finally {
+              setPairBusy(false);
+            }
+          }}
+        >
+          <div className="space-y-1 text-center">
+            <h1 className="text-[18px] font-semibold">連線到 tavcode</h1>
+            <p className="text-[12.5px]" style={{ color: "var(--text-muted)" }}>
+              請在電腦版「設定 → 裝置與連線」產生配對碼後輸入
+            </p>
+          </div>
+          <input
+            autoFocus
+            type="text"
+            value={pairCode}
+            onChange={(e) => setPairCode(e.target.value.toUpperCase())}
+            placeholder="輸入配對碼"
+            className="h-10 w-full rounded-full px-4 text-center font-mono text-[15px] tracking-widest"
+            style={{ background: "var(--canvas)", color: "var(--text)" }}
+          />
+          {pairError && <p className="minus text-center text-[12px]">{pairError}</p>}
+          <button
+            type="submit"
+            disabled={pairBusy || !pairCode.trim()}
+            className="folder-confirm w-full justify-center"
+          >
+            {pairBusy ? "驗證中…" : "連線"}
+          </button>
+        </form>
+      </div>
+    );
+  }
   return (
     <div
       className={

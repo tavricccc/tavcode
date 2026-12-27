@@ -74,7 +74,13 @@ export const EnvironmentsSection: React.FC = () => {
     }
   };
 
-  const qrPayload = pairing ? JSON.stringify(pairing) : "";
+  const qrPayload = pairing
+    ? settings.tunnelHostname
+      ? `https://${settings.tunnelHostname}/?pair=${encodeURIComponent(pairing.pairingCode)}`
+      : pairing.urls?.[0]
+        ? `${pairing.urls[0].replace(/\/$/, "")}/?pair=${encodeURIComponent(pairing.pairingCode)}`
+        : JSON.stringify(pairing)
+    : "";
 
   return (
     <div className="space-y-5">

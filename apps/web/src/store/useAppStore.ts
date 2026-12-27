@@ -56,6 +56,7 @@ export interface ToastNotice {
 interface StoreState {
   initialized: boolean;
   loading: boolean;
+  needsPairing: boolean;
   connectionState: WsConnectionState;
   error: string | null;
 
@@ -171,6 +172,7 @@ const initialTheme = initialThemes.find((t) => t.id === initialThemeId)?.theme ?
 let state: StoreState = {
   initialized: false,
   loading: false,
+  needsPairing: false,
   connectionState: "connecting",
   error: null,
 
@@ -540,6 +542,19 @@ export const appActions = {
     const mergedThemes = mergeThemeLists(remoteThemes, loadLocalThemes());
     setState({ themes: mergedThemes });
 
+    const params = new URLSearchParams(window.location.search);
+    const pairParam = params.get("pair")?.trim();
+    if (pairParam) {
+      try {
+        await api.redeemPairCode(pairParam);
+        params.delete("pair");
+        const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}${window.location.hash}`;
+        window.history.replaceState({}, "", nextUrl);
+      } catch {
+        // fall through to bootstrap / pairing screen
+      }
+    }
+
     try {
       const snap = await api.bootstrap();
       if (window.tavcodeDesktop?.getAutoStart)
@@ -557,6 +572,8 @@ export const appActions = {
 
       setState({
         loading: false,
+        needsPairing: false,
+        error: null,
         localEnvironment: snap.environment,
         peers: snap.peers,
         settings: { ...snap.settings, appearance: preferredAppearance, activeThemeId: preferredThemeId },
@@ -582,9 +599,12 @@ export const appActions = {
 
       syncPeerConnections(snap.peers);
     } catch (err) {
+      const msg = err instanceof Error ? err.message : "無法連線到 tavcode daemon";
+      const isUnauthorized = /401|unauthorized/i.test(msg);
       setState({
         loading: false,
-        error: err instanceof Error ? err.message : "無法連線到 tavcode daemon",
+        needsPairing: isUnauthorized,
+        error: isUnauthorized ? null : msg,
       });
       // Still apply best available theme
       applyActiveTheme(state.activeThemeId, state.settings.appearance);
@@ -608,6 +628,19 @@ export const appActions = {
   },
 
   async refreshAll() {
+    const params = new URLSearchParams(window.location.search);
+    const pairParam = params.get("pair")?.trim();
+    if (pairParam) {
+      try {
+        await api.redeemPairCode(pairParam);
+        params.delete("pair");
+        const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}${window.location.hash}`;
+        window.history.replaceState({}, "", nextUrl);
+      } catch {
+        // fall through to bootstrap / pairing screen
+      }
+    }
+
     try {
       const snap = await api.bootstrap();
       if (window.tavcodeDesktop?.getAutoStart)
@@ -1044,6 +1077,13 @@ export const appActions = {
     } catch (err) {
       pushToast(err instanceof Error ? err.message : "重新整理額度失敗", "error");
     }
+  },
+
+  async redeemPairingCode(code: string) {
+    await api.redeemPairCode(code.trim());
+    setState({ needsPairing: false, error: null });
+    state = { ...state, initialized: false };
+    await appActions.init();
   },
 
   async refreshInstances() {
