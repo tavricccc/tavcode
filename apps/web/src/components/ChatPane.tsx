@@ -23,6 +23,7 @@ import { copyText } from "../lib/format";
 import { useIsMobile } from "../lib/useIsMobile";
 import { usePresence } from "../lib/usePresence";
 import { appActions as act, useAppStore, useThreadEvents } from "../store/useAppStore";
+import { AutoResumeCard } from "./AutoResumeCard";
 import { BottomSheet } from "./BottomSheet";
 import { Composer } from "./Composer";
 import { ContextCard } from "./ContextCard";
@@ -110,20 +111,27 @@ const BackgroundTaskStrip: React.FC<{ thread: Thread; child?: Thread }> = ({ thr
 export function Reply({ thread: t, compact = false }: { thread: Thread; compact?: boolean }) {
   const running = t.status === "running" || t.status === "needs_approval" || t.status === "waiting_subagent";
   return (
-    <Composer
-      key={t.id}
-      draftId={t.id}
-      environmentId={t.environmentId}
-      compact={compact}
-      isRunning={running}
-      onStop={() => void act.stopThread(t.id)}
-      providerInstanceId={t.providerInstanceId}
-      model={t.model}
-      thinkingLevel={t.thinkingLevel}
-      runtimeMode={t.runtimeMode}
-      onModelChange={(patch) => void act.updateThreadModel(t.id, patch)}
-      onSubmit={({ content, ...opts }) => act.sendMessage(t.id, content, opts)}
-    />
+    <>
+      {!compact && <AutoResumeCard thread={t} />}
+      <Composer
+        key={t.id}
+        draftId={t.id}
+        environmentId={t.environmentId}
+        compact={compact}
+        isRunning={running}
+        onStop={() => void act.stopThread(t.id)}
+        autoResumeActive={Boolean(t.autoResume)}
+        onQueueAutoResume={({ content, attachments, resumeAt, reason }) =>
+          act.queueAutoResume(t.id, content, { attachments, resumeAt, reason })
+        }
+        providerInstanceId={t.providerInstanceId}
+        model={t.model}
+        thinkingLevel={t.thinkingLevel}
+        runtimeMode={t.runtimeMode}
+        onModelChange={(patch) => void act.updateThreadModel(t.id, patch)}
+        onSubmit={({ content, ...opts }) => act.sendMessage(t.id, content, opts)}
+      />
+    </>
   );
 }
 export function ChatPane({
@@ -365,6 +373,20 @@ export function ChatPane({
             {...draftSelection}
             environmentId={effectiveEnvId || undefined}
             onModelChange={act.setDraftSelection}
+            onQueueAutoResume={async ({ content, attachments, resumeAt, reason }) =>
+              Boolean(
+                await act.createThreadAndQueueAutoResume({
+                  cwd: newThreadCwd,
+                  prompt: content,
+                  autoPull,
+                  environmentId: effectiveEnvId || undefined,
+                  attachments,
+                  isolation: worktree ? "worktree" : "shared",
+                  resumeAt,
+                  reason,
+                }),
+              )
+            }
             onSubmit={async ({ content, attachments }) =>
               Boolean(
                 await act.createThreadAndSend({

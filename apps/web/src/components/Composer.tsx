@@ -1,6 +1,6 @@
 import { useImagePreview } from "./useImagePreview";
 import type { RuntimeMode, ThinkingLevel } from "@tavcode/shared";
-import { ArrowUp, Paperclip, Square, X } from "lucide-react";
+import { ArrowUp, Clock3, Paperclip, Square, X } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { slashCommands, type SlashCommand } from "../lib/slashCommands";
 import { appActions, useAppStore } from "../store/useAppStore";
@@ -63,6 +63,13 @@ interface ComposerProps {
     attachments: ComposerAttachment[];
     mode: "queue" | "steer";
   }) => Promise<boolean | void> | void;
+  autoResumeActive?: boolean;
+  onQueueAutoResume?: (payload: {
+    content: string;
+    attachments: ComposerAttachment[];
+    resumeAt?: string;
+    reason?: "limit_reached" | "quota_exhausted" | "manual";
+  }) => Promise<boolean | void> | void;
   providerInstanceId: string;
   model: string;
   thinkingLevel: ThinkingLevel;
@@ -85,6 +92,8 @@ export const Composer: React.FC<ComposerProps> = ({
   isRunning = false,
   onStop,
   onSubmit,
+  autoResumeActive = false,
+  onQueueAutoResume,
   providerInstanceId,
   model,
   thinkingLevel,
@@ -94,7 +103,37 @@ export const Composer: React.FC<ComposerProps> = ({
   hideModelPicker = false,
   disabled = false,
 }) => {
-  const { threads, eventsByThread, newThreadCwd, draftEnvironment, localEnvironment } = useAppStore();
+  const { threads, eventsByThread, newThreadCwd, draftEnvironment, localEnvironment, usage } = useAppStore();
+  const targetEnvId = environmentId || draftEnvironment || localEnvironment?.id;
+  const quotaState = useMemo(() => {
+    const snap = usage.find(
+      (u) =>
+        u.providerInstanceId === providerInstanceId &&
+        (!targetEnvId || u.environmentId === targetEnvId),
+    );
+    if (!snap || !snap.windows.length) return { exhausted: false, resetAt: undefined as string | undefined };
+    const nowMs = Date.now();
+    const exhaustedWin = snap.windows
+      .filter((w) => w.usedPercent >= 99.5 && w.resetsAt && Date.parse(w.resetsAt) > nowMs)
+      .sort((a, b) => Date.parse(b.resetsAt!) - Date.parse(a.resetsAt!))[0];
+    if (exhaustedWin) {
+      return { exhausted: true, resetAt: exhaustedWin.resetsAt ?? undefined };
+    }
+    const soonestWin = snap.windows
+      .filter((w) => w.resetsAt && Date.parse(w.resetsAt) > nowMs)
+      .sort((a, b) => Date.parse(a.resetsAt!) - Date.parse(b.resetsAt!))[0];
+    return { exhausted: false, resetAt: soonestWin?.resetsAt ?? undefined };
+  }, [usage, providerInstanceId, targetEnvId]);
+
+  const [manualWaitReset, setManualWaitReset] = useState(false);
+  const [overrideExhausted, setOverrideExhausted] = useState(false);
+  useEffect(() => {
+    setOverrideExhausted(false);
+  }, [providerInstanceId, targetEnvId, draftId]);
+
+  const waitResetActive =
+    Boolean(onQueueAutoResume) &&
+    (autoResumeActive || manualWaitReset || (quotaState.exhausted && !overrideExhausted));
   const draftKey = "draft:" + draftId;
   const [text, setText] = useState(() => localStorage.getItem(draftKey) || "");
   useEffect(() => {
@@ -227,7 +266,18 @@ export const Composer: React.FC<ComposerProps> = ({
     if (local) return chooseCommand(local);
     setSending(true);
     try {
-      const result = await onSubmit({ content, attachments, mode: sendMode });
+      const result = waitResetActive && onQueueAutoResume
+        ? await onQueueAutoResume({
+            content,
+            attachments,
+            resumeAt: quotaState.resetAt,
+            reason: autoResumeActive
+              ? undefined
+              : quotaState.exhausted
+                ? "quota_exhausted"
+                : "manual",
+          })
+        : await onSubmit({ content, attachments, mode: sendMode });
       if (result !== false) {
         localStorage.removeItem(draftKey);
         saveDraftAttachments(draftId, []);
@@ -395,6 +445,31 @@ export const Composer: React.FC<ComposerProps> = ({
             </div>
           )}
 
+          {/* Quota exhausted / wait-for-reset hint strip */}
+          {!autoResumeActive && waitResetActive && (
+            <div className="ar-quota-hint">
+              <Clock3 size={12} />
+              <span>
+                {quotaState.exhausted
+                  ? quotaState.resetAt
+                    ? `此供應商額度已耗盡 · 將排程於 ${new Date(quotaState.resetAt).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false })} 重置後送出`
+                    : "此供應商額度已耗盡 · 將排程於重置後自動送出"
+                  : quotaState.resetAt
+                    ? `已開啟重置後送出 · 預計 ${new Date(quotaState.resetAt).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false })} 送出`
+                    : "已開啟重置後送出 · 尚無用量資料時將先排程並在抓到重置時間後自動校準"}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setManualWaitReset(false);
+                  if (quotaState.exhausted) setOverrideExhausted(true);
+                }}
+              >
+                改立即送出
+              </button>
+            </div>
+          )}
+
           {/* Textarea */}
           <div className={compact ? "px-3 pt-2.5 pb-1" : "px-4 pt-3.5 pb-1.5"}>
             <textarea
@@ -416,7 +491,13 @@ export const Composer: React.FC<ComposerProps> = ({
                   void readFiles(e.clipboardData.files);
                 }
               }}
-              placeholder={placeholder}
+              placeholder={
+                autoResumeActive
+                  ? "輸入訊息，追加至重置後自動送出佇列…"
+                  : waitResetActive
+                    ? "輸入訊息，將於額度重置後自動送出（可持續追加）…"
+                    : placeholder
+              }
               disabled={disabled || sending}
               className="composer-tiptap w-full resize-none bg-transparent text-[13.5px] leading-[1.55] outline-none placeholder:opacity-60"
               style={{ color: "var(--text)", minHeight: compact ? "24px" : "42px" }}
@@ -447,6 +528,28 @@ export const Composer: React.FC<ComposerProps> = ({
               >
                 <Paperclip className="h-4 w-4" />
               </button>
+
+              {onQueueAutoResume && !autoResumeActive && !compact && (
+                <button
+                  type="button"
+                  data-slot="button"
+                  aria-pressed={waitResetActive}
+                  onClick={() => {
+                    if (waitResetActive) {
+                      setManualWaitReset(false);
+                      if (quotaState.exhausted) setOverrideExhausted(true);
+                    } else {
+                      setOverrideExhausted(false);
+                      setManualWaitReset(true);
+                    }
+                  }}
+                  className={`ar-toggle-btn ${waitResetActive ? "is-active" : ""}`}
+                  title={waitResetActive ? "取消重置後送出" : "額度重置後自動送出（無用量資料亦可排程）"}
+                >
+                  <Clock3 className="h-3.5 w-3.5" />
+                  <span>{waitResetActive ? "重置後送出" : "等重置"}</span>
+                </button>
+              )}
 
               {isRunning && text && (
                 <div className="md-segmented ml-1">
@@ -494,8 +597,19 @@ export const Composer: React.FC<ComposerProps> = ({
                 </button>
               )}
               {(!isRunning || canSend) && (
-                <button type="submit" className="send" disabled={!canSend} title="送出訊息">
-                  <ArrowUp size={16} />
+                <button
+                  type="submit"
+                  className={`send ${waitResetActive ? "send-autoresume" : ""}`}
+                  disabled={!canSend}
+                  title={
+                    autoResumeActive
+                      ? "追加到重置後自動送出佇列"
+                      : waitResetActive
+                        ? "排程於額度重置後送出"
+                        : "送出訊息"
+                  }
+                >
+                  {waitResetActive ? <Clock3 size={15} /> : <ArrowUp size={16} />}
                 </button>
               )}
             </div>

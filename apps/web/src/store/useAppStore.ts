@@ -1093,6 +1093,149 @@ export const appActions = {
     }
   },
 
+  async createThreadAndQueueAutoResume(params: {
+    cwd: string;
+    prompt: string;
+    autoPull?: boolean;
+    environmentId?: string;
+    isolation?: "shared" | "worktree";
+    attachments?: Array<{ name: string; mimeType: string; dataUrl: string }>;
+    resumeAt?: string;
+    reason?: "limit_reached" | "quota_exhausted" | "manual";
+  }) {
+    const sel = state.draftSelection;
+    const cwd = params.cwd.trim();
+    if (!cwd) {
+      pushToast("請先選擇或輸入工作目錄路徑", "error");
+      return null;
+    }
+    if (!sel.providerInstanceId) {
+      pushToast("尚未設定可用的服務供應商", "error");
+      appActions.openSettings("providers");
+      return null;
+    }
+
+    const baseUrl = getPeerBaseUrl(params.environmentId);
+    try {
+      if (baseUrl === "offline://device") throw new Error("執行裝置離線，請重新選擇");
+      let providerInstanceId = sel.providerInstanceId;
+      if (baseUrl) {
+        const remote = await api.bootstrap(baseUrl);
+        if (remote.environment.id !== params.environmentId) throw new Error("執行裝置不符");
+        setState({ instancesByEnv: { ...state.instancesByEnv, [remote.environment.id]: remote.instances } });
+        const directMatch = remote.instances.find((i) => i.enabled && i.id === providerInstanceId);
+        if (directMatch) {
+          providerInstanceId = directMatch.id;
+        } else {
+          const local = state.instances.find((i) => i.id === providerInstanceId);
+          const matches = remote.instances.filter((i) => i.enabled && i.driver === local?.driver);
+          const match =
+            matches.find((i) => i.name === local?.name) ?? (matches.length === 1 ? matches[0] : undefined);
+          if (!match) throw new Error("目標電腦沒有相符的服務供應商");
+          providerInstanceId = match.id;
+        }
+      }
+      appActions.setNewThreadCwd(cwd, params.environmentId);
+      const thread = await api.createThread(
+        {
+          cwd,
+          title: params.prompt.trim().slice(0, 60) || "排程對話",
+          isolation: params.isolation ?? "shared",
+          providerInstanceId,
+          model: sel.model || undefined,
+          thinkingLevel: sel.thinkingLevel,
+          runtimeMode: sel.runtimeMode,
+          autoPull: params.autoPull,
+        },
+        baseUrl,
+      );
+      const queued = await api.queueAutoResume(
+        thread.id,
+        {
+          content: params.prompt,
+          attachments: params.attachments,
+          reason: params.reason ?? "quota_exhausted",
+          resumeAt: params.resumeAt,
+        },
+        baseUrl,
+      );
+      upsertThread(queued);
+      localStorage.setItem("lastThread", queued.id);
+      if (state.activeThreadId) socket?.unsubscribeThread(state.activeThreadId);
+      setState({ activeThreadId: queued.id });
+      await appActions.loadThreadEvents(queued.id);
+      pushToast("已排程於額度重置後送出", "success");
+      return queued;
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "排程失敗", "error");
+      return null;
+    }
+  },
+
+  async queueAutoResume(
+    threadId: string,
+    content: string,
+    options?: {
+      attachments?: Array<{ name: string; mimeType: string; dataUrl: string }>;
+      reason?: "limit_reached" | "quota_exhausted" | "manual";
+      resumeAt?: string;
+    },
+  ) {
+    const thread = state.threads.find((t) => t.id === threadId);
+    const baseUrl = getPeerBaseUrl(thread?.environmentId);
+    try {
+      const updated = await api.queueAutoResume(
+        threadId,
+        {
+          content,
+          attachments: options?.attachments,
+          reason: options?.reason,
+          resumeAt: options?.resumeAt,
+        },
+        baseUrl,
+      );
+      upsertThread(updated);
+      return true;
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "追加排程失敗", "error");
+      return false;
+    }
+  },
+
+  async removeAutoResumeItem(threadId: string, itemId: string) {
+    const thread = state.threads.find((t) => t.id === threadId);
+    const baseUrl = getPeerBaseUrl(thread?.environmentId);
+    try {
+      const updated = await api.removeAutoResumeItem(threadId, itemId, baseUrl);
+      upsertThread(updated);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "移除失敗", "error");
+    }
+  },
+
+  async cancelAutoResume(threadId: string) {
+    const thread = state.threads.find((t) => t.id === threadId);
+    const baseUrl = getPeerBaseUrl(thread?.environmentId);
+    try {
+      const updated = await api.cancelAutoResume(threadId, baseUrl);
+      upsertThread(updated);
+      pushToast("已取消自動恢復", "info");
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "取消失敗", "error");
+    }
+  },
+
+  async triggerAutoResumeNow(threadId: string) {
+    const thread = state.threads.find((t) => t.id === threadId);
+    const baseUrl = getPeerBaseUrl(thread?.environmentId);
+    try {
+      const updated = await api.triggerAutoResumeNow(threadId, baseUrl);
+      upsertThread(updated);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "立即送出失敗", "error");
+    }
+  },
+
   async sendMessage(
     threadId: string,
     content: string,

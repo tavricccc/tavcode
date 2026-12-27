@@ -126,7 +126,10 @@ export class DaemonServer {
     });
     this.themes = new ThemeManager(this.paths.themesDir, options.extraThemeDirs);
     this.usage = new UsageProbeService(this.store, this.instances, {
-      onUsageUpdated: (usage) => this.broadcast({ type: "usage_updated", usage }),
+      onUsageUpdated: (usage) => {
+        this.broadcast({ type: "usage_updated", usage });
+        this.sessions?.reconcileAutoResumesWithUsage(usage);
+      },
       onInstancesUpdated: (instances) => this.broadcast({ type: "instances_updated", instances }),
     });
     this.tunnel = new TunnelManager(this.store);
@@ -146,6 +149,7 @@ export class DaemonServer {
         onThreadEvent: (event) => this.broadcastThreadEvent(event),
       },
     );
+    this.sessions.setUsageRefresh(() => this.usage.refreshAll());
     this.mcp = new McpServer(
       this.store,
       this.instances,
@@ -196,6 +200,7 @@ export class DaemonServer {
       this.autoCompactTimer.unref();
       this.schedulerTimer = setInterval(() => {
         void this.sessions.runDueScheduledTasks().catch(() => {});
+        void this.sessions.runDueAutoResumes().catch(() => {});
       }, 15_000);
       this.schedulerTimer.unref();
       this.peerHealthTimer = setInterval(() => {
@@ -435,6 +440,60 @@ export class DaemonServer {
       }
       this.broadcast({ type: "thread_upsert", thread: updated });
       res.json(updated);
+    });
+
+    this.app.post("/api/threads/:id/auto-resume", (req, res) => {
+      try {
+        const body = req.body as Record<string, unknown>;
+        const updated = this.sessions.queueAutoResume(String(req.params.id), {
+          content: String(body.content ?? ""),
+          attachments: Array.isArray(body.attachments) ? (body.attachments as any) : undefined,
+          reason: typeof body.reason === "string" ? (body.reason as any) : undefined,
+          resumeAt: typeof body.resumeAt === "string" ? body.resumeAt : undefined,
+          detail: typeof body.detail === "string" ? body.detail : undefined,
+        });
+        if (!updated) {
+          res.status(404).json({ error: "Thread not found" });
+          return;
+        }
+        res.json(updated);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.delete("/api/threads/:id/auto-resume", (req, res) => {
+      const updated = this.sessions.cancelAutoResume(String(req.params.id));
+      if (!updated) {
+        res.status(404).json({ error: "Thread not found" });
+        return;
+      }
+      res.json(updated);
+    });
+
+    this.app.delete("/api/threads/:id/auto-resume/items/:itemId", (req, res) => {
+      const updated = this.sessions.removeAutoResumeItem(
+        String(req.params.id),
+        String(req.params.itemId),
+      );
+      if (!updated) {
+        res.status(404).json({ error: "Thread not found" });
+        return;
+      }
+      res.json(updated);
+    });
+
+    this.app.post("/api/threads/:id/auto-resume/now", async (req, res) => {
+      try {
+        const updated = await this.sessions.triggerAutoResumeNow(String(req.params.id));
+        if (!updated) {
+          res.status(404).json({ error: "Thread not found" });
+          return;
+        }
+        res.json(updated);
+      } catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      }
     });
 
     this.app.delete("/api/threads/:id", async (req, res) => {

@@ -186,6 +186,37 @@ export const api = {
       method: "POST",
       baseUrl,
     }),
+  queueAutoResume: (
+    id: string,
+    input: {
+      content: string;
+      attachments?: Array<{ name: string; mimeType: string; dataUrl: string }>;
+      reason?: "limit_reached" | "quota_exhausted" | "manual";
+      resumeAt?: string;
+      detail?: string;
+    },
+    baseUrl?: string,
+  ) =>
+    requestJson<Thread>(`/api/threads/${encodeURIComponent(id)}/auto-resume`, {
+      method: "POST",
+      body: JSON.stringify(input),
+      baseUrl,
+    }),
+  removeAutoResumeItem: (id: string, itemId: string, baseUrl?: string) =>
+    requestJson<Thread>(
+      `/api/threads/${encodeURIComponent(id)}/auto-resume/items/${encodeURIComponent(itemId)}`,
+      { method: "DELETE", baseUrl },
+    ),
+  cancelAutoResume: (id: string, baseUrl?: string) =>
+    requestJson<Thread>(`/api/threads/${encodeURIComponent(id)}/auto-resume`, {
+      method: "DELETE",
+      baseUrl,
+    }),
+  triggerAutoResumeNow: (id: string, baseUrl?: string) =>
+    requestJson<Thread>(`/api/threads/${encodeURIComponent(id)}/auto-resume/now`, {
+      method: "POST",
+      baseUrl,
+    }),
   organizeThread: (
     id: string,
     input: { action: "settle" | "unsettle" | "rename"; title?: string },

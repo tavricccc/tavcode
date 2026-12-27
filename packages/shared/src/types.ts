@@ -83,6 +83,23 @@ export type ThreadStatus =
   | "error"
   | "stopped";
 
+export interface AutoResumeItem {
+  id: string;
+  content: string;
+  attachments?: Array<{ name: string; mimeType: string; dataUrl?: string; path?: string }>;
+  createdAt: string;
+}
+
+export interface ThreadAutoResume {
+  resumeAt: string;
+  reason: "limit_reached" | "quota_exhausted" | "manual";
+  detail?: string;
+  providerInstanceId: string;
+  items: AutoResumeItem[];
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Thread {
   id: string;
   environmentId: string;
@@ -106,6 +123,7 @@ export interface Thread {
   status: ThreadStatus;
   settled: boolean;
   unread: boolean;
+  autoResume?: ThreadAutoResume | null;
   diffAdded: number;
   diffRemoved: number;
   activeSubagents: number;

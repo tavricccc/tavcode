@@ -19,6 +19,7 @@ import {
   type ScheduledTaskRecord,
   type ThinkingLevel,
   type Thread,
+  type ThreadAutoResume,
   type ThreadEvent,
   type ThreadEventKind,
   type ThreadStatus,
@@ -164,6 +165,7 @@ export class DaemonStore {
         status TEXT NOT NULL DEFAULT 'idle',
         settled INTEGER NOT NULL DEFAULT 0,
         unread INTEGER NOT NULL DEFAULT 0,
+        auto_resume_json TEXT,
         diff_added INTEGER NOT NULL DEFAULT 0,
         diff_removed INTEGER NOT NULL DEFAULT 0,
         active_subagents INTEGER NOT NULL DEFAULT 0,
@@ -271,6 +273,11 @@ export class DaemonStore {
     }
     try {
       this.db.exec("ALTER TABLE provider_instances ADD COLUMN share_host_config INTEGER NOT NULL DEFAULT 1;");
+    } catch {
+      // column already exists
+    }
+    try {
+      this.db.exec("ALTER TABLE threads ADD COLUMN auto_resume_json TEXT;");
     } catch {
       // column already exists
     }
@@ -939,6 +946,7 @@ export class DaemonStore {
       status: ThreadStatus;
       settled: boolean;
       unread: boolean;
+      autoResume: ThreadAutoResume | null;
       diffAdded: number;
       diffRemoved: number;
       activeSubagents: number;
@@ -969,6 +977,7 @@ export class DaemonStore {
           status = ?,
           settled = ?,
           unread = ?,
+          auto_resume_json = ?,
           diff_added = ?,
           diff_removed = ?,
           active_subagents = ?,
@@ -994,6 +1003,13 @@ export class DaemonStore {
         patch.status ?? existing.status,
         (patch.settled ?? existing.settled) ? 1 : 0,
         (patch.unread ?? existing.unread) ? 1 : 0,
+        patch.autoResume === undefined
+          ? existing.autoResume
+            ? JSON.stringify(existing.autoResume)
+            : null
+          : patch.autoResume
+            ? JSON.stringify(patch.autoResume)
+            : null,
         patch.diffAdded ?? existing.diffAdded,
         patch.diffRemoved ?? existing.diffRemoved,
         patch.activeSubagents ?? existing.activeSubagents,
@@ -1062,6 +1078,7 @@ export class DaemonStore {
       status: String(row.status) as ThreadStatus,
       settled: Boolean(row.settled),
       unread: Boolean(row.unread),
+      autoResume: row.auto_resume_json ? parseJson<ThreadAutoResume | null>(row.auto_resume_json, null) : null,
       diffAdded: Number(row.diff_added || 0),
       diffRemoved: Number(row.diff_removed || 0),
       activeSubagents: Number(row.active_subagents || 0),
