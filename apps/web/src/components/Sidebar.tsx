@@ -50,6 +50,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
     threads,
     activeThreadId,
     filters,
+    searchMatches,
     peers,
     localEnvironment,
     resolvedAppearance,
@@ -75,11 +76,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
       if (q) {
         const hay =
           `${t.id} ${t.title} ${t.projectName ?? ""} ${t.branch ?? ""} ${t.environmentName} ${t.providerInstanceName}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+        if (!hay.includes(q) && !searchMatches[t.id]) return false;
       }
       return true;
     });
-  }, [threads, filters]);
+  }, [threads, filters, searchMatches]);
 
   const envOptions = useMemo(() => {
     const map = new Map<string, string>();
@@ -128,7 +129,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
           <label>
             <Search />
             <input
-              placeholder="搜尋"
+              placeholder="搜尋標題或內容"
               value={filters.query}
               onChange={(e) => appActions.setFilters({ query: e.target.value })}
             />
@@ -214,6 +215,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
               aria-current={activeThreadId === t.id}
               onClick={() => {
                 appActions.selectThread(t.id);
+                const q = filters.query.trim();
+                if (q && searchMatches[t.id]) {
+                  appActions.requestInThreadFind(t.id, q);
+                }
                 onSelectMobileClose?.();
               }}
               onContextMenu={(e) => {
@@ -238,6 +243,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
               >
                 {t.title}
               </strong>
+              {filters.query.trim() && searchMatches[t.id] && (
+                <div className="search-snippet truncate">{searchMatches[t.id].snippet}</div>
+              )}
               <span>
                 <Server />
                 <span className="truncate">{t.environmentName}</span>

@@ -207,4 +207,38 @@ describe("Provider account parsing & Antigravity isolation", () => {
       }
     }
   });
+
+  it("searches conversation content across threads and returns snippets", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tavcode-search-test-"));
+    try {
+      const store = new DaemonStore(path.join(dir, "tavcode.db"));
+      const envId = store.getEnvironmentId();
+      const t1 = store.createThread({
+        environmentId: envId,
+        environmentName: "local",
+        title: "First thread",
+        cwd: dir,
+        providerInstanceId: "inst_claude_shared",
+        providerInstanceName: "claude",
+        providerDriver: "claude",
+        providerBadge: "CL",
+        model: "claude-opus-4-6",
+        thinkingLevel: "medium",
+        runtimeMode: "full-access",
+      });
+      store.appendEvent(t1.id, "user_message", { content: "幫我檢查 Cloudflare Workers 自動更新" });
+      store.appendEvent(t1.id, "assistant_message", { text: "已完成 Cloudflare PWA 自動更新與快取清理" });
+
+      const hits = store.searchThreadsByContent("Cloudflare");
+      assert.equal(hits.length, 1);
+      assert.equal(hits[0].threadId, t1.id);
+      assert.equal(hits[0].matchCount, 2);
+      assert.match(hits[0].snippet, /Cloudflare/);
+
+      assert.deepEqual(store.searchThreadsByContent("不存在的關鍵字xyz"), []);
+      store.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

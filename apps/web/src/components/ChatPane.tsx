@@ -12,6 +12,7 @@ import {
   GitBranch,
   PanelLeft,
   PanelRight,
+  Search,
   Server,
   SquareMenu,
   WifiOff,
@@ -141,9 +142,13 @@ export function ChatPane({
     draftEnvironment,
     newThreadCwd,
     draftSelection,
+    inThreadFindRequest,
     connectionState,
     error,
   } = useAppStore();
+  const [findOpen, setFindOpen] = useState(false);
+  const [findSeedQuery, setFindSeedQuery] = useState("");
+  const [findFocusNonce, setFindFocusNonce] = useState(0);
   const pane = useRef<HTMLElement>(null);
   const isMobile = useIsMobile();
   const [room, resize] = useState(false),
@@ -158,6 +163,31 @@ export function ChatPane({
   }, []);
   const visible = room ? contextCardOpen : floating;
   const t = threads.find((x) => x.id === activeThreadId);
+
+  useEffect(() => {
+    setFindOpen(false);
+    setFindSeedQuery("");
+  }, [activeThreadId]);
+
+  useEffect(() => {
+    if (!t || !inThreadFindRequest || inThreadFindRequest.threadId !== t.id) return;
+    setFindSeedQuery(inThreadFindRequest.query);
+    setFindOpen(true);
+    setFindFocusNonce(inThreadFindRequest.nonce);
+  }, [inThreadFindRequest, t?.id]);
+
+  useEffect(() => {
+    if (!t) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        setFindOpen(true);
+        setFindFocusNonce((n) => n + 1);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [t?.id]);
   const child =
     t &&
     threads.find(
@@ -261,6 +291,18 @@ export function ChatPane({
         )}
         {t && (
           <button
+            title="在對話中搜尋 (Ctrl+F)"
+            aria-pressed={findOpen}
+            onClick={() => {
+              setFindOpen((v) => !v);
+              setFindFocusNonce((n) => n + 1);
+            }}
+          >
+            <Search />
+          </button>
+        )}
+        {t && (
+          <button
             title={t.settled ? "取消結案" : "結案收納"}
             aria-pressed={t.settled}
             onClick={() => void act.organizeThread(t.id, { action: t.settled ? "unsettle" : "settle" })}
@@ -286,7 +328,14 @@ export function ChatPane({
       {t ? (
         <div className={"conversation " + (visible ? "details-on" : "")}>
           <div className="reading">
-            <TimelineView key={t.id} threadId={t.id} />
+            <TimelineView
+              key={t.id}
+              threadId={t.id}
+              findOpen={findOpen}
+              initialFindQuery={findSeedQuery}
+              findFocusNonce={findFocusNonce}
+              onCloseFind={() => setFindOpen(false)}
+            />
             <div className="compose-zone">
               <BackgroundTaskStrip thread={t} child={child} />
               <Reply thread={t} />

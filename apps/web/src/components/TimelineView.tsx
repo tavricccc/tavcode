@@ -13,7 +13,9 @@ import {
   Gauge,
   Brain,
   Check,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   Copy,
   Eye,
   Hammer,
@@ -39,8 +41,11 @@ import { ProviderBadgeIcon } from "./ProviderIcons";
 
 interface TimelineViewProps {
   threadId: string;
-
   compact?: boolean;
+  findOpen?: boolean;
+  initialFindQuery?: string;
+  findFocusNonce?: number;
+  onCloseFind?: () => void;
 }
 
 const ApprovalCard: React.FC<{ threadId: string; event: ThreadEvent }> = ({ threadId, event }) => {
@@ -945,7 +950,14 @@ const Message = React.memo(function Message({
       return null;
   }
 });
-export function TimelineView({ threadId, compact }: TimelineViewProps) {
+export function TimelineView({
+  threadId,
+  compact,
+  findOpen = false,
+  initialFindQuery = "",
+  findFocusNonce = 0,
+  onCloseFind,
+}: TimelineViewProps) {
   const { threads } = useAppStore();
   const thread = threads.find((x) => x.id === threadId);
   const isThreadRunning =
@@ -1006,8 +1018,144 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
     />
   );
   const blocks = useMemo(() => timelineBlocks(events, isThreadRunning), [events, isThreadRunning]);
+
+  const streamRef = useRef<HTMLDivElement>(null);
+  const findInputRef = useRef<HTMLInputElement>(null);
+  const [findQuery, setFindQuery] = useState(initialFindQuery);
+  const [matchRanges, setMatchRanges] = useState<Range[]>([]);
+  const [activeMatchIdx, setActiveMatchIdx] = useState(0);
+
+  useEffect(() => {
+    if (initialFindQuery) setFindQuery(initialFindQuery);
+  }, [initialFindQuery, findFocusNonce]);
+
+  useEffect(() => {
+    if (!findOpen) return;
+    requestAnimationFrame(() => {
+      findInputRef.current?.focus();
+      findInputRef.current?.select();
+    });
+  }, [findOpen, findFocusNonce]);
+
+  useEffect(() => {
+    const clearHighlights = () => {
+      const hl = (globalThis as unknown as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights;
+      hl?.delete("chat-find");
+      hl?.delete("chat-find-active");
+    };
+    if (!findOpen || !findQuery.trim() || !streamRef.current) {
+      setMatchRanges([]);
+      setActiveMatchIdx(0);
+      clearHighlights();
+      return;
+    }
+    const needle = findQuery.trim().toLowerCase();
+    const walker = document.createTreeWalker(streamRef.current, NodeFilter.SHOW_TEXT);
+    const found: Range[] = [];
+    let node: Node | null;
+    while ((node = walker.nextNode())) {
+      const text = node.nodeValue;
+      if (!text) continue;
+      const lower = text.toLowerCase();
+      let pos = 0;
+      while (pos < lower.length) {
+        const idx = lower.indexOf(needle, pos);
+        if (idx === -1) break;
+        const r = document.createRange();
+        r.setStart(node, idx);
+        r.setEnd(node, idx + needle.length);
+        found.push(r);
+        pos = idx + needle.length;
+      }
+    }
+    setMatchRanges(found);
+    setActiveMatchIdx((prev) => (found.length === 0 ? 0 : Math.min(prev, found.length - 1)));
+    return clearHighlights;
+  }, [findOpen, findQuery, events.length]);
+
+  useEffect(() => {
+    const cssHl = (globalThis as unknown as {
+      CSS?: { highlights?: Map<string, unknown> };
+      Highlight?: new (...ranges: Range[]) => unknown;
+    });
+    const hl = cssHl.CSS?.highlights;
+    const HighlightCtor = cssHl.Highlight;
+    if (!findOpen || matchRanges.length === 0) {
+      hl?.delete("chat-find");
+      hl?.delete("chat-find-active");
+      return;
+    }
+    const activeRange = matchRanges[activeMatchIdx] ?? matchRanges[0];
+    if (hl && HighlightCtor) {
+      hl.set("chat-find", new HighlightCtor(...matchRanges));
+      hl.set("chat-find-active", new HighlightCtor(activeRange));
+    }
+    const scrollEl = scroll.current;
+    if (scrollEl && activeRange) {
+      const rect = activeRange.getBoundingClientRect();
+      const sRect = scrollEl.getBoundingClientRect();
+      if (rect.height > 0 || rect.width > 0) {
+        follow.current = false;
+        setAway(true);
+        const targetTop = scrollEl.scrollTop + (rect.top - sRect.top) - sRect.height * 0.35;
+        scrollEl.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
+      }
+    }
+  }, [findOpen, matchRanges, activeMatchIdx]);
+
+  const stepMatch = (delta: number) => {
+    if (!matchRanges.length) return;
+    setActiveMatchIdx((prev) => (prev + delta + matchRanges.length) % matchRanges.length);
+  };
+
   return (
     <div className="history">
+      {findOpen && (
+        <div className="chat-find-bar" role="search" aria-label="在對話中搜尋">
+          <Search className="h-3.5 w-3.5 shrink-0 opacity-65" />
+          <input
+            ref={findInputRef}
+            type="text"
+            value={findQuery}
+            placeholder="在對話中搜尋…"
+            onChange={(e) => {
+              setFindQuery(e.target.value);
+              setActiveMatchIdx(0);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                stepMatch(e.shiftKey ? -1 : 1);
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                onCloseFind?.();
+              }
+            }}
+          />
+          <span className="chat-find-count">
+            {matchRanges.length ? `${activeMatchIdx + 1} / ${matchRanges.length}` : "0 / 0"}
+          </span>
+          <button
+            type="button"
+            title="上一筆 (Shift+Enter)"
+            disabled={!matchRanges.length}
+            onClick={() => stepMatch(-1)}
+          >
+            <ChevronUp className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="下一筆 (Enter)"
+            disabled={!matchRanges.length}
+            onClick={() => stepMatch(1)}
+          >
+            <ChevronDown className="h-3.5 w-3.5" />
+          </button>
+          <button type="button" title="關閉 (Esc)" onClick={onCloseFind}>
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
       <div
         className="scroll"
         ref={scroll}
@@ -1031,7 +1179,7 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
           );
         }}
       >
-        <div className="stream">
+        <div className="stream" ref={streamRef}>
           {loading && !events.length && (
             <div className="py-12 text-center">
               <Md3eLoader size={22} contained label="載入對話中…" />

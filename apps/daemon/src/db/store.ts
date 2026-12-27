@@ -1159,6 +1159,69 @@ export class DaemonStore {
     return rows.reverse().map((r) => this.mapEvent(r));
   }
 
+  searchThreadsByContent(
+    query: string,
+    limit = 60,
+  ): Array<{ threadId: string; snippet: string; matchCount: number }> {
+    const q = query.trim();
+    if (!q) return [];
+    const lowerQ = q.toLowerCase();
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+    const pattern = `%${q.replace(/[%_]/g, "\\$&")}%`;
+    const rows = this.db
+      .prepare(
+        `SELECT thread_id, kind, payload_json
+         FROM events
+         WHERE kind IN ('user_message', 'assistant_message', 'tool_call', 'error', 'system_notice')
+           AND payload_json LIKE ? ESCAPE '\\'
+         ORDER BY seq DESC
+         LIMIT 500`,
+      )
+      .all(pattern) as Array<{ thread_id: string; kind: string; payload_json: string }>;
+
+    const extractReadable = (kind: string, payloadJson: string): string => {
+      try {
+        const p = JSON.parse(payloadJson) as Record<string, unknown>;
+        if (typeof p.content === "string" && p.content) return p.content;
+        if (typeof p.text === "string" && p.text) return p.text;
+        if (typeof p.message === "string" && p.message) return p.message;
+        if (kind === "tool_call") {
+          const parts = [p.title, p.command, p.output].filter((v): v is string => typeof v === "string" && v.length > 0);
+          return parts.join(" ");
+        }
+        return "";
+      } catch {
+        return "";
+      }
+    };
+
+    const makeSnippet = (text: string): string => {
+      const clean = text.replace(/\s+/g, " ").trim();
+      const idx = clean.toLowerCase().indexOf(lowerQ);
+      if (idx < 0) return clean.slice(0, 96);
+      const start = Math.max(0, idx - 28);
+      const end = Math.min(clean.length, idx + q.length + 56);
+      return `${start > 0 ? "…" : ""}${clean.slice(start, end)}${end < clean.length ? "…" : ""}`;
+    };
+
+    const byThread = new Map<string, { threadId: string; snippet: string; matchCount: number }>();
+    for (const row of rows) {
+      const text = extractReadable(row.kind, row.payload_json);
+      if (!text || !text.toLowerCase().includes(lowerQ)) continue;
+      const existing = byThread.get(row.thread_id);
+      if (existing) {
+        existing.matchCount += 1;
+      } else if (byThread.size < safeLimit) {
+        byThread.set(row.thread_id, {
+          threadId: row.thread_id,
+          snippet: makeSnippet(text),
+          matchCount: 1,
+        });
+      }
+    }
+    return Array.from(byThread.values());
+  }
+
   getEventsSince(afterSeq: number, threadIds?: string[]): ThreadEvent[] {
     if (threadIds && threadIds.length === 0) return [];
     if (threadIds && threadIds.length > 0) {

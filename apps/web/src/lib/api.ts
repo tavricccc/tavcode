@@ -141,6 +141,11 @@ export const api = {
 
   // Threads
   listThreads: (baseUrl?: string) => requestJson<Thread[]>("/api/threads", { baseUrl }),
+  searchThreads: (query: string, baseUrl?: string) =>
+    requestJson<Array<{ threadId: string; snippet: string; matchCount: number }>>(
+      `/api/threads/search?q=${encodeURIComponent(query)}`,
+      { baseUrl },
+    ),
   createThread: (input: CreateThreadInput, baseUrl?: string) =>
     requestJson<Thread>("/api/threads", {
       method: "POST",

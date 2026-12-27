@@ -82,6 +82,9 @@ interface StoreState {
   activeThreadId: string | null;
   draftSelection: DraftModelSelection;
   filters: ThreadFilters;
+  searchMatches: Record<string, { snippet: string; matchCount: number }>;
+  searchLoading: boolean;
+  inThreadFindRequest: { threadId: string; query: string; nonce: number } | null;
 
   surfaceOpen: boolean;
   surfaceExpanded: boolean;
@@ -215,6 +218,9 @@ let state: StoreState = {
     includeSubagents: false,
     showSettled: false,
   },
+  searchMatches: {},
+  searchLoading: false,
+  inThreadFindRequest: null,
 
   surfaceOpen: false,
   surfaceExpanded: false,
@@ -608,6 +614,45 @@ async function syncPeerConnections(peers: EnvironmentPeer[]) {
   }
 }
 
+let contentSearchTimer: number | null = null;
+let contentSearchSeq = 0;
+
+function scheduleContentSearch(rawQuery: string) {
+  if (contentSearchTimer !== null) {
+    window.clearTimeout(contentSearchTimer);
+    contentSearchTimer = null;
+  }
+  const q = rawQuery.trim();
+  const seq = ++contentSearchSeq;
+  if (!q) {
+    setState({ searchMatches: {}, searchLoading: false });
+    return;
+  }
+  setState({ searchLoading: true });
+  contentSearchTimer = window.setTimeout(async () => {
+    contentSearchTimer = null;
+    try {
+      const onlinePeers = state.peers.filter((p) => !p.isLocal && p.status === "online" && p.activeUrl);
+      const results = await Promise.all([
+        api.searchThreads(q).catch(() => []),
+        ...onlinePeers.map((p) =>
+          api.searchThreads(q, p.activeUrl!.replace(/\/$/, "")).catch(() => []),
+        ),
+      ]);
+      if (seq !== contentSearchSeq) return;
+      const merged: Record<string, { snippet: string; matchCount: number }> = {};
+      for (const list of results) {
+        for (const hit of list) {
+          merged[hit.threadId] = { snippet: hit.snippet, matchCount: hit.matchCount };
+        }
+      }
+      setState({ searchMatches: merged, searchLoading: false });
+    } catch {
+      if (seq === contentSearchSeq) setState({ searchLoading: false });
+    }
+  }, 200);
+}
+
 export const appActions = {
   async init() {
     if (state.initialized) return;
@@ -918,7 +963,15 @@ export const appActions = {
   },
 
   setFilters(patch: Partial<ThreadFilters>) {
-    setState({ filters: { ...state.filters, ...patch } });
+    const nextFilters = { ...state.filters, ...patch };
+    setState({ filters: nextFilters });
+    if ("query" in patch) {
+      scheduleContentSearch(nextFilters.query);
+    }
+  },
+
+  requestInThreadFind(threadId: string, query: string) {
+    setState({ inThreadFindRequest: { threadId, query, nonce: Date.now() } });
   },
 
   toggleFavoriteModel(key: string) {

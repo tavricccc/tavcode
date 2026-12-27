@@ -85,7 +85,7 @@ const SETTINGS_COMPONENTS: Record<SettingsPageId, { title: string; Component: Re
 };
 
 const MobileThreadsHome: React.FC<{ onOpenThread: (t: Thread) => void }> = ({ onOpenThread }) => {
-  const { threads, activeThreadId, filters, peers, localEnvironment, resolvedAppearance } = useAppStore();
+  const { threads, activeThreadId, filters, searchMatches, peers, localEnvironment, resolvedAppearance } = useAppStore();
   const [searchOpen, setSearchOpen] = useState(Boolean(filters.query));
   const [, tick] = useState(0);
 
@@ -116,11 +116,11 @@ const MobileThreadsHome: React.FC<{ onOpenThread: (t: Thread) => void }> = ({ on
       if (q) {
         const hay =
           `${t.id} ${t.title} ${t.projectName ?? ""} ${t.branch ?? ""} ${t.environmentName} ${t.providerInstanceName}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+        if (!hay.includes(q) && !searchMatches[t.id]) return false;
       }
       return true;
     });
-  }, [threads, filters]);
+  }, [threads, filters, searchMatches]);
 
   return (
     <div className="m-page">
@@ -148,7 +148,7 @@ const MobileThreadsHome: React.FC<{ onOpenThread: (t: Thread) => void }> = ({ on
         <div className="m-search">
           <Search />
           <input
-            placeholder="搜尋對話、專案或裝置"
+            placeholder="搜尋標題、內容、專案或裝置"
             value={filters.query}
             onChange={(e) => act.setFilters({ query: e.target.value })}
           />
@@ -207,13 +207,22 @@ const MobileThreadsHome: React.FC<{ onOpenThread: (t: Thread) => void }> = ({ on
             type="button"
             className="m-thread-row"
             data-active={activeThreadId === t.id}
-            onClick={() => onOpenThread(t)}
+            onClick={() => {
+              const q = filters.query.trim();
+              if (q && searchMatches[t.id]) {
+                act.requestInThreadFind(t.id, q);
+              }
+              onOpenThread(t);
+            }}
           >
             <div className="m-thread-top">
               <ProjectMark thread={t} />
               <strong className="truncate">{t.title}</strong>
               <span className="m-thread-time">{formatRelativeTime(t.lastMessageAt)}</span>
             </div>
+            {filters.query.trim() && searchMatches[t.id] && (
+              <div className="search-snippet truncate">{searchMatches[t.id].snippet}</div>
+            )}
             <div className="m-thread-sub">
               <Server />
               <span className="truncate">{t.environmentName}</span>

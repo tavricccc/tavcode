@@ -764,6 +764,24 @@ export class SessionManager {
       });
       return;
     }
+    if (kind === "session_info_update" || kind === "session_title_update" || kind === "title_update") {
+      const info = update.sessionInfo as { title?: unknown } | undefined;
+      const rawTitle =
+        typeof update.title === "string"
+          ? update.title
+          : typeof info?.title === "string"
+            ? info.title
+            : "";
+      const nextTitle = rawTitle.replace(/\s+/g, " ").trim().slice(0, 120);
+      if (nextTitle && !/^(new thread|new chat|untitled)$/i.test(nextTitle)) {
+        const current = this.store.getThread(session.threadId);
+        if (current && current.title !== nextTitle) {
+          const updated = this.store.updateThread(session.threadId, { title: nextTitle });
+          if (updated) this.events.onThreadUpsert?.(updated);
+        }
+      }
+      return;
+    }
     if (!session.sessionId) return;
     if (["agent_message_chunk", "agent_thought_chunk", "tool_call"].includes(kind)) {
       this.finishPending(session, "started");

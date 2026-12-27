@@ -391,6 +391,12 @@ export class DaemonServer {
       res.json(threads);
     });
 
+    this.app.get("/api/threads/search", (req, res) => {
+      const q = typeof req.query.q === "string" ? req.query.q : "";
+      const limit = typeof req.query.limit === "string" ? Number(req.query.limit) : 60;
+      res.json(this.store.searchThreadsByContent(q, Number.isFinite(limit) ? limit : 60));
+    });
+
     this.app.get("/api/threads/:id", (req, res) => {
       const thread = this.store.getThread(String(req.params.id));
       if (!thread) {
