@@ -1,3 +1,4 @@
+import { confirmAction } from "./confirmAction";
 import type { PairingBundle } from "@tavcode/shared";
 import { Copy, Globe, Server, Trash2 } from "lucide-react";
 import React, { useEffect, useState } from "react";
@@ -302,8 +303,8 @@ export const EnvironmentsSection: React.FC = () => {
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (confirm("移除「" + peer.name + "」？"))
+                  onClick={async () => {
+                    if ((await confirmAction("移除「" + peer.name + "」？", "移除")))
                       void api
                         .deletePeer(peer.id)
                         .then(() => appActions.refreshPeers())

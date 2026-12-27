@@ -397,8 +397,7 @@
   animation: md-menu-out 0.14s var(--md-effects) forwards;
   pointer-events: none;
 }
-.popup button,
-.filter label {
+.popup button {
   display: flex;
   gap: 9px;
   align-items: center;
@@ -496,12 +495,30 @@
   padding: 0 9px;
   flex: none;
 }
+[data-slot="sidebar"] button svg {
+  width: 14px;
+  height: 14px;
+}
+.filter-check {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--text-muted);
+  border-radius: 4px;
+}
+[aria-checked="true"] .filter-check {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--accent-foreground);
+}
+.filter-check svg { max-width: 12px; max-height: 12px; }
 .side-wrap footer button svg {
   transition: rotate 0.42s var(--md-fast), scale 0.3s var(--md-fast);
 }
 @media (hover: hover) and (pointer: fine) {
   .side-wrap footer button:hover svg {
-    scale: 1.14;
+    scale: 1.06;
   }
   .side-wrap footer button:hover svg.lucide-settings {
     rotate: 60deg;
@@ -782,14 +799,20 @@
   flex: 1;
   min-width: 140px;
 }
+.cwd:not(.cwd-mobile) .cwd-picker {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(42%, 320px);
+}
 .cwd-folder-trigger {
-  width: 100%;
+  max-width: 100%;
   justify-content: flex-start !important;
   padding: 0 10px !important;
   color: var(--text) !important;
 }
 .cwd-folder-trigger svg:last-child {
-  margin-left: auto;
+  width: 13px;
+  height: 13px;
   opacity: 0.6;
 }
 .cwd-menu {

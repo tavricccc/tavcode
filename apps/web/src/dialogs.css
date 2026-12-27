@@ -1250,3 +1250,42 @@
     display: none;
   }
 }
+.confirm-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 32%);
+}
+.confirm-overlay section {
+  width: min(360px, 90vw);
+  padding: 22px;
+  border-radius: 22px;
+  background: var(--surface-overlay);
+  color: var(--text);
+  box-shadow: 0 16px 52px rgb(0 0 0 / 18%);
+}
+.confirm-overlay h2 {
+  font-size: 16px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  max-height: 55dvh;
+  overflow: auto;
+}
+.confirm-overlay section div {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 22px;
+}
+.confirm-overlay button {
+  cursor: pointer;
+  border-radius: 24px;
+  padding: 8px 18px;
+  font-size: 14px;
+  background: var(--muted);
+}
+.confirm-overlay button:last-child { color: white; background: var(--error); }
+.confirm-overlay button:hover { filter: brightness(.92); }
+summary::-webkit-details-marker { display: none; }

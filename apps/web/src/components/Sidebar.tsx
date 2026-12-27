@@ -1,3 +1,4 @@
+import { confirmAction } from "./confirmAction";
 import { ThreadState } from "./ThreadState";
 import type { Thread } from "@tavcode/shared";
 import {
@@ -6,6 +7,7 @@ import {
   ArchiveRestore,
   BarChart3,
   Bot,
+  Check,
   Copy,
   ListFilter,
   MessageSquareDashed,
@@ -50,7 +52,6 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
     filters,
     peers,
     localEnvironment,
-    processes,
     resolvedAppearance,
     connectionState,
   } = useAppStore();
@@ -59,8 +60,6 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
   const filterPresence = usePresence(filterOpen, 180);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; thread: Thread } | null>(null);
-
-  const orphanCount = useMemo(() => processes.filter((p) => p.status === "orphan").length, [processes]);
 
   const filteredThreads = useMemo(() => {
     const q = filters.query.trim().toLowerCase();
@@ -186,22 +185,22 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
                     </button>
                   ),
                 )}
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={filters.includeSubagents}
-                    onChange={(e) => appActions.setFilters({ includeSubagents: e.target.checked })}
-                  />
+                <button
+                  role="checkbox"
+                  aria-checked={filters.includeSubagents}
+                  onClick={() => appActions.setFilters({ includeSubagents: !filters.includeSubagents })}
+                >
+                  <span className="filter-check">{filters.includeSubagents && <Check />}</span>
                   包含子代理
-                </label>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={filters.showSettled}
-                    onChange={(e) => appActions.setFilters({ showSettled: e.target.checked })}
-                  />
+                </button>
+                <button
+                  role="checkbox"
+                  aria-checked={filters.showSettled}
+                  onClick={() => appActions.setFilters({ showSettled: !filters.showSettled })}
+                >
+                  <span className="filter-check">{filters.showSettled && <Check />}</span>
                   顯示已結案
-                </label>
+                </button>
               </div>
             </>
           )}
@@ -265,7 +264,6 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
           </button>
           <button title="處理程序" onClick={() => appActions.openSettings("processes")}>
             <Activity />
-            {orphanCount || null}
           </button>
           <button title="用量" onClick={appActions.openUsage}>
             <BarChart3 />
@@ -302,8 +300,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
                 複製對話 ID
               </button>
               <button
-                onClick={() => {
-                  if (confirm("刪除「" + contextMenu.thread.title + "」？"))
+                onClick={async () => {
+                  if ((await confirmAction("刪除「" + contextMenu.thread.title + "」？", "刪除")))
                     void appActions.deleteThread(contextMenu.thread.id);
                 }}
               >

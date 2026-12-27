@@ -1,3 +1,4 @@
+import { confirmAction } from "./confirmAction";
 import type { Thread } from "@tavcode/shared";
 import { Bot, ChevronRight, Folder, RefreshCw } from "lucide-react";
 import { groupProcesses, type ProcessGrouping } from "../lib/processGroups";
@@ -18,7 +19,7 @@ export const ProcessesSection: React.FC<{ scope?: Thread }> = ({ scope }) => {
   const orphanCount = processes.filter((p) => p.status === "orphan").length;
 
   const handleKill = async (id: string, envId: string) => {
-    if (!confirm("結束這個程序？")) return;
+    if (!(await confirmAction("結束這個程序？", "結束"))) return;
     setBusyId(id);
     try {
       const baseUrl = appActions.getPeerBaseUrl(envId);
@@ -33,7 +34,7 @@ export const ProcessesSection: React.FC<{ scope?: Thread }> = ({ scope }) => {
   };
 
   const handleKillOrphans = async () => {
-    if (!confirm("結束所有孤兒程序？")) return;
+    if (!(await confirmAction("結束所有孤兒程序？", "結束"))) return;
     setKillingAll(true);
     try {
       const res = await api.killOrphans();

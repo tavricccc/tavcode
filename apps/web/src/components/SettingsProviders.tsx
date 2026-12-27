@@ -1,3 +1,4 @@
+import { confirmAction } from "./confirmAction";
 import type { ConfigMode, DriverKind, ProviderInstance } from "@tavcode/shared";
 import { deriveBadge, normalizeInstanceName } from "@tavcode/shared";
 import { Download, LogIn, Plus, RefreshCw, Trash2, X } from "lucide-react";
@@ -159,7 +160,7 @@ export const ProvidersSection: React.FC = () => {
   };
 
   const handleDelete = async (id: string) => {
-    if (!confirm("刪除這個服務供應商？")) return;
+    if (!(await confirmAction("刪除這個服務供應商？", "刪除"))) return;
     try {
       await api.deleteInstance(id);
       await appActions.refreshInstances();
