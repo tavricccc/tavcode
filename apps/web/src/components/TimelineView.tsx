@@ -1,3 +1,4 @@
+import { useImagePreview } from "./useImagePreview";
 import { timelineBlocks } from "../lib/timelineBlocks";
 import type { ThreadEvent } from "@tavcode/shared";
 import {
@@ -833,16 +834,7 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
   const turns = events.filter((e) => e.kind === "user_message");
   const [active, setActive] = useState("");
   const [away, setAway] = useState(false);
-  const [zoomed, setZoomed] = useState<{ src: string; alt: string } | null>(null);
-  const openZoom = React.useCallback((src: string, alt: string) => setZoomed({ src, alt }), []);
-  useEffect(() => {
-    if (!zoomed) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setZoomed(null);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [zoomed]);
+  const { openZoom, preview } = useImagePreview();
   const syncBottom = React.useCallback(() => {
     const el = scroll.current;
     if (!el || !follow.current) return;
@@ -931,20 +923,7 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
           ))}
         </nav>
       )}
-      {zoomed && (
-        <div className="veil lightbox-veil" onMouseDown={(e) => e.target === e.currentTarget && setZoomed(null)}>
-          <div className="lightbox" role="dialog" aria-label={zoomed.alt || "圖片預覽"}>
-            <button type="button" className="lightbox-close" title="關閉" onClick={() => setZoomed(null)}>
-              <X />
-            </button>
-            <img src={zoomed.src} alt={zoomed.alt} onError={() => {
-              setZoomed(null);
-              appActions.toast("無法載入圖片", "error");
-            }} />
-            {zoomed.alt && <figcaption>{zoomed.alt}</figcaption>}
-          </div>
-        </div>
-      )}
+      {preview}
     </div>
   );
 }

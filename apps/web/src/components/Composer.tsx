@@ -1,3 +1,4 @@
+import { useImagePreview } from "./useImagePreview";
 import type { RuntimeMode, ThinkingLevel } from "@tavcode/shared";
 import { ArrowUp, Paperclip, Square, X } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -59,6 +60,7 @@ export const Composer: React.FC<ComposerProps> = ({
     if (text) localStorage.setItem(draftKey, text);
     else localStorage.removeItem(draftKey);
   }, [text, draftKey]);
+  const { openZoom, preview } = useImagePreview();
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const [sendMode, setSendMode] = useState<"queue" | "steer">("steer");
   const [sending, setSending] = useState(false);
@@ -249,6 +251,7 @@ export const Composer: React.FC<ComposerProps> = ({
             </div>
           )}
 
+          {preview}
           {/* Attachments preview strip */}
           {attachments.length > 0 && (
             <div className="flex flex-wrap gap-2 px-3.5 pt-3">
@@ -259,7 +262,10 @@ export const Composer: React.FC<ComposerProps> = ({
                   style={{ background: "var(--surface)", borderColor: "var(--border)" }}
                 >
                   {att.mimeType.startsWith("image/") ? (
-                    <img src={att.dataUrl} alt={att.name} className="h-9 w-9 rounded-lg object-cover" />
+                    <button type="button" className="cursor-zoom-in" aria-label={`預覽 ${att.name}`}
+                      onClick={() => openZoom(att.dataUrl, att.name)}>
+                      <img src={att.dataUrl} alt={att.name} className="h-9 w-9 rounded-lg object-cover" />
+                    </button>
                   ) : (
                     <div
                       className="flex h-9 w-9 items-center justify-center rounded-lg text-[10px] font-bold uppercase"
