@@ -2735,19 +2735,12 @@ kbd {
   }
 }
 
-/* ===== Auto-Resume Banner & Controls ===== */
+/* ===== Auto-Resume Banner & Controls (MD3E Tonal Surface) ===== */
 .ar-card {
-  margin-bottom: 10px;
-  padding: 11px 13px;
-  border-radius: 18px;
-  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
-  background:
-    linear-gradient(
-      135deg,
-      color-mix(in srgb, var(--accent) 9%, var(--surface-overlay)),
-      color-mix(in srgb, var(--warning) 5%, var(--muted))
-    );
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.06);
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  border-radius: 24px;
+  background: var(--muted);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2760,21 +2753,20 @@ kbd {
   gap: 8px;
 }
 .ar-pulse {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: var(--accent);
-  box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent);
   animation: ar-breathe 2.2s ease-in-out infinite;
   flex: none;
 }
 @keyframes ar-breathe {
   0%, 100% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 40%, transparent);
     opacity: 0.85;
   }
   50% {
-    box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 0%, transparent);
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 0%, transparent);
     opacity: 1;
   }
 }
@@ -2783,13 +2775,13 @@ kbd {
   flex: 1;
 }
 .ar-title {
-  font-size: 12.5px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 550;
   color: var(--text);
   line-height: 1.3;
 }
 .ar-detail {
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--text-muted);
   margin-top: 1px;
 }
@@ -2797,40 +2789,42 @@ kbd {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 9px;
+  height: 28px;
+  padding: 0 11px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--canvas) 78%, transparent);
-  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  background: var(--accent-surface);
+  color: var(--accent-surface-foreground);
   font-size: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  color: var(--accent);
   white-space: nowrap;
 }
 .ar-timer small {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 500;
-  color: var(--text-muted);
-  padding-left: 4px;
-  border-left: 1px solid var(--border);
+  opacity: 0.72;
 }
 .ar-actions {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   flex: none;
 }
 .ar-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 26px;
-  padding: 0 10px;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 12px;
   border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 550;
+  font-size: 12px;
+  font-weight: 500;
   white-space: nowrap;
-  transition: filter 0.14s ease, background-color 0.14s ease;
+  transition: filter 0.14s var(--md-effects), transform 0.16s var(--md-fast), background-color 0.14s ease;
+}
+.ar-btn:active:not(:disabled) {
+  transform: scale(0.96);
 }
 .ar-btn-primary {
   background: var(--accent);
@@ -2840,13 +2834,14 @@ kbd {
   filter: brightness(1.06);
 }
 .ar-btn-ghost {
-  padding: 0 7px;
+  width: 28px;
+  padding: 0;
   color: var(--text-muted);
-  background: color-mix(in srgb, var(--text) 6%, transparent);
+  background: var(--canvas);
 }
 .ar-btn-ghost:hover:not(:disabled) {
   color: var(--error);
-  background: color-mix(in srgb, var(--error) 12%, transparent);
+  background: color-mix(in srgb, var(--error) 12%, var(--canvas));
 }
 .ar-queue {
   display: flex;
@@ -2858,17 +2853,16 @@ kbd {
 .ar-item {
   display: flex;
   align-items: flex-start;
-  gap: 7px;
-  padding: 6px 9px;
-  border-radius: 11px;
-  background: color-mix(in srgb, var(--canvas) 72%, transparent);
-  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
-  font-size: 12px;
-  line-height: 1.4;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: 14px;
+  background: var(--canvas);
+  font-size: 12.5px;
+  line-height: 1.45;
 }
 .ar-item-idx {
-  width: 17px;
-  height: 17px;
+  width: 18px;
+  height: 18px;
   border-radius: 999px;
   background: var(--accent-surface);
   color: var(--accent-surface-foreground);
@@ -2896,8 +2890,8 @@ kbd {
   margin-left: 6px;
 }
 .ar-item-del {
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
   display: grid;
   place-items: center;
@@ -2908,37 +2902,23 @@ kbd {
   background: color-mix(in srgb, var(--error) 12%, transparent);
   color: var(--error);
 }
-.ar-foot {
-  font-size: 11px;
-  color: var(--text-muted);
-}
 .ar-quota-hint {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 12px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
-  color: var(--text);
-  font-size: 11.5px;
-  border-radius: 18px 18px 0 0;
+  padding: 7px 14px;
+  background: var(--accent-surface);
+  color: var(--accent-surface-foreground);
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 22px 22px 0 0;
 }
 .ar-quota-hint svg {
-  color: var(--accent);
   flex: none;
 }
 .ar-quota-hint span {
   flex: 1;
   min-width: 0;
-}
-.ar-quota-hint button {
-  font-size: 11px;
-  font-weight: 550;
-  color: var(--accent);
-  white-space: nowrap;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 .ar-toggle-btn {
   display: inline-flex;

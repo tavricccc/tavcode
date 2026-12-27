@@ -75,7 +75,7 @@ export const AutoResumeCard: React.FC<{ thread: Thread }> = ({ thread }) => {
         <div className="ar-timer" title={clockTarget ? `預計 ${clockTarget} 自動送出` : undefined}>
           <Clock3 size={12} />
           <span>{countdown}</span>
-          {clockTarget && <small>{clockTarget}</small>}
+          {clockTarget && <small>· {clockTarget}</small>}
         </div>
         <div className="ar-actions">
           <button
@@ -127,8 +127,6 @@ export const AutoResumeCard: React.FC<{ thread: Thread }> = ({ thread }) => {
           ))}
         </div>
       )}
-
-      <div className="ar-foot">可在下方繼續輸入並送出，訊息會持續追加至此佇列</div>
     </div>
   );
 };
