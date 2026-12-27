@@ -284,8 +284,20 @@ function appendOrPatchEvent(event: ThreadEvent, replay = false) {
   if (event.seq && event.seq <= (eventCursor.get(threadId) ?? 0)) return;
   eventCursor.set(threadId, event.seq);
   const nextList = replay ? existing : existing.slice();
+  // Keep waiting bubbles below live output until the corresponding prompt starts.
+  let split = nextList.length;
+  while (split && nextList[split - 1].kind === "user_message" && nextList[split - 1].payload.pending) split--;
+  const waiting = nextList.splice(split);
   const last = nextList.at(-1);
-  if (event.kind === "assistant_delta" || event.kind === "thinking_delta") {
+  if (event.kind === "status_change" && event.payload.messageId) {
+    const index = waiting.findIndex(item => item.id === event.payload.messageId);
+    if (index >= 0) {
+      const [item] = waiting.splice(index, 1);
+      nextList.push({ ...item, createdAt: event.createdAt, payload: { ...item.payload, pending: false, cancelled: event.payload.status === "cancelled" } });
+    }
+  } else if (event.kind === "user_message" && event.payload.pending) {
+    waiting.push(event);
+  } else if (event.kind === "assistant_delta" || event.kind === "thinking_delta") {
     const text = String(event.payload.text ?? event.payload.delta ?? "");
     if (last?.kind === event.kind && last.payload._streamKey === event.payload._streamKey) {
       nextList[nextList.length - 1] = {
@@ -327,9 +339,15 @@ function appendOrPatchEvent(event: ThreadEvent, replay = false) {
       };
     }
   } else {
+    if (event.kind === "error" || (event.kind === "status_change" && event.payload.status === "stopped")) {
+      for (const item of waiting.splice(0)) {
+        nextList.push({ ...item, payload: { ...item.payload, pending: false, cancelled: true } });
+      }
+    }
     if (event.kind === "assistant_message" && last?.kind === "assistant_delta") nextList.pop();
     nextList.push(event);
   }
+  nextList.push(...waiting);
   if (replay) return;
   state = {
     ...state,

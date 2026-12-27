@@ -74,7 +74,8 @@ interface ActiveSession {
   sessionId: string;
   mcpToken: string;
   running: boolean;
-  queue: SendMessageInput[];
+  queue: (SendMessageInput & { queuedId?: string })[];
+  pendingId?: string;
   assistantBuffer: string;
   pendingPermissions: Map<string, PendingPermission>;
   firstPromptSent: boolean;
@@ -275,18 +276,18 @@ export class SessionManager {
 
     const active = this.sessions.get(threadId);
     if (active?.running) {
-      if (input.mode === "steer" && active.sessionId) {
-        active.client.sessionCancel(active.sessionId);
-        active.queue.unshift(input);
-      } else {
-        active.queue.push(input);
-      }
-      this.emitEvent(threadId, "user_message", {
+      const queued = this.emitEvent(threadId, "user_message", {
         content: input.content,
         attachments: input.attachments ?? [],
         queued: true,
+        pending: true,
         mode: input.mode ?? "queue",
       });
+      const item = { ...input, queuedId: queued.id };
+      if (input.mode === "steer" && active.sessionId) {
+        active.queue.unshift(item);
+        active.client.sessionCancel(active.sessionId);
+      } else active.queue.push(item);
       return { queued: true, thread };
     }
 
@@ -433,7 +434,7 @@ export class SessionManager {
 
   private async runTurn(
     threadId: string,
-    input: SendMessageInput,
+    input: SendMessageInput & { queuedId?: string },
     opts: { silent?: boolean; isCompact?: boolean } = {},
   ): Promise<void> {
     const thread = this.store.getThread(threadId);
@@ -483,12 +484,15 @@ export class SessionManager {
         }
       }
 
+      if (session.cancelled) return;
+      session.pendingId = input.queuedId;
       const result = await session.client.sessionPrompt({
         sessionId: session.sessionId,
         prompt: promptBlocks,
       });
 
       if (session.cancelled) return;
+      this.finishPending(session, result?.stopReason === "cancelled" ? "cancelled" : "started");
       // Prompt usage can sum multiple model calls within one turn.
       this.applyContextUsage(threadId, result);
 
@@ -672,10 +676,19 @@ export class SessionManager {
     }
   }
 
+  private finishPending(session: ActiveSession, status: "started" | "cancelled") {
+    if (!session.pendingId) return;
+    this.emitEvent(session.threadId, "status_change", { status, messageId: session.pendingId });
+    session.pendingId = undefined;
+  }
+
   private handleAcpUpdate(session: ActiveSession, params: Record<string, unknown>): void {
     if (!session.sessionId || session.cancelled) return;
     const update = (params.update as Record<string, unknown> | undefined) ?? params;
     const kind = String(update.sessionUpdate ?? update.type ?? "");
+    if (["agent_message_chunk", "agent_thought_chunk", "tool_call"].includes(kind)) {
+      this.finishPending(session, "started");
+    }
 
     if (kind === "agent_message_chunk") {
       const content = update.content as { type?: string; text?: string } | undefined;
@@ -729,6 +742,7 @@ export class SessionManager {
   }
 
   private handlePermissionRequest(session: ActiveSession, req: AcpPermissionRequest): void {
+    if (!session.cancelled) this.finishPending(session, "started");
     const thread = this.store.getThread(session.threadId);
     const options = Array.isArray(req.params.options)
       ? (req.params.options as Array<{ optionId?: string; kind?: string; name?: string }>)

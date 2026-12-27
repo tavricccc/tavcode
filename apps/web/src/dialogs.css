@@ -25,6 +25,24 @@
 .turn-limit summary::after { content: "＋"; margin-left: auto; }
 .turn-limit[open] summary::after { content: "−"; }
 .turn-limit p { margin: 6px 0 0 21px; font-size: 12px; overflow-wrap: anywhere; }
+.bubble[data-waiting] { opacity: .55; }
+.jump-latest {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: 0 2px 8px #0002;
+  cursor: pointer;
+}
+.jump-latest:hover { background: var(--surface-raised); }
 .history {
   flex: 1;
   min-height: 0;

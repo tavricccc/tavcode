@@ -1,6 +1,7 @@
 import type { ThreadEvent } from "@tavcode/shared";
 import {
   AlertCircle,
+  ArrowDown,
   CircleStop,
   Gauge,
   Brain,
@@ -697,7 +698,9 @@ const Message = React.memo(function Message({
       );
     case "user_message":
       return (
-        <div data-user-message-bubble="" id={e.id} className="bubble">
+        <div data-user-message-bubble="" id={e.id} className="bubble"
+          data-waiting={p.pending || p.cancelled ? "" : undefined}
+          title={p.pending ? "等待 Agent 處理" : p.cancelled ? "已取消" : undefined}>
           {Array.isArray(p.attachments) &&
             p.attachments.map((a, i) =>
               a.mimeType?.startsWith("image/") ? (
@@ -777,6 +780,7 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
     follow = useRef(true);
   const turns = events.filter((e) => e.kind === "user_message");
   const [active, setActive] = useState("");
+  const [away, setAway] = useState(false);
   const [zoomed, setZoomed] = useState<{ src: string; alt: string } | null>(null);
   const openZoom = React.useCallback((src: string, alt: string) => setZoomed({ src, alt }), []);
   useEffect(() => {
@@ -789,12 +793,15 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
   }, [zoomed]);
   React.useLayoutEffect(() => {
     const el = scroll.current!;
+    follow.current = true;
+    setAway(false);
     const sync = () => {
       if (follow.current) el.scrollTop = el.scrollHeight;
     };
     sync();
     const ro = new ResizeObserver(sync);
     ro.observe(el.firstElementChild!);
+    ro.observe(el);
     return () => ro.disconnect();
   }, [threadId]);
   const secretStatusById = useMemo(() => {
@@ -823,7 +830,7 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
         }
       } else {
         const prev = result.at(-1);
-        if (prev?.type === "work" && !prev.endTimestamp) {
+        if (prev?.type === "work" && !prev.endTimestamp && !e.payload.pending) {
           prev.endTimestamp = e.createdAt;
         }
         result.push({ type: "event", event: e });
@@ -839,6 +846,7 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
         onScroll={(ev) => {
           const el = ev.currentTarget;
           follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 50;
+          setAway(!follow.current);
           setActive(
             turns
               .slice()
@@ -858,7 +866,7 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
               <WorkGroup
                 key={b.events[0].id}
                 events={b.events}
-                live={Boolean(isThreadRunning && idx === blocks.length - 1)}
+                live={Boolean(isThreadRunning && !b.endTimestamp)}
                 endTimestamp={b.endTimestamp}
               />
             ) : (
@@ -872,6 +880,12 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
           )}
         </div>
       </div>
+      {away && <button type="button" className="jump-latest" title="回到最新訊息" aria-label="回到最新訊息"
+        onClick={() => {
+          follow.current = true;
+          setAway(false);
+          if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
+        }}><ArrowDown size={17} /></button>}
       {!compact && turns.length > 1 && (
         <nav className="turns">
           {turns.map((e) => (
