@@ -59,8 +59,11 @@ if (import.meta.env.PROD && !window.tavcodeDesktop) {
     if (!force && now - lastCheckAt < 30_000) return;
     lastCheckAt = now;
     void swReg?.update().catch(() => {});
-    swReg?.active?.postMessage({ type: "CHECK_UPDATE" });
-    void checkLiveHtmlVersion();
+    if (swReg?.active) {
+      swReg.active.postMessage({ type: "CHECK_UPDATE", running: currentBundleSrc() });
+    } else {
+      void checkLiveHtmlVersion();
+    }
   };
 
   if ("serviceWorker" in navigator) {
@@ -70,7 +73,7 @@ if (import.meta.env.PROD && !window.tavcodeDesktop) {
       hadController = true;
     });
     navigator.serviceWorker.addEventListener("message", (event) => {
-      if (event.data?.type === "TAVCODE_SHELL_UPDATED") {
+      if (event.data?.type === "TAVCODE_SHELL_UPDATED" && !event.data.assets?.includes(currentBundleSrc())) {
         applyUpdateIfSafe();
       }
     });
@@ -87,7 +90,7 @@ if (import.meta.env.PROD && !window.tavcodeDesktop) {
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") {
       if (pendingReload) applyUpdateIfSafe();
-      else triggerUpdateCheck(true);
+      else triggerUpdateCheck();
     }
   });
   window.addEventListener("pageshow", (event) => {

@@ -2,104 +2,84 @@
 const SHELL_CACHE = "tavcode-shell-v2";
 
 function extractAssets(html) {
-  return [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map((m) => m[1]).sort();
+  return [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map(m => m[1]).sort();
 }
 
-async function notifyClients(message) {
-  const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-  for (const client of clients) {
-    client.postMessage(message);
-  }
+// A navigation, a foreground check and another tab can all request the same
+// shell. Publish the new HTML only when its asset set is available offline.
+let pending;
+function refreshShell() {
+  if (pending) return pending;
+  const response = fetch("/", { cache: "no-store", signal: AbortSignal.timeout(4000) }).then(fresh => {
+    if (!fresh.ok) throw new Error("Shell unavailable");
+    return fresh;
+  });
+  const ready = response.then(cacheShell).finally(() => { pending = undefined; });
+  pending = { response, ready };
+  return pending;
 }
 
-async function refreshShell(notifyOnChange = false) {
-  const cache = await caches.open(SHELL_CACHE);
-  const prevResp = await cache.match("/");
-  const prevAssets = prevResp ? extractAssets(await prevResp.text()) : [];
-
-  const response = await fetch("/", { cache: "no-store" });
-  if (!response.ok) throw new Error("Shell unavailable");
+async function cacheShell(response) {
   const html = await response.clone().text();
   const assets = extractAssets(html);
   if (!assets.length) throw new Error("Missing shell assets");
-
-  await cache.addAll([...assets, "/manifest.json", "/fonts/fonts.css"]);
-  await cache.put("/", response);
-  for (const key of await cache.keys()) {
-    const pathname = new URL(key.url).pathname;
-    if (pathname.startsWith("/assets/") && !assets.includes(pathname)) {
-      await cache.delete(key);
-    }
+  const cache = await caches.open(SHELL_CACHE);
+  const previous = await cache.match("/");
+  const previousHtml = previous && await previous.text();
+  const changed = html !== previousHtml;
+  const keys = await cache.keys();
+  const cached = new Set(keys.map(key => new URL(key.url).pathname));
+  const missing = assets.filter(path => !cached.has(path));
+  for (const path of ["/manifest.json", "/fonts/fonts.css"]) {
+    if (changed || !cached.has(path)) missing.push(path);
   }
-
-  const changed = prevAssets.length > 0 && prevAssets.join("|") !== assets.join("|");
-  if (changed && notifyOnChange) {
-    await notifyClients({ type: "TAVCODE_SHELL_UPDATED", assets });
+  if (missing.length) await cache.addAll(missing);
+  if (changed) await cache.put("/", response.clone());
+  for (const key of keys) {
+    const path = new URL(key.url).pathname;
+    if (path.startsWith("/assets/") && !assets.includes(path)) await cache.delete(key);
   }
-  return changed;
+  return { assets, changed: !!previous && changed };
 }
 
-self.addEventListener("install", (event) => {
+self.addEventListener("install", event => {
   self.skipWaiting();
-  event.waitUntil(refreshShell(false).catch(() => {}));
+  event.waitUntil(refreshShell().ready.catch(() => {}));
 });
 
-self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    (async () => {
-      const names = await caches.keys();
-      await Promise.all(names.filter((n) => n !== SHELL_CACHE).map((n) => caches.delete(n)));
-      await self.clients.claim();
-    })(),
-  );
+self.addEventListener("activate", event => {
+  event.waitUntil((async () => {
+    const names = await caches.keys();
+    await Promise.all(names.filter(n => n.startsWith("tavcode-shell-") && n !== SHELL_CACHE).map(n => caches.delete(n)));
+    await self.clients.claim();
+  })());
 });
 
-self.addEventListener("message", (event) => {
-  if (event.data?.type === "CHECK_UPDATE") {
-    event.waitUntil(refreshShell(true).catch(() => {}));
-  }
+self.addEventListener("message", event => {
+  if (event.data?.type !== "CHECK_UPDATE") return;
+  event.waitUntil(refreshShell().ready.then(async ({ assets, changed }) => {
+    const message = { type: "TAVCODE_SHELL_UPDATED", assets };
+    if (changed) {
+      const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      for (const client of clients) client.postMessage(message);
+    } else if (event.data.running && !assets.includes(event.data.running)) {
+      event.source?.postMessage(message);
+    }
+  }).catch(() => {}));
 });
 
-self.addEventListener("fetch", (event) => {
+self.addEventListener("fetch", event => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin || event.request.method !== "GET") return;
 
   if (event.request.mode === "navigate" && url.pathname === "/") {
-    // Network-first for HTML shell so iOS/desktop PWA always picks up new deploys immediately when online.
-    event.respondWith(
-      (async () => {
-        try {
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 4000);
-          const fresh = await fetch("/", { cache: "no-store", signal: controller.signal });
-          clearTimeout(timer);
-          if (fresh.ok) {
-            const cache = await caches.open(SHELL_CACHE);
-            const html = await fresh.clone().text();
-            const assets = extractAssets(html);
-            if (assets.length) {
-              event.waitUntil(
-                cache.addAll([...assets, "/manifest.json", "/fonts/fonts.css"]).then(async () => {
-                  await cache.put("/", fresh.clone());
-                  for (const key of await cache.keys()) {
-                    const p = new URL(key.url).pathname;
-                    if (p.startsWith("/assets/") && !assets.includes(p)) await cache.delete(key);
-                  }
-                }).catch(() => {}),
-              );
-            }
-            return fresh;
-          }
-        } catch {
-          // offline or timed out -> fall back to cached shell
-        }
-        return (await caches.match("/")) || fetch(event.request);
-      })(),
-    );
+    const { ready, response } = refreshShell();
+    event.waitUntil(ready.catch(() => {}));
+    event.respondWith(response.then(fresh => fresh.clone())
+      .catch(async () => (await caches.match("/")) || fetch(event.request)));
     return;
   }
-
   if (url.pathname.startsWith("/assets/") || ["/manifest.json", "/fonts/fonts.css"].includes(url.pathname)) {
-    event.respondWith(caches.match(event.request).then((cached) => cached || fetch(event.request)));
+    event.respondWith(caches.match(event.request).then(cached => cached || fetch(event.request)));
   }
 });
