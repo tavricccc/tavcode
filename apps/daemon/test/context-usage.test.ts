@@ -7,6 +7,15 @@ import { extractContextUsage } from "../src/acp/contextUsage.js";
 import { DaemonStore } from "../src/db/store.js";
 
 describe("Context window usage extraction & persistence", () => {
+  it("ignores turn totals after a context snapshot but accepts explicit window updates", () => {
+    const usage = { inputTokens: 223662, totalTokens: 224856 };
+    const options = { allowEstimate: false };
+    assert.equal(extractContextUsage({ usage }, options), null);
+    assert.deepEqual(extractContextUsage({ usage, context: { used: 29757, size: 258400 } }, options),
+      { used: 29757, max: 258400 });
+    assert.equal(extractContextUsage({ usage })?.used, 223662);
+  });
+
   it("extracts official ACP usage_update and PromptResponse.usage shapes", () => {
     assert.deepEqual(extractContextUsage({ sessionUpdate: "usage_update", used: 42350, size: 200000 }), {
       used: 42350,

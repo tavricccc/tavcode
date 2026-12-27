@@ -76,6 +76,7 @@ interface ActiveSession {
   running: boolean;
   queue: SendMessageInput[];
   assistantBuffer: string;
+  hasContextSnapshot: boolean;
   pendingPermissions: Map<string, PendingPermission>;
   firstPromptSent: boolean;
   options: ReturnType<typeof sessionOptions>;
@@ -420,8 +421,8 @@ export class SessionManager {
     return triggered;
   }
 
-  private applyContextUsage(threadId: string, payload: unknown): void {
-    const extracted = extractContextUsage(payload);
+  private applyContextUsage(threadId: string, payload: unknown, allowEstimate = true): void {
+    const extracted = extractContextUsage(payload, { allowEstimate });
     if (!extracted) return;
     const patch: Parameters<DaemonStore["updateThread"]>[1] = {};
     if (extracted.used !== undefined) patch.contextUsed = extracted.used;
@@ -446,6 +447,7 @@ export class SessionManager {
       }
       session.running = true;
       session.assistantBuffer = "";
+      session.hasContextSnapshot = false;
 
       await configure(
         session.client,
@@ -488,7 +490,8 @@ export class SessionManager {
         prompt: promptBlocks,
       });
 
-      this.applyContextUsage(threadId, result);
+      // Prompt usage can sum multiple model calls within one turn.
+      this.applyContextUsage(threadId, result, !session.hasContextSnapshot);
 
       if (session.assistantBuffer.trim()) {
         this.emitEvent(threadId, "assistant_message", {
@@ -585,6 +588,7 @@ export class SessionManager {
       running: true,
       queue: [],
       assistantBuffer: "",
+      hasContextSnapshot: false,
       pendingPermissions: new Map(),
       firstPromptSent: false,
       options: sessionOptions({}),
@@ -704,6 +708,9 @@ export class SessionManager {
       return;
     }
 
+    if (extractContextUsage(update, { allowEstimate: false })?.used !== undefined) {
+      session.hasContextSnapshot = true;
+    }
     if (kind === "context_compacted") {
       session.hasUserActivitySinceCompact = false;
       this.applyContextUsage(session.threadId, update);
@@ -711,12 +718,12 @@ export class SessionManager {
       return;
     }
     if (kind === "usage_update" || kind === "context_update" || kind === "token_usage" || kind === "usage") {
-      this.applyContextUsage(session.threadId, update);
+      this.applyContextUsage(session.threadId, update, !session.hasContextSnapshot);
       return;
     }
     // Also capture usage / context window metadata attached to any other ACP update
     if ("usage" in update || "contextWindow" in update || ("used" in update && "size" in update)) {
-      this.applyContextUsage(session.threadId, update);
+      this.applyContextUsage(session.threadId, update, !session.hasContextSnapshot);
     }
   }
 

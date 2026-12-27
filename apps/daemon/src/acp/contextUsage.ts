@@ -15,7 +15,7 @@ function positiveInt(value: unknown): number | undefined {
   return Number.isFinite(n) && n > 0 ? Math.round(n) : undefined;
 }
 
-function extractFromObject(obj: Record<string, unknown>): ContextUsagePatch {
+function extractFromObject(obj: Record<string, unknown>, allowEstimate: boolean): ContextUsagePatch {
   let used =
     positiveInt(obj.used) ??
     positiveInt(obj.contextUsed) ??
@@ -35,7 +35,7 @@ function extractFromObject(obj: Record<string, unknown>): ContextUsagePatch {
     positiveInt(obj.max_tokens);
 
   // If token breakdown is present on this object (ACP PromptResponse.usage / Anthropic / OpenAI)
-  if (used === undefined) {
+  if (allowEstimate && used === undefined) {
     const input =
       positiveInt(obj.inputTokens) ??
       positiveInt(obj.input_tokens) ??
@@ -69,7 +69,7 @@ function extractFromObject(obj: Record<string, unknown>): ContextUsagePatch {
  * from ACP `usage_update`, `context_update`, `session/prompt` response,
  * `session/new` / `session/load` responses, or nested `usage` / `_meta` objects.
  */
-export function extractContextUsage(payload: unknown): ContextUsagePatch | null {
+export function extractContextUsage(payload: unknown, { allowEstimate = true } = {}): ContextUsagePatch | null {
   const root = asRecord(payload);
   if (!root) return null;
 
@@ -87,7 +87,7 @@ export function extractContextUsage(payload: unknown): ContextUsagePatch | null 
   let max: number | undefined;
 
   for (const src of sources) {
-    const found = extractFromObject(src);
+    const found = extractFromObject(src, allowEstimate);
     if (used === undefined && found.used !== undefined) used = found.used;
     if (max === undefined && found.max !== undefined) max = found.max;
   }
