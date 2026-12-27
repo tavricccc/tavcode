@@ -539,60 +539,128 @@ export function SurfaceDrawer({ isMobileSheet = false }: { isMobileSheet?: boole
   const parent = threads.find((x) => x.id === activeThreadId);
   const tab = surfaceTabs.find((x) => x.id === activeSurfaceTabId);
   const child = threads.find((x) => tab?.kind === "subagent" && x.id === tab.threadId);
+  const [mobileKind, setMobileKind] = useState<"files" | "diff" | "tasks" | "subagents">("files");
+
+  useEffect(() => {
+    if (!isMobileSheet) return;
+    if (tab && tab.kind !== "subagent") {
+      setMobileKind(tab.kind);
+    } else if (!tab && parent) {
+      setMobileKind(parent.diffAdded || parent.diffRemoved ? "diff" : "files");
+    }
+  }, [isMobileSheet, tab?.id, tab?.kind, parent?.id]);
+
+  const effectiveKind = isMobileSheet
+    ? tab?.kind === "subagent"
+      ? "subagent"
+      : mobileKind
+    : tab?.kind ?? null;
+
   return (
-    <section className="surface">
-      <header className="bar">
-        <div className="tabs">
-          {surfaceTabs.map((t) => (
-            <div
-              key={t.id}
-              aria-current={tab === t}
-              onMouseDown={(e) => {
-                if (e.button === 1) e.preventDefault();
-              }}
-              onAuxClick={(e) => {
-                if (e.button === 1) {
-                  e.preventDefault();
-                  appActions.closeSurfaceTab(t.id);
-                }
-              }}
-            >
-              <button onClick={() => appActions.setActiveSurfaceTab(t.id)}>
-                {t.kind === "tasks" ? <Activity /> : t.kind === "diff" ? <FileDiff /> : t.kind === "files" ? <Files /> : <Bot />}
-                <span className="truncate">
-                  {t.kind === "files"
-                    ? "檔案"
-                    : t.kind === "diff"
-                      ? "變更"
-                      : t.kind === "subagents"
-                        ? "子代理"
-                        : t.title}
-                </span>
+    <section className={isMobileSheet ? "surface surface-mobile" : "surface"}>
+      {isMobileSheet ? (
+        <header className="m-surface-bar">
+          {effectiveKind === "subagent" && child ? (
+            <>
+              <button
+                type="button"
+                className="m-surface-back"
+                onClick={() => {
+                  setMobileKind("subagents");
+                  appActions.openSurface("subagents");
+                }}
+              >
+                <ArrowLeft className="h-4 w-4" />
+                <span>子代理</span>
               </button>
-              <button title="關閉分頁" onClick={() => appActions.closeSurfaceTab(t.id)}>
-                <X />
-              </button>
+              <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold">{child.title}</span>
+            </>
+          ) : (
+            <div className="m-surface-tabs" role="tablist" aria-label="工作面板">
+              {panels.map(([kind, title, , Icon]) => {
+                const active = effectiveKind === kind;
+                return (
+                  <button
+                    key={kind}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => {
+                      setMobileKind(kind);
+                      appActions.openSurface(kind);
+                    }}
+                  >
+                    <Icon className="h-3.5 w-3.5 shrink-0" />
+                    <span>{title}</span>
+                  </button>
+                );
+              })}
             </div>
-          ))}
-        </div>
-        <button title="開啟面板" onClick={() => appActions.setActiveSurfaceTab("")}>
-          <Plus />
-        </button>
-        <i className="grow" />
-        <button className="expand" title="切換面板大小" onClick={appActions.toggleSurfaceExpanded}>
-          {surfaceExpanded ? <Minimize2 /> : <Maximize2 />}
-        </button>
-        <button
-          aria-pressed={!isMobileSheet}
-          title="關閉面板"
-          onClick={appActions.toggleSurface}
-        >
-          {isMobileSheet ? <X /> : <PanelRight />}
-        </button>
-      </header>
+          )}
+          <button
+            type="button"
+            className="m-surface-close"
+            title="關閉面板"
+            aria-label="關閉面板"
+            onClick={appActions.toggleSurface}
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </header>
+      ) : (
+        <header className="bar">
+          <div className="tabs">
+            {surfaceTabs.map((t) => (
+              <div
+                key={t.id}
+                aria-current={tab === t}
+                onMouseDown={(e) => {
+                  if (e.button === 1) e.preventDefault();
+                }}
+                onAuxClick={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                    appActions.closeSurfaceTab(t.id);
+                  }
+                }}
+              >
+                <button onClick={() => appActions.setActiveSurfaceTab(t.id)}>
+                  {t.kind === "tasks" ? <Activity /> : t.kind === "diff" ? <FileDiff /> : t.kind === "files" ? <Files /> : <Bot />}
+                  <span className="truncate">
+                    {t.kind === "files"
+                      ? "檔案"
+                      : t.kind === "diff"
+                        ? "變更"
+                        : t.kind === "subagents"
+                          ? "子代理"
+                          : t.title}
+                  </span>
+                </button>
+                <button title="關閉分頁" onClick={() => appActions.closeSurfaceTab(t.id)}>
+                  <X />
+                </button>
+              </div>
+            ))}
+          </div>
+          <button title="開啟面板" onClick={() => appActions.setActiveSurfaceTab("")}>
+            <Plus />
+          </button>
+          <i className="grow" />
+          <button className="expand" title="切換面板大小" onClick={appActions.toggleSurfaceExpanded}>
+            {surfaceExpanded ? <Minimize2 /> : <Maximize2 />}
+          </button>
+          <button
+            aria-pressed
+            title="關閉面板"
+            onClick={appActions.toggleSurface}
+          >
+            <PanelRight />
+          </button>
+        </header>
+      )}
       {!parent ? (
         <p className="empty">請先選擇對話</p>
-      ) : !tab ? (
+      ) : !effectiveKind ? (
         <div className="launch">
           <h3>開啟面板</h3>
           {panels.map(([kind, title, key, Icon]) => (
@@ -603,19 +671,19 @@ export function SurfaceDrawer({ isMobileSheet = false }: { isMobileSheet?: boole
             </button>
           ))}
         </div>
-      ) : tab.kind === "tasks" ? (
+      ) : effectiveKind === "tasks" ? (
         <div className="min-h-0 flex-1 overflow-auto p-3" key={parent.id}>
           <TaskList threadId={parent.id} />
         </div>
-      ) : tab.kind === "subagents" ? (
+      ) : effectiveKind === "subagents" ? (
         <Subagents parent={parent} />
-      ) : tab.kind === "subagent" ? (
+      ) : effectiveKind === "subagent" ? (
         child ? (
           <Live thread={child} key={child.id} />
         ) : null
       ) : (
         <div className="min-h-0 flex-1" key={parent.id}>
-          {tab.kind === "files" ? <FilesSurface thread={parent} /> : <DiffSurface thread={parent} />}
+          {effectiveKind === "files" ? <FilesSurface thread={parent} /> : <DiffSurface thread={parent} />}
         </div>
       )}
     </section>

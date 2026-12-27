@@ -343,6 +343,10 @@ const MobileUsagePage: React.FC = () => {
           const windows = accounts.flatMap((a) =>
             a.windows.map((w) => ({ ...w, account: a, remaining: Math.max(0, 100 - w.usedPercent) })),
           );
+          const visibleErrors = accounts.filter(
+            (a) => !a.windows.length && a.reason !== "not_signed_in" && a.reason !== "cli_missing",
+          );
+          if (!windows.length && !visibleErrors.length) return null;
           const labels = Array.from(new Set(windows.map((w) => w.label)));
           return (
             <section className="m-usage-card" key={driver}>

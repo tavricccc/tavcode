@@ -10,6 +10,7 @@ import {
   Folder,
   FolderOpen,
   GitBranch,
+  Layers,
   PanelLeft,
   PanelRight,
   Search,
@@ -320,9 +321,12 @@ export function ChatPane({
             <SquareMenu />
           </button>
         )}
-        {!surfaceOpen && (
-          <button title="開啟右側面板" onClick={act.toggleSurface}>
-            <PanelRight />
+        {!surfaceOpen && (!isMobile || Boolean(t)) && (
+          <button
+            title={isMobile ? "開啟工作面板" : "開啟右側面板"}
+            onClick={act.toggleSurface}
+          >
+            {isMobile ? <Layers /> : <PanelRight />}
           </button>
         )}
       </header>

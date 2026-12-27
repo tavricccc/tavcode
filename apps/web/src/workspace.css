@@ -2650,3 +2650,93 @@ kbd {
   background-color: rgba(249, 115, 22, 0.62);
   color: #fff;
 }
+
+/* Mobile SurfaceDrawer sheet header & responsive find bar */
+.surface-mobile {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.m-surface-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px 10px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.m-surface-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--muted);
+}
+.m-surface-tabs::-webkit-scrollbar {
+  display: none;
+}
+.m-surface-tabs button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: 1 0 auto;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+  white-space: nowrap;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+.m-surface-tabs button[aria-selected="true"] {
+  background: var(--canvas);
+  color: var(--text);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+.m-surface-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 10px 0 6px;
+  border-radius: 999px;
+  background: var(--muted);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+.m-surface-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+.m-surface-close:active {
+  background: var(--muted);
+}
+
+@media (max-width: 640px) {
+  .chat-find-bar {
+    left: 12px;
+    right: 12px;
+    top: 8px;
+    max-width: none;
+  }
+  .chat-find-bar input {
+    flex: 1;
+    width: auto;
+  }
+}
