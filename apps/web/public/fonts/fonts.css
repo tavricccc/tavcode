@@ -1,4 +1,12 @@
 @font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url('./files/jetbrains-mono-latin-wght-normal.woff2') format('woff2');
+}
+
+@font-face {
   font-family: 'SweiInter';
   font-style: normal;
   font-weight: 400;

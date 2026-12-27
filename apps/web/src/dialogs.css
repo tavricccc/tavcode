@@ -19,16 +19,13 @@
   color: color-mix(in srgb, var(--text) 90%, var(--canvas));
 }
 .stream .chat-markdown p {
-  margin-bottom: 0.8em;
+  margin-bottom: 0.65em;
 }
 .stream .chat-markdown :not(pre) > code {
   border: 0;
   border-radius: 8px;
   padding: 2px 5px;
   font-size: 12px;
-}
-.stream .chat-markdown li {
-  margin: 6px 0;
 }
 .bubble {
   margin: 24px 0 20px auto;
