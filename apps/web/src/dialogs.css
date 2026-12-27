@@ -67,6 +67,21 @@
 }
 .message-file[data-kind="image"] b { color: #db4778; }
 .message-file[data-kind="script"] b { color: #288dcc; }
+.quote-selection {
+  position: fixed;
+  z-index: 200;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  background: var(--text);
+  color: var(--canvas);
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: 0 3px 12px #0002;
+  cursor: pointer;
+}
 .history {
   flex: 1;
   min-height: 0;

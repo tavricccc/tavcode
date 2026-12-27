@@ -3,6 +3,7 @@ import { ArrowUp, Paperclip, Square, X } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useAppStore } from "../store/useAppStore";
 import { ModelPicker } from "./ModelPicker";
+import { QuoteSelection } from "./QuoteSelection";
 import { ProviderBadgeIcon } from "./ProviderIcons";
 
 export interface ComposerAttachment {
@@ -192,6 +193,17 @@ export const Composer: React.FC<ComposerProps> = ({
 
   return (
     <div data-slot="composer-shell" className="w-full">
+      <QuoteSelection editor={textareaRef} insert={quote => {
+        setText(draft => (draft ? draft + "\n\n" : "") + quote + "\n\n");
+        setMentionRange(null);
+        requestAnimationFrame(() => {
+          const el = textareaRef.current;
+          if (!el) return;
+          el.focus({ preventScroll: true });
+          el.setSelectionRange(el.value.length, el.value.length);
+          el.scrollTop = el.scrollHeight;
+        });
+      }} />
       <div data-slot="composer-host" className="w-full">
         <form
           {...(!compact ? { "data-chat-composer-form": "" } : {})}
