@@ -21,7 +21,11 @@ export function sessionOptions(raw: Capabilities) {
     .filter(o => o && typeof o.id === "string" && Array.isArray(o.options))
     .map(o => ({
       ...o,
-      options: o.options!.flatMap(item => item && "options" in item ? item.options : [item])
+      options: o.options!.flatMap(item => {
+        if (!item || typeof item !== "object") return [];
+        if ("options" in item) return Array.isArray(item.options) ? item.options : [];
+        return [item];
+      })
         .filter(item => typeof item?.value === "string" && item.value.length > 0),
     }));
   const mode = config.find(o => o.category === "mode" || o.id === "mode");
@@ -32,11 +36,9 @@ export function sessionOptions(raw: Capabilities) {
     .filter((v): v is ThinkingLevel => ["low", "medium", "high", "xhigh", "max"].includes(v));
   const models: ProviderModelInfo[] = (
     model?.options?.filter((o) => o.value).map((o) => ({ id: o.value, label: o.name })) ??
-    raw.models?.availableModels?.map((o) => ({
-      id: o.modelId,
-      label: o.name,
-    })) ??
-    []
+    (Array.isArray(raw.models?.availableModels) ? raw.models.availableModels : [])
+      .filter(o => typeof o?.modelId === "string" && o.modelId)
+      .map(o => ({ id: o.modelId, label: o.name }))
   ).map((m) => ({
     ...m,
     thinkingLevels: levels,
@@ -100,7 +102,8 @@ export async function configure(
     if (wanted && wanted !== configMode.currentValue) await set(configMode.id, wanted);
     return;
   }
-  const modeId = choices[access]?.find((id) => options.modes?.availableModes?.some((m) => m.id === id));
+  const modes = options.modes?.availableModes;
+  const modeId = Array.isArray(modes) && choices[access]?.find(id => modes.some(m => m?.id === id));
   if (options.modes && modeId && modeId !== options.modes.currentModeId) {
     await client.request("session/set_mode", { sessionId, modeId }, 15000);
     options.modes.currentModeId = modeId;

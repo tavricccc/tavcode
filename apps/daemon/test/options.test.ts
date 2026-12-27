@@ -104,6 +104,12 @@ it("parses Claude OAuth usage windows and supports max effort level", () => {
   assert.deepEqual(opts.models[0].thinkingLevels, ["low", "medium", "high", "xhigh", "max"]);
 });
 
+it("ignores malformed ACP choices without dropping valid siblings", () => {
+  const raw = JSON.parse('{"configOptions":[{"id":"model","options":[false,"bad",null,{"options":{}},{"value":"two","name":"Two"}]}]}');
+  assert.deepEqual(sessionOptions(raw).models.map(m => m.id), ["two"]);
+  assert.deepEqual(sessionOptions(JSON.parse('{"models":{"availableModels":{}}}')).models, []);
+});
+
 it("flattens grouped ACP catalogs and uses the returned mode and effort options", async () => {
   const options = sessionOptions({
     configOptions: [
