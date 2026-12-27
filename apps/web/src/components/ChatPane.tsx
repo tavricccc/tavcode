@@ -6,7 +6,6 @@ import {
   ArrowLeft,
   Check,
   ChevronDown,
-  CircleDashed,
   Copy,
   Folder,
   FolderOpen,
@@ -15,7 +14,6 @@ import {
   PanelRight,
   Server,
   SquareMenu,
-  Terminal,
   WifiOff,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -29,6 +27,7 @@ import { ContextCard } from "./ContextCard";
 import { Disclosure } from "./Disclosure";
 import { FolderBrowserModal } from "./FolderBrowserModal";
 import { MdSelect } from "./MdSelect";
+import { Md3eLoader } from "./Md3eLoader";
 import { ProjectMark } from "./Sidebar";
 import { TimelineView } from "./TimelineView";
 const BackgroundTaskStrip: React.FC<{ thread: Thread; child?: Thread }> = ({ thread, child }) => {
@@ -58,7 +57,9 @@ const BackgroundTaskStrip: React.FC<{ thread: Thread; child?: Thread }> = ({ thr
     return (
       <div className="bg-task-wrap">
         <div className="bg-task-bar">
-          <CircleDashed className="animate-spin" />
+          <span style={{ color: "var(--accent)" }}>
+            <Md3eLoader size={14} />
+          </span>
           <span className="truncate">等待中 · {child?.title || "子代理"}</span>
           <time className="bg-task-time">{elapsed}</time>
           <button
@@ -88,7 +89,9 @@ const BackgroundTaskStrip: React.FC<{ thread: Thread; child?: Thread }> = ({ thr
         <pre className="bg-task-details">{output || `$ ${label}\n執行中…`}</pre>
       </Disclosure>
       <div className="bg-task-bar">
-        <Terminal />
+        <span style={{ color: "var(--accent)" }}>
+          <Md3eLoader size={14} />
+        </span>
         <span className="truncate">背景執行 · {label}</span>
         <time className="bg-task-time">{elapsed}</time>
         <button type="button" onClick={() => setDetailsOpen((v) => !v)}>

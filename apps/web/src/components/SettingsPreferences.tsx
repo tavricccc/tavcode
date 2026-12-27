@@ -165,20 +165,13 @@ export const AppearanceSection: React.FC = () => {
     <div className="general space-y-6">
       <div>
         <RowField label="外觀模式">
-          <div
-            className="inline-flex rounded-full p-0.5 text-[12px]"
-            style={{ background: "var(--secondary)" }}
-          >
+          <div className="md-segmented">
             {(["system", "light", "dark"] as const).map((m) => (
               <button
                 key={m}
                 type="button"
+                aria-pressed={settings.appearance === m}
                 onClick={() => appActions.setAppearance(m)}
-                className="rounded-full px-3 py-1 font-medium transition-colors"
-                style={{
-                  background: settings.appearance === m ? "var(--surface-raised)" : "transparent",
-                  color: settings.appearance === m ? "var(--text)" : "var(--text-muted)",
-                }}
               >
                 {m === "system" ? "系統" : m === "light" ? "淺色" : "深色"}
               </button>
@@ -187,16 +180,15 @@ export const AppearanceSection: React.FC = () => {
         </RowField>
       </div>
 
-      <section className="space-y-2.5 !p-0 !overflow-visible">
+      <section className="space-y-3 !p-0 !overflow-visible">
         <div className="flex items-center justify-between">
-          <span className="text-[13px] font-medium">主題</span>
+          <span className="text-[14px] font-semibold">主題</span>
           <div className="flex items-center gap-2">
             <button
               type="button"
               data-slot="button"
               onClick={() => void appActions.refreshThemes()}
-              className="flex h-8 w-8 items-center justify-center rounded-full border hover:bg-black/5 dark:hover:bg-white/5"
-              style={{ borderColor: "var(--border)" }}
+              className="md-btn md-btn-icon"
               title="重新載入主題"
             >
               <RefreshCw className="h-3.5 w-3.5" />
@@ -216,8 +208,7 @@ export const AppearanceSection: React.FC = () => {
               type="button"
               data-slot="button"
               onClick={() => fileRef.current?.click()}
-              className="inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium hover:bg-black/5 dark:hover:bg-white/5"
-              style={{ borderColor: "var(--border)" }}
+              className="md-btn md-btn-tonal"
             >
               <Upload className="h-3.5 w-3.5" />
               匯入 .json / .css

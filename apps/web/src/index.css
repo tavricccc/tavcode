@@ -191,15 +191,15 @@ body,
   );
 }
 
-/* Base markdown rendering */
+/* Base markdown rendering — hierarchy-based rhythm & CJK-friendly line-height */
 .chat-markdown {
-  font-size: 13.75px;
-  line-height: 1.65;
+  font-size: 14.25px;
+  line-height: 1.72;
   color: var(--text);
   word-break: break-word;
 }
 .chat-markdown p {
-  margin: 0.45em 0;
+  margin: 0.65em 0;
 }
 .chat-markdown p:first-child {
   margin-top: 0;
@@ -212,35 +212,74 @@ body,
 .chat-markdown h3,
 .chat-markdown h4 {
   font-weight: 600;
-  line-height: 1.35;
-  margin: 1.05em 0 0.45em;
   color: var(--text);
+  letter-spacing: -0.01em;
 }
-.chat-markdown h1 { font-size: 1.25em; }
-.chat-markdown h2 { font-size: 1.12em; }
-.chat-markdown h3 { font-size: 1.02em; }
+.chat-markdown h1 {
+  font-size: 1.32em;
+  line-height: 1.35;
+  margin: 1.4em 0 0.55em;
+}
+.chat-markdown h2 {
+  font-size: 1.18em;
+  line-height: 1.38;
+  margin: 1.25em 0 0.45em;
+}
+.chat-markdown h3 {
+  font-size: 1.06em;
+  line-height: 1.42;
+  margin: 1.05em 0 0.35em;
+}
+.chat-markdown h4 {
+  font-size: 1em;
+  line-height: 1.45;
+  margin: 0.9em 0 0.3em;
+}
+.chat-markdown :is(h1, h2, h3, h4):first-child {
+  margin-top: 0;
+}
 .chat-markdown ul,
 .chat-markdown ol {
-  margin: 0.45em 0;
-  padding-left: 1.45em;
+  margin: 0.6em 0;
+  padding-left: 1.55em;
 }
 .chat-markdown ul { list-style-type: disc; }
+.chat-markdown ul ul { list-style-type: circle; }
+.chat-markdown ul ul ul { list-style-type: square; }
 .chat-markdown ol { list-style-type: decimal; }
 .chat-markdown li {
-  margin: 0.25em 0;
+  margin: 0.34em 0;
+  line-height: 1.7;
+}
+.chat-markdown li::marker {
+  color: var(--text-muted);
+}
+.chat-markdown li > p {
+  margin: 0.3em 0;
+}
+.chat-markdown li > p:first-child {
+  margin-top: 0;
+}
+.chat-markdown li > p:last-child {
+  margin-bottom: 0;
 }
 .chat-markdown li > ul,
 .chat-markdown li > ol {
-  margin-top: 0.2em;
+  margin: 0.28em 0 0.38em;
+  padding-left: 1.35em;
+}
+.chat-markdown li > :is(ul, ol) > li {
+  margin: 0.2em 0;
 }
 .chat-markdown strong {
   font-weight: 600;
 }
 .chat-markdown blockquote {
-  border-left: 2.5px solid var(--border);
-  margin: 0.6em 0;
-  padding: 0.15em 0.9em;
+  border-left: 3px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  margin: 0.8em 0;
+  padding: 0.25em 0.95em;
   color: var(--text-muted);
+  border-radius: 0 8px 8px 0;
 }
 .chat-markdown a {
   color: var(--accent);
@@ -250,27 +289,28 @@ body,
 .chat-markdown hr {
   border: 0;
   border-top: 1px solid var(--border);
-  margin: 1em 0;
+  margin: 1.25em 0;
 }
 .chat-markdown :not(pre) > code {
   font-family: inherit;
-  font-size: inherit;
+  font-size: 0.94em;
   background: var(--code-background);
   color: var(--code-foreground);
   border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 0.1em 0.38em;
+  border-radius: 7px;
+  padding: 0.1em 0.42em;
 }
 .chat-markdown table {
   border-collapse: collapse;
   width: 100%;
-  margin: 0.7em 0;
-  font-size: 12.75px;
+  margin: 0.85em 0;
+  font-size: 13px;
+  line-height: 1.55;
 }
 .chat-markdown th,
 .chat-markdown td {
   border: 1px solid var(--border);
-  padding: 6px 10px;
+  padding: 7px 11px;
   text-align: left;
 }
 .chat-markdown th {
@@ -280,11 +320,11 @@ body,
 
 /* Code blocks with T3 hook */
 .chat-markdown-codeblock {
-  margin: 0.65em 0;
+  margin: 0.85em 0;
   background: var(--code-background);
   color: var(--code-foreground);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: 16px;
   overflow: hidden;
   font-family: var(--font-mono);
   font-size: 12.5px;
@@ -293,7 +333,7 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 6px 12px;
+  padding: 7px 14px;
   border-bottom: 1px solid var(--border);
   font-size: 11.5px;
   color: var(--text-muted);
@@ -301,9 +341,9 @@ body,
 }
 .chat-markdown-codeblock pre {
   margin: 0;
-  padding: 11px 14px;
+  padding: 12px 14px;
   overflow-x: auto;
-  line-height: 1.55;
+  line-height: 1.62;
   font-family: var(--font-mono);
 }
 .chat-markdown-codeblock pre code {
@@ -311,6 +351,96 @@ body,
   border: 0;
   padding: 0;
   font-size: inherit;
+}
+
+/* Material Design 3 Expressive LoadingIndicator */
+.md3e-loader {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: var(--loader-size, 16px);
+  height: var(--loader-size, 16px);
+  flex: none;
+  vertical-align: middle;
+}
+.md3e-loader-contained {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: calc(var(--loader-size, 24px) * 1.55);
+  height: calc(var(--loader-size, 24px) * 1.55);
+  border-radius: 999px;
+  background: var(--accent-surface);
+  color: var(--accent-surface-foreground);
+  flex: none;
+  vertical-align: middle;
+}
+.md3e-loader-shape {
+  display: block;
+  width: var(--loader-size, 16px);
+  height: var(--loader-size, 16px);
+  background: currentColor;
+  clip-path: polygon(99.50% 50.00%, 93.62% 55.74%, 87.19% 59.96%, 90.65% 66.84%, 92.87% 74.75%, 84.91% 76.79%, 77.22% 77.22%, 76.79% 84.91%, 74.75% 92.87%, 66.84% 90.65%, 59.96% 87.19%, 55.74% 93.62%, 50.00% 99.50%, 44.26% 93.62%, 40.04% 87.19%, 33.16% 90.65%, 25.25% 92.87%, 23.21% 84.91%, 22.78% 77.22%, 15.09% 76.79%, 7.13% 74.75%, 9.35% 66.84%, 12.81% 59.96%, 6.38% 55.74%, 0.50% 50.00%, 6.38% 44.26%, 12.81% 40.04%, 9.35% 33.16%, 7.13% 25.25%, 15.09% 23.21%, 22.78% 22.78%, 23.21% 15.09%, 25.25% 7.13%, 33.16% 9.35%, 40.04% 12.81%, 44.26% 6.38%, 50.00% 0.50%, 55.74% 6.38%, 59.96% 12.81%, 66.84% 9.35%, 74.75% 7.13%, 76.79% 15.09%, 77.22% 22.78%, 84.91% 23.21%, 92.87% 25.25%, 90.65% 33.16%, 87.19% 40.04%, 93.62% 44.26%);
+  animation:
+    md3e-morph 2.8s cubic-bezier(0.38, 0.04, 0.22, 1) infinite,
+    md3e-spin 2.8s linear infinite;
+  will-change: transform, clip-path;
+}
+.md3e-loader-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+@keyframes md3e-morph {
+  0%, 100% {
+    clip-path: polygon(99.50% 50.00%, 93.62% 55.74%, 87.19% 59.96%, 90.65% 66.84%, 92.87% 74.75%, 84.91% 76.79%, 77.22% 77.22%, 76.79% 84.91%, 74.75% 92.87%, 66.84% 90.65%, 59.96% 87.19%, 55.74% 93.62%, 50.00% 99.50%, 44.26% 93.62%, 40.04% 87.19%, 33.16% 90.65%, 25.25% 92.87%, 23.21% 84.91%, 22.78% 77.22%, 15.09% 76.79%, 7.13% 74.75%, 9.35% 66.84%, 12.81% 59.96%, 6.38% 55.74%, 0.50% 50.00%, 6.38% 44.26%, 12.81% 40.04%, 9.35% 33.16%, 7.13% 25.25%, 15.09% 23.21%, 22.78% 22.78%, 23.21% 15.09%, 25.25% 7.13%, 33.16% 9.35%, 40.04% 12.81%, 44.26% 6.38%, 50.00% 0.50%, 55.74% 6.38%, 59.96% 12.81%, 66.84% 9.35%, 74.75% 7.13%, 76.79% 15.09%, 77.22% 22.78%, 84.91% 23.21%, 92.87% 25.25%, 90.65% 33.16%, 87.19% 40.04%, 93.62% 44.26%);
+  }
+  25% {
+    clip-path: polygon(99.50% 50.00%, 97.68% 56.28%, 92.74% 61.45%, 86.03% 64.92%, 79.23% 66.88%, 73.73% 68.21%, 70.15% 70.15%, 68.21% 73.73%, 66.88% 79.23%, 64.92% 86.03%, 61.45% 92.74%, 56.28% 97.68%, 50.00% 99.50%, 43.72% 97.68%, 38.55% 92.74%, 35.08% 86.03%, 33.13% 79.23%, 31.79% 73.73%, 29.85% 70.15%, 26.27% 68.21%, 20.77% 66.88%, 13.97% 64.92%, 7.26% 61.45%, 2.32% 56.28%, 0.50% 50.00%, 2.32% 43.72%, 7.26% 38.55%, 13.97% 35.08%, 20.77% 33.13%, 26.27% 31.79%, 29.85% 29.85%, 31.79% 26.27%, 33.12% 20.77%, 35.08% 13.97%, 38.55% 7.26%, 43.72% 2.32%, 50.00% 0.50%, 56.28% 2.32%, 61.45% 7.26%, 64.92% 13.97%, 66.88% 20.77%, 68.21% 26.27%, 70.15% 29.85%, 73.73% 31.79%, 79.23% 33.13%, 86.03% 35.08%, 92.74% 38.55%, 97.68% 43.72%);
+  }
+  50% {
+    clip-path: polygon(99.50% 50.00%, 94.86% 55.91%, 85.50% 59.51%, 80.03% 62.44%, 81.83% 68.38%, 85.90% 77.55%, 85.00% 85.00%, 77.55% 85.90%, 68.38% 81.83%, 62.44% 80.03%, 59.51% 85.50%, 55.91% 94.86%, 50.00% 99.50%, 44.09% 94.86%, 40.49% 85.50%, 37.56% 80.03%, 31.63% 81.83%, 22.45% 85.90%, 15.00% 85.00%, 14.10% 77.55%, 18.17% 68.38%, 19.97% 62.44%, 14.50% 59.51%, 5.14% 55.91%, 0.50% 50.00%, 5.14% 44.09%, 14.50% 40.49%, 19.97% 37.56%, 18.17% 31.62%, 14.10% 22.45%, 15.00% 15.00%, 22.45% 14.10%, 31.62% 18.17%, 37.56% 19.97%, 40.49% 14.50%, 44.09% 5.14%, 50.00% 0.50%, 55.91% 5.14%, 59.51% 14.50%, 62.44% 19.97%, 68.38% 18.17%, 77.55% 14.10%, 85.00% 15.00%, 85.90% 22.45%, 81.83% 31.62%, 80.03% 37.56%, 85.50% 40.49%, 94.86% 44.09%);
+  }
+  75% {
+    clip-path: polygon(99.50% 50.00%, 96.75% 56.16%, 90.09% 60.74%, 83.11% 63.72%, 79.01% 66.75%, 78.44% 71.82%, 79.34% 79.34%, 78.71% 87.41%, 74.75% 92.87%, 68.05% 93.57%, 60.74% 90.09%, 54.68% 85.54%, 50.00% 83.50%, 45.32% 85.54%, 39.26% 90.09%, 31.95% 93.57%, 25.25% 92.87%, 21.29% 87.41%, 20.66% 79.34%, 21.56% 71.82%, 20.99% 66.75%, 16.89% 63.72%, 9.91% 60.74%, 3.25% 56.16%, 0.50% 50.00%, 3.25% 43.84%, 9.91% 39.26%, 16.89% 36.28%, 20.99% 33.25%, 21.56% 28.18%, 20.66% 20.66%, 21.29% 12.59%, 25.25% 7.13%, 31.95% 6.43%, 39.26% 9.91%, 45.32% 14.46%, 50.00% 16.50%, 54.68% 14.46%, 60.74% 9.91%, 68.05% 6.43%, 74.75% 7.13%, 78.71% 12.59%, 79.34% 20.66%, 78.44% 28.18%, 79.01% 33.25%, 83.11% 36.28%, 90.09% 39.26%, 96.75% 43.84%);
+  }
+}
+@keyframes md3e-spin {
+  0% {
+    transform: rotate(0deg) scale(1);
+  }
+  12.5% {
+    transform: rotate(48deg) scale(0.92);
+  }
+  25% {
+    transform: rotate(90deg) scale(1.04);
+  }
+  37.5% {
+    transform: rotate(138deg) scale(0.92);
+  }
+  50% {
+    transform: rotate(180deg) scale(1.04);
+  }
+  62.5% {
+    transform: rotate(228deg) scale(0.92);
+  }
+  75% {
+    transform: rotate(270deg) scale(1.04);
+  }
+  87.5% {
+    transform: rotate(318deg) scale(0.92);
+  }
+  100% {
+    transform: rotate(360deg) scale(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .md3e-loader-shape {
+    animation: conn-pulse 2s ease-in-out infinite;
+  }
 }
 
 /* Clickable thr_... chip */

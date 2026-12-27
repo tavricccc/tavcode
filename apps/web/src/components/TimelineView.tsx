@@ -32,6 +32,7 @@ import { copyText, formatClockTime } from "../lib/format";
 import { renderMarkdown, renderTextWithThreadRefs } from "../lib/markdown";
 import { appActions, useAppStore, useThreadEvents } from "../store/useAppStore";
 import { Disclosure } from "./Disclosure";
+import { Md3eLoader } from "./Md3eLoader";
 
 interface TimelineViewProps {
   threadId: string;
@@ -61,11 +62,8 @@ const ApprovalCard: React.FC<{ threadId: string; event: ThreadEvent }> = ({ thre
   return (
     <div
       data-timeline-row-kind="approval"
-      className="my-2 rounded-2xl border p-3.5 text-[12.5px]"
-      style={{
-        background: "var(--surface-raised)",
-        borderColor: resolved ? "var(--border)" : "color-mix(in srgb, var(--accent) 45%, var(--border))",
-      }}
+      data-pending={!resolved}
+      className="md-timeline-card"
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2 font-medium" style={{ color: "var(--text)" }}>
@@ -76,7 +74,7 @@ const ApprovalCard: React.FC<{ threadId: string; event: ThreadEvent }> = ({ thre
           <span className="truncate">{title}</span>
         </div>
         {resolved && (
-          <span className="thread-state" style={{ color: decision === "deny" ? "var(--error)" : "var(--success)" }}>
+          <span className="thread-state" data-tone={decision === "deny" ? "error" : "success"}>
             {decision === "deny" ? <X /> : <Check />}
             {decision === "deny" ? "已拒絕" : decision === "approve_always" ? "已永遠允許" : "已允許"}
           </span>
@@ -85,10 +83,9 @@ const ApprovalCard: React.FC<{ threadId: string; event: ThreadEvent }> = ({ thre
 
       {description && (
         <pre
-          className="mt-2 max-h-40 overflow-auto rounded-lg border px-2.5 py-2 font-mono text-[11.5px] whitespace-pre-wrap break-all"
+          className="mt-2.5 max-h-40 overflow-auto rounded-2xl px-3 py-2.5 font-mono text-[11.5px] leading-[1.55] whitespace-pre-wrap break-all"
           style={{
             background: "var(--code-background)",
-            borderColor: "var(--border)",
             color: "var(--code-foreground)",
           }}
         >
@@ -103,8 +100,7 @@ const ApprovalCard: React.FC<{ threadId: string; event: ThreadEvent }> = ({ thre
             data-slot="button"
             disabled={busy}
             onClick={() => void decide("approve")}
-            className="rounded-full px-3 py-1 text-[12px] font-medium text-white disabled:opacity-50"
-            style={{ background: "var(--accent)" }}
+            className="md-btn md-btn-sm md-btn-filled"
           >
             允許一次
           </button>
@@ -113,8 +109,7 @@ const ApprovalCard: React.FC<{ threadId: string; event: ThreadEvent }> = ({ thre
               type="button"
               disabled={busy}
               onClick={() => void decide("approve_always")}
-              className="rounded-full border px-3 py-1 text-[12px] font-medium hover:bg-black/5 disabled:opacity-50 dark:hover:bg-white/5"
-              style={{ borderColor: "var(--border)", color: "var(--text)" }}
+              className="md-btn md-btn-sm md-btn-tonal"
             >
               總是允許
             </button>
@@ -124,8 +119,7 @@ const ApprovalCard: React.FC<{ threadId: string; event: ThreadEvent }> = ({ thre
             data-slot="button"
             disabled={busy}
             onClick={() => void decide("deny")}
-            className="rounded-full border px-3 py-1 text-[12px] font-medium hover:bg-black/5 disabled:opacity-50 dark:hover:bg-white/5"
-            style={{ borderColor: "var(--border)", color: "var(--error)" }}
+            className="md-btn md-btn-sm md-btn-danger"
           >
             拒絕
           </button>
@@ -166,11 +160,8 @@ const SecretRequestCard: React.FC<{
   return (
     <div
       data-timeline-row-kind="secret"
-      className="my-2 rounded-2xl border p-3.5 text-[13px]"
-      style={{
-        background: "var(--surface-raised)",
-        borderColor: resolved ? "var(--border)" : "color-mix(in srgb, var(--accent) 45%, var(--border))",
-      }}
+      data-pending={!resolved}
+      className="md-timeline-card"
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2 font-medium" style={{ color: "var(--text)" }}>
@@ -180,7 +171,11 @@ const SecretRequestCard: React.FC<{
           />
           <span className="truncate">{label}</span>
         </div>
-        <span className={resolved ? "thread-state" : "text-[11.5px]"} style={{ color: resolvedStatus === "submitted" ? "var(--success)" : "var(--text-muted)" }}>
+        <span
+          className={resolved ? "thread-state" : "text-[11.5px]"}
+          data-tone={resolved ? (resolvedStatus === "submitted" ? "success" : "muted") : undefined}
+          style={!resolved ? { color: "var(--text-muted)" } : undefined}
+        >
           {resolved && (resolvedStatus === "submitted" ? <Check /> : <CircleStop />)}
           {resolved
             ? resolvedStatus === "submitted"
@@ -194,7 +189,7 @@ const SecretRequestCard: React.FC<{
         </span>
       </div>
       {reason && (
-        <p className="mt-1.5 text-[12.5px]" style={{ color: "var(--text-muted)" }}>
+        <p className="mt-1.5 text-[12.5px] leading-[1.55]" style={{ color: "var(--text-muted)" }}>
           {reason}
         </p>
       )}
@@ -211,14 +206,12 @@ const SecretRequestCard: React.FC<{
             value={value}
             onChange={(e) => setValue(e.target.value)}
             placeholder="輸入密鑰（不會寫入對話紀錄）"
-            className="h-9 min-w-[180px] flex-1 rounded-full px-3.5 text-[13px] outline-none"
-            style={{ background: "var(--muted)", color: "var(--text)" }}
+            className="md-input min-w-[180px] flex-1"
           />
           <button
             type="submit"
             disabled={busy || !value}
-            className="h-9 rounded-full px-4 text-[13px] font-medium text-white disabled:opacity-50"
-            style={{ background: "var(--accent)" }}
+            className="md-btn md-btn-filled"
           >
             送出
           </button>
@@ -226,8 +219,7 @@ const SecretRequestCard: React.FC<{
             type="button"
             disabled={busy}
             onClick={() => void submit(true)}
-            className="h-9 rounded-full border px-3.5 text-[13px] font-medium disabled:opacity-50"
-            style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}
+            className="md-btn"
           >
             取消
           </button>
@@ -705,6 +697,7 @@ function WorkGroup({ timing, active, children }: {
         aria-expanded={expanded}
         onClick={() => setExpanded((v) => !v)}
       >
+        {active && <span style={{ color: "var(--accent)" }}><Md3eLoader size={13} /></span>}
         <span className="truncate">{heading}</span>
         <ChevronRight className="work-chevron" data-open={expanded || undefined} />
         <time className="work-row-right">{formatClockTime(timing.start)}</time>
@@ -894,7 +887,11 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
         }}
       >
         <div className="stream">
-          {loading && !events.length && <div className="turn-notice"><RefreshCw className="motion-safe:animate-spin" size={14} />載入中</div>}
+          {loading && !events.length && (
+            <div className="py-12 text-center">
+              <Md3eLoader size={22} contained label="載入對話中…" />
+            </div>
+          )}
           {blocks.map((block) => {
             if (block.type === "event") return renderMessage(block.event, block.final);
             const items = block.items.map((item) => item.type === "batch"
