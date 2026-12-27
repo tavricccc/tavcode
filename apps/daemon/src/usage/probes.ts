@@ -224,6 +224,59 @@ async function readClaudeOAuthToken(env: NodeJS.ProcessEnv): Promise<string | nu
   return null;
 }
 
+export function parseAgyLoginEmail(raw: string): string | null {
+  const match = raw.match(/Signed in as\s+([^\s(]+)/i);
+  const email = match?.[1]?.trim();
+  return email && email.includes("@") ? email : null;
+}
+
+export function parseClaudeAuthStatus(raw: string): {
+  loggedIn: boolean | null;
+  email: string | null;
+  planLabel: string | null;
+} {
+  try {
+    const data = JSON.parse(raw) as Record<string, unknown>;
+    const loggedIn = typeof data.loggedIn === "boolean" ? data.loggedIn : null;
+    const email = typeof data.email === "string" && data.email.trim() ? data.email.trim() : null;
+    const planRaw =
+      typeof data.subscriptionType === "string" && data.subscriptionType.trim()
+        ? data.subscriptionType.trim()
+        : typeof data.planTier === "string" && data.planTier.trim()
+          ? data.planTier.trim()
+          : null;
+    return { loggedIn, email, planLabel: planRaw };
+  } catch {
+    return { loggedIn: null, email: null, planLabel: null };
+  }
+}
+
+export function parseCodexAccount(raw: unknown): {
+  email: string | null;
+  planLabel: string | null;
+} {
+  if (!raw || typeof raw !== "object") return { email: null, planLabel: null };
+  const obj = raw as Record<string, unknown>;
+  const account =
+    obj.account && typeof obj.account === "object"
+      ? (obj.account as Record<string, unknown>)
+      : obj;
+  const email = typeof account.email === "string" && account.email.trim() ? account.email.trim() : null;
+  const plan =
+    typeof account.planType === "string" && account.planType.trim()
+      ? account.planType.trim()
+      : typeof account.plan_type === "string" && account.plan_type.trim()
+        ? account.plan_type.trim()
+        : null;
+  return { email, planLabel: plan };
+}
+
+interface ProbeOutcome {
+  snapshot: ProviderUsageSnapshot;
+  accountEmail?: string | null;
+  planLabel?: string | null;
+}
+
 export class UsageProbeService {
   constructor(
     private readonly store: DaemonStore,
@@ -241,10 +294,11 @@ export class UsageProbeService {
     const targets = this.instances.list().filter((inst) => inst.enabled && inst.showInUsage);
     const previousById = new Map(this.store.listUsageSnapshots().map((s) => [s.providerInstanceId, s]));
 
-    const rawResults = await Promise.all(targets.map((inst) => this.probeInstance(envId, envName, inst)));
+    const rawOutcomes = await Promise.all(targets.map((inst) => this.probeInstance(envId, envName, inst)));
     const results: ProviderUsageSnapshot[] = [];
     let instancesChanged = false;
-    for (const rawSnap of rawResults) {
+    for (const outcome of rawOutcomes) {
+      const rawSnap = outcome.snapshot;
       const prev = previousById.get(rawSnap.providerInstanceId);
       const snap: ProviderUsageSnapshot =
         !rawSnap.available &&
@@ -268,10 +322,30 @@ export class UsageProbeService {
           : snap.reason === "not_signed_in"
             ? false
             : undefined;
-      if (nextSignedIn !== undefined) {
-        const existing = this.store.getProviderInstance(snap.providerInstanceId);
-        if (existing && existing.signedIn !== nextSignedIn) {
-          this.store.updateProviderInstance(snap.providerInstanceId, { signedIn: nextSignedIn });
+      const existing = this.store.getProviderInstance(snap.providerInstanceId);
+      if (existing) {
+        const patch: {
+          signedIn?: boolean;
+          accountEmail?: string | null;
+          planLabel?: string | null;
+        } = {};
+        if (nextSignedIn !== undefined && existing.signedIn !== nextSignedIn) {
+          patch.signedIn = nextSignedIn;
+        }
+        if (outcome.accountEmail !== undefined) {
+          const nextEmail = outcome.accountEmail || null;
+          if ((existing.accountEmail ?? null) !== nextEmail) {
+            patch.accountEmail = nextEmail;
+          }
+        }
+        if (outcome.planLabel !== undefined) {
+          const nextPlan = outcome.planLabel || null;
+          if ((existing.planLabel ?? null) !== nextPlan) {
+            patch.planLabel = nextPlan;
+          }
+        }
+        if (Object.keys(patch).length > 0) {
+          this.store.updateProviderInstance(snap.providerInstanceId, patch);
           instancesChanged = true;
         }
       }
@@ -287,7 +361,7 @@ export class UsageProbeService {
     environmentId: string,
     environmentName: string,
     instance: ProviderInstance,
-  ): Promise<ProviderUsageSnapshot> {
+  ): Promise<ProbeOutcome> {
     const base = makeBaseSnapshot(environmentId, environmentName, instance);
     const env = this.instances.buildEnv(instance);
 
@@ -303,33 +377,48 @@ export class UsageProbeService {
   private async probeAntigravity(
     base: ProviderUsageSnapshot,
     env: NodeJS.ProcessEnv,
-  ): Promise<ProviderUsageSnapshot> {
+  ): Promise<ProbeOutcome> {
     const bin = await resolveBinaryOnPath(["agy", "antigravity"]);
     if (!bin) {
-      return { ...base, reason: "cli_missing", message: "agy CLI not found on PATH" };
+      return { snapshot: { ...base, reason: "cli_missing", message: "agy CLI not found on PATH" } };
     }
-    const res = await runCommand(bin, ["usage", "--json"], { env, timeoutMs: 10_000 });
+    const [res, loginRes] = await Promise.all([
+      runCommand(bin, ["usage", "--json"], { env, timeoutMs: 10_000 }),
+      runCommand(bin, ["login", "--status"], { env, timeoutMs: 8_000 }).catch(() => null),
+    ]);
+    const loginText = loginRes ? (loginRes.stdout || loginRes.stderr).trim() : "";
+    const accountEmail = loginRes?.exitCode === 0 ? parseAgyLoginEmail(loginText) : null;
     const combined = (res.stdout || res.stderr).trim();
     if (res.exitCode !== 0 || /sign in/i.test(combined)) {
+      const notSignedIn = /sign in/i.test(combined) || /not signed in/i.test(loginText);
       return {
-        ...base,
-        reason: /sign in/i.test(combined) ? "not_signed_in" : "probe_failed",
-        message: combined.split(/\r?\n/)[0]?.slice(0, 200) || "Unable to fetch Antigravity usage",
+        snapshot: {
+          ...base,
+          reason: notSignedIn ? "not_signed_in" : "probe_failed",
+          message: combined.split(/\r?\n/)[0]?.slice(0, 200) || "Unable to fetch Antigravity usage",
+        },
+        accountEmail: notSignedIn ? null : (accountEmail ?? undefined),
       };
     }
     try {
       const windows = parseAgyUsageJson(res.stdout);
       return {
-        ...base,
-        available: true,
-        windows,
-        message: windows.length === 0 ? "No active quota windows reported" : undefined,
+        snapshot: {
+          ...base,
+          available: true,
+          windows,
+          message: windows.length === 0 ? "No active quota windows reported" : undefined,
+        },
+        accountEmail: accountEmail ?? undefined,
       };
     } catch {
       return {
-        ...base,
-        reason: "parse_error",
-        message: "Failed to parse agy usage JSON output",
+        snapshot: {
+          ...base,
+          reason: "parse_error",
+          message: "Failed to parse agy usage JSON output",
+        },
+        accountEmail: accountEmail ?? undefined,
       };
     }
   }
@@ -337,10 +426,10 @@ export class UsageProbeService {
   private async probeCodex(
     base: ProviderUsageSnapshot,
     env: NodeJS.ProcessEnv,
-  ): Promise<ProviderUsageSnapshot> {
+  ): Promise<ProbeOutcome> {
     const bin = await resolveBinaryOnPath(["codex"]);
     if (!bin) {
-      return { ...base, reason: "cli_missing", message: "codex CLI not found on PATH" };
+      return { snapshot: { ...base, reason: "cli_missing", message: "codex CLI not found on PATH" } };
     }
     const client = new AcpClient({
       command: bin,
@@ -353,16 +442,26 @@ export class UsageProbeService {
       client.start();
       await client.request("initialize", { clientInfo: { name: "tavcode", version: "0.1.0" } });
       client.notify("initialized", {});
-      const result = (await client.request("account/rateLimits/read", {})) as {
-        rateLimits?: Record<string, RateLimit | null>;
-      };
+      const [result, accountRes] = await Promise.all([
+        client.request("account/rateLimits/read", {}) as Promise<{
+          rateLimits?: Record<string, RateLimit | null>;
+        }>,
+        client.request("account/read", {}).catch(() => null),
+      ]);
       const windows = codexWindows(result.rateLimits ?? {});
-      return { ...base, windows, available: windows.length > 0 };
+      const { email, planLabel } = parseCodexAccount(accountRes);
+      return {
+        snapshot: { ...base, windows, available: windows.length > 0 },
+        accountEmail: email ?? undefined,
+        planLabel: planLabel ?? undefined,
+      };
     } catch (error) {
       return {
-        ...base,
-        reason: "probe_failed",
-        message: error instanceof Error ? error.message : String(error),
+        snapshot: {
+          ...base,
+          reason: "probe_failed",
+          message: error instanceof Error ? error.message : String(error),
+        },
       };
     } finally {
       await client.dispose();
@@ -372,8 +471,15 @@ export class UsageProbeService {
   private async probeClaude(
     base: ProviderUsageSnapshot,
     env: NodeJS.ProcessEnv,
-  ): Promise<ProviderUsageSnapshot> {
-    const token = await readClaudeOAuthToken(env);
+  ): Promise<ProbeOutcome> {
+    const [token, bin] = await Promise.all([
+      readClaudeOAuthToken(env),
+      resolveBinaryOnPath(["claude"]),
+    ]);
+    const authStatusPromise = bin
+      ? runCommand(bin, ["auth", "status"], { env, timeoutMs: 8000 }).catch(() => null)
+      : Promise.resolve(null);
+
     if (token) {
       try {
         const res = await fetch("https://api.anthropic.com/api/oauth/usage", {
@@ -384,28 +490,41 @@ export class UsageProbeService {
           },
           signal: AbortSignal.timeout(8000),
         });
+        const authRes = await authStatusPromise;
+        const parsedAuth = authRes ? parseClaudeAuthStatus((authRes.stdout || authRes.stderr).trim()) : null;
         if (res.ok) {
           const data = (await res.json()) as unknown;
           const windows = parseClaudeUsageJson(data);
           return {
-            ...base,
-            available: windows.length > 0,
-            windows,
-            message: windows.length === 0 ? "尚無有效額度時段" : undefined,
+            snapshot: {
+              ...base,
+              available: windows.length > 0,
+              windows,
+              message: windows.length === 0 ? "尚無有效額度時段" : undefined,
+            },
+            accountEmail: parsedAuth?.email ?? undefined,
+            planLabel: parsedAuth?.planLabel ?? undefined,
           };
         }
         if (res.status === 401 || res.status === 403) {
           return {
-            ...base,
-            reason: "not_signed_in",
-            message: `Claude OAuth 驗證失敗 (${res.status})`,
+            snapshot: {
+              ...base,
+              reason: "not_signed_in",
+              message: `Claude OAuth 驗證失敗 (${res.status})`,
+            },
+            accountEmail: null,
           };
         }
         if (res.status === 429) {
           return {
-            ...base,
-            reason: "probe_failed",
-            message: "Claude 額度查詢過於頻繁（429），稍後重試",
+            snapshot: {
+              ...base,
+              reason: "probe_failed",
+              message: "Claude 額度查詢過於頻繁（429），稍後重試",
+            },
+            accountEmail: parsedAuth?.email ?? undefined,
+            planLabel: parsedAuth?.planLabel ?? undefined,
           };
         }
       } catch {
@@ -413,24 +532,31 @@ export class UsageProbeService {
       }
     }
 
-    const bin = await resolveBinaryOnPath(["claude"]);
     if (!bin) {
-      return { ...base, reason: "cli_missing", message: "找不到 claude CLI" };
+      return { snapshot: { ...base, reason: "cli_missing", message: "找不到 claude CLI" } };
     }
-    const authRes = await runCommand(bin, ["auth", "status"], { env, timeoutMs: 8000 });
-    const out = (authRes.stdout || authRes.stderr).trim();
-    if (authRes.exitCode !== 0 || /not logged in|logged out|"loggedIn"\s*:\s*false/i.test(out)) {
+    const authRes = await authStatusPromise;
+    const out = authRes ? (authRes.stdout || authRes.stderr).trim() : "";
+    const parsedAuth = parseClaudeAuthStatus(out);
+    if (!authRes || authRes.exitCode !== 0 || parsedAuth.loggedIn === false || /not logged in|logged out|"loggedIn"\s*:\s*false/i.test(out)) {
       return {
-        ...base,
-        reason: "not_signed_in",
-        message: out.split(/\r?\n/)[0]?.slice(0, 200) || "尚未登入 Claude",
+        snapshot: {
+          ...base,
+          reason: "not_signed_in",
+          message: out.split(/\r?\n/)[0]?.slice(0, 200) || "尚未登入 Claude",
+        },
+        accountEmail: null,
       };
     }
     return {
-      ...base,
-      available: false,
-      reason: "probe_failed",
-      message: "已登入，但無法取得 Claude 額度資訊",
+      snapshot: {
+        ...base,
+        available: false,
+        reason: "probe_failed",
+        message: "已登入，但無法取得 Claude 額度資訊",
+      },
+      accountEmail: parsedAuth.email ?? undefined,
+      planLabel: parsedAuth.planLabel ?? undefined,
     };
   }
 }

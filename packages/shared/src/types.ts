@@ -31,6 +31,8 @@ export interface ProviderInstance {
   showInUsage: boolean;
   /** "shared" uses host default config (~/.claude, ~/.codex, default AGY); "isolated" uses dedicated instance dir. */
   configMode: ConfigMode;
+  /** When isolated, hard-link/junction host global rules, skills, plugins, and settings (never auth/sessions). */
+  shareHostConfig?: boolean;
   /** Optional custom config folder override. */
   configDir?: string;
   /** Optional separate account folder when isolated. */

@@ -53,6 +53,7 @@ export interface CreateInstanceInput {
   badge?: string;
   driver: DriverKind;
   configMode: ConfigMode;
+  shareHostConfig?: boolean;
   configDir?: string;
   accountDir?: string;
   command?: string;
@@ -69,6 +70,7 @@ export interface UpdateInstanceInput {
   enabled?: boolean;
   showInUsage?: boolean;
   configMode?: ConfigMode;
+  shareHostConfig?: boolean;
   configDir?: string;
   accountDir?: string;
   command?: string;

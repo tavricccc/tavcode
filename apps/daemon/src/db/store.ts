@@ -125,6 +125,7 @@ export class DaemonStore {
         enabled INTEGER NOT NULL DEFAULT 1,
         show_in_usage INTEGER NOT NULL DEFAULT 1,
         config_mode TEXT NOT NULL,
+        share_host_config INTEGER NOT NULL DEFAULT 1,
         config_dir TEXT,
         account_dir TEXT,
         command TEXT,
@@ -265,6 +266,11 @@ export class DaemonStore {
     // Safe migration for existing databases created before settled column existed
     try {
       this.db.exec("ALTER TABLE threads ADD COLUMN settled INTEGER NOT NULL DEFAULT 0;");
+    } catch {
+      // column already exists
+    }
+    try {
+      this.db.exec("ALTER TABLE provider_instances ADD COLUMN share_host_config INTEGER NOT NULL DEFAULT 1;");
     } catch {
       // column already exists
     }
@@ -606,6 +612,7 @@ export class DaemonStore {
     badge?: string;
     driver: DriverKind;
     configMode: ConfigMode;
+    shareHostConfig?: boolean;
     enabled?: boolean;
     showInUsage?: boolean;
     configDir?: string;
@@ -640,10 +647,10 @@ export class DaemonStore {
       .prepare(
         `INSERT INTO provider_instances (
           id, name, display_name, badge, driver, enabled, show_in_usage,
-          config_mode, config_dir, account_dir, command, launch_args_json,
+          config_mode, share_host_config, config_dir, account_dir, command, launch_args_json,
           env_json, default_model, models_json, account_email, plan_label,
           cli_version, signed_in, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -654,6 +661,7 @@ export class DaemonStore {
         input.enabled === false ? 0 : 1,
         input.showInUsage === false ? 0 : 1,
         input.configMode,
+        input.shareHostConfig === false ? 0 : 1,
         input.configDir ?? null,
         input.accountDir ?? null,
         input.command ?? null,
@@ -681,6 +689,7 @@ export class DaemonStore {
       enabled: boolean;
       showInUsage: boolean;
       configMode: ConfigMode;
+      shareHostConfig: boolean;
       configDir: string | null;
       accountDir: string | null;
       command: string | null;
@@ -718,6 +727,7 @@ export class DaemonStore {
           enabled = ?,
           show_in_usage = ?,
           config_mode = ?,
+          share_host_config = ?,
           config_dir = ?,
           account_dir = ?,
           command = ?,
@@ -739,6 +749,7 @@ export class DaemonStore {
         (patch.enabled ?? existing.enabled) ? 1 : 0,
         (patch.showInUsage ?? existing.showInUsage) ? 1 : 0,
         patch.configMode ?? existing.configMode,
+        (patch.shareHostConfig ?? existing.shareHostConfig ?? true) ? 1 : 0,
         patch.configDir === undefined ? (existing.configDir ?? null) : patch.configDir,
         patch.accountDir === undefined ? (existing.accountDir ?? null) : patch.accountDir,
         patch.command === undefined ? (existing.command ?? null) : patch.command,
@@ -788,6 +799,7 @@ export class DaemonStore {
       enabled: Boolean(row.enabled),
       showInUsage: Boolean(row.show_in_usage),
       configMode: String(row.config_mode) as ConfigMode,
+      shareHostConfig: row.share_host_config === null || row.share_host_config === undefined ? true : Boolean(row.share_host_config),
       configDir: row.config_dir ? String(row.config_dir) : undefined,
       accountDir: row.account_dir ? String(row.account_dir) : undefined,
       command: row.command ? String(row.command) : undefined,

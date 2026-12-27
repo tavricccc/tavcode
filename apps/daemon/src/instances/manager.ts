@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { CreateInstanceInput, DriverKind, ProviderInstance, UpdateInstanceInput } from "@tavcode/shared";
 import type { DaemonStore } from "../db/store.js";
@@ -7,6 +8,23 @@ import { resolveBinaryOnPath, runCommand, spawnDetachedCommand } from "../util/e
 
 export interface InstanceManagerEvents {
   onInstancesUpdated?: (instances: ProviderInstance[]) => void;
+  hostHome?: string;
+}
+
+function lstatSafe(target: string): fs.Stats | null {
+  try {
+    return fs.lstatSync(target);
+  } catch {
+    return null;
+  }
+}
+
+function statSafe(target: string): fs.Stats | null {
+  try {
+    return fs.statSync(target);
+  } catch {
+    return null;
+  }
 }
 
 export class InstanceManager {
@@ -31,6 +49,7 @@ export class InstanceManager {
       badge: input.badge,
       driver: input.driver,
       configMode: input.configMode,
+      shareHostConfig: input.shareHostConfig,
       configDir: input.configDir,
       accountDir: input.accountDir,
       command: input.command,
@@ -74,14 +93,139 @@ export class InstanceManager {
     return deleted;
   }
 
-  ensureIsolatedDirs(instance: ProviderInstance): string {
+  ensureIsolatedDirs(instance: ProviderInstance, hostHome = this.events.hostHome ?? os.homedir()): string {
     const baseDir = instance.accountDir || instance.configDir || getInstanceDir(this.paths, instance.id);
     fs.mkdirSync(baseDir, { recursive: true });
     if (instance.driver === "antigravity") {
-      fs.mkdirSync(path.join(baseDir, "xdg-config"), { recursive: true });
-      fs.mkdirSync(path.join(baseDir, "userdata"), { recursive: true });
+      const isolatedHome = instance.accountDir || path.join(baseDir, "home");
+      fs.mkdirSync(path.join(isolatedHome, ".gemini"), { recursive: true });
     }
+    this.syncHostConfigLinks(instance, baseDir, hostHome);
     return baseDir;
+  }
+
+  private syncHostConfigLinks(instance: ProviderInstance, baseDir: string, hostHome: string): void {
+    const enabled = instance.shareHostConfig !== false;
+    if (instance.driver === "claude") {
+      const srcRoot = path.join(hostHome, ".claude");
+      const dstRoot = instance.configDir || baseDir;
+      this.syncLinkGroup(
+        srcRoot,
+        dstRoot,
+        ["CLAUDE.md", "settings.json", "keybindings.json"],
+        ["agents", "commands", "hooks", "plugins", "rules", "skills"],
+        enabled,
+      );
+      return;
+    }
+    if (instance.driver === "codex") {
+      const srcRoot = path.join(hostHome, ".codex");
+      const dstRoot = instance.configDir || baseDir;
+      this.syncLinkGroup(
+        srcRoot,
+        dstRoot,
+        ["AGENTS.md", "config.toml"],
+        ["agents", "plugins", "rules", "skills"],
+        enabled,
+      );
+      return;
+    }
+    // antigravity: isolated HOME / USERPROFILE
+    const isolatedHome = instance.accountDir || path.join(baseDir, "home");
+    this.syncLinkGroup(
+      path.join(hostHome, ".gemini"),
+      path.join(isolatedHome, ".gemini"),
+      ["GEMINI.md"],
+      ["config"],
+      enabled,
+    );
+    this.syncLinkGroup(
+      path.join(hostHome, ".gemini", "antigravity-cli"),
+      path.join(isolatedHome, ".gemini", "antigravity-cli"),
+      ["settings.json", "mcp_config.json"],
+      ["skills", "agents"],
+      enabled,
+    );
+    this.syncDirLink(path.join(hostHome, ".ssh"), path.join(isolatedHome, ".ssh"), enabled);
+  }
+
+  private syncLinkGroup(
+    srcRoot: string,
+    dstRoot: string,
+    files: string[],
+    dirs: string[],
+    enabled: boolean,
+  ): void {
+    if (path.resolve(srcRoot) === path.resolve(dstRoot)) return;
+    for (const file of files) {
+      this.syncFileLink(path.join(srcRoot, file), path.join(dstRoot, file), enabled);
+    }
+    for (const dir of dirs) {
+      this.syncDirLink(path.join(srcRoot, dir), path.join(dstRoot, dir), enabled);
+    }
+  }
+
+  private syncFileLink(src: string, dst: string, enabled: boolean): void {
+    const dstLstat = lstatSafe(dst);
+    if (enabled) {
+      if (dstLstat) return;
+      const srcStat = statSafe(src);
+      if (!srcStat?.isFile()) return;
+      try {
+        fs.mkdirSync(path.dirname(dst), { recursive: true });
+        try {
+          fs.linkSync(src, dst);
+        } catch {
+          fs.symlinkSync(src, dst, "file");
+        }
+      } catch {
+        // Ignore link errors (e.g. sandboxed host home or unsupported filesystem)
+      }
+      return;
+    }
+    if (!dstLstat) return;
+    try {
+      if (dstLstat.isSymbolicLink()) {
+        fs.unlinkSync(dst);
+        return;
+      }
+      const srcStat = statSafe(src);
+      if (srcStat && dstLstat.isFile() && srcStat.dev === dstLstat.dev && srcStat.ino === dstLstat.ino) {
+        fs.unlinkSync(dst);
+      }
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+
+  private syncDirLink(src: string, dst: string, enabled: boolean): void {
+    const dstLstat = lstatSafe(dst);
+    if (enabled) {
+      if (dstLstat) return;
+      const srcStat = statSafe(src);
+      if (!srcStat?.isDirectory()) return;
+      try {
+        fs.mkdirSync(path.dirname(dst), { recursive: true });
+        fs.symlinkSync(src, dst, process.platform === "win32" ? "junction" : "dir");
+      } catch {
+        // Ignore link errors
+      }
+      return;
+    }
+    if (!dstLstat?.isSymbolicLink()) return;
+    try {
+      if (process.platform === "win32") {
+        fs.rmdirSync(dst);
+      } else {
+        fs.unlinkSync(dst);
+      }
+    } catch {
+      try {
+        fs.unlinkSync(dst);
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
   }
 
   /**
@@ -99,8 +243,23 @@ export class InstanceManager {
       } else if (instance.driver === "codex") {
         env.CODEX_HOME = instance.configDir || baseDir;
       } else if (instance.driver === "antigravity") {
-        env.ANTIGRAVITY_USER_DATA_DIR = instance.accountDir || path.join(baseDir, "userdata");
-        env.XDG_CONFIG_HOME = instance.configDir || path.join(baseDir, "xdg-config");
+        // agy CLI reads os.UserHomeDir() (USERPROFILE on Windows, HOME on Unix) and
+        // stores tokens in the OS keyring unless AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1.
+        const isolatedHome = instance.accountDir || path.join(baseDir, "home");
+        env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = "1";
+        env.HOME = isolatedHome;
+        if (process.platform === "win32") {
+          env.USERPROFILE = isolatedHome;
+        }
+        if (!env.GIT_CONFIG_GLOBAL) {
+          const hostGitConfig = path.join(os.homedir(), ".gitconfig");
+          if (fs.existsSync(hostGitConfig)) {
+            env.GIT_CONFIG_GLOBAL = hostGitConfig;
+          }
+        }
+        if (instance.configDir) {
+          env.XDG_CONFIG_HOME = instance.configDir;
+        }
       }
     } else if (instance.configDir) {
       if (instance.driver === "claude") env.CLAUDE_CONFIG_DIR = instance.configDir;

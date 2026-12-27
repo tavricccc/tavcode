@@ -1212,10 +1212,27 @@ export const appActions = {
 
   async refreshUsage() {
     try {
-      const localUsage = await api.refreshUsage();
+      const onlinePeers = state.peers.filter((p) => !p.isLocal && p.status === "online" && p.activeUrl);
+      const [localUsage, ...peerResults] = await Promise.all([
+        api.refreshUsage(),
+        ...onlinePeers.map((p) =>
+          api.refreshUsage(p.activeUrl!.replace(/\/$/, "")).catch(() => null),
+        ),
+      ]);
+      const refreshedPeerIds = new Set<string>();
+      const refreshedRemote: ProviderUsageSnapshot[] = [];
+      onlinePeers.forEach((p, idx) => {
+        const res = peerResults[idx];
+        if (res) {
+          refreshedPeerIds.add(p.id);
+          refreshedRemote.push(...res);
+        }
+      });
       const localId = state.localEnvironment?.id;
-      const other = localId ? state.usage.filter((u) => u.environmentId !== localId) : [];
-      setState({ usage: [...localUsage, ...other] });
+      const keptOther = state.usage.filter(
+        (u) => u.environmentId !== localId && !refreshedPeerIds.has(u.environmentId),
+      );
+      setState({ usage: [...localUsage, ...refreshedRemote, ...keptOther] });
     } catch (err) {
       pushToast(err instanceof Error ? err.message : "重新整理額度失敗", "error");
     }
