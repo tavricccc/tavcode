@@ -109,6 +109,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   onlyNotifyWhenNeedsYou: true,
   defaultEditor: "vscode-insiders",
   autoCompactIdleMinutes: 45,
+  autoCompactMinTokens: 30_000,
   tunnelEnabled: false,
   tunnelHostname: "",
   hasTunnelToken: false,

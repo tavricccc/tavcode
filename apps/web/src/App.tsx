@@ -146,24 +146,24 @@ export function App() {
         <MobileShell />
       ) : (
         <>
-          {desktopSideVisible && (
-            <div className="side-wrap">
-              <Sidebar onToggle={toggleDesktopSidebar} />
-              <Splitter left />
-            </div>
-          )}
+          <div className="side-wrap" data-open={desktopSideVisible}>
+            <Sidebar onToggle={toggleDesktopSidebar} />
+            <Splitter left />
+          </div>
           <main>
             <ChatPane onOpenMobileSidebar={desktopSideVisible ? undefined : toggleDesktopSidebar} />
           </main>
-          {drawerPresence.mounted && (
-            <div
-              className={"drawer " + (surfaceExpanded ? "wide" : "")}
-              data-state={drawerPresence.exiting ? "exiting" : "open"}
-            >
-              {!surfaceExpanded && <Splitter />}
-              <SurfaceDrawer />
-            </div>
-          )}
+          <div
+            className={"drawer " + (surfaceExpanded ? "wide" : "")}
+            data-open={surfaceOpen}
+          >
+            {drawerPresence.mounted && (
+              <>
+                {!surfaceExpanded && <Splitter />}
+                <SurfaceDrawer />
+              </>
+            )}
+          </div>
           {settingsPresence.mounted && <SettingsModal exiting={settingsPresence.exiting} />}
           {usagePresence.mounted && <UsageModal exiting={usagePresence.exiting} />}
         </>

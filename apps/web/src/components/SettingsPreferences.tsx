@@ -60,7 +60,7 @@ export const GeneralSection: React.FC = () => {
       <div>
         <RowField
           label="快取過期前自動壓縮"
-          description="對話閒置達指定分鐘數時自動送出 /compact，避免快取過期重算"
+          description="超過指定分鐘數時自動送出 /compact（含等待背景任務期間），避免快取過期重算"
         >
           <MdSelect
             ariaLabel="快取過期前自動壓縮"
@@ -80,6 +80,28 @@ export const GeneralSection: React.FC = () => {
               { value: "120", label: "120 分鐘" },
             ]}
             onChange={(v) => void appActions.updateSettings({ autoCompactIdleMinutes: Number(v) })}
+          />
+        </RowField>
+
+        <RowField
+          label="自動壓縮最低上下文"
+          description="目前上下文低於此門檻時不觸發自動壓縮"
+        >
+          <MdSelect
+            ariaLabel="自動壓縮最低上下文"
+            className="md-select-field"
+            value={String(settings.autoCompactMinTokens ?? 30_000)}
+            options={[
+              { value: "0", label: "不限" },
+              { value: "10000", label: "10k tokens" },
+              { value: "20000", label: "20k tokens" },
+              { value: "30000", label: "30k tokens（預設）" },
+              { value: "50000", label: "50k tokens" },
+              { value: "80000", label: "80k tokens" },
+              { value: "100000", label: "100k tokens" },
+              { value: "150000", label: "150k tokens" },
+            ]}
+            onChange={(v) => void appActions.updateSettings({ autoCompactMinTokens: Number(v) })}
           />
         </RowField>
       </div>

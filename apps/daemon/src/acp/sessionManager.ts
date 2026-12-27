@@ -383,25 +383,36 @@ export class SessionManager {
   }
 
   async checkAutoCompact(nowMs = Date.now()): Promise<string[]> {
-    const idleMinutes = this.store.getAppSettings().autoCompactIdleMinutes ?? 45;
+    const appSettings = this.store.getAppSettings();
+    const idleMinutes = appSettings.autoCompactIdleMinutes ?? 45;
+    const minTokens = appSettings.autoCompactMinTokens ?? 30_000;
     if (!Number.isFinite(idleMinutes) || idleMinutes <= 0) return [];
     const thresholdMs = idleMinutes * 60_000;
     const triggered: string[] = [];
 
     for (const [threadId, session] of this.sessions.entries()) {
-      if (session.running || session.cancelled || !session.client.isRunning) continue;
+      if (session.cancelled || !session.client.isRunning) continue;
       if (!session.hasUserActivitySinceCompact || !session.lastTurnCompletedAt) continue;
       if (nowMs - session.lastTurnCompletedAt < thresholdMs) continue;
 
       const thread = this.store.getThread(threadId);
-      if (!thread || thread.status !== "idle") continue;
-      if (thread.contextUsed > 0 && thread.contextUsed < 4_000) continue;
+      if (!thread) continue;
+      if (thread.status !== "idle" && thread.status !== "waiting_subagent" && thread.status !== "running") {
+        continue;
+      }
+      if (minTokens > 0 && (thread.contextUsed ?? 0) < minTokens) continue;
 
       session.hasUserActivitySinceCompact = false;
       triggered.push(threadId);
       this.emitEvent(threadId, "system_notice", {
-        message: `對話閒置已達 ${idleMinutes} 分鐘，快取過期前自動壓縮上下文…`,
+        message: `對話已達 ${idleMinutes} 分鐘，快取過期前自動壓縮上下文…`,
       });
+      if (session.running) {
+        if (!session.queue.some((q) => q.content.trim().toLowerCase().startsWith("/compact"))) {
+          session.queue.push({ content: "/compact" });
+        }
+        continue;
+      }
       const running = this.store.updateThread(threadId, { status: "running" });
       if (running) this.events.onThreadUpsert?.(running);
       void this.runTurn(threadId, { content: "/compact" }, { silent: true, isCompact: true });
@@ -494,7 +505,10 @@ export class SessionManager {
       session.running = false;
       session.lastTurnCompletedAt = Date.now();
       session.hasUserActivitySinceCompact = !opts.isCompact;
-      const nextStatus = session.queue.length > 0 ? "running" : "idle";
+      const activeChildren = this.store
+        .listChildThreads(threadId)
+        .some((c) => c.status === "running" || c.status === "needs_approval" || c.status === "waiting_subagent");
+      const nextStatus = session.queue.length > 0 ? "running" : activeChildren ? "waiting_subagent" : "idle";
       const updated = this.store.updateThread(threadId, {
         status: nextStatus,
         ...(opts.silent ? {} : { unread: true }),

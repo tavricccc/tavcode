@@ -235,6 +235,7 @@ export interface AppSettings {
   onlyNotifyWhenNeedsYou: boolean;
   defaultEditor: string;
   autoCompactIdleMinutes: number;
+  autoCompactMinTokens: number;
   tunnelEnabled: boolean;
   tunnelHostname: string;
   hasTunnelToken: boolean;

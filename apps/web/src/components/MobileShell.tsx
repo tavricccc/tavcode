@@ -18,7 +18,7 @@ import {
   Sun,
   X,
 } from "lucide-react";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { formatCompactCount, formatRelativeTime, formatResetCountdown } from "../lib/format";
 import { usePresence } from "../lib/usePresence";
 import { appActions as act, getDriverLabel, useAppStore } from "../store/useAppStore";
@@ -407,6 +407,88 @@ const MobileUsagePage: React.FC = () => {
   );
 };
 
+function useEdgeSwipeBack(active: boolean, onBack: () => void) {
+  const [swipeX, setSwipeX] = useState(0);
+  const [swiping, setSwiping] = useState(false);
+  const startRef = useRef<{ x: number; y: number; time: number; locked: boolean | null } | null>(null);
+
+  useEffect(() => {
+    if (!active) {
+      setSwipeX(0);
+      setSwiping(false);
+      startRef.current = null;
+    }
+  }, [active]);
+
+  const handlers = {
+    onTouchStart: (e: React.TouchEvent) => {
+      if (!active || e.touches.length !== 1) return;
+      const t = e.touches[0];
+      if (t.clientX > 36) return;
+      startRef.current = { x: t.clientX, y: t.clientY, time: performance.now(), locked: null };
+    },
+    onTouchMove: (e: React.TouchEvent) => {
+      const s = startRef.current;
+      if (!s || e.touches.length !== 1) return;
+      const t = e.touches[0];
+      const dx = t.clientX - s.x;
+      const dy = t.clientY - s.y;
+      if (s.locked === null) {
+        if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+        s.locked = dx > 0 && dx > Math.abs(dy) * 1.25;
+        if (!s.locked) {
+          startRef.current = null;
+          return;
+        }
+        setSwiping(true);
+      }
+      if (s.locked) {
+        setSwipeX(Math.max(0, dx));
+      }
+    },
+    onTouchEnd: () => {
+      const s = startRef.current;
+      startRef.current = null;
+      if (!s?.locked) return;
+      const dt = Math.max(1, performance.now() - s.time);
+      const velocity = swipeX / dt;
+      const width = window.innerWidth || 390;
+      setSwiping(false);
+      if (swipeX > width * 0.28 || velocity > 0.45) {
+        setSwipeX(0);
+        onBack();
+      } else {
+        setSwipeX(0);
+      }
+    },
+    onTouchCancel: () => {
+      startRef.current = null;
+      setSwiping(false);
+      setSwipeX(0);
+    },
+  };
+
+  const progress = swiping && swipeX > 0 ? Math.min(1, swipeX / (window.innerWidth || 390)) : 0;
+  const fgStyle: React.CSSProperties | undefined =
+    swiping || swipeX > 0
+      ? {
+          transform: `translate3d(${swipeX}px, 0, 0)`,
+          transition: swiping ? "none" : "transform 0.28s var(--ios-spring)",
+          animation: "none",
+        }
+      : undefined;
+  const bgStyle: React.CSSProperties | undefined =
+    swiping && swipeX > 0
+      ? {
+          transform: `translate3d(${(-18 * (1 - progress)).toFixed(2)}%, 0, 0)`,
+          opacity: Number((0.72 + 0.28 * progress).toFixed(3)),
+          transition: "none",
+        }
+      : undefined;
+
+  return { handlers, fgStyle, bgStyle };
+}
+
 const MobileSettingsStack: React.FC<{
   page: SettingsPageId | null;
   onOpenPage: (p: SettingsPageId) => void;
@@ -416,6 +498,7 @@ const MobileSettingsStack: React.FC<{
   const orphanCount = processes.filter((p) => p.status === "orphan").length;
   const [renderedPage, setRenderedPage] = useState<SettingsPageId | null>(page);
   const subpage = usePresence(Boolean(page), 260);
+  const swipe = useEdgeSwipeBack(Boolean(page) && !subpage.exiting, onBack);
 
   useEffect(() => {
     if (page) setRenderedPage(page);
@@ -425,7 +508,7 @@ const MobileSettingsStack: React.FC<{
 
   return (
     <div className="m-stack-host">
-      <div className="m-page" data-pushed={Boolean(page)}>
+      <div className="m-page" data-pushed={Boolean(page)} style={swipe.bgStyle}>
         <header className="m-top">
           <h1>設定</h1>
         </header>
@@ -451,7 +534,12 @@ const MobileSettingsStack: React.FC<{
       </div>
 
       {subpage.mounted && activeDef && (
-        <div className="m-page m-subpage" data-state={subpage.exiting ? "exiting" : "open"}>
+        <div
+          className="m-page m-subpage"
+          data-state={subpage.exiting ? "exiting" : "open"}
+          style={swipe.fgStyle}
+          {...swipe.handlers}
+        >
           <header className="m-sub-bar">
             <button type="button" title="返回設定" onClick={onBack}>
               <ArrowLeft />
@@ -473,6 +561,11 @@ export const MobileShell: React.FC = () => {
   const [chatOpen, setChatOpen] = useState(false);
   const [settingsPage, setSettingsPage] = useState<SettingsPageId | null>(null);
   const chatPresence = usePresence(chatOpen, 260);
+  const closeChat = () => {
+    act.setSurfaceOpen(false);
+    setChatOpen(false);
+  };
+  const chatSwipe = useEdgeSwipeBack(chatOpen && !chatPresence.exiting && !surfaceOpen, closeChat);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -490,7 +583,7 @@ export const MobileShell: React.FC = () => {
 
   return (
     <div className="m-shell">
-      <div className="m-root-layer" data-pushed={chatOpen}>
+      <div className="m-root-layer" data-pushed={chatOpen} style={chatSwipe.bgStyle}>
         {tab === "threads" ? (
           <MobileThreadsHome
             key="threads"
@@ -513,13 +606,13 @@ export const MobileShell: React.FC = () => {
       </div>
 
       {chatPresence.mounted && (
-        <main className="mobile-chat" data-state={chatPresence.exiting ? "exiting" : "open"}>
-          <ChatPane
-            onBackMobile={() => {
-              act.setSurfaceOpen(false);
-              setChatOpen(false);
-            }}
-          />
+        <main
+          className="mobile-chat"
+          data-state={chatPresence.exiting ? "exiting" : "open"}
+          style={chatSwipe.fgStyle}
+          {...chatSwipe.handlers}
+        >
+          <ChatPane onBackMobile={closeChat} />
         </main>
       )}
 

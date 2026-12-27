@@ -205,7 +205,17 @@
   width: var(--side);
 }
 .side-wrap {
-  animation: side-enter 0.32s var(--md-default);
+  margin-left: 0;
+  opacity: 1;
+  transition:
+    margin-left 0.34s var(--ios-spring),
+    opacity 0.24s ease-out;
+  will-change: margin-left;
+}
+.side-wrap[data-open="false"] {
+  margin-left: calc(var(--side) * -1);
+  opacity: 0;
+  pointer-events: none;
 }
 .grip {
   position: absolute;
@@ -226,20 +236,29 @@
   left: -4px;
 }
 .drawer {
-  width: clamp(346px, var(--right, min(37vw, 533px)), calc(100vw - 404px));
+  --drawer-w: clamp(346px, var(--right, min(37vw, 533px)), calc(100vw - 404px));
+  width: var(--drawer-w);
+  margin-right: 0;
+  opacity: 1;
   background: var(--canvas);
   border-left: 1px solid var(--border);
-  animation: enter 0.32s var(--ios-spring) both;
+  transition:
+    margin-right 0.34s var(--ios-spring),
+    width 0.34s var(--ios-spring),
+    opacity 0.24s ease-out;
+  will-change: margin-right;
 }
-.drawer[data-state="exiting"] {
-  animation: drawer-out 0.21s var(--ios-spring) forwards;
+.drawer[data-open="false"] {
+  margin-right: calc(var(--drawer-w) * -1);
+  opacity: 0;
+  border-left-color: transparent;
   pointer-events: none;
 }
 .with-side .drawer {
   max-width: calc(100vw - var(--side) - 330px);
 }
 .drawer.wide {
-  width: 65vw;
+  --drawer-w: 65vw;
 }
 @keyframes side-enter {
   from {

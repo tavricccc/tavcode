@@ -1,16 +1,22 @@
 import type { ThreadEvent } from "@tavcode/shared";
 import {
   AlertCircle,
+  Brain,
   Check,
   ChevronDown,
   ChevronRight,
   Copy,
+  Eye,
+  Hammer,
   KeyRound,
   Maximize2,
   Minimize2,
   RefreshCw,
+  Search,
   ShieldAlert,
+  SquarePen,
   Terminal,
+  Wrench,
   X,
 } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -434,29 +440,234 @@ const MarkdownMessage: React.FC<{
   );
 };
 
-function Tool({ event: e }: { event: ThreadEvent }) {
-  const [open, toggle] = useState(false);
-  const p = e.payload;
-  const output = p.rawOutput ?? p.content ?? p.result ?? p.output;
+function formatElapsed(ms: number): string {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  if (sec < 1) return "<1s";
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return s ? `${m}m ${s}s` : `${m}m`;
+}
+
+function shortenPath(raw: string): string {
+  const norm = raw.replace(/\\/g, "/");
+  const m = norm.match(/\/projects\/(.+)$/i) ?? norm.match(/\/([^/]+\/[^/]+\/[^/]+)$/);
+  return m ? m[1] : norm;
+}
+
+function extractToolMeta(p: Record<string, unknown>) {
+  const rawName = String(p.title || p.name || p.toolName || "執行工具");
+  const kindStr = String(p.kind ?? p.toolName ?? p.name ?? rawName).toLowerCase();
+  const input = (p.rawInput && typeof p.rawInput === "object" ? p.rawInput : null) as Record<
+    string,
+    unknown
+  > | null;
+  const cmd =
+    typeof input?.CommandLine === "string"
+      ? input.CommandLine
+      : typeof input?.command === "string"
+        ? input.command
+        : typeof p.command === "string"
+          ? p.command
+          : "";
+  const filePath =
+    typeof input?.Path === "string"
+      ? input.Path
+      : typeof input?.path === "string"
+        ? input.path
+        : typeof input?.file_path === "string"
+          ? input.file_path
+          : "";
+
+  let category: "read" | "edit" | "command" | "search" | "other" = "other";
+  if (cmd || /run_command|bash|shell|terminal|exec|command/.test(kindStr)) category = "command";
+  else if (/edit|write|patch|create_file|replace|update_file/.test(kindStr)) category = "edit";
+  else if (/read|view|open|cat/.test(kindStr)) category = "read";
+  else if (/search|grep|find|glob|list/.test(kindStr)) category = "search";
+
+  let label = rawName;
+  if (category === "command" && cmd) {
+    label = cmd.replace(/\s+/g, " ").trim();
+  } else if (category === "read" && filePath) {
+    label = `讀取 ${shortenPath(filePath)}`;
+  } else if (category === "edit" && filePath) {
+    label = shortenPath(filePath);
+  }
+
+  const rawOutput = p.terminalOutput ?? p.rawOutput ?? p.content ?? p.result ?? p.output;
+  const outputText =
+    typeof rawOutput === "string"
+      ? rawOutput
+      : rawOutput != null
+        ? JSON.stringify(rawOutput, null, 2)
+        : "";
+  const inputText =
+    !cmd && input && Object.keys(input).length > 0 ? JSON.stringify(input, null, 2) : "";
+
+  return { category, label, cmd, outputText, inputText, failed: p.status === "failed" };
+}
+
+function summarizeWorkGroup(events: ThreadEvent[]): string {
+  const editedFiles = new Set<string>();
+  let commandCount = 0;
+  let otherCount = 0;
+  for (const e of events) {
+    if (e.kind === "thinking_delta") continue;
+    const meta = extractToolMeta(e.payload);
+    if (meta.category === "edit") editedFiles.add(meta.label);
+    else if (meta.category === "command") commandCount += 1;
+    else otherCount += 1;
+  }
+  const parts: string[] = [];
+  if (editedFiles.size > 0) parts.push(`變更 ${editedFiles.size} 個檔案`);
+  if (commandCount > 0) parts.push(`執行 ${commandCount} 個指令`);
+  if (otherCount > 0) parts.push(`${parts.length ? "並完成" : "完成"} ${otherCount} 項操作`);
+  if (!parts.length) return "思考與分析";
+  return parts.join("、");
+}
+
+function WorkStepRow({ event: e }: { event: ThreadEvent }) {
+  const [open, setOpen] = useState(false);
+
+  if (e.kind === "thinking_delta") {
+    const fullText = String(e.payload.text ?? e.payload.content ?? "").trim();
+    if (!fullText) return null;
+    const firstLine = fullText.split(/\r?\n/).find((l) => l.trim())?.trim() ?? fullText;
+    return (
+      <div className="work-step">
+        <button type="button" className="work-row" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+          <Brain className="work-icon" />
+          <span className="truncate">{firstLine}</span>
+          <span className="work-row-right">
+            <time>{formatClockTime(e.createdAt)}</time>
+            {open ? <ChevronDown /> : <ChevronRight />}
+          </span>
+        </button>
+        {open && <div className="work-thought-box">{fullText}</div>}
+      </div>
+    );
+  }
+
+  const meta = extractToolMeta(e.payload);
+  const Icon =
+    meta.category === "read"
+      ? Eye
+      : meta.category === "edit"
+        ? SquarePen
+        : meta.category === "command"
+          ? Terminal
+          : meta.category === "search"
+            ? Search
+            : Wrench;
+
+  const hasDetails = Boolean(meta.cmd || meta.outputText || meta.inputText);
+
   return (
-    <div className="tool">
-      <button aria-expanded={open} onClick={() => toggle(!open)}>
-        <Terminal />
-        <span className="truncate">{String(p.title || p.name || p.toolName || "執行工具")}</span>
-        {p.status === "failed" && <AlertCircle className="minus" />}
-        {open ? <ChevronDown /> : <ChevronRight />}
+    <div className="work-step">
+      <button
+        type="button"
+        className="work-row"
+        aria-expanded={open}
+        onClick={() => hasDetails && setOpen((v) => !v)}
+      >
+        <Icon className="work-icon" />
+        <span className="truncate">{meta.label}</span>
+        {meta.failed && <AlertCircle className="work-icon minus" />}
+        {hasDetails && (
+          <span className="work-row-right" data-open={open || undefined}>
+            <time>{formatClockTime(e.createdAt)}</time>
+            {open ? <ChevronDown /> : <ChevronRight />}
+          </span>
+        )}
       </button>
-      {open && (
-        <pre>
-          {[p.rawInput, p.terminalOutput, output]
-            .filter(Boolean)
-            .map((x) => (typeof x === "string" ? x : JSON.stringify(x, null, 2)))
-            .join("\n") || String(p.status ?? "等待結果")}
-        </pre>
+      {open && hasDetails && (
+        <div className="work-output">
+          {meta.cmd && (
+            <div className="work-cmd-head">
+              <span>$</span>
+              <code>{meta.cmd}</code>
+            </div>
+          )}
+          <pre>
+            {meta.outputText || meta.inputText || String(e.payload.status ?? "執行中…")}
+          </pre>
+        </div>
       )}
     </div>
   );
 }
+
+const WorkGroup: React.FC<{
+  events: ThreadEvent[];
+  live: boolean;
+  endTimestamp?: string;
+}> = ({ events, live, endTimestamp }) => {
+  const [expanded, setExpanded] = useState(false);
+  const [now, setNow] = useState(Date.now);
+
+  useEffect(() => {
+    if (!live) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [live]);
+
+  const startMs = Date.parse(events[0]?.createdAt ?? "") || now;
+  const endMs = live
+    ? now
+    : Date.parse(endTimestamp || events[events.length - 1]?.createdAt || "") || startMs;
+  const elapsedLabel = formatElapsed(Math.max(0, endMs - startMs));
+  const summaryText = useMemo(() => summarizeWorkGroup(events), [events]);
+
+  if (live) {
+    const visibleSteps = events.slice(-2);
+    const lastIsThinking = events[events.length - 1]?.kind === "thinking_delta";
+    return (
+      <div className="work-group work-group-live">
+        <div className="work-toggle work-toggle-live">
+          <span>處理中 {elapsedLabel}</span>
+        </div>
+        <div className="work-live-list">
+          {visibleSteps.map((e) => (
+            <WorkStepRow key={e.id} event={e} />
+          ))}
+          {lastIsThinking && (
+            <div className="work-thinking-pulse">
+              <Brain className="work-icon" />
+              <span>思考中…</span>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="work-group" data-expanded={expanded || undefined}>
+      <button
+        type="button"
+        className="work-toggle"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((v) => !v)}
+      >
+        <span>已處理 {elapsedLabel}</span>
+        {expanded ? <ChevronDown /> : <ChevronRight />}
+      </button>
+      {expanded && (
+        <div className="work-body">
+          <div className="work-summary">
+            <Hammer className="work-icon" />
+            <span>{summaryText}</span>
+          </div>
+          <div className="work-steps">
+            {events.map((e) => (
+              <WorkStepRow key={e.id} event={e} />
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
 const Message = React.memo(function Message({
   event: e,
   onZoomImage,
@@ -517,16 +728,6 @@ const Message = React.memo(function Message({
           resolvedStatus={secretStatusById.get(String(e.payload.requestId ?? e.id))}
         />
       );
-    case "thinking_delta":
-      return (
-        <details>
-          <summary>思考過程</summary>
-          <p className="whitespace-pre-wrap">{text}</p>
-        </details>
-      );
-    case "tool_call":
-    case "tool_update":
-      return <Tool event={e} />;
     case "context_compacted":
       return (
         <div className="waiting">
@@ -553,6 +754,12 @@ const Message = React.memo(function Message({
   }
 });
 export function TimelineView({ threadId, compact }: TimelineViewProps) {
+  const { threads } = useAppStore();
+  const thread = threads.find((x) => x.id === threadId);
+  const isThreadRunning =
+    thread?.status === "running" ||
+    thread?.status === "waiting_subagent" ||
+    thread?.status === "needs_approval";
   const { events, loading } = useThreadEvents(threadId);
   const scroll = useRef<HTMLDivElement>(null),
     follow = useRef(true);
@@ -587,12 +794,28 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
     }
     return map;
   }, [events]);
-  const groups = useMemo(() => {
-    const result: ThreadEvent[][] = [];
+  const isWorkKind = (kind: ThreadEvent["kind"]) =>
+    kind === "thinking_delta" || kind === "tool_call" || kind === "tool_update";
+  const blocks = useMemo(() => {
+    const result: Array<
+      | { type: "event"; event: ThreadEvent }
+      | { type: "work"; events: ThreadEvent[]; endTimestamp?: string }
+    > = [];
     for (const e of events) {
-      const last = result.at(-1);
-      if (e.kind === "tool_call" && last?.[0].kind === "tool_call") last.push(e);
-      else result.push([e]);
+      if (isWorkKind(e.kind)) {
+        const last = result.at(-1);
+        if (last?.type === "work") {
+          last.events.push(e);
+        } else {
+          result.push({ type: "work", events: [e] });
+        }
+      } else {
+        const prev = result.at(-1);
+        if (prev?.type === "work" && !prev.endTimestamp) {
+          prev.endTimestamp = e.createdAt;
+        }
+        result.push({ type: "event", event: e });
+      }
     }
     return result;
   }, [events]);
@@ -618,16 +841,21 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
       >
         <div className="stream">
           {loading && !events.length && <p className="empty">載入中…</p>}
-          {groups.map((g) =>
-            g.length === 1 ? (
-              <Message event={g[0]} key={g[0].id} onZoomImage={openZoom} secretStatusById={secretStatusById} />
+          {blocks.map((b, idx) =>
+            b.type === "work" ? (
+              <WorkGroup
+                key={b.events[0].id}
+                events={b.events}
+                live={Boolean(isThreadRunning && idx === blocks.length - 1)}
+                endTimestamp={b.endTimestamp}
+              />
             ) : (
-              <details className="tools" key={g[0].id}>
-                <summary>執行 {g.length} 項工具</summary>
-                {g.map((e) => (
-                  <Message event={e} key={e.id} onZoomImage={openZoom} secretStatusById={secretStatusById} />
-                ))}
-              </details>
+              <Message
+                event={b.event}
+                key={b.event.id}
+                onZoomImage={openZoom}
+                secretStatusById={secretStatusById}
+              />
             ),
           )}
         </div>

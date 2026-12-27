@@ -14,13 +14,14 @@ import {
   PanelRight,
   Server,
   SquareMenu,
+  Terminal,
   WifiOff,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { copyText } from "../lib/format";
 import { useIsMobile } from "../lib/useIsMobile";
 import { usePresence } from "../lib/usePresence";
-import { appActions as act, useAppStore } from "../store/useAppStore";
+import { appActions as act, useAppStore, useThreadEvents } from "../store/useAppStore";
 import { BottomSheet } from "./BottomSheet";
 import { Composer } from "./Composer";
 import { ContextCard } from "./ContextCard";
@@ -28,6 +29,99 @@ import { FolderBrowserModal } from "./FolderBrowserModal";
 import { MdSelect } from "./MdSelect";
 import { ProjectMark } from "./Sidebar";
 import { TimelineView } from "./TimelineView";
+const BackgroundTaskStrip: React.FC<{ thread: Thread; child?: Thread }> = ({ thread, child }) => {
+  const { events } = useThreadEvents(thread.id);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [now, setNow] = useState(Date.now);
+
+  const activeTool = useMemo(() => {
+    if (thread.status !== "running") return null;
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      const e = events[i];
+      if (e.kind === "assistant_message" || e.kind === "user_message") break;
+      if (e.kind === "tool_call" || e.kind === "tool_update") {
+        const st = String(e.payload.status ?? "").toLowerCase();
+        if (st === "completed" || st === "failed" || st === "cancelled") return null;
+        return e;
+      }
+    }
+    return null;
+  }, [events, thread.status]);
+
+  const visible = Boolean(activeTool || child || thread.status === "waiting_subagent");
+
+  useEffect(() => {
+    if (!visible) {
+      setDetailsOpen(false);
+      return;
+    }
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [visible]);
+
+  if (!visible) return null;
+
+  if (child || thread.status === "waiting_subagent") {
+    const startMs = Date.parse(child?.updatedAt || thread.updatedAt) || now;
+    const sec = Math.max(0, Math.floor((now - startMs) / 1000));
+    const elapsed = sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m ${sec % 60}s`;
+    return (
+      <div className="bg-task-wrap">
+        <div className="bg-task-bar">
+          <CircleDashed className="animate-spin" />
+          <span className="truncate">等待中 · {child?.title || "子代理"}</span>
+          <time className="bg-task-time">{elapsed}</time>
+          <button
+            type="button"
+            onClick={() => (child ? act.openSubagentTab(child) : act.openSurface("subagents"))}
+          >
+            詳情
+          </button>
+          {child && (
+            <button type="button" onClick={() => void act.stopThread(child.id)}>
+              停止
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const p = activeTool!.payload;
+  const input = (p.rawInput && typeof p.rawInput === "object" ? p.rawInput : null) as Record<
+    string,
+    unknown
+  > | null;
+  const label = String(
+    input?.CommandLine ?? input?.command ?? p.command ?? p.title ?? p.name ?? p.toolName ?? "背景任務",
+  )
+    .replace(/\s+/g, " ")
+    .trim();
+  const output = String(p.terminalOutput ?? p.rawOutput ?? p.output ?? "").trim();
+  const startMs = Date.parse(activeTool!.createdAt) || now;
+  const sec = Math.max(0, Math.floor((now - startMs) / 1000));
+  const elapsed = sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m ${sec % 60}s`;
+
+  return (
+    <div className="bg-task-wrap">
+      {detailsOpen && (
+        <pre className="bg-task-details">{output || `$ ${label}\n執行中…`}</pre>
+      )}
+      <div className="bg-task-bar">
+        <Terminal />
+        <span className="truncate">等待中 · {label}</span>
+        <time className="bg-task-time">{elapsed}</time>
+        <button type="button" onClick={() => setDetailsOpen((v) => !v)}>
+          {detailsOpen ? "收合" : "詳情"}
+        </button>
+        <button type="button" onClick={() => void act.stopThread(thread.id)}>
+          停止
+        </button>
+      </div>
+    </div>
+  );
+};
+
 export function Reply({ thread: t, compact = false }: { thread: Thread; compact?: boolean }) {
   const running = t.status === "running" || t.status === "needs_approval" || t.status === "waiting_subagent";
   return (
@@ -201,16 +295,7 @@ export function ChatPane({
           <div className="reading">
             <TimelineView key={t.id} threadId={t.id} />
             <div className="compose-zone">
-              {(child || t.status === "waiting_subagent") && (
-                <div className="waiting">
-                  <CircleDashed />
-                  <span className="truncate">等待中 · {child?.title || "子代理"}</span>
-                  <button onClick={() => (child ? act.openSubagentTab(child) : act.openSurface("subagents"))}>
-                    查看
-                  </button>
-                  {child && <button onClick={() => void act.stopThread(child.id)}>停止</button>}
-                </div>
-              )}
+              <BackgroundTaskStrip thread={t} child={child} />
               <Reply thread={t} />
             </div>
           </div>
