@@ -24,6 +24,7 @@ const RUNTIME_MODES: RuntimeMode[] = ["full-access", "auto", "auto-accept-edits"
 
 import { api } from "../lib/api";
 import { useIsMobile } from "../lib/useIsMobile";
+import { usePresence } from "../lib/usePresence";
 import { BottomSheet } from "./BottomSheet";
 import { MdSelect } from "./MdSelect";
 export function ModelPicker({
@@ -40,6 +41,7 @@ export function ModelPicker({
     [query, search] = useState(""),
     [busy, setBusy] = useState(""),
     [error, setError] = useState("");
+  const desktopPopup = usePresence(open && !isMobile, 180);
   const ref = useRef<HTMLDivElement>(null);
   const current = instances.find((i) => i.id === providerInstanceId);
   const selected = current?.models?.find((m) => m.id === model);
@@ -120,13 +122,13 @@ export function ModelPicker({
           {selected?.thinkingLevels?.length ? thinkingLabel(thinkingLevel) : ""}
         </span>
       </button>
-      {open &&
-        (isMobile ? (
-          <BottomSheet
-            title="選擇模型"
-            tall
-            zIndex={115}
-            onClose={() => setOpen(false)}
+      {isMobile ? (
+        <BottomSheet
+          open={open}
+          title="選擇模型"
+          tall
+          zIndex={115}
+          onClose={() => setOpen(false)}
             footer={
               <div className="bs-model-footer">
                 {rail && (
@@ -255,8 +257,13 @@ export function ModelPicker({
               </div>
             </div>
           </BottomSheet>
-        ) : (
-          <div data-slot="popover-popup" className="models popup">
+      ) : (
+        desktopPopup.mounted && (
+          <div
+            data-slot="popover-popup"
+            data-state={desktopPopup.exiting ? "exiting" : "open"}
+            className="models popup"
+          >
             <nav>
               <button type="button" title="收藏" aria-pressed={!rail} onClick={() => switchRail("")}>
                 <Star fill="currentColor" />
@@ -388,7 +395,8 @@ export function ModelPicker({
               />
             </footer>
           </div>
-        ))}
+        )
+      )}
     </div>
   );
 }

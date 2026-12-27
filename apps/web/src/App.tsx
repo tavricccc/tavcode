@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
+import { usePresence } from "./lib/usePresence";
 import { appActions as act, useAppStore } from "./store/useAppStore";
 import { Sidebar } from "./components/Sidebar";
 import { ChatPane } from "./components/ChatPane";
@@ -82,6 +83,9 @@ export function App() {
     setHidden(!hidden);
   };
   const desktopSideVisible = !phone && !hidden;
+  const drawerPresence = usePresence(!phone && surfaceOpen, 220);
+  const settingsPresence = usePresence(!phone && settingsOpen, 220);
+  const usagePresence = usePresence(!phone && usageOpen, 220);
   if (needsPairing) {
     return (
       <div className="desk items-center justify-center p-6">
@@ -151,14 +155,17 @@ export function App() {
           <main>
             <ChatPane onOpenMobileSidebar={desktopSideVisible ? undefined : toggleDesktopSidebar} />
           </main>
-          {surfaceOpen && (
-            <div className={"drawer " + (surfaceExpanded ? "wide" : "")}>
+          {drawerPresence.mounted && (
+            <div
+              className={"drawer " + (surfaceExpanded ? "wide" : "")}
+              data-state={drawerPresence.exiting ? "exiting" : "open"}
+            >
               {!surfaceExpanded && <Splitter />}
               <SurfaceDrawer />
             </div>
           )}
-          {settingsOpen && <SettingsModal />}
-          {usageOpen && <UsageModal />}
+          {settingsPresence.mounted && <SettingsModal exiting={settingsPresence.exiting} />}
+          {usagePresence.mounted && <UsageModal exiting={usagePresence.exiting} />}
         </>
       )}
       <div className="notices">

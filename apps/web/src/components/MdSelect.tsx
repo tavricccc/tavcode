@@ -2,6 +2,7 @@ import { Check, ChevronDown } from "lucide-react";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useIsMobile } from "../lib/useIsMobile";
+import { usePresence } from "../lib/usePresence";
 import { BottomSheet } from "./BottomSheet";
 
 export interface MdSelectOption {
@@ -32,6 +33,7 @@ export const MdSelect: React.FC<MdSelectProps> = ({
 }) => {
   const isMobile = useIsMobile();
   const [open, setOpen] = useState(false);
+  const desktopMenu = usePresence(open && !isMobile, 180);
   const [pos, setPos] = useState<React.CSSProperties>({});
   const wrapRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -106,69 +108,71 @@ export const MdSelect: React.FC<MdSelectProps> = ({
         <ChevronDown className={open ? "rotate-180" : ""} />
       </button>
 
-      {open &&
-        (isMobile ? (
-          <BottomSheet
-            title={ariaLabel || "請選擇"}
-            zIndex={140}
-            onClose={() => setOpen(false)}
+      {isMobile ? (
+        <BottomSheet
+          open={open}
+          title={ariaLabel || "請選擇"}
+          zIndex={140}
+          onClose={() => setOpen(false)}
+        >
+          <div role="listbox" aria-label={ariaLabel} className="bs-options">
+            {options.map((opt) => {
+              const selected = opt.value === value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  aria-pressed={selected}
+                  className="bs-option"
+                  onClick={() => {
+                    onChange(opt.value);
+                    setOpen(false);
+                  }}
+                >
+                  <span className="truncate">{opt.label}</span>
+                  {selected && <Check className="ml-auto shrink-0" />}
+                </button>
+              );
+            })}
+          </div>
+        </BottomSheet>
+      ) : (
+        desktopMenu.mounted &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="listbox"
+            aria-label={ariaLabel}
+            data-slot="popover-popup"
+            data-state={desktopMenu.exiting ? "exiting" : "open"}
+            className="popup md-select-menu"
+            style={pos}
           >
-            <div role="listbox" aria-label={ariaLabel} className="bs-options">
-              {options.map((opt) => {
-                const selected = opt.value === value;
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    role="option"
-                    aria-selected={selected}
-                    aria-pressed={selected}
-                    className="bs-option"
-                    onClick={() => {
-                      onChange(opt.value);
-                      setOpen(false);
-                    }}
-                  >
-                    <span className="truncate">{opt.label}</span>
-                    {selected && <Check className="ml-auto shrink-0" />}
-                  </button>
-                );
-              })}
-            </div>
-          </BottomSheet>
-        ) : (
-          createPortal(
-            <div
-              ref={menuRef}
-              role="listbox"
-              aria-label={ariaLabel}
-              data-slot="popover-popup"
-              className="popup md-select-menu"
-              style={pos}
-            >
-              {options.map((opt) => {
-                const selected = opt.value === value;
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    role="option"
-                    aria-selected={selected}
-                    aria-pressed={selected}
-                    onClick={() => {
-                      onChange(opt.value);
-                      setOpen(false);
-                    }}
-                  >
-                    <span className="truncate">{opt.label}</span>
-                    {selected && <Check className="ml-auto" />}
-                  </button>
-                );
-              })}
-            </div>,
-            document.body,
-          )
-        ))}
+            {options.map((opt) => {
+              const selected = opt.value === value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  aria-pressed={selected}
+                  onClick={() => {
+                    onChange(opt.value);
+                    setOpen(false);
+                  }}
+                >
+                  <span className="truncate">{opt.label}</span>
+                  {selected && <Check className="ml-auto" />}
+                </button>
+              );
+            })}
+          </div>,
+          document.body,
+        )
+      )}
     </div>
   );
 };

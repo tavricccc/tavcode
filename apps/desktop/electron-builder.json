@@ -20,6 +20,11 @@
     {
       "from": "../web/dist",
       "to": "web"
+    },
+    {
+      "from": "build",
+      "to": "build",
+      "filter": ["icon.ico", "icon.png"]
     }
   ],
   "asar": true,
@@ -32,7 +37,7 @@
       }
     ],
     "icon": "build/icon.ico",
-    "signAndEditExecutable": false
+    "signAndEditExecutable": true
   },
   "nsis": {
     "oneClick": false,

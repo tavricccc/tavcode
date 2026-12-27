@@ -1,4 +1,17 @@
 @import "./dialogs.css";
+:root {
+  --hover: color-mix(in srgb, var(--text) 6%, transparent);
+  --ios-spring: cubic-bezier(0.32, 0.72, 0, 1);
+  --md-fast: cubic-bezier(0.2, 0.9, 0.2, 1);
+  --md-default: cubic-bezier(0.32, 0.72, 0, 1);
+  --md-effects: cubic-bezier(0.2, 0, 0, 1);
+}
+@supports (animation-timing-function: linear(0, 1)) {
+  :root {
+    --md-fast: linear(0, 0.075, 0.249, 0.458, 0.659, 0.827, 0.952, 1.034, 1.078, 1.094, 1.091, 1.076, 1.056, 1.037, 1.02, 1.007, 0.998, 0.993, 0.991, 0.991, 0.992, 0.994, 1);
+    --md-default: linear(0, 0.048, 0.161, 0.301, 0.444, 0.576, 0.69, 0.784, 0.858, 0.913, 0.953, 0.98, 0.997, 1.008, 1.013, 1.015, 1.014, 1.011, 1.007, 1.004, 1.001, 1);
+  }
+}
 .desk {
   display: flex;
   height: 100%;
@@ -8,12 +21,8 @@
   user-select: none;
   -webkit-touch-callout: none;
   -webkit-tap-highlight-color: transparent;
-  --hover: color-mix(in srgb, var(--text) 6%, transparent);
   --cap: 0px;
   --side: clamp(238px, var(--left, 281px), min(34vw, 420px));
-  --md-fast: linear(0, 0.075, 0.249, 0.458, 0.659, 0.827, 0.952, 1.034, 1.078, 1.094, 1.091, 1.076, 1.056, 1.037, 1.02, 1.007, 0.998, 0.993, 0.991, 0.991, 0.992, 0.994, 1);
-  --md-default: linear(0, 0.048, 0.161, 0.301, 0.444, 0.576, 0.69, 0.784, 0.858, 0.913, 0.953, 0.98, 0.997, 1.008, 1.013, 1.015, 1.014, 1.011, 1.007, 1.004, 1.001, 1);
-  --md-effects: cubic-bezier(0.2, 0, 0, 1);
 }
 .desk,
 .desk * {
@@ -220,7 +229,11 @@
   width: clamp(346px, var(--right, min(37vw, 533px)), calc(100vw - 404px));
   background: var(--canvas);
   border-left: 1px solid var(--border);
-  animation: enter 0.34s var(--md-default);
+  animation: enter 0.32s var(--ios-spring) both;
+}
+.drawer[data-state="exiting"] {
+  animation: drawer-out 0.21s var(--ios-spring) forwards;
+  pointer-events: none;
 }
 .with-side .drawer {
   max-width: calc(100vw - var(--side) - 330px);
@@ -240,6 +253,12 @@
     transform: translateX(18px);
   }
 }
+@keyframes drawer-out {
+  to {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+}
 @keyframes appear {
   from {
     opacity: 0;
@@ -249,13 +268,30 @@
 @keyframes md-menu {
   from {
     opacity: 0;
-    transform: scale(0.9) translateY(4px);
+    transform: scale(0.92) translateY(4px);
+  }
+}
+@keyframes md-menu-out {
+  to {
+    opacity: 0;
+    transform: scale(0.94) translateY(4px);
   }
 }
 @keyframes md-dialog {
   from {
     opacity: 0;
-    transform: translateY(18px) scale(0.94);
+    transform: translateY(16px) scale(0.95);
+  }
+}
+@keyframes md-dialog-out {
+  to {
+    opacity: 0;
+    transform: translateY(12px) scale(0.96);
+  }
+}
+@keyframes fade-out {
+  to {
+    opacity: 0;
   }
 }
 @keyframes md-toast {
@@ -336,8 +372,12 @@
   padding: 6px;
   border-radius: 18px;
   z-index: 35;
-  animation: md-menu 0.28s var(--md-fast) both;
+  animation: md-menu 0.24s var(--md-fast) both;
   color: var(--text);
+}
+.popup[data-state="exiting"] {
+  animation: md-menu-out 0.16s var(--md-effects) forwards;
+  pointer-events: none;
 }
 .popup button,
 .filter label {
@@ -1159,6 +1199,23 @@ kbd {
   background: var(--canvas);
   overflow: hidden;
 }
+.m-root-layer,
+.m-stack-host {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  transition: transform 0.34s var(--ios-spring), opacity 0.28s ease-out;
+  will-change: transform;
+}
+.m-root-layer[data-pushed="true"],
+.m-page[data-pushed="true"] {
+  transform: translate3d(-18%, 0, 0);
+  opacity: 0.72;
+  pointer-events: none;
+}
 .m-page {
   display: flex;
   flex-direction: column;
@@ -1166,10 +1223,43 @@ kbd {
   min-height: 0;
   background: var(--canvas);
   padding-top: var(--safe-top);
-  animation: fade 0.16s var(--md-effects);
+  animation: m-tab-fade 0.2s var(--md-effects) both;
+  transition: transform 0.34s var(--ios-spring), opacity 0.28s ease-out;
 }
 .m-subpage {
-  animation: enter 0.28s var(--md-default);
+  position: absolute;
+  inset: 0;
+  z-index: 24;
+  background: var(--canvas);
+  box-shadow: -8px 0 28px rgba(0, 0, 0, 0.14);
+  animation: ios-push-in 0.34s var(--ios-spring) both;
+  will-change: transform;
+}
+.m-subpage[data-state="exiting"] {
+  animation: ios-pop-out 0.24s var(--ios-spring) forwards;
+  pointer-events: none;
+}
+@keyframes m-tab-fade {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@keyframes ios-push-in {
+  from {
+    transform: translate3d(100%, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+@keyframes ios-pop-out {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(100%, 0, 0);
+  }
 }
 .m-top {
   display: flex;
@@ -1506,6 +1596,15 @@ kbd {
   align-items: center;
   gap: 12px;
   pointer-events: none;
+  transition: transform 0.3s var(--ios-spring), opacity 0.22s ease-out;
+}
+.m-dock[data-hidden="true"] {
+  transform: translate3d(0, calc(100% + 28px), 0);
+  opacity: 0;
+}
+.m-dock[data-hidden="true"] .m-tabbar,
+.m-dock[data-hidden="true"] .m-fab {
+  pointer-events: none;
 }
 .m-tabbar,
 .m-fab {
@@ -1517,27 +1616,43 @@ kbd {
   box-shadow: 0 8px 28px #17102322;
 }
 .m-tabbar {
+  position: relative;
   flex: 1;
   height: 58px;
   border-radius: 999px;
   padding: 5px;
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 4px;
+  gap: 0;
+}
+.m-tabbar-pill {
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  left: 5px;
+  width: calc((100% - 10px) / 3);
+  border-radius: 999px;
+  background: var(--accent-surface);
+  transition: transform 0.34s var(--ios-spring);
+  pointer-events: none;
+  z-index: 0;
 }
 .m-tabbar button {
+  position: relative;
+  z-index: 1;
   height: 100%;
   border-radius: 999px;
   display: grid;
   place-items: center;
   color: var(--text-muted);
+  background: transparent;
 }
 .m-tabbar button svg {
   width: 21px;
   height: 21px;
 }
 .m-tabbar button[aria-current="page"] {
-  background: var(--accent-surface);
+  background: transparent;
   color: var(--accent);
 }
 .m-fab {
@@ -1554,59 +1669,61 @@ kbd {
   height: 21px;
 }
 .mobile-chat {
-  flex: 1;
-  min-height: 0;
-  padding-top: var(--safe-top);
-  animation: enter 0.28s var(--md-default);
-}
-.sheet-backdrop {
-  position: fixed;
+  position: absolute;
   inset: 0;
-  z-index: 41;
-  background: #0006;
-  animation: fade 0.16s var(--md-effects);
-}
-.sheet-drawer {
-  position: fixed;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 42;
-  height: min(86dvh, 760px);
-  background: var(--canvas);
-  border-radius: 28px 28px 0 0;
-  box-shadow: 0 -10px 36px #0004;
+  z-index: 26;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
-  padding-bottom: var(--safe-bottom);
-  animation: sheet-up 0.34s var(--md-default) both;
+  background: var(--canvas);
+  padding-top: var(--safe-top);
+  box-shadow: -8px 0 28px rgba(0, 0, 0, 0.14);
+  animation: ios-push-in 0.34s var(--ios-spring) both;
+  will-change: transform;
+}
+.mobile-chat[data-state="exiting"] {
+  animation: ios-pop-out 0.24s var(--ios-spring) forwards;
+  pointer-events: none;
 }
 .sheet-handle {
   display: grid;
   place-items: center;
-  padding: 10px 0 4px;
-  cursor: pointer;
+  padding: 10px 0 6px;
+  cursor: grab;
+  touch-action: none;
   flex: none;
 }
 .sheet-handle span {
-  width: 36px;
-  height: 4px;
+  width: 38px;
+  height: 4.5px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--text-muted) 40%, transparent);
+  background: color-mix(in srgb, var(--text-muted) 42%, transparent);
 }
 @keyframes sheet-up {
   from {
-    opacity: 0.4;
-    transform: translateY(100%);
+    transform: translate3d(0, 100%, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+@keyframes sheet-down {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 100%, 0);
   }
 }
 /* Reusable Mobile BottomSheet */
 .bs-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.4);
-  animation: fade 0.16s var(--md-effects);
+  background: rgba(0, 0, 0, 0.42);
+  animation: fade 0.22s var(--md-effects) both;
+}
+.bs-backdrop[data-state="exiting"] {
+  animation: fade-out 0.22s var(--md-effects) forwards;
+  pointer-events: none;
 }
 .bs-sheet {
   position: fixed;
@@ -1622,7 +1739,12 @@ kbd {
   flex-direction: column;
   overflow: hidden;
   padding-bottom: var(--safe-bottom);
-  animation: sheet-up 0.32s var(--md-default) both;
+  animation: sheet-up 0.36s var(--ios-spring) both;
+  will-change: transform;
+}
+.bs-sheet[data-state="exiting"] {
+  animation: sheet-down 0.24s var(--ios-spring) forwards;
+  pointer-events: none;
 }
 .bs-sheet.bs-tall {
   height: min(86dvh, 760px);
@@ -1635,6 +1757,7 @@ kbd {
   padding: 4px 14px 12px 20px;
   border-bottom: 1px solid var(--border);
   flex: none;
+  touch-action: none;
 }
 .bs-head h3 {
   font-size: 16px;

@@ -2,10 +2,12 @@ import { ArrowUp, Check, ChevronRight, Folder, FolderOpen, Home, RefreshCw, X } 
 import React, { useEffect, useMemo, useState } from "react";
 import { api, type BrowseDirResponse } from "../lib/api";
 import { useIsMobile } from "../lib/useIsMobile";
+import { usePresence } from "../lib/usePresence";
 import { appActions, useAppStore } from "../store/useAppStore";
 import { BottomSheet } from "./BottomSheet";
 
 interface FolderBrowserModalProps {
+  open?: boolean;
   initialDir: string;
   environmentId?: string;
   environmentName: string;
@@ -14,6 +16,7 @@ interface FolderBrowserModalProps {
 }
 
 export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
+  open = true,
   initialDir,
   environmentId,
   environmentName,
@@ -21,6 +24,7 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
   onClose,
 }) => {
   const isMobile = useIsMobile();
+  const desktopModal = usePresence(open && !isMobile, 220);
   const { projects, threads } = useAppStore();
   const baseUrl = appActions.getPeerBaseUrl(environmentId);
 
@@ -60,16 +64,18 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
   };
 
   useEffect(() => {
+    if (!open) return;
     void browse(initialDir || undefined);
-  }, [environmentId]);
+  }, [open, environmentId]);
 
   useEffect(() => {
+    if (!open || isMobile) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [open, isMobile, onClose]);
 
   const bodyContent = (
     <div className="folder-body">
@@ -192,6 +198,7 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
   if (isMobile) {
     return (
       <BottomSheet
+        open={open}
         title="選擇工作目錄"
         subtitle={environmentName}
         tall
@@ -214,9 +221,13 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
     );
   }
 
+  if (!desktopModal.mounted) return null;
+  const state = desktopModal.exiting ? "exiting" : "open";
+
   return (
     <div
       className="modal-backdrop veil"
+      data-state={state}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -225,6 +236,7 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
         role="dialog"
         aria-label="選擇工作目錄"
         data-slot="dialog-popup"
+        data-state={state}
         className="dialog folder-dialog"
       >
         <header>

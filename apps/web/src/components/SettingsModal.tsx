@@ -19,7 +19,7 @@ const pages = [
   ["environments", "裝置與連線", Server, EnvironmentsSection, "連線", "Cloudflare Tunnel 配對 QR"],
   ["processes", "處理程序", Activity, ProcessesSection, "維護", "背景 孤兒 PID"],
 ] as const;
-export function SettingsModal() {
+export function SettingsModal({ exiting = false }: { exiting?: boolean }) {
   const { settingsSection } = useAppStore();
   const [q, set] = useState("");
   const input = useRef<HTMLInputElement>(null);
@@ -37,14 +37,16 @@ export function SettingsModal() {
   const items = pages.filter(([id, label, , , , terms]) =>
     (label + terms + id).toLowerCase().includes(q.toLowerCase()),
   );
+  const state = exiting ? "exiting" : "open";
   return (
     <div
       className="modal-backdrop veil"
+      data-state={state}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) act.closeSettings();
       }}
     >
-      <div data-slot="dialog-popup" role="dialog" aria-label="設定" className="settings dialog">
+      <div data-slot="dialog-popup" data-state={state} role="dialog" aria-label="設定" className="settings dialog">
         <nav>
           <label>
             <Search />

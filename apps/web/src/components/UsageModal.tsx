@@ -20,7 +20,7 @@ function barTintForDriver(driver: DriverKind): string {
   }
 }
 
-export const UsageModal: React.FC = () => {
+export const UsageModal: React.FC<{ exiting?: boolean }> = ({ exiting = false }) => {
   const { usageOpen, usage, peers, localEnvironment } = useAppStore();
   const [envFilter, setEnvFilter] = useState<string>("all");
   const [driverFilter, setDriverFilter] = useState<string>("all");
@@ -49,14 +49,16 @@ export const UsageModal: React.FC = () => {
     const timer = setInterval(() => tick(Date.now()), 30000);
     return () => clearInterval(timer);
   }, []);
+  const state = exiting ? "exiting" : "open";
   return (
     <div
       className="modal-backdrop veil"
+      data-state={state}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) appActions.closeUsage();
       }}
     >
-      <div role="dialog" aria-label="用量" className="dialog usage" data-slot="dialog-popup">
+      <div role="dialog" aria-label="用量" className="dialog usage" data-slot="dialog-popup" data-state={state}>
         <header>
           用量<span>/</span>
           <MdSelect

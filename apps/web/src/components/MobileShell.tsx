@@ -20,7 +20,9 @@ import {
 } from "lucide-react";
 import React, { useEffect, useMemo, useState } from "react";
 import { formatCompactCount, formatRelativeTime, formatResetCountdown } from "../lib/format";
+import { usePresence } from "../lib/usePresence";
 import { appActions as act, getDriverLabel, useAppStore } from "../store/useAppStore";
+import { BottomSheet } from "./BottomSheet";
 import { ChatPane } from "./ChatPane";
 import { MdSelect } from "./MdSelect";
 import { DriverIcon, ProviderBadgeIcon } from "./ProviderIcons";
@@ -412,48 +414,55 @@ const MobileSettingsStack: React.FC<{
 }> = ({ page, onOpenPage, onBack }) => {
   const { processes } = useAppStore();
   const orphanCount = processes.filter((p) => p.status === "orphan").length;
+  const [renderedPage, setRenderedPage] = useState<SettingsPageId | null>(page);
+  const subpage = usePresence(Boolean(page), 260);
 
-  if (page) {
-    const { title, Component } = SETTINGS_COMPONENTS[page];
-    return (
-      <div className="m-page m-subpage">
-        <header className="m-sub-bar">
-          <button type="button" title="返回設定" onClick={onBack}>
-            <ArrowLeft />
-          </button>
-          <h2>{title}</h2>
-        </header>
-        <div className="m-scroll-body m-settings-detail">
-          <Component />
-        </div>
-      </div>
-    );
-  }
+  useEffect(() => {
+    if (page) setRenderedPage(page);
+  }, [page]);
+
+  const activeDef = renderedPage ? SETTINGS_COMPONENTS[renderedPage] : null;
 
   return (
-    <div className="m-page">
-      <header className="m-top">
-        <h1>設定</h1>
-      </header>
-      <div className="m-scroll-body">
-        {SETTINGS_GROUPS.map((group, idx) => (
-          <div key={idx} className="m-settings-group">
-            {group.title && <small>{group.title}</small>}
-            <div className="m-settings-card">
-              {group.items.map(({ id, label, icon: Icon }) => (
-                <button key={id} type="button" className="m-settings-row" onClick={() => onOpenPage(id)}>
-                  <Icon />
-                  <span>{label}</span>
-                  {id === "processes" && orphanCount > 0 && (
-                    <span className="m-badge-warn">{orphanCount}</span>
-                  )}
-                  <ChevronRight className="ml-auto opacity-45" />
-                </button>
-              ))}
+    <div className="m-stack-host">
+      <div className="m-page" data-pushed={Boolean(page)}>
+        <header className="m-top">
+          <h1>設定</h1>
+        </header>
+        <div className="m-scroll-body">
+          {SETTINGS_GROUPS.map((group, idx) => (
+            <div key={idx} className="m-settings-group">
+              {group.title && <small>{group.title}</small>}
+              <div className="m-settings-card">
+                {group.items.map(({ id, label, icon: Icon }) => (
+                  <button key={id} type="button" className="m-settings-row" onClick={() => onOpenPage(id)}>
+                    <Icon />
+                    <span>{label}</span>
+                    {id === "processes" && orphanCount > 0 && (
+                      <span className="m-badge-warn">{orphanCount}</span>
+                    )}
+                    <ChevronRight className="ml-auto opacity-45" />
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
-        ))}
+          ))}
+        </div>
       </div>
+
+      {subpage.mounted && activeDef && (
+        <div className="m-page m-subpage" data-state={subpage.exiting ? "exiting" : "open"}>
+          <header className="m-sub-bar">
+            <button type="button" title="返回設定" onClick={onBack}>
+              <ArrowLeft />
+            </button>
+            <h2>{activeDef.title}</h2>
+          </header>
+          <div className="m-scroll-body m-settings-detail">
+            <activeDef.Component />
+          </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -463,6 +472,7 @@ export const MobileShell: React.FC = () => {
   const [tab, setTab] = useState<MobileTab>("threads");
   const [chatOpen, setChatOpen] = useState(false);
   const [settingsPage, setSettingsPage] = useState<SettingsPageId | null>(null);
+  const chatPresence = usePresence(chatOpen, 260);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -476,11 +486,34 @@ export const MobileShell: React.FC = () => {
   }, [surfaceOpen, chatOpen, settingsPage]);
 
   const showTabBar = !chatOpen && !settingsPage;
+  const tabIndex = tab === "threads" ? 0 : tab === "usage" ? 1 : 2;
 
   return (
     <div className="m-shell">
-      {chatOpen ? (
-        <main className="mobile-chat">
+      <div className="m-root-layer" data-pushed={chatOpen}>
+        {tab === "threads" ? (
+          <MobileThreadsHome
+            key="threads"
+            onOpenThread={(t) => {
+              act.selectThread(t.id);
+              act.setSurfaceOpen(false);
+              setChatOpen(true);
+            }}
+          />
+        ) : tab === "usage" ? (
+          <MobileUsagePage key="usage" />
+        ) : (
+          <MobileSettingsStack
+            key="settings"
+            page={settingsPage}
+            onOpenPage={setSettingsPage}
+            onBack={() => setSettingsPage(null)}
+          />
+        )}
+      </div>
+
+      {chatPresence.mounted && (
+        <main className="mobile-chat" data-state={chatPresence.exiting ? "exiting" : "open"}>
           <ChatPane
             onBackMobile={() => {
               act.setSurfaceOpen(false);
@@ -488,76 +521,61 @@ export const MobileShell: React.FC = () => {
             }}
           />
         </main>
-      ) : tab === "threads" ? (
-        <MobileThreadsHome
-          onOpenThread={(t) => {
-            act.selectThread(t.id);
+      )}
+
+      <div className="m-dock" data-hidden={!showTabBar}>
+        <nav className="m-tabbar" aria-label="主導覽">
+          <span
+            className="m-tabbar-pill"
+            aria-hidden="true"
+            style={{ transform: `translate3d(${tabIndex * 100}%, 0, 0)` }}
+          />
+          <button
+            type="button"
+            aria-current={tab === "threads" ? "page" : undefined}
+            onClick={() => setTab("threads")}
+          >
+            <MessageSquare />
+          </button>
+          <button
+            type="button"
+            aria-current={tab === "usage" ? "page" : undefined}
+            onClick={() => setTab("usage")}
+          >
+            <BarChart3 />
+          </button>
+          <button
+            type="button"
+            aria-current={tab === "settings" ? "page" : undefined}
+            onClick={() => setTab("settings")}
+          >
+            <Settings />
+          </button>
+        </nav>
+
+        <button
+          type="button"
+          className="m-fab"
+          title="新對話"
+          onClick={() => {
+            act.startNewThread();
             act.setSurfaceOpen(false);
             setChatOpen(true);
           }}
-        />
-      ) : tab === "usage" ? (
-        <MobileUsagePage />
-      ) : (
-        <MobileSettingsStack
-          page={settingsPage}
-          onOpenPage={setSettingsPage}
-          onBack={() => setSettingsPage(null)}
-        />
-      )}
+        >
+          <SquarePen />
+        </button>
+      </div>
 
-      {showTabBar && (
-        <div className="m-dock">
-          <nav className="m-tabbar" aria-label="主導覽">
-            <button
-              type="button"
-              aria-current={tab === "threads" ? "page" : undefined}
-              onClick={() => setTab("threads")}
-            >
-              <MessageSquare />
-            </button>
-            <button
-              type="button"
-              aria-current={tab === "usage" ? "page" : undefined}
-              onClick={() => setTab("usage")}
-            >
-              <BarChart3 />
-            </button>
-            <button
-              type="button"
-              aria-current={tab === "settings" ? "page" : undefined}
-              onClick={() => setTab("settings")}
-            >
-              <Settings />
-            </button>
-          </nav>
-
-          <button
-            type="button"
-            className="m-fab"
-            title="新對話"
-            onClick={() => {
-              act.startNewThread();
-              act.setSurfaceOpen(false);
-              setChatOpen(true);
-            }}
-          >
-            <SquarePen />
-          </button>
-        </div>
-      )}
-
-      {surfaceOpen && (
-        <>
-          <div className="sheet-backdrop" onClick={() => act.setSurfaceOpen(false)} />
-          <div className="sheet-drawer">
-            <div className="sheet-handle" onClick={() => act.setSurfaceOpen(false)}>
-              <span />
-            </div>
-            <SurfaceDrawer isMobileSheet />
-          </div>
-        </>
-      )}
+      <BottomSheet
+        open={surfaceOpen}
+        tall
+        zIndex={110}
+        className="bs-surface"
+        onClose={() => act.setSurfaceOpen(false)}
+      >
+        <SurfaceDrawer isMobileSheet />
+      </BottomSheet>
     </div>
   );
 };

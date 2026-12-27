@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import type { AppSettings } from "@tavcode/shared";
 import { BrowserWindow, Menu, app, shell } from "electron";
@@ -161,9 +162,20 @@ async function resolveTargetUrl(): Promise<string> {
   return DAEMON_URL;
 }
 
+function resolveAppIconPath(): string | undefined {
+  const candidates = [
+    path.join(process.resourcesPath, "build", "icon.ico"),
+    path.join(process.resourcesPath, "build", "icon.png"),
+    path.resolve(__dirname, "..", "build", "icon.ico"),
+    path.resolve(__dirname, "..", "build", "icon.png"),
+  ];
+  return candidates.find((p) => fs.existsSync(p));
+}
+
 function createMainWindow(): BrowserWindow {
   const statePath = getWindowStatePath();
   const state = loadWindowState(statePath);
+  const iconPath = resolveAppIconPath();
 
   const win = new BrowserWindow({
     x: state.x,
@@ -173,6 +185,7 @@ function createMainWindow(): BrowserWindow {
     minWidth: WINDOW_MIN_WIDTH,
     minHeight: WINDOW_MIN_HEIGHT,
     title: "tavcode",
+    ...(iconPath ? { icon: iconPath } : {}),
     backgroundColor: "#f2f1f5",
     ...(process.platform === "win32"
       ? { titleBarStyle: "hidden" as const, titleBarOverlay: titleBarOverlay(false) }

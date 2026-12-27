@@ -415,7 +415,11 @@
   place-items: center;
   z-index: 50;
   background: #0005;
-  animation: fade 0.12s;
+  animation: fade 0.18s var(--md-effects) both;
+}
+.veil[data-state="exiting"] {
+  animation: fade-out 0.2s var(--md-effects) forwards;
+  pointer-events: none;
 }
 @keyframes fade {
   from {
@@ -430,7 +434,11 @@
   overflow: hidden;
   background: var(--canvas);
   box-shadow: 0 26px 54px -10px #14112166;
-  animation: md-dialog 0.36s var(--md-default) both;
+  animation: md-dialog 0.32s var(--ios-spring) both;
+}
+.dialog[data-state="exiting"] {
+  animation: md-dialog-out 0.2s var(--md-effects) forwards;
+  pointer-events: none;
 }
 .folder-dialog {
   flex-direction: column;
