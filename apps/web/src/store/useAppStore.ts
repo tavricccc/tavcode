@@ -547,6 +547,7 @@ function bindSystemMedia() {
 /** Pulls and aggregates threads, usage, and processes from online remote peers. */
 let switching = false;
 let refreshGeneration = 0;
+let selectionGeneration = 0;
 let peerGeneration = 0;
 const peerOrigins = new Map<string, string>();
 const peersToRefresh = new Set<string>();
@@ -955,6 +956,7 @@ export const appActions = {
   },
 
   selectThread(threadId: string | null) {
+    ++selectionGeneration;
     const prev = state.activeThreadId;
     if (prev && prev !== threadId) {
       const stillOpenInDrawer = state.surfaceTabs.some(
@@ -1029,85 +1031,16 @@ export const appActions = {
     setState({ favoriteModels: next });
   },
 
-  async createThreadAndSend(params: {
-    cwd: string;
-    prompt: string;
-    autoPull?: boolean;
-    environmentId?: string;
-    isolation?: "shared" | "worktree";
-    attachments?: Array<{ name: string; mimeType: string; dataUrl?: string; path?: string }>;
-  }) {
-    const sel = state.draftSelection;
-    const cwd = params.cwd.trim();
-    if (!cwd) {
-      pushToast("請先選擇或輸入工作目錄路徑", "error");
-      return null;
-    }
-    if (!sel.providerInstanceId) {
-      pushToast("尚未設定可用的服務供應商", "error");
-      appActions.openSettings("providers");
-      return null;
-    }
-
-    const baseUrl = getPeerBaseUrl(params.environmentId);
-    try {
-      if (baseUrl === "offline://device") throw new Error("執行裝置離線，請重新選擇");
-      let providerInstanceId = sel.providerInstanceId;
-      if (baseUrl) {
-        const remote = await api.bootstrap(baseUrl);
-        if (remote.environment.id !== params.environmentId) throw new Error("執行裝置不符");
-        setState({ instancesByEnv: { ...state.instancesByEnv, [remote.environment.id]: remote.instances } });
-        const directMatch = remote.instances.find((i) => i.enabled && i.id === providerInstanceId);
-        if (directMatch) {
-          providerInstanceId = directMatch.id;
-        } else {
-          const local = state.instances.find((i) => i.id === providerInstanceId);
-          const matches = remote.instances.filter((i) => i.enabled && i.driver === local?.driver);
-          const match =
-            matches.find((i) => i.name === local?.name) ?? (matches.length === 1 ? matches[0] : undefined);
-          if (!match) throw new Error("目標電腦沒有相符的服務供應商");
-          providerInstanceId = match.id;
-        }
-      }
-      appActions.setNewThreadCwd(cwd, params.environmentId);
-      const thread = await api.createThread(
-        {
-          cwd,
-          isolation: params.isolation ?? "shared",
-          providerInstanceId,
-          model: sel.model || undefined,
-          thinkingLevel: sel.thinkingLevel,
-          runtimeMode: sel.runtimeMode,
-          initialPrompt: params.prompt,
-          attachments: params.attachments,
-          autoPull: params.autoPull,
-        },
-        baseUrl,
-      );
-      upsertThread(thread);
-      localStorage.setItem("lastThread", thread.id);
-      if (state.activeThreadId && !state.surfaceTabs.some(tab =>
-        tab.kind === "subagent" && tab.threadId === state.activeThreadId)) stopWatching(state.activeThreadId);
-      setState({ activeThreadId: thread.id });
-      await appActions.loadThreadEvents(thread.id);
-
-      return thread;
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : "建立對話失敗", "error");
-      return null;
-    }
-  },
-
-  async createThreadAndQueueAutoResume(params: {
+  async createDraftThread(params: {
     cwd: string;
     prompt: string;
     autoPull?: boolean;
     environmentId?: string;
     isolation?: "shared" | "worktree";
     attachments?: Array<{ name: string; mimeType: string; dataUrl: string }>;
-    resumeAt?: string;
-    reason?: "limit_reached" | "quota_exhausted" | "manual";
+    schedule?: { resumeAt?: string; reason?: "limit_reached" | "quota_exhausted" | "manual" };
   }) {
+    const selection = selectionGeneration;
     const sel = state.draftSelection;
     const cwd = params.cwd.trim();
     if (!cwd) {
@@ -1120,60 +1053,60 @@ export const appActions = {
       return null;
     }
 
-    const baseUrl = getPeerBaseUrl(params.environmentId);
+    // Pin both requests to the same origin even if failover happens mid-creation.
+    const remoteUrl = getPeerBaseUrl(params.environmentId);
+    const baseUrl = remoteUrl ?? entry();
     try {
-      if (baseUrl === "offline://device") throw new Error("執行裝置離線，請重新選擇");
+      if (remoteUrl === "offline://device") throw new Error("執行裝置離線，請重新選擇");
       let providerInstanceId = sel.providerInstanceId;
-      if (baseUrl) {
-        const remote = await api.bootstrap(baseUrl);
-        if (remote.environment.id !== params.environmentId) throw new Error("執行裝置不符");
-        setState({ instancesByEnv: { ...state.instancesByEnv, [remote.environment.id]: remote.instances } });
-        const directMatch = remote.instances.find((i) => i.enabled && i.id === providerInstanceId);
+      if (remoteUrl && params.environmentId) {
+        const [health, instances] = await Promise.all([api.health(baseUrl), api.listInstances(baseUrl)]);
+        if (health.environmentId !== params.environmentId) throw new Error("執行裝置不符");
+        setState({ instancesByEnv: { ...state.instancesByEnv, [params.environmentId]: instances } });
+        const directMatch = instances.find((i) => i.enabled && i.id === providerInstanceId);
         if (directMatch) {
           providerInstanceId = directMatch.id;
         } else {
           const local = state.instances.find((i) => i.id === providerInstanceId);
-          const matches = remote.instances.filter((i) => i.enabled && i.driver === local?.driver);
+          const matches = instances.filter((i) => i.enabled && i.driver === local?.driver);
           const match =
             matches.find((i) => i.name === local?.name) ?? (matches.length === 1 ? matches[0] : undefined);
           if (!match) throw new Error("目標電腦沒有相符的服務供應商");
           providerInstanceId = match.id;
         }
       }
-      appActions.setNewThreadCwd(cwd, params.environmentId);
-      const thread = await api.createThread(
+      if (selectionGeneration === selection) appActions.setNewThreadCwd(cwd, params.environmentId);
+      const { schedule } = params;
+      let thread = await api.createThread(
         {
           cwd,
-          title: params.prompt.trim().slice(0, 60) || "排程對話",
+          environmentId: params.environmentId,
           isolation: params.isolation ?? "shared",
           providerInstanceId,
           model: sel.model || undefined,
           thinkingLevel: sel.thinkingLevel,
           runtimeMode: sel.runtimeMode,
+          ...(schedule
+            ? { title: params.prompt.trim().slice(0, 60) || "排程對話" }
+            : { initialPrompt: params.prompt, attachments: params.attachments }),
           autoPull: params.autoPull,
         },
         baseUrl,
       );
-      const queued = await api.queueAutoResume(
-        thread.id,
-        {
+      if (schedule) {
+        thread = await api.queueAutoResume(thread.id, {
           content: params.prompt,
           attachments: params.attachments,
-          reason: params.reason ?? "quota_exhausted",
-          resumeAt: params.resumeAt,
-        },
-        baseUrl,
-      );
-      upsertThread(queued);
-      localStorage.setItem("lastThread", queued.id);
-      if (state.activeThreadId && !state.surfaceTabs.some(tab =>
-        tab.kind === "subagent" && tab.threadId === state.activeThreadId)) stopWatching(state.activeThreadId);
-      setState({ activeThreadId: queued.id });
-      await appActions.loadThreadEvents(queued.id);
-      pushToast("已排程於額度重置後送出", "success");
-      return queued;
+          reason: schedule.reason ?? "quota_exhausted",
+          resumeAt: schedule.resumeAt,
+        }, baseUrl);
+        pushToast("已排程於額度重置後送出", "success");
+      }
+      upsertThread(thread);
+      if (selectionGeneration === selection) appActions.selectThread(thread.id);
+      return thread;
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : "排程失敗", "error");
+      pushToast(err instanceof Error ? err.message : "建立對話失敗", "error");
       return null;
     }
   },

@@ -372,21 +372,20 @@ export function ChatPane({
             onModelChange={act.setDraftSelection}
             onQueueAutoResume={async ({ content, attachments, resumeAt, reason }) =>
               Boolean(
-                await act.createThreadAndQueueAutoResume({
+                await act.createDraftThread({
                   cwd: newThreadCwd,
                   prompt: content,
                   autoPull,
                   environmentId: effectiveEnvId || undefined,
                   attachments,
                   isolation: worktree ? "worktree" : "shared",
-                  resumeAt,
-                  reason,
+                  schedule: { resumeAt, reason },
                 }),
               )
             }
             onSubmit={async ({ content, attachments }) =>
               Boolean(
-                await act.createThreadAndSend({
+                await act.createDraftThread({
                   cwd: newThreadCwd,
                   prompt: content,
                   autoPull,

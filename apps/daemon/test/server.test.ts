@@ -110,6 +110,16 @@ describe("DaemonServer HTTP & WS", () => {
     assert.equal(settings.hasTunnelToken, true);
   });
 
+  it("rejects creation after a target device changes without opening a thread", async () => {
+    const count = daemon.store.listThreads().length;
+    const result = await fetch(baseUrl + "/api/threads", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ environmentId: "wrong-device", providerInstanceId: "claude", cwd: tmpDir }),
+    });
+    assert.equal(result.status, 409);
+    assert.equal(daemon.store.listThreads().length, count);
+  });
+
   it("replays missed thread events on WebSocket connect with lastEventSeq", async () => {
     const thread = await daemon.sessions.createThread({
       title: "WS Replay Thread",

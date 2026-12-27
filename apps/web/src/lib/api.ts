@@ -67,7 +67,7 @@ async function requestJson<T>(
   const token = authFor(baseUrl ?? entry());
   const res = await fetch(target, {
     redirect: "error",
-    ...(["/api/bootstrap", "/api/themes"].includes(path) ? { signal: AbortSignal.timeout(6000) } : {}),
+    ...(["/api/bootstrap", "/api/themes", "/api/health", "/api/instances"].includes(path) && !rest.method ? { signal: AbortSignal.timeout(6000) } : {}),
     headers: {
       ...(token ? { Authorization: "Bearer " + token } : {}),
       ...(rest.body && !(rest.body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
@@ -94,7 +94,7 @@ async function requestJson<T>(
 }
 
 export const api = {
-  health: (baseUrl?: string) => requestJson<{ ok: boolean; version?: string }>("/api/health", { baseUrl }),
+  health: (baseUrl?: string) => requestJson<{ ok: boolean; version?: string; environmentId: string }>("/api/health", { baseUrl }),
 
   bootstrap: (baseUrl?: string) => requestJson<BootstrapSnapshot>("/api/bootstrap", { baseUrl }),
 

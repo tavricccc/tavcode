@@ -425,7 +425,12 @@ export class DaemonServer {
 
     this.app.post("/api/threads", async (req, res) => {
       try {
-        const thread = await this.sessions.createThread(req.body as CreateThreadInput);
+        const input = req.body as CreateThreadInput;
+        if (input.environmentId && input.environmentId !== this.store.getEnvironmentId()) {
+          res.status(409).json({ error: "執行裝置不符" });
+          return;
+        }
+        const thread = await this.sessions.createThread(input);
         res.status(201).json(thread);
       } catch (err) {
         this.sendError(res, err, 400);
