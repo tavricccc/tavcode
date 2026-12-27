@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ProviderUsageSnapshot } from "@tavcode/shared";
 import {
-  DEFAULT_FALLBACK_RESUME_MS,
   detectRateLimit,
   parseResetTimeFromText,
   resolveResumeAt,
@@ -70,7 +69,7 @@ test("resolveResumeAt prefers exhausted usage window and falls back cleanly when
   const fromUsage = resolveResumeAtFromUsage(snapshots, "inst_codex", NOW);
   assert.equal(fromUsage, new Date(Date.parse("2026-12-28T01:30:00.000Z") + 15_000).toISOString());
 
-  // When no usage snapshot exists for the instance, fallback to DEFAULT_FALLBACK_RESUME_MS
-  const fallback = resolveResumeAt(null, [], "inst_unknown", NOW);
-  assert.equal(fallback, new Date(NOW + DEFAULT_FALLBACK_RESUME_MS).toISOString());
+  // When no usage snapshot exists for the instance, return null instead of guessing
+  const missing = resolveResumeAt(null, [], "inst_unknown", NOW);
+  assert.equal(missing, null);
 });

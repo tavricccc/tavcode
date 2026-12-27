@@ -111,6 +111,16 @@ export const GeneralSection: React.FC = () => {
             onChange={(v) => void appActions.updateSettings({ autoCompactMinTokens: Number(v) })}
           />
         </RowField>
+
+        <RowField
+          label="額度重置後自動恢復"
+          description="達額度上限或額度耗盡時自動排程於重置後繼續送出（需有額度重置時間資料）"
+        >
+          <Switch
+            checked={settings.autoResumeEnabled !== false}
+            onChange={(v) => void appActions.updateSettings({ autoResumeEnabled: v })}
+          />
+        </RowField>
       </div>
 
       <h3>通知</h3>

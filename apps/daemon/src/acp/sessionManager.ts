@@ -1120,10 +1120,17 @@ export class SessionManager {
     detail: string,
     items: Array<{ content: string; attachments?: SendMessageInput["attachments"] }>,
   ): Thread | null {
+    if (this.store.getAppSettings().autoResumeEnabled === false) return null;
     const thread = this.store.getThread(threadId);
     if (!thread) return null;
     const snapshots = this.store.listUsageSnapshots();
     const resumeAt = resolveResumeAt(parsedResumeAt, snapshots, thread.providerInstanceId);
+    if (!resumeAt) {
+      if (this.usageRefresh) {
+        void this.usageRefresh().catch(() => {});
+      }
+      return null;
+    }
     const now = new Date().toISOString();
     const existing = thread.autoResume;
     const nextItems: AutoResumeItem[] = [...(existing?.items ?? [])];
@@ -1185,6 +1192,9 @@ export class SessionManager {
       : existing?.resumeAt && Date.parse(existing.resumeAt) > Date.now()
         ? existing.resumeAt
         : resolveResumeAt(null, snapshots, thread.providerInstanceId);
+    if (!resumeAt) {
+      throw new Error("目前無額度重置時間資料，無法排程自動恢復");
+    }
     const now = new Date().toISOString();
     const newItem: AutoResumeItem = {
       id: `ar_${crypto.randomBytes(5).toString("hex")}`,

@@ -32,7 +32,6 @@ const LIMIT_PATTERNS = [
 ];
 
 const RESET_BUFFER_MS = 15_000;
-export const DEFAULT_FALLBACK_RESUME_MS = 15 * 60_000;
 
 export function parseResetTimeFromText(text: string, nowMs = Date.now()): string | null {
   // 1. Explicit ISO timestamp in text (e.g. 2026-12-28T03:00:00Z or with offset)
@@ -143,12 +142,10 @@ export function resolveResumeAt(
   snapshots: ProviderUsageSnapshot[],
   providerInstanceId: string,
   nowMs = Date.now(),
-): string {
+): string | null {
   if (parsedResumeAt) {
     const ms = Date.parse(parsedResumeAt);
     if (Number.isFinite(ms) && ms > nowMs) return new Date(ms).toISOString();
   }
-  const fromUsage = resolveResumeAtFromUsage(snapshots, providerInstanceId, nowMs);
-  if (fromUsage) return fromUsage;
-  return new Date(nowMs + DEFAULT_FALLBACK_RESUME_MS).toISOString();
+  return resolveResumeAtFromUsage(snapshots, providerInstanceId, nowMs);
 }

@@ -390,6 +390,7 @@ export class DaemonStore {
       defaultEditor: "code",
       autoCompactIdleMinutes: 45,
       autoCompactMinTokens: 30_000,
+      autoResumeEnabled: true,
       tunnelEnabled: false,
       tunnelHostname: "",
       hasTunnelToken: false,

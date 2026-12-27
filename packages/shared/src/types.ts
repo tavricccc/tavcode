@@ -257,6 +257,7 @@ export interface AppSettings {
   defaultEditor: string;
   autoCompactIdleMinutes: number;
   autoCompactMinTokens: number;
+  autoResumeEnabled: boolean;
   tunnelEnabled: boolean;
   tunnelHostname: string;
   hasTunnelToken: boolean;
