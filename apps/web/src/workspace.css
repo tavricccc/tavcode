@@ -2378,4 +2378,4 @@ kbd {
   vertical-align: middle;
 }
 .thread-state svg { width: 12px; height: 12px; }
-.thread-time { font-variant-numeric: tabular-nums; opacity: .76; font-size: 11px; }
+.thread-time { font-variant-numeric: tabular-nums; color: var(--text-muted); font-size: 12.5px; }

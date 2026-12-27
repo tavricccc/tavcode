@@ -453,7 +453,7 @@ const MarkdownMessage: React.FC<{
       />
       {showActions && (
         <div
-          className="mt-1.5 flex items-center gap-2 text-[11px] opacity-80"
+          className="mt-1.5 flex items-center gap-2 text-[12.5px] tabular-nums"
           style={{ color: "var(--text-muted)" }}
         >
           <button
@@ -471,7 +471,7 @@ const MarkdownMessage: React.FC<{
           >
             {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
           </button>
-          <span>{formatClockTime(createdAt)}</span>
+          <time dateTime={createdAt}>{formatClockTime(createdAt)}</time>
         </div>
       )}
     </div>
