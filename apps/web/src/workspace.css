@@ -387,11 +387,14 @@
     0 8px 26px #1710232b,
     0 1px 3px #0002;
   padding: 6px;
-  border-radius: 18px;
+  border-radius: 20px;
   z-index: 35;
   transform-origin: top left;
   animation: md-menu 0.18s var(--ios-spring) both;
   color: var(--text);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 .popup[data-state="exiting"] {
   animation: md-menu-out 0.14s var(--md-effects) forwards;
@@ -429,6 +432,7 @@
   min-height: 0;
   overflow: auto;
   flex: 1;
+  padding: 2px 0 12px;
   scrollbar-width: none;
   mask-image: linear-gradient(black calc(100% - 15px), transparent);
 }
@@ -437,12 +441,13 @@
   flex-direction: column;
   justify-content: center;
   align-items: stretch;
+  gap: 3px;
   text-align: left;
   width: calc(100% - 16px);
-  height: 76px;
-  margin: 0 8px 5px;
-  border-radius: 23px;
-  padding: 7px 10px;
+  min-height: 76px;
+  margin: 0 8px 4px;
+  border-radius: 22px;
+  padding: 9px 12px;
   color: var(--sidebar-muted-foreground);
   content-visibility: auto;
   contain-intrinsic-size: 76px;
@@ -461,13 +466,13 @@
   align-items: center;
   gap: 6px;
   font-size: 12px;
-  height: 19px;
+  min-height: 20px;
   white-space: nowrap;
 }
 [data-thread-item] strong {
   font-size: 14px;
-  line-height: 21px;
-  margin-top: 3px;
+  line-height: 1.42;
+  margin-top: 1px;
   color: inherit;
 }
 [data-thread-item] svg {
@@ -618,7 +623,10 @@
   pointer-events: none;
 }
 .context section {
-  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
 }
 .context section + section {
   border-top: 1px solid var(--border);
@@ -1408,9 +1416,9 @@ kbd {
 .m-thread-row {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
   width: 100%;
-  padding: 13px 16px;
+  padding: 14px 16px;
   text-align: left;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
   color: var(--text);
@@ -1558,18 +1566,19 @@ kbd {
   color: var(--text-muted);
 }
 .m-settings-group {
-  margin-bottom: 18px;
+  margin-bottom: 20px;
 }
 .m-settings-group small {
   display: block;
   font-size: 12px;
+  font-weight: 500;
   color: var(--text-muted);
   margin: 0 0 8px 14px;
 }
 .m-settings-card {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   border-radius: 22px;
   overflow: hidden;
 }
@@ -1580,6 +1589,7 @@ kbd {
   width: 100%;
   min-height: 54px;
   padding: 0 16px;
+  border-radius: 6px;
   background: var(--muted);
   color: var(--text);
   font-size: 15px;
@@ -2382,19 +2392,52 @@ kbd {
     opacity: 1;
   }
 }
-.thread-state {
+.thread-state,
+.md-status {
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 4px;
-  padding: 2px 6px;
-  border-radius: 99px;
-  background: color-mix(in srgb, currentColor 10%, transparent);
-  font-size: 11px;
-  line-height: 14px;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 11%, transparent);
+  font-size: 11.5px;
+  line-height: 1;
   font-weight: 550;
+  letter-spacing: 0.01em;
   white-space: nowrap;
   vertical-align: middle;
 }
-.thread-state svg { width: 12px; height: 12px; }
-.thread-time { font-variant-numeric: tabular-nums; color: var(--text-muted); font-size: 12.5px; }
+.thread-state[data-tone="accent"],
+.md-status[data-tone="accent"] {
+  background: var(--accent-surface);
+  color: var(--accent-surface-foreground);
+}
+.thread-state[data-tone="success"],
+.md-status[data-tone="success"] {
+  background: color-mix(in srgb, var(--success) 14%, transparent);
+  color: var(--success);
+}
+.thread-state[data-tone="warning"],
+.md-status[data-tone="warning"] {
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
+  color: var(--warning);
+}
+.thread-state[data-tone="error"],
+.md-status[data-tone="error"] {
+  background: color-mix(in srgb, var(--error) 14%, transparent);
+  color: var(--error);
+}
+.thread-state[data-tone="muted"],
+.md-status[data-tone="muted"] {
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  color: var(--text-muted);
+}
+.thread-state svg,
+.md-status svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+.thread-time { font-variant-numeric: tabular-nums; color: var(--text-muted); font-size: 12px; }

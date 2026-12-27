@@ -1,10 +1,13 @@
 import { ThreadState } from "./ThreadState";
+import { Md3eLoader } from "./Md3eLoader";
 import { backgroundTasks } from "../lib/backgroundTasks";
 import type { DiffFileSummary, FileEntry, Thread } from "@tavcode/shared";
 import {
   Activity,
   ChevronDown,
   ChevronRight,
+  CircleAlert,
+  CircleCheck,
   FileCode2,
   FileDiff,
   Folder,
@@ -34,43 +37,142 @@ import { ArrowLeft, Bot, Files, PanelRight } from "lucide-react";
 import { Reply } from "./ChatPane";
 function TaskList({ threadId }: { threadId: string }) {
   const tasks = backgroundTasks(useAppStore().eventsByThread[threadId] ?? []);
-  if (!tasks.length) return <p className="p-4 text-center text-sm opacity-60">此對話沒有背景作業</p>;
-  return tasks.map(task => (
-    <details key={task.id} className="border-b py-3 text-sm" style={{ borderColor: "var(--border)" }}>
-      <summary className="cursor-pointer break-all">
-        <span className="mr-2 text-xs opacity-70">{task.status}</span>{task.label}
-      </summary>
-      <time className="text-xs opacity-60">{new Date(task.createdAt).toLocaleString()}</time>
-      <pre className="mt-2 whitespace-pre-wrap break-all text-xs">{task.output || "尚無輸出"}</pre>
-    </details>
-  ));
+  if (!tasks.length) return <p className="empty">此對話沒有背景作業</p>;
+  return (
+    <div className="md-group">
+      {tasks.map((task) => {
+        const tone = task.active ? "accent" : task.status === "failed" ? "error" : "success";
+        const label = task.active ? "執行中" : task.status === "failed" ? "失敗" : "已完成";
+        return (
+          <details key={task.id} className="px-3.5 py-3 text-[13px]">
+            <summary className="flex cursor-pointer list-none items-center gap-2 break-all">
+              <span className="md-status" data-tone={tone}>
+                {task.active ? (
+                  <Md3eLoader size={12} />
+                ) : task.status === "failed" ? (
+                  <CircleAlert size={12} />
+                ) : (
+                  <CircleCheck size={12} />
+                )}
+                {label}
+              </span>
+              <span className="min-w-0 flex-1 truncate font-medium">{task.label}</span>
+            </summary>
+            <div className="mt-2 space-y-2 pl-1">
+              <time className="block text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                {new Date(task.createdAt).toLocaleString("zh-TW")}
+              </time>
+              <pre
+                className="max-h-60 overflow-auto whitespace-pre-wrap break-all rounded-2xl p-3 font-mono text-[11.5px] leading-[1.55]"
+                style={{ background: "var(--code-background)", color: "var(--code-foreground)" }}
+              >
+                {task.output || "尚無輸出"}
+              </pre>
+            </div>
+          </details>
+        );
+      })}
+    </div>
+  );
+}
+
+function subagentSnippet(child: Thread, parentEvents: Array<{ kind: string; payload: Record<string, unknown> }>, childEvents: Array<{ kind: string; payload: Record<string, unknown> }>): { text: string; durationMs?: number } {
+  let durationMs: number | undefined;
+  let fromParent = "";
+  for (let i = parentEvents.length - 1; i >= 0; i -= 1) {
+    const e = parentEvents[i];
+    if (e.kind === "subagent_completed" && e.payload.childThreadId === child.id) {
+      if (typeof e.payload.durationMs === "number") durationMs = e.payload.durationMs;
+      if (typeof e.payload.summary === "string") fromParent = e.payload.summary;
+      break;
+    }
+  }
+  let fromChild = "";
+  for (let i = childEvents.length - 1; i >= 0; i -= 1) {
+    const e = childEvents[i];
+    if (e.kind === "assistant_message" || e.kind === "assistant_delta") {
+      fromChild = String(e.payload.content ?? e.payload.text ?? "");
+      if (fromChild.trim()) break;
+    }
+  }
+  const raw = (child.status === "running" ? "執行中…" : fromParent || fromChild)
+    .replace(/```[\s\S]*?```/g, " [程式碼] ")
+    .replace(/[`*_~>#]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const statusFallback =
+    child.status === "needs_approval"
+      ? "等待核准"
+      : child.status === "error"
+        ? "執行失敗"
+        : child.status === "stopped"
+          ? "已停止"
+          : child.status === "running"
+            ? "執行中…"
+            : "已完成";
+  return { text: raw || statusFallback, durationMs };
+}
+
+function formatDurationCompact(ms: number): string {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  if (sec < 1) return "<1s";
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return s ? `${m}m ${s}s` : `${m}m`;
 }
 
 function Subagents({ parent }: { parent: Thread }) {
-  const children = useAppStore().threads.filter((t) => t.parentThreadId === parent.id);
-  const running = children.filter((t) => t.status === "running").length;
+  const { threads, eventsByThread } = useAppStore();
+  const children = threads.filter((t) => t.parentThreadId === parent.id);
+  const parentEvents = eventsByThread[parent.id] ?? [];
+  const running = children.filter((t) => t.status === "running" || t.status === "waiting_subagent").length;
+  const waitingApproval = children.filter((t) => t.status === "needs_approval").length;
+  const idle = children.filter((t) => t.status === "idle").length;
+  const failed = children.filter((t) => t.status === "error" || t.status === "stopped").length;
+
+  const footerParts: string[] = [];
+  if (running > 0) footerParts.push(`${running} 執行中`);
+  if (waitingApproval > 0) footerParts.push(`${waitingApproval} 待核准`);
+  if (idle > 0) footerParts.push(`${idle} 已完成`);
+  if (failed > 0) footerParts.push(`${failed} 已停止/失敗`);
+  footerParts.push(`共 ${children.length} 個子代理`);
+
   return (
     <div className="children">
       <div>
         {!children.length && <p className="empty">尚無子代理</p>}
-        {children.map((t) => (
-          <button key={t.id} onClick={() => appActions.openSubagentTab(t)}>
-            <span data-status={t.status}>
-              <ProviderBadgeIcon driver={t.providerDriver} badge={t.providerBadge} />
-            </span>
-            <div>
-              <strong className="truncate">{t.title}</strong>
-              <small className="truncate">
-                {t.model}　{t.branch}
-              </small>
-            </div>
-            <small><ThreadState status={t.status} showIdle /> <time className="thread-time">{formatRelativeTime(t.lastMessageAt)}</time></small>
-          </button>
-        ))}
+        {children.map((t) => {
+          const info = subagentSnippet(t, parentEvents, eventsByThread[t.id] ?? []);
+          const shortModel = t.model.replace(/^gemini-4-|^gemini-|^claude-/i, "");
+          return (
+            <button key={t.id} onClick={() => appActions.openSubagentTab(t)}>
+              <span data-status={t.status}>
+                <ProviderBadgeIcon driver={t.providerDriver} badge={t.providerBadge} />
+              </span>
+              <div>
+                <strong className="truncate">{t.title}</strong>
+                <small className="truncate">
+                  {shortModel} · {info.text}
+                </small>
+              </div>
+              <div className="child-meta">
+                <span>
+                  {t.status === "running" ? (
+                    <Md3eLoader size={12} />
+                  ) : info.durationMs != null ? (
+                    formatDurationCompact(info.durationMs)
+                  ) : (
+                    ""
+                  )}
+                </span>
+                <time className="thread-time">{formatRelativeTime(t.lastMessageAt)}</time>
+              </div>
+            </button>
+          );
+        })}
       </div>
-      <footer>
-        {running > 0 && <><ThreadState status="running" /> {running} · </>}共 {children.length} 個子代理
-      </footer>
+      <footer>{footerParts.join(" · ")}</footer>
     </div>
   );
 }
@@ -170,20 +272,20 @@ const DiffSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
             setExpanded({});
             void loadList();
           }}
-          className="flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+          className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
           title="重新整理變更"
         >
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+          {loading ? <Md3eLoader size={14} /> : <RefreshCw className="h-3.5 w-3.5" />}
         </button>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+      <div className="min-h-0 flex-1 overflow-y-auto p-2 space-y-1">
         {loading && files.length === 0 ? (
-          <div className="py-10 text-center text-[12px]" style={{ color: "var(--text-muted)" }}>
-            讀取變更檔案中…
+          <div className="py-10 text-center">
+            <Md3eLoader size={20} contained label="讀取變更檔案中…" />
           </div>
         ) : files.length === 0 ? (
-          <div className="py-10 text-center text-[12px]" style={{ color: "var(--text-muted)" }}>
+          <div className="py-10 text-center text-[12.5px]" style={{ color: "var(--text-muted)" }}>
             目前沒有 Git 變更
           </div>
         ) : (
@@ -196,11 +298,11 @@ const DiffSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
                   ? "var(--error)"
                   : "var(--accent)";
             return (
-              <div key={f.path} className="mb-0.5 overflow-hidden rounded-lg">
+              <div key={f.path} className="overflow-hidden rounded-xl">
                 <button
                   type="button"
                   onClick={() => void toggleFile(f.path)}
-                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] hover:bg-black/5 dark:hover:bg-white/5"
+                  className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-[12.5px] hover:bg-black/5 dark:hover:bg-white/5"
                 >
                   <div className="flex min-w-0 items-center gap-1.5">
                     {isOpen ? (
@@ -215,9 +317,9 @@ const DiffSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
                           ? "+"
                           : "•"}
                     </span>
-                    <span className="truncate text-[12px]">{f.path}</span>
+                    <span className="truncate text-[12.5px]">{f.path}</span>
                   </div>
-                  <span className="shrink-0 space-x-1.5 text-[11px] tabular-nums">
+                  <span className="shrink-0 space-x-1.5 text-[11.5px] tabular-nums">
                     <span style={{ color: "var(--success)" }}>+{f.added}</span>
                     <span style={{ color: "var(--error)" }}>-{f.removed}</span>
                   </span>
@@ -225,15 +327,14 @@ const DiffSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
 
                 {isOpen && (
                   <div
-                    className="mx-1 mb-2 mt-0.5 overflow-x-auto rounded-lg border font-mono text-[11px] leading-[1.55]"
+                    className="mx-1 mb-2 mt-1 overflow-x-auto rounded-2xl font-mono text-[11.5px] leading-[1.6]"
                     style={{
                       background: "var(--code-background)",
-                      borderColor: "var(--border)",
                     }}
                   >
                     {loadingFile[f.path] ? (
-                      <div className="p-3 text-center" style={{ color: "var(--text-muted)" }}>
-                        載入中…
+                      <div className="p-4 text-center">
+                        <Md3eLoader size={16} label="載入差異中…" />
                       </div>
                     ) : (
                       (diffs[f.path] || "(無文字差異)").split("\n").map((line, i) => {
@@ -340,9 +441,9 @@ const FilesSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
           <button
             type="button"
             onClick={() => (entry.isDirectory ? void toggleDir(entry.path) : void openFile(entry.path))}
-            className="flex w-full items-center gap-1.5 rounded-lg py-1 pr-2 text-left text-[12px] hover:bg-black/5 dark:hover:bg-white/5"
+            className="flex w-full items-center gap-2 rounded-xl py-1.5 pr-2.5 text-left text-[12.5px] hover:bg-black/5 dark:hover:bg-white/5"
             style={{
-              paddingLeft: `${depth * 14 + 8}px`,
+              paddingLeft: `${depth * 16 + 10}px`,
               background: isSelected ? "var(--accent-surface)" : undefined,
               color: isSelected ? "var(--accent-surface-foreground)" : "var(--text)",
             }}
@@ -367,12 +468,12 @@ const FilesSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
   return (
     <div className="flex h-full flex-col">
       <div
-        className="max-h-[45%] min-h-[140px] overflow-y-auto border-b p-1.5"
+        className="max-h-[45%] min-h-[140px] space-y-0.5 overflow-y-auto border-b p-2"
         style={{ borderColor: "var(--border)" }}
       >
         {(tree[""] ?? []).length === 0 ? (
-          <div className="py-8 text-center text-[12px]" style={{ color: "var(--text-muted)" }}>
-            {tree[""] ? "空資料夾" : "讀取中…"}
+          <div className="py-8 text-center text-[12.5px]" style={{ color: "var(--text-muted)" }}>
+            {tree[""] ? "空資料夾" : <Md3eLoader size={18} contained label="讀取資料夾中…" />}
           </div>
         ) : (
           renderNodes("", 0)
@@ -382,7 +483,7 @@ const FilesSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
       <div className="flex min-h-0 flex-1 flex-col">
         {selectedPath && (
           <div
-            className="flex h-8 shrink-0 items-center justify-between border-b px-3 text-[11px]"
+            className="flex h-8 shrink-0 items-center justify-between border-b px-3 text-[11.5px]"
             style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}
           >
             <span className="truncate">{selectedPath}</span>
@@ -390,14 +491,14 @@ const FilesSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
           </div>
         )}
 
-        <div className="min-h-0 flex-1 overflow-auto p-3">
+        <div className="min-h-0 flex-1 overflow-auto p-3.5">
           {!selectedPath ? (
-            <div className="py-10 text-center text-[12px]" style={{ color: "var(--text-muted)" }}>
+            <div className="py-10 text-center text-[12.5px]" style={{ color: "var(--text-muted)" }}>
               點選檔案以預覽內容
             </div>
           ) : loadingPreview ? (
-            <div className="py-10 text-center text-[12px]" style={{ color: "var(--text-muted)" }}>
-              讀取中…
+            <div className="py-10 text-center">
+              <Md3eLoader size={20} contained label="讀取檔案中…" />
             </div>
           ) : preview?.dataUrl || (preview?.encoding === "base64" && isImagePath(selectedPath)) ? (
             <img
@@ -443,7 +544,19 @@ export function SurfaceDrawer({ isMobileSheet = false }: { isMobileSheet?: boole
       <header className="bar">
         <div className="tabs">
           {surfaceTabs.map((t) => (
-            <div key={t.id} aria-current={tab === t}>
+            <div
+              key={t.id}
+              aria-current={tab === t}
+              onMouseDown={(e) => {
+                if (e.button === 1) e.preventDefault();
+              }}
+              onAuxClick={(e) => {
+                if (e.button === 1) {
+                  e.preventDefault();
+                  appActions.closeSurfaceTab(t.id);
+                }
+              }}
+            >
               <button onClick={() => appActions.setActiveSurfaceTab(t.id)}>
                 {t.kind === "tasks" ? <Activity /> : t.kind === "diff" ? <FileDiff /> : t.kind === "files" ? <Files /> : <Bot />}
                 <span className="truncate">

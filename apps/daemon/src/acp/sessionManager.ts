@@ -86,6 +86,8 @@ interface ActiveSession {
   cancelled: boolean;
   lastTurnCompletedAt: number;
   hasUserActivitySinceCompact: boolean;
+  turnStartedAt: number;
+  parentNotified: boolean;
 }
 
 export interface SessionManagerEvents {
@@ -226,6 +228,8 @@ export class SessionManager {
         childThreadId: thread.id,
         title: thread.title,
         providerInstanceName: thread.providerInstanceName,
+        providerDriver: thread.providerDriver,
+        providerBadge: thread.providerBadge,
         model: thread.model,
       });
       const parent = this.store.recomputeSubagentCounts(thread.parentThreadId);
@@ -263,7 +267,11 @@ export class SessionManager {
     return deleted;
   }
 
-  async sendMessage(threadId: string, input: SendMessageInput): Promise<{ queued: boolean; thread: Thread }> {
+  async sendMessage(
+    threadId: string,
+    input: SendMessageInput,
+    meta?: { source?: "subagent" },
+  ): Promise<{ queued: boolean; thread: Thread }> {
     let thread = this.store.getThread(threadId);
     if (!thread) throw new Error(`Thread "${threadId}" not found`);
 
@@ -297,6 +305,7 @@ export class SessionManager {
         queued: true,
         pending: true,
         mode: input.mode ?? "queue",
+        ...(meta?.source ? { source: meta.source } : {}),
       });
       const item = { ...input, queuedId: queued.id };
       if (input.mode === "steer" && active.sessionId) {
@@ -309,6 +318,7 @@ export class SessionManager {
     this.emitEvent(threadId, "user_message", {
       content: input.content,
       attachments: input.attachments ?? [],
+      ...(meta?.source ? { source: meta.source } : {}),
     });
 
     const runningThread =
@@ -324,10 +334,24 @@ export class SessionManager {
     return { queued: false, thread: runningThread };
   }
 
-  async stopSession(threadId: string): Promise<Thread | null> {
+  async stopSession(
+    threadId: string,
+    opts?: { notifyParent?: boolean; reason?: string },
+  ): Promise<Thread | null> {
+    const existing = this.store.getThread(threadId);
     const active = this.sessions.get(threadId);
+    const wasActive = Boolean(
+      active?.running ||
+        existing?.status === "running" ||
+        existing?.status === "needs_approval" ||
+        existing?.status === "waiting_subagent",
+    );
+    const durationMs = active?.turnStartedAt ? Math.max(0, Date.now() - active.turnStartedAt) : undefined;
+    const alreadyNotified = Boolean(active?.parentNotified);
+
     if (active) {
       active.cancelled = true;
+      active.parentNotified = true;
       for (const requestId of active.pendingPermissions.keys())
         this.emitEvent(threadId, "approval_resolved", { requestId, decision: "deny" });
       active.queue.length = 0;
@@ -351,8 +375,10 @@ export class SessionManager {
       this.emitEvent(threadId, "status_change", { status: "stopped" });
       this.events.onThreadUpsert?.(thread);
       if (thread.parentThreadId) {
-        const parent = this.store.recomputeSubagentCounts(thread.parentThreadId);
-        if (parent) this.events.onThreadUpsert?.(parent);
+        this.refreshParentAfterChildChange(thread.parentThreadId);
+        if (opts?.notifyParent && wasActive && !alreadyNotified) {
+          this.notifyParentThread(thread, "stopped", opts.reason || "子代理已停止", durationMs);
+        }
       }
     }
     return thread;
@@ -462,6 +488,8 @@ export class SessionManager {
       }
       session.running = true;
       session.assistantBuffer = "";
+      session.turnStartedAt = Date.now();
+      session.parentNotified = false;
 
       await configure(
         session.client,
@@ -551,8 +579,10 @@ export class SessionManager {
         return;
       }
 
-      if (updated?.parentThreadId) {
-        this.notifyParentThread(updated, "completed", this.getLatestAssistantSummary(threadId));
+      if (updated?.parentThreadId && !session.parentNotified) {
+        session.parentNotified = true;
+        const durationMs = session.turnStartedAt ? Math.max(0, Date.now() - session.turnStartedAt) : undefined;
+        this.notifyParentThread(updated, "completed", this.getLatestAssistantSummary(threadId), durationMs);
       }
     } catch (err) {
       if (session?.cancelled || this.store.getThread(threadId)?.status === "stopped") return;
@@ -560,8 +590,10 @@ export class SessionManager {
       if (session) session.running = false;
       this.markThreadError(threadId, message);
       const latest = this.store.getThread(threadId);
-      if (latest?.parentThreadId) {
-        this.notifyParentThread(latest, "error", message);
+      if (latest?.parentThreadId && !session?.parentNotified) {
+        if (session) session.parentNotified = true;
+        const durationMs = session?.turnStartedAt ? Math.max(0, Date.now() - session.turnStartedAt) : undefined;
+        this.notifyParentThread(latest, "error", message, durationMs);
       }
     }
   }
@@ -619,17 +651,33 @@ export class SessionManager {
       cancelled: false,
       lastTurnCompletedAt: 0,
       hasUserActivitySinceCompact: false,
+      turnStartedAt: Date.now(),
+      parentNotified: false,
     };
 
     client.on("update", (params: Record<string, unknown>) => this.handleAcpUpdate(session, params));
     client.on("permission_request", (req: AcpPermissionRequest) =>
       this.handlePermissionRequest(session, req),
     );
-    client.on("exit", () => {
+    client.on("exit", (code: number | null, signal: NodeJS.Signals | null) => {
       if (client.pid) this.tracker.unregisterRoot(client.pid);
       this.mcpTokens.delete(mcpToken);
       if (this.sessions.get(thread.id) === session) {
         this.sessions.delete(thread.id);
+      }
+      if (!session.cancelled && session.running) {
+        session.running = false;
+        const reason = `子代理程序異常中止${code != null ? ` (code ${code})` : signal ? ` (${signal})` : ""}`;
+        const stopped = this.store.updateThread(thread.id, { status: "stopped", unread: true });
+        if (stopped) {
+          this.emitEvent(thread.id, "status_change", { status: "stopped", reason });
+          this.events.onThreadUpsert?.(stopped);
+          if (stopped.parentThreadId && !session.parentNotified) {
+            session.parentNotified = true;
+            const durationMs = session.turnStartedAt ? Math.max(0, Date.now() - session.turnStartedAt) : undefined;
+            this.notifyParentThread(stopped, "stopped", reason, durationMs);
+          }
+        }
       }
     });
 
@@ -802,7 +850,21 @@ export class SessionManager {
     });
 
     const updated = this.store.updateThread(session.threadId, { status: "needs_approval", unread: true });
-    if (updated) this.events.onThreadUpsert?.(updated);
+    if (updated) {
+      this.events.onThreadUpsert?.(updated);
+      if (updated.parentThreadId) {
+        const toolCall = req.params.toolCall as { title?: string } | undefined;
+        this.emitEvent(updated.parentThreadId, "subagent_completed", {
+          childThreadId: updated.id,
+          title: updated.title,
+          outcome: "needs_approval",
+          summary: String(toolCall?.title || "請求權限核准"),
+          providerDriver: updated.providerDriver,
+          providerBadge: updated.providerBadge,
+          model: updated.model,
+        });
+      }
+    }
   }
 
   private pickPermissionOption(
@@ -827,7 +889,26 @@ export class SessionManager {
     if (updated) this.events.onThreadUpsert?.(updated);
   }
 
-  private notifyParentThread(child: Thread, outcome: "completed" | "error", summary: string): void {
+  private refreshParentAfterChildChange(parentId: string): Thread | null {
+    let parent = this.store.recomputeSubagentCounts(parentId);
+    if (parent && parent.status === "waiting_subagent") {
+      const hasActiveChild = this.store
+        .listChildThreads(parentId)
+        .some((c) => c.status === "running" || c.status === "needs_approval" || c.status === "waiting_subagent");
+      if (!hasActiveChild && !this.sessions.get(parentId)?.running) {
+        parent = this.store.updateThread(parentId, { status: "idle" }) ?? parent;
+      }
+    }
+    if (parent) this.events.onThreadUpsert?.(parent);
+    return parent;
+  }
+
+  private notifyParentThread(
+    child: Thread,
+    outcome: "completed" | "error" | "stopped",
+    summary: string,
+    durationMs?: number,
+  ): void {
     const parentId = child.parentThreadId;
     if (!parentId) return;
     const parent = this.store.getThread(parentId);
@@ -838,16 +919,20 @@ export class SessionManager {
       title: child.title,
       outcome,
       summary: summary.slice(0, 600),
+      providerDriver: child.providerDriver,
+      providerBadge: child.providerBadge,
+      model: child.model,
+      ...(durationMs != null ? { durationMs } : {}),
     });
-    const refreshed = this.store.recomputeSubagentCounts(parentId);
-    if (refreshed) this.events.onThreadUpsert?.(refreshed);
+    const refreshed = this.refreshParentAfterChildChange(parentId) ?? parent;
 
-    // If parent has an active ACP session, wake/notify it cleanly.
-    const parentSession = this.sessions.get(parentId);
-    if (parentSession) {
-      const note = `[Subagent ${child.id} "${child.title}" ${outcome}]: ${summary.slice(0, 1000)}`;
-      void this.sendMessage(parentId, { content: note, mode: "queue" }).catch(() => {
-        // Parent might be busy or stopped; event is already recorded.
+    // Wake or queue onto the parent thread even if the parent is currently idle/silent,
+    // so abnormal stops, errors, and completions are always reported back.
+    if (refreshed.status !== "stopped" && !refreshed.settled) {
+      const label = outcome === "stopped" ? "stopped abnormally" : outcome;
+      const note = `[Subagent ${child.id} "${child.title}" ${label}]: ${summary.slice(0, 1000)}`;
+      void this.sendMessage(parentId, { content: note, mode: "queue" }, { source: "subagent" }).catch(() => {
+        // Parent might be unavailable; event is already recorded.
       });
     }
   }
@@ -921,7 +1006,20 @@ export class SessionManager {
         delivery: opts.delivery,
       });
       const updated = this.store.updateThread(threadId, { status: "needs_approval", unread: true });
-      if (updated) this.events.onThreadUpsert?.(updated);
+      if (updated) {
+        this.events.onThreadUpsert?.(updated);
+        if (updated.parentThreadId) {
+          this.emitEvent(updated.parentThreadId, "subagent_completed", {
+            childThreadId: updated.id,
+            title: updated.title,
+            outcome: "needs_approval",
+            summary: `請求輸入密鑰：${opts.label}`,
+            providerDriver: updated.providerDriver,
+            providerBadge: updated.providerBadge,
+            model: updated.model,
+          });
+        }
+      }
     });
   }
 

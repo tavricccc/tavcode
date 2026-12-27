@@ -5,6 +5,7 @@ import { formatResetCountdown } from "../lib/format";
 import { appActions, getDriverLabel, useAppStore } from "../store/useAppStore";
 import { DriverIcon } from "./ProviderIcons";
 import { MdSelect } from "./MdSelect";
+import { Md3eLoader } from "./Md3eLoader";
 
 const DRIVER_ORDER: DriverKind[] = ["codex", "claude", "antigravity"];
 
@@ -88,7 +89,7 @@ export const UsageModal: React.FC<{ exiting?: boolean }> = ({ exiting = false })
               setRefreshing(false);
             }}
           >
-            <RefreshCw className={refreshing ? "animate-spin" : ""} />
+            {refreshing ? <Md3eLoader size={14} /> : <RefreshCw />}
           </button>
           <button title="關閉用量" onClick={appActions.closeUsage}>
             <X />
@@ -96,7 +97,11 @@ export const UsageModal: React.FC<{ exiting?: boolean }> = ({ exiting = false })
         </header>
         <section>
           <article>
-            {!filtered.length && <p className="empty">{refreshing ? "讀取中…" : "尚無用量資料"}</p>}
+            {!filtered.length && (
+              <div className="empty">
+                {refreshing ? <Md3eLoader size={20} contained label="讀取用量中…" /> : "尚無用量資料"}
+              </div>
+            )}
             {DRIVER_ORDER.map((driver) => {
               const accounts = filtered.filter((x) => x.driver === driver);
               if (!accounts.length) return null;

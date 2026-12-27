@@ -27,6 +27,7 @@ import { BottomSheet } from "./BottomSheet";
 import { ChatPane } from "./ChatPane";
 import { Disclosure } from "./Disclosure";
 import { MdSelect } from "./MdSelect";
+import { Md3eLoader } from "./Md3eLoader";
 import { DriverIcon, ProviderBadgeIcon } from "./ProviderIcons";
 import { EnvironmentsSection } from "./SettingsEnvironments";
 import { AppearanceSection, GeneralSection } from "./SettingsPreferences";
@@ -284,7 +285,7 @@ const MobileUsagePage: React.FC = () => {
               setRefreshing(false);
             }}
           >
-            <RefreshCw className={refreshing ? "animate-spin" : ""} />
+            {refreshing ? <Md3eLoader size={16} /> : <RefreshCw />}
           </button>
           <button
             type="button"
@@ -322,7 +323,11 @@ const MobileUsagePage: React.FC = () => {
       </Disclosure>
 
       <div className="m-scroll-body">
-        {!filtered.length && <p className="empty">{refreshing ? "讀取中…" : "尚無用量資料"}</p>}
+        {!filtered.length && (
+          <div className="empty">
+            {refreshing ? <Md3eLoader size={20} contained label="讀取用量中…" /> : "尚無用量資料"}
+          </div>
+        )}
         {DRIVER_ORDER.map((driver) => {
           const accounts = filtered.filter((x) => x.driver === driver);
           if (!accounts.length) return null;

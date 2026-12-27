@@ -32,8 +32,8 @@ export function QuoteSelection({ editor, insert }: {
       const rect = range.getClientRects()[0];
       if (!rect) return hide();
       setAnchor({
-        left: Math.max(6, Math.min(innerWidth - 88, rect.left + rect.width / 2 - 38)),
-        top: rect.top > 46 ? rect.top - 42 : rect.bottom + 6,
+        left: Math.max(8, Math.min(innerWidth - 96, rect.left + rect.width / 2 - 42)),
+        top: rect.top > 50 ? rect.top - 44 : rect.bottom + 8,
         quote: (start + "「" + selected + "」" + end).replace(/^/gm, "> "),
       });
     };

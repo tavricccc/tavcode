@@ -1,7 +1,7 @@
 import { confirmAction } from "./confirmAction";
 import type { ConfigMode, DriverKind, ProviderInstance } from "@tavcode/shared";
 import { deriveBadge, normalizeInstanceName } from "@tavcode/shared";
-import { Download, LogIn, Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { CircleAlert, CircleCheck, CircleDashed, Download, LogIn, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import React, { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { appActions, useAppStore } from "../store/useAppStore";
@@ -9,6 +9,7 @@ import { DriverIcon, ProviderBadgeIcon } from "./ProviderIcons";
 
 import { RowField, Switch } from "./SettingsControls";
 import { MdSelect } from "./MdSelect";
+import { Md3eLoader } from "./Md3eLoader";
 interface InstanceDraft {
   id?: string;
   name: string;
@@ -210,16 +211,16 @@ export const ProvidersSection: React.FC = () => {
   const selectedInst = selectedId !== "new" ? instances.find((i) => i.id === selectedId) : null;
 
   return (
-    <div className="space-y-6">
-      {/* Header matching screenshot 9 */}
+    <div className="space-y-7">
+      {/* Header */}
       <div className="flex items-center justify-between gap-2">
-        <h3 className="text-[14px] font-semibold">服務供應商</h3>
-        <div className="flex items-center gap-1.5">
+        <h3 className="!m-0 text-[16px] font-semibold">服務供應商</h3>
+        <div className="flex items-center gap-2">
           <button
             type="button"
             data-slot="button"
             onClick={() => void appActions.refreshInstances()}
-            className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+            className="md-btn md-btn-icon"
             title="重新整理"
           >
             <RefreshCw className="h-3.5 w-3.5" />
@@ -228,8 +229,7 @@ export const ProvidersSection: React.FC = () => {
             type="button"
             data-slot="button"
             onClick={startNew}
-            className="inline-flex h-8 items-center gap-1 rounded-full border px-3 text-[12px] font-medium hover:bg-black/5 dark:hover:bg-white/5"
-            style={{ borderColor: "var(--border)" }}
+            className="md-btn md-btn-tonal"
           >
             <Plus className="h-3.5 w-3.5" />
             新增供應商
@@ -247,22 +247,19 @@ export const ProvidersSection: React.FC = () => {
                 key={inst.id}
                 type="button"
                 onClick={() => setSelectedId(inst.id)}
-                className="flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors"
-                style={{
-                  background: active ? "var(--secondary)" : "transparent",
-                }}
+                className={`flex items-center gap-2.5 text-left transition-colors ${active ? "provider-item-active" : ""}`}
               >
                 <ProviderBadgeIcon driver={inst.driver} badge={inst.badge} size={16} />
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="truncate text-[12.5px] font-medium">{inst.displayName}</span>
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="truncate text-[13px] font-medium">{inst.displayName}</span>
                     {!inst.enabled && (
-                      <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>
+                      <span className="md-status" data-tone="muted">
                         停用
                       </span>
                     )}
                   </div>
-                  <div className="truncate text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                  <div className="truncate text-[11.5px] opacity-75">
                     {inst.planLabel || inst.name} · {inst.configMode === "shared" ? "共用" : "隔離"}
                   </div>
                 </div>
@@ -271,8 +268,7 @@ export const ProvidersSection: React.FC = () => {
           })}
           {selectedId === "new" && (
             <div
-              className="flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-[12.5px] font-medium"
-              style={{ background: "var(--accent-surface)", color: "var(--accent-surface-foreground)" }}
+              className="provider-item-active flex items-center gap-2.5 rounded-[17px] px-3.5 py-2.5 text-[13px] font-medium"
             >
               <Plus className="h-4 w-4" />
               新實例
@@ -281,25 +277,34 @@ export const ProvidersSection: React.FC = () => {
         </div>
 
         {/* Detail editor */}
-        <div
-          className="space-y-4 rounded-2xl border p-4"
-          style={{ background: "var(--surface)", borderColor: "var(--border)" }}
-        >
+        <div className="space-y-4">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
               <DriverIcon driver={draft.driver} size={20} />
               <div>
-                <div className="text-[14px] font-semibold">
+                <div className="text-[14.5px] font-semibold">
                   {selectedId === "new" ? "新增服務供應商" : draft.displayName || draft.name}
                 </div>
                 {selectedInst && (
-                  <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                    {selectedInst.signedIn === true
-                      ? "已登入"
-                      : selectedInst.signedIn === false
-                        ? "尚未登入"
-                        : "尚未確認登入狀態"}
-                    {selectedInst.cliVersion ? ` · v${selectedInst.cliVersion}` : ""}
+                  <div className="mt-0.5 flex items-center gap-1.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                    <span
+                      className="md-status"
+                      data-tone={selectedInst.signedIn === true ? "success" : selectedInst.signedIn === false ? "warning" : "muted"}
+                    >
+                      {selectedInst.signedIn === true ? (
+                        <CircleCheck size={12} />
+                      ) : selectedInst.signedIn === false ? (
+                        <CircleAlert size={12} />
+                      ) : (
+                        <CircleDashed size={12} />
+                      )}
+                      {selectedInst.signedIn === true
+                        ? "已登入"
+                        : selectedInst.signedIn === false
+                          ? "尚未登入"
+                          : "狀態未確認"}
+                    </span>
+                    {selectedInst.cliVersion ? <span>v{selectedInst.cliVersion}</span> : null}
                   </div>
                 )}
               </div>
@@ -311,8 +316,7 @@ export const ProvidersSection: React.FC = () => {
                   type="button"
                   data-slot="button"
                   onClick={() => void handleLogin(selectedId)}
-                  className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[11.5px] font-medium hover:bg-black/5 dark:hover:bg-white/5"
-                  style={{ borderColor: "var(--border)" }}
+                  className="md-btn md-btn-sm md-btn-tonal"
                 >
                   <LogIn className="h-3.5 w-3.5" />
                   登入
@@ -330,8 +334,7 @@ export const ProvidersSection: React.FC = () => {
                 value={draft.name}
                 onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))}
                 placeholder="例如 shared, nice, codex-work"
-                className="h-8 w-full rounded-xl border px-3 text-[12px] outline-none"
-                style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
+                className="md-input"
               />
             </label>
 
@@ -342,8 +345,7 @@ export const ProvidersSection: React.FC = () => {
                 value={draft.displayName}
                 onChange={(e) => setDraft((d) => ({ ...d, displayName: e.target.value }))}
                 placeholder="例如 Shared Claude"
-                className="h-8 w-full rounded-xl border px-3 text-[12px] outline-none"
-                style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
+                className="md-input"
               />
             </label>
 
@@ -355,8 +357,7 @@ export const ProvidersSection: React.FC = () => {
                 value={draft.badge}
                 onChange={(e) => setDraft((d) => ({ ...d, badge: e.target.value.toUpperCase() }))}
                 placeholder="SH / NI"
-                className="h-8 w-full rounded-xl border px-3 text-[12px] uppercase outline-none"
-                style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
+                className="md-input uppercase"
               />
             </label>
 
@@ -377,22 +378,15 @@ export const ProvidersSection: React.FC = () => {
             </label>
           </div>
 
-          <div className="divide-y border-y" style={{ borderColor: "var(--border)" }}>
+          <div className="divide-y" style={{ borderColor: "var(--border)" }}>
             <RowField label="設定隔離模式">
-              <div
-                className="inline-flex rounded-full border p-0.5 text-[11.5px]"
-                style={{ background: "var(--muted)", borderColor: "var(--border)" }}
-              >
+              <div className="md-segmented">
                 {(["shared", "isolated"] as const).map((cm) => (
                   <button
                     key={cm}
                     type="button"
+                    aria-pressed={draft.configMode === cm}
                     onClick={() => setDraft((d) => ({ ...d, configMode: cm }))}
-                    className="rounded-full px-3 py-1 font-medium"
-                    style={{
-                      background: draft.configMode === cm ? "var(--surface-raised)" : "transparent",
-                      color: draft.configMode === cm ? "var(--text)" : "var(--text-muted)",
-                    }}
                   >
                     {cm === "shared" ? "共用" : "隔離"}
                   </button>
@@ -408,7 +402,7 @@ export const ProvidersSection: React.FC = () => {
             </RowField>
           </div>
 
-          <div className="space-y-2.5 text-[12px]">
+          <div className="space-y-3 text-[12px]">
             <label className="block space-y-1">
               <span style={{ color: "var(--text-muted)" }}>設定資料夾</span>
               <input
@@ -416,8 +410,7 @@ export const ProvidersSection: React.FC = () => {
                 value={draft.configDir}
                 onChange={(e) => setDraft((d) => ({ ...d, configDir: e.target.value }))}
                 placeholder="預設使用 ~/.claude、~/.codex 或專屬隔離目錄"
-                className="h-8 w-full rounded-xl border px-3 text-[11.5px] outline-none"
-                style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
+                className="md-input"
               />
             </label>
             <label className="block space-y-1">
@@ -427,8 +420,7 @@ export const ProvidersSection: React.FC = () => {
                 value={draft.accountDir}
                 onChange={(e) => setDraft((d) => ({ ...d, accountDir: e.target.value }))}
                 placeholder="第二帳號獨立目錄"
-                className="h-8 w-full rounded-xl border px-3 text-[11.5px] outline-none"
-                style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
+                className="md-input"
               />
             </label>
             <div className="fields">
@@ -439,8 +431,7 @@ export const ProvidersSection: React.FC = () => {
                   value={draft.command}
                   onChange={(e) => setDraft((d) => ({ ...d, command: e.target.value }))}
                   placeholder="留空使用託管 ACP 執行環境"
-                  className="h-8 w-full rounded-xl border px-3 text-[11.5px] outline-none"
-                  style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
+                  className="md-input"
                 />
               </label>
               <label className="space-y-1">
@@ -450,8 +441,7 @@ export const ProvidersSection: React.FC = () => {
                   value={draft.launchArgs}
                   onChange={(e) => setDraft((d) => ({ ...d, launchArgs: e.target.value }))}
                   placeholder="以空白分隔"
-                  className="h-8 w-full rounded-xl border px-3 text-[11.5px] outline-none"
-                  style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
+                  className="md-input"
                 />
               </label>
             </div>
@@ -462,26 +452,25 @@ export const ProvidersSection: React.FC = () => {
                 value={draft.defaultModel}
                 onChange={(e) => setDraft((d) => ({ ...d, defaultModel: e.target.value }))}
                 placeholder="由服務供應商決定"
-                className="h-8 w-full rounded-xl border px-3 text-[11.5px] outline-none"
-                style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
+                className="md-input"
               />
             </label>
 
             {/* 環境變數 */}
-            <div className="space-y-1.5 pt-1">
+            <div className="space-y-2 pt-1">
               <div className="flex items-center justify-between">
                 <span style={{ color: "var(--text-muted)" }}>環境變數</span>
                 <button
                   type="button"
                   onClick={() => setDraft((d) => ({ ...d, env: [...d.env, { key: "", value: "" }] }))}
-                  className="text-[11.5px] hover:underline"
-                  style={{ color: "var(--accent)" }}
+                  className="md-btn md-btn-sm md-btn-tonal"
                 >
-                  ＋ 新增變數
+                  <Plus className="h-3 w-3" />
+                  新增變數
                 </button>
               </div>
               {draft.env.map((pair, idx) => (
-                <div key={idx} className="flex items-center gap-1.5">
+                <div key={idx} className="flex items-center gap-2">
                   <input
                     type="text"
                     value={pair.key}
@@ -492,8 +481,7 @@ export const ProvidersSection: React.FC = () => {
                       }))
                     }
                     placeholder="名稱"
-                    className="h-7 w-2/5 rounded-lg border px-2 text-[11.5px] outline-none"
-                    style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
+                    className="md-input w-2/5"
                   />
                   <input
                     type="text"
@@ -505,13 +493,12 @@ export const ProvidersSection: React.FC = () => {
                       }))
                     }
                     placeholder="數值"
-                    className="h-7 flex-1 rounded-lg border px-2 text-[11.5px] outline-none"
-                    style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
+                    className="md-input flex-1"
                   />
                   <button
                     type="button"
                     onClick={() => setDraft((d) => ({ ...d, env: d.env.filter((_, i) => i !== idx) }))}
-                    className="rounded p-1 opacity-60 hover:opacity-100"
+                    className="md-btn md-btn-sm md-btn-icon"
                     aria-label="移除環境變數"
                   >
                     <X className="h-3.5 w-3.5" />
@@ -527,8 +514,7 @@ export const ProvidersSection: React.FC = () => {
                 type="button"
                 data-slot="button"
                 onClick={() => void handleDelete(selectedId)}
-                className="inline-flex h-8 items-center gap-1 rounded-full px-3 text-[12px] font-medium hover:bg-black/5 dark:hover:bg-white/5"
-                style={{ color: "var(--error)" }}
+                className="md-btn md-btn-danger"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 刪除實例
@@ -542,9 +528,9 @@ export const ProvidersSection: React.FC = () => {
               data-slot="button"
               disabled={saving}
               onClick={() => void handleSave()}
-              className="h-8 rounded-full px-4 text-[12.5px] font-medium text-white disabled:opacity-50"
-              style={{ background: "var(--accent)" }}
+              className="md-btn md-btn-filled"
             >
+              {saving && <Md3eLoader size={13} />}
               {saving ? "儲存中…" : selectedId === "new" ? "新增實例" : "儲存變更"}
             </button>
           </div>
@@ -552,64 +538,56 @@ export const ProvidersSection: React.FC = () => {
       </div>
 
       {/* ACP 執行環境 updater section */}
-      <div className="space-y-2.5 pt-2">
-        <h3 className="text-[14px] font-semibold">ACP 執行環境</h3>
-        <div className="space-y-2">
-          {runtimes.length === 0 ? (
-            <div
-              className="rounded-2xl border px-4 py-6 text-center text-[12.5px]"
-              style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}
-            >
-              尚未取得 ACP 執行環境資訊
-            </div>
-          ) : (
-            runtimes.map((rt) => {
+      <div className="space-y-3 pt-1">
+        <h3 className="!m-0 text-[16px] font-semibold">ACP 執行環境</h3>
+        {runtimes.length === 0 ? (
+          <div className="md-empty">尚未取得 ACP 執行環境資訊</div>
+        ) : (
+          <div className="md-group">
+            {runtimes.map((rt) => {
               const busy = Boolean(runtimeBusy[rt.driver]) || rt.status === "updating";
               const hasUpdate = Boolean(rt.latestVersion) && rt.installedVersion !== rt.latestVersion;
+              const statusTone =
+                busy
+                  ? "accent"
+                  : rt.status === "installed"
+                    ? "success"
+                    : rt.status === "error"
+                      ? "error"
+                      : "muted";
+              const statusLabel = busy
+                ? "更新中"
+                : ({ missing: "未安裝", installed: "已安裝", updating: "更新中", error: "錯誤" }[rt.status]);
+
               return (
-                <div
-                  key={rt.driver}
-                  className="space-y-2.5 rounded-2xl border p-4"
-                  style={{ background: "var(--surface)", borderColor: "var(--border)" }}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2.5">
-                      <DriverIcon driver={rt.driver} size={18} />
-                      <div>
-                        <div className="flex items-center gap-2 text-[13px] font-medium">
+                <div key={rt.driver} className="space-y-3 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <DriverIcon driver={rt.driver} size={20} />
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2 text-[14px] font-medium">
                           <span>{rt.label}</span>
-                          <span
-                            className="rounded-full px-2 py-0.5 text-[10.5px] font-medium"
-                            style={{
-                              background:
-                                rt.status === "installed"
-                                  ? "rgba(22, 163, 74, 0.14)"
-                                  : rt.status === "error"
-                                    ? "rgba(220, 38, 38, 0.14)"
-                                    : "var(--muted)",
-                              color:
-                                rt.status === "installed"
-                                  ? "var(--success)"
-                                  : rt.status === "error"
-                                    ? "var(--error)"
-                                    : "var(--text-muted)",
-                            }}
-                          >
-                            {
-                              { missing: "未安裝", installed: "已安裝", updating: "更新中", error: "錯誤" }[
-                                rt.status
-                              ]
-                            }
+                          <span className="md-status" data-tone={statusTone}>
+                            {busy ? (
+                              <Md3eLoader size={12} />
+                            ) : rt.status === "installed" ? (
+                              <CircleCheck size={12} />
+                            ) : rt.status === "error" ? (
+                              <CircleAlert size={12} />
+                            ) : (
+                              <CircleDashed size={12} />
+                            )}
+                            {statusLabel}
                           </span>
                         </div>
-                        <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                        <div className="text-[12px]" style={{ color: "var(--text-muted)" }}>
                           {rt.packageName} · 已安裝 {rt.installedVersion ?? "無"} / 最新{" "}
                           {rt.latestVersion ?? "?"}
                         </div>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-2">
                       <button
                         type="button"
                         data-slot="button"
@@ -617,23 +595,18 @@ export const ProvidersSection: React.FC = () => {
                         title="檢查更新"
                         aria-label="檢查更新"
                         onClick={() => void handleRuntimeAction(rt.driver, "check")}
-                        className="inline-flex h-7 w-7 items-center justify-center rounded-full border hover:bg-black/5 disabled:opacity-50 dark:hover:bg-white/5"
-                        style={{ borderColor: "var(--border)" }}
+                        className="md-btn md-btn-sm md-btn-icon"
                       >
-                        <RefreshCw className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} />
+                        {busy ? <Md3eLoader size={14} /> : <RefreshCw className="h-3.5 w-3.5" />}
                       </button>
                       {rt.driver !== "antigravity" && (
                         <button
                           type="button"
                           disabled={busy}
                           onClick={() => void handleRuntimeAction(rt.driver, "update")}
-                          className="inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[11.5px] font-medium disabled:opacity-50"
-                          style={{
-                            background: hasUpdate ? "var(--accent)" : "var(--secondary)",
-                            color: hasUpdate ? "var(--accent-foreground)" : "var(--text)",
-                          }}
+                          className={`md-btn md-btn-sm ${hasUpdate || !rt.installedVersion ? "md-btn-filled" : "md-btn-tonal"}`}
                         >
-                          <Download className="h-3 w-3" />
+                          {busy ? <Md3eLoader size={12} /> : <Download className="h-3.5 w-3.5" />}
                           {rt.installedVersion ? "更新" : "安裝"}
                         </button>
                       )}
@@ -641,35 +614,33 @@ export const ProvidersSection: React.FC = () => {
                   </div>
 
                   {rt.error && (
-                    <div className="text-[11.5px]" style={{ color: "var(--error)" }}>
+                    <div className="text-[12px]" style={{ color: "var(--error)" }}>
                       {rt.error}
                     </div>
                   )}
 
-                  <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center">
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                     <input
                       type="text"
                       value={customPaths[rt.driver] ?? ""}
                       onChange={(e) => setCustomPaths((prev) => ({ ...prev, [rt.driver]: e.target.value }))}
                       placeholder={rt.binaryPath || "自訂執行檔路徑（留空使用預設託管路徑）"}
-                      className="h-7 flex-1 rounded-lg border px-2.5 text-[11px] outline-none"
-                      style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
+                      className="md-input flex-1"
                     />
                     <button
                       type="button"
                       data-slot="button"
                       onClick={() => void handleSaveCustomPath(rt.driver)}
-                      className="h-7 shrink-0 rounded-full border px-3 text-[11.5px] font-medium hover:bg-black/5 dark:hover:bg-white/5"
-                      style={{ borderColor: "var(--border)" }}
+                      className="md-btn md-btn-sm md-btn-tonal shrink-0"
                     >
                       套用路徑
                     </button>
                   </div>
                 </div>
               );
-            })
-          )}
-        </div>
+            })}
+          </div>
+        )}
       </div>
     </div>
   );

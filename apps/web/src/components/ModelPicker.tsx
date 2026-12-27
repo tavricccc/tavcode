@@ -27,6 +27,7 @@ import { useIsMobile } from "../lib/useIsMobile";
 import { usePresence } from "../lib/usePresence";
 import { BottomSheet } from "./BottomSheet";
 import { MdSelect } from "./MdSelect";
+import { Md3eLoader } from "./Md3eLoader";
 export function ModelPicker({
   providerInstanceId,
   model,
@@ -140,7 +141,7 @@ export function ModelPicker({
                     disabled={!!busy}
                     onClick={() => void load(rail)}
                   >
-                    <RefreshCw className={busy ? "animate-spin" : ""} />
+                    {busy ? <Md3eLoader size={15} /> : <RefreshCw />}
                   </button>
                 )}
                 <div className="ml-auto flex items-center gap-1.5">
@@ -248,11 +249,13 @@ export function ModelPicker({
                   );
                 })}
                 {!rows.length && (
-                  <p className="empty">
-                    {busy
-                      ? "讀取模型中…"
-                      : error || (query ? "查無模型" : rail ? "尚未取得模型" : "尚未收藏模型")}
-                  </p>
+                  <div className="empty">
+                    {busy ? (
+                      <Md3eLoader size={18} contained label="讀取模型中…" />
+                    ) : (
+                      error || (query ? "查無模型" : rail ? "尚未取得模型" : "尚未收藏模型")
+                    )}
+                  </div>
                 )}
               </div>
             </div>
@@ -327,11 +330,13 @@ export function ModelPicker({
                 </div>
               ))}
               {!rows.length && (
-                <p className="empty">
-                  {busy
-                    ? "讀取模型中…"
-                    : error || (query ? "查無模型" : rail ? "尚未取得模型" : "尚未收藏模型")}
-                </p>
+                <div className="empty">
+                  {busy ? (
+                    <Md3eLoader size={18} contained label="讀取模型中…" />
+                  ) : (
+                    error || (query ? "查無模型" : rail ? "尚未取得模型" : "尚未收藏模型")
+                  )}
+                </div>
               )}
             </section>
             <section className="levels">
@@ -364,7 +369,7 @@ export function ModelPicker({
                   disabled={!!busy}
                   onClick={() => void load(rail)}
                 >
-                  <RefreshCw className={busy ? "animate-spin" : ""} />
+                  {busy ? <Md3eLoader size={14} /> : <RefreshCw />}
                 </button>
               )}
               {!!selected?.thinkingLevels?.length && (

@@ -284,14 +284,9 @@ export const Composer: React.FC<ComposerProps> = ({
           {mentionRange && mentionMatches.length > 0 && (
             <div
               data-slot="popover-popup"
-              className="absolute bottom-full left-2 right-2 z-40 mb-2 max-h-60 overflow-y-auto rounded-2xl border p-1.5 shadow-xl"
-              style={{
-                background: "var(--surface-overlay)",
-                borderColor: "var(--border)",
-                color: "var(--text)",
-              }}
+              className="popup absolute bottom-full left-2 right-2 z-40 mb-2 max-h-60 overflow-y-auto"
             >
-              <div className="px-2 py-1 text-[10.5px] font-medium" style={{ color: "var(--text-muted)" }}>
+              <div className="px-2.5 py-1 text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>
                 引用對話（Enter 插入）
               </div>
               {mentionMatches.map((t, idx) => (
@@ -303,7 +298,7 @@ export const Composer: React.FC<ComposerProps> = ({
                     e.preventDefault();
                     insertMention(t.id);
                   }}
-                  className="flex cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-[12.5px]"
+                  className="flex cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-[12.5px] transition-colors"
                   style={{
                     background: idx === mentionIdx ? "var(--accent-surface)" : "transparent",
                     color: idx === mentionIdx ? "var(--accent-surface-foreground)" : "var(--text)",
@@ -313,7 +308,7 @@ export const Composer: React.FC<ComposerProps> = ({
                     <ProviderBadgeIcon driver={t.providerDriver} badge={t.providerBadge} size={13} />
                     <span className="truncate font-medium">{t.title || t.id}</span>
                   </div>
-                  <span className="shrink-0 text-[10.5px] opacity-70">{t.id}</span>
+                  <span className="shrink-0 text-[11px] opacity-70">{t.id}</span>
                 </div>
               ))}
             </div>
@@ -326,27 +321,27 @@ export const Composer: React.FC<ComposerProps> = ({
               {attachments.map((att, idx) => (
                 <div
                   key={`${att.name}-${idx}`}
-                  className="relative flex items-center gap-2 overflow-hidden rounded-xl border p-1 pr-2.5"
-                  style={{ background: "var(--surface)", borderColor: "var(--border)" }}
+                  className="relative flex items-center gap-2 overflow-hidden rounded-2xl p-1.5 pr-2.5"
+                  style={{ background: "var(--muted)" }}
                 >
                   {att.mimeType.startsWith("image/") ? (
                     <button type="button" className="cursor-zoom-in" aria-label={`預覽 ${att.name}`}
                       onClick={() => openZoom(att.dataUrl, att.name)}>
-                      <img src={att.dataUrl} alt={att.name} className="h-9 w-9 rounded-lg object-cover" />
+                      <img src={att.dataUrl} alt={att.name} className="h-9 w-9 rounded-xl object-cover" />
                     </button>
                   ) : (
                     <div
-                      className="flex h-9 w-9 items-center justify-center rounded-lg text-[10px] font-bold uppercase"
-                      style={{ background: "var(--muted)", color: "var(--text-muted)" }}
+                      className="flex h-9 w-9 items-center justify-center rounded-xl text-[10px] font-bold uppercase"
+                      style={{ background: "var(--canvas)", color: "var(--text-muted)" }}
                     >
                       {att.name.split(".").pop()?.slice(0, 4) || "FILE"}
                     </div>
                   )}
-                  <span className="max-w-[120px] truncate text-[11.5px]">{att.name}</span>
+                  <span className="max-w-[120px] truncate text-[12px]">{att.name}</span>
                   <button
                     type="button"
                     onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
-                    className="rounded-full p-0.5 hover:bg-black/10 dark:hover:bg-white/10"
+                    className="rounded-full p-1 hover:bg-black/10 dark:hover:bg-white/10"
                     aria-label="移除附件"
                   >
                     <X className="h-3 w-3" />
@@ -410,29 +405,18 @@ export const Composer: React.FC<ComposerProps> = ({
               </button>
 
               {isRunning && text && (
-                <div
-                  className="ml-1 inline-flex rounded-full border p-0.5 text-[11px]"
-                  style={{ borderColor: "var(--border)", background: "var(--muted)" }}
-                >
+                <div className="md-segmented ml-1">
                   <button
                     type="button"
+                    aria-pressed={sendMode === "steer"}
                     onClick={() => setSendMode("steer")}
-                    className="rounded-full px-2 py-0.5 font-medium transition-colors"
-                    style={{
-                      background: sendMode === "steer" ? "var(--surface-raised)" : "transparent",
-                      color: sendMode === "steer" ? "var(--text)" : "var(--text-muted)",
-                    }}
                   >
                     即時引導
                   </button>
                   <button
                     type="button"
+                    aria-pressed={sendMode === "queue"}
                     onClick={() => setSendMode("queue")}
-                    className="rounded-full px-2 py-0.5 font-medium transition-colors"
-                    style={{
-                      background: sendMode === "queue" ? "var(--surface-raised)" : "transparent",
-                      color: sendMode === "queue" ? "var(--text)" : "var(--text-muted)",
-                    }}
                   >
                     排隊
                   </button>

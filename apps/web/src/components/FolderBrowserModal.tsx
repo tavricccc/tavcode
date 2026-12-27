@@ -5,6 +5,7 @@ import { useIsMobile } from "../lib/useIsMobile";
 import { usePresence } from "../lib/usePresence";
 import { appActions, useAppStore } from "../store/useAppStore";
 import { BottomSheet } from "./BottomSheet";
+import { Md3eLoader } from "./Md3eLoader";
 
 interface FolderBrowserModalProps {
   open?: boolean;
@@ -144,7 +145,9 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
 
       <div className="folder-list">
         {loading && !data ? (
-          <p className="empty">讀取資料夾中…</p>
+          <div className="empty">
+            <Md3eLoader size={20} contained label="讀取資料夾中…" />
+          </div>
         ) : error ? (
           <p className="empty minus">{error}</p>
         ) : !data?.entries.length ? (
@@ -211,7 +214,7 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
             title="重新整理"
             onClick={() => void browse(data?.dir || manualPath || undefined)}
           >
-            <RefreshCw className={loading ? "animate-spin" : ""} />
+            {loading ? <Md3eLoader size={15} /> : <RefreshCw />}
           </button>
         }
         footer={footerContent}
@@ -248,7 +251,7 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
             title="重新整理"
             onClick={() => void browse(data?.dir || manualPath || undefined)}
           >
-            <RefreshCw className={loading ? "animate-spin" : ""} />
+            {loading ? <Md3eLoader size={14} /> : <RefreshCw />}
           </button>
           <button type="button" title="關閉" onClick={onClose}>
             <X />

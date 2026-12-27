@@ -1,12 +1,13 @@
 import { confirmAction } from "./confirmAction";
 import type { PairingBundle } from "@tavcode/shared";
-import { Copy, Globe, Server, Trash2 } from "lucide-react";
+import { CircleCheck, CircleDashed, Copy, Globe, Server, Trash2 } from "lucide-react";
 import React, { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { copyText } from "../lib/format";
 import { appActions, useAppStore } from "../store/useAppStore";
 
 import { QrCodeSvg } from "./SettingsControls";
+import { Md3eLoader } from "./Md3eLoader";
 export const EnvironmentsSection: React.FC = () => {
   const { localEnvironment, peers, settings } = useAppStore();
   const [tunnelToken, setTunnelToken] = useState("");
@@ -84,29 +85,24 @@ export const EnvironmentsSection: React.FC = () => {
     : "";
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       {/* Local machine */}
-      <div
-        className="space-y-1.5 rounded-2xl border p-4 text-[12.5px]"
-        style={{ background: "var(--surface)", borderColor: "var(--border)" }}
-      >
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2 font-semibold">
+      <div className="md-card space-y-2 text-[13px]">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 font-semibold">
             <Server className="h-4 w-4 opacity-70" />
             <span>{localEnvironment?.name || settings.environmentName}</span>
-            <span
-              className="rounded-full px-2 py-0.5 text-[10.5px]"
-              style={{ background: "rgba(22, 163, 74, 0.14)", color: "var(--success)" }}
-            >
+            <span className="md-status" data-tone="success">
+              <CircleCheck size={12} />
               本機
             </span>
           </div>
-          <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+          <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
             {localEnvironment?.version ? `v${localEnvironment.version}` : ""}
           </span>
         </div>
         {localEnvironment?.urls?.length ? (
-          <div className="space-y-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
+          <div className="space-y-0.5 text-[12px]" style={{ color: "var(--text-muted)" }}>
             {localEnvironment.urls.map((u) => (
               <div key={u}>{u}</div>
             ))}
@@ -115,25 +111,23 @@ export const EnvironmentsSection: React.FC = () => {
       </div>
 
       {/* Cloudflare Tunnel */}
-      <div
-        className="space-y-3 rounded-2xl border p-4 text-[12.5px]"
-        style={{ background: "var(--surface)", borderColor: "var(--border)" }}
-      >
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2 font-semibold">
+      <div className="md-card space-y-3.5 text-[13px]">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 font-semibold">
             <Globe className="h-4 w-4 opacity-70" />
             <span>Cloudflare Tunnel</span>
           </div>
           <span
-            className="text-[11px]"
-            style={{ color: localEnvironment?.tunnelRunning ? "var(--success)" : "var(--text-muted)" }}
+            className="md-status"
+            data-tone={localEnvironment?.tunnelRunning ? "success" : "muted"}
           >
+            {localEnvironment?.tunnelRunning ? <CircleCheck size={12} /> : <CircleDashed size={12} />}
             {localEnvironment?.tunnelRunning ? "運行中" : "未啟動"}
           </span>
         </div>
 
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-          <label className="space-y-1 text-[12px]">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <label className="space-y-1.5 text-[12px]">
             <span style={{ color: "var(--text-muted)" }}>
               Tunnel Token {settings.hasTunnelToken ? "(已設定，留空保留)" : ""}
             </span>
@@ -142,19 +136,17 @@ export const EnvironmentsSection: React.FC = () => {
               value={tunnelToken}
               onChange={(e) => setTunnelToken(e.target.value)}
               placeholder="貼上 cloudflared token"
-              className="h-8 w-full rounded-xl border px-3 text-[11.5px] outline-none"
-              style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
+              className="md-input"
             />
           </label>
-          <label className="space-y-1 text-[12px]">
+          <label className="space-y-1.5 text-[12px]">
             <span style={{ color: "var(--text-muted)" }}>主機名稱</span>
             <input
               type="text"
               value={tunnelHostname}
               onChange={(e) => setTunnelHostname(e.target.value)}
               placeholder="tavcode.example.com"
-              className="h-8 w-full rounded-xl border px-3 text-[11.5px] outline-none"
-              style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
+              className="md-input"
             />
           </label>
         </div>
@@ -165,44 +157,47 @@ export const EnvironmentsSection: React.FC = () => {
             data-slot="button"
             disabled={tunnelBusy}
             onClick={() => void handleRestartTunnel()}
-            className="h-8 rounded-full px-4 text-[12px] font-medium text-white disabled:opacity-50"
-            style={{ background: "var(--accent)" }}
+            className="md-btn md-btn-filled"
           >
+            {tunnelBusy && <Md3eLoader size={13} />}
             {tunnelBusy ? "啟動中…" : "啟動 / 重啟 Tunnel"}
           </button>
         </div>
       </div>
 
-      <label className="block text-xs">
-        獨立 PWA 網址（選填，僅限自己部署的 HTTPS 網站）
-        <input type="url" className="mt-1 w-full rounded-xl border p-2" value={pwaOrigin}
-          placeholder="https://app.example.com"
-          onChange={(e) => {
-            setPwaOrigin(e.target.value);
-            localStorage.setItem("pwaOrigin", e.target.value);
-          }} />
-      </label>
+      <div className="md-card">
+        <label className="block space-y-1.5 text-[12.5px]">
+          <span className="font-medium">獨立 PWA 網址（選填，僅限自己部署的 HTTPS 網站）</span>
+          <input
+            type="url"
+            className="md-input"
+            value={pwaOrigin}
+            placeholder="https://app.example.com"
+            onChange={(e) => {
+              setPwaOrigin(e.target.value);
+              localStorage.setItem("pwaOrigin", e.target.value);
+            }}
+          />
+        </label>
+      </div>
+
       {/* Pairing & QR */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        <div
-          className="space-y-3 rounded-2xl border p-4 text-[12.5px]"
-          style={{ background: "var(--surface)", borderColor: "var(--border)" }}
-        >
-          <div className="flex items-center justify-between">
+        <div className="md-card space-y-3 text-[13px]">
+          <div className="flex items-center justify-between gap-2">
             <span className="font-semibold">配對碼 / QR Code</span>
             <button
               type="button"
               data-slot="button"
               onClick={() => void handleGeneratePair()}
-              className="h-7 rounded-full border px-3 text-[11.5px] font-medium hover:bg-black/5 dark:hover:bg-white/5"
-              style={{ borderColor: "var(--border)" }}
+              className="md-btn md-btn-sm md-btn-tonal"
             >
               產生配對碼
             </button>
           </div>
 
           {pairing ? (
-            <div className="flex flex-col items-center gap-2.5 pt-1">
+            <div className="flex flex-col items-center gap-3 pt-1">
               {qrPayload && (!pwaOrigin || /^https:\/\/[\w.-]+(:\d+)?\/?$/.test(pwaOrigin))
                 ? <QrCodeSvg value={qrPayload} size={148} />
                 : <span>請確認連線網址</span>}
@@ -213,51 +208,44 @@ export const EnvironmentsSection: React.FC = () => {
                     if (ok) appActions.toast("已複製配對碼", "success");
                   });
                 }}
-                className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[13px] font-semibold"
-                style={{ borderColor: "var(--border)" }}
+                className="md-btn md-btn-tonal tabular-nums font-semibold tracking-wider"
               >
                 {pairing.pairingCode}
-                <Copy className="h-3.5 w-3.5 opacity-60" />
+                <Copy className="h-3.5 w-3.5 opacity-70" />
               </button>
-              <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+              <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
                 有效期限：{new Date(pairing.expiresAt).toLocaleTimeString("zh-TW")}
               </div>
             </div>
           ) : (
-            <div className="py-6 text-center text-[12px]" style={{ color: "var(--text-muted)" }}>
+            <div className="py-6 text-center text-[12.5px]" style={{ color: "var(--text-muted)" }}>
               產生一次性配對碼以連結筆電或手機 PWA
             </div>
           )}
         </div>
 
-        <div
-          className="space-y-2.5 rounded-2xl border p-4 text-[12.5px]"
-          style={{ background: "var(--surface)", borderColor: "var(--border)" }}
-        >
+        <div className="md-card space-y-3 text-[13px]">
           <div className="font-semibold">連結遠端機器</div>
           <input
             type="text"
             value={pairUrl}
             onChange={(e) => setPairUrl(e.target.value)}
             placeholder="網址（例如 https://pc.example.com 或 http://192.168.1.10:4380）"
-            className="h-8 w-full rounded-xl border px-3 text-[11.5px] outline-none"
-            style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
+            className="md-input"
           />
           <input
             type="text"
             value={pairCode}
             onChange={(e) => setPairCode(e.target.value)}
             placeholder="配對碼"
-            className="h-8 w-full rounded-xl border px-3 text-[12px] outline-none"
-            style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
+            className="md-input"
           />
           <input
             type="text"
             value={pairName}
             onChange={(e) => setPairName(e.target.value)}
             placeholder="顯示名稱（選填）"
-            className="h-8 w-full rounded-xl border px-3 text-[12px] outline-none"
-            style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
+            className="md-input"
           />
           <div className="flex justify-end pt-1">
             <button
@@ -265,9 +253,9 @@ export const EnvironmentsSection: React.FC = () => {
               data-slot="button"
               disabled={linkBusy}
               onClick={() => void handleLinkPeer()}
-              className="h-8 rounded-full border px-4 text-[12px] font-medium hover:bg-black/5 disabled:opacity-50 dark:hover:bg-white/5"
-              style={{ borderColor: "var(--border)" }}
+              className="md-btn md-btn-filled"
             >
+              {linkBusy && <Md3eLoader size={13} />}
               {linkBusy ? "連結中…" : "連結"}
             </button>
           </div>
@@ -275,60 +263,67 @@ export const EnvironmentsSection: React.FC = () => {
       </div>
 
       {/* Peer list */}
-      <div className="space-y-2">
-        <div className="text-[13px] font-semibold">已配對裝置</div>
+      <div className="space-y-3">
+        <h3 className="!m-0 text-[15px] font-semibold">已配對裝置</h3>
         {peers.filter((p) => !p.isLocal).length === 0 ? (
-          <div
-            className="rounded-2xl border px-4 py-6 text-center text-[12px]"
-            style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}
-          >
-            尚未配對其他裝置
-          </div>
+          <div className="md-empty">尚未配對其他裝置</div>
         ) : (
-          peers
-            .filter((p) => !p.isLocal)
-            .map((peer) => (
-              <div
-                key={peer.id}
-                className="flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-[12.5px]"
-                style={{ background: "var(--surface)", borderColor: "var(--border)" }}
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 font-medium">
-                    <span
-                      className="h-2 w-2 rounded-full"
-                      style={{
-                        background:
-                          peer.status === "online"
-                            ? "var(--success)"
-                            : peer.status === "connecting"
-                              ? "var(--warning)"
-                              : "var(--text-muted)",
-                      }}
-                    />
-                    <span className="truncate">{peer.name}</span>
-                  </div>
-                  <div className="truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
-                    {peer.activeUrl || peer.urls[0] || "離線"}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    if ((await confirmAction("移除「" + peer.name + "」？", "移除")))
-                      void api
-                        .deletePeer(peer.id)
-                        .then(() => appActions.refreshPeers())
-                        .catch((e) => appActions.toast(String(e), "error"));
-                  }}
-                  className="rounded-full p-1.5 hover:bg-black/5 dark:hover:bg-white/10"
-                  style={{ color: "var(--error)" }}
-                  title="移除裝置"
+          <div className="md-group">
+            {peers
+              .filter((p) => !p.isLocal)
+              .map((peer) => (
+                <div
+                  key={peer.id}
+                  className="flex items-center justify-between gap-3 px-4 py-3.5 text-[13px]"
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            ))
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-2 font-medium">
+                      <span className="truncate">{peer.name}</span>
+                      <span
+                        className="md-status"
+                        data-tone={
+                          peer.status === "online"
+                            ? "success"
+                            : peer.status === "connecting"
+                              ? "accent"
+                              : "muted"
+                        }
+                      >
+                        {peer.status === "connecting" ? (
+                          <Md3eLoader size={11} />
+                        ) : peer.status === "online" ? (
+                          <CircleCheck size={12} />
+                        ) : (
+                          <CircleDashed size={12} />
+                        )}
+                        {peer.status === "online"
+                          ? "線上"
+                          : peer.status === "connecting"
+                            ? "連線中"
+                            : "離線"}
+                      </span>
+                    </div>
+                    <div className="truncate text-[12px]" style={{ color: "var(--text-muted)" }}>
+                      {peer.activeUrl || peer.urls[0] || "離線"}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if ((await confirmAction("移除「" + peer.name + "」？", "移除")))
+                        void api
+                          .deletePeer(peer.id)
+                          .then(() => appActions.refreshPeers())
+                          .catch((e) => appActions.toast(String(e), "error"));
+                    }}
+                    className="md-btn md-btn-sm md-btn-icon md-btn-danger"
+                    title="移除裝置"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+          </div>
         )}
       </div>
     </div>

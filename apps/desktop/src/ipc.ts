@@ -347,7 +347,7 @@ export function registerIpcHandlers(ctx: IpcHandlerContext): void {
     const safeTitle = characters.length > 22 ? characters.slice(0, 21).join("") + "…" : characters.join("") || "tavcode";
     const safeBody = typeof body === "string" ? body : "";
     const notification = new Notification({
-      icon: ctx.notificationIcon,
+      ...(process.platform === "win32" ? {} : { icon: ctx.notificationIcon }),
       title: safeTitle,
       body: safeBody,
     });

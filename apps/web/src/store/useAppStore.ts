@@ -380,6 +380,29 @@ function getPeerBaseUrl(environmentId: string | undefined): string | undefined {
   return peer.activeUrl.replace(/\/$/, "");
 }
 
+function latestReplyPreview(threadId: string, maxChars = 48): string {
+  const events = state.eventsByThread[threadId];
+  if (!events?.length) return "";
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const e = events[i];
+    if (e.kind !== "assistant_message" && e.kind !== "assistant_delta") continue;
+    const raw = String(e.payload.content ?? e.payload.text ?? "");
+    const clean = raw
+      .replace(/```[\s\S]*?```/g, " [程式碼] ")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      .replace(/^#{1,6}\s+/gm, "")
+      .replace(/[*_~>]+/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!clean) continue;
+    const chars = Array.from(clean);
+    return chars.length > maxChars ? chars.slice(0, maxChars).join("") + "…" : clean;
+  }
+  return "";
+}
+
 function handleWsMessage(msg: WsServerMessage, sourceEnvId?: string) {
   switch (msg.type) {
     case "hello":
@@ -403,7 +426,7 @@ function handleWsMessage(msg: WsServerMessage, sourceEnvId?: string) {
                 : t.status === "idle" &&
                     previous.status === "running" &&
                     !state.settings.onlyNotifyWhenNeedsYou
-                  ? "已完成"
+                  ? latestReplyPreview(t.id) || "已完成"
                   : "";
           if (status) void window.tavcodeDesktop?.showNotification(t.title, status);
         }
