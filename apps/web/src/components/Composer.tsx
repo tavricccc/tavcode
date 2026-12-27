@@ -231,7 +231,7 @@ export const Composer: React.FC<ComposerProps> = ({
                     <ProviderBadgeIcon driver={t.providerDriver} badge={t.providerBadge} size={13} />
                     <span className="truncate font-medium">{t.title || t.id}</span>
                   </div>
-                  <span className="shrink-0 font-mono text-[10.5px] opacity-70">{t.id}</span>
+                  <span className="shrink-0 text-[10.5px] opacity-70">{t.id}</span>
                 </div>
               ))}
             </div>

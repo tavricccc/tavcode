@@ -329,7 +329,7 @@ export const ProvidersSection: React.FC = () => {
                 value={draft.name}
                 onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))}
                 placeholder="例如 shared, nice, codex-work"
-                className="h-8 w-full rounded-xl border px-3 font-mono text-[12px] outline-none"
+                className="h-8 w-full rounded-xl border px-3 text-[12px] outline-none"
                 style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
               />
             </label>
@@ -354,7 +354,7 @@ export const ProvidersSection: React.FC = () => {
                 value={draft.badge}
                 onChange={(e) => setDraft((d) => ({ ...d, badge: e.target.value.toUpperCase() }))}
                 placeholder="SH / NI"
-                className="h-8 w-full rounded-xl border px-3 font-mono text-[12px] uppercase outline-none"
+                className="h-8 w-full rounded-xl border px-3 text-[12px] uppercase outline-none"
                 style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
               />
             </label>
@@ -415,7 +415,7 @@ export const ProvidersSection: React.FC = () => {
                 value={draft.configDir}
                 onChange={(e) => setDraft((d) => ({ ...d, configDir: e.target.value }))}
                 placeholder="預設使用 ~/.claude、~/.codex 或專屬隔離目錄"
-                className="h-8 w-full rounded-xl border px-3 font-mono text-[11.5px] outline-none"
+                className="h-8 w-full rounded-xl border px-3 text-[11.5px] outline-none"
                 style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
               />
             </label>
@@ -426,7 +426,7 @@ export const ProvidersSection: React.FC = () => {
                 value={draft.accountDir}
                 onChange={(e) => setDraft((d) => ({ ...d, accountDir: e.target.value }))}
                 placeholder="第二帳號獨立目錄"
-                className="h-8 w-full rounded-xl border px-3 font-mono text-[11.5px] outline-none"
+                className="h-8 w-full rounded-xl border px-3 text-[11.5px] outline-none"
                 style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
               />
             </label>
@@ -438,7 +438,7 @@ export const ProvidersSection: React.FC = () => {
                   value={draft.command}
                   onChange={(e) => setDraft((d) => ({ ...d, command: e.target.value }))}
                   placeholder="留空使用託管 ACP 執行環境"
-                  className="h-8 w-full rounded-xl border px-3 font-mono text-[11.5px] outline-none"
+                  className="h-8 w-full rounded-xl border px-3 text-[11.5px] outline-none"
                   style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
                 />
               </label>
@@ -449,7 +449,7 @@ export const ProvidersSection: React.FC = () => {
                   value={draft.launchArgs}
                   onChange={(e) => setDraft((d) => ({ ...d, launchArgs: e.target.value }))}
                   placeholder="以空白分隔"
-                  className="h-8 w-full rounded-xl border px-3 font-mono text-[11.5px] outline-none"
+                  className="h-8 w-full rounded-xl border px-3 text-[11.5px] outline-none"
                   style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
                 />
               </label>
@@ -461,7 +461,7 @@ export const ProvidersSection: React.FC = () => {
                 value={draft.defaultModel}
                 onChange={(e) => setDraft((d) => ({ ...d, defaultModel: e.target.value }))}
                 placeholder="由服務供應商決定"
-                className="h-8 w-full rounded-xl border px-3 font-mono text-[11.5px] outline-none"
+                className="h-8 w-full rounded-xl border px-3 text-[11.5px] outline-none"
                 style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
               />
             </label>
@@ -491,7 +491,7 @@ export const ProvidersSection: React.FC = () => {
                       }))
                     }
                     placeholder="名稱"
-                    className="h-7 w-2/5 rounded-lg border px-2 font-mono text-[11.5px] outline-none"
+                    className="h-7 w-2/5 rounded-lg border px-2 text-[11.5px] outline-none"
                     style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
                   />
                   <input
@@ -504,7 +504,7 @@ export const ProvidersSection: React.FC = () => {
                       }))
                     }
                     placeholder="數值"
-                    className="h-7 flex-1 rounded-lg border px-2 font-mono text-[11.5px] outline-none"
+                    className="h-7 flex-1 rounded-lg border px-2 text-[11.5px] outline-none"
                     style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
                   />
                   <button
@@ -601,7 +601,7 @@ export const ProvidersSection: React.FC = () => {
                             }
                           </span>
                         </div>
-                        <div className="font-mono text-[11px]" style={{ color: "var(--text-muted)" }}>
+                        <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
                           {rt.packageName} · 已安裝 {rt.installedVersion ?? "無"} / 最新{" "}
                           {rt.latestVersion ?? "?"}
                         </div>
@@ -651,7 +651,7 @@ export const ProvidersSection: React.FC = () => {
                       value={customPaths[rt.driver] ?? ""}
                       onChange={(e) => setCustomPaths((prev) => ({ ...prev, [rt.driver]: e.target.value }))}
                       placeholder={rt.binaryPath || "自訂執行檔路徑（留空使用預設託管路徑）"}
-                      className="h-7 flex-1 rounded-lg border px-2.5 font-mono text-[11px] outline-none"
+                      className="h-7 flex-1 rounded-lg border px-2.5 text-[11px] outline-none"
                       style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
                     />
                     <button

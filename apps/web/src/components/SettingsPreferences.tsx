@@ -230,7 +230,7 @@ export const AppearanceSection: React.FC = () => {
                         className="inline-block h-2 w-2 rounded-full"
                         style={{ background: lightAccent }}
                       />
-                      <span className="truncate font-mono">{item.id}</span>
+                      <span className="truncate">{item.id}</span>
                     </div>
                   </div>
                 </div>

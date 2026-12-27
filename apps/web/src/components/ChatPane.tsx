@@ -290,7 +290,7 @@ export function ChatPane({
                             <Folder className="shrink-0 opacity-70" />
                             <div className="min-w-0 flex-1">
                               <div className="truncate font-medium">{p.name}</div>
-                              <div className="truncate font-mono text-[11.5px] opacity-60">{p.path}</div>
+                              <div className="truncate text-[11.5px] opacity-60">{p.path}</div>
                             </div>
                             {selected && <Check className="ml-auto shrink-0" />}
                           </button>

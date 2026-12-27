@@ -163,7 +163,7 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
 
   const footerContent = (
     <div className="folder-footer">
-      <span className="truncate font-mono text-[12px]" style={{ color: "var(--text-muted)" }}>
+      <span className="truncate text-[12px]" style={{ color: "var(--text-muted)" }}>
         {data?.dir || manualPath || "尚未選擇"}
       </span>
       {!isMobile && (

@@ -114,7 +114,7 @@ export const ProcessesSection: React.FC = () => {
                         : "執行中"}
                   </span>
                 </div>
-                <div className="truncate font-mono text-[11px]" style={{ color: "var(--text-muted)" }}>
+                <div className="truncate text-[11px] tabular-nums" style={{ color: "var(--text-muted)" }}>
                   PID {proc.pid} · {proc.commandLine}
                 </div>
                 <div

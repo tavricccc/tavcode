@@ -318,7 +318,6 @@ body,
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-family: var(--font-mono);
   font-size: 0.85em;
   line-height: 1.2;
   padding: 1px 6px;

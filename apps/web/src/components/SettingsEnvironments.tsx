@@ -100,12 +100,12 @@ export const EnvironmentsSection: React.FC = () => {
               本機
             </span>
           </div>
-          <span className="font-mono text-[11px]" style={{ color: "var(--text-muted)" }}>
+          <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
             {localEnvironment?.version ? `v${localEnvironment.version}` : ""}
           </span>
         </div>
         {localEnvironment?.urls?.length ? (
-          <div className="space-y-0.5 font-mono text-[11px]" style={{ color: "var(--text-muted)" }}>
+          <div className="space-y-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
             {localEnvironment.urls.map((u) => (
               <div key={u}>{u}</div>
             ))}
@@ -141,7 +141,7 @@ export const EnvironmentsSection: React.FC = () => {
               value={tunnelToken}
               onChange={(e) => setTunnelToken(e.target.value)}
               placeholder="貼上 cloudflared token"
-              className="h-8 w-full rounded-xl border px-3 font-mono text-[11.5px] outline-none"
+              className="h-8 w-full rounded-xl border px-3 text-[11.5px] outline-none"
               style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
             />
           </label>
@@ -152,7 +152,7 @@ export const EnvironmentsSection: React.FC = () => {
               value={tunnelHostname}
               onChange={(e) => setTunnelHostname(e.target.value)}
               placeholder="tavcode.example.com"
-              className="h-8 w-full rounded-xl border px-3 font-mono text-[11.5px] outline-none"
+              className="h-8 w-full rounded-xl border px-3 text-[11.5px] outline-none"
               style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
             />
           </label>
@@ -201,7 +201,7 @@ export const EnvironmentsSection: React.FC = () => {
                     if (ok) appActions.toast("已複製配對碼", "success");
                   });
                 }}
-                className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-mono text-[13px] font-semibold"
+                className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[13px] font-semibold"
                 style={{ borderColor: "var(--border)" }}
               >
                 {pairing.pairingCode}
@@ -228,7 +228,7 @@ export const EnvironmentsSection: React.FC = () => {
             value={pairUrl}
             onChange={(e) => setPairUrl(e.target.value)}
             placeholder="網址（例如 https://pc.example.com 或 http://192.168.1.10:4380）"
-            className="h-8 w-full rounded-xl border px-3 font-mono text-[11.5px] outline-none"
+            className="h-8 w-full rounded-xl border px-3 text-[11.5px] outline-none"
             style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
           />
           <input
@@ -236,7 +236,7 @@ export const EnvironmentsSection: React.FC = () => {
             value={pairCode}
             onChange={(e) => setPairCode(e.target.value)}
             placeholder="配對碼"
-            className="h-8 w-full rounded-xl border px-3 font-mono text-[12px] outline-none"
+            className="h-8 w-full rounded-xl border px-3 text-[12px] outline-none"
             style={{ background: "var(--surface-raised)", borderColor: "var(--border)" }}
           />
           <input
@@ -296,7 +296,7 @@ export const EnvironmentsSection: React.FC = () => {
                     />
                     <span className="truncate">{peer.name}</span>
                   </div>
-                  <div className="truncate font-mono text-[11px]" style={{ color: "var(--text-muted)" }}>
+                  <div className="truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
                     {peer.activeUrl || peer.urls[0] || "離線"}
                   </div>
                 </div>

@@ -114,7 +114,7 @@ export function App() {
             value={pairCode}
             onChange={(e) => setPairCode(e.target.value.toUpperCase())}
             placeholder="輸入配對碼"
-            className="h-10 w-full rounded-full px-4 text-center font-mono text-[15px] tracking-widest"
+            className="h-10 w-full rounded-full px-4 text-center text-[15px] tracking-widest tabular-nums"
             style={{ background: "var(--canvas)", color: "var(--text)" }}
           />
           {pairError && <p className="minus text-center text-[12px]">{pairError}</p>}

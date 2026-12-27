@@ -152,7 +152,7 @@ const DiffSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
             {files.length} 個檔案
           </span>
           {(totalAdded > 0 || totalRemoved > 0) && (
-            <span className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums">
+            <span className="inline-flex items-center gap-1 text-[11px] tabular-nums">
               <span style={{ color: "var(--success)" }}>+{formatCompactCount(totalAdded)}</span>
               <span style={{ color: "var(--error)" }}>-{formatCompactCount(totalRemoved)}</span>
             </span>
@@ -212,7 +212,7 @@ const DiffSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
                     </span>
                     <span className="truncate text-[12px]">{f.path}</span>
                   </div>
-                  <span className="shrink-0 space-x-1.5 font-mono text-[11px] tabular-nums">
+                  <span className="shrink-0 space-x-1.5 text-[11px] tabular-nums">
                     <span style={{ color: "var(--success)" }}>+{f.added}</span>
                     <span style={{ color: "var(--error)" }}>-{f.removed}</span>
                   </span>
@@ -380,7 +380,7 @@ const FilesSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
             className="flex h-8 shrink-0 items-center justify-between border-b px-3 text-[11px]"
             style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}
           >
-            <span className="truncate font-mono">{selectedPath}</span>
+            <span className="truncate">{selectedPath}</span>
             <span>{fileLanguageHint(selectedPath)}</span>
           </div>
         )}
