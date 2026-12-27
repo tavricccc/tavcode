@@ -59,3 +59,16 @@
 - The built-in light theme is the first-run default. An explicit selection under 設定 → 外觀 persists. Theme CSS can decorate the composer using the hooks above.
 - In the model picker, choose an instance to discover its models. Ctrl+1 through Ctrl+9 select the visible results. POST /api/instances/:id/models opens a short-lived ACP session with an optional cwd and sends no prompt. Model and effort choices come from ACP configOptions or the older models response.
 - The dashboard displays remaining quota. Codex uses app-server and Antigravity uses agy usage --json. Claude auth status alone does not report quota. Missing limits are left blank.
+- Tool calls, thoughts and work summaries omit clocks. Message times and automatic retry countdowns remain visible. Expand a limit or error card to read the details.
+
+## Session and sync behavior
+
+- Each thread shares one startup queue. Stopping a turn also cancels its pending approvals and secret requests. After a daemon restart, interrupted turns are marked stopped and the saved ACP session ID is retained for the next prompt.
+- The composer sends `expectedSelection` to prevent an older tab from silently overriding provider, model or access changes. If the selection changed, the draft stays editable. Changing providers pauses an existing quota retry.
+- ACP model, mode and effort controls read grouped choices and live config updates. Adapters without session loading start a new context with a visible notice. The client advertises neither filesystem nor terminal delegation.
+- A WebSocket is ready after `hello`. The web client subscribes to open threads with `afterSeq`. On a gap over 1,000 events, the daemon requests `thread_resync` and the client reads 500 events per HTTP page before resubscribing. Reconnects to older daemons use HTTP catch-up directly.
+- The service worker caches the public app shell and reuses unchanged assets. Conversation history and API responses stay out of that cache.
+
+## Verification
+
+Run `npm run build`, `npm run typecheck` and `npm test` from the repository root. Tests cover both daemon and web logic. The session race tests use local ACP fixtures.
