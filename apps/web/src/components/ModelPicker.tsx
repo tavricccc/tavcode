@@ -6,6 +6,7 @@ import { appActions, useAppStore } from "../store/useAppStore";
 import { ProviderBadgeIcon } from "./ProviderIcons";
 
 interface ModelPickerProps {
+  environmentId?: string;
   providerInstanceId: string;
   model: string;
   thinkingLevel: ThinkingLevel;
@@ -29,6 +30,7 @@ import { BottomSheet } from "./BottomSheet";
 import { MdSelect } from "./MdSelect";
 import { Md3eLoader } from "./Md3eLoader";
 export function ModelPicker({
+  environmentId,
   providerInstanceId,
   model,
   thinkingLevel,
@@ -36,7 +38,15 @@ export function ModelPicker({
   onChange,
 }: ModelPickerProps) {
   const isMobile = useIsMobile();
-  const { instances, favoriteModels, newThreadCwd } = useAppStore();
+  const { instances: localInstances, instancesByEnv, localEnvironment, peers, favoriteModels, newThreadCwd } = useAppStore();
+  const isLocalEnv = !environmentId || environmentId === localEnvironment?.id;
+  const instances = isLocalEnv ? localInstances : (instancesByEnv[environmentId] ?? []);
+  const targetPeer = isLocalEnv ? null : peers.find((p) => p.id === environmentId) ?? null;
+  const targetBaseUrl = isLocalEnv
+    ? undefined
+    : targetPeer?.status === "online" && targetPeer.activeUrl
+      ? targetPeer.activeUrl.replace(/\/$/, "")
+      : "offline://device";
   const [open, setOpen] = useState(false),
     [rail, setRail] = useState(""),
     [query, search] = useState(""),
@@ -64,12 +74,17 @@ export function ModelPicker({
     });
     if (!m.thinkingLevels?.length) setOpen(false);
   };
+  const hasEnvFavorites = providers.some((i) => (i.models ?? []).some((m) => favoriteModels.includes(i.id + ":" + m.id)));
+  useEffect(() => {
+    setRail("");
+    setError("");
+  }, [environmentId]);
   const load = async (id: string) => {
     setBusy(id);
     setError("");
     try {
-      await api.discoverModels(id, newThreadCwd);
-      await appActions.refreshInstances();
+      await api.discoverModels(id, newThreadCwd, targetBaseUrl);
+      await appActions.refreshInstances(environmentId);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -113,7 +128,7 @@ export function ModelPicker({
         title="選擇模型"
         className="trigger"
         onClick={() => {
-          if (!open) switchRail(favoriteModels.length ? "" : providerInstanceId);
+          if (!open) switchRail(hasEnvFavorites ? "" : (providerInstanceId || providers[0]?.id || ""));
           setOpen(!open);
         }}
       >

@@ -405,16 +405,12 @@ const MobileUsagePage: React.FC = () => {
               })}
 
               {accounts
-                .filter((a) => !a.windows.length)
+                .filter((a) => !a.windows.length && a.reason !== "not_signed_in" && a.reason !== "cli_missing")
                 .map((a) => (
                   <p key={a.environmentId + a.providerInstanceId} className="m-usage-empty">
                     {a.displayName}
                     {envFilter === "all" && envOptions.length > 1 ? ` (${a.environmentName})` : ""} ·{" "}
-                    {a.reason === "not_signed_in"
-                      ? "尚未登入"
-                      : a.reason === "cli_missing"
-                        ? "找不到 CLI"
-                        : a.message || "尚無額度資料"}
+                    {a.message || "尚無額度資料"}
                   </p>
                 ))}
             </section>

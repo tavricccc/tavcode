@@ -68,6 +68,7 @@ interface StoreState {
   peers: EnvironmentPeer[];
   settings: AppSettings;
   instances: ProviderInstance[];
+  instancesByEnv: Record<string, ProviderInstance[]>;
   runtimes: AcpRuntimeInfo[];
   projects: Project[];
   threads: Thread[];
@@ -194,6 +195,7 @@ let state: StoreState = {
     activeThemeId: initialThemeId,
   },
   instances: [],
+  instancesByEnv: {},
   runtimes: [],
   projects: [],
   threads: [],
@@ -453,8 +455,21 @@ function handleWsMessage(msg: WsServerMessage, sourceEnvId?: string) {
       break;
     case "instances_updated":
       if (!sourceEnvId) {
-        setState({ instances: msg.instances });
-        ensureDraftSelection(msg.instances);
+        const localId = state.localEnvironment?.id;
+        setState({
+          instances: msg.instances,
+          ...(localId ? { instancesByEnv: { ...state.instancesByEnv, [localId]: msg.instances } } : {}),
+        });
+        if (!state.draftEnvironment || state.draftEnvironment === localId) {
+          ensureDraftSelection(msg.instances);
+        }
+      } else {
+        setState({
+          instancesByEnv: { ...state.instancesByEnv, [sourceEnvId]: msg.instances },
+        });
+        if (state.draftEnvironment === sourceEnvId) {
+          ensureDraftSelection(msg.instances);
+        }
       }
       break;
     case "runtimes_updated":
@@ -576,11 +591,15 @@ async function syncPeerConnections(peers: EnvironmentPeer[]) {
       ];
 
       setState({
+        instancesByEnv: { ...state.instancesByEnv, [peer.id]: remote.instances ?? [] },
         projects: [...state.projects.filter((p) => p.environmentId !== peer.id), ...(remote.projects ?? [])],
         threads: mergedThreads,
         usage: mergedUsage,
         processes: mergedProcesses,
       });
+      if (state.draftEnvironment === peer.id && remote.instances?.length) {
+        ensureDraftSelection(remote.instances);
+      }
     } catch {
       if (generation !== peerGeneration) return;
       activeRemoteIds.delete(peer.id);
@@ -949,12 +968,23 @@ export const appActions = {
   },
 
   setNewThreadCwd(cwd: string, draftEnvironment = state.draftEnvironment) {
+    const envChanged = draftEnvironment !== state.draftEnvironment;
     setState({ newThreadCwd: cwd, draftEnvironment });
     localStorage.setItem("draftEnvironment", draftEnvironment);
     try {
       localStorage.setItem(LAST_CWD_KEY, cwd);
     } catch {
       // ignore
+    }
+    if (envChanged) {
+      const localId = state.localEnvironment?.id;
+      const targetInstances =
+        !draftEnvironment || draftEnvironment === localId
+          ? state.instances
+          : (state.instancesByEnv[draftEnvironment] ?? []);
+      if (targetInstances.length) {
+        ensureDraftSelection(targetInstances);
+      }
     }
   },
 
@@ -1008,12 +1038,18 @@ export const appActions = {
       if (baseUrl) {
         const remote = await api.bootstrap(baseUrl);
         if (remote.environment.id !== params.environmentId) throw new Error("執行裝置不符");
-        const local = state.instances.find((i) => i.id === providerInstanceId);
-        const matches = remote.instances.filter((i) => i.enabled && i.driver === local?.driver);
-        const match = matches.find((i) => i.id === providerInstanceId) ??
-          matches.find((i) => i.name === local?.name) ?? (matches.length === 1 ? matches[0] : undefined);
-        if (!match) throw new Error("目標電腦沒有相符的服務供應商");
-        providerInstanceId = match.id;
+        setState({ instancesByEnv: { ...state.instancesByEnv, [remote.environment.id]: remote.instances } });
+        const directMatch = remote.instances.find((i) => i.enabled && i.id === providerInstanceId);
+        if (directMatch) {
+          providerInstanceId = directMatch.id;
+        } else {
+          const local = state.instances.find((i) => i.id === providerInstanceId);
+          const matches = remote.instances.filter((i) => i.enabled && i.driver === local?.driver);
+          const match =
+            matches.find((i) => i.name === local?.name) ?? (matches.length === 1 ? matches[0] : undefined);
+          if (!match) throw new Error("目標電腦沒有相符的服務供應商");
+          providerInstanceId = match.id;
+        }
       }
       appActions.setNewThreadCwd(cwd, params.environmentId);
       const thread = await api.createThread(
@@ -1298,11 +1334,27 @@ export const appActions = {
     await appActions.init();
   },
 
-  async refreshInstances() {
+  async refreshInstances(environmentId?: string) {
     try {
+      const localId = state.localEnvironment?.id;
+      if (environmentId && environmentId !== localId) {
+        const baseUrl = getPeerBaseUrl(environmentId);
+        if (!baseUrl || baseUrl === "offline://device") return;
+        const remoteInstances = await api.listInstances(baseUrl);
+        setState({ instancesByEnv: { ...state.instancesByEnv, [environmentId]: remoteInstances } });
+        if (state.draftEnvironment === environmentId) {
+          ensureDraftSelection(remoteInstances);
+        }
+        return;
+      }
       const instances = await api.listInstances();
-      setState({ instances });
-      ensureDraftSelection(instances);
+      setState({
+        instances,
+        ...(localId ? { instancesByEnv: { ...state.instancesByEnv, [localId]: instances } } : {}),
+      });
+      if (!state.draftEnvironment || state.draftEnvironment === localId) {
+        ensureDraftSelection(instances);
+      }
     } catch {
       // ignore
     }

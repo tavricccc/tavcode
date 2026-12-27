@@ -871,7 +871,28 @@
   gap: 6px;
   padding: 0 6px 0 8px;
   color: var(--text-muted);
-  max-width: 180px;
+  max-width: 220px;
+  min-width: 0;
+  flex-shrink: 1;
+}
+.cwd-env > svg {
+  flex-shrink: 0;
+}
+.cwd-env .md-select {
+  min-width: 0;
+  max-width: 100%;
+  flex: 1 1 auto;
+}
+.cwd-env .md-select-trigger {
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 6px;
+}
+.cwd-env .md-select-trigger > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .cwd-picker {
   position: relative;

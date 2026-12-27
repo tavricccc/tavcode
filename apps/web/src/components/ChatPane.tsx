@@ -112,6 +112,7 @@ export function Reply({ thread: t, compact = false }: { thread: Thread; compact?
     <Composer
       key={t.id}
       draftId={t.id}
+      environmentId={t.environmentId}
       compact={compact}
       isRunning={running}
       onStop={() => void act.stopThread(t.id)}
@@ -358,6 +359,7 @@ export function ChatPane({
           {error && <p className="minus mb-2 text-center text-[13px]">{error}</p>}
           <Composer
             {...draftSelection}
+            environmentId={effectiveEnvId || undefined}
             onModelChange={act.setDraftSelection}
             onSubmit={async ({ content, attachments }) =>
               Boolean(

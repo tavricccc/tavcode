@@ -108,6 +108,10 @@ export const UsageModal: React.FC<{ exiting?: boolean }> = ({ exiting = false })
               const windows = accounts.flatMap((a) =>
                 a.windows.map((w) => ({ ...w, account: a, remaining: 100 - w.usedPercent })),
               );
+              const visibleErrors = accounts.filter(
+                (a) => !a.windows.length && a.reason !== "not_signed_in" && a.reason !== "cli_missing",
+              );
+              if (!windows.length && !visibleErrors.length) return null;
               const labels = Array.from(new Set(windows.map((w) => w.label)));
               return (
                 <div key={driver}>
@@ -167,7 +171,7 @@ export const UsageModal: React.FC<{ exiting?: boolean }> = ({ exiting = false })
                     );
                   })}
                   {accounts
-                    .filter((a) => !a.windows.length)
+                    .filter((a) => !a.windows.length && a.reason !== "not_signed_in" && a.reason !== "cli_missing")
                     .map((a) => (
                       <p
                         key={a.environmentId + a.providerInstanceId}
@@ -176,11 +180,7 @@ export const UsageModal: React.FC<{ exiting?: boolean }> = ({ exiting = false })
                       >
                         {a.displayName}
                         {envFilter === "all" && envOptions.length > 1 ? ` (${a.environmentName})` : ""} ·{" "}
-                        {a.reason === "not_signed_in"
-                          ? "尚未登入"
-                          : a.reason === "cli_missing"
-                            ? "找不到 CLI"
-                            : a.message || "尚無額度資料"}
+                        {a.message || "尚無額度資料"}
                       </p>
                     ))}
                 </div>

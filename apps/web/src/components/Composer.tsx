@@ -54,6 +54,7 @@ function saveDraftAttachments(draftId: string, list: ComposerAttachment[]) {
 
 interface ComposerProps {
   draftId?: string;
+  environmentId?: string;
   placeholder?: string;
   isRunning?: boolean;
   onStop?: () => void;
@@ -79,6 +80,7 @@ interface ComposerProps {
 
 export const Composer: React.FC<ComposerProps> = ({
   draftId = "new",
+  environmentId,
   placeholder = "輸入訊息，/ 開啟指令，@ 引用對話",
   isRunning = false,
   onStop,
@@ -469,6 +471,7 @@ export const Composer: React.FC<ComposerProps> = ({
             <div data-chat-composer-actions="right" className="flex items-center gap-1.5">
               {!hideModelPicker && (
                 <ModelPicker
+                  environmentId={environmentId}
                   providerInstanceId={providerInstanceId}
                   model={model}
                   thinkingLevel={thinkingLevel}

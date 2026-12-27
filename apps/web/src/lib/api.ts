@@ -101,7 +101,11 @@ export const api = {
   bootstrap: (baseUrl?: string) => requestJson<BootstrapSnapshot>("/api/bootstrap", { baseUrl }),
 
   // Instances
-  discoverModels:(id:string,cwd:string)=>requestJson<NonNullable<ProviderInstance["models"]>>(`/api/instances/${encodeURIComponent(id)}/models`,{method:"POST",body:JSON.stringify({cwd})}),
+  discoverModels: (id: string, cwd: string, baseUrl?: string) =>
+    requestJson<NonNullable<ProviderInstance["models"]>>(
+      `/api/instances/${encodeURIComponent(id)}/models`,
+      { method: "POST", body: JSON.stringify({ cwd }), baseUrl },
+    ),
   listInstances: (baseUrl?: string) => requestJson<ProviderInstance[]>("/api/instances", { baseUrl }),
   createInstance: (input: CreateInstanceInput, baseUrl?: string) =>
     requestJson<ProviderInstance>("/api/instances", {
