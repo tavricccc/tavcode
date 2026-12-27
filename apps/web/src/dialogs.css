@@ -1,15 +1,18 @@
-.turn-stop, .turn-limit summary {
+.turn-notice, .turn-limit summary {
   display: flex;
   align-items: center;
   gap: 6px;
   font-size: 12px;
   font-weight: 500;
 }
-.turn-stop {
-  margin: 16px 0;
+.turn-notice {
+  margin: 12px 0;
+  width: 100%;
   color: var(--text-muted);
 }
-.turn-stop::after {
+.turn-notice svg { flex: none; }
+.turn-notice + .turn-notice { margin-top: -4px; }
+.turn-notice::after {
   content: "";
   flex: 1;
   margin-left: 6px;
@@ -22,6 +25,8 @@
   background: color-mix(in srgb, var(--warning) 10%, transparent);
 }
 .turn-limit summary { cursor: pointer; color: var(--warning); }
+.turn-error { background: color-mix(in srgb, var(--error) 8%, transparent); }
+.turn-error summary { color: var(--error); }
 .turn-limit summary::after { content: "＋"; margin-left: auto; }
 .turn-limit[open] summary::after { content: "−"; }
 .turn-limit p { margin: 6px 0 0 21px; font-size: 12px; overflow-wrap: anywhere; }

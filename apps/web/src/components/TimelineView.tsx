@@ -2,6 +2,10 @@ import type { ThreadEvent } from "@tavcode/shared";
 import {
   AlertCircle,
   ArrowDown,
+  Archive,
+  ArchiveRestore,
+  Bot,
+  Info,
   CircleStop,
   Gauge,
   Brain,
@@ -736,13 +740,16 @@ const Message = React.memo(function Message({
           resolvedStatus={secretStatusById.get(String(e.payload.requestId ?? e.id))}
         />
       );
-    case "context_compacted":
+    case "context_compacted": {
+      const before = p.beforeTokens ?? p.before;
+      const after = p.afterTokens ?? p.after;
       return (
-        <div className="waiting">
-          <Minimize2 />
-          已壓縮上下文 {String(p.beforeTokens ?? p.before ?? "")} → {String(p.afterTokens ?? p.after ?? "")}
+        <div className="turn-notice">
+          <Minimize2 size={14} />
+          已壓縮上下文 {before != null && after != null && String(before) + " → " + String(after)}
         </div>
       );
+    }
     case "error":
     case "system_notice": {
       const turnLimit = p.reason === "max_tokens" || p.reason === "max_turn_requests";
@@ -752,14 +759,22 @@ const Message = React.memo(function Message({
           <p>{turnLimit ? (p.reason === "max_tokens" ? "輸出長度已達上限" : "本回合請求次數已達上限") : text}</p>
         </details>;
       }
-      return e.kind === "error" ? <p className="minus break-words">{text}</p> : <p>{text}</p>;
+      if (e.kind === "error") return (
+        <details className="turn-limit turn-error">
+          <summary><AlertCircle size={15} />執行失敗</summary>
+          <p>{text}</p>
+        </details>
+      );
+      const Icon = text.includes("已結案") ? Archive : text.includes("重新開啟") ? ArchiveRestore : Info;
+      return <div className="turn-notice"><Icon size={14} />{text}</div>;
     }
     case "status_change":
-      return p.status === "stopped" ? <div className="turn-stop"><CircleStop size={14} />已停止</div> : null;
+      return p.status === "stopped" ? <div className="turn-notice"><CircleStop size={14} />已停止</div> : null;
     case "subagent_spawned":
     case "subagent_completed":
       return (
-        <button className="waiting" onClick={() => appActions.openSurface("subagents")}>
+        <button className="turn-notice" onClick={() => appActions.openSurface("subagents")}>
+          <Bot size={14} />
           子代理 · {String(p.title)}{" "}
           {e.kind === "subagent_completed" ? (p.outcome === "error" ? "失敗" : "已完成") : ""}
         </button>
