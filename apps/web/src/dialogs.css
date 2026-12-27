@@ -638,7 +638,8 @@
 }
 @media (hover: hover) and (pointer: fine) {
   .settings > nav button:hover,
-  .dialog header button:hover {
+  .dialog header > button:hover,
+  .dialog header .md-select-trigger:hover {
     background: var(--hover);
     color: var(--text);
   }
@@ -658,20 +659,20 @@
   border-bottom: 1px solid var(--border);
   padding: 0 15px 0 20px;
   min-height: 48px;
-  gap: 12px;
+  gap: 10px;
   font-weight: 500;
 }
-.dialog header button:first-of-type {
+.dialog header > button:first-of-type {
   margin-left: auto;
 }
-.dialog header button {
+.dialog header > button {
   height: 30px;
   width: 30px;
   border-radius: 50%;
   display: grid;
   place-items: center;
 }
-.dialog header span {
+.dialog header > span {
   color: var(--text-muted);
 }
 .dialog section {
