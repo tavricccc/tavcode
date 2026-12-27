@@ -79,7 +79,9 @@ export function ModelPicker({
   useEffect(() => {
     if (!open) return;
     function click(e: PointerEvent) {
-      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+      const target = e.target as Element | null;
+      if (target?.closest?.(".md-select-menu")) return;
+      if (!ref.current?.contains(target)) setOpen(false);
     }
     function key(e: KeyboardEvent) {
       if (e.key === "Escape") {

@@ -1,5 +1,6 @@
 import { Check, ChevronDown } from "lucide-react";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 export interface MdSelectOption {
   value: string;
@@ -28,13 +29,50 @@ export const MdSelect: React.FC<MdSelectProps> = ({
   align = "right",
 }) => {
   const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<React.CSSProperties>({});
   const wrapRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const active = options.find((o) => o.value === value) ?? options[0];
+
+  useLayoutEffect(() => {
+    if (!open || !wrapRef.current) return;
+    const update = () => {
+      const rect = wrapRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const minW = Math.max(152, rect.width);
+      const next: React.CSSProperties = {
+        position: "fixed",
+        minWidth: minW,
+        zIndex: 120,
+      };
+      if (placement === "top") {
+        next.bottom = Math.max(8, window.innerHeight - rect.top + 6);
+      } else {
+        next.top = Math.min(window.innerHeight - 60, rect.bottom + 6);
+      }
+      if (align === "left") {
+        next.left = Math.max(8, Math.min(rect.left, window.innerWidth - minW - 8));
+      } else {
+        next.right = Math.max(8, Math.min(window.innerWidth - rect.right, window.innerWidth - minW - 8));
+      }
+      setPos(next);
+    };
+    update();
+    window.addEventListener("resize", update);
+    window.addEventListener("scroll", update, true);
+    return () => {
+      window.removeEventListener("resize", update);
+      window.removeEventListener("scroll", update, true);
+    };
+  }, [open, placement, align]);
 
   useEffect(() => {
     if (!open) return;
     const onPointer = (e: PointerEvent) => {
-      if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
+      const target = e.target as Node;
+      if (!wrapRef.current?.contains(target) && !menuRef.current?.contains(target)) {
+        setOpen(false);
+      }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -65,34 +103,38 @@ export const MdSelect: React.FC<MdSelectProps> = ({
         <ChevronDown className={open ? "rotate-180" : ""} />
       </button>
 
-      {open && (
-        <div
-          role="listbox"
-          aria-label={ariaLabel}
-          data-slot="popover-popup"
-          className={`popup md-select-menu md-select-${placement} md-select-${align}`}
-        >
-          {options.map((opt) => {
-            const selected = opt.value === value;
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                role="option"
-                aria-selected={selected}
-                aria-pressed={selected}
-                onClick={() => {
-                  onChange(opt.value);
-                  setOpen(false);
-                }}
-              >
-                <span className="truncate">{opt.label}</span>
-                {selected && <Check className="ml-auto" />}
-              </button>
-            );
-          })}
-        </div>
-      )}
+      {open &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="listbox"
+            aria-label={ariaLabel}
+            data-slot="popover-popup"
+            className="popup md-select-menu"
+            style={pos}
+          >
+            {options.map((opt) => {
+              const selected = opt.value === value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  aria-pressed={selected}
+                  onClick={() => {
+                    onChange(opt.value);
+                    setOpen(false);
+                  }}
+                >
+                  <span className="truncate">{opt.label}</span>
+                  {selected && <Check className="ml-auto" />}
+                </button>
+              );
+            })}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 };
