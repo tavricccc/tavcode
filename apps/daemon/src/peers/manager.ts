@@ -66,8 +66,29 @@ export class PeerManager {
 
   deletePeer(id: string): boolean {
     const deleted = this.store.deletePeer(id);
-    if (deleted) this.notify();
+    if (deleted) {
+      this.store.setKv("access:" + id, "");
+      this.notify();
+    }
     return deleted;
+  }
+
+  issueAccess(id: string): string {
+    const key = "access:" + id;
+    const token = this.store.getKv(key, "") || crypto.randomBytes(32).toString("base64url");
+    this.store.setKv(key, token);
+    return token;
+  }
+
+  acceptPeer(peer: { id: string; name: string; urls: string[]; token: string }) {
+    if (!/^env_[a-z0-9]+$/i.test(peer.id) || peer.id === this.store.getEnvironmentId() ||
+        !peer.token || !Array.isArray(peer.urls)) throw new Error("Invalid peer");
+    const urls = peer.urls.filter((url) => /^https?:\/\/[^/?#@]+$/i.test(url) && !url.includes("127.0.0.1"));
+    this.store.upsertPeer({
+      id: peer.id, name: peer.name, token: peer.token, urls, isLocal: false,
+      status: "offline", activeUrl: null, version: DAEMON_VERSION, lastSeenAt: new Date().toISOString(),
+    });
+    this.notify();
   }
 
   createPairingBundle(ttlMs = 5 * 60 * 1000): PairingBundle {
@@ -165,11 +186,21 @@ export class PeerManager {
         environmentId: data.environmentId,
         environmentName: data.environmentName,
         token: data.token,
-        urls: Array.from(new Set([url, ...(data.urls ?? []), ...cleanUrls])),
+        urls: Array.from(new Set([url, ...(data.urls ?? []).filter((u) => !u.includes("127.0.0.1"))])),
         version: data.version ?? "unknown",
       };
     });
 
+    const local = this.getLocalEnvironment();
+    if (winner.environmentId === local.id) throw new Error("不能連結自己");
+    const response = await fetch(winner.url + "/api/peers/confirm", {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(8000),
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + winner.token },
+      body: JSON.stringify({ id: local.id, name: local.name, urls: local.urls,
+        token: this.issueAccess(winner.environmentId) }),
+    });
+    if (!response.ok) throw new Error("雙向配對失敗，請確認兩台版本並重新產生配對碼");
+    const { token } = await response.json() as { token: string };
     const stored = this.store.upsertPeer({
       id: winner.environmentId,
       name: input.name || winner.environmentName,
@@ -179,7 +210,7 @@ export class PeerManager {
       status: "online",
       version: winner.version,
       lastSeenAt: new Date().toISOString(),
-      token: winner.token,
+      token,
     });
     this.notify();
     return this.stripToken(stored);

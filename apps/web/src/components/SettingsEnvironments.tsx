@@ -75,12 +75,12 @@ export const EnvironmentsSection: React.FC = () => {
     }
   };
 
-  const qrPayload = pairing
-    ? settings.tunnelHostname
-      ? `https://${settings.tunnelHostname}/?pair=${encodeURIComponent(pairing.pairingCode)}`
-      : pairing.urls?.[0]
-        ? `${pairing.urls[0].replace(/\/$/, "")}/?pair=${encodeURIComponent(pairing.pairingCode)}`
-        : JSON.stringify(pairing)
+  const [pwaOrigin, setPwaOrigin] = useState(() => localStorage.getItem("pwaOrigin") || "");
+  const host = pairing?.urls.find((url) => url.startsWith("https://")) ||
+    pairing?.urls.find((url) => !url.includes("127.0.0.1"));
+  const appOrigin = pwaOrigin.trim().replace(/\/+$/, "") || host;
+  const qrPayload = host && pairing && appOrigin
+    ? appOrigin + "/#" + new URLSearchParams({ host, pair: pairing.pairingCode })
     : "";
 
   return (
@@ -173,6 +173,15 @@ export const EnvironmentsSection: React.FC = () => {
         </div>
       </div>
 
+      <label className="block text-xs">
+        獨立 PWA 網址（選填，僅限自己部署的 HTTPS 網站）
+        <input type="url" className="mt-1 w-full rounded-xl border p-2" value={pwaOrigin}
+          placeholder="https://app.example.com"
+          onChange={(e) => {
+            setPwaOrigin(e.target.value);
+            localStorage.setItem("pwaOrigin", e.target.value);
+          }} />
+      </label>
       {/* Pairing & QR */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <div
@@ -194,7 +203,9 @@ export const EnvironmentsSection: React.FC = () => {
 
           {pairing ? (
             <div className="flex flex-col items-center gap-2.5 pt-1">
-              <QrCodeSvg value={qrPayload} size={148} />
+              {qrPayload && (!pwaOrigin || /^https:\/\/[\w.-]+(:\d+)?\/?$/.test(pwaOrigin))
+                ? <QrCodeSvg value={qrPayload} size={148} />
+                : <span>請確認連線網址</span>}
               <button
                 type="button"
                 onClick={() => {

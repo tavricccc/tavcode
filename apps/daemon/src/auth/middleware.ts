@@ -65,16 +65,29 @@ export function extractAuthToken(req: IncomingMessage): string | null {
   return null;
 }
 
+export function clientGrant(token: string, id: string) {
+  return crypto.createHmac("sha256", token).update("tavcode-client:" + id).digest("base64url");
+}
+
+export function acceptsToken(store: DaemonStore, token: string) {
+  if (timingSafeMatch(token, store.getRemoteAuthToken())) return true;
+  const id = store.getEnvironmentId();
+  return store.listPeers().some((p) => {
+    const key = store.getKv("access:" + p.id, "");
+    return key && (timingSafeMatch(token, key) || timingSafeMatch(token, clientGrant(key, id)));
+  });
+}
+
 export function isAuthorizedRequest(req: IncomingMessage, store: DaemonStore): boolean {
-  if (isDirectLocalRequest(req)) return true;
+  const origin = req.headers.origin;
+  const sameOrigin = !origin || origin === "http://" + req.headers.host || origin === "https://" + req.headers.host;
+  if (isDirectLocalRequest(req) && (sameOrigin || /^http:\/\/(localhost|127\.0\.0\.1):5173$/.test(origin ?? ""))) return true;
   if (!store.getAppSettings().remoteAuthEnabled) return true;
 
   const provided = extractAuthToken(req);
   if (!provided) return false;
 
-  const expected = store.getRemoteAuthToken();
-  if (!expected) return false;
-  return timingSafeMatch(provided, expected);
+  return acceptsToken(store, provided);
 }
 
 export function createAuthMiddleware(store: DaemonStore) {
@@ -83,7 +96,6 @@ export function createAuthMiddleware(store: DaemonStore) {
     const p = req.path;
     if (
       p === "/api/health" ||
-      p === "/api/peers/link" ||
       p === "/api/peers/redeem" ||
       p === "/mcp" ||
       !p.startsWith("/api/")

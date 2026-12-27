@@ -1,3 +1,4 @@
+import { alternative, entry, resolvePeers, selectEntry } from "../lib/connections";
 import { withoutHistoryReplay } from "../lib/historyReplay";
 import { useSyncExternalStore } from "react";
 import type {
@@ -446,7 +447,6 @@ function handleWsMessage(msg: WsServerMessage, sourceEnvId?: string) {
     }
     case "peers_updated":
       if (!sourceEnvId) {
-        setState({ peers: msg.peers });
         syncPeerConnections(msg.peers);
       }
       break;
@@ -505,7 +505,19 @@ function bindSystemMedia() {
 }
 
 /** Pulls and aggregates threads, usage, and processes from online remote peers. */
+let switching = false;
+let peerGeneration = 0;
+const peerOrigins = new Map<string, string>();
 async function syncPeerConnections(peers: EnvironmentPeer[]) {
+  const generation = ++peerGeneration;
+  try {
+    peers = await resolvePeers(peers);
+  } catch (err) {
+    console.warn("無法更新裝置清單", err);
+    return;
+  }
+  if (generation !== peerGeneration) return;
+  setState({ peers });
   const activeRemoteIds = new Set<string>();
 
   for (const peer of peers) {
@@ -516,6 +528,7 @@ async function syncPeerConnections(peers: EnvironmentPeer[]) {
     // Fetch remote snapshot safely
     try {
       const remote = await api.bootstrap(baseUrl);
+      if (generation !== peerGeneration) return;
       if (remote.environment.id !== peer.id) throw new Error("裝置識別碼不符");
       const { threads: remoteThreads, usage: remoteUsage, processes: remoteProcesses } = remote;
 
@@ -540,7 +553,15 @@ async function syncPeerConnections(peers: EnvironmentPeer[]) {
         processes: mergedProcesses,
       });
     } catch {
-      // peer unreachable from browser (e.g. CORS or transient network)
+      if (generation !== peerGeneration) return;
+      activeRemoteIds.delete(peer.id);
+      setState({ peers: state.peers.map((p) => p.id === peer.id ? { ...p, status: "offline", activeUrl: null } : p) });
+      continue;
+    }
+    if (peerOrigins.get(peer.id) !== baseUrl) {
+      peerSockets.get(peer.id)?.dispose();
+      peerSockets.delete(peer.id);
+      peerOrigins.set(peer.id, baseUrl);
     }
 
     // Open WS for live updates if not already open
@@ -551,6 +572,8 @@ async function syncPeerConnections(peers: EnvironmentPeer[]) {
       });
       ps.connect();
       peerSockets.set(peer.id, ps);
+      const active = state.threads.find((t) => t.id === state.activeThreadId);
+      if (active?.environmentId === peer.id) void appActions.loadThreadEvents(active.id, true);
     }
   }
 
@@ -568,18 +591,19 @@ export const appActions = {
     bindSystemMedia();
     setState({ loading: true, error: null, initialized: true });
 
-    // Load themes first (works even if daemon hasn't loaded yet)
+    const invite = new URLSearchParams(location.hash.slice(1));
+    if (invite.has("pair")) selectEntry(invite.get("host") || location.origin);
     const remoteThemes = await api.listThemes().catch(() => [] as StoredTheme[]);
     const mergedThemes = mergeThemeLists(remoteThemes, loadLocalThemes());
     setState({ themes: mergedThemes });
 
     const params = new URLSearchParams(window.location.search);
-    const pairParam = params.get("pair")?.trim();
+    const pairParam = (new URLSearchParams(location.hash.slice(1)).get("pair") || params.get("pair"))?.trim();
     if (pairParam) {
       try {
         await api.redeemPairCode(pairParam);
         params.delete("pair");
-        const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}${window.location.hash}`;
+        const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}`;
         window.history.replaceState({}, "", nextUrl);
       } catch {
         // fall through to bootstrap / pairing screen
@@ -587,7 +611,14 @@ export const appActions = {
     }
 
     try {
-      const snap = await api.bootstrap();
+      const snap = await api.bootstrap().catch(async (error) => {
+        if (pairParam || window.tavcodeDesktop) throw error;
+        const next = await alternative().catch(() => null);
+        if (!next) throw error;
+        const snapshot = await api.bootstrap(next);
+        selectEntry(next);
+        return snapshot;
+      });
       if (window.tavcodeDesktop?.getAutoStart)
         snap.settings.autoStartDaemon = await window.tavcodeDesktop
           .getAutoStart()
@@ -606,7 +637,7 @@ export const appActions = {
         needsPairing: false,
         error: null,
         localEnvironment: snap.environment,
-        peers: snap.peers,
+        peers: snap.peers.map((p) => ({ ...p, activeUrl: null, status: "offline" })),
         settings: { ...snap.settings, appearance: preferredAppearance, activeThemeId: preferredThemeId },
         instances: snap.instances,
         runtimes: snap.runtimes,
@@ -650,7 +681,21 @@ export const appActions = {
     if (!socket) {
       socket = new DaemonSocket({
         onState: (connectionState) => {
-          const prev = state.connectionState;
+          if (connectionState === "disconnected" && !window.tavcodeDesktop && !switching) {
+            switching = true;
+            const current = entry();
+            void alternative().then(async (url) => {
+              if (state.connectionState === "connected" || current !== entry()) return;
+              selectEntry(url);
+              for (const ps of peerSockets.values()) ps.dispose();
+              peerSockets.clear();
+              await appActions.refreshAll();
+              socket?.connect();
+              if (state.activeThreadId) void appActions.loadThreadEvents(state.activeThreadId, true);
+            }).catch(() => {
+              // No alternative is online. The socket continues retrying.
+            }).finally(() => { switching = false; });
+          }
           setState({ connectionState });
           if (connectionState === "connected" && socket?.reconnected) {
             for (const id of socket.subscriptions) void appActions.loadThreadEvents(id, true);
@@ -665,12 +710,12 @@ export const appActions = {
 
   async refreshAll() {
     const params = new URLSearchParams(window.location.search);
-    const pairParam = params.get("pair")?.trim();
+    const pairParam = (new URLSearchParams(location.hash.slice(1)).get("pair") || params.get("pair"))?.trim();
     if (pairParam) {
       try {
         await api.redeemPairCode(pairParam);
         params.delete("pair");
-        const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}${window.location.hash}`;
+        const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}`;
         window.history.replaceState({}, "", nextUrl);
       } catch {
         // fall through to bootstrap / pairing screen
@@ -678,7 +723,14 @@ export const appActions = {
     }
 
     try {
-      const snap = await api.bootstrap();
+      const snap = await api.bootstrap().catch(async (error) => {
+        if (pairParam || window.tavcodeDesktop) throw error;
+        const next = await alternative().catch(() => null);
+        if (!next) throw error;
+        const snapshot = await api.bootstrap(next);
+        selectEntry(next);
+        return snapshot;
+      });
       if (window.tavcodeDesktop?.getAutoStart)
         snap.settings.autoStartDaemon = await window.tavcodeDesktop
           .getAutoStart()
@@ -689,7 +741,7 @@ export const appActions = {
       setState({
         error: null,
         localEnvironment: snap.environment,
-        peers: snap.peers,
+        peers: snap.peers.map((p) => ({ ...p, activeUrl: null, status: "offline" })),
         settings: snap.settings,
         instances: snap.instances,
         runtimes: snap.runtimes,
@@ -1186,8 +1238,7 @@ export const appActions = {
   async refreshPeers() {
     try {
       const peers = await api.listPeers();
-      setState({ peers });
-      syncPeerConnections(peers);
+      await syncPeerConnections(peers);
     } catch {
       // ignore
     }

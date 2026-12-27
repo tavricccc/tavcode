@@ -9,3 +9,7 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
     <App />
   </React.StrictMode>
 );
+
+if (import.meta.env.PROD && !window.tavcodeDesktop && "serviceWorker" in navigator) {
+  void navigator.serviceWorker.register("/sw.js").catch((error) => console.error("無法安裝離線介面", error));
+}

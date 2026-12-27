@@ -22,7 +22,7 @@ import {
   type WsServerMessage,
 } from "@tavcode/shared";
 import { SessionManager } from "./acp/sessionManager.js";
-import { createAuthMiddleware, isAuthorizedRequest, SESSION_COOKIE_NAME } from "./auth/middleware.js";
+import { clientGrant, createAuthMiddleware, isAuthorizedRequest, SESSION_COOKIE_NAME } from "./auth/middleware.js";
 import { DaemonStore } from "./db/store.js";
 import { identifyProject } from "./git/project.js";
 import { GitService } from "./git/service.js";
@@ -623,6 +623,22 @@ export class DaemonServer {
       } catch (err) {
         this.sendError(res, err, 400);
       }
+    });
+
+    this.app.post("/api/peers/confirm", (req, res) => {
+      try {
+        this.peers.acceptPeer(req.body);
+        res.json({ token: this.peers.issueAccess(req.body.id) });
+      } catch (err) {
+        this.sendError(res, err, 400);
+      }
+    });
+
+    this.app.get("/api/peers/connections", (_req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      res.json(this.store.listPeers().flatMap(({ id, urls, token }) => token ? [{
+        id, urls, token: clientGrant(token, id),
+      }] : []));
     });
 
     this.app.post("/api/peers/link", async (req, res) => {

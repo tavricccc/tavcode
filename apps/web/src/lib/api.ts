@@ -21,6 +21,7 @@ import type {
   WsClientMessage,
   WsServerMessage,
 } from "@tavcode/shared";
+import { authFor, entry, remember } from "./connections";
 import { normalizeDaemonThemes, type StoredTheme } from "./theme";
 
 export interface FileDiffResponse {
@@ -45,15 +46,16 @@ export interface FileContentResponse {
 }
 
 function getBaseUrl(): string {
-  // Always use current origin so Vite dev proxy (/api, /ws) and daemon-served prod PWA both work seamlessly.
-  return "";
+  return entry();
 }
 
 function getWsUrl(baseOrigin?: string): string {
-  const url = new URL(baseOrigin || window.location.origin);
+  const url = new URL(baseOrigin || entry());
+  const token = authFor(url.origin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   url.pathname = "/ws";
   url.search = "";
+  if (token) url.searchParams.set("token", token);
   return url.toString();
 }
 
@@ -63,8 +65,13 @@ async function requestJson<T>(
 ): Promise<T> {
   const { baseUrl, headers, ...rest } = init ?? {};
   const target = `${baseUrl ?? getBaseUrl()}${path}`;
+  if (baseUrl === "offline://device") throw new Error("執行裝置離線");
+  const token = authFor(baseUrl ?? entry());
   const res = await fetch(target, {
+    redirect: "error",
+    ...(["/api/bootstrap", "/api/themes"].includes(path) ? { signal: AbortSignal.timeout(6000) } : {}),
     headers: {
+      ...(token ? { Authorization: "Bearer " + token } : {}),
       ...(rest.body && !(rest.body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
       ...headers,
     },
@@ -249,11 +256,14 @@ export const api = {
   },
   generatePairCode: () =>
     requestJson<PairingBundle>("/api/peers/pair-code", { method: "POST" }),
-  redeemPairCode: (pairingCode: string) =>
-    requestJson<{ token?: string; environmentId?: string }>("/api/peers/redeem", {
+  redeemPairCode: async (pairingCode: string) => {
+    const result = await requestJson<{ token: string; environmentId: string }>("/api/peers/redeem", {
       method: "POST",
       body: JSON.stringify({ pairingCode }),
-    }),
+    });
+    remember([{ id: result.environmentId, token: result.token, urls: [entry()] }]);
+    return result;
+  },
   linkPeer: (input: { url?: string; urls?: string[]; pairingCode: string; name?: string }) =>
     requestJson<EnvironmentPeer>("/api/peers/link", {
       method: "POST",

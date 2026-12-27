@@ -1,3 +1,4 @@
+import { acceptsToken } from "../auth/middleware.js";
 import bashScript from "../bashScript.cjs";
 import type { Request, Response } from "express";
 import type { CustomMcpServerConfig, RuntimeMode, ThinkingLevel, ThreadStatus } from "@tavcode/shared";
@@ -452,8 +453,7 @@ export class McpServer {
     }
 
     // Allow peer-to-peer daemon forwarding using the daemon's remote auth token
-    const remoteToken = this.store.getRemoteAuthToken();
-    if (remoteToken && token === remoteToken) {
+    if (acceptsToken(this.store, token)) {
       return { ok: true, callerThreadId: null };
     }
 
