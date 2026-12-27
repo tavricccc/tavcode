@@ -3003,6 +3003,7 @@ kbd {
 }
 .ar-list-chip {
   display: inline-flex;
+  gap: 4px;
   align-items: center;
   height: 20px;
   padding: 0 6px;

@@ -952,6 +952,12 @@ export class DaemonStore {
     return rows.map((r) => this.mapThread(r));
   }
 
+  listAutoResumeThreads(): Thread[] {
+    const rows = this.db.prepare("SELECT * FROM threads WHERE auto_resume_json IS NOT NULL")
+      .all() as Array<Record<string, unknown>>;
+    return rows.map(row => this.mapThread(row));
+  }
+
   listChildThreads(parentThreadId: string): Thread[] {
     const rows = this.db
       .prepare("SELECT * FROM threads WHERE parent_thread_id = ? ORDER BY created_at ASC")

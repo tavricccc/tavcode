@@ -1,5 +1,5 @@
 import { confirmAction } from "./confirmAction";
-import { formatShortAutoResume } from "./AutoResumeCard";
+import { AutoResumeChip } from "./AutoResumeCard";
 import { ThreadState } from "./ThreadState";
 import type { Thread } from "@tavcode/shared";
 import {
@@ -235,11 +235,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
                 <ProjectMark thread={t} />
                 <span className="truncate">{t.projectName || "無專案"}</span>
                 <i className="grow" />
-                {t.autoResume && (
-                  <span className="ar-list-chip" title="已排程重置後自動恢復">
-                    ⏱ {formatShortAutoResume(t.autoResume.resumeAt, Date.now())}
-                  </span>
-                )}
+                <AutoResumeChip thread={t} />
                 <ThreadState status={t.status} showIdle={t.unread} />
                 <time className="thread-time">{formatRelativeTime(t.lastMessageAt)}</time>
               </span>

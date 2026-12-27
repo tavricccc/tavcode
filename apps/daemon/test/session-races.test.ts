@@ -135,3 +135,39 @@ test("startup reconciles interrupted turns, preserves the session ID and leaves 
     rmSync(dir, { force: true, recursive: true });
   }
 });
+
+test("a retry retains messages added during the failed attempt and respects its delay", async t => {
+  const { daemon, sessions, id, events, status } = await fixture(t);
+  const gate = Promise.withResolvers<typeof runtime>();
+  daemon.runtimes.resolveExecutable = () => gate.promise;
+  const resumeAt = new Date(Date.now() + 60_000).toISOString();
+  sessions.queueAutoResume(id, { content: "fail", resumeAt });
+  const due = Date.now() + 130_000;
+  await Promise.all([sessions.runDueAutoResumes(due), sessions.runDueAutoResumes(due)]);
+  await sessions.sendMessage(id, { content: "queued" });
+  sessions.queueAutoResume(id, { content: "later", resumeAt });
+  gate.resolve(runtime);
+  await until(() => status() === "error");
+  const retry = daemon.store.getThread(id)?.autoResume;
+  assert.equal(retry?.retryCount, 1);
+  assert.deepEqual(retry?.items.map(i => i.content), ["fail", "queued", "later"]);
+  assert.equal(events().filter(e => e.kind === "user_message").length, 2);
+  sessions.reconcileAutoResumesWithUsage([{
+    providerInstanceId: "inst_claude_shared", checkedAt: new Date(Date.now() + 1000).toISOString(),
+    available: true, windows: [{ usedPercent: 12 }],
+  } as import("@tavcode/shared").ProviderUsageSnapshot]);
+  assert.equal(status(), "error");
+  assert.equal(daemon.store.getThread(id)?.autoResume?.retryCount, 1);
+});
+
+test("a disabled schedule stays editable and only one device can withdraw an item", async t => {
+  const { daemon, sessions, id } = await fixture(t);
+  const thread = sessions.queueAutoResume(id, {
+    content: "pending", resumeAt: new Date(Date.now() + 60_000).toISOString(),
+  });
+  const item = thread!.autoResume!.items[0];
+  daemon.store.updateAppSettings({ autoResumeEnabled: false });
+  assert.deepEqual(await sessions.runDueAutoResumes(Date.now() + 130_000), []);
+  assert.equal(sessions.removeAutoResumeItem(id, item.id)?.autoResume, null);
+  assert.equal(sessions.removeAutoResumeItem(id, item.id), null);
+});

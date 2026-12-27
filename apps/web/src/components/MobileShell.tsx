@@ -1,4 +1,4 @@
-import { formatShortAutoResume } from "./AutoResumeCard";
+import { AutoResumeChip } from "./AutoResumeCard";
 import { ThreadState } from "./ThreadState";
 import type { DriverKind, Thread } from "@tavcode/shared";
 import {
@@ -230,11 +230,7 @@ const MobileThreadsHome: React.FC<{ onOpenThread: (t: Thread) => void }> = ({ on
             <div className="m-thread-sub">
               <Server />
               <span className="truncate">{t.environmentName}</span>
-              {t.autoResume && (
-                <span className="ar-list-chip" title="已排程重置後自動恢復">
-                  ⏱ {formatShortAutoResume(t.autoResume.resumeAt, Date.now())}
-                </span>
-              )}
+              <AutoResumeChip thread={t} />
               <ThreadState status={t.status} showIdle={t.unread} />
               <i className="grow" />
               {!!t.totalSubagents && (

@@ -497,7 +497,7 @@ export class DaemonServer {
         String(req.params.itemId),
       );
       if (!updated) {
-        res.status(404).json({ error: "Thread not found" });
+        res.status(409).json({ error: "訊息已送出或已移除，無法撤回" });
         return;
       }
       res.json(updated);

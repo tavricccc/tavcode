@@ -3,7 +3,7 @@ import type { RuntimeMode, ThinkingLevel } from "@tavcode/shared";
 import { ArrowUp, Clock3, Mic, Paperclip, Square, X } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { slashCommands, type SlashCommand } from "../lib/slashCommands";
-import { appActions, useAppStore } from "../store/useAppStore";
+import { appActions, autoResumeEnabled, useAppStore } from "../store/useAppStore";
 import { Md3eLoader } from "./Md3eLoader";
 import { ModelPicker } from "./ModelPicker";
 import { QuoteSelection } from "./QuoteSelection";
@@ -104,8 +104,7 @@ export const Composer: React.FC<ComposerProps> = ({
   hideModelPicker = false,
   disabled = false,
 }) => {
-  const { threads, eventsByThread, newThreadCwd, draftEnvironment, localEnvironment, usage, settings, composerSeed } = useAppStore();
-  const autoResumeEnabled = settings.autoResumeEnabled !== false;
+  const { threads, eventsByThread, newThreadCwd, draftEnvironment, localEnvironment, usage, composerSeed } = useAppStore();
   const targetEnvId = environmentId || draftEnvironment || localEnvironment?.id;
   const quotaState = useMemo(() => {
     const snap = usage.find(
@@ -126,7 +125,7 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const waitResetActive =
     Boolean(onQueueAutoResume) &&
-    (autoResumeActive || (autoResumeEnabled && quotaState.exhausted && Boolean(quotaState.resetAt)));
+    (autoResumeActive || (autoResumeEnabled(targetEnvId) && quotaState.exhausted && Boolean(quotaState.resetAt)));
   const draftKey = "draft:" + draftId;
   const [text, setText] = useState(() => localStorage.getItem(draftKey) || "");
   useEffect(() => {

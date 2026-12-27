@@ -675,7 +675,7 @@ export class SessionManager {
         const attempt = this.pendingAutoAttempts.get(threadId);
         if (attempt) {
           this.pendingAutoAttempts.delete(threadId);
-          this.scheduleAutoResumeRetry(threadId, attempt, limitFromStop.detail);
+          this.scheduleAutoResumeRetry(threadId, attempt, limitFromStop.detail, queuedExtras);
         } else {
           this.scheduleAutoResumeFromLimit(
             threadId,
@@ -734,7 +734,7 @@ export class SessionManager {
       const attempt = this.pendingAutoAttempts.get(threadId);
       if (attempt) {
         this.pendingAutoAttempts.delete(threadId);
-        this.scheduleAutoResumeRetry(threadId, attempt, message.slice(0, 160));
+        this.scheduleAutoResumeRetry(threadId, attempt, message.slice(0, 160), queuedExtras);
       } else if (latest) {
         const limitHit = detectRateLimit(message, latest.providerDriver);
         const snapshots = this.store.listUsageSnapshots();
@@ -1270,6 +1270,7 @@ export class SessionManager {
     threadId: string,
     attempt: { retryCount: number; items: AutoResumeItem[]; detail?: string },
     detail?: string,
+    queued: SendMessageInput[] = [],
   ): Thread | null {
     if (this.store.getAppSettings().autoResumeEnabled === false) return null;
     const thread = this.store.getThread(threadId);
@@ -1282,14 +1283,22 @@ export class SessionManager {
       return thread;
     }
     const nowMs = Date.now();
-    const resumeAt = new Date(nowMs + AUTO_RESUME_RETRY_DELAY_MS).toISOString();
+    const existing = thread.autoResume;
+    const resumeAt = new Date(Math.max(nowMs + AUTO_RESUME_RETRY_DELAY_MS,
+      existing ? Date.parse(existing.resumeAt) || 0 : 0)).toISOString();
     const nowIso = new Date(nowMs).toISOString();
     const autoResume: ThreadAutoResume = {
       resumeAt,
       reason: "limit_reached",
       detail: detail || attempt.detail,
       providerInstanceId: thread.providerInstanceId,
-      items: attempt.items,
+      items: [
+        ...attempt.items,
+        ...queued.map(({ content, attachments }) => ({
+          id: `ar_${crypto.randomBytes(5).toString("hex")}`, content, attachments, createdAt: nowIso,
+        })),
+        ...(existing?.items ?? []),
+      ],
       retryCount: nextRetry,
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -1297,7 +1306,7 @@ export class SessionManager {
     const updated = this.store.updateThread(threadId, { autoResume });
     if (updated) this.events.onThreadUpsert?.(updated);
     this.emitEvent(threadId, "system_notice", {
-      message: `自動恢復重試失敗，1 分鐘後再次嘗試（第 ${nextRetry}/${MAX_AUTO_RESUME_RETRIES} 次）`,
+      message: `自動恢復失敗，已排定第 ${nextRetry}/${MAX_AUTO_RESUME_RETRIES} 次重試`,
       resumeAt,
     });
     return updated;
@@ -1322,6 +1331,10 @@ export class SessionManager {
     }
     const now = new Date().toISOString();
     const existing = thread.autoResume;
+    if (existing && existing.providerInstanceId !== thread.providerInstanceId) {
+      this.emitEvent(threadId, "system_notice", { message: "已保留原供應商的排程，本次訊息未加入排程" });
+      return null;
+    }
     const nextItems: AutoResumeItem[] = [...(existing?.items ?? [])];
     for (const item of items) {
       const content = item.content.trim();
@@ -1376,6 +1389,9 @@ export class SessionManager {
     }
     const snapshots = this.store.listUsageSnapshots();
     const existing = thread.autoResume;
+    if (existing && existing.providerInstanceId !== thread.providerInstanceId) {
+      throw new Error("排程屬於其他供應商，請先切回原供應商或取消排程");
+    }
     const resumeAt = input.resumeAt
       ? resolveResumeAt(input.resumeAt, snapshots, thread.providerInstanceId)
       : existing?.resumeAt && Date.parse(existing.resumeAt) > Date.now()
@@ -1397,6 +1413,7 @@ export class SessionManager {
       detail: input.detail ?? existing?.detail,
       providerInstanceId: thread.providerInstanceId,
       items: [...(existing?.items ?? []), newItem],
+      retryCount: existing?.retryCount,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     };
@@ -1407,7 +1424,7 @@ export class SessionManager {
 
   removeAutoResumeItem(threadId: string, itemId: string): Thread | null {
     const thread = this.store.getThread(threadId);
-    if (!thread?.autoResume) return thread;
+    if (!thread?.autoResume?.items.some(item => item.id === itemId)) return null;
     const remaining = thread.autoResume.items.filter((i) => i.id !== itemId);
     const nextAutoResume: ThreadAutoResume | null =
       remaining.length > 0
@@ -1427,10 +1444,19 @@ export class SessionManager {
     return updated;
   }
 
-  async triggerAutoResumeNow(threadId: string, opts: { isAuto?: boolean } = {}): Promise<Thread | null> {
+  triggerAutoResumeNow(threadId: string, opts: { isAuto?: boolean } = {}) {
+    const scheduled = this.store.getThread(threadId)?.autoResume;
+    return this.mutations.run(threadId, () => this.resumeLocked(threadId, opts, scheduled?.updatedAt));
+  }
+
+  private async resumeLocked(threadId: string, opts: { isAuto?: boolean }, expected?: string): Promise<Thread | null> {
     const thread = this.store.getThread(threadId);
-    if (!thread?.autoResume) return thread;
+    if (!thread?.autoResume || thread.autoResume.updatedAt !== expected) return thread;
     const ar = thread.autoResume;
+    if (opts.isAuto && (thread.status === "running" || thread.status === "needs_approval" ||
+        thread.providerInstanceId !== ar.providerInstanceId || this.store.getAppSettings().autoResumeEnabled === false)) {
+      return thread;
+    }
     const cleared = this.store.updateThread(threadId, { autoResume: null });
     if (cleared) this.events.onThreadUpsert?.(cleared);
     const items = ar.items.length
@@ -1448,10 +1474,10 @@ export class SessionManager {
     const combinedContent = items.map((i) => i.content).filter(Boolean).join("\n\n");
     const combinedAttachments = items.flatMap((i) => i.attachments ?? []);
     this.emitEvent(threadId, "system_notice", {
-      message: "額度重置，自動繼續執行",
+      message: opts.isAuto ? "自動繼續執行" : "已送出排程訊息",
     });
     try {
-      await this.sendMessage(threadId, {
+      await this.sendLocked(threadId, {
         content: combinedContent || "請繼續未完成的工作",
         attachments: combinedAttachments.length ? combinedAttachments : undefined,
         mode: "queue",
@@ -1474,11 +1500,11 @@ export class SessionManager {
   }
 
   async runDueAutoResumes(nowMs = Date.now()): Promise<string[]> {
-    const threads = this.store.listThreads();
     const triggered: string[] = [];
-    for (const thread of threads) {
+    if (this.store.getAppSettings().autoResumeEnabled === false) return triggered;
+    for (const thread of this.store.listAutoResumeThreads()) {
       const ar = thread.autoResume;
-      if (!ar) continue;
+      if (!ar || ar.providerInstanceId !== thread.providerInstanceId) continue;
       if (thread.status === "running" || thread.status === "needs_approval") continue;
       const dueMs = Date.parse(ar.resumeAt);
       if (Number.isFinite(dueMs) && nowMs >= dueMs) {
@@ -1490,10 +1516,12 @@ export class SessionManager {
   }
 
   reconcileAutoResumesWithUsage(snapshots: ProviderUsageSnapshot[], nowMs = Date.now()): void {
-    const threads = this.store.listThreads();
-    for (const thread of threads) {
+    if (this.store.getAppSettings().autoResumeEnabled === false) return;
+    for (const thread of this.store.listAutoResumeThreads()) {
       const ar = thread.autoResume;
-      if (!ar) continue;
+      if (!ar || ar.providerInstanceId !== thread.providerInstanceId || ar.retryCount) continue;
+      const snapshot = snapshots.find(s => s.providerInstanceId === thread.providerInstanceId);
+      if (!snapshot || !(Date.parse(snapshot.checkedAt) > Date.parse(ar.updatedAt))) continue;
       if (thread.status === "running" || thread.status === "needs_approval") continue;
 
       // If usage refresh shows quota has already recovered (< 98% across all windows), resume immediately even if resumeAt hasn't arrived yet.
@@ -1501,9 +1529,6 @@ export class SessionManager {
         void this.triggerAutoResumeNow(thread.id, { isAuto: true }).catch(() => {});
         continue;
       }
-
-      // Don't overwrite short 1-minute retry timers with a stale far-future reset time
-      if ((ar.retryCount ?? 0) > 0) continue;
 
       const resolved = resolveResumeAtFromUsage(snapshots, thread.providerInstanceId, nowMs);
       if (!resolved) continue;

@@ -23,7 +23,7 @@ import { copyText } from "../lib/format";
 import { useIsMobile } from "../lib/useIsMobile";
 import { usePresence } from "../lib/usePresence";
 import { appActions as act, useAppStore, useThreadEvents } from "../store/useAppStore";
-import { AutoResumeCard } from "./AutoResumeCard";
+import { AutoResumeCard, pauseReason } from "./AutoResumeCard";
 import { BottomSheet } from "./BottomSheet";
 import { Composer } from "./Composer";
 import { ContextCard } from "./ContextCard";
@@ -117,7 +117,7 @@ export function Reply({ thread: t, compact = false }: { thread: Thread; compact?
         compact={compact}
         isRunning={running}
         onStop={() => void act.stopThread(t.id)}
-        autoResumeActive={Boolean(t.autoResume)}
+        autoResumeActive={Boolean(t.autoResume && !pauseReason(t))}
         onQueueAutoResume={({ content, attachments, resumeAt, reason }) =>
           act.queueAutoResume(t.id, content, { attachments, resumeAt, reason })
         }

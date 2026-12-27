@@ -1,7 +1,7 @@
 import type { Thread } from "@tavcode/shared";
 import { Clock3, Pencil, Play, Trash2, X } from "lucide-react";
 import React, { useEffect, useState } from "react";
-import { appActions as act } from "../store/useAppStore";
+import { appActions as act, autoResumeEnabled, useAppStore } from "../store/useAppStore";
 import { DriverIcon } from "./ProviderIcons";
 
 function formatCountdown(targetIso: string, nowMs: number): string {
@@ -11,6 +11,20 @@ function formatCountdown(targetIso: string, nowMs: number): string {
   const s = diffSec % 60;
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${pad(totalMin)}:${pad(s)}`;
+}
+
+export function pauseReason(thread: Thread) {
+  if (!thread.autoResume) return;
+  if (thread.autoResume.providerInstanceId !== thread.providerInstanceId) return "已切換供應商，排程暫停";
+  if (!autoResumeEnabled(thread.environmentId)) return "已關閉自動恢復";
+}
+
+export function AutoResumeChip({ thread }: { thread: Thread }) {
+  if (!thread.autoResume) return null;
+  const paused = pauseReason(thread);
+  return <span className="ar-list-chip" title={paused ?? "已排程重置後自動恢復"}>
+    {paused ? "已暫停" : <><Clock3 size={12} /> {formatShortAutoResume(thread.autoResume.resumeAt, Date.now())}</>}
+  </span>;
 }
 
 export function formatShortAutoResume(targetIso: string, nowMs: number): string {
@@ -24,15 +38,18 @@ export function formatShortAutoResume(targetIso: string, nowMs: number): string 
 }
 
 export const AutoResumeCard: React.FC<{ thread: Thread }> = ({ thread }) => {
+  useAppStore();
   const ar = thread.autoResume;
+  const paused = pauseReason(thread);
   const [now, setNow] = useState(Date.now);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (!ar) return;
+    if (!ar || paused) return;
+    setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [ar]);
+  }, [ar?.resumeAt, paused]);
 
   if (!ar) return null;
 
@@ -48,15 +65,15 @@ export const AutoResumeCard: React.FC<{ thread: Thread }> = ({ thread }) => {
   return (
     <div className="ar-card" role="region" aria-label="自動恢復排程">
       <div className="ar-head">
-        <span className="ar-pulse" aria-hidden="true" />
+        {!paused && <span className="ar-pulse" aria-hidden="true" />}
         <DriverIcon driver={thread.providerDriver} size={15} />
         <div className="ar-title-wrap">
-          <div className="ar-title">{heading}</div>
+          <div className="ar-title">{paused ?? heading}</div>
           {ar.detail && <div className="ar-detail truncate">{ar.detail}</div>}
         </div>
         <div className="ar-timer">
-          <Clock3 size={12} />
-          <span>{countdown}</span>
+          {!paused && <Clock3 size={12} />}
+          <span>{paused ? "已暫停" : countdown}</span>
         </div>
         <div className="ar-actions">
           <button

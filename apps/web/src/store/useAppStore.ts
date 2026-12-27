@@ -71,6 +71,7 @@ interface StoreState {
   settings: AppSettings;
   instances: ProviderInstance[];
   instancesByEnv: Record<string, ProviderInstance[]>;
+  autoResumeByEnv: Record<string, boolean>;
   runtimes: AcpRuntimeInfo[];
   projects: Project[];
   threads: Thread[];
@@ -211,6 +212,7 @@ let state: StoreState = {
   },
   instances: [],
   instancesByEnv: {},
+  autoResumeByEnv: {},
   runtimes: [],
   projects: [],
   threads: [],
@@ -296,6 +298,7 @@ function upsertThread(thread: Thread) {
   const project = state.projects.find((p) => p.environmentId === thread.environmentId && p.id === thread.projectId);
   if (project?.repoKey) thread = { ...thread, projectName: project.name };
   const idx = state.threads.findIndex((t) => t.id === thread.id);
+  if (idx !== -1 && state.threads[idx].updatedAt > thread.updatedAt) return;
   const next =
     idx === -1
       ? [thread, ...state.threads]
@@ -489,6 +492,8 @@ function handleWsMessage(msg: WsServerMessage, sourceEnvId?: string) {
       if (!sourceEnvId) {
         setState({ settings: msg.settings });
         applyActiveTheme(msg.settings.activeThemeId, msg.settings.appearance);
+      } else {
+        setState({ autoResumeByEnv: { ...state.autoResumeByEnv, [sourceEnvId]: msg.settings.autoResumeEnabled !== false } });
       }
       break;
   }
@@ -590,6 +595,7 @@ async function syncPeerConnections(peers: EnvironmentPeer[], refreshId?: string)
 
       setState({
         instancesByEnv: { ...state.instancesByEnv, [peer.id]: remote.instances ?? [] },
+        autoResumeByEnv: { ...state.autoResumeByEnv, [peer.id]: remote.settings.autoResumeEnabled !== false },
         projects: [...state.projects.filter((p) => p.environmentId !== peer.id), ...(remote.projects ?? [])],
         threads: mergedThreads,
         usage: mergedUsage,
@@ -1651,6 +1657,12 @@ export const appActions = {
     return state;
   },
 };
+
+export function autoResumeEnabled(environmentId?: string) {
+  return environmentId && environmentId !== state.localEnvironment?.id
+    ? state.autoResumeByEnv[environmentId] !== false
+    : state.settings.autoResumeEnabled !== false;
+}
 
 export function useAppStore(): StoreState {
   return useSyncExternalStore(
