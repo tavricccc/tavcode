@@ -1,3 +1,4 @@
+import bashScript from "../bashScript.cjs";
 import { configure, sessionOptions } from "./options.js";
 import { extractContextUsage } from "./contextUsage.js";
 import { computeNextCronRun } from "../mcp/scheduler.js";
@@ -25,6 +26,7 @@ function buildFirstTurnIntro(thread: Thread): string {
   return `<runtime_info>tavcode · ${thread.providerInstanceName}/${thread.model} (${thread.thinkingLevel}) · cwd=${thread.worktreePath || thread.cwd}
 Deferred MCP (tool_search/tool_call): thread_create/read/list/search/send/organize, html_preview/html_render, request_secret, schedule_task/list/cancel, mcp_server_update.
 Rules:
+- prepare_bash (deferred): before running long (>6000 bytes) or double-backslash Git Bash scripts on Windows, pass the original script as command and run the returned command in Bash through normal approvals. Never include secrets.
 - delegate_task: use when user asks; only poll delegate_status when user asks (default returns final report only; pass includeProcess=true for text-only process, or includeTools=true for tool calls/thinking).
 - thread_create: only when user asks to open/hand off to a new independent thread; after handing off the whole task, you may settle this thread via thread_organize(settle).
 - thread_read: read thr_... refs before answering (text-only by default; pass includeTools/includeThinking only if needed).
@@ -573,6 +575,8 @@ export class SessionManager {
       args,
       cwd: effectiveCwd,
       env,
+      sessionMeta: instance.driver === "claude" && process.platform === "win32"
+        ? bashScript.claudeSessionMeta() : undefined,
     });
     client.start();
 

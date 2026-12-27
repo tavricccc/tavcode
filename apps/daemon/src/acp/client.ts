@@ -24,6 +24,7 @@ export interface AcpClientOptions {
   args?: string[];
   cwd: string;
   env?: NodeJS.ProcessEnv;
+  sessionMeta?: Record<string, unknown>;
   requestTimeoutMs?: number;
 }
 
@@ -114,6 +115,7 @@ export class AcpClient extends EventEmitter {
     const raw = (await this.request("session/new", {
       cwd: params.cwd,
       mcpServers: params.mcpServers ?? [],
+      _meta: this.options.sessionMeta,
     })) as Record<string, unknown>;
     const sessionId = typeof raw?.sessionId === "string" ? raw.sessionId : "";
     if (!sessionId) {
@@ -131,6 +133,7 @@ export class AcpClient extends EventEmitter {
       sessionId: params.sessionId,
       cwd: params.cwd,
       mcpServers: params.mcpServers ?? [],
+      _meta: this.options.sessionMeta,
     });
     return (res as Record<string, unknown>) ?? {};
   }

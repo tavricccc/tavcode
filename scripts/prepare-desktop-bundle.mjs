@@ -10,6 +10,8 @@ const bundleDaemonDir = path.join(desktopDir, "bundle", "daemon");
 async function main() {
   fs.mkdirSync(bundleDaemonDir, { recursive: true });
 
+  fs.copyFileSync(path.join(rootDir, "apps/daemon/src/bashScript.cjs"), path.join(bundleDaemonDir, "bashScript.cjs"));
+
   await esbuild({
     entryPoints: [path.join(rootDir, "apps", "daemon", "src", "index.ts")],
     outfile: path.join(bundleDaemonDir, "index.cjs"),

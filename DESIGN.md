@@ -12,6 +12,7 @@
 3. **Independent ACP Runtime Updater**: Settings → Providers includes an ACP Runtimes section showing installed version, latest version, binary path, custom path override, and per-driver one-click update into `<appData>/runtimes/<driver>/`.
 4. **Usage / Limits Dashboard**: Independent lightweight usage probes per driver (`agy usage --json`, `codex app-server` rate-limit query, Claude SDK/CLI usage) displayed in a multi-account Usage & Limits modal.
 5. **Built-in Orchestration MCP Server**: Auto-injected into every ACP session via `mcpServers` with caller thread auth token. Tools:
+   - `prepare_bash` (deferred, all providers) stages a UTF-8 script in the user temp directory and returns a Bash source command. The agent runs it through its usual shell permissions. On Windows, Claude also gets a session-only PreToolUse hook for commands over 6,000 estimated bytes or containing consecutive backslashes. Other providers must call the tool explicitly. Scripts older than 24 hours are removed on the next use. Keep secrets out of scripts.
    - `list_instances` (returns named instances, driver, models, remaining quota)
    - `thread_list`
    - `thread_read` (structured overview with cwd, branch, changed files, lineage, last turns + paginated range read; supports `thr_...` copy-paste handoff)

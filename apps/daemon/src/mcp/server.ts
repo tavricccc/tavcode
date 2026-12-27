@@ -1,3 +1,4 @@
+import bashScript from "../bashScript.cjs";
 import type { Request, Response } from "express";
 import type { CustomMcpServerConfig, RuntimeMode, ThinkingLevel, ThreadStatus } from "@tavcode/shared";
 import type { SessionManager } from "../acp/sessionManager.js";
@@ -85,7 +86,7 @@ const EAGER_MCP_TOOLS: McpToolDef[] = [
   {
     name: "tool_search",
     description:
-      "Find deferred tavcode tools by name/purpose: thread_* (create/read/list/search/send/organize/settle), html_preview, html_render, request_secret, schedule_* (task/list/cancel), mcp_server_update, register_background_process.",
+      "Find deferred tavcode tools by name/purpose: thread_* (create/read/list/search/send/organize/settle), html_preview, html_render, prepare_bash, request_secret, schedule_* (task/list/cancel), mcp_server_update, register_background_process.",
     inputSchema: {
       type: "object",
       required: ["query"],
@@ -109,6 +110,14 @@ const EAGER_MCP_TOOLS: McpToolDef[] = [
 ];
 
 const DEFERRED_MCP_TOOLS: McpToolDef[] = [
+  {
+    name: "prepare_bash",
+    description: "Stage a long or backslash-sensitive Git Bash script without executing it. Run the returned command in Bash using normal permissions. No secrets.",
+    inputSchema: {
+      type: "object", properties: { command: { type: "string" } },
+      required: ["command"], additionalProperties: false,
+    },
+  },
   {
     name: "thread_create",
     description:
@@ -509,6 +518,8 @@ export class McpServer {
         }
         case "list_instances":
           return this.handleListInstances();
+        case "prepare_bash":
+          return toolResult(bashScript.prepareBash(args.command));
         case "thread_create":
           return await this.handleThreadCreate(args, callerThreadId);
         case "thread_list":

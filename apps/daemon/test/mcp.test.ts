@@ -100,6 +100,19 @@ describe("MCP server", () => {
     }
   });
 
+  it("stages a script through the shared MCP tool without running it", async () => {
+    const script = "exit 42\n# " + "x".repeat(9000);
+    const result = parseToolPayload(await mcpCall(baseUrl, mcpToken, "tools/call", {
+      name: "tool_call", arguments: { name: "prepare_bash", arguments: { command: script } },
+    }));
+    try {
+      assert.match(result.command, /^source '/);
+      assert.equal(fs.readFileSync(result.file, "utf8"), script + "\n");
+    } finally {
+      fs.unlinkSync(result.file);
+    }
+  });
+
   it("lists instances, reads thread overview/range, and searches events", async () => {
     const instRes = await mcpCall(baseUrl, mcpToken, "tools/call", { name: "list_instances", arguments: {} });
     const instPayload = parseToolPayload(instRes);
