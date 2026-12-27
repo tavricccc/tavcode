@@ -1,13 +1,14 @@
-import { Activity, Bot, Palette, Search, Server, SlidersHorizontal, X } from "lucide-react";
+import { Activity, Bot, Mic, Palette, Search, Server, SlidersHorizontal, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { appActions as act, useAppStore } from "../store/useAppStore";
 import { EnvironmentsSection } from "./SettingsEnvironments";
-import { AppearanceSection, GeneralSection } from "./SettingsPreferences";
+import { AppearanceSection, GeneralSection, VoiceSection } from "./SettingsPreferences";
 import { ProcessesSection } from "./SettingsProcesses";
 import { ProvidersSection } from "./SettingsProviders";
 const pages = [
-  ["general", "一般", SlidersHorizontal, GeneralSection, "", "通知 機器 編輯器 啟動 系統列"],
+  ["general", "一般", SlidersHorizontal, GeneralSection, "", "通知 機器 編輯器 啟動 系統列 自動恢復 壓縮"],
   ["appearance", "外觀", Palette, AppearanceSection, "", "主題 深色 淺色 Theme"],
+  ["voice", "語音輸入", Mic, VoiceSection, "", "語音 麥克風 Gemini REST Prompt API Key 思考"],
   [
     "providers",
     "服務供應商",

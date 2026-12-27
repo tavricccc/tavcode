@@ -9,6 +9,7 @@ import {
   ChevronRight,
   ListFilter,
   MessageSquare,
+  Mic,
   Moon,
   Palette,
   RefreshCw,
@@ -31,14 +32,14 @@ import { MdSelect } from "./MdSelect";
 import { Md3eLoader } from "./Md3eLoader";
 import { DriverIcon, ProviderBadgeIcon } from "./ProviderIcons";
 import { EnvironmentsSection } from "./SettingsEnvironments";
-import { AppearanceSection, GeneralSection } from "./SettingsPreferences";
+import { AppearanceSection, GeneralSection, VoiceSection } from "./SettingsPreferences";
 import { ProcessesSection } from "./SettingsProcesses";
 import { ProvidersSection } from "./SettingsProviders";
 import { ProjectMark } from "./Sidebar";
 import { SurfaceDrawer } from "./SurfaceDrawer";
 
 type MobileTab = "threads" | "usage" | "settings";
-type SettingsPageId = "general" | "appearance" | "providers" | "environments" | "processes";
+type SettingsPageId = "general" | "appearance" | "voice" | "providers" | "environments" | "processes";
 
 const DRIVER_ORDER: DriverKind[] = ["codex", "claude", "antigravity"];
 
@@ -62,6 +63,7 @@ const SETTINGS_GROUPS: Array<{
     items: [
       { id: "general", label: "一般", icon: SlidersHorizontal },
       { id: "appearance", label: "外觀", icon: Palette },
+      { id: "voice", label: "語音輸入", icon: Mic },
     ],
   },
   {
@@ -80,6 +82,7 @@ const SETTINGS_GROUPS: Array<{
 const SETTINGS_COMPONENTS: Record<SettingsPageId, { title: string; Component: React.FC }> = {
   general: { title: "一般", Component: GeneralSection },
   appearance: { title: "外觀", Component: AppearanceSection },
+  voice: { title: "語音輸入", Component: VoiceSection },
   providers: { title: "服務供應商", Component: ProvidersSection },
   environments: { title: "裝置與連線", Component: EnvironmentsSection },
   processes: { title: "處理程序", Component: ProcessesSection },

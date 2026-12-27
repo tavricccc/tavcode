@@ -84,7 +84,7 @@ export async function transcribeAudioWithGemini(params: {
   const apiKey = params.apiKey.trim();
   const url = buildGeminiGenerateContentUrl(params.baseUrl, params.model);
   if (!apiKey && !/[?&]key=/.test(url)) {
-    throw new Error("尚未設定語音輸入 Gemini API Key，請先到「設定 → 一般 → 語音輸入」設定");
+    throw new Error("尚未設定語音輸入 Gemini API Key，請先到「設定 → 語音輸入」設定");
   }
 
   const thinkingConfig = buildGeminiThinkingConfig(params.model, params.thinkingLevel);

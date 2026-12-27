@@ -8,7 +8,7 @@ import { appActions, useAppStore } from "../store/useAppStore";
 import { RowField, Switch } from "./SettingsControls";
 import { MdSelect } from "./MdSelect";
 
-const VoiceSettingsSection: React.FC = () => {
+export const VoiceSection: React.FC = () => {
   const { settings, localEnvironment, peers } = useAppStore();
   const deviceOptions = useMemo(() => {
     const list: Array<{ value: string; label: string }> = [];
@@ -100,9 +100,9 @@ const VoiceSettingsSection: React.FC = () => {
     Boolean(apiKeyInput.trim());
 
   return (
-    <>
+    <div className="general">
       <div className="flex items-center justify-between gap-2">
-        <h3>語音輸入（Gemini REST）</h3>
+        <h3 className="m-hide-subpage-title">語音輸入（Gemini REST）</h3>
         {deviceOptions.length > 1 && (
           <MdSelect
             ariaLabel="選擇要設定語音的電腦"
@@ -218,7 +218,7 @@ const VoiceSettingsSection: React.FC = () => {
           </div>
         </div>
       </div>
-    </>
+    </div>
   );
 };
 
@@ -339,8 +339,6 @@ export const GeneralSection: React.FC = () => {
           />
         </RowField>
       </div>
-
-      <VoiceSettingsSection />
 
       <h3>通知</h3>
       <div>

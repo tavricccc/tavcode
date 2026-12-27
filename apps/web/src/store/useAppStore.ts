@@ -27,7 +27,7 @@ import {
   type StoredTheme,
 } from "../lib/theme";
 
-export type SettingsSection = "general" | "appearance" | "providers" | "environments" | "processes";
+export type SettingsSection = "general" | "appearance" | "voice" | "providers" | "environments" | "processes";
 
 export type SurfaceTab =
   | { id: "tasks"; kind: "tasks"; title: string }
