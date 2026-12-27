@@ -186,6 +186,15 @@ export const api = {
       method: "POST",
       baseUrl,
     }),
+  withdrawQueuedMessage: (id: string, eventId: string, baseUrl?: string) =>
+    requestJson<{
+      ok: boolean;
+      content: string;
+      attachments?: Array<{ name: string; mimeType: string; dataUrl?: string; path?: string }>;
+    }>(`/api/threads/${encodeURIComponent(id)}/queue/${encodeURIComponent(eventId)}`, {
+      method: "DELETE",
+      baseUrl,
+    }),
   queueAutoResume: (
     id: string,
     input: {

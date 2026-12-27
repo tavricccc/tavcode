@@ -105,6 +105,12 @@ interface StoreState {
 
   favoriteModels: string[];
   toasts: ToastNotice[];
+  composerSeed: {
+    threadId: string;
+    content: string;
+    attachments?: Array<{ name: string; mimeType: string; dataUrl: string }>;
+    nonce: number;
+  } | null;
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -249,6 +255,7 @@ let state: StoreState = {
 
   favoriteModels: loadFavorites(),
   toasts: [],
+  composerSeed: null,
 };
 
 // Granular listener channels so streaming deltas don't re-render sidebar/modals.
@@ -314,7 +321,9 @@ function appendOrPatchEvent(event: ThreadEvent, replay = false) {
     const index = waiting.findIndex(item => item.id === event.payload.messageId);
     if (index >= 0) {
       const [item] = waiting.splice(index, 1);
-      nextList.push({ ...item, createdAt: event.createdAt, payload: { ...item.payload, pending: false, cancelled: event.payload.status === "cancelled" } });
+      if (event.payload.status !== "withdrawn") {
+        nextList.push({ ...item, createdAt: event.createdAt, payload: { ...item.payload, pending: false, cancelled: event.payload.status === "cancelled" } });
+      }
     }
   } else if (event.kind === "user_message" && event.payload.pending) {
     waiting.push(event);
@@ -1217,6 +1226,56 @@ export const appActions = {
       upsertThread(updated);
     } catch (err) {
       pushToast(err instanceof Error ? err.message : "移除失敗", "error");
+    }
+  },
+
+  async editAutoResumeItem(
+    threadId: string,
+    item: {
+      id: string;
+      content: string;
+      attachments?: Array<{ name: string; mimeType: string; dataUrl?: string; path?: string }>;
+    },
+  ) {
+    const thread = state.threads.find((t) => t.id === threadId);
+    const baseUrl = getPeerBaseUrl(thread?.environmentId);
+    try {
+      const updated = await api.removeAutoResumeItem(threadId, item.id, baseUrl);
+      upsertThread(updated);
+      const validAttachments = (item.attachments ?? []).filter(
+        (a): a is { name: string; mimeType: string; dataUrl: string } => typeof a.dataUrl === "string",
+      );
+      setState({
+        composerSeed: {
+          threadId,
+          content: item.content,
+          attachments: validAttachments.length ? validAttachments : undefined,
+          nonce: Date.now(),
+        },
+      });
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "撤回編輯失敗", "error");
+    }
+  },
+
+  async withdrawQueuedMessage(threadId: string, eventId: string) {
+    const thread = state.threads.find((t) => t.id === threadId);
+    const baseUrl = getPeerBaseUrl(thread?.environmentId);
+    try {
+      const res = await api.withdrawQueuedMessage(threadId, eventId, baseUrl);
+      const validAttachments = (res.attachments ?? []).filter(
+        (a): a is { name: string; mimeType: string; dataUrl: string } => typeof a.dataUrl === "string",
+      );
+      setState({
+        composerSeed: {
+          threadId,
+          content: res.content,
+          attachments: validAttachments.length ? validAttachments : undefined,
+          nonce: Date.now(),
+        },
+      });
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "訊息已開始處理，無法撤回", "error");
     }
   },
 

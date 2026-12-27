@@ -96,6 +96,7 @@ export interface ThreadAutoResume {
   detail?: string;
   providerInstanceId: string;
   items: AutoResumeItem[];
+  retryCount?: number;
   createdAt: string;
   updatedAt: string;
 }

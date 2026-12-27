@@ -443,6 +443,18 @@ export class DaemonServer {
       res.json(updated);
     });
 
+    this.app.delete("/api/threads/:id/queue/:eventId", (req, res) => {
+      const removed = this.sessions.withdrawQueuedMessage(
+        String(req.params.id),
+        String(req.params.eventId),
+      );
+      if (!removed) {
+        res.status(409).json({ error: "訊息已開始處理，無法撤回" });
+        return;
+      }
+      res.json({ ok: true, ...removed });
+    });
+
     this.app.post("/api/threads/:id/auto-resume", (req, res) => {
       try {
         const body = req.body as Record<string, unknown>;

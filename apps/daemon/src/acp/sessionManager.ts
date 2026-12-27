@@ -9,6 +9,8 @@ import os from "node:os";
 import path from "node:path";
 import {
   detectRateLimit,
+  hasRecoveredQuota,
+  isQuotaExhaustedInUsage,
   resolveResumeAt,
   resolveResumeAtFromUsage,
 } from "./limitDetect.js";
@@ -104,9 +106,16 @@ export interface SessionManagerEvents {
   onThreadEvent?: (event: ThreadEvent) => void;
 }
 
+const MAX_AUTO_RESUME_RETRIES = 3;
+const AUTO_RESUME_RETRY_DELAY_MS = 60_000;
+
 export class SessionManager {
   private readonly sessions = new Map<string, ActiveSession>();
   private readonly pendingSecrets = new Map<string, PendingSecret>();
+  private readonly pendingAutoAttempts = new Map<
+    string,
+    { retryCount: number; items: AutoResumeItem[]; detail?: string }
+  >();
   private readonly mcpTokens = new Map<string, string>(); // token -> threadId
   private mcpEndpointUrl = "http://127.0.0.1:4380/mcp";
   private usageRefresh?: () => Promise<ProviderUsageSnapshot[]>;
@@ -347,6 +356,19 @@ export class SessionManager {
     return { queued: false, thread: runningThread };
   }
 
+  withdrawQueuedMessage(
+    threadId: string,
+    eventId: string,
+  ): { content: string; attachments?: SendMessageInput["attachments"] } | null {
+    const active = this.sessions.get(threadId);
+    if (!active) return null;
+    const idx = active.queue.findIndex((item) => item.queuedId === eventId);
+    if (idx < 0) return null;
+    const [removed] = active.queue.splice(idx, 1);
+    this.emitEvent(threadId, "status_change", { messageId: eventId, status: "withdrawn" });
+    return { content: removed.content, attachments: removed.attachments };
+  }
+
   async stopSession(
     threadId: string,
     opts?: { notifyParent?: boolean; reason?: string },
@@ -572,14 +594,22 @@ export class SessionManager {
         : detectRateLimit(lastAssistantText, thread.providerDriver);
       if (limitFromStop.isLimitReached) {
         const queuedExtras = session.queue.splice(0);
-        this.scheduleAutoResumeFromLimit(
-          threadId,
-          limitFromStop.resumeAt,
-          limitFromStop.detail,
-          queuedExtras.length
-            ? queuedExtras.map((q) => ({ content: q.content, attachments: q.attachments }))
-            : [{ content: "請繼續未完成的工作" }],
-        );
+        const attempt = this.pendingAutoAttempts.get(threadId);
+        if (attempt) {
+          this.pendingAutoAttempts.delete(threadId);
+          this.scheduleAutoResumeRetry(threadId, attempt, limitFromStop.detail);
+        } else {
+          this.scheduleAutoResumeFromLimit(
+            threadId,
+            limitFromStop.resumeAt,
+            limitFromStop.detail,
+            queuedExtras.length
+              ? queuedExtras.map((q) => ({ content: q.content, attachments: q.attachments }))
+              : [{ content: "請繼續未完成的工作" }],
+          );
+        }
+      } else {
+        this.pendingAutoAttempts.delete(threadId);
       }
       // Refresh git diff stats (best effort)
       const effectiveCwd = thread.worktreePath || thread.cwd;
@@ -620,21 +650,34 @@ export class SessionManager {
       if (session) session.running = false;
       this.markThreadError(threadId, message);
       const latest = this.store.getThread(threadId);
-      const limitHit = detectRateLimit(message, latest?.providerDriver);
-      if (latest && limitHit.isLimitReached) {
-        const queuedExtras = session?.queue.splice(0) ?? [];
-        const retryItems: Array<{ content: string; attachments?: SendMessageInput["attachments"] }> = [];
-        if (hadOutput) {
-          retryItems.push({ content: "請繼續未完成的工作" });
-        } else if (input.content.trim() || input.attachments?.length) {
-          retryItems.push({ content: input.content, attachments: input.attachments });
-        } else {
-          retryItems.push({ content: "請繼續未完成的工作" });
+      const attempt = this.pendingAutoAttempts.get(threadId);
+      if (attempt) {
+        this.pendingAutoAttempts.delete(threadId);
+        this.scheduleAutoResumeRetry(threadId, attempt, message.slice(0, 160));
+      } else if (latest) {
+        const limitHit = detectRateLimit(message, latest.providerDriver);
+        const snapshots = this.store.listUsageSnapshots();
+        const quotaExhausted = isQuotaExhaustedInUsage(snapshots, latest.providerInstanceId);
+        if (limitHit.isLimitReached || quotaExhausted) {
+          const queuedExtras = session?.queue.splice(0) ?? [];
+          const retryItems: Array<{ content: string; attachments?: SendMessageInput["attachments"] }> = [];
+          if (hadOutput) {
+            retryItems.push({ content: "請繼續未完成的工作" });
+          } else if (input.content.trim() || input.attachments?.length) {
+            retryItems.push({ content: input.content, attachments: input.attachments });
+          } else {
+            retryItems.push({ content: "請繼續未完成的工作" });
+          }
+          for (const q of queuedExtras) {
+            retryItems.push({ content: q.content, attachments: q.attachments });
+          }
+          this.scheduleAutoResumeFromLimit(
+            threadId,
+            limitHit.resumeAt,
+            limitHit.detail || "已達使用額度上限",
+            retryItems,
+          );
         }
-        for (const q of queuedExtras) {
-          retryItems.push({ content: q.content, attachments: q.attachments });
-        }
-        this.scheduleAutoResumeFromLimit(threadId, limitHit.resumeAt, limitHit.detail, retryItems);
       }
       if (latest?.parentThreadId && !session?.parentNotified) {
         if (session) session.parentNotified = true;
@@ -1114,6 +1157,43 @@ export class SessionManager {
     return true;
   }
 
+  private scheduleAutoResumeRetry(
+    threadId: string,
+    attempt: { retryCount: number; items: AutoResumeItem[]; detail?: string },
+    detail?: string,
+  ): Thread | null {
+    if (this.store.getAppSettings().autoResumeEnabled === false) return null;
+    const thread = this.store.getThread(threadId);
+    if (!thread) return null;
+    const nextRetry = attempt.retryCount + 1;
+    if (nextRetry > MAX_AUTO_RESUME_RETRIES) {
+      this.emitEvent(threadId, "system_notice", {
+        message: `自動恢復已重試 ${MAX_AUTO_RESUME_RETRIES} 次仍失敗，已停止重試`,
+      });
+      return thread;
+    }
+    const nowMs = Date.now();
+    const resumeAt = new Date(nowMs + AUTO_RESUME_RETRY_DELAY_MS).toISOString();
+    const nowIso = new Date(nowMs).toISOString();
+    const autoResume: ThreadAutoResume = {
+      resumeAt,
+      reason: "limit_reached",
+      detail: detail || attempt.detail,
+      providerInstanceId: thread.providerInstanceId,
+      items: attempt.items,
+      retryCount: nextRetry,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    const updated = this.store.updateThread(threadId, { autoResume });
+    if (updated) this.events.onThreadUpsert?.(updated);
+    this.emitEvent(threadId, "system_notice", {
+      message: `自動恢復重試失敗，1 分鐘後再次嘗試（第 ${nextRetry}/${MAX_AUTO_RESUME_RETRIES} 次）`,
+      resumeAt,
+    });
+    return updated;
+  }
+
   private scheduleAutoResumeFromLimit(
     threadId: string,
     parsedResumeAt: string | null,
@@ -1232,12 +1312,13 @@ export class SessionManager {
   cancelAutoResume(threadId: string): Thread | null {
     const thread = this.store.getThread(threadId);
     if (!thread) return null;
+    this.pendingAutoAttempts.delete(threadId);
     const updated = this.store.updateThread(threadId, { autoResume: null });
     if (updated) this.events.onThreadUpsert?.(updated);
     return updated;
   }
 
-  async triggerAutoResumeNow(threadId: string): Promise<Thread | null> {
+  async triggerAutoResumeNow(threadId: string, opts: { isAuto?: boolean } = {}): Promise<Thread | null> {
     const thread = this.store.getThread(threadId);
     if (!thread?.autoResume) return thread;
     const ar = thread.autoResume;
@@ -1246,16 +1327,40 @@ export class SessionManager {
     const items = ar.items.length
       ? ar.items
       : [{ id: "auto", content: "請繼續未完成的工作", createdAt: new Date().toISOString() }];
+    if (opts.isAuto) {
+      this.pendingAutoAttempts.set(threadId, {
+        retryCount: ar.retryCount ?? 0,
+        items,
+        detail: ar.detail,
+      });
+    } else {
+      this.pendingAutoAttempts.delete(threadId);
+    }
     const combinedContent = items.map((i) => i.content).filter(Boolean).join("\n\n");
     const combinedAttachments = items.flatMap((i) => i.attachments ?? []);
     this.emitEvent(threadId, "system_notice", {
       message: "額度重置，自動繼續執行",
     });
-    await this.sendMessage(threadId, {
-      content: combinedContent || "請繼續未完成的工作",
-      attachments: combinedAttachments.length ? combinedAttachments : undefined,
-      mode: "queue",
-    });
+    try {
+      await this.sendMessage(threadId, {
+        content: combinedContent || "請繼續未完成的工作",
+        attachments: combinedAttachments.length ? combinedAttachments : undefined,
+        mode: "queue",
+      });
+    } catch (err) {
+      if (opts.isAuto) {
+        const attempt = this.pendingAutoAttempts.get(threadId);
+        if (attempt) {
+          this.pendingAutoAttempts.delete(threadId);
+          this.scheduleAutoResumeRetry(
+            threadId,
+            attempt,
+            err instanceof Error ? err.message.slice(0, 160) : String(err).slice(0, 160),
+          );
+        }
+      }
+      throw err;
+    }
     return this.store.getThread(threadId);
   }
 
@@ -1269,7 +1374,7 @@ export class SessionManager {
       const dueMs = Date.parse(ar.resumeAt);
       if (Number.isFinite(dueMs) && nowMs >= dueMs) {
         triggered.push(thread.id);
-        void this.triggerAutoResumeNow(thread.id).catch(() => {});
+        void this.triggerAutoResumeNow(thread.id, { isAuto: true }).catch(() => {});
       }
     }
     return triggered;
@@ -1280,12 +1385,22 @@ export class SessionManager {
     for (const thread of threads) {
       const ar = thread.autoResume;
       if (!ar) continue;
+      if (thread.status === "running" || thread.status === "needs_approval") continue;
+
+      // If usage refresh shows quota has already recovered (< 98% across all windows), resume immediately even if resumeAt hasn't arrived yet.
+      if (hasRecoveredQuota(snapshots, thread.providerInstanceId)) {
+        void this.triggerAutoResumeNow(thread.id, { isAuto: true }).catch(() => {});
+        continue;
+      }
+
+      // Don't overwrite short 1-minute retry timers with a stale far-future reset time
+      if ((ar.retryCount ?? 0) > 0) continue;
+
       const resolved = resolveResumeAtFromUsage(snapshots, thread.providerInstanceId, nowMs);
       if (!resolved) continue;
       const currentMs = Date.parse(ar.resumeAt);
       const nextMs = Date.parse(resolved);
       if (!Number.isFinite(nextMs)) continue;
-      // Update if the real usage reset time differs meaningfully (> 60s) from fallback/previous estimate
       if (!Number.isFinite(currentMs) || Math.abs(nextMs - currentMs) > 60_000) {
         const updated = this.store.updateThread(thread.id, {
           autoResume: { ...ar, resumeAt: resolved, updatedAt: new Date(nowMs).toISOString() },

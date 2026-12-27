@@ -104,7 +104,7 @@ export const Composer: React.FC<ComposerProps> = ({
   hideModelPicker = false,
   disabled = false,
 }) => {
-  const { threads, eventsByThread, newThreadCwd, draftEnvironment, localEnvironment, usage, settings } = useAppStore();
+  const { threads, eventsByThread, newThreadCwd, draftEnvironment, localEnvironment, usage, settings, composerSeed } = useAppStore();
   const autoResumeEnabled = settings.autoResumeEnabled !== false;
   const targetEnvId = environmentId || draftEnvironment || localEnvironment?.id;
   const quotaState = useMemo(() => {
@@ -138,6 +138,29 @@ export const Composer: React.FC<ComposerProps> = ({
   useEffect(() => {
     saveDraftAttachments(draftId, attachments);
   }, [attachments, draftId]);
+
+  const lastSeedNonceRef = useRef(0);
+  useEffect(() => {
+    if (!composerSeed || composerSeed.threadId !== draftId) return;
+    if (composerSeed.nonce <= lastSeedNonceRef.current) return;
+    lastSeedNonceRef.current = composerSeed.nonce;
+    setText((prev) => {
+      const existing = prev.trim();
+      if (!existing) return composerSeed.content;
+      if (!composerSeed.content.trim()) return prev;
+      return `${composerSeed.content}\n\n${prev}`;
+    });
+    if (composerSeed.attachments?.length) {
+      setAttachments((prev) => [...composerSeed.attachments!, ...prev]);
+    }
+    window.requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
+    });
+  }, [composerSeed, draftId]);
   const [sendMode, setSendMode] = useState<"queue" | "steer">("steer");
   const [sending, setSending] = useState(false);
 

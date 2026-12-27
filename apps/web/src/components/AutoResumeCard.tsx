@@ -1,5 +1,5 @@
 import type { Thread } from "@tavcode/shared";
-import { Clock3, Play, Trash2, X } from "lucide-react";
+import { Clock3, Pencil, Play, Trash2, X } from "lucide-react";
 import React, { useEffect, useState } from "react";
 import { appActions as act } from "../store/useAppStore";
 import { DriverIcon } from "./ProviderIcons";
@@ -7,27 +7,10 @@ import { DriverIcon } from "./ProviderIcons";
 function formatCountdown(targetIso: string, nowMs: number): string {
   const diffSec = Math.max(0, Math.ceil((Date.parse(targetIso) - nowMs) / 1000));
   if (diffSec <= 0) return "即將送出";
-  const d = Math.floor(diffSec / 86400);
-  const h = Math.floor((diffSec % 86400) / 3600);
-  const m = Math.floor((diffSec % 3600) / 60);
+  const totalMin = Math.floor(diffSec / 60);
   const s = diffSec % 60;
   const pad = (n: number) => String(n).padStart(2, "0");
-  if (d > 0) return `${d}d ${h}h ${pad(m)}m`;
-  if (h > 0) return `${h}:${pad(m)}:${pad(s)}`;
-  return `${pad(m)}:${pad(s)}`;
-}
-
-function formatClockTarget(targetIso: string): string {
-  const dt = new Date(targetIso);
-  if (Number.isNaN(dt.getTime())) return "";
-  const now = new Date();
-  const sameDay =
-    dt.getFullYear() === now.getFullYear() &&
-    dt.getMonth() === now.getMonth() &&
-    dt.getDate() === now.getDate();
-  const hhmm = dt.toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false });
-  if (sameDay) return hhmm;
-  return `${dt.getMonth() + 1}/${dt.getDate()} ${hhmm}`;
+  return `${pad(totalMin)}:${pad(s)}`;
 }
 
 export function formatShortAutoResume(targetIso: string, nowMs: number): string {
@@ -60,7 +43,6 @@ export const AutoResumeCard: React.FC<{ thread: Thread }> = ({ thread }) => {
         ? "等待額度重置後送出"
         : "已排程 · 重置後自動送出";
 
-  const clockTarget = formatClockTarget(ar.resumeAt);
   const countdown = formatCountdown(ar.resumeAt, now);
 
   return (
@@ -72,10 +54,9 @@ export const AutoResumeCard: React.FC<{ thread: Thread }> = ({ thread }) => {
           <div className="ar-title">{heading}</div>
           {ar.detail && <div className="ar-detail truncate">{ar.detail}</div>}
         </div>
-        <div className="ar-timer" title={clockTarget ? `預計 ${clockTarget} 自動送出` : undefined}>
+        <div className="ar-timer">
           <Clock3 size={12} />
           <span>{countdown}</span>
-          {clockTarget && <small>· {clockTarget}</small>}
         </div>
         <div className="ar-actions">
           <button
@@ -115,14 +96,24 @@ export const AutoResumeCard: React.FC<{ thread: Thread }> = ({ thread }) => {
                   <em className="ar-item-att">+{item.attachments.length} 附件</em>
                 ) : null}
               </span>
-              <button
-                type="button"
-                className="ar-item-del"
-                title="移除此則"
-                onClick={() => void act.removeAutoResumeItem(thread.id, item.id)}
-              >
-                <X size={12} />
-              </button>
+              <div className="ar-item-actions">
+                <button
+                  type="button"
+                  className="ar-item-edit"
+                  title="撤回並編輯"
+                  onClick={() => void act.editAutoResumeItem(thread.id, item)}
+                >
+                  <Pencil size={11.5} />
+                </button>
+                <button
+                  type="button"
+                  className="ar-item-del"
+                  title="移除此則"
+                  onClick={() => void act.removeAutoResumeItem(thread.id, item.id)}
+                >
+                  <X size={12} />
+                </button>
+              </div>
             </div>
           ))}
         </div>

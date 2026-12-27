@@ -2889,6 +2889,13 @@ kbd {
   color: var(--text-muted);
   margin-left: 6px;
 }
+.ar-item-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+.ar-item-edit,
 .ar-item-del {
   width: 22px;
   height: 22px;
@@ -2898,9 +2905,39 @@ kbd {
   color: var(--text-muted);
   flex: none;
 }
+.ar-item-edit:hover {
+  background: var(--accent-surface);
+  color: var(--accent-surface-foreground);
+}
 .ar-item-del:hover {
   background: color-mix(in srgb, var(--error) 12%, transparent);
   color: var(--error);
+}
+.bubble-pending-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.bubble-withdraw-btn {
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: var(--accent-surface);
+  color: var(--accent-surface-foreground);
+  font-size: 11px;
+  font-weight: 550;
+  white-space: nowrap;
+  transition: filter 0.14s ease, transform 0.14s ease;
+}
+.bubble-withdraw-btn:hover {
+  filter: brightness(0.96);
+}
+.bubble-withdraw-btn:active {
+  transform: scale(0.96);
 }
 .ar-quota-hint {
   display: flex;

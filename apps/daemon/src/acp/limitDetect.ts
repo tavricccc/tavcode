@@ -31,7 +31,10 @@ const LIMIT_PATTERNS = [
   /額度已(?:耗盡|用完)/,
 ];
 
-const RESET_BUFFER_MS = 15_000;
+/** Always schedule at the start of the next minute after reset (e.g. 01:16:00 or 01:16:23 -> 01:17:00). */
+export function roundToNextMinute(ms: number): string {
+  return new Date(Math.floor(ms / 60_000) * 60_000 + 60_000).toISOString();
+}
 
 export function parseResetTimeFromText(text: string, nowMs = Date.now()): string | null {
   // 1. Explicit ISO timestamp in text (e.g. 2026-12-28T03:00:00Z or with offset)
@@ -39,7 +42,7 @@ export function parseResetTimeFromText(text: string, nowMs = Date.now()): string
   if (isoMatch) {
     const parsed = Date.parse(isoMatch[1]);
     if (Number.isFinite(parsed) && parsed > nowMs) {
-      return new Date(parsed + RESET_BUFFER_MS).toISOString();
+      return new Date(parsed).toISOString();
     }
   }
 
@@ -61,7 +64,7 @@ export function parseResetTimeFromText(text: string, nowMs = Date.now()): string
       else if (unit.startsWith("s")) totalMs += val * 1_000;
     }
     if (totalMs >= 5_000 && totalMs <= 14 * 86_400_000) {
-      return new Date(nowMs + totalMs + RESET_BUFFER_MS).toISOString();
+      return new Date(nowMs + totalMs).toISOString();
     }
   }
 
@@ -81,7 +84,7 @@ export function parseResetTimeFromText(text: string, nowMs = Date.now()): string
         if (candidate.getTime() <= nowMs) {
           candidate.setDate(candidate.getDate() + 1);
         }
-        return new Date(candidate.getTime() + RESET_BUFFER_MS).toISOString();
+        return candidate.toISOString();
       }
     }
   }
@@ -129,12 +132,35 @@ export function resolveResumeAtFromUsage(
   const exhausted = futureWindows.filter((x) => x.w.usedPercent >= 95);
   if (exhausted.length) {
     exhausted.sort((a, b) => b.ms - a.ms);
-    return new Date(exhausted[0].ms + RESET_BUFFER_MS).toISOString();
+    return roundToNextMinute(exhausted[0].ms);
   }
 
   // Otherwise pick the soonest reset window.
   futureWindows.sort((a, b) => a.ms - b.ms);
-  return new Date(futureWindows[0].ms + RESET_BUFFER_MS).toISOString();
+  return roundToNextMinute(futureWindows[0].ms);
+}
+
+/** Returns true when usage snapshot is valid and every window has recovered quota (< 98% used). */
+export function hasRecoveredQuota(
+  snapshots: ProviderUsageSnapshot[],
+  providerInstanceId: string,
+): boolean {
+  const snap = snapshots.find((s) => s.providerInstanceId === providerInstanceId);
+  if (!snap || !snap.available || !snap.windows.length) return false;
+  return snap.windows.every((w) => w.usedPercent < 98);
+}
+
+/** Returns true when usage snapshot currently shows an exhausted window (>= 99.5% used) with a future reset. */
+export function isQuotaExhaustedInUsage(
+  snapshots: ProviderUsageSnapshot[],
+  providerInstanceId: string,
+  nowMs = Date.now(),
+): boolean {
+  const snap = snapshots.find((s) => s.providerInstanceId === providerInstanceId);
+  if (!snap || !snap.available || !snap.windows.length) return false;
+  return snap.windows.some(
+    (w) => w.usedPercent >= 99.5 && Boolean(w.resetsAt) && Date.parse(w.resetsAt!) > nowMs,
+  );
 }
 
 export function resolveResumeAt(
@@ -145,7 +171,7 @@ export function resolveResumeAt(
 ): string | null {
   if (parsedResumeAt) {
     const ms = Date.parse(parsedResumeAt);
-    if (Number.isFinite(ms) && ms > nowMs) return new Date(ms).toISOString();
+    if (Number.isFinite(ms) && ms > nowMs) return roundToNextMinute(ms);
   }
   return resolveResumeAtFromUsage(snapshots, providerInstanceId, nowMs);
 }
