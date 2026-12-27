@@ -37,3 +37,14 @@ test("completed output and later status retain the first chunk time", () => {
     event("status_change", "16", { status: "idle" })];
   assert.deepEqual(timelineBlocks(events, false)[1].timing, { start: "0", end: "10", live: false });
 });
+
+test("the outer group stays active through streaming and folds all progress on completion", () => {
+  const progress = event("assistant_message", "1");
+  const final = event("assistant_delta", "4");
+  const events = [start[0], progress, start[1], final];
+  assert.equal(timelineBlocks(events, true)[1].active, true);
+  const blocks = timelineBlocks(events, false);
+  assert.equal(blocks[1].active, false);
+  assert.equal(blocks[1].items[0].event, progress);
+  assert.equal(blocks[2].event, final);
+});

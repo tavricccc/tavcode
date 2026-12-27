@@ -39,10 +39,13 @@ const BackgroundTaskStrip: React.FC<{ thread: Thread; child?: Thread }> = ({ thr
     if (thread.status !== "running") return null;
     for (let i = events.length - 1; i >= 0; i -= 1) {
       const e = events[i];
-      if (e.kind === "assistant_message" || e.kind === "user_message") break;
+      if (e.kind === "user_message" && !e.payload.pending) break;
       if (e.kind === "tool_call" || e.kind === "tool_update") {
         const st = String(e.payload.status ?? "").toLowerCase();
-        if (st === "completed" || st === "failed" || st === "cancelled") return null;
+        if (["completed", "failed", "cancelled", "canceled"].includes(st)) continue;
+        const input = e.payload.rawInput as Record<string, unknown> | undefined;
+        if (input?.run_in_background !== true && input?.background !== true &&
+            e.payload.background !== true && e.payload.kind !== "background_task") continue;
         return e;
       }
     }
@@ -110,7 +113,7 @@ const BackgroundTaskStrip: React.FC<{ thread: Thread; child?: Thread }> = ({ thr
       </Disclosure>
       <div className="bg-task-bar">
         <Terminal />
-        <span className="truncate">等待中 · {label}</span>
+        <span className="truncate">背景執行 · {label}</span>
         <time className="bg-task-time">{elapsed}</time>
         <button type="button" onClick={() => setDetailsOpen((v) => !v)}>
           {detailsOpen ? "收合" : "詳情"}

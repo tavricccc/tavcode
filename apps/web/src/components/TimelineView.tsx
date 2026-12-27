@@ -676,12 +676,14 @@ function WorkBatch({ events }: { events: ThreadEvent[] }) {
   );
 }
 
-function WorkGroup({ timing, children }: {
+function WorkGroup({ timing, active, children }: {
+  active: boolean;
   timing: { start: string; end: string; live: boolean };
   children: React.ReactNode;
 }) {
   const { live } = timing;
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(active);
+  useEffect(() => setExpanded(active), [active]);
   const [now, setNow] = useState(Date.now);
 
   useEffect(() => {
@@ -690,7 +692,7 @@ function WorkGroup({ timing, children }: {
     return () => window.clearInterval(timer);
   }, [live]);
 
-  const heading = (live ? "處理中 " : "已處理 ") +
+  const heading = (active ? "處理中 " : "已處理 ") +
     formatElapsed((live ? now : Date.parse(timing.end)) - Date.parse(timing.start));
 
   return (
@@ -903,7 +905,7 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
               ? <WorkBatch key={item.events[0].id} events={item.events} />
               : renderMessage(item.event));
             return block.timing
-              ? <WorkGroup key={block.id} timing={block.timing}>{items}</WorkGroup>
+              ? <WorkGroup key={block.id} timing={block.timing} active={Boolean(block.active)}>{items}</WorkGroup>
               : <React.Fragment key={block.id}>{items}</React.Fragment>;
           })}
         </div>

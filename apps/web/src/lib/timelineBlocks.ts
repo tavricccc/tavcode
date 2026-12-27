@@ -5,7 +5,7 @@ type MessageBlock = { type: "event"; event: ThreadEvent };
 type WorkItem = MessageBlock | { type: "batch"; events: ThreadEvent[] };
 type TimelineBlock =
   | MessageBlock
-  | { type: "work"; id: string; items: WorkItem[]; timing?: Turn };
+  | { type: "work"; id: string; items: WorkItem[]; active?: boolean; timing?: Turn };
 
 export function timelineBlocks(events: ThreadEvent[], running: boolean) {
   const blocks: TimelineBlock[] = [];
@@ -46,10 +46,17 @@ export function timelineBlocks(events: ThreadEvent[], running: boolean) {
         if (last?.type === "batch") last.events.push(event);
         else group.items.push({ type: "batch", events: [event] });
       } else {
+        const prefix: WorkItem[] = [];
+        while (blocks.length) {
+          const last = blocks.at(-1);
+          if (last?.type !== "event" || !["assistant_delta", "assistant_message"].includes(last.event.kind)) break;
+          prefix.unshift(last);
+          blocks.pop();
+        }
         groupIndex = blocks.length;
         blocks.push({
           type: "work", id: event.id, timing: firstBatch ? turn : undefined,
-          items: [{ type: "batch", events: [event] }],
+          items: [...prefix, { type: "batch", events: [event] }],
         });
         firstBatch = false;
       }
@@ -59,5 +66,8 @@ export function timelineBlocks(events: ThreadEvent[], running: boolean) {
     }
   }
   if (turn) turn.live = running && !outputStarted;
+  for (const block of blocks) {
+    if (block.type === "work" && block.timing) block.active = running && block.timing === turn;
+  }
   return blocks;
 }
