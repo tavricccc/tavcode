@@ -141,6 +141,7 @@ export type ThreadEventKind =
   | "assistant_delta"
   | "assistant_message"
   | "thinking_delta"
+  | "plan"
   | "tool_call"
   | "tool_update"
   | "approval_request"

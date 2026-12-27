@@ -40,16 +40,18 @@ const BackgroundTaskStrip: React.FC<{ thread: Thread; child?: Thread }> = ({ thr
 
   const activeTool = useMemo(() => backgroundTasks(events).find(task => task.active), [events]);
 
-  const visible = Boolean(activeTool || child || thread.status === "waiting_subagent");
+  const waiting = Boolean(child || thread.status === "waiting_subagent");
+  const visible = Boolean(activeTool || waiting);
 
   useEffect(() => {
     if (!visible) {
       setDetailsOpen(false);
       return;
     }
+    if (!waiting) return;
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [visible]);
+  }, [visible, waiting]);
 
   if (!visible) return null;
 
@@ -82,10 +84,6 @@ const BackgroundTaskStrip: React.FC<{ thread: Thread; child?: Thread }> = ({ thr
   }
 
   const { label, output } = activeTool!;
-  const startMs = Date.parse(activeTool!.createdAt) || now;
-  const sec = Math.max(0, Math.floor((now - startMs) / 1000));
-  const elapsed = sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m ${sec % 60}s`;
-
   return (
     <div className="bg-task-wrap">
       <Disclosure open={detailsOpen}>
@@ -96,7 +94,6 @@ const BackgroundTaskStrip: React.FC<{ thread: Thread; child?: Thread }> = ({ thr
           <Md3eLoader size={14} />
         </span>
         <span className="truncate">背景執行 · {label}</span>
-        <time className="bg-task-time">{elapsed}</time>
         <button type="button" onClick={() => setDetailsOpen((v) => !v)}>
           {detailsOpen ? "收合" : "詳情"}
         </button>

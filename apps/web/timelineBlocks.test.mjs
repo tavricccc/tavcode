@@ -69,3 +69,35 @@ test("only a finished turn's final report gets actions", () => {
   assert.equal(done.at(-1).final, true);
   assert.equal(timelineBlocks([...events, ...start], true)[2].final, true);
 });
+
+import { mergeEvent } from "./src/lib/mergeEvent.ts";
+
+test("ACP plan snapshots replace only the current plan and preserve pending prompts", () => {
+  const rows = [];
+  const push = (kind, id, payload) => mergeEvent(rows, { ...event(kind, id, payload), id });
+  push("user_message", "1");
+  push("plan", "2", { entries: [{ content: "a" }] });
+  push("user_message", "3", { pending: true });
+  push("plan", "4", { entries: [{ content: "b" }] });
+  assert.deepEqual(rows.map(e => e.id), ["1", "2", "3"]);
+  assert.equal(rows[1].payload.entries[0].content, "b");
+  push("status_change", "5", { messageId: "3", status: "started" });
+  push("plan", "6", { entries: [] });
+  assert.equal(rows.length, 4);
+  assert.equal(timelineBlocks(rows, true).at(-1).items[0].events[0].id, "6");
+});
+
+test("tool IDs can repeat across sessions and status updates never hide output", () => {
+  const rows = [];
+  const push = (kind, payload) => mergeEvent(rows, event(kind, "1", { toolCallId: "id", ...payload }));
+  push("tool_call", { title: "old", status: "completed" });
+  push("tool_call", { title: "new" });
+  push("tool_update", { rawOutput: "output" });
+  push("tool_update", { status: "completed" });
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].payload.rawOutput, undefined);
+  assert.equal(rows[1].payload.terminalOutput, undefined);
+  assert.equal(rows[1].payload.rawOutput, "output");
+  for (const data of ["abc", "def"]) push("tool_update", { _meta: { terminal_output_delta: { data } } });
+  assert.equal(rows[1].payload.terminalOutput, "abcdef");
+});

@@ -35,6 +35,7 @@ export function timelineBlocks(events: ThreadEvent[], running: boolean) {
     // ACP also streams progress messages. Further work resumes the original clock.
     const isWork =
       kind === "thinking_delta" ||
+      kind === "plan" ||
       kind === "tool_call" ||
       kind === "tool_update" ||
       kind === "subagent_spawned";

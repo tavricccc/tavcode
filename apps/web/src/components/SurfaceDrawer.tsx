@@ -59,9 +59,6 @@ function TaskList({ threadId }: { threadId: string }) {
               <span className="min-w-0 flex-1 truncate font-medium">{task.label}</span>
             </summary>
             <div className="mt-2 space-y-2 pl-1">
-              <time className="block text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                {new Date(task.createdAt).toLocaleString("zh-TW")}
-              </time>
               <pre
                 className="max-h-60 overflow-auto whitespace-pre-wrap break-all rounded-2xl p-3 font-mono text-[11.5px] leading-[1.55]"
                 style={{ background: "var(--code-background)", color: "var(--code-foreground)" }}

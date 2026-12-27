@@ -103,3 +103,26 @@ it("parses Claude OAuth usage windows and supports max effort level", () => {
   });
   assert.deepEqual(opts.models[0].thinkingLevels, ["low", "medium", "high", "xhigh", "max"]);
 });
+
+it("flattens grouped ACP catalogs and uses the returned mode and effort options", async () => {
+  const options = sessionOptions({
+    configOptions: [
+      { id: "models", category: "model", currentValue: "two", options: [
+        { group: "provider", name: "Provider", options: [{ value: "two", name: "Two" }] },
+      ] },
+      { id: "access", category: "mode", currentValue: "default", options: [
+        { value: "default", name: "Default" }, { value: "workspace-write", name: "Edit" },
+      ] },
+      { id: "effort", currentValue: "low", options: [{ value: "high", name: "High" }] },
+    ],
+  });
+  assert.deepEqual(options.models.map(m => m.id), ["two"]);
+  const calls: unknown[] = [];
+  const client = new AcpClient({ command: "unused", cwd: "." });
+  client.request = async (method, params) => { calls.push([method, params.configId, params.value]); };
+  for (let i = 0; i < 2; i++) await configure(client, "s", options, "two", "high", "auto-accept-edits");
+  assert.deepEqual(calls, [
+    ["session/set_config_option", "effort", "high"],
+    ["session/set_config_option", "access", "workspace-write"],
+  ]);
+});

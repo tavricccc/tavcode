@@ -1,7 +1,7 @@
 import { KeyedQueue } from "../util/keyedQueue.js";
 import { identifyProject, pullIfClean, serializeStart } from "../git/project.js";
 import bashScript from "../bashScript.cjs";
-import { configure, sessionOptions } from "./options.js";
+import { applyConfigOptions, configure, sessionOptions } from "./options.js";
 import { extractContextUsage } from "./contextUsage.js";
 import { computeNextCronRun } from "../mcp/scheduler.js";
 import crypto from "node:crypto";
@@ -494,16 +494,12 @@ export class SessionManager {
     const pending = active.pendingPermissions.get(decision.requestId);
     if (!pending) return false;
 
-    active.pendingPermissions.delete(decision.requestId);
     const chosen = this.pickPermissionOption(pending.options, decision.decision);
-    active.client.respondPermission(
-      pending.rpcId,
-      decision.decision === "deny"
-        ? { outcome: "cancelled" }
-        : chosen?.optionId
-          ? { outcome: "selected", optionId: chosen.optionId }
-          : { outcome: "cancelled" },
-    );
+    if (!chosen?.optionId && decision.decision !== "deny") return false;
+    active.pendingPermissions.delete(decision.requestId);
+    active.client.respondPermission(pending.rpcId, chosen?.optionId
+      ? { outcome: "selected", optionId: chosen.optionId }
+      : { outcome: "cancelled" });
 
     this.emitEvent(threadId, "approval_resolved", {
       requestId: decision.requestId,
@@ -866,8 +862,9 @@ export class SessionManager {
     try {
       const cleared = this.store.updateThread(thread.id, { contextUsed: -1, contextMax: 0 });
       if (cleared) this.events.onThreadUpsert?.(cleared);
-      await client.initialize();
-      let raw: Record<string, unknown>;
+      const init = await client.initialize();
+      const capabilities = init.agentCapabilities as { loadSession?: boolean } | undefined;
+      let raw: Record<string, unknown> | undefined;
 
       const customMcp: AcpMcpServerConfig[] = this.store
         .getCustomMcpServers()
@@ -892,7 +889,7 @@ export class SessionManager {
         ...customMcp,
       ];
 
-      if (thread.acpSessionId) {
+      if (thread.acpSessionId && capabilities?.loadSession !== false) {
         try {
           // session/load replays history. Enable live updates only after it finishes.
           raw = await client.sessionLoad({
@@ -901,13 +898,17 @@ export class SessionManager {
             mcpServers,
           });
           session.sessionId = thread.acpSessionId;
-        } catch {
-          const created = await client.sessionNew({ cwd: effectiveCwd, mcpServers });
-          raw = created.raw;
-          session.sessionId = created.sessionId;
+        } catch (error) {
+          if (session.cancelled || !client.isRunning) throw error;
         }
-      } else {
+      }
+      if (!raw) {
         const created = await client.sessionNew({ cwd: effectiveCwd, mcpServers });
+        if (thread.acpSessionId && !session.cancelled) {
+          this.emitEvent(thread.id, "system_notice", {
+            message: "無法還原上次的 ACP 工作階段，已開啟新階段。先前訊息仍保留在此對話中。",
+          });
+        }
         raw = created.raw;
         session.sessionId = created.sessionId;
       }
@@ -940,7 +941,9 @@ export class SessionManager {
 
   private handleAcpUpdate(session: ActiveSession, params: Record<string, unknown>): void {
     if (session.cancelled) return;
+    if (session.sessionId && params.sessionId && params.sessionId !== session.sessionId) return;
     const update = (params.update as Record<string, unknown> | undefined) ?? params;
+    if (!update || typeof update !== "object") return;
     const kind = String(update.sessionUpdate ?? update.type ?? "");
     // Some adapters announce commands before session/new or session/load resolves.
     if (kind === "available_commands_update" && Array.isArray(update.availableCommands)) {
@@ -969,7 +972,18 @@ export class SessionManager {
       return;
     }
     if (!session.sessionId) return;
-    if (["agent_message_chunk", "agent_thought_chunk", "tool_call"].includes(kind)) {
+    if (kind === "config_option_update" && Array.isArray(update.configOptions)) {
+      applyConfigOptions(session.options, update.configOptions);
+      const thread = this.store.getThread(session.threadId);
+      if (thread) this.instances.recordModels(thread.providerInstanceId, session.options.models, session.options.current);
+      return;
+    }
+    if (kind === "current_mode_update" && typeof update.currentModeId === "string") {
+      if (session.options.modes) session.options.modes.currentModeId = update.currentModeId;
+      if (session.options.mode) session.options.mode.currentValue = update.currentModeId;
+      return;
+    }
+    if (["agent_message_chunk", "agent_thought_chunk", "tool_call", "plan"].includes(kind)) {
       this.finishPending(session, "started");
     }
 
@@ -994,12 +1008,13 @@ export class SessionManager {
       return;
     }
 
-    if (kind === "tool_call") {
+    if (kind === "tool_call" || kind === "plan") {
       if (session.assistantBuffer) {
         this.emitEvent(session.threadId, "assistant_message", { content: session.assistantBuffer });
         session.assistantBuffer = "";
       }
-      this.emitEvent(session.threadId, "tool_call", update);
+      if (kind === "tool_call") this.emitEvent(session.threadId, "tool_call", update);
+      else if (Array.isArray(update.entries)) this.emitEvent(session.threadId, "plan", { entries: update.entries });
       return;
     }
 
@@ -1026,9 +1041,13 @@ export class SessionManager {
 
   private handlePermissionRequest(session: ActiveSession, req: AcpPermissionRequest): void {
     if (session.cancelled) return;
+    if (session.sessionId && req.params.sessionId && req.params.sessionId !== session.sessionId) {
+      session.client.respondPermission(req.rpcId, { outcome: "cancelled" });
+      return;
+    }
     this.finishPending(session, "started");
     const options = Array.isArray(req.params.options)
-      ? (req.params.options as Array<{ optionId?: string; kind?: string; name?: string }>)
+      ? req.params.options.filter(o => o && typeof o.optionId === "string")
       : [];
 
     // Delegate auto mode to the adapter. Explicit permission requests still need a decision.
@@ -1076,13 +1095,10 @@ export class SessionManager {
     decision: ApprovalDecisionInput["decision"],
   ) {
     if (decision === "deny") {
-      return options.find((o) => /reject|deny/i.test(String(o.kind ?? o.name ?? "")));
+      return options.find(o => o.kind === "reject_once" || o.kind === "reject" || o.kind === "deny");
     }
     if (decision === "approve_always") {
-      return (
-        options.find((o) => /allow_always/i.test(String(o.kind ?? ""))) ??
-        options.find((o) => /allow/i.test(String(o.kind ?? o.name ?? "")))
-      );
+      return options.find(o => o.kind === "allow_always");
     }
     return options.find((o) => o.kind === "allow_once") ?? options.find((o) => o.kind === "allow");
   }

@@ -633,7 +633,7 @@ export class McpServer {
   ): T[] {
     return events.filter((e) => {
       if (e.kind === "assistant_delta") return false;
-      if (!opts.includeTools && (e.kind === "tool_call" || e.kind === "tool_update")) return false;
+      if (!opts.includeTools && (e.kind === "tool_call" || e.kind === "tool_update" || e.kind === "plan")) return false;
       if (!opts.includeThinking && e.kind === "thinking_delta") return false;
       return true;
     });

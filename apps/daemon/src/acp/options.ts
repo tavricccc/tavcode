@@ -1,11 +1,12 @@
 import type { ProviderModelInfo, ThinkingLevel, RuntimeMode } from "@tavcode/shared";
 import type { AcpClient } from "./client.js";
 
+interface Choice { value: string; name: string }
 interface SelectOption {
   id: string;
   category?: string;
   currentValue?: string;
-  options?: { value: string; name: string }[];
+  options?: (Choice | { group: string; name: string; options: Choice[] })[];
 }
 interface Capabilities {
   configOptions?: SelectOption[];
@@ -16,7 +17,14 @@ interface Capabilities {
   modes?: { currentModeId?: string; availableModes?: { id: string }[] };
 }
 export function sessionOptions(raw: Capabilities) {
-  const config = raw.configOptions ?? [];
+  const config = (Array.isArray(raw.configOptions) ? raw.configOptions : [])
+    .filter(o => o && typeof o.id === "string" && Array.isArray(o.options))
+    .map(o => ({
+      ...o,
+      options: o.options!.flatMap(item => item && "options" in item ? item.options : [item])
+        .filter(item => typeof item?.value === "string" && item.value.length > 0),
+    }));
+  const mode = config.find(o => o.category === "mode" || o.id === "mode");
   const model = config.find((o) => o.category === "model" || o.id === "model");
   const effort = config.find((o) => /thought_level|thinking|reasoning|effort/.test(o.category + " " + o.id));
   const levels = effort?.options
@@ -37,10 +45,16 @@ export function sessionOptions(raw: Capabilities) {
   return {
     models,
     model,
+    mode,
     effort,
+    legacyModels: raw.models,
     current: model?.currentValue ?? raw.models?.currentModelId,
     modes: raw.modes,
   };
+}
+
+export function applyConfigOptions(options: ReturnType<typeof sessionOptions>, configOptions: SelectOption[]) {
+  Object.assign(options, sessionOptions({ configOptions, models: options.legacyModels, modes: options.modes }));
 }
 
 export async function configure(
@@ -57,8 +71,11 @@ export async function configure(
       { sessionId, configId, value },
       15000,
     )) as Capabilities;
-    if (response?.configOptions)
-      Object.assign(options, sessionOptions({ ...response, modes: options.modes }));
+    if (Array.isArray(response?.configOptions)) applyConfigOptions(options, response.configOptions);
+    else {
+      const selected = [options.model, options.mode, options.effort].find(o => o?.id === configId);
+      if (selected) selected.currentValue = value;
+    }
   };
   if (id && id !== options.current && (id !== "default" || options.models.some((m) => m.id === id))) {
     if (options.model) await set(options.model.id, id);
@@ -77,6 +94,12 @@ export async function configure(
     auto: ["auto", "agent", "default"],
     "full-access": ["full-access", "agent-full-access", "bypassPermissions", "auto"],
   };
+  const configMode = options.mode;
+  if (configMode) {
+    const wanted = choices[access]?.find(id => configMode.options.some(o => o.value === id));
+    if (wanted && wanted !== configMode.currentValue) await set(configMode.id, wanted);
+    return;
+  }
   const modeId = choices[access]?.find((id) => options.modes?.availableModes?.some((m) => m.id === id));
   if (options.modes && modeId && modeId !== options.modes.currentModeId) {
     await client.request("session/set_mode", { sessionId, modeId }, 15000);

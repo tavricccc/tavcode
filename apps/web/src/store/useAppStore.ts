@@ -1,3 +1,4 @@
+import { mergeEvent } from "../lib/mergeEvent";
 import { alternative, entry, resolvePeers, selectEntry } from "../lib/connections";
 import { withoutHistoryReplay } from "../lib/historyReplay";
 import { useSyncExternalStore } from "react";
@@ -337,76 +338,7 @@ function appendOrPatchEvent(event: ThreadEvent, replay = false) {
   if (event.seq && event.seq <= (eventCursor.get(threadId) ?? 0)) return;
   eventCursor.set(threadId, event.seq);
   const nextList = replay ? existing : existing.slice();
-  // Keep waiting bubbles below live output until the corresponding prompt starts.
-  let split = nextList.length;
-  while (split && nextList[split - 1].kind === "user_message" && nextList[split - 1].payload.pending) split--;
-  const waiting = nextList.splice(split);
-  const last = nextList.at(-1);
-  if (event.kind === "status_change" && event.payload.messageId) {
-    const index = waiting.findIndex(item => item.id === event.payload.messageId);
-    if (index >= 0) {
-      const [item] = waiting.splice(index, 1);
-      if (event.payload.status !== "withdrawn") {
-        nextList.push({ ...item, createdAt: event.createdAt, payload: { ...item.payload, pending: false, cancelled: event.payload.status === "cancelled" } });
-      }
-    }
-  } else if (event.kind === "user_message" && event.payload.pending) {
-    waiting.push(event);
-  } else if (event.kind === "assistant_delta" || event.kind === "thinking_delta") {
-    const text = String(event.payload.text ?? event.payload.delta ?? "");
-    if (last?.kind === event.kind && last.payload._streamKey === event.payload._streamKey) {
-      nextList[nextList.length - 1] = {
-        ...last,
-        seq: event.seq,
-        payload: { ...last.payload, text: String(last.payload.text ?? "") + text },
-      };
-    } else nextList.push({ ...event, payload: { ...event.payload, text } });
-  } else if (event.kind === "tool_update" || event.kind === "tool_call") {
-    const id = event.payload.toolCallId ?? event.payload.callId ?? event.payload.id;
-    const index = id
-      ? nextList.findIndex(
-          (e) => e.kind === "tool_call" && (e.payload.toolCallId ?? e.payload.callId ?? e.payload.id) === id,
-        )
-      : -1;
-    if (index < 0) nextList.push(event);
-    else {
-      const call = nextList[index];
-      const delta = (event.payload._meta as { terminal_output_delta?: { data?: string } })
-        ?.terminal_output_delta?.data;
-      nextList[index] = {
-        ...call,
-        payload: {
-          ...call.payload,
-          ...event.payload,
-          terminalOutput: String(call.payload.terminalOutput ?? "") + (delta ?? ""),
-        },
-      };
-    }
-  } else if (event.kind === "approval_resolved") {
-    const index = nextList.findIndex(
-      (e) => e.kind === "approval_request" && e.payload.requestId === event.payload.requestId,
-    );
-    if (index >= 0) {
-      const request = nextList[index];
-      nextList[index] = {
-        ...request,
-        payload: { ...request.payload, resolved: true, decision: event.payload.decision },
-      };
-    }
-  } else {
-    if (event.kind === "error" || (event.kind === "status_change" && event.payload.status === "stopped")) {
-      for (const item of waiting.splice(0)) {
-        nextList.push({ ...item, payload: { ...item.payload, pending: false, cancelled: true } });
-      }
-    }
-    if (event.kind === "assistant_message" && last?.kind === "assistant_delta") {
-      nextList[nextList.length - 1] = {
-        ...event,
-        payload: { ...event.payload, _streamStartedAt: last.createdAt },
-      };
-    } else nextList.push(event);
-  }
-  nextList.push(...waiting);
+  mergeEvent(nextList, event);
   if (replay) return;
   state = {
     ...state,

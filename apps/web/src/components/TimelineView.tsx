@@ -20,6 +20,7 @@ import {
   Eye,
   Hammer,
   KeyRound,
+  ListChecks,
   Maximize2,
   Minimize2,
   RefreshCw,
@@ -103,6 +104,7 @@ const ApprovalCard: React.FC<{ threadId: string; event: ThreadEvent }> = ({ thre
 
       {!resolved && (
         <div className="mt-3 flex flex-wrap items-center gap-2">
+          {(!Array.isArray(p.options) || p.options.some(o => ["allow_once", "allow"].includes(o?.kind))) && (
           <button
             type="button"
             data-slot="button"
@@ -112,7 +114,8 @@ const ApprovalCard: React.FC<{ threadId: string; event: ThreadEvent }> = ({ thre
           >
             允許一次
           </button>
-          {Array.isArray(p.options) && p.options.some((o) => o.kind === "allow_always") && (
+          )}
+          {Array.isArray(p.options) && p.options.some((o) => o?.kind === "allow_always") && (
             <button
               type="button"
               disabled={busy}
@@ -498,7 +501,7 @@ function shortenPath(raw: string): string {
 
 import { editPaths } from "../lib/editPaths";
 
-function extractToolMeta(p: Record<string, unknown>) {
+function extractToolMeta(p: Record<string, unknown>, details = false) {
   const rawName = String(p.title || p.name || p.toolName || "執行工具");
   const kindStr = String(p.kind ?? p.toolName ?? p.name ?? rawName).toLowerCase();
   const input = (p.rawInput && typeof p.rawInput === "object" ? p.rawInput : null) as Record<
@@ -539,17 +542,19 @@ function extractToolMeta(p: Record<string, unknown>) {
     label = shortenPath(filePath);
   }
 
-  const rawOutput = p.terminalOutput ?? p.rawOutput ?? p.content ?? p.result ?? p.output;
-  const outputText =
-    typeof rawOutput === "string"
-      ? rawOutput
-      : rawOutput != null
-        ? JSON.stringify(rawOutput, null, 2)
-        : "";
-  const inputText =
-    !cmd && input && Object.keys(input).length > 0 ? JSON.stringify(input, null, 2) : "";
+  const rawOutput = p.terminalOutput || (p.rawOutput ?? p.content ?? p.result ?? p.output);
+  const hasInput = input && Object.keys(input).length > 0;
+  const hasDetails = Boolean(cmd || rawOutput != null || hasInput);
+  let outputText = "";
+  if (details && rawOutput != null) {
+    if (typeof rawOutput === "string") outputText = rawOutput;
+    else if (Array.isArray(rawOutput) && rawOutput.every(item => typeof item?.content?.text === "string")) {
+      outputText = rawOutput.map(item => item.content.text).join("\n");
+    } else outputText = JSON.stringify(rawOutput, null, 2);
+  }
+  const inputText = details && !cmd && hasInput ? JSON.stringify(input, null, 2) : "";
 
-  return { category, paths, label, cmd, outputText, inputText, failed: p.status === "failed" };
+  return { category, paths, label, cmd, outputText, inputText, hasDetails, failed: p.status === "failed" };
 }
 
 function summarizeWorkGroup(events: ThreadEvent[]): string {
@@ -557,7 +562,7 @@ function summarizeWorkGroup(events: ThreadEvent[]): string {
   let commandCount = 0;
   let otherCount = 0;
   for (const e of events) {
-    if (e.kind === "thinking_delta") continue;
+    if (e.kind === "thinking_delta" || e.kind === "plan") continue;
     const meta = extractToolMeta(e.payload);
     if (meta.category === "edit") for (const path of meta.paths.length ? meta.paths : [meta.label]) editedFiles.add(path);
     else if (meta.category === "command") commandCount += 1;
@@ -567,12 +572,27 @@ function summarizeWorkGroup(events: ThreadEvent[]): string {
   if (editedFiles.size > 0) parts.push(`變更 ${editedFiles.size} 個檔案`);
   if (commandCount > 0) parts.push(`執行 ${commandCount} 個指令`);
   if (otherCount > 0) parts.push(`${parts.length ? "並完成" : "完成"} ${otherCount} 項操作`);
-  if (!parts.length) return "思考與分析";
+  if (!parts.length) return events.some(e => e.kind === "plan") ? "工作計畫" : "思考與分析";
   return parts.join("、");
 }
 
 function WorkStepRow({ event: e }: { event: ThreadEvent }) {
   const [open, setOpen] = useState(false);
+
+  if (e.kind === "plan") {
+    const entries = Array.isArray(e.payload.entries) ? e.payload.entries.filter(item => typeof item?.content === "string") : [];
+    return (
+      <ol aria-label="工作計畫" className="work-plan">
+        {entries.map(({ content, status }, index) => (
+          <li key={index} data-status={status}>
+            {status === "completed" ? <Check aria-label="已完成" /> :
+              status === "in_progress" ? <CircleDot aria-label="進行中" /> : <span aria-label="待處理" />}
+            {content}
+          </li>
+        ))}
+      </ol>
+    );
+  }
 
   if (e.kind === "thinking_delta") {
     const fullText = String(e.payload.text ?? e.payload.content ?? "").trim();
@@ -594,7 +614,7 @@ function WorkStepRow({ event: e }: { event: ThreadEvent }) {
     );
   }
 
-  const meta = extractToolMeta(e.payload);
+  const meta = extractToolMeta(e.payload, open);
   if (meta.paths.length) return (
     <div className="work-step">
       {meta.paths.map((path) => (
@@ -617,7 +637,7 @@ function WorkStepRow({ event: e }: { event: ThreadEvent }) {
             ? Search
             : Wrench;
 
-  const hasDetails = Boolean(meta.cmd || meta.outputText || meta.inputText);
+  const { hasDetails } = meta;
 
   return (
     <div className="work-step">
@@ -659,7 +679,7 @@ function WorkBatch({ events }: { events: ThreadEvent[] }) {
   const [open, setOpen] = useState(false);
   const summary = useMemo(() => summarizeWorkGroup(events), [events]);
   const tool = events.find((event) => event.kind !== "thinking_delta");
-  const Icon = tool ? (extractToolMeta(tool.payload).category === "command" ? Terminal : Hammer) : Brain;
+  const Icon = tool?.kind === "plan" ? ListChecks : tool ? (extractToolMeta(tool.payload).category === "command" ? Terminal : Hammer) : Brain;
   return (
     <div>
       <button type="button" className="work-row work-summary" aria-expanded={open}
@@ -917,7 +937,7 @@ const Message = React.memo(function Message({
         <SecretRequestCard
           threadId={e.threadId}
           event={e}
-          resolvedStatus={secretStatus}
+          resolvedStatus={secretStatus ?? (p.interrupted ? "cancelled" : undefined)}
         />
       );
     case "context_compacted": {
