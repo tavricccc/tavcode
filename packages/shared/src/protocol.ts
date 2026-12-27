@@ -115,6 +115,7 @@ export type WsServerMessage =
   | { type: "thread_upsert"; thread: Thread }
   | { type: "thread_deleted"; threadId: string }
   | { type: "thread_event"; event: ThreadEvent }
+  | { type: "thread_resync"; threadId: string }
   | { type: "instances_updated"; instances: ProviderInstance[] }
   | { type: "runtimes_updated"; runtimes: AcpRuntimeInfo[] }
   | { type: "usage_updated"; usage: ProviderUsageSnapshot[] }

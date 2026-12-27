@@ -16,6 +16,7 @@ import {
   type DriverKind,
   type SecretSubmissionInput,
   type SendMessageInput,
+  type ThreadEvent,
   type ThreadStatus,
   type UpdateInstanceInput,
   type WsClientMessage,
@@ -47,6 +48,7 @@ function isDriverKind(value: string): value is DriverKind {
 interface WsClientState {
   socket: WebSocket;
   subscribedThreads: Set<string>;
+  explicitSubscriptions: boolean;
 }
 
 export interface DaemonServerOptions {
@@ -960,9 +962,11 @@ export class DaemonServer {
         return;
       }
 
+      socket.on("error", () => socket.terminate());
       const client: WsClientState = {
         socket,
         subscribedThreads: new Set(),
+        explicitSubscriptions: new URLSearchParams(req.url?.split("?")[1]).get("subscriptions") === "explicit",
       };
       this.clients.add(client);
 
@@ -1000,17 +1004,24 @@ export class DaemonServer {
         } catch {
           return;
         }
+        if (!msg || typeof msg !== "object") return;
         if (msg.type === "ping") {
           this.sendWs(socket, { type: "pong" });
           return;
         }
-        if (msg.type === "subscribe_thread" && msg.threadId) {
+        if (msg.type === "subscribe_thread" && typeof msg.threadId === "string" && msg.threadId) {
           client.subscribedThreads.add(msg.threadId);
           if (typeof msg.afterSeq === "number") {
             const missed = this.store.getThreadEvents(msg.threadId, {
               afterSeq: msg.afterSeq,
-              limit: 1000,
+              limit: client.explicitSubscriptions ? 1001 : 1000,
             });
+            // Large gaps are paged over HTTP. Never advance past missing events.
+            if (missed.length > 1000) {
+              client.subscribedThreads.delete(msg.threadId);
+              this.sendWs(socket, { type: "thread_resync", threadId: msg.threadId });
+              return;
+            }
             for (const evt of missed) {
               this.sendWs(socket, { type: "thread_event", event: evt });
             }
@@ -1037,11 +1048,12 @@ export class DaemonServer {
     }
   }
 
-  private broadcastThreadEvent(event: { seq: number; id: string; threadId: string; kind: any; payload: Record<string, unknown>; createdAt: string }): void {
-    const payload = JSON.stringify({ type: "thread_event", event } satisfies WsServerMessage);
+  private broadcastThreadEvent(event: ThreadEvent): void {
+    let payload: string | undefined;
     for (const client of this.clients) {
       if (client.socket.readyState !== WebSocket.OPEN) continue;
-      if (client.subscribedThreads.size === 0 || client.subscribedThreads.has(event.threadId)) {
+      if ((!client.explicitSubscriptions && !client.subscribedThreads.size) || client.subscribedThreads.has(event.threadId)) {
+        payload ??= JSON.stringify({ type: "thread_event", event } satisfies WsServerMessage);
         client.socket.send(payload);
       }
     }

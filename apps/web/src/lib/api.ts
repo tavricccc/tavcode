@@ -18,8 +18,6 @@ import type {
   ThreadEvent,
   TrackedProcess,
   UpdateInstanceInput,
-  WsClientMessage,
-  WsServerMessage,
 } from "@tavcode/shared";
 import { authFor, entry, remember } from "./connections";
 import { normalizeDaemonThemes, type StoredTheme } from "./theme";
@@ -49,12 +47,12 @@ function getBaseUrl(): string {
   return entry();
 }
 
-function getWsUrl(baseOrigin?: string): string {
+export function getWsUrl(baseOrigin?: string): string {
   const url = new URL(baseOrigin || entry());
   const token = authFor(url.origin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   url.pathname = "/ws";
-  url.search = "";
+  url.search = "?subscriptions=explicit";
   if (token) url.searchParams.set("token", token);
   return url.toString();
 }
@@ -167,11 +165,11 @@ export const api = {
       method: "DELETE",
       baseUrl,
     }),
-  getThreadEvents: async (id: string, afterSeq?: number, baseUrl?: string): Promise<ThreadEvent[]> => {
+  getThreadEvents: async (id: string, afterSeq?: number, baseUrl?: string, signal?: AbortSignal): Promise<ThreadEvent[]> => {
     const q = afterSeq !== undefined ? `?afterSeq=${afterSeq}` : "";
     const data = await requestJson<ThreadEvent[] | { events: ThreadEvent[] }>(
       `/api/threads/${encodeURIComponent(id)}/events${q}`,
-      { baseUrl }
+      { baseUrl, signal }
     );
     return Array.isArray(data) ? data : data.events ?? [];
   },
@@ -364,133 +362,3 @@ export const api = {
       body: JSON.stringify({ id, theme }),
     }),
 };
-
-export type WsConnectionState = "connecting" | "connected" | "disconnected";
-
-export class DaemonSocket {
-  private ws: WebSocket | null = null;
-  private reconnectTimer: number | null = null;
-  private pingTimer: number | null = null;
-  private attempts = 0;
-  private disposed = false;
-  reconnected=false;
-  get subscriptions(){return this.subscribedThreads.values()}
-  private subscribedThreads = new Set<string>();
-  private readonly baseOrigin?: string;
-  private readonly onMessage: (msg: WsServerMessage) => void;
-  private readonly onState?: (state: WsConnectionState) => void;
-
-  constructor(options: {
-    baseOrigin?: string;
-    onMessage: (msg: WsServerMessage) => void;
-    onState?: (state: WsConnectionState) => void;
-  }) {
-    this.baseOrigin = options.baseOrigin;
-    this.onMessage = options.onMessage;
-    this.onState = options.onState;
-  }
-
-  connect() {
-    if (this.disposed) return;
-    this.cleanupSocket();
-    this.onState?.("connecting");
-
-    try {
-      const ws = new WebSocket(getWsUrl(this.baseOrigin));
-      this.ws = ws;
-
-      ws.onopen = () => {
-        this.reconnected=this.attempts>0;
-        this.attempts = 0;
-        this.onState?.("connected");
-        for (const threadId of this.subscribedThreads) {
-          this.send({ type: "subscribe_thread", threadId });
-        }
-        this.pingTimer = window.setInterval(() => {
-          this.send({ type: "ping" });
-        }, 25_000);
-      };
-
-      ws.onmessage = (ev) => {
-        try {
-          const msg = JSON.parse(String(ev.data)) as WsServerMessage;
-          this.onMessage(msg);
-        } catch {
-          // ignore malformed messages
-        }
-      };
-
-      ws.onclose = () => {
-        this.clearPing();
-        if (this.disposed) return;
-        this.onState?.("disconnected");
-        this.scheduleReconnect();
-      };
-
-      ws.onerror = () => {
-        ws.close();
-      };
-    } catch {
-      this.onState?.("disconnected");
-      this.scheduleReconnect();
-    }
-  }
-
-  send(msg: WsClientMessage) {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify(msg));
-    }
-  }
-
-  subscribeThread(threadId: string, afterSeq?: number) {
-    this.subscribedThreads.add(threadId);
-    this.send({ type: "subscribe_thread", threadId, afterSeq });
-  }
-
-  unsubscribeThread(threadId: string) {
-    this.subscribedThreads.delete(threadId);
-    this.send({ type: "unsubscribe_thread", threadId });
-  }
-
-  private scheduleReconnect() {
-    if (this.reconnectTimer !== null) return;
-    const delay = Math.min(15_000, 800 * Math.pow(1.6, this.attempts));
-    this.attempts += 1;
-    this.reconnectTimer = window.setTimeout(() => {
-      this.reconnectTimer = null;
-      this.connect();
-    }, delay);
-  }
-
-  private clearPing() {
-    if (this.pingTimer !== null) {
-      window.clearInterval(this.pingTimer);
-      this.pingTimer = null;
-    }
-  }
-
-  private cleanupSocket() {
-    this.clearPing();
-    if (this.ws) {
-      this.ws.onopen = null;
-      this.ws.onmessage = null;
-      this.ws.onclose = null;
-      this.ws.onerror = null;
-      try {
-        this.ws.close();
-      } catch {
-        // ignore
-      }
-      this.ws = null;
-    }
-  }
-
-  dispose() {
-    this.disposed = true;
-    if (this.reconnectTimer !== null) {
-      window.clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
-    this.cleanupSocket();
-  }
-}

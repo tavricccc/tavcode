@@ -33,18 +33,22 @@ export function remember(items: Access[]) {
 }
 
 export async function reachable(id: string, urls: string[]) {
-  return Promise.any([...new Set(urls.filter(usable))].map(async (url) => {
-    const res = await fetch(url + "/api/health", {
-      signal: AbortSignal.timeout(3500), redirect: "error", cache: "no-store",
-    });
-    if (!res.ok || (await res.json()).environmentId !== id) throw new Error("裝置識別碼不符");
-    return url;
-  }));
+  const controller = new AbortController();
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(3500)]);
+  try {
+    return await Promise.any([...new Set(urls.filter(usable))].map(async url => {
+      const res = await fetch(url + "/api/health", { signal, redirect: "error", cache: "no-store" });
+      if (!res.ok || (await res.json()).environmentId !== id) throw new Error("裝置識別碼不符");
+      return url;
+    }));
+  } finally {
+    controller.abort();
+  }
 }
 
 export async function alternative() {
-  return Promise.any(access.filter((a) => !a.urls.includes(primary)).map(async (a) => {
-    const url = await reachable(a.id, a.urls);
+  return Promise.any(access.map(async (a) => {
+    const url = await reachable(a.id, a.urls.filter(url => url !== primary));
     const res = await fetch(url + "/api/peers", {
       headers: { Authorization: "Bearer " + a.token }, signal: AbortSignal.timeout(4000), redirect: "error",
     });
@@ -53,18 +57,20 @@ export async function alternative() {
   }));
 }
 
-export async function resolvePeers(peers: EnvironmentPeer[]) {
+export async function resolvePeers(peers: EnvironmentPeer[], live: Map<string, string>, current: () => boolean) {
   const res = await fetch(primary + "/api/peers/connections", {
     headers: authFor(primary) ? { Authorization: "Bearer " + authFor(primary) } : {},
     signal: AbortSignal.timeout(5000), redirect: "error",
   });
   if (!res.ok) throw new Error("無法同步裝置授權");
   const grants: Access[] = await res.json();
+  if (!current()) return [];
   access = access.filter((a) => a.urls.includes(primary) || peers.some((p) => p.id === a.id));
   remember(grants.filter((a) => !access.some((old) => old.id === a.id && old.urls.includes(location.origin))));
   return Promise.all(peers.map(async (p): Promise<EnvironmentPeer> => {
     try {
-      const activeUrl = await reachable(p.id, p.urls);
+      const connected = live.get(p.id);
+      const activeUrl = connected && p.urls.includes(connected) ? connected : await reachable(p.id, p.urls);
       return { ...p, activeUrl, status: "online" };
     } catch {
       return { ...p, activeUrl: null, status: "offline" };

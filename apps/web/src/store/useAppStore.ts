@@ -16,7 +16,8 @@ import type {
   TrackedProcess,
   WsServerMessage,
 } from "@tavcode/shared";
-import { api, DaemonSocket, type WsConnectionState } from "../lib/api";
+import { api, getWsUrl } from "../lib/api";
+import { DaemonSocket, type WsConnectionState } from "../lib/daemonSocket";
 import {
   applyTheme,
   BUILTIN_DEFAULT_THEME,
@@ -263,7 +264,7 @@ const allListeners = new Set<() => void>();
 const threadEventListeners = new Map<string, Set<() => void>>();
 
 let socket: DaemonSocket | null = null;
-let peerSockets = new Map<string, DaemonSocket>();
+const peerSockets = new Map<string, DaemonSocket>();
 let systemMediaBound = false;
 
 function emitAll() {
@@ -305,6 +306,30 @@ function upsertThread(thread: Thread) {
 }
 
 const eventCursor = new Map<string, number>();
+const eventLoads = new Map<string, AbortController>();
+
+function stopWatching(threadId: string) {
+  eventLoads.get(threadId)?.abort();
+  socket?.unsubscribeThread(threadId);
+  for (const ps of peerSockets.values()) ps.unsubscribeThread(threadId);
+}
+
+function forgetThread(threadId: string) {
+  stopWatching(threadId);
+  eventCursor.delete(threadId);
+  const { [threadId]: removed, ...eventsByThread } = state.eventsByThread;
+  state = { ...state, eventsByThread };
+  emitThreadEvents(threadId);
+}
+
+function watchOpenThreads(environmentId: string) {
+  const open = new Set([state.activeThreadId]);
+  for (const tab of state.surfaceTabs) if (tab.kind === "subagent") open.add(tab.threadId);
+  for (const thread of state.threads) {
+    if (open.has(thread.id) && thread.environmentId === environmentId) void appActions.loadThreadEvents(thread.id);
+  }
+}
+
 function appendOrPatchEvent(event: ThreadEvent, replay = false) {
   const threadId = event.threadId;
   const existing = state.eventsByThread[threadId] ?? [];
@@ -472,6 +497,7 @@ function handleWsMessage(msg: WsServerMessage, sourceEnvId?: string) {
       }
       break;
     case "thread_deleted":
+      forgetThread(msg.threadId);
       setState({
         threads: state.threads.filter((t) => t.id !== msg.threadId),
         activeThreadId: state.activeThreadId === msg.threadId ? null : state.activeThreadId,
@@ -479,6 +505,9 @@ function handleWsMessage(msg: WsServerMessage, sourceEnvId?: string) {
           (tab) => !(tab.kind === "subagent" && tab.threadId === msg.threadId),
         ),
       });
+      break;
+    case "thread_resync":
+      void appActions.loadThreadEvents(msg.threadId, true);
       break;
     case "thread_event":
       appendOrPatchEvent(msg.event);
@@ -580,12 +609,16 @@ function bindSystemMedia() {
 
 /** Pulls and aggregates threads, usage, and processes from online remote peers. */
 let switching = false;
+let refreshGeneration = 0;
 let peerGeneration = 0;
 const peerOrigins = new Map<string, string>();
-async function syncPeerConnections(peers: EnvironmentPeer[]) {
+const peersToRefresh = new Set<string>();
+async function syncPeerConnections(peers: EnvironmentPeer[], refreshId?: string) {
+  if (refreshId) peersToRefresh.add(refreshId);
   const generation = ++peerGeneration;
+  const live = new Map([...peerOrigins].filter(([id]) => peerSockets.get(id)?.connected));
   try {
-    peers = await resolvePeers(peers);
+    peers = await resolvePeers(peers, live, () => generation === peerGeneration);
   } catch (err) {
     console.warn("無法更新裝置清單", err);
     return;
@@ -599,11 +632,14 @@ async function syncPeerConnections(peers: EnvironmentPeer[]) {
     activeRemoteIds.add(peer.id);
     const baseUrl = peer.activeUrl.replace(/\/$/, "");
 
+    if (live.get(peer.id) === baseUrl && !peersToRefresh.has(peer.id)) continue;
+
     // Fetch remote snapshot safely
     try {
       const remote = await api.bootstrap(baseUrl);
       if (generation !== peerGeneration) return;
       if (remote.environment.id !== peer.id) throw new Error("裝置識別碼不符");
+      peersToRefresh.delete(peer.id);
       const { threads: remoteThreads, usage: remoteUsage, processes: remoteProcesses } = remote;
 
       const mergedThreads = [
@@ -637,6 +673,7 @@ async function syncPeerConnections(peers: EnvironmentPeer[]) {
       continue;
     }
     if (peerOrigins.get(peer.id) !== baseUrl) {
+      for (const t of state.threads) if (t.environmentId === peer.id) stopWatching(t.id);
       peerSockets.get(peer.id)?.dispose();
       peerSockets.delete(peer.id);
       peerOrigins.set(peer.id, baseUrl);
@@ -645,13 +682,15 @@ async function syncPeerConnections(peers: EnvironmentPeer[]) {
     // Open WS for live updates if not already open
     if (!peerSockets.has(peer.id)) {
       const ps = new DaemonSocket({
-        baseOrigin: baseUrl,
+        url: () => getWsUrl(baseUrl),
+        onState: status => {
+          if (status === "connected" && ps.reconnected) void syncPeerConnections(state.peers, peer.id);
+        },
         onMessage: (msg) => handleWsMessage(msg, peer.id),
       });
       ps.connect();
       peerSockets.set(peer.id, ps);
-      const active = state.threads.find((t) => t.id === state.activeThreadId);
-      if (active?.environmentId === peer.id) void appActions.loadThreadEvents(active.id, true);
+      watchOpenThreads(peer.id);
     }
   }
 
@@ -659,6 +698,9 @@ async function syncPeerConnections(peers: EnvironmentPeer[]) {
     if (!activeRemoteIds.has(id)) {
       ps.dispose();
       peerSockets.delete(id);
+      peerOrigins.delete(id);
+      peersToRefresh.delete(id);
+      for (const t of state.threads) if (t.environmentId === id) stopWatching(t.id);
     }
   }
 }
@@ -700,6 +742,33 @@ function scheduleContentSearch(rawQuery: string) {
       if (seq === contentSearchSeq) setState({ searchLoading: false });
     }
   }, 200);
+}
+
+function connectPrimary() {
+  // Connect WebSocket with auto-reconnect
+  if (!socket) {
+    socket = new DaemonSocket({
+      url: () => getWsUrl(),
+      onState: (connectionState) => {
+        if (connectionState === "disconnected" && !window.tavcodeDesktop && !switching) {
+          switching = true;
+          const current = entry();
+          void alternative().then(async (url) => {
+            if (state.connectionState === "connected" || current !== entry()) return;
+            await appActions.refreshAll(url);
+          }).catch(() => {
+            // No alternative is online. The socket continues retrying.
+          }).finally(() => { switching = false; });
+        }
+        setState({ connectionState });
+        if (connectionState === "connected" && (socket?.reconnected || state.error)) {
+          void appActions.refreshAll();
+        }
+      },
+      onMessage: (msg) => handleWsMessage(msg),
+    });
+    socket.connect();
+  }
 }
 
 export const appActions = {
@@ -757,6 +826,7 @@ export const appActions = {
         peers: snap.peers.map((p) => ({ ...p, activeUrl: null, status: "offline" })),
         settings: { ...snap.settings, appearance: preferredAppearance, activeThemeId: preferredThemeId },
         instances: snap.instances,
+        instancesByEnv: { [snap.environment.id]: snap.instances },
         runtimes: snap.runtimes,
         projects: snap.projects ?? [],
         threads: sortedThreads,
@@ -794,83 +864,61 @@ export const appActions = {
       applyActiveTheme(state.activeThemeId, state.settings.appearance);
     }
 
-    // Connect WebSocket with auto-reconnect
-    if (!socket) {
-      socket = new DaemonSocket({
-        onState: (connectionState) => {
-          if (connectionState === "disconnected" && !window.tavcodeDesktop && !switching) {
-            switching = true;
-            const current = entry();
-            void alternative().then(async (url) => {
-              if (state.connectionState === "connected" || current !== entry()) return;
-              selectEntry(url);
-              for (const ps of peerSockets.values()) ps.dispose();
-              peerSockets.clear();
-              await appActions.refreshAll();
-              socket?.connect();
-              if (state.activeThreadId) void appActions.loadThreadEvents(state.activeThreadId, true);
-            }).catch(() => {
-              // No alternative is online. The socket continues retrying.
-            }).finally(() => { switching = false; });
-          }
-          setState({ connectionState });
-          if (connectionState === "connected" && socket?.reconnected) {
-            for (const id of socket.subscriptions) void appActions.loadThreadEvents(id, true);
-            void appActions.refreshAll();
-          }
-        },
-        onMessage: (msg) => handleWsMessage(msg),
-      });
-      socket.connect();
-    }
+    connectPrimary();
   },
 
-  async refreshAll() {
-    const params = new URLSearchParams(window.location.search);
-    const pairParam = (new URLSearchParams(location.hash.slice(1)).get("pair") || params.get("pair"))?.trim();
-    if (pairParam) {
-      try {
-        await api.redeemPairCode(pairParam);
-        params.delete("pair");
-        const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}`;
-        window.history.replaceState({}, "", nextUrl);
-      } catch {
-        // fall through to bootstrap / pairing screen
-      }
-    }
-
+  async refreshAll(nextEntry?: string) {
+    const generation = ++refreshGeneration;
+    const origin = entry();
     try {
-      const snap = await api.bootstrap().catch(async (error) => {
-        if (pairParam || window.tavcodeDesktop) throw error;
-        const next = await alternative().catch(() => null);
-        if (!next) throw error;
-        const snapshot = await api.bootstrap(next);
-        selectEntry(next);
-        return snapshot;
-      });
+      const snap = await api.bootstrap(nextEntry);
       if (window.tavcodeDesktop?.getAutoStart)
         snap.settings.autoStartDaemon = await window.tavcodeDesktop
           .getAutoStart()
           .catch(() => snap.settings.autoStartDaemon);
-      const sortedThreads = [...snap.threads].sort(
+      if (generation !== refreshGeneration || entry() !== origin) return;
+      if (nextEntry) {
+        if (socket?.connected) return;
+        // Commit failover only after bootstrap succeeds. No old subscriptions
+        // or pending requests may follow the socket to a different machine.
+        selectEntry(nextEntry);
+        ++peerGeneration;
+        for (const id of eventLoads.keys()) stopWatching(id);
+        for (const ps of peerSockets.values()) ps.dispose();
+        peerSockets.clear();
+        peerOrigins.clear();
+        socket?.dispose();
+        socket = null;
+      }
+      const remoteIds = new Set(snap.peers.map(p => p.id));
+      const keepRemote = (row: { environmentId: string }) => remoteIds.has(row.environmentId);
+      const threads = [...snap.threads, ...state.threads.filter(keepRemote)].sort(
         (a, b) => Date.parse(b.lastMessageAt || b.updatedAt) - Date.parse(a.lastMessageAt || a.updatedAt),
       );
+      const ids = new Set(threads.map(t => t.id));
+      for (const t of state.threads) if (!ids.has(t.id)) forgetThread(t.id);
       setState({
+        activeThreadId: state.activeThreadId && ids.has(state.activeThreadId) ? state.activeThreadId : null,
+        surfaceTabs: state.surfaceTabs.filter(tab => tab.kind !== "subagent" || ids.has(tab.threadId)),
         error: null,
         localEnvironment: snap.environment,
-        peers: snap.peers.map((p) => ({ ...p, activeUrl: null, status: "offline" })),
-        settings: snap.settings,
+        peers: snap.peers.map(p => (!nextEntry && state.peers.find(old => old.id === p.id)) ||
+          { ...p, activeUrl: null, status: "offline" }),
+        settings: { ...snap.settings, appearance: state.settings.appearance, activeThemeId: state.activeThemeId },
         instances: snap.instances,
+        instancesByEnv: { ...state.instancesByEnv, [snap.environment.id]: snap.instances },
         runtimes: snap.runtimes,
-        projects: snap.projects ?? [],
-        threads: sortedThreads,
-        usage: snap.usage,
-        processes: snap.processes,
+        projects: [...(snap.projects ?? []), ...state.projects.filter(keepRemote)],
+        threads,
+        usage: [...snap.usage, ...state.usage.filter(keepRemote)],
+        processes: [...snap.processes, ...state.processes.filter(keepRemote)],
       });
-      ensureDraftSelection(snap.instances);
-      syncPeerConnections(snap.peers);
+      if (!state.draftEnvironment || state.draftEnvironment === snap.environment.id) ensureDraftSelection(snap.instances);
+      if (nextEntry) connectPrimary();
+      watchOpenThreads(snap.environment.id);
+      void syncPeerConnections(snap.peers);
     } catch (err) {
-      setState({ error: err instanceof Error ? err.message : "同步失敗" });
+      if (!nextEntry && generation === refreshGeneration) setState({ error: err instanceof Error ? err.message : "同步失敗" });
     }
   },
 
@@ -919,50 +967,52 @@ export const appActions = {
   },
 
   async loadThreadEvents(threadId: string, force = false) {
-    if (state.eventsLoading[threadId] && !force) return;
-    const thread = state.threads.find((t) => t.id === threadId);
-    const baseUrl = getPeerBaseUrl(thread?.environmentId);
-
-    state = {
-      ...state,
-      eventsLoading: { ...state.eventsLoading, [threadId]: true },
-    };
+    const thread = state.threads.find(t => t.id === threadId);
+    if (!thread) return;
+    const baseUrl = getPeerBaseUrl(thread.environmentId);
+    if (baseUrl === "offline://device") return;
+    const target = baseUrl ? peerSockets.get(thread.environmentId) : socket;
+    const previous = eventLoads.get(threadId);
+    if (!force && ((previous && !previous.signal.aborted) || target?.hasThread(threadId))) return;
+    previous?.abort();
+    const load = new AbortController();
+    eventLoads.set(threadId, load);
+    state = { ...state, eventsLoading: { ...state.eventsLoading, [threadId]: true } };
     emitThreadEvents(threadId);
 
     try {
+      const cursor = eventCursor.get(threadId);
       const events: ThreadEvent[] = [];
       let page: ThreadEvent[];
       do {
-        page = await api.getThreadEvents(threadId, events.at(-1)?.seq, baseUrl);
+        page = await api.getThreadEvents(threadId, events.at(-1)?.seq ?? cursor, baseUrl,
+          AbortSignal.any([load.signal, AbortSignal.timeout(20_000)]));
+        if (load.signal.aborted) return;
         events.push(...page);
       } while (page.length === 500);
-      eventCursor.delete(threadId);
-      state = { ...state, eventsByThread: { ...state.eventsByThread, [threadId]: [] } };
-      for (const event of withoutHistoryReplay(events)) appendOrPatchEvent(event, true);
-      state = {
-        ...state,
 
-        eventsVersion: {
-          ...state.eventsVersion,
-          [threadId]: (state.eventsVersion[threadId] ?? 0) + 1,
-        },
-        eventsLoading: { ...state.eventsLoading, [threadId]: false },
-      };
-      emitThreadEvents(threadId);
-
-      const lastSeq = events.length > 0 ? events[events.length - 1].seq : 0;
-      if (baseUrl && thread?.environmentId) {
-        peerSockets.get(thread.environmentId)?.subscribeThread(threadId, lastSeq);
-      } else {
-        socket?.subscribeThread(threadId, lastSeq);
+      if (events.length) {
+        const list = state.eventsByThread[threadId]?.slice() ?? [];
+        state = { ...state, eventsByThread: { ...state.eventsByThread, [threadId]: list } };
+        for (const event of cursor === undefined ? withoutHistoryReplay(events) : events) {
+          appendOrPatchEvent(event, true);
+        }
+        eventCursor.set(threadId, events.at(-1)!.seq);
+        state = { ...state, eventsVersion: {
+          ...state.eventsVersion, [threadId]: (state.eventsVersion[threadId] ?? 0) + 1,
+        } };
       }
+      // init() may have created the primary socket while HTTP was in flight.
+      const current = baseUrl ? peerSockets.get(thread.environmentId) : socket;
+      current?.subscribeThread(threadId, eventCursor.get(threadId) ?? 0);
     } catch (error) {
-      pushToast(String(error), "error");
-      state = {
-        ...state,
-        eventsLoading: { ...state.eventsLoading, [threadId]: false },
-      };
-      emitThreadEvents(threadId);
+      if (!load.signal.aborted) pushToast(String(error), "error");
+    } finally {
+      if (eventLoads.get(threadId) === load) {
+        eventLoads.delete(threadId);
+        state = { ...state, eventsLoading: { ...state.eventsLoading, [threadId]: false } };
+        emitThreadEvents(threadId);
+      }
     }
   },
 
@@ -973,7 +1023,7 @@ export const appActions = {
         (tab) => tab.kind === "subagent" && tab.threadId === prev,
       );
       if (!stillOpenInDrawer) {
-        socket?.unsubscribeThread(prev);
+        stopWatching(prev);
       }
     }
 
@@ -1098,7 +1148,8 @@ export const appActions = {
       );
       upsertThread(thread);
       localStorage.setItem("lastThread", thread.id);
-      if (state.activeThreadId) socket?.unsubscribeThread(state.activeThreadId);
+      if (state.activeThreadId && !state.surfaceTabs.some(tab =>
+        tab.kind === "subagent" && tab.threadId === state.activeThreadId)) stopWatching(state.activeThreadId);
       setState({ activeThreadId: thread.id });
       await appActions.loadThreadEvents(thread.id);
 
@@ -1177,7 +1228,8 @@ export const appActions = {
       );
       upsertThread(queued);
       localStorage.setItem("lastThread", queued.id);
-      if (state.activeThreadId) socket?.unsubscribeThread(state.activeThreadId);
+      if (state.activeThreadId && !state.surfaceTabs.some(tab =>
+        tab.kind === "subagent" && tab.threadId === state.activeThreadId)) stopWatching(state.activeThreadId);
       setState({ activeThreadId: queued.id });
       await appActions.loadThreadEvents(queued.id);
       pushToast("已排程於額度重置後送出", "success");
@@ -1360,7 +1412,7 @@ export const appActions = {
     const thread = state.threads.find((t) => t.id === threadId);
     if (!thread) return;
     const inst = patch.providerInstanceId
-      ? state.instances.find((i) => i.id === patch.providerInstanceId)
+      ? (state.instancesByEnv[thread.environmentId] ?? state.instances).find((i) => i.id === patch.providerInstanceId)
       : undefined;
     const optimistic: Thread = {
       ...thread,
@@ -1390,6 +1442,7 @@ export const appActions = {
     const baseUrl = getPeerBaseUrl(thread?.environmentId);
     try {
       await api.deleteThread(threadId, baseUrl);
+      forgetThread(threadId);
       setState({
         threads: state.threads.filter((t) => t.id !== threadId),
         activeThreadId: state.activeThreadId === threadId ? null : state.activeThreadId,
@@ -1470,7 +1523,7 @@ export const appActions = {
     if (idx === -1) return;
     const removed = state.surfaceTabs[idx];
     if (removed.kind === "subagent" && removed.threadId !== state.activeThreadId) {
-      socket?.unsubscribeThread(removed.threadId);
+      stopWatching(removed.threadId);
     }
     const nextTabs = state.surfaceTabs.filter((t) => t.id !== tabId);
     let nextActive = state.activeSurfaceTabId;
@@ -1552,6 +1605,8 @@ export const appActions = {
 
   async redeemPairingCode(code: string) {
     await api.redeemPairCode(code.trim());
+    socket?.dispose();
+    socket = null;
     setState({ needsPairing: false, error: null });
     state = { ...state, initialized: false };
     await appActions.init();
@@ -1691,6 +1746,7 @@ export function useThreadEvents(threadId: string | null | undefined): {
       set.add(cb);
       return () => {
         set?.delete(cb);
+        if (!set?.size) threadEventListeners.delete(threadId);
       };
     },
     () =>

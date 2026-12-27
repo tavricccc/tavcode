@@ -143,6 +143,46 @@ describe("DaemonServer HTTP & WS", () => {
     assert.ok(!received.some((m) => m.type === "thread_event" && m.event.seq === e1.seq));
   });
 
+  it("streams only explicit subscriptions and requests paginated resync for large gaps", async () => {
+    const thread = await daemon.sessions.createThread({ cwd: tmpDir, providerInstanceId: "claude" });
+    const ws = new WebSocket(wsUrl + "?subscriptions=explicit");
+    const messages: any[] = [];
+    const send = (type: string, extra = {}) => ws.send(JSON.stringify({ type, threadId: thread.id, ...extra }));
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => { ws.terminate(); reject(new Error("WS timeout")); }, 5000);
+      let phase = 0;
+      ws.on("error", reject);
+      ws.on("message", raw => {
+        const msg = JSON.parse(raw.toString());
+        if (msg.type === "hello") {
+          daemon.sessions.emitCustomEvent(thread.id, "system_notice", { message: "unsubscribed" });
+          send("ping");
+        } else if (msg.type === "pong") {
+          if (phase++ === 0) {
+            const cursor = daemon.store.appendEvent(thread.id, "system_notice", {}).seq;
+            daemon.store.appendEvent(thread.id, "system_notice", { message: "missed" });
+            send("subscribe_thread", { afterSeq: cursor });
+            send("ping");
+          } else if (phase === 2) {
+            daemon.sessions.emitCustomEvent(thread.id, "system_notice", { message: "live" });
+            send("unsubscribe_thread");
+            send("ping");
+          } else if (phase === 3) {
+            daemon.sessions.emitCustomEvent(thread.id, "system_notice", { message: "closed" });
+            for (let i = 0; i < 1001; i++) daemon.store.appendEvent(thread.id, "thinking_delta", { text: "x" });
+            send("subscribe_thread", { afterSeq: 0 });
+            send("ping");
+          } else {
+            clearTimeout(timer);
+            ws.close();
+            resolve();
+          }
+        } else messages.push(msg);
+      });
+    });
+    assert.deepEqual(messages.map(m => m.event?.payload.message ?? m.type), ["missed", "live", "thread_resync"]);
+  });
+
   it("enforces remote auth on forwarded requests while allowing health and pairing redeem", async () => {
     const blocked = await fetch(`${baseUrl}/api/bootstrap`, {
       headers: { "x-forwarded-for": "203.0.113.9" },
