@@ -465,7 +465,10 @@ export class DaemonServer {
     });
 
     this.app.post("/api/threads/:id/stop", async (req, res) => {
-      const thread = await this.sessions.stopSession(String(req.params.id));
+      const thread = await this.sessions.stopSession(String(req.params.id), {
+        notifyParent: true,
+        reason: "使用者手動停止",
+      });
       if (!thread) {
         res.status(404).json({ error: "Thread not found" });
         return;

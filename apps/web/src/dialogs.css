@@ -714,10 +714,32 @@
   border-radius: 50%;
 }
 .children button > span[data-status="running"]:after {
-  background: #3981ff;
+  background: var(--accent);
+}
+.children button > span[data-status="needs_approval"]:after {
+  background: var(--warning);
+}
+.children button > span[data-status="stopped"]:after {
+  background: var(--text-muted);
 }
 .children button > span[data-status="error"]:after {
   background: var(--error);
+}
+.children .child-meta {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 2px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+.children .child-meta > span {
+  min-height: 15px;
+  display: inline-flex;
+  align-items: center;
 }
 .children strong {
   font-weight: 500;
@@ -1477,4 +1499,76 @@ summary::-webkit-details-marker { display: none; }
 .provider-item-active {
   background: var(--accent-surface) !important;
   color: var(--accent-surface-foreground) !important;
+}
+
+/* Inline T3-style subagent status row in main conversation */
+.subagent-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  border-radius: 11px;
+  text-align: left;
+  font-size: 13px;
+  color: var(--text);
+  transition: background-color 0.14s var(--md-effects);
+}
+.subagent-row-standalone {
+  margin: 6px 0;
+  padding: 6px 10px;
+  border-radius: 14px;
+  background: var(--muted);
+}
+@media (hover: hover) and (pointer: fine) {
+  .subagent-row:hover {
+    background: var(--hover);
+  }
+  .subagent-row-standalone:hover {
+    filter: brightness(0.97);
+  }
+  .dark .subagent-row-standalone:hover {
+    filter: brightness(1.08);
+  }
+}
+.subagent-row-title {
+  font-weight: 600;
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.subagent-row-summary {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+.subagent-row[data-tone="error"] .subagent-row-summary,
+.subagent-row[data-tone="error"] .subagent-row-meta {
+  color: var(--error);
+}
+.subagent-row[data-tone="warning"] .subagent-row-summary,
+.subagent-row[data-tone="warning"] .subagent-row-meta {
+  color: var(--warning);
+}
+.subagent-row[data-tone="accent"] .subagent-row-meta {
+  color: var(--accent);
+}
+.subagent-row-meta {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+.subagent-row-meta svg {
+  width: 13px;
+  height: 13px;
+  opacity: 0.78;
 }

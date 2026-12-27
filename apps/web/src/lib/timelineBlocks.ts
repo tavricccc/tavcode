@@ -28,9 +28,16 @@ export function timelineBlocks(events: ThreadEvent[], running: boolean) {
       groupIndex = -1;
       firstBatch = true;
       outputStarted = false;
+      if (kind === "user_message" && payload.source === "subagent") {
+        continue;
+      }
     }
     // ACP also streams progress messages. Further work resumes the original clock.
-    const isWork = kind === "thinking_delta" || kind === "tool_call" || kind === "tool_update";
+    const isWork =
+      kind === "thinking_delta" ||
+      kind === "tool_call" ||
+      kind === "tool_update" ||
+      kind === "subagent_spawned";
     if (isWork || kind === "error" || payload.status === "stopped") report = undefined;
     if (isWork) outputStarted = false;
     const isText = kind === "assistant_delta" || kind === "assistant_message";
@@ -46,9 +53,13 @@ export function timelineBlocks(events: ThreadEvent[], running: boolean) {
         for (const progress of blocks.splice(groupIndex + 1)) {
           if (progress.type === "event") group.items.push(progress);
         }
-        const last = group.items.at(-1);
-        if (last?.type === "batch") last.events.push(event);
-        else group.items.push({ type: "batch", events: [event] });
+        if (kind === "subagent_spawned") {
+          group.items.push({ type: "event", event });
+        } else {
+          const last = group.items.at(-1);
+          if (last?.type === "batch") last.events.push(event);
+          else group.items.push({ type: "batch", events: [event] });
+        }
       } else {
         const prefix: WorkItem[] = [];
         while (blocks.length) {
@@ -60,7 +71,10 @@ export function timelineBlocks(events: ThreadEvent[], running: boolean) {
         groupIndex = blocks.length;
         blocks.push({
           type: "work", id: event.id, timing: firstBatch ? turn : undefined,
-          items: [...prefix, { type: "batch", events: [event] }],
+          items: [
+            ...prefix,
+            kind === "subagent_spawned" ? { type: "event", event } : { type: "batch", events: [event] },
+          ],
         });
         firstBatch = false;
       }

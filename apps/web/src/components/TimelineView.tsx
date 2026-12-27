@@ -8,6 +8,7 @@ import {
   ArchiveRestore,
   Bot,
   Info,
+  CircleDot,
   CircleStop,
   Gauge,
   Brain,
@@ -22,6 +23,7 @@ import {
   RefreshCw,
   Search,
   ShieldAlert,
+  ShieldQuestion,
   SquarePen,
   Terminal,
   Wrench,
@@ -33,6 +35,7 @@ import { renderMarkdown, renderTextWithThreadRefs } from "../lib/markdown";
 import { appActions, useAppStore, useThreadEvents } from "../store/useAppStore";
 import { Disclosure } from "./Disclosure";
 import { Md3eLoader } from "./Md3eLoader";
+import { ProviderBadgeIcon } from "./ProviderIcons";
 
 interface TimelineViewProps {
   threadId: string;
@@ -708,16 +711,139 @@ function WorkGroup({ timing, active, children }: {
     </div>
   );
 }
+function cleanSingleLine(raw: string): string {
+  return raw
+    .replace(/```[\s\S]*?```/g, " [程式碼] ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/[*_~>]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function SubagentRow({
+  event,
+  latestOutcome,
+  inWorkGroup = false,
+}: {
+  event: ThreadEvent;
+  latestOutcome?: ThreadEvent;
+  inWorkGroup?: boolean;
+}) {
+  const { threads } = useAppStore();
+  const p = event.payload;
+  const childId = String(p.childThreadId ?? "");
+  const child = threads.find((t) => t.id === childId);
+  const effective = event.kind === "subagent_spawned" && latestOutcome ? latestOutcome : event;
+  const ep = effective.payload;
+
+  const isSpawnLive = event.kind === "subagent_spawned" && !latestOutcome;
+  const outcome =
+    event.kind === "subagent_completed"
+      ? String(p.outcome ?? "completed")
+      : latestOutcome
+        ? String(latestOutcome.payload.outcome ?? "completed")
+        : child?.status === "error"
+          ? "error"
+          : child?.status === "stopped"
+            ? "stopped"
+            : child?.status === "needs_approval"
+              ? "needs_approval"
+              : child?.status === "running" || child?.status === "waiting_subagent"
+                ? "running"
+                : isSpawnLive
+                  ? "running"
+                  : "completed";
+
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (outcome !== "running") return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [outcome]);
+
+  const driver = (child?.providerDriver ?? ep.providerDriver ?? p.providerDriver) as
+    | "claude"
+    | "codex"
+    | "antigravity"
+    | undefined;
+  const badge = String(child?.providerBadge ?? ep.providerBadge ?? p.providerBadge ?? "");
+  const title = String(child?.title ?? ep.title ?? p.title ?? "子代理");
+
+  const rawSummary = cleanSingleLine(String(ep.summary ?? ""));
+  const summary =
+    outcome === "running"
+      ? "執行中…"
+      : outcome === "needs_approval"
+        ? `等待核准${rawSummary ? ` · ${rawSummary}` : ""}`
+        : outcome === "error"
+          ? `執行失敗${rawSummary ? ` · ${rawSummary}` : ""}`
+          : outcome === "stopped"
+            ? `已異常停止${rawSummary ? ` · ${rawSummary}` : ""}`
+            : rawSummary || "已完成";
+
+  const durationMs =
+    typeof ep.durationMs === "number"
+      ? ep.durationMs
+      : outcome === "running"
+        ? Math.max(0, now - Date.parse(event.createdAt))
+        : latestOutcome
+          ? Math.max(0, Date.parse(latestOutcome.createdAt) - Date.parse(event.createdAt))
+          : undefined;
+
+  const tone =
+    outcome === "error"
+      ? "error"
+      : outcome === "needs_approval" || outcome === "stopped"
+        ? "warning"
+        : outcome === "running"
+          ? "accent"
+          : "default";
+
+  return (
+    <button
+      type="button"
+      className={`subagent-row ${inWorkGroup ? "" : "subagent-row-standalone"}`}
+      data-tone={tone}
+      onClick={() => (child ? appActions.openSubagentTab(child) : appActions.openSurface("subagents"))}
+    >
+      {driver ? <ProviderBadgeIcon driver={driver} badge={badge} size={15} /> : <Bot size={15} />}
+      <strong className="subagent-row-title">{title}</strong>
+      <span className="subagent-row-summary truncate">{summary}</span>
+      <span className="subagent-row-meta">
+        {durationMs != null && <time>{formatElapsed(durationMs)}</time>}
+        {outcome === "running" ? (
+          <Md3eLoader size={12} />
+        ) : outcome === "error" ? (
+          <AlertCircle size={13} />
+        ) : outcome === "needs_approval" ? (
+          <ShieldQuestion size={13} />
+        ) : outcome === "stopped" ? (
+          <CircleStop size={13} />
+        ) : (
+          <CircleDot size={13} />
+        )}
+      </span>
+    </button>
+  );
+}
+
 const Message = React.memo(function Message({
   event: e,
   final,
   onZoomImage,
   secretStatusById,
+  latestSubagentOutcomeById,
+  inWorkGroup,
 }: {
   event: ThreadEvent;
   final?: boolean;
   onZoomImage: (src: string, alt: string) => void;
   secretStatusById: Map<string, string>;
+  latestSubagentOutcomeById: Map<string, ThreadEvent>;
+  inWorkGroup?: boolean;
 }) {
   const p = e.payload,
     text = String(p.content ?? p.text ?? p.message ?? "");
@@ -735,6 +861,7 @@ const Message = React.memo(function Message({
         />
       );
     case "user_message":
+      if (p.source === "subagent") return null;
       return (
         <div data-user-message-bubble="" id={e.id} className="bubble"
           data-waiting={p.pending || p.cancelled ? "" : undefined}
@@ -805,14 +932,15 @@ const Message = React.memo(function Message({
     case "status_change":
       return p.status === "stopped" ? <div className="turn-notice"><CircleStop size={14} />已停止</div> : null;
     case "subagent_spawned":
-    case "subagent_completed":
       return (
-        <button className="turn-notice" onClick={() => appActions.openSurface("subagents")}>
-          <Bot size={14} />
-          子代理 · {String(p.title)}{" "}
-          {e.kind === "subagent_completed" ? (p.outcome === "error" ? "失敗" : "已完成") : ""}
-        </button>
+        <SubagentRow
+          event={e}
+          latestOutcome={latestSubagentOutcomeById.get(String(p.childThreadId ?? ""))}
+          inWorkGroup={inWorkGroup}
+        />
       );
+    case "subagent_completed":
+      return <SubagentRow event={e} inWorkGroup={inWorkGroup} />;
     default:
       return null;
   }
@@ -828,7 +956,7 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
   const scroll = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const lastTop = useRef(0);
-  const turns = events.filter((e) => e.kind === "user_message");
+  const turns = events.filter((e) => e.kind === "user_message" && e.payload.source !== "subagent");
   const [active, setActive] = useState("");
   const [away, setAway] = useState(false);
   const { openZoom, preview } = useImagePreview();
@@ -857,8 +985,25 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
     }
     return map;
   }, [events]);
-  const renderMessage = (event: ThreadEvent, final = false) => (
-    <Message final={final} key={event.id} event={event} onZoomImage={openZoom} secretStatusById={secretStatusById} />
+  const latestSubagentOutcomeById = useMemo(() => {
+    const map = new Map<string, ThreadEvent>();
+    for (const e of events) {
+      if (e.kind === "subagent_completed" && e.payload.childThreadId) {
+        map.set(String(e.payload.childThreadId), e);
+      }
+    }
+    return map;
+  }, [events]);
+  const renderMessage = (event: ThreadEvent, final = false, inWorkGroup = false) => (
+    <Message
+      final={final}
+      key={event.id}
+      event={event}
+      onZoomImage={openZoom}
+      secretStatusById={secretStatusById}
+      latestSubagentOutcomeById={latestSubagentOutcomeById}
+      inWorkGroup={inWorkGroup}
+    />
   );
   const blocks = useMemo(() => timelineBlocks(events, isThreadRunning), [events, isThreadRunning]);
   return (
@@ -893,10 +1038,10 @@ export function TimelineView({ threadId, compact }: TimelineViewProps) {
             </div>
           )}
           {blocks.map((block) => {
-            if (block.type === "event") return renderMessage(block.event, block.final);
+            if (block.type === "event") return renderMessage(block.event, block.final, false);
             const items = block.items.map((item) => item.type === "batch"
               ? <WorkBatch key={item.events[0].id} events={item.events} />
-              : renderMessage(item.event));
+              : renderMessage(item.event, false, true));
             return block.timing
               ? <WorkGroup key={block.id} timing={block.timing} active={Boolean(block.active)}>{items}</WorkGroup>
               : <React.Fragment key={block.id}>{items}</React.Fragment>;

@@ -303,19 +303,26 @@ body,
 .chat-markdown table {
   border-collapse: collapse;
   width: 100%;
-  margin: 0.85em 0;
-  font-size: 13px;
-  line-height: 1.55;
+  margin: 0.9em 0;
+  font-size: 13.25px;
+  line-height: 1.6;
 }
 .chat-markdown th,
 .chat-markdown td {
-  border: 1px solid var(--border);
-  padding: 7px 11px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  padding: 9px 12px;
   text-align: left;
+  vertical-align: top;
 }
 .chat-markdown th {
-  background: var(--muted);
+  background: transparent;
   font-weight: 600;
+  color: var(--text);
+  border-bottom-width: 1.5px;
+}
+.chat-markdown tr:last-child td {
+  border-bottom: 0;
 }
 
 /* Code blocks with T3 hook */

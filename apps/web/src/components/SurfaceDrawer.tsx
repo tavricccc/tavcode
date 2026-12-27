@@ -76,31 +76,103 @@ function TaskList({ threadId }: { threadId: string }) {
   );
 }
 
+function subagentSnippet(child: Thread, parentEvents: Array<{ kind: string; payload: Record<string, unknown> }>, childEvents: Array<{ kind: string; payload: Record<string, unknown> }>): { text: string; durationMs?: number } {
+  let durationMs: number | undefined;
+  let fromParent = "";
+  for (let i = parentEvents.length - 1; i >= 0; i -= 1) {
+    const e = parentEvents[i];
+    if (e.kind === "subagent_completed" && e.payload.childThreadId === child.id) {
+      if (typeof e.payload.durationMs === "number") durationMs = e.payload.durationMs;
+      if (typeof e.payload.summary === "string") fromParent = e.payload.summary;
+      break;
+    }
+  }
+  let fromChild = "";
+  for (let i = childEvents.length - 1; i >= 0; i -= 1) {
+    const e = childEvents[i];
+    if (e.kind === "assistant_message" || e.kind === "assistant_delta") {
+      fromChild = String(e.payload.content ?? e.payload.text ?? "");
+      if (fromChild.trim()) break;
+    }
+  }
+  const raw = (child.status === "running" ? "執行中…" : fromParent || fromChild)
+    .replace(/```[\s\S]*?```/g, " [程式碼] ")
+    .replace(/[`*_~>#]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const statusFallback =
+    child.status === "needs_approval"
+      ? "等待核准"
+      : child.status === "error"
+        ? "執行失敗"
+        : child.status === "stopped"
+          ? "已停止"
+          : child.status === "running"
+            ? "執行中…"
+            : "已完成";
+  return { text: raw || statusFallback, durationMs };
+}
+
+function formatDurationCompact(ms: number): string {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  if (sec < 1) return "<1s";
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return s ? `${m}m ${s}s` : `${m}m`;
+}
+
 function Subagents({ parent }: { parent: Thread }) {
-  const children = useAppStore().threads.filter((t) => t.parentThreadId === parent.id);
-  const running = children.filter((t) => t.status === "running").length;
+  const { threads, eventsByThread } = useAppStore();
+  const children = threads.filter((t) => t.parentThreadId === parent.id);
+  const parentEvents = eventsByThread[parent.id] ?? [];
+  const running = children.filter((t) => t.status === "running" || t.status === "waiting_subagent").length;
+  const waitingApproval = children.filter((t) => t.status === "needs_approval").length;
+  const idle = children.filter((t) => t.status === "idle").length;
+  const failed = children.filter((t) => t.status === "error" || t.status === "stopped").length;
+
+  const footerParts: string[] = [];
+  if (running > 0) footerParts.push(`${running} 執行中`);
+  if (waitingApproval > 0) footerParts.push(`${waitingApproval} 待核准`);
+  if (idle > 0) footerParts.push(`${idle} 已完成`);
+  if (failed > 0) footerParts.push(`${failed} 已停止/失敗`);
+  footerParts.push(`共 ${children.length} 個子代理`);
+
   return (
     <div className="children">
       <div>
         {!children.length && <p className="empty">尚無子代理</p>}
-        {children.map((t) => (
-          <button key={t.id} onClick={() => appActions.openSubagentTab(t)}>
-            <span data-status={t.status}>
-              <ProviderBadgeIcon driver={t.providerDriver} badge={t.providerBadge} />
-            </span>
-            <div>
-              <strong className="truncate">{t.title}</strong>
-              <small className="truncate">
-                {t.model}　{t.branch}
-              </small>
-            </div>
-            <small><ThreadState status={t.status} showIdle /> <time className="thread-time">{formatRelativeTime(t.lastMessageAt)}</time></small>
-          </button>
-        ))}
+        {children.map((t) => {
+          const info = subagentSnippet(t, parentEvents, eventsByThread[t.id] ?? []);
+          const shortModel = t.model.replace(/^gemini-4-|^gemini-|^claude-/i, "");
+          return (
+            <button key={t.id} onClick={() => appActions.openSubagentTab(t)}>
+              <span data-status={t.status}>
+                <ProviderBadgeIcon driver={t.providerDriver} badge={t.providerBadge} />
+              </span>
+              <div>
+                <strong className="truncate">{t.title}</strong>
+                <small className="truncate">
+                  {shortModel} · {info.text}
+                </small>
+              </div>
+              <div className="child-meta">
+                <span>
+                  {t.status === "running" ? (
+                    <Md3eLoader size={12} />
+                  ) : info.durationMs != null ? (
+                    formatDurationCompact(info.durationMs)
+                  ) : (
+                    ""
+                  )}
+                </span>
+                <time className="thread-time">{formatRelativeTime(t.lastMessageAt)}</time>
+              </div>
+            </button>
+          );
+        })}
       </div>
-      <footer>
-        {running > 0 && <><ThreadState status="running" /> {running} · </>}共 {children.length} 個子代理
-      </footer>
+      <footer>{footerParts.join(" · ")}</footer>
     </div>
   );
 }
