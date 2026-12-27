@@ -9,6 +9,7 @@ export function timelineBlocks(events: ThreadEvent[], running: boolean) {
   const blocks: TimelineBlock[] = [];
   let turn: Turn | undefined;
   let firstBatch = true;
+  let outputStarted = false;
   for (const event of events) {
     const { kind, createdAt, payload } = event;
     if (kind === "user_message" && (payload.pending || payload.cancelled)) {
@@ -18,10 +19,17 @@ export function timelineBlocks(events: ThreadEvent[], running: boolean) {
     if (!turn || kind === "user_message") {
       turn = { start: createdAt, end: createdAt, live: false };
       firstBatch = true;
+      outputStarted = false;
     }
-    turn.end = createdAt;
+    // ACP also streams progress messages. Further work resumes the original clock.
+    const isWork = kind === "thinking_delta" || kind === "tool_call" || kind === "tool_update";
+    if (isWork) outputStarted = false;
+    if (kind === "assistant_delta" || kind === "assistant_message") {
+      if (!outputStarted) turn.end = String(payload._streamStartedAt ?? createdAt);
+      outputStarted = true;
+    } else if (!outputStarted) turn.end = createdAt;
     if (kind === "status_change" && payload.status !== "stopped") continue;
-    if (kind === "thinking_delta" || kind === "tool_call" || kind === "tool_update") {
+    if (isWork) {
       const last = blocks.at(-1);
       if (last?.type === "work") last.events.push(event);
       else {
@@ -32,6 +40,6 @@ export function timelineBlocks(events: ThreadEvent[], running: boolean) {
       blocks.push({ type: "event", event });
     }
   }
-  if (turn) turn.live = running;
+  if (turn) turn.live = running && !outputStarted;
   return blocks;
 }

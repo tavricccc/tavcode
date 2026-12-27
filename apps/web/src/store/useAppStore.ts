@@ -345,8 +345,12 @@ function appendOrPatchEvent(event: ThreadEvent, replay = false) {
         nextList.push({ ...item, payload: { ...item.payload, pending: false, cancelled: true } });
       }
     }
-    if (event.kind === "assistant_message" && last?.kind === "assistant_delta") nextList.pop();
-    nextList.push(event);
+    if (event.kind === "assistant_message" && last?.kind === "assistant_delta") {
+      nextList[nextList.length - 1] = {
+        ...event,
+        payload: { ...event.payload, _streamStartedAt: last.createdAt },
+      };
+    } else nextList.push(event);
   }
   nextList.push(...waiting);
   if (replay) return;
