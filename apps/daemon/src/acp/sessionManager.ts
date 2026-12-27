@@ -1,3 +1,4 @@
+import { KeyedQueue } from "../util/keyedQueue.js";
 import { identifyProject, pullIfClean, serializeStart } from "../git/project.js";
 import bashScript from "../bashScript.cjs";
 import { configure, sessionOptions } from "./options.js";
@@ -81,19 +82,23 @@ interface PendingPermission {
   options: Array<{ optionId?: string; kind?: string; name?: string }>;
 }
 
-interface ActiveSession {
+interface SessionStart {
+  queue: (SendMessageInput & { queuedId?: string })[];
+  cancelled: boolean;
+}
+
+interface ActiveSession extends SessionStart {
   threadId: string;
   client: AcpClient;
   sessionId: string;
   mcpToken: string;
   running: boolean;
-  queue: (SendMessageInput & { queuedId?: string })[];
+  runtimeMode: Thread["runtimeMode"];
   pendingId?: string;
   assistantBuffer: string;
   pendingPermissions: Map<string, PendingPermission>;
   firstPromptSent: boolean;
   options: ReturnType<typeof sessionOptions>;
-  cancelled: boolean;
   lastTurnCompletedAt: number;
   hasUserActivitySinceCompact: boolean;
   turnStartedAt: number;
@@ -110,6 +115,8 @@ const MAX_AUTO_RESUME_RETRIES = 3;
 const AUTO_RESUME_RETRY_DELAY_MS = 60_000;
 
 export class SessionManager {
+  private readonly mutations = new KeyedQueue();
+  private readonly starting = new Map<string, SessionStart>();
   private readonly sessions = new Map<string, ActiveSession>();
   private readonly pendingSecrets = new Map<string, PendingSecret>();
   private readonly pendingAutoAttempts = new Map<
@@ -274,8 +281,12 @@ export class SessionManager {
     return thread;
   }
 
-  async deleteThread(threadId: string): Promise<boolean> {
-    await this.stopSession(threadId);
+  deleteThread(threadId: string): Promise<boolean> {
+    return this.mutations.run(threadId, () => this.deleteLocked(threadId));
+  }
+
+  private async deleteLocked(threadId: string): Promise<boolean> {
+    await this.stopLocked(threadId);
     const thread = this.store.getThread(threadId);
     if (!thread) return false;
     const deleted = this.store.deleteThread(threadId);
@@ -289,7 +300,33 @@ export class SessionManager {
     return deleted;
   }
 
-  async sendMessage(
+  patchThread(threadId: string, patch: Parameters<DaemonStore["updateThread"]>[1]) {
+    return this.mutations.run(threadId, async () => {
+      const instance = patch.providerInstanceId && this.instances.get(patch.providerInstanceId);
+      if (instance && this.store.getThread(threadId)?.providerInstanceId !== instance.id) {
+        await this.stopLocked(threadId);
+        Object.assign(patch, {
+          providerInstanceName: instance.displayName, providerDriver: instance.driver,
+          providerBadge: instance.badge, acpSessionId: null, status: "idle",
+        });
+      } else {
+        delete patch.providerInstanceId;
+      }
+      const updated = this.store.updateThread(threadId, patch);
+      if (updated) this.events.onThreadUpsert?.(updated);
+      return updated;
+    });
+  }
+
+  sendMessage(
+    threadId: string,
+    input: SendMessageInput,
+    meta?: { source?: "subagent" },
+  ) {
+    return this.mutations.run(threadId, () => this.sendLocked(threadId, input, meta));
+  }
+
+  private async sendLocked(
     threadId: string,
     input: SendMessageInput,
     meta?: { source?: "subagent" },
@@ -299,13 +336,13 @@ export class SessionManager {
 
     // Allow changing model/thinking/mode/provider before or between turns
     const patch: Parameters<DaemonStore["updateThread"]>[1] = {};
-    if (input.model) patch.model = input.model;
-    if (input.thinkingLevel) patch.thinkingLevel = input.thinkingLevel;
-    if (input.runtimeMode) patch.runtimeMode = input.runtimeMode;
+    if (input.model && input.model !== thread.model) patch.model = input.model;
+    if (input.thinkingLevel && input.thinkingLevel !== thread.thinkingLevel) patch.thinkingLevel = input.thinkingLevel;
+    if (input.runtimeMode && input.runtimeMode !== thread.runtimeMode) patch.runtimeMode = input.runtimeMode;
     if (input.providerInstanceId && input.providerInstanceId !== thread.providerInstanceId) {
       const nextInst = this.instances.get(input.providerInstanceId);
       if (nextInst) {
-        await this.stopSession(threadId);
+        await this.stopLocked(threadId);
         patch.acpSessionId = null;
         patch.model = input.model || nextInst.defaultModel || "default";
         patch.providerInstanceId = nextInst.id;
@@ -320,7 +357,8 @@ export class SessionManager {
     }
 
     const active = this.sessions.get(threadId);
-    if (active?.running) {
+    const busy = active?.running ? active : this.starting.get(threadId);
+    if (busy) {
       const queued = this.emitEvent(threadId, "user_message", {
         content: input.content,
         attachments: input.attachments ?? [],
@@ -330,10 +368,10 @@ export class SessionManager {
         ...(meta?.source ? { source: meta.source } : {}),
       });
       const item = { ...input, queuedId: queued.id };
-      if (input.mode === "steer" && active.sessionId) {
+      if (input.mode === "steer" && active?.sessionId) {
         active.queue.unshift(item);
         active.client.sessionCancel(active.sessionId);
-      } else active.queue.push(item);
+      } else busy.queue.push(item);
       return { queued: true, thread };
     }
 
@@ -360,7 +398,7 @@ export class SessionManager {
     threadId: string,
     eventId: string,
   ): { content: string; attachments?: SendMessageInput["attachments"] } | null {
-    const active = this.sessions.get(threadId);
+    const active = this.sessions.get(threadId) ?? this.starting.get(threadId);
     if (!active) return null;
     const idx = active.queue.findIndex((item) => item.queuedId === eventId);
     if (idx < 0) return null;
@@ -369,7 +407,11 @@ export class SessionManager {
     return { content: removed.content, attachments: removed.attachments };
   }
 
-  async stopSession(
+  stopSession(threadId: string, opts?: { notifyParent?: boolean; reason?: string }) {
+    return this.mutations.run(threadId, () => this.stopLocked(threadId, opts));
+  }
+
+  private async stopLocked(
     threadId: string,
     opts?: { notifyParent?: boolean; reason?: string },
   ): Promise<Thread | null> {
@@ -383,25 +425,26 @@ export class SessionManager {
     );
     const durationMs = active?.turnStartedAt ? Math.max(0, Date.now() - active.turnStartedAt) : undefined;
     const alreadyNotified = Boolean(active?.parentNotified);
+    const start = this.starting.get(threadId);
+    if (start) {
+      start.cancelled = true;
+      this.starting.delete(threadId);
+    }
+    this.pendingAutoAttempts.delete(threadId);
+    this.cancelRequests(threadId, active);
 
     if (active) {
       active.cancelled = true;
       active.parentNotified = true;
-      for (const requestId of active.pendingPermissions.keys())
-        this.emitEvent(threadId, "approval_resolved", { requestId, decision: "deny" });
       active.queue.length = 0;
       active.running = false;
-      try {
-        active.client.sessionCancel(active.sessionId);
-      } catch {
-        // ignore
-      }
+      if (active.sessionId) active.client.sessionCancel(active.sessionId);
+      this.mcpTokens.delete(active.mcpToken);
       const pid = active.client.pid;
       await active.client.dispose();
       if (pid) {
         this.tracker.unregisterRoot(pid);
       }
-      this.mcpTokens.delete(active.mcpToken);
       this.sessions.delete(threadId);
     }
 
@@ -417,6 +460,32 @@ export class SessionManager {
       }
     }
     return thread;
+  }
+
+  private cancelRequests(threadId: string, session?: ActiveSession) {
+    if (session) {
+      for (const { requestId, rpcId } of session.pendingPermissions.values()) {
+        if (session.client.isRunning) session.client.respondPermission(rpcId, { outcome: "cancelled" });
+        this.emitEvent(threadId, "approval_resolved", { requestId, decision: "deny" });
+      }
+      session.pendingPermissions.clear();
+    }
+    for (const [requestId, pending] of this.pendingSecrets) {
+      if (pending.threadId !== threadId) continue;
+      this.pendingSecrets.delete(requestId);
+      clearTimeout(pending.timer);
+      this.emitEvent(threadId, "secret_resolved", { requestId, status: "cancelled" });
+      pending.resolve({ ok: false, delivery: pending.delivery, status: "cancelled" });
+    }
+  }
+
+  private restoreRequestStatus(threadId: string) {
+    const active = this.sessions.get(threadId);
+    if (active?.pendingPermissions.size) return;
+    for (const pending of this.pendingSecrets.values()) if (pending.threadId === threadId) return;
+    if (this.store.getThread(threadId)?.status !== "needs_approval") return;
+    const thread = this.store.updateThread(threadId, { status: active?.running ? "running" : "idle" });
+    if (thread) this.events.onThreadUpsert?.(thread);
   }
 
   approve(threadId: string, decision: ApprovalDecisionInput): boolean {
@@ -441,19 +510,17 @@ export class SessionManager {
       decision: decision.decision,
     });
 
-    const thread = this.store.updateThread(threadId, {
-      status: active.running ? "running" : "idle",
-    });
-    if (thread) this.events.onThreadUpsert?.(thread);
+    this.restoreRequestStatus(threadId);
     return true;
   }
 
   async shutdownAll(): Promise<void> {
-    const ids = Array.from(this.sessions.keys());
+    const ids = [...new Set([...this.sessions.keys(), ...this.starting.keys(),
+      ...Array.from(this.pendingSecrets.values(), p => p.threadId)])];
     await Promise.all(
       ids.map(async (id) => {
         const session = this.sessions.get(id);
-        if (session?.running) await this.stopSession(id);
+        if (!session || session.running || this.starting.has(id)) await this.stopSession(id);
         else await session?.client.dispose();
       }),
     );
@@ -517,10 +584,20 @@ export class SessionManager {
     if (!thread) return;
 
     let session = this.sessions.get(threadId);
+    let start: SessionStart | undefined;
     try {
       if (!session || !session.client.isRunning) {
-        session = await this.ensureSession(thread);
+        // Reserve the queue before the first await, including executable discovery.
+        start = { queue: [], cancelled: false };
+        this.starting.set(threadId, start);
+        try {
+          session = await this.ensureSession(thread, start);
+        } finally {
+          if (this.starting.get(threadId) === start) this.starting.delete(threadId);
+        }
       }
+      if (session.cancelled) return;
+      session.runtimeMode = input.runtimeMode ?? thread.runtimeMode;
       session.running = true;
       session.assistantBuffer = "";
       session.turnStartedAt = Date.now();
@@ -532,10 +609,11 @@ export class SessionManager {
         session.options,
         input.model || thread.model,
         input.thinkingLevel ?? thread.thinkingLevel,
-        input.runtimeMode ?? thread.runtimeMode,
+        session.runtimeMode,
       );
+      if (session.cancelled) return;
       this.instances.recordModels(thread.providerInstanceId, session.options.models, session.options.current);
-      if (thread.model === "default" && session.options.current) {
+      if (thread.model === "default" && session.options.current && this.store.getThread(threadId)?.model === "default") {
         const updated = this.store.updateThread(thread.id, { model: session.options.current });
         if (updated) this.events.onThreadUpsert?.(updated);
       }
@@ -572,6 +650,7 @@ export class SessionManager {
       });
 
       if (session.cancelled) return;
+      this.cancelRequests(threadId, session);
       this.finishPending(session, result?.stopReason === "cancelled" ? "cancelled" : "started");
       // Prompt usage can sum multiple model calls within one turn.
       this.applyContextUsage(threadId, result);
@@ -594,6 +673,9 @@ export class SessionManager {
         : detectRateLimit(lastAssistantText, thread.providerDriver);
       if (limitFromStop.isLimitReached) {
         const queuedExtras = session.queue.splice(0);
+        for (const q of queuedExtras) {
+          if (q.queuedId) this.emitEvent(threadId, "status_change", { messageId: q.queuedId, status: "cancelled" });
+        }
         const attempt = this.pendingAutoAttempts.get(threadId);
         if (attempt) {
           this.pendingAutoAttempts.delete(threadId);
@@ -644,7 +726,10 @@ export class SessionManager {
         this.notifyParentThread(updated, "completed", this.getLatestAssistantSummary(threadId), durationMs);
       }
     } catch (err) {
-      if (session?.cancelled || this.store.getThread(threadId)?.status === "stopped") return;
+      if (start?.cancelled || session?.cancelled || this.store.getThread(threadId)?.status === "stopped") return;
+      this.cancelRequests(threadId, session);
+      const queuedExtras = (start ?? session)?.queue.splice(0) ?? [];
+      if (session) this.finishPending(session, "cancelled");
       const message = err instanceof Error ? err.message : String(err);
       const hadOutput = Boolean(session?.assistantBuffer.trim());
       if (session) session.running = false;
@@ -659,7 +744,6 @@ export class SessionManager {
         const snapshots = this.store.listUsageSnapshots();
         const quotaExhausted = isQuotaExhaustedInUsage(snapshots, latest.providerInstanceId);
         if (limitHit.isLimitReached || quotaExhausted) {
-          const queuedExtras = session?.queue.splice(0) ?? [];
           const retryItems: Array<{ content: string; attachments?: SendMessageInput["attachments"] }> = [];
           if (hadOutput) {
             retryItems.push({ content: "請繼續未完成的工作" });
@@ -687,14 +771,14 @@ export class SessionManager {
     }
   }
 
-  private async ensureSession(thread: Thread): Promise<ActiveSession> {
+  private async ensureSession(thread: Thread, start: SessionStart): Promise<ActiveSession> {
     const instance = this.instances.get(thread.providerInstanceId);
     if (!instance) {
       throw new Error(`Provider instance "${thread.providerInstanceName}" no longer exists`);
     }
 
     const executable = await this.runtimes.resolveExecutable(instance.driver, instance.command);
-    if (this.store.getThread(thread.id)?.status === "stopped") throw new Error("已停止");
+    if (start.cancelled) throw new Error("已停止");
     if (!executable) {
       throw new Error(
         `No ACP runtime found for driver "${instance.driver}". Install it in Settings → Providers → ACP Runtimes.`,
@@ -714,7 +798,12 @@ export class SessionManager {
       sessionMeta: instance.driver === "claude" && process.platform === "win32"
         ? bashScript.claudeSessionMeta() : undefined,
     });
-    client.start();
+    try {
+      client.start();
+    } catch (error) {
+      this.mcpTokens.delete(mcpToken);
+      throw error;
+    }
 
     if (client.pid) {
       this.tracker.registerRoot({
@@ -732,7 +821,8 @@ export class SessionManager {
       sessionId: "",
       mcpToken,
       running: true,
-      queue: [],
+      runtimeMode: thread.runtimeMode,
+      queue: start.queue,
       assistantBuffer: "",
       pendingPermissions: new Map(),
       firstPromptSent: false,
@@ -751,10 +841,12 @@ export class SessionManager {
     client.on("exit", (code: number | null, signal: NodeJS.Signals | null) => {
       if (client.pid) this.tracker.unregisterRoot(client.pid);
       this.mcpTokens.delete(mcpToken);
-      if (this.sessions.get(thread.id) === session) {
-        this.sessions.delete(thread.id);
-      }
-      if (!session.cancelled && session.running) {
+      if (this.sessions.get(thread.id) !== session) return;
+      this.sessions.delete(thread.id);
+      if (!session.cancelled && session.running && session.sessionId) {
+        session.cancelled = true;
+        this.cancelRequests(thread.id, session);
+        this.pendingAutoAttempts.delete(thread.id);
         session.running = false;
         const reason = `子代理程序異常中止${code != null ? ` (code ${code})` : signal ? ` (${signal})` : ""}`;
         const stopped = this.store.updateThread(thread.id, { status: "stopped", unread: true });
@@ -820,6 +912,7 @@ export class SessionManager {
         session.sessionId = created.sessionId;
       }
 
+      if (session.cancelled || start.cancelled) throw new Error("已停止");
       const updated = this.store.updateThread(thread.id, { acpSessionId: session.sessionId });
       if (updated) this.events.onThreadUpsert?.(updated);
       this.applyContextUsage(thread.id, raw);
@@ -830,6 +923,10 @@ export class SessionManager {
       session.options = sessionOptions(raw);
       return session;
     } catch (error) {
+      session.cancelled = true;
+      this.cancelRequests(thread.id, session);
+      this.mcpTokens.delete(mcpToken);
+      if (this.sessions.get(thread.id) === session) this.sessions.delete(thread.id);
       await client.dispose();
       throw error;
     }
@@ -928,14 +1025,14 @@ export class SessionManager {
   }
 
   private handlePermissionRequest(session: ActiveSession, req: AcpPermissionRequest): void {
-    if (!session.cancelled) this.finishPending(session, "started");
-    const thread = this.store.getThread(session.threadId);
+    if (session.cancelled) return;
+    this.finishPending(session, "started");
     const options = Array.isArray(req.params.options)
       ? (req.params.options as Array<{ optionId?: string; kind?: string; name?: string }>)
       : [];
 
     // Delegate auto mode to the adapter. Explicit permission requests still need a decision.
-    if (thread?.runtimeMode === "full-access") {
+    if (session.runtimeMode === "full-access") {
       const allowOpt = this.pickPermissionOption(options, "approve");
       session.client.respondPermission(
         req.rpcId,
@@ -1091,9 +1188,7 @@ export class SessionManager {
       const timer = setTimeout(() => {
         if (!this.pendingSecrets.delete(requestId)) return;
         this.emitEvent(threadId, "secret_resolved", { requestId, status: "timeout" });
-        const active = this.sessions.get(threadId);
-        const restored = this.store.updateThread(threadId, { status: active?.running ? "running" : "idle" });
-        if (restored) this.events.onThreadUpsert?.(restored);
+        this.restoreRequestStatus(threadId);
         resolve({ ok: false, delivery: opts.delivery, status: "timeout" });
       }, opts.timeoutMs);
       timer.unref?.();
@@ -1136,9 +1231,7 @@ export class SessionManager {
     this.pendingSecrets.delete(input.requestId);
     clearTimeout(pending.timer);
 
-    const active = this.sessions.get(threadId);
-    const restored = this.store.updateThread(threadId, { status: active?.running ? "running" : "idle" });
-    if (restored) this.events.onThreadUpsert?.(restored);
+    this.restoreRequestStatus(threadId);
 
     if (input.cancelled || !input.value) {
       this.emitEvent(threadId, "secret_resolved", { requestId: input.requestId, status: "cancelled" });

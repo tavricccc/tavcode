@@ -182,6 +182,15 @@ export class DaemonServer {
     if (address && typeof address === "object") {
       this.port = address.port;
     }
+    // Only after binding the port do we own this daemon's interrupted turns.
+    for (const status of ["running", "needs_approval", "waiting_subagent"] as const) {
+      for (const thread of this.store.listThreads({ status })) {
+        this.store.updateThread(thread.id, { status: "stopped", unread: true });
+        this.store.appendEvent(thread.id, "status_change", {
+          status: "stopped", reason: "背景服務重新啟動，上次的工作已中斷",
+        });
+      }
+    }
     this.peers.setPort(this.port);
     const localHost = this.host === "0.0.0.0" || this.host === "::" ? "127.0.0.1" : this.host;
     this.sessions.setMcpEndpointUrl(`http://${localHost}:${this.port}/mcp`);
@@ -424,11 +433,8 @@ export class DaemonServer {
     this.app.patch("/api/threads/:id", async (req, res) => {
       const id = String(req.params.id);
       const body = req.body as Record<string, unknown>;
-      const instance=typeof body.providerInstanceId==="string"?this.instances.get(body.providerInstanceId):null;
-      const change=instance && this.store.getThread(id)?.providerInstanceId!==instance.id;
-      if(change)await this.sessions.stopSession(id);
-      const updated = this.store.updateThread(id, {
-        ...(change?{providerInstanceId:instance.id,providerInstanceName:instance.displayName,providerDriver:instance.driver,providerBadge:instance.badge,acpSessionId:null,status:"idle" as const}:{}),
+      const updated = await this.sessions.patchThread(id, {
+        providerInstanceId: typeof body.providerInstanceId === "string" ? body.providerInstanceId : undefined,
         title: typeof body.title === "string" ? body.title : undefined,
         unread: typeof body.unread === "boolean" ? body.unread : undefined,
         model: typeof body.model === "string" ? body.model : undefined,
@@ -439,7 +445,6 @@ export class DaemonServer {
         res.status(404).json({ error: "Thread not found" });
         return;
       }
-      this.broadcast({ type: "thread_upsert", thread: updated });
       res.json(updated);
     });
 

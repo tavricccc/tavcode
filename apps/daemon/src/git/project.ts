@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { KeyedQueue } from "../util/keyedQueue.js";
 import { runCommand } from "../util/exec.js";
 
 export function repository(remote: string) {
@@ -37,18 +38,8 @@ export async function pullIfClean(cwd: string) {
   if (result.exitCode) throw new Error("自動拉取失敗，請檢查網路或分支後重試，或關閉自動拉取再送出");
 }
 
-const pending = new Map<string, Promise<void>>();
+const starts = new KeyedQueue();
 export async function serializeStart<T>(cwd: string, start: () => Promise<T>) {
   const key = await fs.promises.realpath(cwd).catch(() => path.resolve(cwd));
-  const previous = pending.get(key);
-  let release!: () => void;
-  const done = new Promise<void>((resolve) => { release = resolve; });
-  pending.set(key, done);
-  await previous;
-  try {
-    return await start();
-  } finally {
-    release();
-    if (pending.get(key) === done) pending.delete(key);
-  }
+  return starts.run(key, start);
 }

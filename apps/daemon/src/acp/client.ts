@@ -31,7 +31,7 @@ export interface AcpClientOptions {
 interface PendingRpc {
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
-  timer: NodeJS.Timeout;
+  timer?: NodeJS.Timeout;
 }
 
 /**
@@ -61,7 +61,8 @@ export class AcpClient extends EventEmitter {
   }
 
   get isRunning(): boolean {
-    return Boolean(this.child && !this.disposed && this.child.exitCode === null);
+    return Boolean(this.child?.stdin?.writable && !this.disposed &&
+      this.child.exitCode === null && this.child.signalCode === null);
   }
 
   start(): void {
@@ -73,9 +74,17 @@ export class AcpClient extends EventEmitter {
       windowsHide: true,
     });
     this.child = child;
+    // Stdio can fail asynchronously even when write() succeeded.
+    const pipeError = (error: Error) => {
+      this.rejectAllPending(error);
+      if (!this.disposed) void this.dispose();
+    };
+    child.stdin?.on("error", pipeError);
+    child.stderr?.on("error", pipeError);
 
     if (child.stdout) {
       this.rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
+      this.rl.on("error", pipeError);
       this.rl.on("line", (line) => this.handleLine(line));
     }
     if (child.stderr) {
@@ -163,6 +172,7 @@ export class AcpClient extends EventEmitter {
   }
 
   respondPermission(rpcId: number | string, outcome: Record<string, unknown>): void {
+    if (!this.isRunning) return;
     this.writeJson({
       jsonrpc: "2.0",
       id: rpcId,
@@ -178,7 +188,7 @@ export class AcpClient extends EventEmitter {
       this.rl.close();
       this.rl = null;
     }
-    if (this.child?.pid) {
+    if (this.child?.pid && this.child.exitCode === null && this.child.signalCode === null) {
       const pid = this.child.pid;
       try {
         this.child.stdin?.end();
@@ -203,12 +213,8 @@ export class AcpClient extends EventEmitter {
               this.pending.delete(id);
               reject(new Error(`ACP request timeout: ${method} (${timeoutMs}ms)`));
             }, timeoutMs)
-          : (setTimeout(() => {}, 0) as unknown as NodeJS.Timeout);
-      if (timeoutMs <= 0) {
-        clearTimeout(timer);
-      } else {
-        timer.unref?.();
-      }
+          : undefined;
+      timer?.unref();
       this.pending.set(id, { resolve, reject, timer });
       try {
         this.writeJson({ jsonrpc: "2.0", id, method, params });
@@ -230,7 +236,7 @@ export class AcpClient extends EventEmitter {
 
   private writeJson(payload: unknown): void {
     const stdin = this.child?.stdin;
-    if (!stdin || stdin.destroyed || !stdin.writable) {
+    if (this.disposed || !stdin || stdin.destroyed || !stdin.writable) {
       throw new Error("ACP stdin is not writable");
     }
     stdin.write(`${JSON.stringify(payload)}\n`, "utf8");
@@ -248,6 +254,7 @@ export class AcpClient extends EventEmitter {
       return;
     }
 
+    if (!msg || typeof msg !== "object" || Array.isArray(msg) || this.disposed) return;
     const hasId = msg.id !== undefined && msg.id !== null;
     const hasMethod = typeof msg.method === "string";
 
@@ -290,8 +297,10 @@ export class AcpClient extends EventEmitter {
       const params = (msg.params as Record<string, unknown>) ?? {};
       if (msg.method === "session/request_permission") {
         const requestId = `perm_${rpcId}_${Date.now().toString(36)}`;
-        this.emit("permission_request", { requestId, rpcId, params } satisfies AcpPermissionRequest);
-      } else {
+        if (!this.emit("permission_request", { requestId, rpcId, params } satisfies AcpPermissionRequest)) {
+          this.respondPermission(rpcId, { outcome: "cancelled" });
+        }
+      } else if (this.isRunning) {
         this.writeJson({
           jsonrpc: "2.0",
           id: rpcId,
