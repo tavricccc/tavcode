@@ -3,7 +3,9 @@ import type { EnvironmentPeer } from "@tavcode/shared";
 type Access = { id: string; urls: string[]; token: string };
 const storageKey = "tavcode.connections.v1";
 const primaryKey = "tavcode.entry";
-let primary = localStorage.getItem(primaryKey) || location.origin;
+const defaultEntry = import.meta.env.VITE_TAVCODE_ENTRY || location.origin;
+const savedEntry = localStorage.getItem(primaryKey);
+let primary = savedEntry && savedEntry !== location.origin ? savedEntry : defaultEntry;
 let access: Access[] = JSON.parse(localStorage.getItem(storageKey) || "[]");
 const loopback = (url: string) => /^https?:\/\/(127\.0\.0\.1|localhost)(:|$)/.test(url);
 function usable(url: string) {

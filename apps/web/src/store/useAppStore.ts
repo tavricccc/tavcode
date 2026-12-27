@@ -615,7 +615,7 @@ export const appActions = {
     setState({ loading: true, error: null, initialized: true });
 
     const invite = new URLSearchParams(location.hash.slice(1));
-    if (invite.has("pair")) selectEntry(invite.get("host") || location.origin);
+    if (invite.has("pair")) selectEntry(invite.get("host") || entry());
     const remoteThemes = await api.listThemes().catch(() => [] as StoredTheme[]);
     const mergedThemes = mergeThemeLists(remoteThemes, loadLocalThemes());
     setState({ themes: mergedThemes });
