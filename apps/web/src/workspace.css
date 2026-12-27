@@ -149,7 +149,8 @@
 }
 .bar button,
 .desk footer button,
-.searchline button,
+.searchline > button,
+.searchline > label button,
 .controls button,
 .cwd button,
 .tool-action {
@@ -260,52 +261,33 @@
 .drawer.wide {
   --drawer-w: 65vw;
 }
-@keyframes side-enter {
+@keyframes peer-fade {
   from {
     opacity: 0;
-    transform: translateX(-14px);
-  }
-}
-@keyframes enter {
-  from {
-    opacity: 0;
-    transform: translateX(18px);
-  }
-}
-@keyframes drawer-out {
-  to {
-    opacity: 0;
-    transform: translateX(24px);
-  }
-}
-@keyframes appear {
-  from {
-    opacity: 0;
-    transform: translateY(6px) scale(0.94);
   }
 }
 @keyframes md-menu {
   from {
     opacity: 0;
-    transform: scale(0.92) translateY(4px);
+    transform: scale(0.96);
   }
 }
 @keyframes md-menu-out {
   to {
     opacity: 0;
-    transform: scale(0.94) translateY(4px);
+    transform: scale(0.96);
   }
 }
 @keyframes md-dialog {
   from {
     opacity: 0;
-    transform: translateY(16px) scale(0.95);
+    transform: scale(0.97);
   }
 }
 @keyframes md-dialog-out {
   to {
     opacity: 0;
-    transform: translateY(12px) scale(0.96);
+    transform: scale(0.97);
   }
 }
 @keyframes fade-out {
@@ -316,8 +298,24 @@
 @keyframes md-toast {
   from {
     opacity: 0;
-    transform: translateY(12px) scale(0.92);
+    transform: translateY(8px);
   }
+}
+.disclosure {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 0.24s var(--ios-spring),
+    opacity 0.18s ease-out;
+}
+.disclosure[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.disclosure-inner {
+  overflow: hidden;
+  min-height: 0;
 }
 [data-slot="sidebar"],
 [data-slot="sidebar-inner"] {
@@ -391,11 +389,12 @@
   padding: 6px;
   border-radius: 18px;
   z-index: 35;
-  animation: md-menu 0.24s var(--md-fast) both;
+  transform-origin: top left;
+  animation: md-menu 0.18s var(--ios-spring) both;
   color: var(--text);
 }
 .popup[data-state="exiting"] {
-  animation: md-menu-out 0.16s var(--md-effects) forwards;
+  animation: md-menu-out 0.14s var(--md-effects) forwards;
   pointer-events: none;
 }
 .popup button,
@@ -403,16 +402,26 @@
   display: flex;
   gap: 9px;
   align-items: center;
+  justify-content: flex-start;
   padding: 6px 10px;
   border-radius: 12px;
   width: 100%;
   text-align: left;
+  color: var(--text);
 }
 .filter {
   position: absolute;
   top: 46px;
   right: 0;
   width: 200px;
+  transform-origin: top right;
+}
+.filter .md-select-trigger {
+  justify-content: space-between;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 12px;
+  font-size: 13px;
 }
 .filter input {
   width: auto;
@@ -587,8 +596,13 @@
   background: var(--muted);
   border-radius: 27px;
   font-size: 13px;
-  animation: md-menu 0.28s var(--md-fast) both;
+  transform-origin: top right;
+  animation: md-menu 0.2s var(--ios-spring) both;
   z-index: 4;
+}
+.context[data-state="exiting"] {
+  animation: md-menu-out 0.15s var(--md-effects) forwards;
+  pointer-events: none;
 }
 .context section {
   padding: 9px 10px;
@@ -969,6 +983,7 @@
   border-radius: 19px;
   padding: 0;
   background: var(--muted);
+  transform-origin: bottom right;
 }
 .md-select {
   position: relative;
@@ -1009,6 +1024,16 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  transform-origin: top right;
+}
+.md-select-menu[data-placement="top"][data-align="right"] {
+  transform-origin: bottom right;
+}
+.md-select-menu[data-placement="top"][data-align="left"] {
+  transform-origin: bottom left;
+}
+.md-select-menu[data-placement="bottom"][data-align="left"] {
+  transform-origin: top left;
 }
 .md-select-menu button {
   display: flex;
@@ -1242,7 +1267,7 @@ kbd {
   min-height: 0;
   background: var(--canvas);
   padding-top: var(--safe-top);
-  animation: m-tab-fade 0.2s var(--md-effects) both;
+  animation: peer-fade 0.14s ease-out both;
   transition: transform 0.34s var(--ios-spring), opacity 0.28s ease-out;
 }
 .m-subpage {
@@ -1257,12 +1282,6 @@ kbd {
 .m-subpage[data-state="exiting"] {
   animation: ios-pop-out 0.24s var(--ios-spring) forwards;
   pointer-events: none;
-}
-@keyframes m-tab-fade {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
 }
 @keyframes ios-push-in {
   from {
@@ -1325,7 +1344,6 @@ kbd {
   background: var(--muted);
   color: var(--text-muted);
   flex: none;
-  animation: md-msg-in 0.22s var(--md-fast);
 }
 .m-search input {
   flex: 1;

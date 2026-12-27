@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import React, { useMemo, useState } from "react";
 import { copyText, formatCompactCount, formatRelativeTime, monogramTone } from "../lib/format";
+import { usePresence } from "../lib/usePresence";
 import { appActions, useAppStore } from "../store/useAppStore";
 import { ProviderBadgeIcon } from "./ProviderIcons";
 import { MdSelect } from "./MdSelect";
@@ -54,6 +55,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
   } = useAppStore();
 
   const [filterOpen, setFilterOpen] = useState(false);
+  const filterPresence = usePresence(filterOpen, 180);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; thread: Thread } | null>(null);
 
@@ -150,10 +152,14 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
           >
             <SquarePen />
           </button>
-          {filterOpen && (
+          {filterPresence.mounted && (
             <>
               <div className="fixed inset-0 z-20" onClick={() => setFilterOpen(false)} />
-              <div data-slot="popover-popup" className="filter popup">
+              <div
+                data-slot="popover-popup"
+                data-state={filterPresence.exiting ? "exiting" : "open"}
+                className="filter popup"
+              >
                 <MdSelect
                   ariaLabel="裝置"
                   align="left"

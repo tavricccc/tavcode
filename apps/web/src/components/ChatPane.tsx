@@ -25,6 +25,7 @@ import { appActions as act, useAppStore, useThreadEvents } from "../store/useApp
 import { BottomSheet } from "./BottomSheet";
 import { Composer } from "./Composer";
 import { ContextCard } from "./ContextCard";
+import { Disclosure } from "./Disclosure";
 import { FolderBrowserModal } from "./FolderBrowserModal";
 import { MdSelect } from "./MdSelect";
 import { ProjectMark } from "./Sidebar";
@@ -104,9 +105,9 @@ const BackgroundTaskStrip: React.FC<{ thread: Thread; child?: Thread }> = ({ thr
 
   return (
     <div className="bg-task-wrap">
-      {detailsOpen && (
+      <Disclosure open={detailsOpen}>
         <pre className="bg-task-details">{output || `$ ${label}\n執行中…`}</pre>
-      )}
+      </Disclosure>
       <div className="bg-task-bar">
         <Terminal />
         <span className="truncate">等待中 · {label}</span>
@@ -185,6 +186,7 @@ export function ChatPane({
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [folderBrowserOpen, setFolderBrowserOpen] = useState(false);
   const desktopProjectMenu = usePresence(projectMenuOpen && !isMobile, 180);
+  const desktopContextCard = usePresence(visible && !isMobile, 180);
 
   const envOptions = useMemo(() => {
     const list: Array<{ id: string; name: string; isLocal: boolean }> = [];
@@ -307,7 +309,7 @@ export function ChatPane({
               <ContextCard thread={t} onClose={() => show(false)} />
             </BottomSheet>
           ) : (
-            visible && <ContextCard thread={t} />
+            desktopContextCard.mounted && <ContextCard thread={t} exiting={desktopContextCard.exiting} />
           )}
         </div>
       ) : (

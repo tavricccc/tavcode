@@ -3,7 +3,6 @@ import {
   AlertCircle,
   Brain,
   Check,
-  ChevronDown,
   ChevronRight,
   Copy,
   Eye,
@@ -23,6 +22,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { copyText, formatClockTime } from "../lib/format";
 import { renderMarkdown, renderTextWithThreadRefs } from "../lib/markdown";
 import { appActions, useAppStore, useThreadEvents } from "../store/useAppStore";
+import { Disclosure } from "./Disclosure";
 
 interface TimelineViewProps {
   threadId: string;
@@ -538,12 +538,14 @@ function WorkStepRow({ event: e }: { event: ThreadEvent }) {
         <button type="button" className="work-row" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
           <Brain className="work-icon" />
           <span className="truncate">{firstLine}</span>
-          <span className="work-row-right">
+          <span className="work-row-right" data-open={open || undefined}>
             <time>{formatClockTime(e.createdAt)}</time>
-            {open ? <ChevronDown /> : <ChevronRight />}
+            <ChevronRight className="work-chevron" data-open={open || undefined} />
           </span>
         </button>
-        {open && <div className="work-thought-box">{fullText}</div>}
+        <Disclosure open={open}>
+          <div className="work-thought-box">{fullText}</div>
+        </Disclosure>
       </div>
     );
   }
@@ -576,22 +578,24 @@ function WorkStepRow({ event: e }: { event: ThreadEvent }) {
         {hasDetails && (
           <span className="work-row-right" data-open={open || undefined}>
             <time>{formatClockTime(e.createdAt)}</time>
-            {open ? <ChevronDown /> : <ChevronRight />}
+            <ChevronRight className="work-chevron" data-open={open || undefined} />
           </span>
         )}
       </button>
-      {open && hasDetails && (
-        <div className="work-output">
-          {meta.cmd && (
-            <div className="work-cmd-head">
-              <span>$</span>
-              <code>{meta.cmd}</code>
-            </div>
-          )}
-          <pre>
-            {meta.outputText || meta.inputText || String(e.payload.status ?? "執行中…")}
-          </pre>
-        </div>
+      {hasDetails && (
+        <Disclosure open={open}>
+          <div className="work-output">
+            {meta.cmd && (
+              <div className="work-cmd-head">
+                <span>$</span>
+                <code>{meta.cmd}</code>
+              </div>
+            )}
+            <pre>
+              {meta.outputText || meta.inputText || String(e.payload.status ?? "執行中…")}
+            </pre>
+          </div>
+        </Disclosure>
       )}
     </div>
   );
@@ -650,9 +654,9 @@ const WorkGroup: React.FC<{
         onClick={() => setExpanded((v) => !v)}
       >
         <span>已處理 {elapsedLabel}</span>
-        {expanded ? <ChevronDown /> : <ChevronRight />}
+        <ChevronRight className="work-chevron" data-open={expanded || undefined} />
       </button>
-      {expanded && (
+      <Disclosure open={expanded}>
         <div className="work-body">
           <div className="work-summary">
             <Hammer className="work-icon" />
@@ -664,7 +668,7 @@ const WorkGroup: React.FC<{
             ))}
           </div>
         </div>
-      )}
+      </Disclosure>
     </div>
   );
 };

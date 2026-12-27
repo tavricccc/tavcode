@@ -3,7 +3,15 @@ import { Bot, ChevronRight, Code, FileDiff, Folder, GitBranch, Server } from "lu
 import { formatCompactCount as count, editorDisplayName } from "../lib/format";
 import { appActions as act, useAppStore } from "../store/useAppStore";
 import { DriverIcon } from "./ProviderIcons";
-export function ContextCard({ thread: t, onClose }: { thread: Thread; onClose?: () => void }) {
+export function ContextCard({
+  thread: t,
+  onClose,
+  exiting = false,
+}: {
+  thread: Thread;
+  onClose?: () => void;
+  exiting?: boolean;
+}) {
   const { threads, usage, settings, localEnvironment } = useAppStore();
   const children = threads.filter((x) => x.parentThreadId === t.id);
   const windows = usage.find(
@@ -13,7 +21,11 @@ export function ContextCard({ thread: t, onClose }: { thread: Thread; onClose?: 
   const desktop = localEnvironment?.id === t.environmentId ? window.tavcodeDesktop : null;
   const fail = (e: Error) => act.toast(e.message, "error");
   return (
-    <aside data-thread-details-card="" className={`context ${onClose ? "context-in-sheet" : ""}`}>
+    <aside
+      data-thread-details-card=""
+      data-state={exiting ? "exiting" : "open"}
+      className={`context ${onClose ? "context-in-sheet" : ""}`}
+    >
       <section>
         <button
           onClick={() => {

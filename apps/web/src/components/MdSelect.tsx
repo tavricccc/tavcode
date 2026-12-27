@@ -147,6 +147,8 @@ export const MdSelect: React.FC<MdSelectProps> = ({
             aria-label={ariaLabel}
             data-slot="popover-popup"
             data-state={desktopMenu.exiting ? "exiting" : "open"}
+            data-placement={placement}
+            data-align={align}
             className="popup md-select-menu"
             style={pos}
           >

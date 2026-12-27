@@ -24,6 +24,7 @@ import { usePresence } from "../lib/usePresence";
 import { appActions as act, getDriverLabel, useAppStore } from "../store/useAppStore";
 import { BottomSheet } from "./BottomSheet";
 import { ChatPane } from "./ChatPane";
+import { Disclosure } from "./Disclosure";
 import { MdSelect } from "./MdSelect";
 import { DriverIcon, ProviderBadgeIcon } from "./ProviderIcons";
 import { EnvironmentsSection } from "./SettingsEnvironments";
@@ -141,7 +142,7 @@ const MobileThreadsHome: React.FC<{ onOpenThread: (t: Thread) => void }> = ({ on
         </div>
       </header>
 
-      {searchOpen && (
+      <Disclosure open={searchOpen}>
         <div className="m-search">
           <Search />
           <input
@@ -155,7 +156,7 @@ const MobileThreadsHome: React.FC<{ onOpenThread: (t: Thread) => void }> = ({ on
             </button>
           )}
         </div>
-      )}
+      </Disclosure>
 
       <div className="m-filters">
         <MdSelect
@@ -297,7 +298,7 @@ const MobileUsagePage: React.FC = () => {
         </div>
       </header>
 
-      {filterOpen && (
+      <Disclosure open={filterOpen}>
         <div className="m-filters">
           <MdSelect
             ariaLabel="裝置"
@@ -319,7 +320,7 @@ const MobileUsagePage: React.FC = () => {
             onChange={setDriverFilter}
           />
         </div>
-      )}
+      </Disclosure>
 
       <div className="m-scroll-body">
         {!filtered.length && <p className="empty">{refreshing ? "讀取中…" : "尚無用量資料"}</p>}

@@ -45,11 +45,11 @@
 @keyframes md-msg-in {
   from {
     opacity: 0;
-    transform: translateY(8px) scale(0.98);
+    transform: translateY(6px);
   }
 }
 .chat-markdown[data-streaming] > * {
-  animation: md-msg-in 0.32s var(--md-default) both;
+  animation: peer-fade 0.16s ease-out both;
 }
 .chat-inline-figure {
   margin: 10px 0;
@@ -79,7 +79,7 @@
   position: relative;
   margin: 12px 0;
   border-radius: 16px;
-  animation: md-msg-in 0.32s var(--md-default) both;
+  animation: peer-fade 0.2s ease-out both;
 }
 .html-preview-bar {
   position: absolute;
@@ -252,6 +252,12 @@
   height: 14px;
   opacity: 0.7;
 }
+.work-chevron {
+  transition: transform 0.22s var(--ios-spring);
+}
+.work-chevron[data-open] {
+  transform: rotate(90deg);
+}
 @media (hover: hover) and (pointer: fine) {
   .work-toggle:hover {
     color: var(--text);
@@ -266,7 +272,6 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  animation: md-msg-in 0.2s var(--md-default) both;
 }
 .work-summary {
   display: flex;
@@ -358,7 +363,6 @@
   word-break: break-word;
   max-height: 260px;
   overflow: auto;
-  animation: md-msg-in 0.2s var(--md-default) both;
 }
 .work-output {
   margin: 4px 0 10px 10px;
@@ -366,7 +370,6 @@
   border: 1px solid var(--border);
   background: var(--muted);
   overflow: hidden;
-  animation: md-msg-in 0.2s var(--md-default) both;
 }
 .work-cmd-head {
   display: flex;
@@ -404,7 +407,7 @@
   flex-direction: column;
   gap: 6px;
   margin: 0 6px 8px;
-  animation: md-msg-in 0.22s var(--md-default) both;
+  animation: peer-fade 0.16s ease-out both;
 }
 .bg-task-bar {
   display: flex;
@@ -456,7 +459,6 @@
   white-space: pre-wrap;
   word-break: break-word;
   color: var(--code-foreground);
-  animation: md-msg-in 0.2s var(--md-default) both;
 }
 .tool button {
   display: flex;
@@ -664,10 +666,10 @@
   overflow: hidden;
   background: var(--canvas);
   box-shadow: 0 26px 54px -10px #14112166;
-  animation: md-dialog 0.32s var(--ios-spring) both;
+  animation: md-dialog 0.22s var(--ios-spring) both;
 }
 .dialog[data-state="exiting"] {
-  animation: md-dialog-out 0.2s var(--md-effects) forwards;
+  animation: md-dialog-out 0.16s var(--md-effects) forwards;
   pointer-events: none;
 }
 .folder-dialog {
@@ -910,7 +912,7 @@
   flex: 1;
   min-height: 0;
   padding: 24px;
-  animation: md-msg-in 0.24s var(--md-default) both;
+  animation: peer-fade 0.14s ease-out both;
 }
 .dialog article {
   max-width: 828px;
