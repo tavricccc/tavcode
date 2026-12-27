@@ -1,3 +1,4 @@
+import { mergeThreadSnapshot } from "../lib/threadSnapshot";
 import { mergeEvent } from "../lib/mergeEvent";
 import { alternative, entry, resolvePeers, selectEntry } from "../lib/connections";
 import { withoutHistoryReplay } from "../lib/historyReplay";
@@ -327,6 +328,16 @@ function forgetThread(threadId: string) {
   emitThreadEvents(threadId);
 }
 
+function reconcileOpenThreads(threads: Thread[]) {
+  const ids = new Set(threads.map(t => t.id));
+  for (const t of state.threads) if (!ids.has(t.id)) forgetThread(t.id);
+  return {
+    threads,
+    activeThreadId: state.activeThreadId && ids.has(state.activeThreadId) ? state.activeThreadId : null,
+    surfaceTabs: state.surfaceTabs.filter(tab => tab.kind !== "subagent" || ids.has(tab.threadId)),
+  };
+}
+
 function watchOpenThreads(environmentId: string) {
   const open = new Set([state.activeThreadId]);
   for (const tab of state.surfaceTabs) if (tab.kind === "subagent") open.add(tab.threadId);
@@ -575,18 +586,14 @@ async function syncPeerConnections(peers: EnvironmentPeer[], refreshId?: string)
 
     // Fetch remote snapshot safely
     try {
+      const before = state.threads;
       const remote = await api.bootstrap(baseUrl);
       if (generation !== peerGeneration) return;
       if (remote.environment.id !== peer.id) throw new Error("裝置識別碼不符");
       peersToRefresh.delete(peer.id);
       const { threads: remoteThreads, usage: remoteUsage, processes: remoteProcesses } = remote;
 
-      const mergedThreads = [
-        ...state.threads.filter((t) => t.environmentId !== peer.id),
-        ...remoteThreads,
-      ].sort(
-        (a, b) => Date.parse(b.lastMessageAt || b.updatedAt) - Date.parse(a.lastMessageAt || a.updatedAt),
-      );
+      const mergedThreads = mergeThreadSnapshot(peer.id, remoteThreads, before, state.threads);
 
       const mergedUsage = [...state.usage.filter((u) => u.environmentId !== peer.id), ...remoteUsage];
 
@@ -599,7 +606,7 @@ async function syncPeerConnections(peers: EnvironmentPeer[], refreshId?: string)
         instancesByEnv: { ...state.instancesByEnv, [peer.id]: remote.instances ?? [] },
         autoResumeByEnv: { ...state.autoResumeByEnv, [peer.id]: remote.settings.autoResumeEnabled !== false },
         projects: [...state.projects.filter((p) => p.environmentId !== peer.id), ...(remote.projects ?? [])],
-        threads: mergedThreads,
+        ...reconcileOpenThreads(mergedThreads),
         usage: mergedUsage,
         processes: mergedProcesses,
       });
@@ -630,8 +637,8 @@ async function syncPeerConnections(peers: EnvironmentPeer[], refreshId?: string)
       });
       ps.connect();
       peerSockets.set(peer.id, ps);
-      watchOpenThreads(peer.id);
     }
+    watchOpenThreads(peer.id);
   }
 
   for (const [id, ps] of peerSockets.entries()) {
@@ -810,6 +817,8 @@ export const appActions = {
   async refreshAll(nextEntry?: string) {
     const generation = ++refreshGeneration;
     const origin = entry();
+    const before = state.threads;
+    const recovering = !state.localEnvironment;
     try {
       const snap = await api.bootstrap(nextEntry);
       if (window.tavcodeDesktop?.getAutoStart)
@@ -832,14 +841,10 @@ export const appActions = {
       }
       const remoteIds = new Set(snap.peers.map(p => p.id));
       const keepRemote = (row: { environmentId: string }) => remoteIds.has(row.environmentId);
-      const threads = [...snap.threads, ...state.threads.filter(keepRemote)].sort(
-        (a, b) => Date.parse(b.lastMessageAt || b.updatedAt) - Date.parse(a.lastMessageAt || a.updatedAt),
-      );
-      const ids = new Set(threads.map(t => t.id));
-      for (const t of state.threads) if (!ids.has(t.id)) forgetThread(t.id);
+      const threads = mergeThreadSnapshot(snap.environment.id, snap.threads, before, state.threads, keepRemote);
       setState({
-        activeThreadId: state.activeThreadId && ids.has(state.activeThreadId) ? state.activeThreadId : null,
-        surfaceTabs: state.surfaceTabs.filter(tab => tab.kind !== "subagent" || ids.has(tab.threadId)),
+        ...reconcileOpenThreads(threads),
+        needsPairing: false,
         error: null,
         localEnvironment: snap.environment,
         peers: snap.peers.map(p => (!nextEntry && state.peers.find(old => old.id === p.id)) ||
@@ -855,6 +860,11 @@ export const appActions = {
       });
       if (!state.draftEnvironment || state.draftEnvironment === snap.environment.id) ensureDraftSelection(snap.instances);
       if (nextEntry) connectPrimary();
+      if (recovering && !selectionGeneration) {
+        const last = localStorage.getItem("lastThread");
+        const root = threads.find(t => t.id === last) ?? threads.find(t => !t.parentThreadId) ?? threads[0];
+        if (root) appActions.selectThread(root.id);
+      }
       watchOpenThreads(snap.environment.id);
       void syncPeerConnections(snap.peers);
     } catch (err) {

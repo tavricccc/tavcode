@@ -60,7 +60,13 @@ export class DaemonSocket {
         this.attempts = 0;
         this.schedulePing();
         for (const [threadId, afterSeq] of this.cursors) {
-          this.send({ type: "subscribe_thread", threadId, afterSeq });
+          if (this.reconnected && !msg.supportsThreadResync) {
+            // Legacy daemons silently stop replay at 1,000 events.
+            this.cursors.delete(threadId);
+            this.options.onMessage({ type: "thread_resync", threadId });
+          } else {
+            this.send({ type: "subscribe_thread", threadId, afterSeq });
+          }
         }
         this.options.onState?.("connected");
       } else if (msg.type === "pong") {

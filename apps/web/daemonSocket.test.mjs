@@ -36,16 +36,30 @@ test("resumes from the last accepted sequence, probes on wake and retires stale 
   assert.equal(client.connected, false);
   window.dispatchEvent(new Event("online"));
   const second = sockets[1];
-  second.receive({ type: "hello" });
+  second.receive({ type: "hello", supportsThreadResync: true });
   assert.equal(second.sent[0].afterSeq, 12);
   t.mock.timers.tick(800);
   assert.equal(sockets.length, 2);
+  client.subscribeThread("b", 0);
   client.unsubscribeThread("a");
   second.onclose();
   t.mock.timers.tick(800);
   sockets[2].receive({ type: "hello" });
   assert.deepEqual(sockets[2].sent, []);
+  assert.deepEqual(messages.at(-2), { type: "thread_resync", threadId: "b" });
   client.dispose();
   t.mock.timers.tick(60000);
   assert.equal(sockets.length, 3);
+});
+
+import { mergeThreadSnapshot } from "./src/lib/threadSnapshot.ts";
+
+test("late snapshots preserve concurrent additions, changes and deletions", () => {
+  const row = (id, n, environmentId = "pc") => ({ id, environmentId, updatedAt: new Date(n).toISOString() });
+  const initial = [row("live", 1), row("deleted", 1), row("removed-offline", 1)];
+  const incoming = [row("live", 2), row("deleted", 1), row("from-disk", 1)];
+  const current = [row("live", 3), row("other", 4, "laptop"), row("new", 5), initial[2]];
+  assert.deepEqual(mergeThreadSnapshot("pc", incoming, initial, current), [
+    current[2], current[1], current[0], incoming[2],
+  ]);
 });

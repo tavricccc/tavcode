@@ -978,6 +978,7 @@ export class DaemonServer {
       const env = this.peers.getLocalEnvironment();
       this.sendWs(socket, {
         type: "hello",
+        supportsThreadResync: true,
         environmentId: env.id,
         environmentName: env.name,
         version: DAEMON_VERSION,

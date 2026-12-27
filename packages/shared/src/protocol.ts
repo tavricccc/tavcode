@@ -112,7 +112,7 @@ export type WsClientMessage =
   | { type: "ping" };
 
 export type WsServerMessage =
-  | { type: "hello"; environmentId: string; environmentName: string; version: string }
+  | { type: "hello"; environmentId: string; environmentName: string; version: string; supportsThreadResync?: boolean }
   | { type: "pong" }
   | { type: "thread_upsert"; thread: Thread }
   | { type: "thread_deleted"; threadId: string }
