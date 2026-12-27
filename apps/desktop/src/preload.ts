@@ -1,0 +1,37 @@
+import { contextBridge, ipcRenderer } from "electron";
+
+export interface TavcodeDesktopApi {
+  readonly isElectron: true;
+  getDaemonUrl(): Promise<string>;
+  openExternalEditor(dirPath: string, editor?: string): Promise<void>;
+  openFolder(dirPath: string): Promise<void>;
+  pickDirectory(): Promise<string | null>;
+  launchLoginTerminal(
+    command: string,
+    args: string[],
+    env: Record<string, string>,
+  ): Promise<void>;
+  getAutoStart(): Promise<boolean>;
+  setAutoStart(enabled: boolean): Promise<boolean>;
+  showNotification(title: string, body: string): Promise<void>;
+  quitAll(): Promise<void>;
+}
+
+// Keep preload self-contained (no relative runtime imports) so sandbox: true works cleanly.
+const desktopApi: TavcodeDesktopApi = {
+  isElectron: true,
+  getDaemonUrl: () => ipcRenderer.invoke("tavcode:get-daemon-url"),
+  openExternalEditor: (dirPath, editor) =>
+    ipcRenderer.invoke("tavcode:open-external-editor", dirPath, editor),
+  openFolder: (dirPath) => ipcRenderer.invoke("tavcode:open-folder", dirPath),
+  pickDirectory: () => ipcRenderer.invoke("tavcode:pick-directory"),
+  launchLoginTerminal: (command, args, env) =>
+    ipcRenderer.invoke("tavcode:launch-login-terminal", command, args, env),
+  getAutoStart: () => ipcRenderer.invoke("tavcode:get-auto-start"),
+  setAutoStart: (enabled) => ipcRenderer.invoke("tavcode:set-auto-start", enabled),
+  showNotification: (title, body) =>
+    ipcRenderer.invoke("tavcode:show-notification", title, body),
+  quitAll: () => ipcRenderer.invoke("tavcode:quit-all"),
+};
+
+contextBridge.exposeInMainWorld("tavcodeDesktop", desktopApi);

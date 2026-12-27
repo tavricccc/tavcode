@@ -1,0 +1,609 @@
+import crypto from "node:crypto";
+import type {
+  ApprovalDecisionInput,
+  CreateThreadInput,
+  SendMessageInput,
+  Thread,
+  ThreadEvent,
+} from "@tavcode/shared";
+import type { DaemonStore } from "../db/store.js";
+import type { GitService } from "../git/service.js";
+import type { InstanceManager } from "../instances/manager.js";
+import type { DaemonPaths } from "../paths.js";
+import type { ProcessTracker } from "../processes/tracker.js";
+import type { RuntimeManager } from "../runtimes/manager.js";
+import { AcpClient, type AcpMcpServerConfig, type AcpPermissionRequest } from "./client.js";
+
+const THREAD_REFERENCE_INSTRUCTION =
+  "[System note: When a user mentions a thread ID matching `thr_...`, proactively call the `thread_read` tool on the `tavcode` MCP server to inspect its context before answering.]";
+
+interface PendingPermission {
+  requestId: string;
+  rpcId: number | string;
+  options: Array<{ optionId?: string; kind?: string; name?: string }>;
+}
+
+interface ActiveSession {
+  threadId: string;
+  client: AcpClient;
+  sessionId: string;
+  mcpToken: string;
+  running: boolean;
+  queue: SendMessageInput[];
+  assistantBuffer: string;
+  pendingPermissions: Map<string, PendingPermission>;
+  firstPromptSent: boolean;
+}
+
+export interface SessionManagerEvents {
+  onThreadUpsert?: (thread: Thread) => void;
+  onThreadDeleted?: (threadId: string) => void;
+  onThreadEvent?: (event: ThreadEvent) => void;
+}
+
+export class SessionManager {
+  private readonly sessions = new Map<string, ActiveSession>();
+  private readonly mcpTokens = new Map<string, string>(); // token -> threadId
+  private mcpEndpointUrl = "http://127.0.0.1:4380/mcp";
+
+  constructor(
+    private readonly store: DaemonStore,
+    private readonly paths: DaemonPaths,
+    private readonly instances: InstanceManager,
+    private readonly runtimes: RuntimeManager,
+    private readonly git: GitService,
+    private readonly tracker: ProcessTracker,
+    private readonly events: SessionManagerEvents = {},
+  ) {}
+
+  setMcpEndpointUrl(url: string): void {
+    this.mcpEndpointUrl = url;
+  }
+
+  resolveCallerThreadId(bearerToken: string): string | null {
+    return this.mcpTokens.get(bearerToken) ?? null;
+  }
+
+  mintMcpToken(threadId: string): string {
+    const token = `mcp_${crypto.randomBytes(18).toString("base64url")}`;
+    this.mcpTokens.set(token, threadId);
+    return token;
+  }
+
+  async createThread(input: CreateThreadInput): Promise<Thread> {
+    const instance = this.instances.get(input.providerInstanceId);
+    if (!instance) {
+      throw new Error(`Provider instance "${input.providerInstanceId}" not found`);
+    }
+
+    const envId = this.store.getEnvironmentId();
+    const envName = this.store.getAppSettings().environmentName;
+    const project = input.projectId
+      ? this.store.getProject(input.projectId)
+      : this.store.ensureProjectForCwd(envId, input.cwd);
+
+    let effectiveCwd = input.cwd;
+    let worktreePath: string | null = null;
+    let branch = await this.git.getCurrentBranch(input.cwd);
+
+    const tempId = undefined;
+    const model = input.model || instance.defaultModel || instance.models?.[0]?.id || "default";
+    const thinkingLevel = input.thinkingLevel || "medium";
+    const runtimeMode = input.runtimeMode || "auto";
+    const title = (input.title || input.initialPrompt?.slice(0, 60) || "New thread").trim();
+
+    let thread = this.store.createThread({
+      id: tempId,
+      environmentId: envId,
+      environmentName: envName,
+      projectId: project?.id ?? null,
+      projectName: project?.name ?? null,
+      projectMonogram: project?.monogram ?? null,
+      parentThreadId: input.parentThreadId ?? null,
+      title,
+      cwd: effectiveCwd,
+      worktreePath,
+      branch,
+      providerInstanceId: instance.id,
+      providerInstanceName: instance.name,
+      providerDriver: instance.driver,
+      providerBadge: instance.badge,
+      model,
+      thinkingLevel,
+      runtimeMode,
+      status: "idle",
+    });
+
+    if (input.isolation === "worktree") {
+      try {
+        const wt = await this.git.createWorktree(input.cwd, this.paths.worktreesDir, thread.id);
+        worktreePath = wt.worktreePath;
+        branch = wt.branch;
+        effectiveCwd = wt.worktreePath;
+        thread = this.store.updateThread(thread.id, { worktreePath, branch }) ?? thread;
+      } catch (err) {
+        this.emitEvent(thread.id, "system_notice", {
+          message: `Worktree creation skipped: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
+    }
+
+    this.events.onThreadUpsert?.(thread);
+
+    if (thread.parentThreadId) {
+      this.emitEvent(thread.parentThreadId, "subagent_spawned", {
+        childThreadId: thread.id,
+        title: thread.title,
+        providerInstanceName: thread.providerInstanceName,
+        model: thread.model,
+      });
+      const parent = this.store.recomputeSubagentCounts(thread.parentThreadId);
+      if (parent) this.events.onThreadUpsert?.(parent);
+    }
+
+    if (input.initialPrompt && input.initialPrompt.trim()) {
+      void this.sendMessage(thread.id, {
+        content: input.initialPrompt,
+        model,
+        thinkingLevel,
+        runtimeMode,
+      }).catch((err) => {
+        this.markThreadError(thread.id, err instanceof Error ? err.message : String(err));
+      });
+    }
+
+    return thread;
+  }
+
+  async deleteThread(threadId: string): Promise<boolean> {
+    await this.stopSession(threadId);
+    const thread = this.store.getThread(threadId);
+    if (!thread) return false;
+    const deleted = this.store.deleteThread(threadId);
+    if (deleted) {
+      this.events.onThreadDeleted?.(threadId);
+      if (thread.parentThreadId) {
+        const parent = this.store.getThread(thread.parentThreadId);
+        if (parent) this.events.onThreadUpsert?.(parent);
+      }
+    }
+    return deleted;
+  }
+
+  async sendMessage(threadId: string, input: SendMessageInput): Promise<{ queued: boolean; thread: Thread }> {
+    let thread = this.store.getThread(threadId);
+    if (!thread) throw new Error(`Thread "${threadId}" not found`);
+
+    // Allow changing model/thinking/mode/provider before or between turns
+    const patch: Parameters<DaemonStore["updateThread"]>[1] = {};
+    if (input.model) patch.model = input.model;
+    if (input.thinkingLevel) patch.thinkingLevel = input.thinkingLevel;
+    if (input.runtimeMode) patch.runtimeMode = input.runtimeMode;
+    if (input.providerInstanceId && input.providerInstanceId !== thread.providerInstanceId) {
+      const nextInst = this.instances.get(input.providerInstanceId);
+      if (nextInst) {
+        patch.providerInstanceId = nextInst.id;
+        patch.providerInstanceName = nextInst.name;
+        patch.providerDriver = nextInst.driver;
+        patch.providerBadge = nextInst.badge;
+      }
+    }
+    if (Object.keys(patch).length > 0) {
+      thread = this.store.updateThread(threadId, patch) ?? thread;
+      this.events.onThreadUpsert?.(thread);
+    }
+
+    const active = this.sessions.get(threadId);
+    if (active?.running) {
+      if (input.mode === "steer") {
+        active.client.sessionCancel(active.sessionId);
+        active.queue.unshift(input);
+      } else {
+        active.queue.push(input);
+      }
+      this.emitEvent(threadId, "user_message", {
+        content: input.content,
+        attachments: input.attachments ?? [],
+        queued: true,
+        mode: input.mode ?? "queue",
+      });
+      return { queued: true, thread };
+    }
+
+    this.emitEvent(threadId, "user_message", {
+      content: input.content,
+      attachments: input.attachments ?? [],
+    });
+
+    const runningThread = this.store.updateThread(threadId, { status: "running", unread: false }) ?? thread;
+    this.events.onThreadUpsert?.(runningThread);
+    if (runningThread.parentThreadId) {
+      const parent = this.store.recomputeSubagentCounts(runningThread.parentThreadId);
+      if (parent) this.events.onThreadUpsert?.(parent);
+    }
+
+    void this.runTurn(threadId, input);
+    return { queued: false, thread: runningThread };
+  }
+
+  async stopSession(threadId: string): Promise<Thread | null> {
+    const active = this.sessions.get(threadId);
+    if (active) {
+      active.queue.length = 0;
+      active.running = false;
+      try {
+        active.client.sessionCancel(active.sessionId);
+      } catch {
+        // ignore
+      }
+      const pid = active.client.pid;
+      await active.client.dispose();
+      if (pid) {
+        this.tracker.unregisterRoot(pid);
+      }
+      this.mcpTokens.delete(active.mcpToken);
+      this.sessions.delete(threadId);
+    }
+
+    const thread = this.store.updateThread(threadId, { status: "stopped" });
+    if (thread) {
+      this.emitEvent(threadId, "status_change", { status: "stopped" });
+      this.events.onThreadUpsert?.(thread);
+      if (thread.parentThreadId) {
+        const parent = this.store.recomputeSubagentCounts(thread.parentThreadId);
+        if (parent) this.events.onThreadUpsert?.(parent);
+      }
+    }
+    return thread;
+  }
+
+  approve(threadId: string, decision: ApprovalDecisionInput): boolean {
+    const active = this.sessions.get(threadId);
+    if (!active) return false;
+    const pending = active.pendingPermissions.get(decision.requestId);
+    if (!pending) return false;
+
+    active.pendingPermissions.delete(decision.requestId);
+    const chosen = this.pickPermissionOption(pending.options, decision.decision);
+    active.client.respondPermission(
+      pending.rpcId,
+      decision.decision === "deny"
+        ? { outcome: "cancelled" }
+        : chosen?.optionId
+          ? { outcome: "selected", optionId: chosen.optionId }
+          : { outcome: "cancelled" },
+    );
+
+    this.emitEvent(threadId, "approval_resolved", {
+      requestId: decision.requestId,
+      decision: decision.decision,
+    });
+
+    const thread = this.store.updateThread(threadId, {
+      status: active.running ? "running" : "idle",
+    });
+    if (thread) this.events.onThreadUpsert?.(thread);
+    return true;
+  }
+
+  async shutdownAll(): Promise<void> {
+    const ids = Array.from(this.sessions.keys());
+    await Promise.all(ids.map((id) => this.stopSession(id)));
+  }
+
+  private async runTurn(threadId: string, input: SendMessageInput): Promise<void> {
+    const thread = this.store.getThread(threadId);
+    if (!thread) return;
+
+    let session = this.sessions.get(threadId);
+    try {
+      if (!session || !session.client.isRunning) {
+        session = await this.ensureSession(thread);
+      }
+      session.running = true;
+      session.assistantBuffer = "";
+
+      if (input.model && input.model !== thread.model) {
+        await session.client.sessionSetModel(session.sessionId, input.model);
+      }
+
+      const contentText = !session.firstPromptSent
+        ? `${THREAD_REFERENCE_INSTRUCTION}\n\n${input.content}`
+        : input.content;
+      session.firstPromptSent = true;
+
+      const promptBlocks: Array<Record<string, unknown>> = [{ type: "text", text: contentText }];
+      if (input.attachments) {
+        for (const att of input.attachments) {
+          if (att.dataUrl && att.mimeType.startsWith("image/")) {
+            const base64 = att.dataUrl.split(",")[1] ?? "";
+            if (base64) {
+              promptBlocks.push({ type: "image", mimeType: att.mimeType, data: base64 });
+            }
+          }
+        }
+      }
+
+      const result = await session.client.sessionPrompt({
+        sessionId: session.sessionId,
+        prompt: promptBlocks,
+      });
+
+      if (session.assistantBuffer.trim()) {
+        this.emitEvent(threadId, "assistant_message", {
+          content: session.assistantBuffer,
+          stopReason: result?.stopReason ?? "end_turn",
+        });
+        session.assistantBuffer = "";
+      }
+
+      session.running = false;
+
+      // Refresh git diff stats (best effort)
+      const effectiveCwd = thread.worktreePath || thread.cwd;
+      const diff = await this.git.getDiffSummary(effectiveCwd).catch(() => null);
+      const nextStatus = session.queue.length > 0 ? "running" : "idle";
+      const updated = this.store.updateThread(threadId, {
+        status: nextStatus,
+        unread: true,
+        diffAdded: diff?.added ?? thread.diffAdded,
+        diffRemoved: diff?.removed ?? thread.diffRemoved,
+        branch: diff?.branch ?? thread.branch,
+      });
+      if (updated) this.events.onThreadUpsert?.(updated);
+
+      if (session.queue.length > 0) {
+        const nextInput = session.queue.shift()!;
+        void this.runTurn(threadId, nextInput);
+        return;
+      }
+
+      if (updated?.parentThreadId) {
+        this.notifyParentThread(updated, "completed", this.getLatestAssistantSummary(threadId));
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (session) session.running = false;
+      this.markThreadError(threadId, message);
+      const latest = this.store.getThread(threadId);
+      if (latest?.parentThreadId) {
+        this.notifyParentThread(latest, "error", message);
+      }
+    }
+  }
+
+  private async ensureSession(thread: Thread): Promise<ActiveSession> {
+    const instance = this.instances.get(thread.providerInstanceId);
+    if (!instance) {
+      throw new Error(`Provider instance "${thread.providerInstanceName}" no longer exists`);
+    }
+
+    const executable = await this.runtimes.resolveExecutable(instance.driver, instance.command);
+    if (!executable) {
+      throw new Error(
+        `No ACP runtime found for driver "${instance.driver}". Install it in Settings → Providers → ACP Runtimes.`,
+      );
+    }
+
+    const args = [...executable.args, ...(instance.launchArgs ?? [])];
+    const effectiveCwd = thread.worktreePath || thread.cwd;
+    const env = this.instances.buildEnv(instance);
+    const mcpToken = this.mintMcpToken(thread.id);
+
+    const client = new AcpClient({
+      command: executable.command,
+      args,
+      cwd: effectiveCwd,
+      env,
+    });
+    client.start();
+
+    if (client.pid) {
+      this.tracker.registerRoot({
+        pid: client.pid,
+        threadId: thread.id,
+        threadTitle: thread.title,
+        label: `${instance.name} (${instance.driver})`,
+        cwd: effectiveCwd,
+      });
+    }
+
+    const session: ActiveSession = {
+      threadId: thread.id,
+      client,
+      sessionId: "",
+      mcpToken,
+      running: false,
+      queue: [],
+      assistantBuffer: "",
+      pendingPermissions: new Map(),
+      firstPromptSent: this.store.countThreadEvents(thread.id) > 1,
+    };
+
+    client.on("update", (params: Record<string, unknown>) => this.handleAcpUpdate(session, params));
+    client.on("permission_request", (req: AcpPermissionRequest) => this.handlePermissionRequest(session, req));
+    client.on("exit", () => {
+      if (client.pid) this.tracker.unregisterRoot(client.pid);
+      this.mcpTokens.delete(mcpToken);
+      if (this.sessions.get(thread.id) === session) {
+        this.sessions.delete(thread.id);
+      }
+    });
+
+    await client.initialize();
+
+    const mcpServers: AcpMcpServerConfig[] = [
+      {
+        name: "tavcode",
+        type: "http",
+        url: this.mcpEndpointUrl,
+        headers: [{ name: "Authorization", value: `Bearer ${mcpToken}` }],
+      },
+    ];
+
+    if (thread.acpSessionId) {
+      try {
+        await client.sessionLoad({
+          sessionId: thread.acpSessionId,
+          cwd: effectiveCwd,
+          mcpServers,
+        });
+        session.sessionId = thread.acpSessionId;
+      } catch {
+        const created = await client.sessionNew({ cwd: effectiveCwd, mcpServers });
+        session.sessionId = created.sessionId;
+      }
+    } else {
+      const created = await client.sessionNew({ cwd: effectiveCwd, mcpServers });
+      session.sessionId = created.sessionId;
+    }
+
+    const updated = this.store.updateThread(thread.id, { acpSessionId: session.sessionId });
+    if (updated) this.events.onThreadUpsert?.(updated);
+
+    this.sessions.set(thread.id, session);
+    return session;
+  }
+
+  private handleAcpUpdate(session: ActiveSession, params: Record<string, unknown>): void {
+    const update = (params.update as Record<string, unknown> | undefined) ?? params;
+    const kind = String(update.sessionUpdate ?? update.type ?? "");
+
+    if (kind === "agent_message_chunk") {
+      const content = update.content as { type?: string; text?: string } | undefined;
+      const text = typeof content?.text === "string" ? content.text : typeof update.text === "string" ? update.text : "";
+      if (text) {
+        session.assistantBuffer += text;
+        this.emitEvent(session.threadId, "assistant_delta", { text });
+      }
+      return;
+    }
+
+    if (kind === "agent_thought_chunk") {
+      const content = update.content as { type?: string; text?: string } | undefined;
+      const text = typeof content?.text === "string" ? content.text : typeof update.text === "string" ? update.text : "";
+      if (text) {
+        this.emitEvent(session.threadId, "thinking_delta", { text });
+      }
+      return;
+    }
+
+    if (kind === "tool_call") {
+      this.emitEvent(session.threadId, "tool_call", update);
+      return;
+    }
+
+    if (kind === "tool_call_update") {
+      this.emitEvent(session.threadId, "tool_update", update);
+      return;
+    }
+
+    if (kind === "usage_update" || kind === "context_update") {
+      const used = Number(update.used ?? update.contextUsed ?? 0);
+      const max = Number(update.size ?? update.contextMax ?? 0);
+      if (used > 0 || max > 0) {
+        const patch: Parameters<DaemonStore["updateThread"]>[1] = {};
+        if (used > 0) patch.contextUsed = used;
+        if (max > 0) patch.contextMax = max;
+        const thread = this.store.updateThread(session.threadId, patch);
+        if (thread) this.events.onThreadUpsert?.(thread);
+      }
+      return;
+    }
+  }
+
+  private handlePermissionRequest(session: ActiveSession, req: AcpPermissionRequest): void {
+    const thread = this.store.getThread(session.threadId);
+    const options = Array.isArray(req.params.options)
+      ? (req.params.options as Array<{ optionId?: string; kind?: string; name?: string }>)
+      : [];
+
+    // Auto-approve when runtimeMode is full-access or auto
+    if (thread && (thread.runtimeMode === "full-access" || thread.runtimeMode === "auto")) {
+      const allowOpt = this.pickPermissionOption(options, "approve");
+      session.client.respondPermission(
+        req.rpcId,
+        allowOpt?.optionId ? { outcome: "selected", optionId: allowOpt.optionId } : { outcome: "cancelled" },
+      );
+      return;
+    }
+
+    session.pendingPermissions.set(req.requestId, {
+      requestId: req.requestId,
+      rpcId: req.rpcId,
+      options,
+    });
+
+    this.emitEvent(session.threadId, "approval_request", {
+      requestId: req.requestId,
+      toolCall: req.params.toolCall ?? null,
+      options,
+    });
+
+    const updated = this.store.updateThread(session.threadId, { status: "needs_approval", unread: true });
+    if (updated) this.events.onThreadUpsert?.(updated);
+  }
+
+  private pickPermissionOption(
+    options: Array<{ optionId?: string; kind?: string; name?: string }>,
+    decision: ApprovalDecisionInput["decision"],
+  ) {
+    if (decision === "deny") {
+      return options.find((o) => /reject|deny/i.test(String(o.kind ?? o.name ?? "")));
+    }
+    if (decision === "approve_always") {
+      return (
+        options.find((o) => /allow_always/i.test(String(o.kind ?? ""))) ??
+        options.find((o) => /allow/i.test(String(o.kind ?? o.name ?? "")))
+      );
+    }
+    return options.find((o) => /allow_once|allow/i.test(String(o.kind ?? o.name ?? ""))) ?? options[0];
+  }
+
+  private markThreadError(threadId: string, message: string): void {
+    this.emitEvent(threadId, "error", { message });
+    const updated = this.store.updateThread(threadId, { status: "error", unread: true });
+    if (updated) this.events.onThreadUpsert?.(updated);
+  }
+
+  private notifyParentThread(child: Thread, outcome: "completed" | "error", summary: string): void {
+    const parentId = child.parentThreadId;
+    if (!parentId) return;
+    const parent = this.store.getThread(parentId);
+    if (!parent) return;
+
+    this.emitEvent(parentId, "subagent_completed", {
+      childThreadId: child.id,
+      title: child.title,
+      outcome,
+      summary: summary.slice(0, 600),
+    });
+    const refreshed = this.store.recomputeSubagentCounts(parentId);
+    if (refreshed) this.events.onThreadUpsert?.(refreshed);
+
+    // If parent has an active ACP session, wake/notify it cleanly.
+    const parentSession = this.sessions.get(parentId);
+    if (parentSession) {
+      const note = `[Subagent ${child.id} "${child.title}" ${outcome}]: ${summary.slice(0, 1000)}`;
+      void this.sendMessage(parentId, { content: note, mode: "queue" }).catch(() => {
+        // Parent might be busy or stopped; event is already recorded.
+      });
+    }
+  }
+
+  private getLatestAssistantSummary(threadId: string): string {
+    const events = this.store.getRecentThreadEvents(threadId, 15);
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      if (events[i].kind === "assistant_message" && typeof events[i].payload.content === "string") {
+        return String(events[i].payload.content);
+      }
+    }
+    return "Finished";
+  }
+
+  private emitEvent(threadId: string, kind: ThreadEvent["kind"], payload: Record<string, unknown>): ThreadEvent {
+    const evt = this.store.appendEvent(threadId, kind, payload);
+    this.events.onThreadEvent?.(evt);
+    return evt;
+  }
+}

@@ -1,0 +1,398 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUp, Paperclip, Square, X } from "lucide-react";
+import type { RuntimeMode, ThinkingLevel } from "@tavcode/shared";
+import { useAppStore } from "../store/useAppStore";
+import { ModelPicker } from "./ModelPicker";
+import { ProviderBadgeIcon } from "./ProviderIcons";
+
+export interface ComposerAttachment {
+  name: string;
+  mimeType: string;
+  dataUrl: string;
+}
+
+interface ComposerProps {
+  placeholder?: string;
+  isRunning?: boolean;
+  onStop?: () => void;
+  onSubmit: (payload: {
+    content: string;
+    attachments: ComposerAttachment[];
+    mode: "queue" | "steer";
+  }) => Promise<boolean | void> | void;
+  providerInstanceId: string;
+  model: string;
+  thinkingLevel: ThinkingLevel;
+  runtimeMode: RuntimeMode;
+  onModelChange: (patch: {
+    providerInstanceId?: string;
+    model?: string;
+    thinkingLevel?: ThinkingLevel;
+    runtimeMode?: RuntimeMode;
+  }) => void;
+  compact?: boolean;
+  hideModelPicker?: boolean;
+  disabled?: boolean;
+}
+
+export const Composer: React.FC<ComposerProps> = ({
+  placeholder = "輸入訊息… 使用 @ 引用對話 (thr_...)",
+  isRunning = false,
+  onStop,
+  onSubmit,
+  providerInstanceId,
+  model,
+  thinkingLevel,
+  runtimeMode,
+  onModelChange,
+  compact = false,
+  hideModelPicker = false,
+  disabled = false,
+}) => {
+  const { threads } = useAppStore();
+  const [text, setText] = useState("");
+  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  const [sendMode, setSendMode] = useState<"queue" | "steer">("steer");
+  const [sending, setSending] = useState(false);
+
+  // @ thread autocomplete state
+  const [mentionRange, setMentionRange] = useState<{ start: number; end: number; query: string } | null>(null);
+  const [mentionIdx, setMentionIdx] = useState(0);
+
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const mentionMatches = useMemo(() => {
+    if (!mentionRange) return [];
+    const q = mentionRange.query.toLowerCase();
+    return threads
+      .filter((t) => {
+        if (!q) return true;
+        return `${t.id} ${t.title} ${t.projectName ?? ""} ${t.branch ?? ""}`.toLowerCase().includes(q);
+      })
+      .slice(0, 8);
+  }, [mentionRange, threads]);
+
+  useEffect(() => {
+    setMentionIdx(0);
+  }, [mentionRange?.query]);
+
+  // Auto-grow textarea height
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, compact ? 140 : 220)}px`;
+  }, [text, compact]);
+
+  const detectMention = (value: string, cursor: number) => {
+    const before = value.slice(0, cursor);
+    const match = before.match(/(?:^|\s)@([a-zA-Z0-9_-]*)$/);
+    if (match) {
+      const q = match[1];
+      const start = cursor - q.length - 1;
+      setMentionRange({ start, end: cursor, query: q });
+    } else {
+      setMentionRange(null);
+    }
+  };
+
+  const insertMention = (threadId: string) => {
+    if (!mentionRange) return;
+    const before = text.slice(0, mentionRange.start);
+    const after = text.slice(mentionRange.end);
+    const inserted = `${before}@${threadId} ${after}`;
+    setText(inserted);
+    setMentionRange(null);
+    window.requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        const pos = before.length + threadId.length + 2;
+        el.focus();
+        el.setSelectionRange(pos, pos);
+      }
+    });
+  };
+
+  const readFiles = async (fileList: FileList | File[]) => {
+    const next: ComposerAttachment[] = [];
+    for (const file of Array.from(fileList)) {
+      const dataUrl = await new Promise<string>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ""));
+        reader.onerror = () => resolve("");
+        reader.readAsDataURL(file);
+      });
+      if (dataUrl) {
+        next.push({ name: file.name, mimeType: file.type || "application/octet-stream", dataUrl });
+      }
+    }
+    if (next.length > 0) setAttachments((prev) => [...prev, ...next]);
+  };
+
+  const handleSubmit = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const content = text.trim();
+    if ((!content && attachments.length === 0) || sending || disabled) return;
+    setSending(true);
+    try {
+      const result = await onSubmit({ content, attachments, mode: sendMode });
+      if (result !== false) {
+        setText("");
+        setAttachments([]);
+        setMentionRange(null);
+      }
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (mentionRange && mentionMatches.length > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setMentionIdx((i) => (i + 1) % mentionMatches.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setMentionIdx((i) => (i - 1 + mentionMatches.length) % mentionMatches.length);
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault();
+        insertMention(mentionMatches[mentionIdx].id);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setMentionRange(null);
+        return;
+      }
+    }
+
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      void handleSubmit();
+    }
+  };
+
+  const canSend = (text.trim().length > 0 || attachments.length > 0) && !disabled && !sending;
+
+  return (
+    <div data-slot="composer-shell" className="w-full">
+      <div data-slot="composer-host" className="w-full">
+        <form
+          {...(!compact ? { "data-chat-composer-form": "" } : {})}
+          onSubmit={handleSubmit}
+          className="relative flex flex-col"
+        >
+          {/* @thread autocomplete popover */}
+          {mentionRange && mentionMatches.length > 0 && (
+            <div
+              data-slot="popover-popup"
+              className="absolute bottom-full left-2 right-2 z-40 mb-2 max-h-60 overflow-y-auto rounded-2xl border p-1.5 shadow-xl"
+              style={{
+                background: "var(--surface-overlay)",
+                borderColor: "var(--border)",
+                color: "var(--text)",
+              }}
+            >
+              <div className="px-2 py-1 text-[10.5px] font-medium" style={{ color: "var(--text-muted)" }}>
+                引用對話（Enter 插入）
+              </div>
+              {mentionMatches.map((t, idx) => (
+                <div
+                  key={t.id}
+                  role="option"
+                  aria-selected={idx === mentionIdx}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    insertMention(t.id);
+                  }}
+                  className="flex cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-[12.5px]"
+                  style={{
+                    background: idx === mentionIdx ? "var(--accent-surface)" : "transparent",
+                    color: idx === mentionIdx ? "var(--accent-surface-foreground)" : "var(--text)",
+                  }}
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <ProviderBadgeIcon driver={t.providerDriver} badge={t.providerBadge} size={13} />
+                    <span className="truncate font-medium">{t.title || t.id}</span>
+                  </div>
+                  <span className="shrink-0 font-mono text-[10.5px] opacity-70">{t.id}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Attachments preview strip */}
+          {attachments.length > 0 && (
+            <div className="flex flex-wrap gap-2 px-3.5 pt-3">
+              {attachments.map((att, idx) => (
+                <div
+                  key={`${att.name}-${idx}`}
+                  className="relative flex items-center gap-2 overflow-hidden rounded-xl border p-1 pr-2.5"
+                  style={{ background: "var(--surface)", borderColor: "var(--border)" }}
+                >
+                  {att.mimeType.startsWith("image/") ? (
+                    <img
+                      src={att.dataUrl}
+                      alt={att.name}
+                      className="h-9 w-9 rounded-lg object-cover"
+                    />
+                  ) : (
+                    <div
+                      className="flex h-9 w-9 items-center justify-center rounded-lg text-[10px] font-bold uppercase"
+                      style={{ background: "var(--muted)", color: "var(--text-muted)" }}
+                    >
+                      {att.name.split(".").pop()?.slice(0, 4) || "FILE"}
+                    </div>
+                  )}
+                  <span className="max-w-[120px] truncate text-[11.5px]">{att.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                    className="rounded-full p-0.5 hover:bg-black/10 dark:hover:bg-white/10"
+                    aria-label="移除附件"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Textarea */}
+          <div className={compact ? "px-3 pt-2.5 pb-1" : "px-4 pt-3.5 pb-1.5"}>
+            <textarea
+              ref={textareaRef}
+              rows={compact ? 1 : 2}
+              value={text}
+              onChange={(e) => {
+                const v = e.target.value;
+                setText(v);
+                detectMention(v, e.target.selectionStart ?? v.length);
+              }}
+              onClick={(e) => detectMention(text, e.currentTarget.selectionStart ?? text.length)}
+              onKeyDown={handleKeyDown}
+              onPaste={(e) => {
+                if (e.clipboardData.files && e.clipboardData.files.length > 0) {
+                  e.preventDefault();
+                  void readFiles(e.clipboardData.files);
+                }
+              }}
+              placeholder={placeholder}
+              disabled={disabled}
+              className="composer-tiptap w-full resize-none bg-transparent text-[13.5px] leading-[1.55] outline-none placeholder:opacity-60"
+              style={{ color: "var(--text)", minHeight: compact ? "24px" : "42px" }}
+            />
+          </div>
+
+          {/* Bottom actions bar */}
+          <div className="flex items-center justify-between gap-2 px-2.5 pb-2.5 pt-0.5">
+            <div className="flex items-center gap-1">
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  if (e.target.files) void readFiles(e.target.files);
+                  e.target.value = "";
+                }}
+              />
+              <button
+                type="button"
+                data-slot="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+                style={{ color: "var(--text-muted)" }}
+                title="附加檔案或圖片"
+                aria-label="附加檔案或圖片"
+              >
+                <Paperclip className="h-4 w-4" />
+              </button>
+
+              {isRunning && (
+                <div
+                  className="ml-1 inline-flex rounded-full border p-0.5 text-[11px]"
+                  style={{ borderColor: "var(--border)", background: "var(--muted)" }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setSendMode("steer")}
+                    className="rounded-full px-2 py-0.5 font-medium transition-colors"
+                    style={{
+                      background: sendMode === "steer" ? "var(--surface-raised)" : "transparent",
+                      color: sendMode === "steer" ? "var(--text)" : "var(--text-muted)",
+                    }}
+                  >
+                    即時引導
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSendMode("queue")}
+                    className="rounded-full px-2 py-0.5 font-medium transition-colors"
+                    style={{
+                      background: sendMode === "queue" ? "var(--surface-raised)" : "transparent",
+                      color: sendMode === "queue" ? "var(--text)" : "var(--text-muted)",
+                    }}
+                  >
+                    排隊
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div data-chat-composer-actions="right" className="flex items-center gap-1.5">
+              {!hideModelPicker && (
+                <ModelPicker
+                  providerInstanceId={providerInstanceId}
+                  model={model}
+                  thinkingLevel={thinkingLevel}
+                  runtimeMode={runtimeMode}
+                  onChange={onModelChange}
+                  compact={compact}
+                />
+              )}
+
+              {isRunning && onStop && (
+                <button
+                  type="button"
+                  data-slot="button"
+                  onClick={onStop}
+                  aria-label="Stop generation"
+                  title="停止執行"
+                  className="flex h-8 w-8 items-center justify-center rounded-full border transition-colors hover:opacity-90"
+                  style={{
+                    background: "var(--surface)",
+                    borderColor: "var(--border)",
+                    color: "var(--error)",
+                  }}
+                >
+                  <Square className="h-3.5 w-3.5 fill-current" />
+                </button>
+              )}
+
+              <button
+                type="submit"
+                data-slot="button"
+                disabled={!canSend}
+                aria-label="送出訊息"
+                title="送出 (Enter)"
+                className="flex h-8 w-8 items-center justify-center rounded-full transition-all disabled:cursor-not-allowed disabled:opacity-35"
+                style={{
+                  background: canSend ? "var(--accent)" : "var(--secondary)",
+                  color: canSend ? "var(--accent-foreground)" : "var(--text-muted)",
+                }}
+              >
+                <ArrowUp className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};

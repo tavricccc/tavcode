@@ -1,0 +1,1155 @@
+import { useSyncExternalStore } from "react";
+import type {
+  AcpRuntimeInfo,
+  AppSettings,
+  DriverKind,
+  EnvironmentPeer,
+  ProviderInstance,
+  ProviderUsageSnapshot,
+  RuntimeMode,
+  ThinkingLevel,
+  Thread,
+  ThreadEvent,
+  TrackedProcess,
+  WsServerMessage,
+} from "@tavcode/shared";
+import { api, DaemonSocket, type WsConnectionState } from "../lib/api";
+import {
+  applyTheme,
+  BUILTIN_DEFAULT_THEME,
+  loadLocalThemes,
+  mergeThemeLists,
+  removeLocalTheme,
+  saveLocalTheme,
+  type StoredTheme,
+} from "../lib/theme";
+
+export type SettingsSection =
+  | "general"
+  | "appearance"
+  | "providers"
+  | "environments"
+  | "processes";
+
+export type SurfaceTab =
+  | { id: "subagents"; kind: "subagents"; title: string }
+  | { id: "diff"; kind: "diff"; title: string }
+  | { id: "files"; kind: "files"; title: string }
+  | { id: string; kind: "subagent"; threadId: string; title: string };
+
+export interface DraftModelSelection {
+  providerInstanceId: string;
+  model: string;
+  thinkingLevel: ThinkingLevel;
+  runtimeMode: RuntimeMode;
+}
+
+export interface ThreadFilters {
+  query: string;
+  environmentId: string | "all";
+  status: "all" | "active" | "waiting" | "error";
+  includeSubagents: boolean;
+}
+
+export interface ToastNotice {
+  id: string;
+  message: string;
+  tone: "info" | "success" | "error";
+}
+
+interface StoreState {
+  initialized: boolean;
+  loading: boolean;
+  connectionState: WsConnectionState;
+  error: string | null;
+
+  localEnvironment: EnvironmentPeer | null;
+  peers: EnvironmentPeer[];
+  settings: AppSettings;
+  instances: ProviderInstance[];
+  runtimes: AcpRuntimeInfo[];
+  threads: Thread[];
+  usage: ProviderUsageSnapshot[];
+  processes: TrackedProcess[];
+
+  /** Cached per-thread event arrays, updated incrementally to avoid unrelated re-renders. */
+  eventsByThread: Record<string, ThreadEvent[]>;
+  eventsVersion: Record<string, number>;
+  eventsLoading: Record<string, boolean>;
+
+  activeThreadId: string | null;
+  draftSelection: DraftModelSelection;
+  filters: ThreadFilters;
+
+  surfaceOpen: boolean;
+  surfaceExpanded: boolean;
+  surfaceTabs: SurfaceTab[];
+  activeSurfaceTabId: string | null;
+
+  contextCardOpen: boolean;
+  settingsOpen: boolean;
+  settingsSection: SettingsSection;
+  usageOpen: boolean;
+  newThreadCwd: string;
+
+  themes: StoredTheme[];
+  activeThemeId: string;
+  resolvedAppearance: "light" | "dark";
+
+  favoriteModels: string[];
+  toasts: ToastNotice[];
+}
+
+const DEFAULT_SETTINGS: AppSettings = {
+  environmentName: "Local",
+  appearance: "system",
+  activeThemeId: "default",
+  autoStartDaemon: true,
+  closeToTray: true,
+  notificationsEnabled: true,
+  onlyNotifyWhenNeedsYou: true,
+  defaultEditor: "vscode-insiders",
+  tunnelEnabled: false,
+  tunnelHostname: "",
+  hasTunnelToken: false,
+  remoteAuthEnabled: false,
+};
+
+const FAVORITES_KEY = "tavcode.favoriteModels.v1";
+const LAST_CWD_KEY = "tavcode.lastCwd.v1";
+const THEME_KEY = "tavcode.activeThemeId.v1";
+const APPEARANCE_KEY = "tavcode.appearance.v1";
+
+function loadFavorites(): string[] {
+  try {
+    const raw = localStorage.getItem(FAVORITES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveFavorites(list: string[]) {
+  try {
+    localStorage.setItem(FAVORITES_KEY, JSON.stringify(list));
+  } catch {
+    // ignore
+  }
+}
+
+function loadSavedAppearance(): "light" | "dark" | "system" {
+  try {
+    const raw = localStorage.getItem(APPEARANCE_KEY);
+    if (raw === "light" || raw === "dark" || raw === "system") return raw;
+  } catch {
+    // ignore
+  }
+  return "system";
+}
+
+function loadSavedThemeId(): string {
+  try {
+    return localStorage.getItem(THEME_KEY) || "default";
+  } catch {
+    return "default";
+  }
+}
+
+function loadLastCwd(): string {
+  try {
+    return localStorage.getItem(LAST_CWD_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+const initialLocalThemes = loadLocalThemes();
+const initialThemeId = loadSavedThemeId();
+const initialAppearance = loadSavedAppearance();
+const initialThemes = mergeThemeLists([], initialLocalThemes);
+const initialTheme =
+  initialThemes.find((t) => t.id === initialThemeId)?.theme ?? BUILTIN_DEFAULT_THEME.theme;
+
+let state: StoreState = {
+  initialized: false,
+  loading: false,
+  connectionState: "connecting",
+  error: null,
+
+  localEnvironment: null,
+  peers: [],
+  settings: {
+    ...DEFAULT_SETTINGS,
+    appearance: initialAppearance,
+    activeThemeId: initialThemeId,
+  },
+  instances: [],
+  runtimes: [],
+  threads: [],
+  usage: [],
+  processes: [],
+
+  eventsByThread: {},
+  eventsVersion: {},
+  eventsLoading: {},
+
+  activeThreadId: null,
+  draftSelection: {
+    providerInstanceId: "",
+    model: "",
+    thinkingLevel: "medium",
+    runtimeMode: "full-access",
+  },
+  filters: {
+    query: "",
+    environmentId: "all",
+    status: "all",
+    includeSubagents: false,
+  },
+
+  surfaceOpen: false,
+  surfaceExpanded: false,
+  surfaceTabs: [],
+  activeSurfaceTabId: null,
+
+  contextCardOpen: true,
+  settingsOpen: false,
+  settingsSection: "general",
+  usageOpen: false,
+  newThreadCwd: loadLastCwd(),
+
+  themes: initialThemes,
+  activeThemeId: initialThemeId,
+  resolvedAppearance: typeof document !== "undefined"
+    ? applyTheme(initialTheme, initialAppearance)
+    : "light",
+
+  favoriteModels: loadFavorites(),
+  toasts: [],
+};
+
+// Granular listener channels so streaming deltas don't re-render sidebar/modals.
+const allListeners = new Set<() => void>();
+const threadEventListeners = new Map<string, Set<() => void>>();
+
+let socket: DaemonSocket | null = null;
+let peerSockets = new Map<string, DaemonSocket>();
+let systemMediaBound = false;
+
+function emitAll() {
+  for (const l of allListeners) l();
+}
+
+function emitThreadEvents(threadId: string) {
+  const set = threadEventListeners.get(threadId);
+  if (set) {
+    for (const l of set) l();
+  }
+}
+
+function setState(patch: Partial<StoreState>, silentGlobal = false) {
+  state = { ...state, ...patch };
+  if (!silentGlobal) emitAll();
+}
+
+function pushToast(message: string, tone: ToastNotice["tone"] = "info") {
+  const id = `toast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  setState({ toasts: [...state.toasts.slice(-3), { id, message, tone }] });
+  window.setTimeout(() => {
+    setState({ toasts: state.toasts.filter((t) => t.id !== id) });
+  }, 3200);
+}
+
+function upsertThread(thread: Thread) {
+  const idx = state.threads.findIndex((t) => t.id === thread.id);
+  const next =
+    idx === -1
+      ? [thread, ...state.threads]
+      : state.threads.map((t, i) => (i === idx ? { ...t, ...thread } : t));
+  next.sort((a, b) => Date.parse(b.lastMessageAt || b.updatedAt) - Date.parse(a.lastMessageAt || a.updatedAt));
+  setState({ threads: next });
+}
+
+function appendOrPatchEvent(event: ThreadEvent) {
+  const threadId = event.threadId;
+  const existing = state.eventsByThread[threadId] ?? [];
+
+  // Deduplicate by seq or id when not streaming delta
+  if (event.kind !== "assistant_delta" && event.kind !== "thinking_delta") {
+    if (existing.some((e) => e.id === event.id || (e.seq > 0 && e.seq === event.seq))) {
+      return;
+    }
+  }
+
+  let nextList: ThreadEvent[];
+
+  if (event.kind === "assistant_delta") {
+    const chunk = String(event.payload.text ?? event.payload.delta ?? "");
+    const last = existing[existing.length - 1];
+    if (last && last.kind === "assistant_delta" && last.payload._streamKey === event.payload._streamKey) {
+      nextList = existing.slice(0, -1);
+      nextList.push({
+        ...last,
+        seq: event.seq || last.seq,
+        payload: {
+          ...last.payload,
+          text: String(last.payload.text ?? last.payload.delta ?? "") + chunk,
+        },
+      });
+    } else {
+      nextList = [...existing, { ...event, payload: { ...event.payload, text: chunk } }];
+    }
+  } else if (event.kind === "thinking_delta") {
+    const chunk = String(event.payload.text ?? event.payload.delta ?? "");
+    const last = existing[existing.length - 1];
+    if (last && last.kind === "thinking_delta") {
+      nextList = existing.slice(0, -1);
+      nextList.push({
+        ...last,
+        seq: event.seq || last.seq,
+        payload: {
+          ...last.payload,
+          text: String(last.payload.text ?? last.payload.delta ?? "") + chunk,
+        },
+      });
+    } else {
+      nextList = [...existing, { ...event, payload: { ...event.payload, text: chunk } }];
+    }
+  } else if (event.kind === "assistant_message") {
+    // Replace trailing assistant_delta block with the finalized message cleanly.
+    const trimmed =
+      existing.length > 0 && existing[existing.length - 1].kind === "assistant_delta"
+        ? existing.slice(0, -1)
+        : existing;
+    nextList = [...trimmed, event];
+  } else if (event.kind === "tool_update") {
+    const callId = event.payload.toolCallId ?? event.payload.callId ?? event.payload.id;
+    const matchIdx = callId
+      ? existing.findIndex(
+          (e) =>
+            e.kind === "tool_call" &&
+            (e.payload.toolCallId === callId || e.payload.callId === callId || e.payload.id === callId)
+        )
+      : -1;
+    if (matchIdx >= 0) {
+      nextList = existing.slice();
+      nextList[matchIdx] = {
+        ...nextList[matchIdx],
+        payload: { ...nextList[matchIdx].payload, ...event.payload },
+      };
+    } else {
+      nextList = [...existing, event];
+    }
+  } else if (event.kind === "approval_resolved") {
+    const requestId = event.payload.requestId;
+    nextList = existing.map((e) =>
+      e.kind === "approval_request" && (!requestId || e.payload.requestId === requestId)
+        ? { ...e, payload: { ...e.payload, resolved: true, decision: event.payload.decision } }
+        : e
+    );
+    nextList.push(event);
+  } else {
+    nextList = [...existing, event];
+  }
+
+  state = {
+    ...state,
+    eventsByThread: {
+      ...state.eventsByThread,
+      [threadId]: nextList,
+    },
+    eventsVersion: {
+      ...state.eventsVersion,
+      [threadId]: (state.eventsVersion[threadId] ?? 0) + 1,
+    },
+  };
+  emitThreadEvents(threadId);
+}
+
+function getPeerBaseUrl(environmentId: string | undefined): string | undefined {
+  if (!environmentId || state.localEnvironment?.id === environmentId) return undefined;
+  const peer = state.peers.find((p) => p.id === environmentId);
+  if (!peer || peer.isLocal || peer.status !== "online" || !peer.activeUrl) return undefined;
+  return peer.activeUrl.replace(/\/$/, "");
+}
+
+function handleWsMessage(msg: WsServerMessage, sourceEnvId?: string) {
+  switch (msg.type) {
+    case "hello":
+    case "pong":
+      break;
+    case "thread_upsert":
+      upsertThread(msg.thread);
+      break;
+    case "thread_deleted":
+      setState({
+        threads: state.threads.filter((t) => t.id !== msg.threadId),
+        activeThreadId: state.activeThreadId === msg.threadId ? null : state.activeThreadId,
+        surfaceTabs: state.surfaceTabs.filter(
+          (tab) => !(tab.kind === "subagent" && tab.threadId === msg.threadId)
+        ),
+      });
+      break;
+    case "thread_event":
+      appendOrPatchEvent(msg.event);
+      break;
+    case "instances_updated":
+      if (!sourceEnvId) {
+        setState({ instances: msg.instances });
+        ensureDraftSelection(msg.instances);
+      }
+      break;
+    case "runtimes_updated":
+      if (!sourceEnvId) {
+        setState({ runtimes: msg.runtimes });
+      }
+      break;
+    case "usage_updated": {
+      const envId = sourceEnvId ?? state.localEnvironment?.id;
+      const kept = state.usage.filter((u) => (envId ? u.environmentId !== envId : false));
+      setState({ usage: [...kept, ...msg.usage] });
+      break;
+    }
+    case "processes_updated": {
+      const envId = sourceEnvId ?? state.localEnvironment?.id;
+      const kept = state.processes.filter((p) => (envId ? p.environmentId !== envId : false));
+      setState({ processes: [...kept, ...msg.processes] });
+      break;
+    }
+    case "peers_updated":
+      if (!sourceEnvId) {
+        setState({ peers: msg.peers });
+        syncPeerConnections(msg.peers);
+      }
+      break;
+    case "settings_updated":
+      if (!sourceEnvId) {
+        setState({ settings: msg.settings });
+        applyActiveTheme(msg.settings.activeThemeId, msg.settings.appearance);
+      }
+      break;
+  }
+}
+
+function ensureDraftSelection(instances: ProviderInstance[]) {
+  if (state.draftSelection.providerInstanceId) {
+    const exists = instances.some((i) => i.id === state.draftSelection.providerInstanceId && i.enabled);
+    if (exists) return;
+  }
+  const first = instances.find((i) => i.enabled) ?? instances[0];
+  if (first) {
+    setState({
+      draftSelection: {
+        ...state.draftSelection,
+        providerInstanceId: first.id,
+        model: first.defaultModel || first.models?.[0]?.id || "",
+        thinkingLevel: first.models?.[0]?.defaultThinkingLevel || "medium",
+      },
+    });
+  }
+}
+
+function applyActiveTheme(themeId: string, appearance: "light" | "dark" | "system") {
+  const match =
+    state.themes.find((t) => t.id === themeId) ??
+    state.themes.find((t) => t.id === "obsidian-prism") ??
+    BUILTIN_DEFAULT_THEME;
+  const resolved = applyTheme(match.theme, appearance);
+  try {
+    localStorage.setItem(THEME_KEY, match.id);
+    localStorage.setItem(APPEARANCE_KEY, appearance);
+  } catch {
+    // ignore
+  }
+  setState({
+    activeThemeId: match.id,
+    resolvedAppearance: resolved,
+    settings: { ...state.settings, activeThemeId: match.id, appearance },
+  });
+}
+
+function bindSystemMedia() {
+  if (systemMediaBound || typeof window === "undefined" || !window.matchMedia) return;
+  systemMediaBound = true;
+  const mq = window.matchMedia("(prefers-color-scheme: dark)");
+  mq.addEventListener("change", () => {
+    if (state.settings.appearance === "system") {
+      applyActiveTheme(state.activeThemeId, "system");
+    }
+  });
+}
+
+/** Pulls and aggregates threads, usage, and processes from online remote peers. */
+async function syncPeerConnections(peers: EnvironmentPeer[]) {
+  const activeRemoteIds = new Set<string>();
+
+  for (const peer of peers) {
+    if (peer.isLocal || peer.status !== "online" || !peer.activeUrl) continue;
+    activeRemoteIds.add(peer.id);
+    const baseUrl = peer.activeUrl.replace(/\/$/, "");
+
+    // Fetch remote snapshot safely
+    try {
+      const [remoteThreads, remoteUsage, remoteProcesses] = await Promise.all([
+        api.listThreads(baseUrl).catch(() => [] as Thread[]),
+        api.getUsage(baseUrl).catch(() => [] as ProviderUsageSnapshot[]),
+        api.listProcesses(baseUrl).catch(() => [] as TrackedProcess[]),
+      ]);
+
+      const mergedThreads = [
+        ...state.threads.filter((t) => t.environmentId !== peer.id),
+        ...remoteThreads,
+      ].sort((a, b) => Date.parse(b.lastMessageAt || b.updatedAt) - Date.parse(a.lastMessageAt || a.updatedAt));
+
+      const mergedUsage = [
+        ...state.usage.filter((u) => u.environmentId !== peer.id),
+        ...remoteUsage,
+      ];
+
+      const mergedProcesses = [
+        ...state.processes.filter((p) => p.environmentId !== peer.id),
+        ...remoteProcesses,
+      ];
+
+      setState({
+        threads: mergedThreads,
+        usage: mergedUsage,
+        processes: mergedProcesses,
+      });
+    } catch {
+      // peer unreachable from browser (e.g. CORS or transient network)
+    }
+
+    // Open WS for live updates if not already open
+    if (!peerSockets.has(peer.id)) {
+      const ps = new DaemonSocket({
+        baseOrigin: baseUrl,
+        onMessage: (msg) => handleWsMessage(msg, peer.id),
+      });
+      ps.connect();
+      peerSockets.set(peer.id, ps);
+    }
+  }
+
+  for (const [id, ps] of peerSockets.entries()) {
+    if (!activeRemoteIds.has(id)) {
+      ps.dispose();
+      peerSockets.delete(id);
+    }
+  }
+}
+
+export const appActions = {
+  async init() {
+    if (state.initialized) return;
+    bindSystemMedia();
+    setState({ loading: true, error: null, initialized: true });
+
+    // Load themes first (works even if daemon hasn't loaded yet)
+    const remoteThemes = await api.listThemes().catch(() => [] as StoredTheme[]);
+    const mergedThemes = mergeThemeLists(remoteThemes, loadLocalThemes());
+    setState({ themes: mergedThemes });
+
+    try {
+      const snap = await api.bootstrap();
+      const sortedThreads = [...snap.threads].sort(
+        (a, b) => Date.parse(b.lastMessageAt || b.updatedAt) - Date.parse(a.lastMessageAt || a.updatedAt)
+      );
+
+      // Prefer Obsidian Prism automatically if user hasn't picked one yet and daemon ships it
+      let preferredThemeId = loadSavedThemeId();
+      if (
+        !localStorage.getItem(THEME_KEY) &&
+        mergedThemes.some((t) => t.id === "obsidian-prism")
+      ) {
+        preferredThemeId = "obsidian-prism";
+      } else if (snap.settings.activeThemeId && !localStorage.getItem(THEME_KEY)) {
+        preferredThemeId = snap.settings.activeThemeId;
+      }
+
+      const preferredAppearance = localStorage.getItem(APPEARANCE_KEY)
+        ? loadSavedAppearance()
+        : snap.settings.appearance;
+
+      setState({
+        loading: false,
+        localEnvironment: snap.environment,
+        peers: snap.peers,
+        settings: { ...snap.settings, appearance: preferredAppearance, activeThemeId: preferredThemeId },
+        instances: snap.instances,
+        runtimes: snap.runtimes,
+        threads: sortedThreads,
+        usage: snap.usage,
+        processes: snap.processes,
+      });
+
+      applyActiveTheme(preferredThemeId, preferredAppearance);
+      ensureDraftSelection(snap.instances);
+
+      // Restore first top-level thread if any
+      const firstRoot = sortedThreads.find((t) => !t.parentThreadId) ?? sortedThreads[0];
+      if (firstRoot) {
+        appActions.selectThread(firstRoot.id);
+      }
+
+      syncPeerConnections(snap.peers);
+    } catch (err) {
+      setState({
+        loading: false,
+        error: err instanceof Error ? err.message : "無法連線到 tavcode daemon",
+      });
+      // Still apply best available theme
+      applyActiveTheme(state.activeThemeId, state.settings.appearance);
+    }
+
+    // Connect WebSocket with auto-reconnect
+    if (!socket) {
+      socket = new DaemonSocket({
+        onState: (connectionState) => {
+          const prev = state.connectionState;
+          setState({ connectionState });
+          if (connectionState === "connected" && prev === "disconnected") {
+            void appActions.refreshAll();
+          }
+        },
+        onMessage: (msg) => handleWsMessage(msg),
+      });
+      socket.connect();
+    }
+  },
+
+  async refreshAll() {
+    try {
+      const snap = await api.bootstrap();
+      const sortedThreads = [...snap.threads].sort(
+        (a, b) => Date.parse(b.lastMessageAt || b.updatedAt) - Date.parse(a.lastMessageAt || a.updatedAt)
+      );
+      setState({
+        error: null,
+        localEnvironment: snap.environment,
+        peers: snap.peers,
+        settings: snap.settings,
+        instances: snap.instances,
+        runtimes: snap.runtimes,
+        threads: sortedThreads,
+        usage: snap.usage,
+        processes: snap.processes,
+      });
+      ensureDraftSelection(snap.instances);
+      syncPeerConnections(snap.peers);
+    } catch (err) {
+      setState({ error: err instanceof Error ? err.message : "同步失敗" });
+    }
+  },
+
+  async refreshThemes() {
+    const remoteThemes = await api.listThemes().catch(() => [] as StoredTheme[]);
+    const mergedThemes = mergeThemeLists(remoteThemes, loadLocalThemes());
+    setState({ themes: mergedThemes });
+    applyActiveTheme(state.activeThemeId, state.settings.appearance);
+  },
+
+  selectTheme(themeId: string) {
+    applyActiveTheme(themeId, state.settings.appearance);
+    api.patchSettings({ activeThemeId: themeId }).catch(() => {});
+  },
+
+  setAppearance(appearance: "light" | "dark" | "system") {
+    applyActiveTheme(state.activeThemeId, appearance);
+    api.patchSettings({ appearance }).catch(() => {});
+  },
+
+  toggleAppearance() {
+    const next = state.resolvedAppearance === "dark" ? "light" : "dark";
+    appActions.setAppearance(next);
+  },
+
+  async importTheme(entry: StoredTheme) {
+    const nextLocal = saveLocalTheme(entry);
+    const merged = mergeThemeLists(state.themes, nextLocal);
+    setState({ themes: merged });
+    applyActiveTheme(entry.id, state.settings.appearance);
+    try {
+      await api.importTheme(entry.id, entry.theme);
+      pushToast(`已匯入主題「${entry.theme.name}」`, "success");
+    } catch {
+      pushToast(`已在本機套用主題「${entry.theme.name}」`, "info");
+    }
+  },
+
+  removeTheme(id: string) {
+    const nextLocal = removeLocalTheme(id);
+    const merged = state.themes.filter((t) => t.id !== id || t.builtin);
+    setState({ themes: mergeThemeLists(merged, nextLocal) });
+    if (state.activeThemeId === id) {
+      applyActiveTheme("default", state.settings.appearance);
+    }
+  },
+
+  async loadThreadEvents(threadId: string, force = false) {
+    if (state.eventsLoading[threadId] && !force) return;
+    const thread = state.threads.find((t) => t.id === threadId);
+    const baseUrl = getPeerBaseUrl(thread?.environmentId);
+
+    state = {
+      ...state,
+      eventsLoading: { ...state.eventsLoading, [threadId]: true },
+    };
+    emitThreadEvents(threadId);
+
+    try {
+      const events = await api.getThreadEvents(threadId, undefined, baseUrl);
+      state = {
+        ...state,
+        eventsByThread: { ...state.eventsByThread, [threadId]: events },
+        eventsVersion: {
+          ...state.eventsVersion,
+          [threadId]: (state.eventsVersion[threadId] ?? 0) + 1,
+        },
+        eventsLoading: { ...state.eventsLoading, [threadId]: false },
+      };
+      emitThreadEvents(threadId);
+
+      const lastSeq = events.length > 0 ? events[events.length - 1].seq : undefined;
+      if (baseUrl && thread?.environmentId) {
+        peerSockets.get(thread.environmentId)?.subscribeThread(threadId, lastSeq);
+      } else {
+        socket?.subscribeThread(threadId, lastSeq);
+      }
+    } catch {
+      state = {
+        ...state,
+        eventsLoading: { ...state.eventsLoading, [threadId]: false },
+      };
+      emitThreadEvents(threadId);
+    }
+  },
+
+  selectThread(threadId: string | null) {
+    const prev = state.activeThreadId;
+    if (prev && prev !== threadId) {
+      const stillOpenInDrawer = state.surfaceTabs.some(
+        (tab) => tab.kind === "subagent" && tab.threadId === prev
+      );
+      if (!stillOpenInDrawer) {
+        socket?.unsubscribeThread(prev);
+      }
+    }
+
+    setState({ activeThreadId: threadId });
+    if (threadId) {
+      void appActions.loadThreadEvents(threadId);
+      const t = state.threads.find((item) => item.id === threadId);
+      if (t) {
+        setState({ newThreadCwd: t.cwd });
+        if (t.unread) {
+          const baseUrl = getPeerBaseUrl(t.environmentId);
+          api.updateThread(threadId, { unread: false }, baseUrl).catch(() => {});
+          upsertThread({ ...t, unread: false });
+        }
+      }
+    }
+  },
+
+  startNewThread() {
+    setState({ activeThreadId: null });
+  },
+
+  setNewThreadCwd(cwd: string) {
+    setState({ newThreadCwd: cwd });
+    try {
+      localStorage.setItem(LAST_CWD_KEY, cwd);
+    } catch {
+      // ignore
+    }
+  },
+
+  setDraftSelection(patch: Partial<DraftModelSelection>) {
+    setState({ draftSelection: { ...state.draftSelection, ...patch } });
+  },
+
+  setFilters(patch: Partial<ThreadFilters>) {
+    setState({ filters: { ...state.filters, ...patch } });
+  },
+
+  toggleFavoriteModel(key: string) {
+    const exists = state.favoriteModels.includes(key);
+    const next = exists
+      ? state.favoriteModels.filter((k) => k !== key)
+      : [...state.favoriteModels, key];
+    saveFavorites(next);
+    setState({ favoriteModels: next });
+  },
+
+  async createThreadAndSend(params: {
+    cwd: string;
+    prompt: string;
+    isolation?: "shared" | "worktree";
+    attachments?: Array<{ name: string; mimeType: string; dataUrl?: string; path?: string }>;
+  }) {
+    const sel = state.draftSelection;
+    const cwd = params.cwd.trim();
+    if (!cwd) {
+      pushToast("請先填寫工作目錄路徑", "error");
+      return null;
+    }
+    if (!sel.providerInstanceId) {
+      pushToast("尚未設定可用的 Provider 實例", "error");
+      appActions.openSettings("providers");
+      return null;
+    }
+
+    try {
+      appActions.setNewThreadCwd(cwd);
+      const thread = await api.createThread({
+        cwd,
+        isolation: params.isolation ?? "shared",
+        providerInstanceId: sel.providerInstanceId,
+        model: sel.model || undefined,
+        thinkingLevel: sel.thinkingLevel,
+        runtimeMode: sel.runtimeMode,
+        initialPrompt: params.attachments?.length ? undefined : params.prompt,
+      });
+      upsertThread(thread);
+      setState({ activeThreadId: thread.id });
+      await appActions.loadThreadEvents(thread.id);
+
+      if (params.attachments?.length && params.prompt.trim()) {
+        await api.sendMessage(thread.id, {
+          content: params.prompt,
+          attachments: params.attachments,
+          model: sel.model || undefined,
+          thinkingLevel: sel.thinkingLevel,
+          runtimeMode: sel.runtimeMode,
+          providerInstanceId: sel.providerInstanceId,
+        });
+      }
+      return thread;
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "建立對話失敗", "error");
+      return null;
+    }
+  },
+
+  async sendMessage(
+    threadId: string,
+    content: string,
+    options?: {
+      attachments?: Array<{ name: string; mimeType: string; dataUrl?: string; path?: string }>;
+      mode?: "queue" | "steer";
+    }
+  ) {
+    const thread = state.threads.find((t) => t.id === threadId);
+    const baseUrl = getPeerBaseUrl(thread?.environmentId);
+    try {
+      await api.sendMessage(
+        threadId,
+        {
+          content,
+          attachments: options?.attachments,
+          mode: options?.mode,
+          model: thread?.model,
+          thinkingLevel: thread?.thinkingLevel,
+          runtimeMode: thread?.runtimeMode,
+          providerInstanceId: thread?.providerInstanceId,
+        },
+        baseUrl
+      );
+      return true;
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "傳送訊息失敗", "error");
+      return false;
+    }
+  },
+
+  async stopThread(threadId: string) {
+    const thread = state.threads.find((t) => t.id === threadId);
+    const baseUrl = getPeerBaseUrl(thread?.environmentId);
+    try {
+      await api.stopThread(threadId, baseUrl);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "停止失敗", "error");
+    }
+  },
+
+  async approveTool(
+    threadId: string,
+    requestId: string,
+    decision: "approve" | "approve_always" | "deny"
+  ) {
+    const thread = state.threads.find((t) => t.id === threadId);
+    const baseUrl = getPeerBaseUrl(thread?.environmentId);
+    try {
+      await api.approveTool(threadId, { requestId, decision }, baseUrl);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "回應核准失敗", "error");
+    }
+  },
+
+  async updateThreadModel(
+    threadId: string,
+    patch: Partial<Pick<Thread, "providerInstanceId" | "model" | "thinkingLevel" | "runtimeMode">>
+  ) {
+    const thread = state.threads.find((t) => t.id === threadId);
+    if (!thread) return;
+    const inst = patch.providerInstanceId
+      ? state.instances.find((i) => i.id === patch.providerInstanceId)
+      : undefined;
+    const optimistic: Thread = {
+      ...thread,
+      ...patch,
+      ...(inst
+        ? {
+            providerInstanceId: inst.id,
+            providerInstanceName: inst.displayName || inst.name,
+            providerDriver: inst.driver,
+            providerBadge: inst.badge,
+          }
+        : {}),
+    };
+    upsertThread(optimistic);
+    const baseUrl = getPeerBaseUrl(thread.environmentId);
+    try {
+      const updated = await api.updateThread(threadId, patch, baseUrl);
+      upsertThread(updated);
+    } catch (err) {
+      upsertThread(thread);
+      pushToast(err instanceof Error ? err.message : "更新模型設定失敗", "error");
+    }
+  },
+
+  async deleteThread(threadId: string) {
+    const thread = state.threads.find((t) => t.id === threadId);
+    const baseUrl = getPeerBaseUrl(thread?.environmentId);
+    try {
+      await api.deleteThread(threadId, baseUrl);
+      setState({
+        threads: state.threads.filter((t) => t.id !== threadId),
+        activeThreadId: state.activeThreadId === threadId ? null : state.activeThreadId,
+      });
+      pushToast("已刪除對話", "success");
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "刪除對話失敗", "error");
+    }
+  },
+
+  // Surface drawer
+  openSurface(kind: "subagents" | "diff" | "files") {
+    const titles = { subagents: "Subagents", diff: "Diff", files: "Files" };
+    const existing = state.surfaceTabs.find((t) => t.id === kind);
+    const nextTabs = existing
+      ? state.surfaceTabs
+      : [...state.surfaceTabs, { id: kind, kind, title: titles[kind] } as SurfaceTab];
+    setState({
+      surfaceOpen: true,
+      surfaceTabs: nextTabs,
+      activeSurfaceTabId: kind,
+    });
+  },
+
+  openSubagentTab(thread: Thread) {
+    const tabId = `sub_${thread.id}`;
+    const existing = state.surfaceTabs.find((t) => t.id === tabId);
+    const nextTabs = existing
+      ? state.surfaceTabs
+      : [
+          ...state.surfaceTabs,
+          { id: tabId, kind: "subagent", threadId: thread.id, title: thread.title || thread.id } as SurfaceTab,
+        ];
+    setState({
+      surfaceOpen: true,
+      surfaceTabs: nextTabs,
+      activeSurfaceTabId: tabId,
+    });
+    void appActions.loadThreadEvents(thread.id);
+  },
+
+  closeSurfaceTab(tabId: string) {
+    const idx = state.surfaceTabs.findIndex((t) => t.id === tabId);
+    if (idx === -1) return;
+    const removed = state.surfaceTabs[idx];
+    if (removed.kind === "subagent" && removed.threadId !== state.activeThreadId) {
+      socket?.unsubscribeThread(removed.threadId);
+    }
+    const nextTabs = state.surfaceTabs.filter((t) => t.id !== tabId);
+    let nextActive = state.activeSurfaceTabId;
+    if (nextActive === tabId) {
+      nextActive = nextTabs[Math.min(idx, nextTabs.length - 1)]?.id ?? null;
+    }
+    setState({
+      surfaceTabs: nextTabs,
+      activeSurfaceTabId: nextActive,
+      surfaceOpen: nextTabs.length > 0 ? state.surfaceOpen : false,
+    });
+  },
+
+  setActiveSurfaceTab(tabId: string) {
+    setState({ activeSurfaceTabId: tabId, surfaceOpen: true });
+  },
+
+  toggleSurface() {
+    setState({ surfaceOpen: !state.surfaceOpen });
+  },
+
+  setSurfaceOpen(open: boolean) {
+    setState({ surfaceOpen: open });
+  },
+
+  toggleSurfaceExpanded() {
+    setState({ surfaceExpanded: !state.surfaceExpanded });
+  },
+
+  toggleContextCard() {
+    setState({ contextCardOpen: !state.contextCardOpen });
+  },
+
+  // Modals
+  openSettings(section: SettingsSection = "general") {
+    setState({ settingsOpen: true, settingsSection: section });
+  },
+  closeSettings() {
+    setState({ settingsOpen: false });
+  },
+  setSettingsSection(section: SettingsSection) {
+    setState({ settingsSection: section });
+  },
+
+  openUsage() {
+    setState({ usageOpen: true });
+  },
+  closeUsage() {
+    setState({ usageOpen: false });
+  },
+
+  async refreshUsage() {
+    try {
+      const localUsage = await api.refreshUsage();
+      const localId = state.localEnvironment?.id;
+      const other = localId ? state.usage.filter((u) => u.environmentId !== localId) : [];
+      setState({ usage: [...localUsage, ...other] });
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "重新整理額度失敗", "error");
+    }
+  },
+
+  async refreshInstances() {
+    try {
+      const instances = await api.listInstances();
+      setState({ instances });
+      ensureDraftSelection(instances);
+    } catch {
+      // ignore
+    }
+  },
+
+  async refreshRuntimes() {
+    try {
+      const runtimes = await api.listRuntimes();
+      setState({ runtimes });
+    } catch {
+      // ignore
+    }
+  },
+
+  async refreshProcesses() {
+    try {
+      const localProcs = await api.listProcesses();
+      const localId = state.localEnvironment?.id;
+      const other = localId ? state.processes.filter((p) => p.environmentId !== localId) : [];
+      setState({ processes: [...localProcs, ...other] });
+    } catch {
+      // ignore
+    }
+  },
+
+  async refreshPeers() {
+    try {
+      const peers = await api.listPeers();
+      setState({ peers });
+      syncPeerConnections(peers);
+    } catch {
+      // ignore
+    }
+  },
+
+  async updateSettings(patch: Partial<AppSettings> & { tunnelToken?: string }) {
+    try {
+      const updated = await api.patchSettings(patch);
+      setState({ settings: updated });
+      if (patch.appearance || patch.activeThemeId) {
+        applyActiveTheme(updated.activeThemeId, updated.appearance);
+      }
+      pushToast("已儲存設定", "success");
+      return updated;
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "儲存設定失敗", "error");
+      return null;
+    }
+  },
+
+  toast: pushToast,
+  dismissToast(id: string) {
+    setState({ toasts: state.toasts.filter((t) => t.id !== id) });
+  },
+
+  getPeerBaseUrl(envId: string | undefined) {
+    return getPeerBaseUrl(envId);
+  },
+
+  getState() {
+    return state;
+  },
+};
+
+export function useAppStore(): StoreState {
+  return useSyncExternalStore(
+    (cb) => {
+      allListeners.add(cb);
+      return () => allListeners.delete(cb);
+    },
+    () => state
+  );
+}
+
+/** Narrow subscription for a single thread's streaming event list. */
+export function useThreadEvents(threadId: string | null | undefined): {
+  events: ThreadEvent[];
+  loading: boolean;
+} {
+  const version = useSyncExternalStore(
+    (cb) => {
+      if (!threadId) return () => {};
+      let set = threadEventListeners.get(threadId);
+      if (!set) {
+        set = new Set();
+        threadEventListeners.set(threadId, set);
+      }
+      set.add(cb);
+      return () => {
+        set?.delete(cb);
+      };
+    },
+    () => (threadId ? `${state.eventsVersion[threadId] ?? 0}:${state.eventsLoading[threadId] ? 1 : 0}` : "0:0")
+  );
+  void version;
+  if (!threadId) return { events: EMPTY_EVENTS, loading: false };
+  return {
+    events: state.eventsByThread[threadId] ?? EMPTY_EVENTS,
+    loading: Boolean(state.eventsLoading[threadId]),
+  };
+}
+
+const EMPTY_EVENTS: ThreadEvent[] = [];
+
+export function getDriverLabel(driver: DriverKind): string {
+  switch (driver) {
+    case "claude":
+      return "Claude";
+    case "codex":
+      return "Codex";
+    case "antigravity":
+      return "Antigravity";
+  }
+}

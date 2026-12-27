@@ -1,0 +1,18 @@
+{
+  "name": "tavcode",
+  "short_name": "tavcode",
+  "description": "ACP-native Agentic Development Environment",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#FFFFFF",
+  "theme_color": "#2563EB",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

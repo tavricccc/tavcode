@@ -1,0 +1,339 @@
+import fs from "node:fs";
+import path from "node:path";
+import type { DiffFileSummary, FileEntry } from "@tavcode/shared";
+import { runCommand } from "../util/exec.js";
+
+const BLOCKED_BASENAMES = new Set([
+  ".env",
+  ".env.local",
+  ".env.development",
+  ".env.production",
+  ".env.staging",
+  ".env.test",
+  "id_rsa",
+  "id_dsa",
+  "id_ecdsa",
+  "id_ed25519",
+  "authorized_keys",
+  "known_hosts",
+  ".npmrc",
+  ".pypirc",
+  "credentials.json",
+  "service-account.json",
+]);
+
+const BLOCKED_EXTENSIONS = new Set([".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"]);
+
+const IGNORED_DIRS = new Set(["node_modules", ".git", ".next", "dist", "build", ".cache", "target"]);
+
+export function isSensitiveRelativePath(relPath: string): boolean {
+  const normalized = relPath.replace(/\\/g, "/").toLowerCase();
+  const segments = normalized.split("/").filter(Boolean);
+  if (segments.includes(".ssh") || segments.includes(".gnupg") || segments.includes(".aws")) {
+    return true;
+  }
+  const base = segments[segments.length - 1] ?? "";
+  if (BLOCKED_BASENAMES.has(base)) return true;
+  if (base.startsWith(".env.")) return true;
+  if (base.startsWith("id_rsa") || base.startsWith("id_ed25519")) return true;
+  const ext = path.extname(base);
+  if (BLOCKED_EXTENSIONS.has(ext)) return true;
+  return false;
+}
+
+export function resolveSafePath(rootDir: string, requestedPath: string): string {
+  const root = path.resolve(rootDir);
+  const resolved = path.resolve(root, requestedPath || ".");
+  const rel = path.relative(root, resolved);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error("Path traversal outside workspace root is not allowed");
+  }
+  if (isSensitiveRelativePath(rel)) {
+    throw new Error("Access to sensitive file is blocked");
+  }
+  return resolved;
+}
+
+export interface DiffSummaryResult {
+  branch: string | null;
+  added: number;
+  removed: number;
+  files: DiffFileSummary[];
+}
+
+export function parseGitNumstat(output: string): Map<string, { added: number; removed: number }> {
+  const map = new Map<string, { added: number; removed: number }>();
+  for (const line of output.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const parts = line.split("\t");
+    if (parts.length < 3) continue;
+    const added = parts[0] === "-" ? 0 : Number.parseInt(parts[0], 10) || 0;
+    const removed = parts[1] === "-" ? 0 : Number.parseInt(parts[1], 10) || 0;
+    const filePath = parts.slice(2).join("\t").trim();
+    const prev = map.get(filePath) ?? { added: 0, removed: 0 };
+    map.set(filePath, { added: prev.added + added, removed: prev.removed + removed });
+  }
+  return map;
+}
+
+export function parseGitStatusPorcelain(output: string): Array<{ path: string; status: DiffFileSummary["status"]; oldPath?: string }> {
+  const files: Array<{ path: string; status: DiffFileSummary["status"]; oldPath?: string }> = [];
+  for (const rawLine of output.split(/\r?\n/)) {
+    if (!rawLine || rawLine.length < 4) continue;
+    const xy = rawLine.slice(0, 2);
+    const rest = rawLine.slice(3).trim();
+    if (!rest) continue;
+
+    if (xy === "??") {
+      files.push({ path: rest, status: "untracked" });
+    } else if (xy.includes("R") && rest.includes(" -> ")) {
+      const [oldPath, newPath] = rest.split(" -> ");
+      files.push({ path: newPath, oldPath, status: "renamed" });
+    } else if (xy.includes("A")) {
+      files.push({ path: rest, status: "added" });
+    } else if (xy.includes("D")) {
+      files.push({ path: rest, status: "deleted" });
+    } else {
+      files.push({ path: rest, status: "modified" });
+    }
+  }
+  return files;
+}
+
+export class GitService {
+  async getCurrentBranch(cwd: string): Promise<string | null> {
+    const res = await runCommand("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd, timeoutMs: 5000 });
+    if (res.exitCode !== 0) return null;
+    const branch = res.stdout.trim();
+    return branch || null;
+  }
+
+  async isGitRepo(cwd: string): Promise<boolean> {
+    const res = await runCommand("git", ["rev-parse", "--is-inside-work-tree"], { cwd, timeoutMs: 5000 });
+    return res.exitCode === 0 && res.stdout.trim() === "true";
+  }
+
+  async getDiffSummary(cwd: string): Promise<DiffSummaryResult> {
+    if (!(await this.isGitRepo(cwd))) {
+      return { branch: null, added: 0, removed: 0, files: [] };
+    }
+
+    const [branch, statusRes, unstagedNumstat, stagedNumstat] = await Promise.all([
+      this.getCurrentBranch(cwd),
+      runCommand("git", ["status", "--porcelain=v1"], { cwd, timeoutMs: 8000 }),
+      runCommand("git", ["diff", "--numstat"], { cwd, timeoutMs: 8000 }),
+      runCommand("git", ["diff", "--cached", "--numstat"], { cwd, timeoutMs: 8000 }),
+    ]);
+
+    const statusFiles = parseGitStatusPorcelain(statusRes.stdout);
+    const numstat = new Map<string, { added: number; removed: number }>();
+
+    for (const src of [parseGitNumstat(unstagedNumstat.stdout), parseGitNumstat(stagedNumstat.stdout)]) {
+      for (const [k, v] of src.entries()) {
+        const prev = numstat.get(k) ?? { added: 0, removed: 0 };
+        numstat.set(k, { added: prev.added + v.added, removed: prev.removed + v.removed });
+      }
+    }
+
+    let totalAdded = 0;
+    let totalRemoved = 0;
+    const files: DiffFileSummary[] = statusFiles.map((f) => {
+      let counts = numstat.get(f.path) ?? { added: 0, removed: 0 };
+      if (f.status === "untracked") {
+        try {
+          const full = path.join(cwd, f.path);
+          if (fs.existsSync(full) && fs.statSync(full).isFile() && fs.statSync(full).size < 256 * 1024) {
+            const text = fs.readFileSync(full, "utf8");
+            counts = { added: text ? text.split(/\r?\n/).length : 0, removed: 0 };
+          }
+        } catch {
+          // ignore unreadable untracked file
+        }
+      }
+      totalAdded += counts.added;
+      totalRemoved += counts.removed;
+      return {
+        path: f.path,
+        oldPath: f.oldPath,
+        status: f.status,
+        added: counts.added,
+        removed: counts.removed,
+      };
+    });
+
+    return { branch, added: totalAdded, removed: totalRemoved, files };
+  }
+
+  async getFileDiff(cwd: string, relPath: string): Promise<{ path: string; diff: string }> {
+    const safeFull = resolveSafePath(cwd, relPath);
+    const rel = path.relative(path.resolve(cwd), safeFull).replace(/\\/g, "/");
+
+    const res = await runCommand("git", ["diff", "HEAD", "--", rel], { cwd, timeoutMs: 8000 });
+    if (res.exitCode === 0 && res.stdout.trim()) {
+      return { path: rel, diff: res.stdout };
+    }
+
+    // Check unstaged/staged if HEAD doesn't exist yet (fresh repo)
+    const staged = await runCommand("git", ["diff", "--cached", "--", rel], { cwd, timeoutMs: 8000 });
+    if (staged.stdout.trim()) {
+      return { path: rel, diff: staged.stdout };
+    }
+
+    // Check untracked file -> synthetic unified diff
+    const status = await runCommand("git", ["status", "--porcelain=v1", "--", rel], { cwd, timeoutMs: 5000 });
+    if (status.stdout.startsWith("??") && fs.existsSync(safeFull) && fs.statSync(safeFull).isFile()) {
+      const stat = fs.statSync(safeFull);
+      if (stat.size <= 256 * 1024) {
+        const content = fs.readFileSync(safeFull, "utf8");
+        const lines = content.split(/\r?\n/);
+        const body = lines.map((l) => `+${l}`).join("\n");
+        return {
+          path: rel,
+          diff: `diff --git a/${rel} b/${rel}\nnew file mode 100644\n--- /dev/null\n+++ b/${rel}\n@@ -0,0 +1,${lines.length} @@\n${body}\n`,
+        };
+      }
+    }
+
+    return { path: rel, diff: "" };
+  }
+
+  listDirectory(cwd: string, subDir = ""): FileEntry[] {
+    const root = path.resolve(cwd);
+    const targetDir = resolveSafePath(root, subDir || ".");
+    if (!fs.existsSync(targetDir) || !fs.statSync(targetDir).isDirectory()) {
+      throw new Error(`Directory not found: ${subDir || "."}`);
+    }
+
+    const entries = fs.readdirSync(targetDir, { withFileTypes: true });
+    const out: FileEntry[] = [];
+    for (const entry of entries) {
+      if (entry.isDirectory() && IGNORED_DIRS.has(entry.name)) continue;
+      const fullPath = path.join(targetDir, entry.name);
+      const rel = path.relative(root, fullPath).replace(/\\/g, "/");
+      if (isSensitiveRelativePath(rel)) continue;
+      let size: number | undefined;
+      if (entry.isFile()) {
+        try {
+          size = fs.statSync(fullPath).size;
+        } catch {
+          size = undefined;
+        }
+      }
+      out.push({
+        name: entry.name,
+        path: rel,
+        isDirectory: entry.isDirectory(),
+        size,
+      });
+    }
+
+    out.sort((a, b) => {
+      if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+    return out;
+  }
+
+  readFilePreview(
+    cwd: string,
+    relPath: string,
+    maxBytes = 512 * 1024,
+  ): { path: string; content: string; truncated: boolean; binary: boolean; mimeType: string; size: number } {
+    const full = resolveSafePath(cwd, relPath);
+    const rel = path.relative(path.resolve(cwd), full).replace(/\\/g, "/");
+    if (!fs.existsSync(full) || !fs.statSync(full).isFile()) {
+      throw new Error(`File not found: ${rel}`);
+    }
+
+    const stat = fs.statSync(full);
+    const ext = path.extname(rel).toLowerCase();
+    const imageMimes: Record<string, string> = {
+      ".png": "image/png",
+      ".jpg": "image/jpeg",
+      ".jpeg": "image/jpeg",
+      ".gif": "image/gif",
+      ".webp": "image/webp",
+      ".svg": "image/svg+xml",
+    };
+    const mimeType = imageMimes[ext] ?? "text/plain; charset=utf-8";
+    const isImage = ext in imageMimes && ext !== ".svg";
+
+    if (isImage) {
+      if (stat.size > 4 * 1024 * 1024) {
+        return { path: rel, content: "", truncated: true, binary: true, mimeType, size: stat.size };
+      }
+      const buf = fs.readFileSync(full);
+      return {
+        path: rel,
+        content: `data:${mimeType};base64,${buf.toString("base64")}`,
+        truncated: false,
+        binary: true,
+        mimeType,
+        size: stat.size,
+      };
+    }
+
+    const toRead = Math.min(stat.size, maxBytes);
+    const fd = fs.openSync(full, "r");
+    const buf = Buffer.alloc(toRead);
+    try {
+      fs.readSync(fd, buf, 0, toRead, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
+
+    // Detect NUL bytes (binary)
+    const sampleLen = Math.min(buf.length, 4096);
+    for (let i = 0; i < sampleLen; i += 1) {
+      if (buf[i] === 0) {
+        return {
+          path: rel,
+          content: "",
+          truncated: stat.size > toRead,
+          binary: true,
+          mimeType: "application/octet-stream",
+          size: stat.size,
+        };
+      }
+    }
+
+    return {
+      path: rel,
+      content: buf.toString("utf8"),
+      truncated: stat.size > maxBytes,
+      binary: false,
+      mimeType,
+      size: stat.size,
+    };
+  }
+
+  async createWorktree(
+    repoDir: string,
+    worktreesBaseDir: string,
+    threadId: string,
+  ): Promise<{ worktreePath: string; branch: string }> {
+    if (!(await this.isGitRepo(repoDir))) {
+      throw new Error(`Directory "${repoDir}" is not a git repository; cannot create worktree`);
+    }
+    const branch = `tavcode/${threadId}`;
+    const worktreePath = path.join(worktreesBaseDir, threadId);
+    fs.mkdirSync(worktreesBaseDir, { recursive: true });
+    const res = await runCommand("git", ["worktree", "add", "-b", branch, worktreePath, "HEAD"], {
+      cwd: repoDir,
+      timeoutMs: 30_000,
+    });
+    if (res.exitCode !== 0) {
+      throw new Error(`Failed to create git worktree: ${(res.stderr || res.stdout).trim()}`);
+    }
+    return { worktreePath, branch };
+  }
+
+  async removeWorktree(repoDir: string, worktreePath: string): Promise<boolean> {
+    if (!fs.existsSync(worktreePath)) return false;
+    const res = await runCommand("git", ["worktree", "remove", "--force", worktreePath], {
+      cwd: repoDir,
+      timeoutMs: 15_000,
+    });
+    return res.exitCode === 0;
+  }
+}

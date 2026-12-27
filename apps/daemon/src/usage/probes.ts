@@ -1,0 +1,235 @@
+import type { ProviderInstance, ProviderUsageSnapshot, UsageWindow } from "@tavcode/shared";
+import type { DaemonStore } from "../db/store.js";
+import type { InstanceManager } from "../instances/manager.js";
+import { resolveBinaryOnPath, runCommand } from "../util/exec.js";
+
+export interface UsageProbeEvents {
+  onUsageUpdated?: (usage: ProviderUsageSnapshot[]) => void;
+}
+
+function makeBaseSnapshot(
+  environmentId: string,
+  environmentName: string,
+  instance: ProviderInstance,
+): ProviderUsageSnapshot {
+  return {
+    environmentId,
+    environmentName,
+    providerInstanceId: instance.id,
+    providerInstanceName: instance.name,
+    driver: instance.driver,
+    displayName: instance.displayName,
+    badge: instance.badge,
+    available: false,
+    windows: [],
+    checkedAt: new Date().toISOString(),
+  };
+}
+
+function classifyWindowKind(label: string): UsageWindow["kind"] {
+  const lower = label.toLowerCase();
+  if (lower.includes("5h") || lower.includes("5-hour") || lower.includes("session") || lower.includes("hour")) {
+    return "session";
+  }
+  if (lower.includes("week") || lower.includes("7d")) return "weekly";
+  if (lower.includes("month") || lower.includes("30d")) return "monthly";
+  return "scoped";
+}
+
+function extractPercent(obj: Record<string, unknown>): number | null {
+  for (const key of ["usedPercent", "used_percent", "percentUsed", "percent_used", "utilization"]) {
+    const val = obj[key];
+    if (typeof val === "number" && Number.isFinite(val)) {
+      return val <= 1 && key === "utilization" ? Math.round(val * 1000) / 10 : Math.round(val * 10) / 10;
+    }
+  }
+  for (const key of ["remainingFraction", "remaining_fraction", "remaining_ratio"]) {
+    const val = obj[key];
+    if (typeof val === "number" && Number.isFinite(val)) {
+      return Math.round((1 - val) * 1000) / 10;
+    }
+  }
+  return null;
+}
+
+export function parseAgyUsageJson(raw: string): UsageWindow[] {
+  const parsed = JSON.parse(raw) as unknown;
+  const windows: UsageWindow[] = [];
+
+  const pushEntry = (entry: Record<string, unknown>, fallbackLabel: string, index: number) => {
+    const label = String(entry.label ?? entry.name ?? entry.window ?? entry.bucket ?? entry.id ?? fallbackLabel);
+    const pct = extractPercent(entry);
+    if (pct === null) return;
+    const resetsAt = typeof entry.resetsAt === "string"
+      ? entry.resetsAt
+      : typeof entry.reset_at === "string"
+        ? entry.reset_at
+        : typeof entry.resets_at === "string"
+          ? entry.resets_at
+          : undefined;
+    windows.push({
+      id: String(entry.id ?? `${classifyWindowKind(label)}_${index}`),
+      kind: classifyWindowKind(label),
+      label,
+      usedPercent: Math.max(0, Math.min(100, pct)),
+      resetsAt,
+    });
+  };
+
+  if (parsed && typeof parsed === "object") {
+    const root = parsed as Record<string, unknown>;
+    if (Array.isArray(root.groups)) {
+      let i = 0;
+      for (const group of root.groups) {
+        if (!group || typeof group !== "object") continue;
+        const g = group as Record<string, unknown>;
+        const groupName = String(g.name ?? g.label ?? g.id ?? "Quota");
+        if (Array.isArray(g.buckets)) {
+          for (const bucket of g.buckets) {
+            if (!bucket || typeof bucket !== "object") continue;
+            const b = bucket as Record<string, unknown>;
+            const bLabel = String(b.label ?? b.window ?? b.name ?? "");
+            pushEntry(b, bLabel ? `${groupName} ${bLabel}` : groupName, i++);
+          }
+        } else {
+          pushEntry(g, groupName, i++);
+        }
+      }
+    } else if (Array.isArray(root.buckets)) {
+      root.buckets.forEach((b, i) => {
+        if (b && typeof b === "object") pushEntry(b as Record<string, unknown>, `Window ${i + 1}`, i);
+      });
+    } else if (Array.isArray(root.windows)) {
+      root.windows.forEach((w, i) => {
+        if (w && typeof w === "object") pushEntry(w as Record<string, unknown>, `Window ${i + 1}`, i);
+      });
+    }
+  }
+  return windows;
+}
+
+export class UsageProbeService {
+  constructor(
+    private readonly store: DaemonStore,
+    private readonly instances: InstanceManager,
+    private readonly events: UsageProbeEvents = {},
+  ) {}
+
+  listCached(): ProviderUsageSnapshot[] {
+    return this.store.listUsageSnapshots();
+  }
+
+  async refreshAll(): Promise<ProviderUsageSnapshot[]> {
+    const envId = this.store.getEnvironmentId();
+    const envName = this.store.getAppSettings().environmentName;
+    const targets = this.instances.list().filter((inst) => inst.enabled && inst.showInUsage);
+
+    const results = await Promise.all(targets.map((inst) => this.probeInstance(envId, envName, inst)));
+    for (const snap of results) {
+      this.store.upsertUsageSnapshot(snap);
+    }
+    this.events.onUsageUpdated?.(results);
+    return results;
+  }
+
+  private async probeInstance(
+    environmentId: string,
+    environmentName: string,
+    instance: ProviderInstance,
+  ): Promise<ProviderUsageSnapshot> {
+    const base = makeBaseSnapshot(environmentId, environmentName, instance);
+    const env = this.instances.buildEnv(instance);
+
+    if (instance.driver === "antigravity") {
+      return this.probeAntigravity(base, env);
+    }
+    if (instance.driver === "codex") {
+      return this.probeCodex(base, env);
+    }
+    return this.probeClaude(base, env);
+  }
+
+  private async probeAntigravity(
+    base: ProviderUsageSnapshot,
+    env: NodeJS.ProcessEnv,
+  ): Promise<ProviderUsageSnapshot> {
+    const bin = await resolveBinaryOnPath(["agy", "antigravity"]);
+    if (!bin) {
+      return { ...base, reason: "cli_missing", message: "agy CLI not found on PATH" };
+    }
+    const res = await runCommand(bin, ["usage", "--json"], { env, timeoutMs: 10_000 });
+    const combined = (res.stdout || res.stderr).trim();
+    if (res.exitCode !== 0 || /sign in/i.test(combined)) {
+      return {
+        ...base,
+        reason: /sign in/i.test(combined) ? "not_signed_in" : "probe_failed",
+        message: combined.split(/\r?\n/)[0]?.slice(0, 200) || "Unable to fetch Antigravity usage",
+      };
+    }
+    try {
+      const windows = parseAgyUsageJson(res.stdout);
+      return {
+        ...base,
+        available: true,
+        windows,
+        message: windows.length === 0 ? "No active quota windows reported" : undefined,
+      };
+    } catch {
+      return {
+        ...base,
+        reason: "parse_error",
+        message: "Failed to parse agy usage JSON output",
+      };
+    }
+  }
+
+  private async probeCodex(
+    base: ProviderUsageSnapshot,
+    env: NodeJS.ProcessEnv,
+  ): Promise<ProviderUsageSnapshot> {
+    const bin = await resolveBinaryOnPath(["codex"]);
+    if (!bin) {
+      return { ...base, reason: "cli_missing", message: "codex CLI not found on PATH" };
+    }
+    const statusRes = await runCommand(bin, ["login", "status"], { env, timeoutMs: 8000 });
+    const out = (statusRes.stdout || statusRes.stderr).trim();
+    if (statusRes.exitCode !== 0 || /not logged in|sign in/i.test(out)) {
+      return {
+        ...base,
+        reason: "not_signed_in",
+        message: out.split(/\r?\n/)[0]?.slice(0, 200) || "Codex CLI is not signed in",
+      };
+    }
+    return {
+      ...base,
+      available: false,
+      reason: "unsupported_probe",
+      message: "Signed in; direct CLI rate-limit JSON probe unavailable on this Codex version",
+    };
+  }
+
+  private async probeClaude(
+    base: ProviderUsageSnapshot,
+    env: NodeJS.ProcessEnv,
+  ): Promise<ProviderUsageSnapshot> {
+    const bin = await resolveBinaryOnPath(["claude"]);
+    if (!bin) {
+      return { ...base, reason: "cli_missing", message: "claude CLI not found on PATH" };
+    }
+    const authRes = await runCommand(bin, ["auth", "status"], { env, timeoutMs: 8000 });
+    const out = (authRes.stdout || authRes.stderr).trim();
+    if (authRes.exitCode !== 0 || /not logged in|logged out|false/i.test(out)) {
+      return {
+        ...base,
+        reason: "not_signed_in",
+        message: out.split(/\r?\n/)[0]?.slice(0, 200) || "Claude CLI is not signed in",
+      };
+    }
+    return {
+      ...base,
+      available: false,
+      reason: "unsupported_probe",
+      message: "Signed in; direct CLI quota probe unavailable on this Claude version",
+    };
+  }
+}

@@ -1,0 +1,738 @@
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import cors from "cors";
+import express, { type Request, type Response } from "express";
+import { WebSocket, WebSocketServer } from "ws";
+import {
+  DEFAULT_DAEMON_PORT,
+  type ApprovalDecisionInput,
+  type BootstrapSnapshot,
+  type CreateInstanceInput,
+  type CreateThreadInput,
+  type DriverKind,
+  type SendMessageInput,
+  type ThreadStatus,
+  type UpdateInstanceInput,
+  type WsClientMessage,
+  type WsServerMessage,
+} from "@tavcode/shared";
+import { SessionManager } from "./acp/sessionManager.js";
+import { createAuthMiddleware, isAuthorizedRequest, SESSION_COOKIE_NAME } from "./auth/middleware.js";
+import { DaemonStore } from "./db/store.js";
+import { GitService } from "./git/service.js";
+import { InstanceManager } from "./instances/manager.js";
+import { McpServer } from "./mcp/server.js";
+import { ensureDaemonDirs, resolveDaemonPaths, type DaemonPaths } from "./paths.js";
+import { DAEMON_VERSION, PeerManager } from "./peers/manager.js";
+import { ProcessTracker } from "./processes/tracker.js";
+import { RuntimeManager } from "./runtimes/manager.js";
+import { ThemeManager } from "./themes/manager.js";
+import { TunnelManager } from "./tunnel/manager.js";
+import { UsageProbeService } from "./usage/probes.js";
+
+const VALID_DRIVERS = new Set<DriverKind>(["claude", "codex", "antigravity"]);
+
+function isDriverKind(value: string): value is DriverKind {
+  return VALID_DRIVERS.has(value as DriverKind);
+}
+
+interface WsClientState {
+  socket: WebSocket;
+  subscribedThreads: Set<string>;
+}
+
+export interface DaemonServerOptions {
+  appDataDir?: string;
+  host?: string;
+  port?: number;
+  webDistDir?: string;
+  extraThemeDirs?: string[];
+  enableBackgroundTimers?: boolean;
+}
+
+export class DaemonServer {
+  public readonly paths: DaemonPaths;
+  public readonly store: DaemonStore;
+  public readonly instances: InstanceManager;
+  public readonly runtimes: RuntimeManager;
+  public readonly git: GitService;
+  public readonly tracker: ProcessTracker;
+  public readonly themes: ThemeManager;
+  public readonly usage: UsageProbeService;
+  public readonly tunnel: TunnelManager;
+  public readonly peers: PeerManager;
+  public readonly sessions: SessionManager;
+  public readonly mcp: McpServer;
+  public readonly app: express.Express;
+  public readonly httpServer: http.Server;
+  public readonly wss: WebSocketServer;
+
+  private readonly clients = new Set<WsClientState>();
+  private readonly host: string;
+  private port: number;
+  private readonly webDistDir: string;
+  private readonly enableBackgroundTimers: boolean;
+  private peerHealthTimer: NodeJS.Timeout | null = null;
+
+  constructor(options: DaemonServerOptions = {}) {
+    this.host = options.host ?? process.env.HOST ?? "127.0.0.1";
+    this.port = options.port ?? Number(process.env.PORT ?? DEFAULT_DAEMON_PORT);
+    this.enableBackgroundTimers = options.enableBackgroundTimers ?? true;
+
+    const currentDir = path.dirname(fileURLToPath(import.meta.url));
+    this.webDistDir =
+      options.webDistDir ?? path.resolve(currentDir, "../../web/dist");
+
+    this.paths = resolveDaemonPaths(options.appDataDir);
+    ensureDaemonDirs(this.paths);
+
+    this.store = new DaemonStore(this.paths.dbPath);
+
+    this.instances = new InstanceManager(this.store, this.paths, {
+      onInstancesUpdated: (instances) => this.broadcast({ type: "instances_updated", instances }),
+    });
+    this.runtimes = new RuntimeManager(this.store, this.paths, {
+      onRuntimesUpdated: (runtimes) => this.broadcast({ type: "runtimes_updated", runtimes }),
+    });
+    this.git = new GitService();
+    this.tracker = new ProcessTracker(this.store, {
+      onProcessesUpdated: (processes) => this.broadcast({ type: "processes_updated", processes }),
+    });
+    this.themes = new ThemeManager(this.paths.themesDir, options.extraThemeDirs);
+    this.usage = new UsageProbeService(this.store, this.instances, {
+      onUsageUpdated: (usage) => this.broadcast({ type: "usage_updated", usage }),
+    });
+    this.tunnel = new TunnelManager(this.store);
+    this.peers = new PeerManager(this.store, this.tunnel, {
+      onPeersUpdated: (peers) => this.broadcast({ type: "peers_updated", peers }),
+    });
+    this.sessions = new SessionManager(
+      this.store,
+      this.paths,
+      this.instances,
+      this.runtimes,
+      this.git,
+      this.tracker,
+      {
+        onThreadUpsert: (thread) => this.broadcast({ type: "thread_upsert", thread }),
+        onThreadDeleted: (threadId) => this.broadcast({ type: "thread_deleted", threadId }),
+        onThreadEvent: (event) => this.broadcastThreadEvent(event),
+      },
+    );
+    this.mcp = new McpServer(
+      this.store,
+      this.instances,
+      this.sessions,
+      this.git,
+      this.tracker,
+      this.usage,
+      this.peers,
+    );
+
+    this.app = express();
+    this.httpServer = http.createServer(this.app);
+    this.wss = new WebSocketServer({ server: this.httpServer, path: "/ws" });
+
+    this.configureRoutes();
+    this.configureWebSocket();
+  }
+
+  async start(): Promise<{ host: string; port: number; url: string }> {
+    await new Promise<void>((resolve, reject) => {
+      this.httpServer.once("error", reject);
+      this.httpServer.listen(this.port, this.host, () => {
+        this.httpServer.off("error", reject);
+        resolve();
+      });
+    });
+
+    const address = this.httpServer.address();
+    if (address && typeof address === "object") {
+      this.port = address.port;
+    }
+    this.peers.setPort(this.port);
+    const localHost = this.host === "0.0.0.0" || this.host === "::" ? "127.0.0.1" : this.host;
+    this.sessions.setMcpEndpointUrl(`http://${localHost}:${this.port}/mcp`);
+
+    if (this.enableBackgroundTimers) {
+      this.tracker.start(5000);
+      void this.runtimes.checkAll().catch(() => {});
+      void this.tunnel.startIfConfigured().catch(() => {});
+      this.peerHealthTimer = setInterval(() => {
+        const stored = this.store.listPeers();
+        if (stored.length === 0) return;
+        void Promise.all(stored.map((p) => this.peers.racePeerHealth(p))).then((updated) => {
+          this.broadcast({ type: "peers_updated", peers: updated });
+        });
+      }, 30_000);
+      this.peerHealthTimer.unref();
+    }
+
+    return {
+      host: this.host,
+      port: this.port,
+      url: `http://${localHost}:${this.port}`,
+    };
+  }
+
+  async close(): Promise<void> {
+    if (this.peerHealthTimer) {
+      clearInterval(this.peerHealthTimer);
+      this.peerHealthTimer = null;
+    }
+    this.tracker.stop();
+    await this.sessions.shutdownAll();
+    await this.tunnel.stop();
+
+    for (const client of this.clients) {
+      client.socket.close();
+    }
+    this.clients.clear();
+
+    await new Promise<void>((resolve) => {
+      this.wss.close(() => resolve());
+    });
+    await new Promise<void>((resolve) => {
+      this.httpServer.close(() => resolve());
+    });
+    this.store.close();
+  }
+
+  private configureRoutes(): void {
+    this.app.use(cors({ origin: true, credentials: true }));
+    this.app.use(express.json({ limit: "16mb" }));
+    this.app.use(createAuthMiddleware(this.store));
+
+    // Built-in Orchestration MCP Server
+    this.app.post("/mcp", (req, res) => {
+      void this.mcp.handleHttpRequest(req, res);
+    });
+
+    // Health & Bootstrap
+    this.app.get("/api/health", (_req, res) => {
+      const env = this.peers.getLocalEnvironment();
+      res.json({
+        ok: true,
+        environmentId: env.id,
+        environmentName: env.name,
+        version: DAEMON_VERSION,
+        tunnelRunning: env.tunnelRunning,
+        timestamp: new Date().toISOString(),
+      });
+    });
+
+    this.app.get("/api/bootstrap", (_req, res) => {
+      const snapshot: BootstrapSnapshot = {
+        environment: this.peers.getLocalEnvironment(),
+        peers: this.peers.listPeers(),
+        settings: this.store.getAppSettings(),
+        instances: this.instances.list(),
+        runtimes: this.runtimes.list(),
+        threads: this.store.listThreads(),
+        usage: this.usage.listCached(),
+        processes: this.tracker.list(),
+      };
+      res.json(snapshot);
+    });
+
+    // Provider Instances
+    this.app.get("/api/instances", (_req, res) => {
+      res.json(this.instances.list());
+    });
+
+    this.app.post("/api/instances", (req, res) => {
+      try {
+        const created = this.instances.create(req.body as CreateInstanceInput);
+        res.status(201).json(created);
+      } catch (err) {
+        this.sendError(res, err, 400);
+      }
+    });
+
+    this.app.patch("/api/instances/:id", (req, res) => {
+      try {
+        const updated = this.instances.update(String(req.params.id), req.body as UpdateInstanceInput);
+        if (!updated) {
+          res.status(404).json({ error: "Instance not found" });
+          return;
+        }
+        res.json(updated);
+      } catch (err) {
+        this.sendError(res, err, 400);
+      }
+    });
+
+    this.app.delete("/api/instances/:id", (req, res) => {
+      const deleted = this.instances.remove(String(req.params.id));
+      if (!deleted) {
+        res.status(404).json({ error: "Instance not found" });
+        return;
+      }
+      res.json({ ok: true });
+    });
+
+    this.app.post("/api/instances/:id/login", async (req, res) => {
+      try {
+        const result = await this.instances.launchLogin(String(req.params.id));
+        res.status(result.ok ? 200 : 400).json(result);
+      } catch (err) {
+        this.sendError(res, err, 404);
+      }
+    });
+
+    // ACP Runtimes
+    this.app.get("/api/runtimes", (_req, res) => {
+      res.json(this.runtimes.list());
+    });
+
+    this.app.post("/api/runtimes/:driver/check", async (req, res) => {
+      const driver = String(req.params.driver);
+      if (!isDriverKind(driver)) {
+        res.status(400).json({ error: `Unknown driver: ${driver}` });
+        return;
+      }
+      const info = await this.runtimes.check(driver);
+      res.json(info);
+    });
+
+    this.app.post("/api/runtimes/:driver/update", async (req, res) => {
+      const driver = String(req.params.driver);
+      if (!isDriverKind(driver)) {
+        res.status(400).json({ error: `Unknown driver: ${driver}` });
+        return;
+      }
+      const info = await this.runtimes.update(driver);
+      res.json(info);
+    });
+
+    this.app.patch("/api/runtimes/:driver", (req, res) => {
+      const driver = String(req.params.driver);
+      if (!isDriverKind(driver)) {
+        res.status(400).json({ error: `Unknown driver: ${driver}` });
+        return;
+      }
+      const customPath = (req.body as { customBinaryPath?: string | null })?.customBinaryPath ?? null;
+      const info = this.runtimes.setCustomBinaryPath(driver, customPath);
+      res.json(info);
+    });
+
+    // Threads
+    this.app.get("/api/threads", (req, res) => {
+      const threads = this.store.listThreads({
+        projectId: typeof req.query.projectId === "string" ? req.query.projectId : undefined,
+        environmentId: typeof req.query.environmentId === "string" ? req.query.environmentId : undefined,
+        status: typeof req.query.status === "string" ? (req.query.status as ThreadStatus) : undefined,
+        limit: typeof req.query.limit === "string" ? Number(req.query.limit) : undefined,
+      });
+      res.json(threads);
+    });
+
+    this.app.get("/api/threads/:id", (req, res) => {
+      const thread = this.store.getThread(String(req.params.id));
+      if (!thread) {
+        res.status(404).json({ error: "Thread not found" });
+        return;
+      }
+      res.json(thread);
+    });
+
+    this.app.post("/api/threads", async (req, res) => {
+      try {
+        const thread = await this.sessions.createThread(req.body as CreateThreadInput);
+        res.status(201).json(thread);
+      } catch (err) {
+        this.sendError(res, err, 400);
+      }
+    });
+
+    this.app.patch("/api/threads/:id", (req, res) => {
+      const id = String(req.params.id);
+      const body = req.body as Record<string, unknown>;
+      const updated = this.store.updateThread(id, {
+        title: typeof body.title === "string" ? body.title : undefined,
+        unread: typeof body.unread === "boolean" ? body.unread : undefined,
+        model: typeof body.model === "string" ? body.model : undefined,
+        thinkingLevel: typeof body.thinkingLevel === "string" ? (body.thinkingLevel as any) : undefined,
+        runtimeMode: typeof body.runtimeMode === "string" ? (body.runtimeMode as any) : undefined,
+      });
+      if (!updated) {
+        res.status(404).json({ error: "Thread not found" });
+        return;
+      }
+      this.broadcast({ type: "thread_upsert", thread: updated });
+      res.json(updated);
+    });
+
+    this.app.delete("/api/threads/:id", async (req, res) => {
+      const deleted = await this.sessions.deleteThread(String(req.params.id));
+      if (!deleted) {
+        res.status(404).json({ error: "Thread not found" });
+        return;
+      }
+      res.json({ ok: true });
+    });
+
+    this.app.get("/api/threads/:id/events", (req, res) => {
+      const id = String(req.params.id);
+      const thread = this.store.getThread(id);
+      if (!thread) {
+        res.status(404).json({ error: "Thread not found" });
+        return;
+      }
+      const events = this.store.getThreadEvents(id, {
+        afterSeq: typeof req.query.afterSeq === "string" ? Number(req.query.afterSeq) : 0,
+        limit: typeof req.query.limit === "string" ? Number(req.query.limit) : 500,
+        offset: typeof req.query.offset === "string" ? Number(req.query.offset) : 0,
+      });
+      res.json(events);
+    });
+
+    this.app.post("/api/threads/:id/messages", async (req, res) => {
+      try {
+        const result = await this.sessions.sendMessage(String(req.params.id), req.body as SendMessageInput);
+        res.json(result);
+      } catch (err) {
+        this.sendError(res, err, 400);
+      }
+    });
+
+    this.app.post("/api/threads/:id/stop", async (req, res) => {
+      const thread = await this.sessions.stopSession(String(req.params.id));
+      if (!thread) {
+        res.status(404).json({ error: "Thread not found" });
+        return;
+      }
+      res.json(thread);
+    });
+
+    this.app.post("/api/threads/:id/approve", (req, res) => {
+      const ok = this.sessions.approve(String(req.params.id), req.body as ApprovalDecisionInput);
+      if (!ok) {
+        res.status(404).json({ error: "Pending approval request not found" });
+        return;
+      }
+      res.json({ ok: true });
+    });
+
+    // Git Diff & Safe Files Preview
+    this.app.get("/api/threads/:id/diff", async (req, res) => {
+      const thread = this.store.getThread(String(req.params.id));
+      if (!thread) {
+        res.status(404).json({ error: "Thread not found" });
+        return;
+      }
+      const summary = await this.git.getDiffSummary(thread.worktreePath || thread.cwd);
+      res.json(summary);
+    });
+
+    this.app.get("/api/threads/:id/diff/file", async (req, res) => {
+      try {
+        const thread = this.store.getThread(String(req.params.id));
+        if (!thread) {
+          res.status(404).json({ error: "Thread not found" });
+          return;
+        }
+        const relPath = String(req.query.path ?? "");
+        const result = await this.git.getFileDiff(thread.worktreePath || thread.cwd, relPath);
+        res.json(result);
+      } catch (err) {
+        this.sendError(res, err, 403);
+      }
+    });
+
+    this.app.get("/api/threads/:id/files", (req, res) => {
+      try {
+        const thread = this.store.getThread(String(req.params.id));
+        if (!thread) {
+          res.status(404).json({ error: "Thread not found" });
+          return;
+        }
+        const dir = typeof req.query.dir === "string" ? req.query.dir : "";
+        const entries = this.git.listDirectory(thread.worktreePath || thread.cwd, dir);
+        res.json(entries);
+      } catch (err) {
+        this.sendError(res, err, 403);
+      }
+    });
+
+    this.app.get("/api/threads/:id/file", (req, res) => {
+      try {
+        const thread = this.store.getThread(String(req.params.id));
+        if (!thread) {
+          res.status(404).json({ error: "Thread not found" });
+          return;
+        }
+        const relPath = String(req.query.path ?? "");
+        const preview = this.git.readFilePreview(thread.worktreePath || thread.cwd, relPath);
+        res.json(preview);
+      } catch (err) {
+        this.sendError(res, err, 403);
+      }
+    });
+
+    // Usage Probes
+    this.app.get("/api/usage", (_req, res) => {
+      res.json(this.usage.listCached());
+    });
+
+    this.app.post("/api/usage/refresh", async (_req, res) => {
+      const results = await this.usage.refreshAll();
+      res.json(results);
+    });
+
+    // Processes
+    this.app.get("/api/processes", async (_req, res) => {
+      await this.tracker.scan().catch(() => {});
+      res.json(this.tracker.list());
+    });
+
+    this.app.post("/api/processes/kill-orphans", async (_req, res) => {
+      const result = await this.tracker.killAllOrphans();
+      res.json(result);
+    });
+
+    this.app.post("/api/processes/:id/kill", async (req, res) => {
+      const ok = await this.tracker.killById(String(req.params.id));
+      if (!ok) {
+        res.status(404).json({ error: "Tracked process not found" });
+        return;
+      }
+      res.json({ ok: true });
+    });
+
+    // Peers & Pairing
+    this.app.get("/api/peers", (_req, res) => {
+      res.json({
+        local: this.peers.getLocalEnvironment(),
+        peers: this.peers.listPeers(),
+      });
+    });
+
+    this.app.post("/api/peers/pair-code", (_req, res) => {
+      res.json(this.peers.createPairingBundle());
+    });
+
+    this.app.post("/api/peers/redeem", (req, res) => {
+      try {
+        const code = String((req.body as { pairingCode?: string })?.pairingCode ?? "");
+        const redeemed = this.peers.redeemPairingCode(code);
+        res.cookie(SESSION_COOKIE_NAME, redeemed.token, {
+          httpOnly: true,
+          sameSite: "lax",
+          secure: req.secure,
+        });
+        res.json(redeemed);
+      } catch (err) {
+        this.sendError(res, err, 400);
+      }
+    });
+
+    this.app.post("/api/peers/link", async (req, res) => {
+      try {
+        const body = req.body as {
+          urls?: string[];
+          url?: string;
+          pairingCode?: string;
+          expectedEnvironmentId?: string;
+          name?: string;
+        };
+        const urls = Array.isArray(body.urls) ? body.urls : body.url ? [body.url] : [];
+        const pairingCode = String(body.pairingCode ?? "");
+        const peer = await this.peers.linkRemotePeer({
+          urls,
+          pairingCode,
+          expectedEnvironmentId: body.expectedEnvironmentId,
+          name: body.name,
+        });
+        res.status(201).json(peer);
+      } catch (err) {
+        this.sendError(res, err, 400);
+      }
+    });
+
+    this.app.delete("/api/peers/:id", (req, res) => {
+      const deleted = this.peers.deletePeer(String(req.params.id));
+      if (!deleted) {
+        res.status(404).json({ error: "Peer not found" });
+        return;
+      }
+      res.json({ ok: true });
+    });
+
+    // Settings & Tunnel
+    this.app.get("/api/settings", (_req, res) => {
+      res.json({
+        ...this.store.getAppSettings(),
+        tunnel: this.tunnel.getStatus(),
+      });
+    });
+
+    this.app.patch("/api/settings", (req, res) => {
+      const updated = this.store.updateAppSettings(req.body as Record<string, unknown>);
+      this.broadcast({ type: "settings_updated", settings: updated });
+      res.json({
+        ...updated,
+        tunnel: this.tunnel.getStatus(),
+      });
+    });
+
+    this.app.post("/api/tunnel/restart", async (_req, res) => {
+      const status = await this.tunnel.restart();
+      res.json(status);
+    });
+
+    this.app.post("/api/shutdown", (req, res) => {
+      const remoteAddr = req.socket.remoteAddress ?? "";
+      const isLoopback =
+        remoteAddr === "127.0.0.1" || remoteAddr === "::1" || remoteAddr === "::ffff:127.0.0.1";
+      const proxied = Boolean(req.headers["cf-connecting-ip"] || req.headers["cf-ray"] || req.headers["x-forwarded-for"]);
+      if (!isLoopback || proxied) {
+        res.status(403).json({ error: "Shutdown is only allowed from localhost" });
+        return;
+      }
+      res.json({ ok: true });
+      setTimeout(() => {
+        void this.close().finally(() => process.exit(0));
+      }, 50);
+    });
+
+    // Themes
+    this.app.get("/api/themes", (_req, res) => {
+      res.json(this.themes.list());
+    });
+
+    this.app.post("/api/themes/import", (req, res) => {
+      try {
+        const body = req.body as { theme?: unknown; id?: string };
+        const payload = body?.theme ?? req.body;
+        const imported = this.themes.importTheme(payload, body?.id);
+        res.status(201).json(imported);
+      } catch (err) {
+        this.sendError(res, err, 400);
+      }
+    });
+
+    // Static web PWA serving (when apps/web/dist is built)
+    if (fs.existsSync(this.webDistDir)) {
+      this.app.use(express.static(this.webDistDir));
+      this.app.get("/{*splat}", (req, res) => {
+        if (req.path.startsWith("/api/") || req.path === "/mcp") {
+          res.status(404).json({ error: "Not found" });
+          return;
+        }
+        const indexPath = path.join(this.webDistDir, "index.html");
+        if (fs.existsSync(indexPath)) {
+          res.sendFile(indexPath);
+        } else {
+          res.status(404).send("Web UI not built yet");
+        }
+      });
+    }
+  }
+
+  private configureWebSocket(): void {
+    this.wss.on("connection", (socket, req) => {
+      if (!isAuthorizedRequest(req, this.store)) {
+        socket.close(4401, "Unauthorized");
+        return;
+      }
+
+      const client: WsClientState = {
+        socket,
+        subscribedThreads: new Set(),
+      };
+      this.clients.add(client);
+
+      const env = this.peers.getLocalEnvironment();
+      this.sendWs(socket, {
+        type: "hello",
+        environmentId: env.id,
+        environmentName: env.name,
+        version: DAEMON_VERSION,
+      });
+
+      // Optional global lastEventSeq replay via query string (?lastEventSeq=123)
+      if (req.url) {
+        try {
+          const parsed = new URL(req.url, "http://127.0.0.1");
+          const lastSeqRaw = parsed.searchParams.get("lastEventSeq");
+          if (lastSeqRaw !== null) {
+            const lastSeq = Number(lastSeqRaw);
+            if (Number.isFinite(lastSeq) && lastSeq >= 0) {
+              const missed = this.store.getEventsSince(lastSeq);
+              for (const evt of missed) {
+                this.sendWs(socket, { type: "thread_event", event: evt });
+              }
+            }
+          }
+        } catch {
+          // ignore invalid query URL
+        }
+      }
+
+      socket.on("message", (raw) => {
+        let msg: WsClientMessage;
+        try {
+          msg = JSON.parse(raw.toString("utf8")) as WsClientMessage;
+        } catch {
+          return;
+        }
+        if (msg.type === "ping") {
+          this.sendWs(socket, { type: "pong" });
+          return;
+        }
+        if (msg.type === "subscribe_thread" && msg.threadId) {
+          client.subscribedThreads.add(msg.threadId);
+          if (typeof msg.afterSeq === "number") {
+            const missed = this.store.getThreadEvents(msg.threadId, {
+              afterSeq: msg.afterSeq,
+              limit: 1000,
+            });
+            for (const evt of missed) {
+              this.sendWs(socket, { type: "thread_event", event: evt });
+            }
+          }
+          return;
+        }
+        if (msg.type === "unsubscribe_thread" && msg.threadId) {
+          client.subscribedThreads.delete(msg.threadId);
+        }
+      });
+
+      socket.on("close", () => {
+        this.clients.delete(client);
+      });
+    });
+  }
+
+  private broadcast(message: WsServerMessage): void {
+    const payload = JSON.stringify(message);
+    for (const client of this.clients) {
+      if (client.socket.readyState === WebSocket.OPEN) {
+        client.socket.send(payload);
+      }
+    }
+  }
+
+  private broadcastThreadEvent(event: { seq: number; id: string; threadId: string; kind: any; payload: Record<string, unknown>; createdAt: string }): void {
+    const payload = JSON.stringify({ type: "thread_event", event } satisfies WsServerMessage);
+    for (const client of this.clients) {
+      if (client.socket.readyState !== WebSocket.OPEN) continue;
+      if (client.subscribedThreads.size === 0 || client.subscribedThreads.has(event.threadId)) {
+        client.socket.send(payload);
+      }
+    }
+  }
+
+  private sendWs(socket: WebSocket, message: WsServerMessage): void {
+    if (socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify(message));
+    }
+  }
+
+  private sendError(res: Response, err: unknown, status: number): void {
+    res.status(status).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+}

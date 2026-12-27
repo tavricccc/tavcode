@@ -1,0 +1,320 @@
+import crypto from "node:crypto";
+import os from "node:os";
+import type { EnvironmentPeer, PairingBundle } from "@tavcode/shared";
+import type { DaemonStore, StoredPeer } from "../db/store.js";
+import type { TunnelManager } from "../tunnel/manager.js";
+
+interface PendingPairCode {
+  code: string;
+  expiresAtMs: number;
+}
+
+export interface PeerManagerEvents {
+  onPeersUpdated?: (peers: EnvironmentPeer[]) => void;
+}
+
+export const DAEMON_VERSION = "0.1.0";
+
+export class PeerManager {
+  private readonly pairCodes = new Map<string, PendingPairCode>();
+  private port = 4380;
+
+  constructor(
+    private readonly store: DaemonStore,
+    private readonly tunnel: TunnelManager,
+    private readonly events: PeerManagerEvents = {},
+  ) {}
+
+  setPort(port: number): void {
+    this.port = port;
+  }
+
+  getLocalEnvironment(): EnvironmentPeer {
+    const settings = this.store.getAppSettings();
+    const tunnelStatus = this.tunnel.getStatus();
+    const urls = this.discoverLocalUrls();
+    if (settings.tunnelHostname) {
+      const host = settings.tunnelHostname.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+      urls.push(`https://${host}`);
+    }
+    return {
+      id: this.store.getEnvironmentId(),
+      name: settings.environmentName,
+      isLocal: true,
+      urls,
+      activeUrl: `http://127.0.0.1:${this.port}`,
+      status: "online",
+      version: DAEMON_VERSION,
+      lastSeenAt: new Date().toISOString(),
+      tunnelHostname: settings.tunnelHostname || null,
+      tunnelRunning: tunnelStatus.running,
+    };
+  }
+
+  listPeers(): EnvironmentPeer[] {
+    return this.store.listPeers().map((p) => this.stripToken(p));
+  }
+
+  getStoredPeer(idOrName: string): StoredPeer | null {
+    const peers = this.store.listPeers();
+    return (
+      peers.find(
+        (p) => p.id === idOrName || p.name.toLowerCase() === idOrName.toLowerCase(),
+      ) ?? null
+    );
+  }
+
+  deletePeer(id: string): boolean {
+    const deleted = this.store.deletePeer(id);
+    if (deleted) this.notify();
+    return deleted;
+  }
+
+  createPairingBundle(ttlMs = 5 * 60 * 1000): PairingBundle {
+    this.pruneExpiredPairCodes();
+    const code = crypto.randomBytes(4).toString("hex").toUpperCase();
+    const expiresAtMs = Date.now() + ttlMs;
+    this.pairCodes.set(code, { code, expiresAtMs });
+    const env = this.getLocalEnvironment();
+    return {
+      environmentId: env.id,
+      environmentName: env.name,
+      urls: env.urls,
+      pairingCode: code,
+      expiresAt: new Date(expiresAtMs).toISOString(),
+    };
+  }
+
+  /**
+   * Called when a remote peer redeems a pairing code against THIS daemon.
+   * Returns this daemon's remote auth token and environment metadata.
+   */
+  redeemPairingCode(code: string): {
+    environmentId: string;
+    environmentName: string;
+    token: string;
+    urls: string[];
+    version: string;
+  } {
+    this.pruneExpiredPairCodes();
+    const normalized = code.trim().toUpperCase();
+    const entry = this.pairCodes.get(normalized);
+    if (!entry || entry.expiresAtMs < Date.now()) {
+      throw new Error("Invalid or expired pairing code");
+    }
+    this.pairCodes.delete(normalized);
+    const env = this.getLocalEnvironment();
+    return {
+      environmentId: env.id,
+      environmentName: env.name,
+      token: this.store.getRemoteAuthToken(),
+      urls: env.urls,
+      version: DAEMON_VERSION,
+    };
+  }
+
+  /**
+   * Links this daemon to a remote peer by racing candidate URLs and redeeming the pairing code.
+   */
+  async linkRemotePeer(input: {
+    urls: string[];
+    pairingCode: string;
+    expectedEnvironmentId?: string;
+    name?: string;
+  }): Promise<EnvironmentPeer> {
+    const cleanUrls = Array.from(
+      new Set(
+        input.urls
+          .map((u) => u.trim().replace(/\/+$/, ""))
+          .filter((u) => /^https?:\/\//i.test(u)),
+      ),
+    );
+    if (cleanUrls.length === 0) {
+      throw new Error("At least one valid HTTP/HTTPS URL is required to link a peer");
+    }
+
+    const winner = await this.raceUrls<{
+      url: string;
+      environmentId: string;
+      environmentName: string;
+      token: string;
+      urls: string[];
+      version: string;
+    }>(cleanUrls, async (url, signal) => {
+      const res = await fetch(`${url}/api/peers/redeem`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pairingCode: input.pairingCode }),
+        signal,
+      });
+      if (!res.ok) {
+        throw new Error(`Peer ${url} rejected pairing (${res.status})`);
+      }
+      const data = (await res.json()) as {
+        environmentId: string;
+        environmentName: string;
+        token: string;
+        urls?: string[];
+        version?: string;
+      };
+      if (input.expectedEnvironmentId && data.environmentId !== input.expectedEnvironmentId) {
+        throw new Error(`Environment ID mismatch at ${url}`);
+      }
+      return {
+        url,
+        environmentId: data.environmentId,
+        environmentName: data.environmentName,
+        token: data.token,
+        urls: Array.from(new Set([url, ...(data.urls ?? []), ...cleanUrls])),
+        version: data.version ?? "unknown",
+      };
+    });
+
+    const stored = this.store.upsertPeer({
+      id: winner.environmentId,
+      name: input.name || winner.environmentName,
+      isLocal: false,
+      urls: winner.urls,
+      activeUrl: winner.url,
+      status: "online",
+      version: winner.version,
+      lastSeenAt: new Date().toISOString(),
+      token: winner.token,
+    });
+    this.notify();
+    return this.stripToken(stored);
+  }
+
+  async racePeerHealth(peer: StoredPeer): Promise<EnvironmentPeer> {
+    if (peer.urls.length === 0) {
+      const updated = this.store.upsertPeer({ ...peer, status: "offline", activeUrl: null });
+      return this.stripToken(updated);
+    }
+
+    try {
+      const winner = await this.raceUrls<{ url: string; version: string | null }>(
+        peer.urls,
+        async (url, signal) => {
+          const res = await fetch(`${url}/api/health`, { signal });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = (await res.json()) as { environmentId?: string; version?: string };
+          if (data.environmentId && data.environmentId !== peer.id) {
+            throw new Error("Environment ID mismatch");
+          }
+          return { url, version: data.version ?? null };
+        },
+        4000,
+      );
+      const updated = this.store.upsertPeer({
+        ...peer,
+        activeUrl: winner.url,
+        status: "online",
+        version: winner.version ?? peer.version,
+        lastSeenAt: new Date().toISOString(),
+      });
+      return this.stripToken(updated);
+    } catch {
+      const updated = this.store.upsertPeer({
+        ...peer,
+        status: "offline",
+      });
+      return this.stripToken(updated);
+    }
+  }
+
+  async forwardMcpToolCall(
+    environmentIdOrName: string,
+    toolName: string,
+    args: Record<string, unknown>,
+  ): Promise<unknown> {
+    const peer = this.getStoredPeer(environmentIdOrName);
+    if (!peer) {
+      throw new Error(`Remote peer "${environmentIdOrName}" not found`);
+    }
+    const baseUrl =
+      peer.activeUrl ||
+      (await this.racePeerHealth(peer)).activeUrl ||
+      peer.urls[0];
+    if (!baseUrl) {
+      throw new Error(`No reachable URL for peer "${peer.name}"`);
+    }
+
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    if (peer.token) {
+      headers.Authorization = `Bearer ${peer.token}`;
+    }
+
+    const res = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: toolName, arguments: args },
+      }),
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!res.ok) {
+      throw new Error(`Peer MCP forwarding failed (${res.status})`);
+    }
+    const rpc = (await res.json()) as { result?: unknown; error?: { message?: string } };
+    if (rpc.error) {
+      throw new Error(rpc.error.message || "Peer MCP error");
+    }
+    return rpc.result;
+  }
+
+  async raceUrls<T>(
+    urls: string[],
+    probe: (url: string, signal: AbortSignal) => Promise<T>,
+    timeoutMs = 6000,
+  ): Promise<T> {
+    const controllers = urls.map(() => new AbortController());
+    const timers = controllers.map((c) => {
+      const t = setTimeout(() => c.abort(), timeoutMs);
+      t.unref?.();
+      return t;
+    });
+    try {
+      return await Promise.any(urls.map((url, idx) => probe(url, controllers[idx].signal)));
+    } finally {
+      for (const t of timers) clearTimeout(t);
+      for (const c of controllers) c.abort();
+    }
+  }
+
+  private discoverLocalUrls(): string[] {
+    const urls = new Set<string>([`http://127.0.0.1:${this.port}`]);
+    const nets = os.networkInterfaces();
+    for (const addrs of Object.values(nets)) {
+      if (!addrs) continue;
+      for (const info of addrs) {
+        if (info.family === "IPv4" && !info.internal) {
+          urls.add(`http://${info.address}:${this.port}`);
+        }
+      }
+    }
+    return Array.from(urls);
+  }
+
+  private pruneExpiredPairCodes(): void {
+    const now = Date.now();
+    for (const [code, entry] of this.pairCodes.entries()) {
+      if (entry.expiresAtMs < now) {
+        this.pairCodes.delete(code);
+      }
+    }
+  }
+
+  private stripToken(peer: StoredPeer): EnvironmentPeer {
+    const { token: _t, createdAt: _c, updatedAt: _u, ...rest } = peer;
+    return rest;
+  }
+
+  private notify(): void {
+    this.events.onPeersUpdated?.(this.listPeers());
+  }
+}
