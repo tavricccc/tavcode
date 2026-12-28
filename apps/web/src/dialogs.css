@@ -157,13 +157,14 @@
 }
 .stream .chat-markdown {
   font-size: 14.25px;
-  line-height: 1.72;
+  line-height: 1.6;
   color: var(--text);
 }
 .stream .chat-markdown :is(p, ul, ol, blockquote, table, hr, .chat-markdown-codeblock) {
   margin-block: 0.35em;
 }
 .stream .chat-markdown li {
+  line-height: inherit;
   margin-block: 0.15em;
 }
 .stream .chat-markdown :is(h1, h2, h3, h4) {
@@ -432,15 +433,15 @@
 }
 /* Compact collapsible turn work log */
 .work-group {
-  margin: 14px 0 12px;
+  margin: 8px 0 6px;
   color: var(--text-muted);
   font-size: 13px;
 }
 .work-toggle {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 7px;
-  padding: 5px 2px 8px;
+  padding: 4px 2px 5px;
   width: 100%;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
   color: var(--text);
@@ -466,25 +467,23 @@
   }
 }
 .work-body {
-  padding-top: 8px;
+  padding-top: 4px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 .work-row.work-summary {
-  min-height: 30px;
+  min-height: 28px;
   padding-inline: 6px;
 }
 .work-steps {
-  --step-height: 30px;
-  max-height: calc(6 * var(--step-height) + 12px);
+  --step-height: 26px;
+  max-height: min(40dvh, 8 * var(--step-height));
   overflow-y: auto;
   overscroll-behavior-y: contain;
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding-left: 16px;
-  margin-top: 2px;
+  padding-left: 12px;
 }
 .work-step {
   flex: none;
@@ -539,8 +538,8 @@
   height: 13px;
 }
 @media (hover: none), (pointer: coarse) {
-  .work-steps { --step-height: 42px; }
-  .work-toggle, .work-row.work-summary { min-height: 42px; }
+  .work-steps { --step-height: 32px; }
+  .work-toggle, .work-row.work-summary { min-height: 36px; }
   .work-row-right {
     opacity: 0.7;
   }
@@ -594,7 +593,7 @@
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  padding: 5px 0;
+  padding: 3px 0;
   overflow-wrap: anywhere;
 }
 .work-plan li > * { flex: none; width: 15px; height: 15px; margin-top: 2px; }
@@ -602,8 +601,8 @@
 .work-plan li[data-status="in_progress"] { color: var(--text); font-weight: 550; }
 .work-plan svg { color: var(--accent); }
 .work-thought-box {
-  margin: 4px 0 8px 22px;
-  padding: 10px 13px;
+  margin: 2px 0 4px 22px;
+  padding: 6px 10px;
   border-radius: 14px;
   background: var(--muted);
   color: color-mix(in srgb, var(--text) 80%, var(--text-muted));
@@ -615,7 +614,7 @@
   overflow: auto;
 }
 .work-output {
-  margin: 4px 0 10px 10px;
+  margin: 2px 0 5px 8px;
   border-radius: 14px;
   border: 1px solid var(--border);
   background: var(--muted);
@@ -625,7 +624,7 @@
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 8px 12px;
+  padding: 5px 10px;
   background: color-mix(in srgb, var(--secondary) 72%, var(--muted));
   border-bottom: 1px solid var(--border);
   font-family: var(--font-mono);
@@ -640,14 +639,14 @@
 }
 .work-output pre {
   margin: 0;
-  padding: 10px 12px;
+  padding: 6px 10px;
   max-height: 280px;
   overflow: auto;
   white-space: pre-wrap;
   word-break: break-word;
   font-family: var(--font-mono);
   font-size: 11.5px;
-  line-height: 1.5;
+  line-height: 1.4;
   color: var(--code-foreground);
   background: transparent;
 }
