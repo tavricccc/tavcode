@@ -1240,11 +1240,14 @@
   );
   animation: md-stop-spin 5.5s linear infinite;
 }
-.desk .controls .send[data-stop-button]:has(+ .send)::before {
-  background: var(--error);
+.desk .controls .send[data-stop-button]:has(~ .send)::before {
+  background: var(--text-muted);
+  clip-path: none;
+  border-radius: 50%;
+  animation: none;
 }
-.desk .controls .send[data-stop-button]:has(+ .send) {
-  color: #ffffff;
+.desk .controls .send[data-stop-button]:has(~ .send) {
+  color: var(--canvas);
 }
 .desk .controls .send[data-stop-button] svg {
   position: relative;
@@ -1268,9 +1271,9 @@
 }
 .models {
   display: grid;
-  grid-template-columns: 44px minmax(0, 1.6fr) minmax(0, 1fr);
+  grid-template-columns: 136px minmax(0, 1.6fr) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) 44px;
-  width: min(544px, 98cqw);
+  width: min(610px, calc(100cqw - 70px));
   height: min(386px, 60vh);
   position: absolute;
   bottom: 54px;
@@ -1375,9 +1378,10 @@
 }
 .models nav button {
   height: 36px;
-  width: 36px;
-  border-radius: 12px;
+  width: 100%;
+  border-radius: 10px;
   flex: none;
+  font-size: 12px;
 }
 .models nav button:last-child {
   margin-top: auto;
@@ -1466,7 +1470,8 @@ kbd {
 @container (width < 610px) {
   .models {
     right: 1cqw;
-    grid-template-columns: 40px minmax(0, 1fr);
+    width: 98cqw;
+    grid-template-columns: min(108px, 31%) minmax(0, 1fr);
   }
   .models .levels {
     display: none;
@@ -1492,8 +1497,12 @@ kbd {
   .new-chat {
     width: calc(100% - 26px);
   }
-  .controls > div:first-child > div {
-    display: none;
+  .controls:has(.send-mode) {
+    flex-wrap: wrap;
+  }
+  .controls:has(.send-mode) > div:last-child {
+    margin-left: auto;
+    max-width: 100%;
   }
   .project,
   .chat > .bar .mono,
@@ -1985,11 +1994,12 @@ kbd {
   height: calc(100dvh - max(var(--safe-top), 12px) - 10px);
   max-height: calc(100dvh - max(var(--safe-top), 12px) - 10px);
 }
+.bs-sheet svg { width: 17px; height: 17px; stroke-width: 1.7; flex: none; }
 .bs-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 2px 12px 8px 16px;
+  padding: 0 6px 4px 16px;
   min-height: 38px;
   border-bottom: 1px solid var(--border);
   flex: none;
@@ -2010,8 +2020,8 @@ kbd {
 }
 .bs-close,
 .bs-icon-btn {
-  width: 30px;
-  height: 30px;
+  width: 42px;
+  height: 42px;
   border-radius: 50%;
   display: grid;
   place-items: center;
@@ -2089,7 +2099,7 @@ kbd {
 }
 .bs-models {
   display: grid;
-  grid-template-columns: 52px minmax(0, 1fr);
+  grid-template-columns: clamp(76px, 22vw, 106px) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) auto;
   flex: 1;
   min-height: 0;
@@ -2102,12 +2112,26 @@ kbd {
   scrollbar-width: none;
 }
 .bs-provider-tabs button {
-  display: grid;
-  place-items: center;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 4px;
   width: 100%;
-  height: 44px;
+  height: 56px;
   border-radius: 12px;
   color: var(--text-muted);
+  font-size: 12px;
+}
+.bs-provider-tabs button > .truncate { max-width: 100%; }
+.bs-provider-tabs button:last-child {
+  position: sticky;
+  bottom: 0;
+  background: var(--canvas);
+}
+.model-sheet.bs-tall { height: min(72dvh, 640px); }
+@media (max-height: 580px) {
+  .model-sheet.bs-tall { height: calc(100dvh - var(--safe-top) - 12px); }
 }
 .bs-provider-tabs button[aria-pressed="true"] {
   background: var(--accent-surface);
@@ -2169,6 +2193,9 @@ kbd {
   padding-inline: 10px;
   font-size: 14px;
 }
+.bs-model-settings .md-select-trigger { height: 42px; font-size: 14px; }
+.bs-model-settings .md-select { min-width: 0; }
+.bs-star-btn[aria-pressed="true"] { color: var(--accent); }
 .bs-model-settings > div + div { border-top: 1px solid var(--border); }
 .model-sheet .bs-search { margin: 8px 12px; }
 .bs-model-row {
@@ -2177,8 +2204,8 @@ kbd {
   gap: 4px;
 }
 .bs-star-btn {
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
   border-radius: 50%;
   display: grid;
   place-items: center;
@@ -2407,6 +2434,7 @@ kbd {
 .models nav button {
   padding: 0;
 }
+.models nav .provider:has(b) { margin-right: 8px; }
 .models nav .provider b {
   left: 55%;
 }
@@ -2541,15 +2569,18 @@ kbd {
   border-right: none;
 }
 .desk .models nav button {
-  justify-content: center;
+  padding: 0 7px;
+  gap: 10px;
+  justify-content: flex-start;
 }
 .models .model-row button + button {
+  background: transparent;
   opacity: 0.45;
 }
-.models .model-row:not(:hover) button + button:not(:focus-visible) {
+.models .model-row:not(:hover) button + button:not(:focus-visible, [aria-pressed="true"]) {
   opacity: 0;
 }
-.models .model-row[data-current="true"] button + button {
+.models .model-row button + button[aria-pressed="true"] {
   opacity: 1;
   color: var(--warning);
 }
@@ -2713,10 +2744,10 @@ kbd {
   justify-content: center;
   gap: 5px;
   flex: 1 0 auto;
-  height: 28px;
-  padding: 0 9px;
+  height: 38px;
+  padding: 0 7px;
   border-radius: 999px;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   color: var(--text-muted);
   white-space: nowrap;
@@ -2749,6 +2780,11 @@ kbd {
   border-radius: 999px;
   color: var(--text-muted);
   flex-shrink: 0;
+}
+.m-surface-close, .m-surface-back { min-width: 42px; min-height: 42px; }
+@media (max-width: 440px) {
+  .m-surface-tabs button svg { display: none; }
+  .m-surface-tabs button { padding-inline: 4px; }
 }
 .m-surface-close:active {
   background: var(--muted);
@@ -3120,7 +3156,8 @@ kbd {
     gap: 3px;
   }
   .mobile-entry .controls { display: contents; }
-  .mobile-entry .controls > div:first-child { grid-area: 1 / 1; }
+  .mobile-entry .controls > div:first-child { display: contents; }
+  .mobile-entry .controls > div:first-child > button { grid-area: 1 / 1; }
   .mobile-entry .controls > div:last-child { grid-area: 1 / 3; gap: 1px; }
   .mobile-input { grid-area: 1 / 2; padding: 6px 0; }
   .desk .mobile-input textarea,
@@ -3128,6 +3165,15 @@ kbd {
   .mobile-entry .trigger .truncate { display: none; }
   .mobile-entry .controls .trigger { padding: 0 5px; gap: 3px; }
   .desk .mobile-entry .controls .send { width: 36px; height: 36px; }
-  .mobile-entry .controls > div:first-child button { width: 36px; }
+  .mobile-entry .controls > div:first-child > button, .mobile-entry .voice-btn { min-width: 40px; }
+  .mobile-entry .controls > div:last-child { max-width: none; }
+  .mobile-entry:has(.send-mode) .mobile-input { grid-area: 1 / 1 / 2 / -1; padding-inline: 10px 54px; }
+  .mobile-entry:has(.send-mode) .controls > div:first-child > button { grid-area: 2 / 1; }
+  .mobile-entry .send-mode { grid-area: 2 / 2; justify-self: start; }
+  .mobile-entry .send-mode button { font-size: 12px; padding-inline: 8px; white-space: nowrap; }
+  .mobile-entry:has(.send-mode) .controls > div:last-child { display: contents; }
+  .mobile-entry:has(.send-mode) .picker { grid-area: 1 / 3 / 2 / -1; justify-self: end; }
+  .mobile-entry:has(.send-mode) { grid-template-columns: auto minmax(0, 1fr) auto auto auto; }
+  .mobile-entry:has(.send-mode) .controls > div:last-child > :not(.picker) { grid-row: 2; }
   .mobile-entry:has(.voice-rec-group) .picker { display: none; }
 }

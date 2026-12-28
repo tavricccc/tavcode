@@ -73,8 +73,11 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
   useEffect(() => {
     if (!mounted) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
+      if (e.key === "Escape" && !e.defaultPrevented && !e.isComposing) {
+        const sheets = document.querySelectorAll('.bs-sheet[data-state="open"]');
+        if (sheets[sheets.length - 1] !== panel.current) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
         requestClose();
       }
     };
@@ -164,7 +167,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
             <button
               type="button"
               className="bs-close"
-              title="關閉"
+              aria-label="關閉"
               onPointerDown={(e) => e.stopPropagation()}
               onClick={requestClose}
             >

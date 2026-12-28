@@ -41,26 +41,26 @@ export const MdSelect: React.FC<MdSelectProps> = ({
   const active = options.find((o) => o.value === value) ?? options[0];
 
   useLayoutEffect(() => {
-    if (!open || isMobile || !wrapRef.current) return;
+    if (!open || isMobile || !wrapRef.current || !desktopMenu.mounted) return;
     const update = () => {
       const rect = wrapRef.current?.getBoundingClientRect();
       if (!rect) return;
-      const minW = Math.max(152, rect.width);
+      const gap = 8;
+      const menu = menuRef.current;
+      const minWidth = Math.min(Math.max(152, rect.width), innerWidth - gap * 2);
+      const width = Math.max(minWidth, menu?.offsetWidth ?? 0);
+      const height = Math.min(240, menu?.scrollHeight ?? 240);
+      const below = innerHeight - rect.bottom - gap * 2;
+      const above = rect.top - gap * 2;
+      const top = placement === "top" ? above >= height || above >= below : below < height && above > below;
+      const x = align === "left" ? rect.left : rect.right - width;
       const next: React.CSSProperties = {
-        position: "fixed",
-        minWidth: minW,
-        zIndex: 120,
+        minWidth,
+        maxWidth: innerWidth - gap * 2,
+        maxHeight: Math.max(0, Math.min(240, top ? above : below)),
+        left: Math.max(gap, Math.min(x, innerWidth - width - gap)),
+        ...(top ? { bottom: innerHeight - rect.top + gap } : { top: rect.bottom + gap }),
       };
-      if (placement === "top") {
-        next.bottom = Math.max(8, window.innerHeight - rect.top + 6);
-      } else {
-        next.top = Math.min(window.innerHeight - 60, rect.bottom + 6);
-      }
-      if (align === "left") {
-        next.left = Math.max(8, Math.min(rect.left, window.innerWidth - minW - 8));
-      } else {
-        next.right = Math.max(8, Math.min(window.innerWidth - rect.right, window.innerWidth - minW - 8));
-      }
       setPos(next);
     };
     update();
@@ -70,7 +70,7 @@ export const MdSelect: React.FC<MdSelectProps> = ({
       window.removeEventListener("resize", update);
       window.removeEventListener("scroll", update, true);
     };
-  }, [open, isMobile, placement, align]);
+  }, [open, isMobile, placement, align, desktopMenu.mounted]);
 
   useEffect(() => {
     if (!open || isMobile) return;
@@ -82,7 +82,9 @@ export const MdSelect: React.FC<MdSelectProps> = ({
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.preventDefault();
         e.stopPropagation();
+        wrapRef.current?.querySelector("button")?.focus({ preventScroll: true });
         setOpen(false);
       }
     };
@@ -100,6 +102,7 @@ export const MdSelect: React.FC<MdSelectProps> = ({
         type="button"
         disabled={disabled}
         aria-label={ariaLabel}
+        title={active?.label}
         aria-haspopup="listbox"
         aria-expanded={open}
         className="md-select-trigger"

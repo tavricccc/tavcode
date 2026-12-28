@@ -936,8 +936,8 @@ export const Composer: React.FC<ComposerProps> = ({
                   <Paperclip className="h-4 w-4" />
                 </button>
 
-                {isRunning && text && (
-                  <div className="md-segmented ml-1">
+                {isRunning && (text.trim() || attachments.length > 0) && (
+                  <div className="md-segmented send-mode" aria-label="送出方式" role="group">
                     <button
                       type="button"
                       aria-pressed={sendMode === "steer"}
@@ -1024,6 +1024,7 @@ export const Composer: React.FC<ComposerProps> = ({
                     type="submit"
                     className={`send ${waitResetActive ? "send-autoresume" : ""}`}
                     disabled={!canSend}
+                    aria-label={waitResetActive || autoResumeActive ? "排程送出" : "送出訊息"}
                     title={
                       autoResumeActive
                         ? "追加到重置後自動送出佇列"

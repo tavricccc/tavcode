@@ -1,5 +1,5 @@
 import type { RuntimeMode, ThinkingLevel } from "@tavcode/shared";
-import { ChevronDown, Check, Plus, RefreshCw, Search, Shield, Star } from "lucide-react";
+import { ChevronDown, Check, Settings, RefreshCw, Search, Shield, Star } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { runtimeModeLabel, thinkingLabel } from "../lib/format";
 import { appActions, useAppStore } from "../store/useAppStore";
@@ -20,7 +20,6 @@ interface ModelPickerProps {
   compact?: boolean;
 }
 
-const THINKING_LEVELS: ThinkingLevel[] = ["low", "medium", "high", "xhigh", "max"];
 const RUNTIME_MODES: RuntimeMode[] = ["full-access", "auto", "auto-accept-edits", "approval-required"];
 
 import { api } from "../lib/api";
@@ -47,6 +46,7 @@ export function ModelPicker({
     : targetPeer?.status === "online" && targetPeer.activeUrl
       ? targetPeer.activeUrl.replace(/\/$/, "")
       : "offline://device";
+  const requestNo = useRef(0);
   const [open, setOpen] = useState(false),
     [rail, setRail] = useState(""),
     [query, search] = useState(""),
@@ -76,26 +76,32 @@ export function ModelPicker({
   };
   const hasEnvFavorites = providers.some((i) => (i.models ?? []).some((m) => favoriteModels.includes(i.id + ":" + m.id)));
   useEffect(() => {
+    requestNo.current++;
+    setBusy("");
     setRail("");
     setError("");
   }, [environmentId]);
   const load = async (id: string) => {
+    const request = ++requestNo.current;
     setBusy(id);
     setError("");
     try {
       await api.discoverModels(id, newThreadCwd, targetBaseUrl);
       await appActions.refreshInstances(environmentId);
     } catch (e) {
-      setError(String(e));
+      if (request === requestNo.current) setError(String(e));
     } finally {
-      setBusy("");
+      if (request === requestNo.current) setBusy("");
     }
   };
   const switchRail = (id: string) => {
+    if (busy && id === rail) return;
+    requestNo.current++;
+    setBusy("");
     setRail(id);
     search("");
     setError("");
-    if (id && !providers.find((i) => i.id === id)?.models?.length && !busy) void load(id);
+    if (id && !providers.find((i) => i.id === id)?.models?.length) void load(id);
   };
   useEffect(() => {
     if (!open || isMobile) return;
@@ -121,14 +127,37 @@ export function ModelPicker({
       document.removeEventListener("keydown", key);
     };
   });
+  const activeAccount = providers.find((i) => i.id === rail);
+  const accounts = (
+    <>
+      <button type="button" title="收藏" aria-label="收藏" aria-pressed={!rail} onClick={() => switchRail("")}>
+        <Star fill="currentColor" /><span>收藏</span>
+      </button>
+      {providers.map((i) => (
+        <button key={i.id} type="button" title={i.displayName} aria-label={i.displayName}
+          aria-pressed={rail === i.id} onClick={() => switchRail(i.id)}>
+          <ProviderBadgeIcon driver={i.driver} badge={i.badge} size={18} />
+          <span className="truncate">{i.displayName}</span>
+        </button>
+      ))}
+      <button type="button" title="管理服務供應商" aria-label="管理服務供應商" onClick={() => {
+        setOpen(false);
+        appActions.openSettings("providers");
+      }}>
+        <Settings /><span>管理</span>
+      </button>
+    </>
+  );
   return (
     <div ref={ref} className="picker">
       <button
         type="button"
         title="選擇模型"
+        aria-label={current ? `選擇模型，目前為 ${current.displayName} ${selected?.label || ""}` : "選擇模型"}
+        aria-expanded={open}
         className="trigger"
         onClick={() => {
-          if (!open) switchRail(hasEnvFavorites ? "" : (providerInstanceId || providers[0]?.id || ""));
+          if (!open) switchRail(hasEnvFavorites ? "" : (providers.find(i => i.id === providerInstanceId)?.id ?? providers[0]?.id ?? ""));
           setOpen(!open);
         }}
       >
@@ -143,7 +172,7 @@ export function ModelPicker({
         <BottomSheet
           open={open}
           className="model-sheet"
-          title={rail ? providers.find(i => i.id === rail)?.displayName || "選擇模型" : "收藏"}
+          title={activeAccount?.displayName || (providers.length ? "收藏" : "選擇模型")}
           tall
           zIndex={115}
           onClose={() => setOpen(false)}
@@ -156,7 +185,8 @@ export function ModelPicker({
             <label className="bs-search">
               <Search />
               <input
-                placeholder="搜尋模型…"
+                type="search"
+                placeholder="搜尋模型"
                 value={query}
                 onChange={(e) => search(e.target.value)}
               />
@@ -164,38 +194,7 @@ export function ModelPicker({
           }
         >
           <div className="bs-models">
-            <div className="bs-provider-tabs">
-              <button
-                type="button"
-                aria-label="收藏"
-                aria-pressed={!rail}
-                onClick={() => switchRail("")}
-              >
-                <Star fill="currentColor" />
-              </button>
-              {providers.map((i) => (
-                <button
-                  type="button"
-                  key={i.id}
-                  aria-label={i.displayName}
-                  aria-pressed={rail === i.id}
-                  onClick={() => switchRail(i.id)}
-                >
-                  <ProviderBadgeIcon driver={i.driver} badge={i.badge} size={21} />
-                </button>
-              ))}
-              <button
-                type="button"
-                title="管理服務供應商"
-                onClick={() => {
-                  setOpen(false);
-                  appActions.openSettings("providers");
-                }}
-              >
-                <Plus />
-              </button>
-            </div>
-
+            <nav className="bs-provider-tabs" aria-label="服務供應商">{accounts}</nav>
             <div className="bs-options" key={rail}>
               {rows.map((r) => {
                 const isCurrent = r.i.id === providerInstanceId && model === r.m.id;
@@ -210,14 +209,16 @@ export function ModelPicker({
                         setOpen(false);
                       }}
                     >
-                      <ProviderBadgeIcon driver={r.i.driver} badge={r.i.badge} />
+                      {!rail && <ProviderBadgeIcon driver={r.i.driver} badge={r.i.badge} />}
                       <span className="truncate">{r.m.label}</span>
                       {isCurrent && <Check className="ml-auto shrink-0" />}
                     </button>
                     <button
                       type="button"
                       className="bs-star-btn"
-                      title="收藏模型"
+                      aria-pressed={favoriteModels.includes(r.key)}
+                      aria-label={`收藏 ${r.m.label}`}
+                      title={favoriteModels.includes(r.key) ? "取消收藏" : "收藏模型"}
                       onClick={() => appActions.toggleFavoriteModel(r.key)}
                     >
                       <Star fill={favoriteModels.includes(r.key) ? "currentColor" : "none"} />
@@ -230,7 +231,7 @@ export function ModelPicker({
                   {busy ? (
                     <Md3eLoader size={18} contained label="讀取模型中…" />
                   ) : (
-                    error || (query ? "查無模型" : rail ? "尚未取得模型" : "尚未收藏模型")
+                    error || (!providers.length ? "請先到「管理」新增或啟用供應商" : query ? "查無模型" : rail ? "尚未取得模型" : "尚未收藏模型")
                   )}
                 </div>
               )}
@@ -260,32 +261,7 @@ export function ModelPicker({
             data-state={desktopPopup.exiting ? "exiting" : "open"}
             className="models popup"
           >
-            <nav>
-              <button type="button" title="收藏" aria-pressed={!rail} onClick={() => switchRail("")}>
-                <Star fill="currentColor" />
-              </button>
-              {providers.map((i) => (
-                <button
-                  type="button"
-                  key={i.id}
-                  title={i.displayName}
-                  aria-pressed={rail === i.id}
-                  onClick={() => switchRail(i.id)}
-                >
-                  <ProviderBadgeIcon driver={i.driver} badge={i.badge} size={19} />
-                </button>
-              ))}
-              <button
-                type="button"
-                title="管理服務供應商"
-                onClick={() => {
-                  setOpen(false);
-                  appActions.openSettings("providers");
-                }}
-              >
-                <Plus />
-              </button>
-            </nav>
+            <nav aria-label="服務供應商">{accounts}</nav>
             <section>
               <label>
                 <Search />
@@ -294,7 +270,8 @@ export function ModelPicker({
                     typeof window !== "undefined" &&
                     window.matchMedia("(hover: hover) and (pointer: fine)").matches
                   }
-                  placeholder="搜尋模型…"
+                  type="search"
+                  placeholder="搜尋模型"
                   value={query}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
@@ -312,11 +289,17 @@ export function ModelPicker({
                   data-current={r.i.id === providerInstanceId && model === r.m.id}
                 >
                   <button type="button" onClick={() => choose(r)}>
-                    <ProviderBadgeIcon driver={r.i.driver} badge={r.i.badge} />
+                    {!rail && <ProviderBadgeIcon driver={r.i.driver} badge={r.i.badge} />}
                     <span className="truncate">{r.m.label}</span>
                     {model === r.m.id && r.i.id === providerInstanceId && <Check />}
                   </button>
-                  <button type="button" title="收藏模型" onClick={() => appActions.toggleFavoriteModel(r.key)}>
+                  <button
+                    type="button"
+                    aria-pressed={favoriteModels.includes(r.key)}
+                    aria-label={`收藏 ${r.m.label}`}
+                    title={favoriteModels.includes(r.key) ? "取消收藏" : "收藏模型"}
+                    onClick={() => appActions.toggleFavoriteModel(r.key)}
+                  >
                     <Star fill={favoriteModels.includes(r.key) ? "currentColor" : "none"} />
                   </button>
                   {n < 9 && <kbd>Ctrl+{n + 1}</kbd>}
@@ -327,7 +310,7 @@ export function ModelPicker({
                   {busy ? (
                     <Md3eLoader size={18} contained label="讀取模型中…" />
                   ) : (
-                    error || (query ? "查無模型" : rail ? "尚未取得模型" : "尚未收藏模型")
+                    error || (!providers.length ? "請先到「管理」新增或啟用供應商" : query ? "查無模型" : rail ? "尚未取得模型" : "尚未收藏模型")
                   )}
                 </div>
               )}
