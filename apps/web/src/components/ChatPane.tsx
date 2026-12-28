@@ -1,4 +1,3 @@
-import { QuestionPrompt } from "./QuestionPrompt";
 import { backgroundTasks } from "../lib/backgroundTasks";
 import type { Thread } from "@tavcode/shared";
 import {
@@ -111,7 +110,6 @@ export function Reply({ thread: t, compact = false }: { thread: Thread; compact?
   return (
     <>
       {!compact && <AutoResumeCard thread={t} />}
-      <QuestionPrompt threadId={t.id} />
       <Composer
         key={t.id}
         draftId={t.id}

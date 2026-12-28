@@ -1723,27 +1723,3 @@ summary::-webkit-details-marker { display: none; }
   height: 13px;
   opacity: 0.78;
 }
-
-.question-prompt {
-  max-height: 30dvh;
-  overflow: auto;
-  margin-bottom: 6px;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  font-size: 14px;
-  overflow-wrap: anywhere;
-}
-.question-prompt fieldset { min-width: 0; }
-.question-prompt button {
-  margin: 4px 5px 0 0;
-  padding: 7px 11px;
-  border-radius: 15px;
-  background: var(--muted);
-}
-.question-prompt button[aria-pressed="true"],
-.question-prompt > button:last-child:enabled {
-  background: var(--accent);
-  color: var(--accent-foreground);
-}
-.question-prompt button:disabled { opacity: .45; }
