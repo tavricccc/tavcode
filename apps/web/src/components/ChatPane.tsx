@@ -1,3 +1,4 @@
+import { PendingForms } from "./PendingForms";
 import { backgroundTasks } from "../lib/backgroundTasks";
 import type { Thread } from "@tavcode/shared";
 import {
@@ -110,6 +111,7 @@ export function Reply({ thread: t, compact = false }: { thread: Thread; compact?
   return (
     <>
       {!compact && <AutoResumeCard thread={t} />}
+      <PendingForms thread={t} />
       <Composer
         key={t.id}
         draftId={t.id}

@@ -234,6 +234,10 @@ export const api = {
       body: JSON.stringify(input),
       baseUrl,
     }),
+  answerForm: (id: string, input: import("@tavcode/shared").FormReply, baseUrl?: string) =>
+    requestJson<{ ok: boolean }>(`/api/threads/${encodeURIComponent(id)}/form`, {
+      method: "POST", body: JSON.stringify(input), baseUrl,
+    }),
   submitSecret: (
     id: string,
     input: { requestId: string; value?: string; cancelled?: boolean },
