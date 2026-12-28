@@ -1,6 +1,6 @@
 import { Check, RefreshCw, Trash2, Upload } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import type { AppSettings } from "@tavcode/shared";
+import type { AppSettings, UpdateState } from "@tavcode/shared";
 import { api } from "../lib/api";
 import { parseImportedTheme } from "../lib/theme";
 import { appActions, useAppStore } from "../store/useAppStore";
@@ -224,6 +224,44 @@ export const VoiceSection: React.FC = () => {
 
 import { previewEnabled } from "../lib/conversationFiles";
 
+function DesktopUpdates() {
+  const [state, setState] = useState<UpdateState>();
+  const [error, setError] = useState(false);
+  const update = window.tavcodeDesktop?.update;
+  const run = (action?: "check" | "install" | boolean) => {
+    update?.(action).then(value => { setState(value); setError(false); }).catch(() => setError(true));
+  };
+  useEffect(() => {
+    if (!update) return;
+    run();
+    const timer = window.setInterval(() => run(), 2000);
+    return () => clearInterval(timer);
+  }, [update]);
+  if (!update) return null;
+  if (error) return <p>無法連線至桌面更新服務</p>;
+  if (!state) return null;
+  const { stage, version, next, percent, automatic } = state;
+  const label = {
+    disabled: "僅支援 Windows 安裝版", idle: "檢查是否有新版", checking: "檢查中…", current: "已是最新版本",
+    downloading: "正在下載 " + next + " · " + percent + "%", ready: next + " 已下載",
+    installing: "正在安裝…", error: "更新失敗",
+  }[stage];
+  return <>
+    <h3>應用程式更新</h3>
+    <div>
+      <RowField label={"tavcode " + version} description={state.message || label}>
+        <button className="md-btn md-btn-sm md-btn-tonal" disabled={["disabled","checking","downloading","installing"].includes(stage)}
+          onClick={() => run(stage === "ready" ? "install" : "check")}>
+          {stage === "ready" ? "重新啟動並安裝" : "檢查更新"}
+        </button>
+      </RowField>
+      {stage !== "disabled" && <RowField label="自動更新" description="背景下載，結束程式與背景服務時自動安裝">
+        <Switch checked={automatic} onChange={value => run(value)} />
+      </RowField>}
+    </div>
+  </>;
+}
+
 export const GeneralSection: React.FC = () => {
   const [preview, setPreview] = useState(previewEnabled);
   const { settings } = useAppStore();
@@ -369,6 +407,7 @@ export const GeneralSection: React.FC = () => {
       </div>
       {Boolean(window.tavcodeDesktop) && (
         <>
+          <DesktopUpdates />
           <h3>啟動與關閉</h3>
           <div>
             <RowField label="開機自動啟動背景服務" description="背景常駐執行，無終端視窗閃爍">

@@ -957,6 +957,11 @@ export class DaemonServer {
         res.status(403).json({ error: "Shutdown is only allowed from localhost" });
         return;
       }
+      if (req.query.forUpdate === "1" && (["running", "waiting_subagent", "needs_approval"] as const)
+        .some(status => this.store.listThreads({ status }).length)) {
+        res.status(409).json({ error: "工作進行中" });
+        return;
+      }
       res.json({ ok: true });
       setTimeout(() => {
         void this.close().finally(() => process.exit(0));
@@ -1026,7 +1031,7 @@ export class DaemonServer {
           const realRoot = await fs.promises.realpath(root);
           file = resolveSafePath(realRoot, await fs.promises.realpath(resolveSafePath(root, requested)));
         } catch {
-          return void res.sendStatus(404);
+          return void res.sendStatus(event ? 403 : 404);
         }
       }
       const stat = await fs.promises.stat(file).catch(() => null);

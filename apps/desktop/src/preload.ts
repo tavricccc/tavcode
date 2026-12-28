@@ -13,6 +13,7 @@ export interface TavcodeDesktopApi {
     args: string[],
     env: Record<string, string>,
   ): Promise<void>;
+  update(action?: "check" | "install" | boolean): Promise<import("@tavcode/shared").UpdateState>;
   getAutoStart(): Promise<boolean>;
   setAutoStart(enabled: boolean): Promise<boolean>;
   showNotification(title: string, body: string): Promise<void>;
@@ -31,6 +32,7 @@ const desktopApi: TavcodeDesktopApi = {
   pickDirectory: () => ipcRenderer.invoke("tavcode:pick-directory"),
   launchLoginTerminal: (command, args, env) =>
     ipcRenderer.invoke("tavcode:launch-login-terminal", command, args, env),
+  update: action => ipcRenderer.invoke("tavcode:update", action),
   getAutoStart: () => ipcRenderer.invoke("tavcode:get-auto-start"),
   setAutoStart: (enabled) => ipcRenderer.invoke("tavcode:set-auto-start", enabled),
   showNotification: (title, body) =>

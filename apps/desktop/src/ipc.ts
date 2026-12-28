@@ -21,6 +21,7 @@ export interface IpcHandlerContext {
   getMainWindow: () => BrowserWindow | null;
   showMainWindow: () => void;
   onAutoStartChanged: () => void;
+  update: (action: unknown) => Promise<import("@tavcode/shared").UpdateState>;
   onQuitAll: () => Promise<void>;
 }
 
@@ -356,6 +357,8 @@ export function registerIpcHandlers(ctx: IpcHandlerContext): void {
     });
     notification.show();
   });
+
+  handle("tavcode:update", (_event, action) => ctx.update(action));
 
   handle(IPC_CHANNELS.quitAll, async () => {
     await ctx.onQuitAll();

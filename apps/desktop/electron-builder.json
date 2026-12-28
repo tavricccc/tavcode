@@ -27,6 +27,7 @@
       "filter": ["icon.ico", "icon.png"]
     }
   ],
+  "publish": { "provider": "github", "owner": "tavricccc", "repo": "tavcode" },
   "asar": true,
   "compression": "normal",
   "win": {

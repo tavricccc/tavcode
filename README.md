@@ -95,7 +95,13 @@ npm test
 npm run package:win
 ```
 
-The installer is saved to `release/tavcode Setup <version>.exe`.
+The installer is saved to `release/tavcode Setup <version>.exe`. Packaging does not publish. For a stable GitHub release, increase the desktop version and upload the installer, its `.blockmap` and `latest.yml` from the same build.
+
+The installed Windows app checks for updates at startup and every six hours by default. It downloads updates in the background and installs on full exit when no threads are active. Settings → General offers manual checks, restart and install, and an automatic update switch.
+
+### Conversation files
+
+Click a file for a panel preview or right-click (long-press on mobile) to download or copy its path. Each turn ends with a gallery of expandable images. Disable panel previews in Settings → General. Previews support source and text, Markdown, CSV/TSV, PDF, browser-supported images and media, ZIP listings, Office Open XML text and spreadsheets, and OpenDocument text. Office formatting is approximate. Previews are limited to 64 MiB, with 1 MiB of text or 500 rows by 100 columns per table.
 
 ## Multi-Device & Architecture Docs
 

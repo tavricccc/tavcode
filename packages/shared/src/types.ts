@@ -314,3 +314,12 @@ export interface FormReply {
   action: "accept" | "cancel";
   content?: Record<string, string>;
 }
+
+export type UpdateState = {
+  version: string;
+  automatic: boolean;
+  stage: "disabled" | "idle" | "checking" | "current" | "downloading" | "ready" | "installing" | "error";
+  next?: string;
+  percent?: number;
+  message?: string;
+};

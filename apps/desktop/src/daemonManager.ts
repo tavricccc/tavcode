@@ -337,7 +337,7 @@ export async function ensureDaemonStarted(options?: {
   };
 }
 
-async function waitUntilStopped(timeoutMs: number): Promise<boolean> {
+export async function waitUntilStopped(timeoutMs: number): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (!(await checkHealth(DAEMON_URL, 700))) {

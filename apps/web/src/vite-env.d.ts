@@ -7,6 +7,7 @@ interface Window {
     revealFile(file: string, cwd: string): Promise<void>;
     openExternalEditor(dir: string, editor?: string): Promise<void>;
     setAutoStart(enabled: boolean): Promise<boolean>;
+    update(action?: "check" | "install" | boolean): Promise<import("@tavcode/shared").UpdateState>;
     getAutoStart(): Promise<boolean>;
     setDark(dark: boolean): void;
     showNotification(title: string, body: string): Promise<void>;

@@ -95,7 +95,13 @@ npm test
 npm run package:win
 ```
 
-安裝檔會輸出在 `release/tavcode Setup <version>.exe`。
+安裝檔會輸出在 `release/tavcode Setup <version>.exe`。打包不會自動發布。發布新版時，請提高桌面版版本號，並將同一次建置的安裝檔、`.blockmap` 與 `latest.yml` 一起放到 GitHub 的正式 Release。
+
+Windows 安裝版可在「設定 → 一般」檢查更新。自動更新預設開啟，啟動後和每六小時檢查並下載新版，完整結束程式與背景服務時安裝。也可以選「重新啟動並安裝」。仍有對話執行或等待核准時會延後安裝。
+
+### 對話檔案
+
+點檔案可在工作面板預覽，右鍵或手機長按可下載或複製路徑。圖片集中在該輪底部，點一下可放大。「設定 → 一般」可關閉檔案預覽。支援文字、程式碼、Markdown、CSV、TSV、PDF、瀏覽器可解碼的圖片與影音、ZIP 清單、Office Open XML 文字與試算表、OpenDocument 文字。Office 預覽不保留原始排版。預覽上限 64 MiB，純文字顯示前 1 MiB，表格最多 500 列、100 欄。
 
 ## 進階文件
 

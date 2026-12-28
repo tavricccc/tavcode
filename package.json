@@ -13,7 +13,7 @@
     "dev:web": "npm --workspace=@tavcode/web run dev",
     "dev:desktop": "npm --workspace=@tavcode/desktop run dev",
     "build": "npm --workspace=@tavcode/shared run build && npm --workspace=@tavcode/daemon run build && npm --workspace=@tavcode/web run build && npm --workspace=@tavcode/desktop run build",
-    "package:win": "npm run build && node scripts/prepare-desktop-bundle.mjs && npx electron-builder --projectDir apps/desktop --config electron-builder.json --win nsis",
+    "package:win": "npm run build && node scripts/prepare-desktop-bundle.mjs && npx electron-builder --projectDir apps/desktop --config electron-builder.json --win nsis --publish never",
     "typecheck": "npm --workspace=@tavcode/shared run build && npm --workspace=@tavcode/daemon run typecheck && npm --workspace=@tavcode/web run typecheck && npm --workspace=@tavcode/desktop run typecheck",
     "pretest": "npm --workspace=@tavcode/shared run build",
     "test": "npm --workspace=@tavcode/daemon run test && npm --workspace=@tavcode/web run test"

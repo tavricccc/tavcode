@@ -16,6 +16,7 @@ import {
   isHttpUrlReachable,
   stopDaemon,
 } from "./daemonManager";
+import { desktopUpdates } from "./updates";
 import { registerIpcHandlers } from "./ipc";
 import { createAppTray, type TrayController } from "./tray";
 import { attachWindowStateTracker, loadWindowState } from "./windowState";
@@ -401,14 +402,19 @@ if (!gotSingleInstanceLock) {
     configureDaemonPidFile(app.getPath("userData"));
     configureAppMenu();
 
+    const updates = desktopUpdates();
+    const quitWithUpdates = async () => {
+      if (!(await updates.installOnExit())) await quitAndStopDaemon();
+    };
     registerIpcHandlers({
+      update: updates.action,
       notificationIcon: resolveAppIconPath(),
       getDaemonUrl: () => DAEMON_URL,
       getAllowedOrigins,
       getMainWindow: () => mainWindow,
       showMainWindow,
       onAutoStartChanged: () => trayController?.refreshMenu(),
-      onQuitAll: quitAndStopDaemon,
+      onQuitAll: quitWithUpdates,
     });
 
     trayController = createAppTray({
@@ -416,7 +422,7 @@ if (!gotSingleInstanceLock) {
       onShowWindow: showMainWindow,
       onQuitUiOnly: quitUiOnly,
       onQuitAndStopDaemon: () => {
-        void quitAndStopDaemon();
+        void quitWithUpdates();
       },
     });
 

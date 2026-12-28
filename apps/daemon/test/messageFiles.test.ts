@@ -17,6 +17,9 @@ test("remote message downloads enforce authorization and event scope", async t =
     cwd: dir, providerInstanceId: "inst_claude_shared", runtimeMode: "approval-required",
   });
   const db = daemon.store;
+  db.updateThread(id, {status:"running"});
+  assert.equal((await fetch(url + "/api/shutdown?forUpdate=1", {method:"POST"})).status, 409);
+  db.updateThread(id, {status:"stopped"});
   writeFileSync(join(dir, "測 試.txt"), "hello");
   writeFileSync(join(dir, "photo.png"), "image");
   const msg = db.appendEvent(id, "assistant_message", {content:"[報告](測%20試.txt)"});
