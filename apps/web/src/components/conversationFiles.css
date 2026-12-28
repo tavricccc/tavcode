@@ -16,4 +16,3 @@
 .file-preview nav { display:flex; justify-content:center; gap:16px; margin-bottom:12px }
 .file-preview button:disabled { opacity:.4 }
 .file-preview h4 { margin:12px 0; font-weight:600 }
-
