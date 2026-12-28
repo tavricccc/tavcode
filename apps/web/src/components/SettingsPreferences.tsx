@@ -1,3 +1,4 @@
+import { previewEnabled } from "../lib/conversationFiles";
 import { Check, RefreshCw, Trash2, Upload } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { AppSettings, UpdateState } from "@tavcode/shared";
@@ -221,8 +222,6 @@ export const VoiceSection: React.FC = () => {
     </div>
   );
 };
-
-import { previewEnabled } from "../lib/conversationFiles";
 
 function DesktopUpdates() {
   const [state, setState] = useState<UpdateState>();

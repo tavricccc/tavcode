@@ -116,7 +116,6 @@ function fileButton(file: NonNullable<ReturnType<typeof parseFileRef>>) {
 const chatRenderer = new Renderer();
 chatRenderer.html = renderer.html;
 chatRenderer.code = renderer.code;
-chatRenderer.image = renderer.image;
 chatRenderer.link = token => {
   const file = parseFileRef(token.href, token.text);
   return file ? fileButton(file) : renderer.link(token);
@@ -134,21 +133,15 @@ chatRenderer.text = function(token) {
   });
 };
 
-function rendererFor(fileUrl?: string): Renderer {
-  const selected = fileUrl === undefined ? renderer : Object.create(chatRenderer) as Renderer;
-  if (fileUrl !== undefined) {
-    selected.image = token => {
-      const file = parseFileRef(token.href);
-      if (!file?.image) return /^(https?:|data:image\/)/i.test(token.href) ? escapeHtml(token.text) : renderer.image(token);
-      return fileButton(file);
-    };
-  }
-  return selected;
-}
+chatRenderer.image = token => {
+  const file = parseFileRef(token.href);
+  if (file?.image) return fileButton(file);
+  return /^(https?:|data:image\/)/i.test(token.href) ? escapeHtml(token.text) : renderer.image(token);
+};
 
-export function renderMarkdown(source: string, fileUrl?: string): string {
+export function renderMarkdown(source: string, conversation = false): string {
   if (!source) return "";
-  return linkifyThreadIds(markedInstance.parse(source, { async: false, renderer: rendererFor(fileUrl) }) as string);
+  return linkifyThreadIds(markedInstance.parse(source, { async: false, renderer: conversation ? chatRenderer : renderer }) as string);
 }
 
 /** Later text can still extend a list or table, so recent blocks stay open. */
@@ -158,12 +151,12 @@ const openBlocks = 3;
  * Parses a growing message without redoing finished blocks. `head` holds blocks that
  * will not change again; after `commit()` they are left out of later calls.
  */
-export function createStreamParser(fileUrl?: string) {
+export function createStreamParser(conversation = false) {
   let done = "";
   return (source: string) => {
     if (!source.startsWith(done)) source = done;
     const tokens = markedInstance.lexer(source.slice(done.length));
-    const options = { ...markedInstance.defaults, renderer: rendererFor(fileUrl) };
+    const options = { ...markedInstance.defaults, renderer: conversation ? chatRenderer : renderer };
     const html = (part: Token[]) => linkifyThreadIds(markedInstance.parser(part as TokensList, options));
     const closed = tokens.slice(0, Math.max(0, tokens.length - openBlocks));
     const next = done + closed.map(token => token.raw).join("");

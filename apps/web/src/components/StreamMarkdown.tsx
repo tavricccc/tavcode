@@ -5,7 +5,7 @@ import { characterBoundary, stabilizeMarkdown } from "../lib/streamMarkdown";
 
 interface StreamMarkdownProps {
   text: string;
-  fileUrl?: string;
+  conversation?: boolean;
   /** More text is expected. */
   streaming?: boolean;
   /** Survives remounts, e.g. when a reply moves into a work group. */
@@ -36,13 +36,13 @@ class StreamWriter {
   private frozenText = "";
   private tailText = "";
   private births: number[] = [];
-  private parser = createStreamParser("");
+  private parser = createStreamParser(true);
   private dot = document.createElement("span");
   private active = false;
   private settling = false;
   private settledAt = 0;
   private text = "";
-  private fileUrl?: string;
+  private conversation?: boolean;
   private streaming = false;
 
   constructor(private root: HTMLElement, private id: string, skipReveal: boolean) {
@@ -50,14 +50,14 @@ class StreamWriter {
     this.dot.className = "stream-dot";
   }
 
-  update(text: string, fileUrl: string | undefined, streaming: boolean) {
+  update(text: string, conversation: boolean, streaming: boolean) {
     this.text = text.replace(/\r\n?/g, "\n");
-    this.fileUrl = fileUrl;
+    this.conversation = conversation;
     this.streaming = streaming;
     if (!this.active) {
       const pending = this.shown >= 0 && this.shown < this.text.length;
       if (!streaming && !pending) {
-        patchChildren(this.root, toFragment(renderMarkdown(this.text, fileUrl)));
+        patchChildren(this.root, toFragment(renderMarkdown(this.text, conversation)));
         return;
       }
       this.active = true;
@@ -80,7 +80,7 @@ class StreamWriter {
 
   private restart() {
     this.settling = false;
-    this.parser = createStreamParser("");
+    this.parser = createStreamParser(true);
   }
 
   private step = (now: number) => {
@@ -112,7 +112,7 @@ class StreamWriter {
       this.frozenNodes = 0;
     }
     let head = "", tail: string, commit = () => {};
-    if (complete) tail = renderMarkdown(this.text, this.fileUrl);
+    if (complete) tail = renderMarkdown(this.text, this.conversation);
     else {
       const visible = this.text.slice(0, characterBoundary(this.text, Math.floor(this.shown)));
       ({ head, tail, commit } = this.parser(stabilizeMarkdown(visible)));
@@ -156,14 +156,14 @@ class StreamWriter {
 }
 
 export function StreamMarkdown({
-  text, fileUrl, streaming = false, streamId, skipReveal = false, className = "", onClick,
+  text, conversation = false, streaming = false, streamId, skipReveal = false, className = "", onClick,
 }: StreamMarkdownProps) {
   const root = useRef<HTMLDivElement>(null);
   const writer = useRef<StreamWriter | null>(null);
   useLayoutEffect(() => {
     writer.current ??= new StreamWriter(root.current!, streamId, skipReveal);
-    writer.current.update(text, fileUrl, streaming);
-  }, [text, fileUrl, streaming]);
+    writer.current.update(text, conversation, streaming);
+  }, [text, conversation, streaming]);
   useLayoutEffect(() => () => writer.current?.stop(), []);
   return <div ref={root} className={`chat-markdown ${className}`} onClick={onClick} />;
 }

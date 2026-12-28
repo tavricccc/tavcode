@@ -17,4 +17,3 @@ export async function readFile(file: ConversationFile, base = entry(), signal?: 
   }
   return response.blob();
 }
-

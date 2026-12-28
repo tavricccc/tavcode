@@ -33,19 +33,16 @@ export async function download(file: ConversationFile) {
   } catch (err) { report(err); }
 }
 
-export function useFileBlob(file: ConversationFile, limit: number) {
+export function useFileBlob(file: ConversationFile, limit: number, load = true) {
   useAppStore();
   const base = device(file).base;
   const [result, setResult] = useState<{ blob?: Blob; url?: string; error?: string }>({});
   const { threadId, eventId, path, src } = file;
   useEffect(() => {
+    if (!load) return;
     const request = new AbortController();
     let url = "";
     setResult({});
-    if (src?.startsWith("http") && !path.startsWith("data:") && limit === Infinity) {
-      setResult({ url: src });
-      return;
-    }
     readFile({ threadId, eventId, path, src }, base, request.signal, limit).then(blob => {
       if (request.signal.aborted) return;
       url = URL.createObjectURL(blob);
@@ -54,17 +51,30 @@ export function useFileBlob(file: ConversationFile, limit: number) {
       if (!request.signal.aborted) setResult({ error: String(err.message) });
     });
     return () => { request.abort(); if (url) URL.revokeObjectURL(url); };
-  }, [base, threadId, eventId, path, src, limit]);
+  }, [base, threadId, eventId, path, src, limit, load]);
   return result;
 }
 
 function ImageTile({ file }: { file: ConversationFile }) {
-  const { url, error } = useFileBlob(file, file.src?.startsWith("http") ? Infinity : 64 * 1024 * 1024);
+  const tile = useRef<HTMLButtonElement>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        setVisible(true);
+        observer.disconnect();
+      }
+    }, { rootMargin: "600px" });
+    observer.observe(tile.current!);
+    return () => observer.disconnect();
+  }, []);
+  const { url, error } = useFileBlob(file, 64 * 1024 * 1024, visible && !file.src);
+  const src = file.src || url;
   const [broken, setBroken] = useState(false);
-  return <button type="button" data-file={file.path} ref={node => { if (node) galleryFiles.set(node, file); }}
+  return <button type="button" data-file={file.path} ref={node => { tile.current = node; if (node) galleryFiles.set(node, file); }}
     title={file.path} className="image-tile">
     {error || broken ? <span>{fileName(file)} · {error || "無法解碼"}</span> :
-      url ? <img src={url} alt={fileName(file)} loading="lazy" decoding="async" onError={() => setBroken(true)} /> :
+      src ? <img src={src} alt={fileName(file)} loading="lazy" decoding="async" onError={() => setBroken(true)} /> :
       <span>載入圖片…</span>}
   </button>;
 }

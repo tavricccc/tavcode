@@ -1,3 +1,4 @@
+import { fileName, type ConversationFile } from "../lib/conversationFiles";
 import { cacheHistory, cachedHistory, type HistoryPage } from "../lib/recentHistory";
 import { mergeThreadSnapshot, readThreadHistory } from "../lib/threadSnapshot";
 import { mergeEvent } from "../lib/mergeEvent";
@@ -32,8 +33,6 @@ import {
 } from "../lib/theme";
 
 export type SettingsSection = "general" | "appearance" | "voice" | "providers" | "environments" | "processes";
-
-import { fileName, type ConversationFile } from "../lib/conversationFiles";
 
 export type SurfaceTab =
   | { id: "preview"; kind: "preview"; title: string; file: ConversationFile }

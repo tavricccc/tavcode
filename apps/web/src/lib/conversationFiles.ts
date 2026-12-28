@@ -64,7 +64,9 @@ export function turnImages(events: ThreadEvent[]) {
     if (event.kind === "user_message" && event.payload.source !== "subagent") flush(event.id);
     for (const image of eventImages(event)) {
       const key = image.src && !image.named ? image.src : image.path;
-      if (!images.get(key)?.src) images.set(key, image);
+      const existing = images.get(key);
+      if (!existing?.src) images.set(key, image);
+      else if (image.src && existing.src !== image.src) images.set(image.src, image);
     }
   }
   flush("");

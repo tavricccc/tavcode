@@ -401,7 +401,6 @@ const MarkdownMessage: React.FC<{
   onZoomImage?: (src: string, alt: string) => void;
 }> = ({ event, text, createdAt, final, showActions = true, streaming, skipReveal, onZoomImage }) => {
   const [copied, setCopied] = useState(false);
-  const fileUrl = "";
   const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
     const zoomImg = target.closest("[data-zoom-src]") as HTMLElement | null;
@@ -433,7 +432,7 @@ const MarkdownMessage: React.FC<{
     <div data-event-file={showActions ? event.id : undefined} data-timeline-row-kind="assistant" className="group my-1.5">
       <StreamMarkdown
         text={text}
-        fileUrl={fileUrl}
+        conversation
         streaming={streaming}
         streamId={streamIdOf(event)}
         skipReveal={skipReveal}
