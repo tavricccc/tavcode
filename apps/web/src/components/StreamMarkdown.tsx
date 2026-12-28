@@ -14,6 +14,8 @@ interface StreamMarkdownProps {
   skipReveal?: boolean;
   /** Keep a scrollable container pinned to the bottom while active. */
   autoScroll?: boolean;
+  /** Show the trailing pulse dot while text is being written. */
+  showDot?: boolean;
   className?: string;
   onClick?: React.MouseEventHandler<HTMLDivElement>;
 }
@@ -49,16 +51,18 @@ class StreamWriter {
   private text = "";
   private conversation?: boolean;
   private streaming = false;
+  private showDot = false;
 
   constructor(private root: HTMLElement, private id: string, skipReveal: boolean) {
     this.shown = skipReveal ? Infinity : revealed.get(id) ?? -1;
     this.dot.className = "stream-dot";
   }
 
-  update(text: string, conversation: boolean, streaming: boolean) {
+  update(text: string, conversation: boolean, streaming: boolean, showDot: boolean) {
     this.text = text.replace(/\r\n?/g, "\n");
     this.conversation = conversation;
     this.streaming = streaming;
+    this.showDot = showDot;
     if (!this.active) {
       const pending = this.shown >= 0 && this.shown < this.text.length;
       if (!streaming && !pending) {
@@ -147,7 +151,9 @@ class StreamWriter {
     let showDot = false;
     let dotFading = false;
     let dotOpacity = "";
-    if (!caughtUp) {
+    if (!this.showDot) {
+      this.dotGone = true;
+    } else if (!caughtUp) {
       showDot = true;
     } else if (!reduced && !this.dotGone) {
       const fadeStart = complete ? this.settledAt : this.caughtUpAt + dotIdleMs;
@@ -196,7 +202,7 @@ class StreamWriter {
 }
 
 export function StreamMarkdown({
-  text, conversation = false, streaming = false, streamId, skipReveal = false, autoScroll = false, className = "", onClick,
+  text, conversation = false, streaming = false, streamId, skipReveal = false, autoScroll = false, showDot = false, className = "", onClick,
 }: StreamMarkdownProps) {
   const root = useRef<HTMLDivElement>(null);
   const writer = useRef<StreamWriter | null>(null);
@@ -207,8 +213,8 @@ export function StreamMarkdown({
   }, [autoScroll]);
   useLayoutEffect(() => {
     writer.current ??= new StreamWriter(root.current!, streamId, skipReveal);
-    writer.current.update(text, conversation, streaming);
-  }, [text, conversation, streaming]);
+    writer.current.update(text, conversation, streaming, showDot);
+  }, [text, conversation, streaming, showDot]);
   useLayoutEffect(() => {
     const el = root.current;
     if (!el || !autoScroll) return;

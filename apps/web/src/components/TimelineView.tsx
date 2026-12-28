@@ -438,9 +438,10 @@ const MarkdownMessage: React.FC<{
   final?: boolean;
   showActions?: boolean;
   streaming?: boolean;
+  showDot?: boolean;
   skipReveal?: boolean;
   onZoomImage?: (src: string, alt: string) => void;
-}> = ({ event, text, createdAt, final, showActions = true, streaming, skipReveal, onZoomImage }) => {
+}> = ({ event, text, createdAt, final, showActions = true, streaming, showDot = false, skipReveal, onZoomImage }) => {
   const [copied, setCopied] = useState(false);
   const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
@@ -475,6 +476,7 @@ const MarkdownMessage: React.FC<{
         text={text}
         conversation
         streaming={streaming}
+        showDot={showDot}
         streamId={streamIdOf(event)}
         skipReveal={skipReveal}
         onClick={handleClick}
@@ -957,6 +959,7 @@ const Message = React.memo(function Message({
           final={final}
           showActions={e.kind === "assistant_message"}
           streaming={streaming}
+          showDot={!inWorkGroup}
           skipReveal={skipReveal}
           onZoomImage={onZoomImage}
         />
