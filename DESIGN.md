@@ -39,12 +39,13 @@
    - One-click Copy Thread ID (`thr_...`) everywhere + `@thread` autocomplete in composer.
 
 ## REST & WS API Contract (Daemon on `127.0.0.1:4380`)
-- `GET /api/health`
+- `GET /api/health` advertises `supportsIdleShutdown`. The Windows updater checks this before calling the local-only `POST /api/shutdown?forUpdate=1`. Active threads or pending writes return 409. Once shutdown starts, new requests return 503 until the listener closes.
 - `GET /api/bootstrap` -> `BootstrapSnapshot`
 - `GET/POST/PATCH/DELETE /api/instances`, `POST /api/instances/:id/login`
 - `GET /api/runtimes`, `POST /api/runtimes/:driver/check`, `POST /api/runtimes/:driver/update`, `PATCH /api/runtimes/:driver`
 - `GET/POST/PATCH/DELETE /api/threads`, `GET /api/threads/:id/events`, `POST /api/threads/:id/messages`, `POST /api/threads/:id/stop`, `POST /api/threads/:id/approve`
 - `GET /api/threads/:id/diff`, `GET /api/threads/:id/diff/file?path=...`, `GET /api/threads/:id/files?dir=...`, `GET /api/threads/:id/file?path=...`
+- `GET /api/threads/:id/file/raw?path=...` reads workspace files. `GET /api/threads/:id/messages/:eventId/file?path=...` checks the saved event before serving a file. User references must resolve inside the workspace or an upload directory. Assistant links and tool image paths can reference external outputs. Sensitive paths are blocked.
 - `GET /api/usage`, `POST /api/usage/refresh`
 - `GET /api/processes`, `POST /api/processes/:id/kill`, `POST /api/processes/kill-orphans`
 - `GET /api/peers`, `POST /api/peers/pair-code`, `POST /api/peers/link`, `DELETE /api/peers/:id`
@@ -71,4 +72,4 @@
 
 ## Verification
 
-Run `npm run build`, `npm run typecheck` and `npm test` from the repository root. Tests cover both daemon and web logic. The session race tests use local ACP fixtures.
+Run `npm run build`, `npm run typecheck` and `npm test` from the repository root. Tests cover the daemon, web client and desktop shell. Session tests use local ACP fixtures. Desktop tests simulate Electron IPC and updater events without contacting the release service.

@@ -101,7 +101,11 @@ The installed Windows app checks for updates at startup and every six hours by d
 
 ### Conversation files
 
-Click a file for a panel preview or right-click (long-press on mobile) to download or copy its path. Each turn ends with a gallery of expandable images. Disable panel previews in Settings → General. Previews support source and text, Markdown, CSV/TSV, PDF, browser-supported images and media, ZIP listings, Office Open XML text and spreadsheets, and OpenDocument text. Office formatting is approximate. Previews are limited to 64 MiB, with 1 MiB of text or 500 rows by 100 columns per table.
+Click a file for a panel preview or right-click (long-press on mobile) to download or copy its path. Disable panel previews in Settings → General. Source links such as `src/main.ts#L20-L24` scroll to and highlight the selected lines.
+
+Each turn ends with a gallery of images and tool snapshots. Click to zoom or download the image. Use the arrow keys or swipe to switch images. Escape closes the image before the panel.
+
+Previews support source and text, Markdown, static HTML, CSV/TSV, PDF, browser-supported images and media, ZIP listings, Office Open XML text and spreadsheets, and OpenDocument text. HTML previews disable scripts and external resources. Office formatting is approximate. Previews are limited to 64 MiB, with 1 MiB of text or 500 rows by 100 columns per table.
 
 ## Multi-Device & Architecture Docs
 
