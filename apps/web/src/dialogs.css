@@ -111,7 +111,7 @@
   align-items: center;
   gap: 6px;
   height: 34px;
-  padding: 0 14px 0 12px;
+  padding: 0 8px 0 6px;
   border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--surface-overlay);
@@ -160,13 +160,31 @@
   line-height: 1.72;
   color: var(--text);
 }
+.stream .chat-markdown :is(p, ul, ol, blockquote, table, hr, .chat-markdown-codeblock) {
+  margin-block: 0.35em;
+}
+.stream .chat-markdown li {
+  margin-block: 0.15em;
+}
+.stream .chat-markdown :is(h1, h2, h3, h4) {
+  margin-block: 0.65em 0.25em;
+}
+.stream .chat-markdown :is(li > p, li > ul, li > ol) {
+  margin-block: 0.15em;
+}
+.stream .chat-markdown > :first-child {
+  margin-top: 0;
+}
+.stream .chat-markdown > :last-child {
+  margin-bottom: 0;
+}
 .stream .chat-markdown :not(pre) > code {
   border: 0;
   border-radius: 8px;
   padding: 2px 6px;
 }
 .bubble {
-  margin: 26px 0 20px auto;
+  margin: 16px 0 10px auto;
   background: var(--message-surface);
   color: var(--message-foreground);
   border-radius: 24px;

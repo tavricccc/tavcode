@@ -451,7 +451,7 @@ const MarkdownMessage: React.FC<{
   };
 
   return (
-    <div data-timeline-row-kind="assistant" className="group my-3">
+    <div data-timeline-row-kind="assistant" className="group my-1.5">
       <div
         className="chat-markdown"
         onClick={handleClick}
