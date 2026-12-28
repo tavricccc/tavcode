@@ -22,7 +22,7 @@ Close the window whenever you want: `tavcode` runs a lightweight background serv
 - **Notifications that don't spam you**: Turn on Web Push alerts for your phone or desktop when an agent asks a question, needs approval, hits an error, or finishes — or tell it to notify you *only* when your input is needed.
 - **One-tap answers to agent questions**: Structured questions show up as clean selectable cards with an optional note box instead of walls of text.
 - **Safe password & token prompts**: When an agent needs an API key, PIN, or `sudo` password, `tavcode` pops up a masked input box so secrets never get saved in your chat history.
-- **Voice input that understands code**: Hold to speak and let Gemini transcribe your voice while cleaning up filler words and keeping code terms and file paths intact.
+- **Voice input that understands code**: Tap the microphone to record and let Gemini transcribe your voice while cleaning up filler words and keeping code terms and file paths intact. If transcription fails, retry the same recording in the composer. On mobile, Enter adds a line and the send button submits the message.
 - **No leftover zombie dev servers**: Stopping a task cleanly shuts down its whole process tree. Any surviving background servers show up in the **Processes** panel with port, memory usage, and which chat started them — kill orphans in one click.
 
 ### Built for Multi-Agent Workflows

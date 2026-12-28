@@ -3145,6 +3145,12 @@ kbd {
   background: color-mix(in srgb, var(--error) 14%, transparent);
   color: var(--error);
 }
+.voice-btn.is-retry {
+  background: var(--accent-surface);
+  color: var(--accent-surface-foreground);
+  font-size: 12px;
+  white-space: nowrap;
+}
 .voice-btn.is-busy {
   color: var(--accent);
 }

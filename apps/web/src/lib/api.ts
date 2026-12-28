@@ -437,8 +437,9 @@ export const api = {
     }),
 
   // Voice transcription (runs on target computer's daemon using its Gemini REST settings)
-  transcribeVoice: (input: { audioBase64: string; mimeType: string }, baseUrl?: string) =>
+  transcribeVoice: (input: { audioBase64: string; mimeType: string }, baseUrl: string | undefined, signal: AbortSignal) =>
     requestJson<{ text: string }>("/api/voice/transcribe", {
+      signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
       method: "POST",
       body: JSON.stringify(input),
       baseUrl,

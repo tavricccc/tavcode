@@ -18,7 +18,7 @@ import {
   uploadingImage,
 } from "../lib/composerDom";
 import type { RuntimeMode, ThinkingLevel } from "@tavcode/shared";
-import { ArrowUp, Clock3, Mic, Paperclip, Square, X } from "lucide-react";
+import { ArrowUp, Clock3, Mic, Paperclip, RotateCw, Square, X } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { matchCommands, slashCommands, type SlashCommand } from "../lib/slashCommands";
 import { appActions, autoResumeEnabled, getQuotaExhaustedResetAt, useAppStore } from "../store/useAppStore";
@@ -178,7 +178,8 @@ export const Composer: React.FC<ComposerProps> = ({
   hideModelPicker = false,
   disabled = false,
 }) => {
-  const mobile = useIsMobile() && !compact;
+  const mobileInput = useIsMobile();
+  const mobile = mobileInput && !compact;
   const { threads, eventsByThread, newThreadCwd, draftEnvironment, localEnvironment, usage, composerSeed, autoResumeOverride } = useAppStore();
   const targetEnvId = environmentId || draftEnvironment || localEnvironment?.id;
   const quotaResetAt = useMemo(
@@ -239,11 +240,12 @@ export const Composer: React.FC<ComposerProps> = ({
   const lastDomTextRef = useRef<string | null>(null);
 
   // Voice input state (records audio and transcribes on target computer's daemon via Gemini REST)
-  const [voiceState, setVoiceState] = useState<"idle" | "recording" | "transcribing">("idle");
+  const [voiceState, setVoiceState] = useState<"idle" | "recording" | "transcribing" | "failed">("idle");
   const [voiceSeconds, setVoiceSeconds] = useState(0);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const voiceChunksRef = useRef<Blob[]>([]);
+  const recordingRef = useRef<{ audio: Blob; environmentId?: string } | null>(null);
+  const requestRef = useRef<AbortController | null>(null);
   const voiceCancelledRef = useRef(false);
   const requestingMic = useRef(false);
 
@@ -259,6 +261,8 @@ export const Composer: React.FC<ComposerProps> = ({
   useEffect(() => {
     return () => {
       voiceCancelledRef.current = true;
+      requestRef.current?.abort();
+      recordingRef.current = null;
       try {
         recorderRef.current?.stop();
       } catch {
@@ -277,6 +281,45 @@ export const Composer: React.FC<ComposerProps> = ({
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
       setVoiceState("idle");
+    }
+  };
+
+  const transcribeRecording = async () => {
+    const recording = recordingRef.current;
+    if (!recording || requestRef.current) return;
+    const request = new AbortController();
+    requestRef.current = request;
+    setVoiceState("transcribing");
+    try {
+      const { audio, environmentId } = recording;
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(new Error("讀取音訊失敗"));
+        reader.readAsDataURL(audio);
+      });
+      if (request.signal.aborted) return;
+      const transcript = await appActions.transcribeVoice(
+        dataUrl.slice(dataUrl.indexOf(",") + 1), audio.type, environmentId, request.signal,
+      );
+      if (request.signal.aborted) return;
+      if (!transcript.trim()) throw new Error("未辨識到語音內容");
+      recordingRef.current = null;
+      setText(prev => !prev.trimEnd() ? transcript : prev + (/\s$/.test(prev) ? "" : " ") + transcript);
+      setVoiceState("idle");
+      window.requestAnimationFrame(() => {
+        const el = editorRef.current;
+        if (el) {
+          el.focus();
+          setCaretAtEnd(el);
+        }
+      });
+    } catch (err) {
+      if (request.signal.aborted) return;
+      setVoiceState("failed");
+      appActions.toast(err instanceof Error ? err.message : "語音轉寫失敗", "error");
+    } finally {
+      requestRef.current = null;
     }
   };
 
@@ -299,56 +342,22 @@ export const Composer: React.FC<ComposerProps> = ({
       const chosenType = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t));
       const recorder = chosenType ? new MediaRecorder(stream, { mimeType: chosenType }) : new MediaRecorder(stream);
       recorderRef.current = recorder;
-      voiceChunksRef.current = [];
-
+      const chunks: Blob[] = [];
       recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) voiceChunksRef.current.push(ev.data);
+        if (ev.data?.size) chunks.push(ev.data);
       };
-
-      recorder.onstop = async () => {
+      recorder.onstop = () => {
         stream.getTracks().forEach((t) => t.stop());
         streamRef.current = null;
         recorderRef.current = null;
-        const chunks = voiceChunksRef.current;
-        voiceChunksRef.current = [];
-        if (voiceCancelledRef.current || chunks.length === 0) {
+        if (voiceCancelledRef.current || !chunks.length) {
+          if (!voiceCancelledRef.current) appActions.toast("未錄到音訊，請重新錄音", "error");
           setVoiceState("idle");
           return;
         }
-        const mimeType = recorder.mimeType || chosenType || "audio/webm";
-        const blob = new Blob(chunks, { type: mimeType });
-        setVoiceState("transcribing");
-        try {
-          const dataUrl = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(String(reader.result ?? ""));
-            reader.onerror = () => reject(new Error("讀取音訊失敗"));
-            reader.readAsDataURL(blob);
-          });
-          const commaIdx = dataUrl.indexOf(",");
-          const audioBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
-          if (voiceCancelledRef.current) return;
-          const transcript = await appActions.transcribeVoice(audioBase64, mimeType, targetEnvId);
-          if (transcript && !voiceCancelledRef.current) {
-            setText((prev) => {
-              const trimmed = prev.trimEnd();
-              if (!trimmed) return transcript;
-              const sep = /[\n\s]$/.test(prev) ? "" : " ";
-              return `${prev}${sep}${transcript}`;
-            });
-            window.requestAnimationFrame(() => {
-              const el = editorRef.current;
-              if (el) {
-                el.focus();
-                setCaretAtEnd(el);
-              }
-            });
-          }
-        } catch (err) {
-          appActions.toast(err instanceof Error ? err.message : "語音轉寫失敗", "error");
-        } finally {
-          setVoiceState("idle");
-        }
+        const type = recorder.mimeType || chosenType || "audio/webm";
+        recordingRef.current = { audio: new Blob(chunks, { type }), environmentId: targetEnvId };
+        void transcribeRecording();
       };
 
       recorder.start();
@@ -684,7 +693,9 @@ export const Composer: React.FC<ComposerProps> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.nativeEvent.isComposing) return;
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+    // Let the phone keyboard insert a native newline, even with a suggestion menu open.
+    if (mobileInput && e.key === "Enter") return;
     if (matches.length && !e.shiftKey) {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -732,7 +743,7 @@ export const Composer: React.FC<ComposerProps> = ({
       return;
     }
 
-    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+    if (e.key === "Enter") {
       e.preventDefault();
       void handleSubmit();
     }
@@ -796,7 +807,7 @@ export const Composer: React.FC<ComposerProps> = ({
               className="popup absolute bottom-full left-2 right-2 z-40 mb-2 max-h-60 overflow-y-auto"
             >
               <div className="px-2.5 py-1 text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>
-                引用對話（Enter 插入）
+                {mobileInput ? "引用對話" : "引用對話（Enter 插入）"}
               </div>
               {mentionMatches.map((t, idx) => (
                 <div
@@ -867,7 +878,8 @@ export const Composer: React.FC<ComposerProps> = ({
                 ref={editorRef}
                 role="textbox"
                 aria-multiline="true"
-                aria-label={placeholder}
+                aria-label={resolvedPlaceholder}
+                enterKeyHint={mobileInput ? "enter" : undefined}
                 contentEditable={!disabled && !sending}
                 suppressContentEditableWarning
                 data-empty={text || uploading ? undefined : "true"}
@@ -982,7 +994,32 @@ export const Composer: React.FC<ComposerProps> = ({
                   </button>
                 )}
 
-                {voiceState === "recording" ? (
+                {voiceState === "failed" ? (
+                  <div className="voice-rec-group">
+                    <button
+                      type="button"
+                      className="voice-cancel-btn"
+                      title="捨棄錄音"
+                      aria-label="捨棄錄音"
+                      onClick={() => {
+                        recordingRef.current = null;
+                        setVoiceState("idle");
+                      }}
+                    >
+                      <X size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="voice-btn is-retry"
+                      disabled={disabled}
+                      title="使用原錄音重試轉寫"
+                      aria-label="重試語音轉寫"
+                      onClick={() => void transcribeRecording()}
+                    >
+                      <RotateCw size={14} />重試
+                    </button>
+                  </div>
+                ) : voiceState === "recording" ? (
                   <div className="voice-rec-group">
                     <button
                       type="button"

@@ -1775,19 +1775,11 @@ export const appActions = {
     }
   },
 
-  async transcribeVoice(audioBase64: string, mimeType: string, environmentId?: string): Promise<string | null> {
+  async transcribeVoice(audioBase64: string, mimeType: string, environmentId: string | undefined, signal: AbortSignal) {
     const baseUrl = getPeerBaseUrl(environmentId);
-    if (baseUrl === "offline://device") {
-      pushToast("該對話所屬電腦目前離線，無法進行語音轉寫", "error");
-      return null;
-    }
-    try {
-      const res = await api.transcribeVoice({ audioBase64, mimeType }, baseUrl);
-      return res.text;
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : "語音轉寫失敗", "error");
-      return null;
-    }
+    if (baseUrl === "offline://device") throw new Error("該對話所屬電腦目前離線，無法進行語音轉寫");
+    const res = await api.transcribeVoice({ audioBase64, mimeType }, baseUrl, signal);
+    return res.text;
   },
 
   toast: pushToast,
