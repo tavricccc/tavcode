@@ -129,7 +129,10 @@ const MobileThreadsHome: React.FC<{ onOpenThread: (t: Thread) => void }> = ({ on
   return (
     <div className="m-page">
       <header className="m-top">
-        <h1>tavcode</h1>
+        <h1 className="flex items-center gap-2">
+          <img src="/icon.svg" width={26} height={26} alt="" />
+          tavcode
+        </h1>
         <div className="m-top-pill">
           <button type="button" title="切換外觀" onClick={act.toggleAppearance}>
             {resolvedAppearance === "dark" ? <Sun /> : <Moon />}
