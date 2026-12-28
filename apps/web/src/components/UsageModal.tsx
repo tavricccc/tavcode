@@ -2,7 +2,7 @@ import type { ProviderUsageSnapshot, UsageWindow } from "@tavcode/shared";
 import { ArrowLeft, ListFilter, RefreshCw, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { formatResetCountdown } from "../lib/format";
-import { drivers, remainingPercent, usageGroups, windowLabel } from "../lib/usage";
+import { accountLabel, drivers, remainingPercent, usageGroups, windowLabel } from "../lib/usage";
 import { appActions, getDriverLabel, useAppStore } from "../store/useAppStore";
 import { Disclosure } from "./Disclosure";
 import { DriverIcon } from "./ProviderIcons";
@@ -109,7 +109,7 @@ export function UsageModal({ exiting = false, mobile = false, onBack }: {
             {accounts.map((account) => (
               <div className="usage-account" key={JSON.stringify([account.environmentId, account.providerInstanceId])}>
                 <div className="usage-name">
-                  {account.displayName || account.providerInstanceName}
+                  {accountLabel(account, accounts)}
                   {devices.size > 1 && environment === "all" && <small>{account.environmentName}</small>}
                 </div>
                 {account.windows.length ? (

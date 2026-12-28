@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { contextPercent, remainingPercent, usageGroups, windowLabel } from "./src/lib/usage.ts";
+import { accountLabel, contextPercent, remainingPercent, usageGroups, windowLabel } from "./src/lib/usage.ts";
 
 test("usage keeps each device and account's own limits and reset times", () => {
   const usage = [
@@ -15,6 +15,16 @@ test("usage keeps each device and account's own limits and reset times", () => {
   assert.deepEqual(usageGroups(usage, "mac", "codex")[0].accounts, [usage[2]]);
   assert.deepEqual(usageGroups(usage, "pc", "claude"), []);
   assert.deepEqual(groups[0].accounts.flatMap(a => a.windows.map(w => remainingPercent(w.usedPercent))), [75, 61]);
+});
+
+test("only disambiguate matching account labels on the same device", () => {
+  const work = { environmentId: "pc", providerInstanceId: "1", providerInstanceName: "work", displayName: "Codex" };
+  const home = { ...work, providerInstanceId: "2", providerInstanceName: "home" };
+  const remote = { ...work, environmentId: "mac" };
+  assert.equal(accountLabel(work, [work, home, remote]), "Codex · work");
+  assert.equal(accountLabel(home, [work, home, remote]), "Codex · home");
+  assert.equal(accountLabel(remote, [work, home, remote]), "Codex");
+  assert.equal(accountLabel(work, [work, remote]), "Codex");
 });
 
 test("context shows used capacity, quota shows remaining capacity", () => {

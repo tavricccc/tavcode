@@ -13,6 +13,14 @@ export function usageGroups(usage: ProviderUsageSnapshot[], environment: string,
     .filter((group) => group.accounts.length > 0);
 }
 
+export function accountLabel(account: ProviderUsageSnapshot, group: ProviderUsageSnapshot[]) {
+  const name = account.displayName || account.providerInstanceName;
+  const duplicate = group.some((other) =>
+    other.environmentId === account.environmentId && other.providerInstanceId !== account.providerInstanceId &&
+    (other.displayName || other.providerInstanceName) === name);
+  return duplicate && account.providerInstanceName !== name ? `${name} · ${account.providerInstanceName}` : name;
+}
+
 export function remainingPercent(used: number) {
   return Math.max(0, Math.min(100, 100 - used));
 }
