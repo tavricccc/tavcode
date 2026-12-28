@@ -6,6 +6,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import {
   GitService,
+  generateWorktreeSlug,
   isSensitiveRelativePath,
   parseGitNameStatus,
   parseGitNumstat,
@@ -158,6 +159,80 @@ describe("GitService & Usage Parsers", () => {
     const fallback = await git.getDiffSummary(cwd, "0000000000000000000000000000000000000000");
     assert.equal(fallback.added, 3); // b.txt(+1 unstaged) + c.txt(+2 untracked)
     assert.equal(fallback.removed, 0);
+  });
+
+  it("creates word-slug worktrees with env/node_modules hydration and cleans up safely", async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "tavcode-wt-test-"));
+    const worktreesDir = path.join(root, "worktrees");
+    const repoDir = path.join(root, "repo");
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    fs.mkdirSync(repoDir);
+
+    const run = (cwd: string, ...args: string[]) =>
+      execFileSync("git", args, {
+        cwd,
+        windowsHide: true,
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: "Test",
+          GIT_AUTHOR_EMAIL: "test@example.com",
+          GIT_COMMITTER_NAME: "Test",
+          GIT_COMMITTER_EMAIL: "test@example.com",
+        },
+      });
+
+    run(repoDir, "init", "-q");
+    fs.writeFileSync(path.join(repoDir, ".gitignore"), "node_modules/\n.env\n.worktreeinclude\ncustom-cache/\nlocal.cfg\n");
+    fs.writeFileSync(path.join(repoDir, "index.ts"), "export const x = 1;\n");
+    run(repoDir, "add", ".");
+    run(repoDir, "commit", "-q", "-m", "init");
+
+    // Host-only files & dirs to hydrate into worktrees
+    fs.mkdirSync(path.join(repoDir, "node_modules", "pkg"), { recursive: true });
+    fs.writeFileSync(path.join(repoDir, "node_modules", "pkg", "index.js"), "module.exports = 1;\n");
+    fs.writeFileSync(path.join(repoDir, ".env"), "API_KEY=secret\n");
+    fs.mkdirSync(path.join(repoDir, "custom-cache"), { recursive: true });
+    fs.writeFileSync(path.join(repoDir, "custom-cache", "data.txt"), "cached\n");
+    fs.writeFileSync(path.join(repoDir, "local.cfg"), "mode=dev\n");
+    fs.writeFileSync(path.join(repoDir, ".worktreeinclude"), "# extra items\ncustom-cache/\nlocal.cfg\n../escape\n");
+
+    assert.match(generateWorktreeSlug(), /^[a-z]+-[a-z]+$/);
+
+    const git = new GitService();
+    const wt = await git.createWorktree(repoDir, worktreesDir, "thr_fallback");
+    assert.match(wt.branch, /^tavcode\/[a-z]+-[a-z]+$/);
+    assert.equal(path.basename(wt.worktreePath), wt.branch.slice("tavcode/".length));
+
+    // Hydrated files and junctions
+    assert.equal(fs.readFileSync(path.join(wt.worktreePath, ".env"), "utf8"), "API_KEY=secret\n");
+    assert.equal(fs.readFileSync(path.join(wt.worktreePath, "local.cfg"), "utf8"), "mode=dev\n");
+    assert.equal(fs.lstatSync(path.join(wt.worktreePath, "node_modules")).isSymbolicLink(), true);
+    assert.equal(fs.readFileSync(path.join(wt.worktreePath, "node_modules", "pkg", "index.js"), "utf8"), "module.exports = 1;\n");
+    assert.equal(fs.lstatSync(path.join(wt.worktreePath, "custom-cache")).isSymbolicLink(), true);
+
+    // Dirty worktree is NOT removed
+    fs.writeFileSync(path.join(wt.worktreePath, "dirty.txt"), "unsaved\n");
+    const dirtyRes = await git.cleanupWorktree(repoDir, wt.worktreePath, wt.branch);
+    assert.equal(dirtyRes.worktreeRemoved, false);
+    assert.equal(dirtyRes.skippedReason, "dirty");
+    fs.unlinkSync(path.join(wt.worktreePath, "dirty.txt"));
+
+    // Unmerged commit is NOT removed
+    fs.writeFileSync(path.join(wt.worktreePath, "index.ts"), "export const x = 2;\n");
+    run(wt.worktreePath, "add", "index.ts");
+    run(wt.worktreePath, "commit", "-q", "-m", "worktree change");
+    const unmergedRes = await git.cleanupWorktree(repoDir, wt.worktreePath, wt.branch);
+    assert.equal(unmergedRes.worktreeRemoved, false);
+    assert.equal(unmergedRes.skippedReason, "unmerged");
+
+    // Once merged into HEAD, cleanup removes worktree + branch without touching repoDir/node_modules
+    run(repoDir, "merge", "-q", wt.branch);
+    const cleaned = await git.cleanupWorktree(repoDir, wt.worktreePath, wt.branch);
+    assert.equal(cleaned.worktreeRemoved, true);
+    assert.equal(cleaned.branchDeleted, true);
+    assert.equal(fs.existsSync(wt.worktreePath), false);
+    assert.equal(fs.readFileSync(path.join(repoDir, "node_modules", "pkg", "index.js"), "utf8"), "module.exports = 1;\n");
+    assert.equal(fs.readFileSync(path.join(repoDir, "custom-cache", "data.txt"), "utf8"), "cached\n");
   });
 
   it("parses agy usage JSON buckets into session and weekly windows", () => {

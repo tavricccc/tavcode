@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { DiffFileSummary, FileEntry } from "@tavcode/shared";
@@ -144,6 +145,127 @@ export function parseGitNameStatus(output: string): Array<{ path: string; status
     }
   }
   return files;
+}
+
+const DEFAULT_WORKTREE_ENV_FILES = [
+  ".env",
+  ".env.local",
+  ".env.development",
+  ".env.development.local",
+  ".env.test",
+];
+
+const WORKTREE_ADJECTIVES = [
+  "amber", "blue", "bold", "bright", "calm", "clear", "cool", "crisp",
+  "deep", "fair", "fast", "fresh", "gold", "green", "keen", "kind",
+  "light", "mint", "neat", "pale", "pure", "quick", "quiet", "red",
+  "sharp", "silver", "soft", "still", "sweet", "swift", "warm", "wild",
+];
+
+const WORKTREE_NOUNS = [
+  "bay", "bear", "bird", "brook", "cedar", "cloud", "cove", "crane",
+  "deer", "fern", "field", "finch", "flame", "fox", "grove", "hawk",
+  "hill", "lake", "leaf", "maple", "moss", "oak", "owl", "peak",
+  "pine", "pond", "reed", "ridge", "river", "rock", "sage", "wolf",
+];
+
+export function generateWorktreeSlug(): string {
+  const adj = WORKTREE_ADJECTIVES[crypto.randomInt(WORKTREE_ADJECTIVES.length)];
+  const noun = WORKTREE_NOUNS[crypto.randomInt(WORKTREE_NOUNS.length)];
+  return `${adj}-${noun}`;
+}
+
+function resolveInsideRoot(rootDir: string, relPath: string): string | null {
+  const root = path.resolve(rootDir);
+  const resolved = path.resolve(root, relPath);
+  const rel = path.relative(root, resolved);
+  if (!rel || rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) {
+    return null;
+  }
+  return resolved;
+}
+
+function readWorktreeIncludeEntries(repoDir: string): string[] {
+  const file = path.join(repoDir, ".worktreeinclude");
+  if (!fs.existsSync(file)) return [];
+  try {
+    return fs
+      .readFileSync(file, "utf8")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith("#") && !l.startsWith("!"))
+      .map((l) => l.replace(/^\.\//, "").replace(/\/+$/, ""))
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+function hydrateWorktree(repoDir: string, worktreePath: string): void {
+  const linkDir = (rel: string) => {
+    const src = resolveInsideRoot(repoDir, rel);
+    const dst = resolveInsideRoot(worktreePath, rel);
+    if (!src || !dst || fs.existsSync(dst)) return;
+    try {
+      if (!fs.existsSync(src) || !fs.statSync(src).isDirectory()) return;
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.symlinkSync(src, dst, process.platform === "win32" ? "junction" : "dir");
+    } catch {
+      // best effort
+    }
+  };
+
+  const copyFile = (rel: string) => {
+    const src = resolveInsideRoot(repoDir, rel);
+    const dst = resolveInsideRoot(worktreePath, rel);
+    if (!src || !dst || fs.existsSync(dst)) return;
+    try {
+      if (!fs.existsSync(src) || !fs.statSync(src).isFile()) return;
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.copyFileSync(src, dst);
+    } catch {
+      // best effort
+    }
+  };
+
+  for (const rel of readWorktreeIncludeEntries(repoDir)) {
+    const src = resolveInsideRoot(repoDir, rel);
+    if (!src || !fs.existsSync(src)) continue;
+    try {
+      const stat = fs.statSync(src);
+      if (stat.isDirectory()) linkDir(rel);
+      else if (stat.isFile()) copyFile(rel);
+    } catch {
+      // best effort
+    }
+  }
+
+  // Zero-config defaults: junction root node_modules (0 extra disk) and copy root .env* files
+  linkDir("node_modules");
+  for (const envFile of DEFAULT_WORKTREE_ENV_FILES) {
+    copyFile(envFile);
+  }
+}
+
+function unlinkWorktreeSymlinks(repoDir: string, worktreePath: string): void {
+  const candidates = new Set(["node_modules", ...readWorktreeIncludeEntries(repoDir)]);
+  for (const rel of candidates) {
+    const target = resolveInsideRoot(worktreePath, rel);
+    if (!target) continue;
+    try {
+      if (fs.lstatSync(target).isSymbolicLink()) {
+        fs.unlinkSync(target);
+      }
+    } catch {
+      // ignore if missing or already removed
+    }
+  }
+}
+
+export interface WorktreeCleanupResult {
+  worktreeRemoved: boolean;
+  branchDeleted: boolean;
+  skippedReason?: "dirty" | "unmerged" | "missing";
 }
 
 export class GitService {
@@ -424,9 +546,24 @@ export class GitService {
     if (!(await this.isGitRepo(repoDir))) {
       throw new Error(`Directory "${repoDir}" is not a git repository; cannot create worktree`);
     }
-    const branch = `tavcode/${threadId}`;
-    const worktreePath = path.join(worktreesBaseDir, threadId);
     fs.mkdirSync(worktreesBaseDir, { recursive: true });
+
+    let slug = threadId;
+    for (let i = 0; i < 16; i += 1) {
+      const candidate = generateWorktreeSlug();
+      if (fs.existsSync(path.join(worktreesBaseDir, candidate))) continue;
+      const refCheck = await runCommand("git", ["show-ref", "--verify", "--quiet", `refs/heads/tavcode/${candidate}`], {
+        cwd: repoDir,
+        timeoutMs: 5000,
+      });
+      if (refCheck.exitCode !== 0) {
+        slug = candidate;
+        break;
+      }
+    }
+
+    const branch = `tavcode/${slug}`;
+    const worktreePath = path.join(worktreesBaseDir, slug);
     const res = await runCommand("git", ["worktree", "add", "-b", branch, worktreePath, "HEAD"], {
       cwd: repoDir,
       timeoutMs: 30_000,
@@ -434,15 +571,81 @@ export class GitService {
     if (res.exitCode !== 0) {
       throw new Error(`Failed to create git worktree: ${(res.stderr || res.stdout).trim()}`);
     }
+    hydrateWorktree(repoDir, worktreePath);
     return { worktreePath, branch };
   }
 
   async removeWorktree(repoDir: string, worktreePath: string): Promise<boolean> {
     if (!fs.existsSync(worktreePath)) return false;
+    unlinkWorktreeSymlinks(repoDir, worktreePath);
     const res = await runCommand("git", ["worktree", "remove", "--force", worktreePath], {
       cwd: repoDir,
       timeoutMs: 15_000,
     });
     return res.exitCode === 0;
+  }
+
+  async cleanupWorktree(
+    repoDir: string,
+    worktreePath: string,
+    branch?: string | null,
+  ): Promise<WorktreeCleanupResult> {
+    const isManagedBranch = Boolean(branch && branch.startsWith("tavcode/"));
+    const exists = fs.existsSync(worktreePath);
+
+    if (exists) {
+      const status = await runCommand("git", ["status", "--porcelain=v1"], {
+        cwd: worktreePath,
+        timeoutMs: 8000,
+      });
+      if (status.exitCode !== 0 || status.stdout.trim() !== "") {
+        return { worktreeRemoved: false, branchDeleted: false, skippedReason: "dirty" };
+      }
+    }
+
+    if (isManagedBranch) {
+      const merged = await runCommand("git", ["merge-base", "--is-ancestor", branch!, "HEAD"], {
+        cwd: repoDir,
+        timeoutMs: 5000,
+      });
+      if (merged.exitCode !== 0) {
+        return { worktreeRemoved: false, branchDeleted: false, skippedReason: "unmerged" };
+      }
+    }
+
+    let worktreeRemoved = false;
+    if (exists) {
+      unlinkWorktreeSymlinks(repoDir, worktreePath);
+      const rmRes = await runCommand("git", ["worktree", "remove", worktreePath], {
+        cwd: repoDir,
+        timeoutMs: 15_000,
+      });
+      worktreeRemoved = rmRes.exitCode === 0;
+      if (!worktreeRemoved) {
+        // Retry once with --force only because we already verified git status is clean (handles ignored files like copied .env)
+        const forceRes = await runCommand("git", ["worktree", "remove", "--force", worktreePath], {
+          cwd: repoDir,
+          timeoutMs: 15_000,
+        });
+        worktreeRemoved = forceRes.exitCode === 0;
+      }
+    } else {
+      await runCommand("git", ["worktree", "prune"], { cwd: repoDir, timeoutMs: 8000 });
+    }
+
+    let branchDeleted = false;
+    if (isManagedBranch && (worktreeRemoved || !exists)) {
+      const delRes = await runCommand("git", ["branch", "-d", branch!], {
+        cwd: repoDir,
+        timeoutMs: 5000,
+      });
+      branchDeleted = delRes.exitCode === 0;
+    }
+
+    return {
+      worktreeRemoved,
+      branchDeleted,
+      ...(!exists && !branchDeleted ? { skippedReason: "missing" as const } : {}),
+    };
   }
 }

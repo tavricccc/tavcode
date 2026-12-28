@@ -360,6 +360,9 @@ export class SessionManager {
     if (!thread) return false;
     const deleted = this.store.deleteThread(threadId);
     if (deleted) {
+      if (thread.worktreePath) {
+        await this.git.cleanupWorktree(thread.cwd, thread.worktreePath, thread.branch).catch(() => {});
+      }
       this.events.onThreadDeleted?.(threadId);
       if (thread.parentThreadId) {
         const parent = this.store.getThread(thread.parentThreadId);
@@ -1462,8 +1465,27 @@ export class SessionManager {
           message: input.action === "settle" ? "已結案收納此對話" : "已重新開啟此對話",
         });
       }
+      if (input.action === "settle" && updated.worktreePath) {
+        void this.cleanupSettledWorktree(threadId);
+      }
     }
     return updated;
+  }
+
+  private async cleanupSettledWorktree(threadId: string): Promise<void> {
+    await this.mutations.run(threadId, async () => {
+      const current = this.store.getThread(threadId);
+      if (!current?.settled || !current.worktreePath) return;
+      const result = await this.git
+        .cleanupWorktree(current.cwd, current.worktreePath, current.branch)
+        .catch(() => null);
+      if (!result?.worktreeRemoved) return;
+      const cleaned = this.store.updateThread(threadId, {
+        worktreePath: null,
+        ...(result.branchDeleted ? { branch: null } : {}),
+      });
+      if (cleaned) this.events.onThreadUpsert?.(cleaned);
+    });
   }
 
   requestSecret(
