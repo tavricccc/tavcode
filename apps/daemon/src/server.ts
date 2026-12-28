@@ -1,3 +1,4 @@
+import { WebNotifications, validSubscription } from "./webNotifications.js";
 import { mentionsFile } from "./messageFile.js";
 import fs from "node:fs";
 import http from "node:http";
@@ -62,6 +63,7 @@ export interface DaemonServerOptions {
 
 export class DaemonServer {
   public readonly paths: DaemonPaths;
+  private readonly notifications: WebNotifications;
   public readonly store: DaemonStore;
   public readonly instances: InstanceManager;
   public readonly runtimes: RuntimeManager;
@@ -116,6 +118,7 @@ export class DaemonServer {
     ensureDaemonDirs(this.paths);
 
     this.store = new DaemonStore(this.paths.dbPath);
+    this.notifications = new WebNotifications(this.store);
 
     this.instances = new InstanceManager(this.store, this.paths, {
       onInstancesUpdated: (instances) => this.broadcast({ type: "instances_updated", instances }),
@@ -275,6 +278,20 @@ export class DaemonServer {
     // Built-in Orchestration MCP Server
     this.app.post("/mcp", (req, res) => {
       void this.mcp.handleHttpRequest(req, res);
+    });
+
+    this.app.get("/api/push/key", (_req, res) => {
+      res.json({ key: this.notifications.keys().publicKey });
+    });
+    this.app.post("/api/push", (req, res) => {
+      const { subscription, action } = req.body ?? {};
+      if (!validSubscription(subscription) || !["enable", "disable", "check"].includes(action)) {
+        res.status(400).json({error: "無效的推播訂閱"});
+        return;
+      }
+      const { endpoint } = subscription;
+      if (action !== "check") this.notifications.update(endpoint, action === "enable" ? subscription : undefined);
+      res.json({enabled: this.notifications.subscriptions().some(s => s.endpoint === endpoint)});
     });
 
     // Health & Bootstrap
@@ -1054,6 +1071,7 @@ export class DaemonServer {
   }
 
   private broadcast(message: WsServerMessage): void {
+    if (message.type === "thread_upsert") this.notifications.changed(message.thread);
     const payload = JSON.stringify(message);
     for (const client of this.clients) {
       if (client.socket.readyState === WebSocket.OPEN) {
@@ -1063,6 +1081,7 @@ export class DaemonServer {
   }
 
   private broadcastThreadEvent(event: ThreadEvent): void {
+    if (event.kind === "form_request") this.notifications.send(event.threadId, "有問題等你回答");
     let payload: string | undefined;
     for (const client of this.clients) {
       if (client.socket.readyState !== WebSocket.OPEN) continue;

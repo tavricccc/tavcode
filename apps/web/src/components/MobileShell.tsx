@@ -554,7 +554,12 @@ const MobileSettingsStack: React.FC<{
 export const MobileShell: React.FC = () => {
   const { surfaceOpen } = useAppStore();
   const [tab, setTab] = useState<MobileTab>("threads");
-  const [chatOpen, setChatOpen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(() => new URLSearchParams(location.hash.slice(1)).has("thread"));
+  useEffect(() => {
+    const open = () => setChatOpen(true);
+    window.addEventListener("tavcode-open-chat", open);
+    return () => window.removeEventListener("tavcode-open-chat", open);
+  }, []);
   const [settingsPage, setSettingsPage] = useState<SettingsPageId | null>(null);
   const chatPresence = usePresence(chatOpen, 260);
   const closeChat = () => {

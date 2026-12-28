@@ -342,6 +342,7 @@ export const GeneralSection: React.FC = () => {
 
       <h3>通知</h3>
       <div>
+        {!window.tavcodeDesktop && <PushSetting />}
         <RowField label="系統通知">
           <Switch
             checked={settings.notificationsEnabled}
@@ -510,3 +511,39 @@ export const AppearanceSection: React.FC = () => {
     </div>
   );
 };
+
+function PushSetting() {
+  const [enabled, setEnabled] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const supported = "PushManager" in window && "Notification" in window && "serviceWorker" in navigator;
+  useEffect(() => {
+    if (!supported) return;
+    void navigator.serviceWorker.ready.then(async reg => {
+      const sub = await reg.pushManager.getSubscription();
+      if (sub) setEnabled((await api.push(sub, "check")).enabled);
+    }).catch(() => appActions.toast("無法確認推播訂閱", "error"));
+  }, [supported]);
+  async function toggle(on: boolean) {
+    setBusy(true);
+    try {
+      if (on && await Notification.requestPermission() !== "granted") throw Error("請在系統設定允許 Tavcode 通知");
+      const reg = await navigator.serviceWorker.ready;
+      let sub = await reg.pushManager.getSubscription();
+      if (on && !sub) {
+        const { key } = await api.pushKey();
+        sub = await reg.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: key});
+      }
+      if (sub) {
+        setEnabled((await api.push(sub, on ? "enable" : "disable")).enabled);
+        if (!on) await sub.unsubscribe();
+      }
+    } catch (error) {
+      appActions.toast(error instanceof Error ? error.message : "無法更新推播訂閱", "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <RowField label="這台裝置的推播" description={supported ? undefined : "iPhone 請加入主畫面後開啟"}>
+    <Switch checked={enabled} disabled={!supported || busy} onChange={toggle} />
+  </RowField>;
+}

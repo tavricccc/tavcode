@@ -83,3 +83,21 @@ self.addEventListener("fetch", event => {
     event.respondWith(caches.match(event.request).then(cached => cached || fetch(event.request)));
   }
 });
+
+self.addEventListener("push", event => {
+  const { threadId, body } = event.data.json();
+  event.waitUntil(self.registration.showNotification("Tavcode", {
+    body, tag: threadId, data: { threadId }, icon: "/icon-192.png",
+  }));
+});
+
+self.addEventListener("notificationclick", event => {
+  event.notification.close();
+  const { threadId } = event.notification.data;
+  event.waitUntil((async () => {
+    const [client] = await self.clients.matchAll({ type: "window" });
+    if (!client) return self.clients.openWindow("/#thread=" + encodeURIComponent(threadId));
+    client.postMessage({ type: "OPEN_THREAD", threadId });
+    return client.focus();
+  })());
+});

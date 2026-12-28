@@ -40,12 +40,30 @@ export function App() {
   const [phone, setPhone] = useState(innerWidth < 900),
     [hidden, setHidden] = useState(localStorage.hideSidebar === "1");
   useEffect(() => {
-    void act.init();
+    const openThread = (id: string) => {
+      act.selectThread(id);
+      act.setSurfaceOpen(false);
+      window.dispatchEvent(new Event("tavcode-open-chat"));
+    };
+    const onPush = (event: MessageEvent) => {
+      if (event.data?.type === "OPEN_THREAD") openThread(event.data.threadId);
+    };
+    navigator.serviceWorker?.addEventListener("message", onPush);
+    void act.init().then(() => {
+      const id = new URLSearchParams(location.hash.slice(1)).get("thread");
+      if (id) {
+        history.replaceState(null, "", location.pathname + location.search);
+        openThread(id);
+      }
+    });
     for (const k of ["--left", "--right"])
       if (localStorage[k]) document.documentElement.style.setProperty(k, localStorage[k]);
     const resize = () => setPhone(innerWidth < 900);
     window.addEventListener("resize", resize);
-    return () => window.removeEventListener("resize", resize);
+    return () => {
+      navigator.serviceWorker?.removeEventListener("message", onPush);
+      window.removeEventListener("resize", resize);
+    };
   }, []);
   useEffect(() => {
     function key(e: KeyboardEvent) {

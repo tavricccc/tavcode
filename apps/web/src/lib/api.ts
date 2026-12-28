@@ -94,6 +94,9 @@ async function requestJson<T>(
 }
 
 export const api = {
+  pushKey: () => requestJson<{key: string}>("/api/push/key"),
+  push: (subscription: PushSubscription, action: "enable" | "disable" | "check") =>
+    requestJson<{enabled: boolean}>("/api/push", {method: "POST", body: JSON.stringify({subscription, action})}),
   health: (baseUrl?: string) => requestJson<{ ok: boolean; version?: string; environmentId: string }>("/api/health", { baseUrl }),
 
   bootstrap: (baseUrl?: string) => requestJson<BootstrapSnapshot>("/api/bootstrap", { baseUrl }),
