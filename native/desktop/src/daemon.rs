@@ -1,9 +1,9 @@
-//! Daemon discovery, background spawn, health checking, and graceful shutdown.
+//! Native Rust daemon discovery, background spawn, health checking, and graceful shutdown.
 //!
-//! Priority order for locating the daemon binary:
-//! 1. Colocated `tavcode-daemon.exe` next to `tavcode.exe` (native Rust daemon).
-//! 2. `native/daemon/target/release/tavcode-daemon.exe` in repo checkout.
-//! 3. Fallback to legacy Node daemon (`apps/daemon/dist/index.js`) for full compatibility.
+//! Strictly locates native `tavcode-daemon.exe` (never silently falls back to Node):
+//! 1. `TAVCODE_DAEMON_BIN` explicit override if set.
+//! 2. Colocated `tavcode-daemon.exe` next to `tavcode.exe`.
+//! 3. `native/daemon/target/release/tavcode-daemon.exe` in repo checkout.
 
 use crate::api::ApiClient;
 use crate::protocol::{DEFAULT_DAEMON_PORT, DaemonHealthResponse};
@@ -11,6 +11,7 @@ use anyhow::{Result, anyhow};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use url::{Host, Url};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -27,6 +28,9 @@ pub struct DaemonConfig {
     pub base_url: String,
     pub auth_token: Option<String>,
     pub no_spawn: bool,
+    /// True only when the daemon URL is a verified local loopback HTTP endpoint
+    /// (parsed with `url::Url`, never `starts_with` heuristics).
+    pub is_trusted_local_endpoint: bool,
 }
 
 impl DaemonConfig {
@@ -52,18 +56,43 @@ impl DaemonConfig {
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             .unwrap_or(false);
 
+        let is_trusted_local_endpoint = is_verified_loopback_http_url(&base_url);
+
         Self {
             host,
             port,
             base_url,
             auth_token,
             no_spawn,
+            is_trusted_local_endpoint,
         }
     }
 
     pub fn is_local_loopback(&self) -> bool {
-        self.base_url.starts_with("http://127.0.0.1:")
-            || self.base_url.starts_with("http://localhost:")
+        self.is_trusted_local_endpoint
+    }
+}
+
+/// Strictly validates that `raw_url` is an `http://` URL pointing to a loopback host
+/// (`127.0.0.1`, `[::1]`, or `localhost`) with no userinfo or path trickery.
+pub fn is_verified_loopback_http_url(raw_url: &str) -> bool {
+    let Ok(parsed) = Url::parse(raw_url) else {
+        return false;
+    };
+    if parsed.scheme() != "http" {
+        return false;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    if parsed.path() != "/" && !parsed.path().is_empty() {
+        return false;
+    }
+    match parsed.host() {
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        None => false,
     }
 }
 
@@ -79,10 +108,16 @@ pub struct DaemonStartResult {
 
 pub enum DaemonLaunchSpec {
     NativeBinary(PathBuf),
-    NodeDist { entry: PathBuf, cwd: PathBuf },
 }
 
 pub fn resolve_daemon_launch() -> Option<DaemonLaunchSpec> {
+    if let Ok(explicit) = std::env::var("TAVCODE_DAEMON_BIN") {
+        let pb = PathBuf::from(explicit.trim());
+        if pb.is_file() {
+            return Some(DaemonLaunchSpec::NativeBinary(pb));
+        }
+    }
+
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()));
@@ -101,7 +136,7 @@ pub fn resolve_daemon_launch() -> Option<DaemonLaunchSpec> {
         }
     }
 
-    // 2. Repo-relative `native/daemon/target/release/tavcode-daemon.exe` or `apps/daemon/dist/index.js`
+    // 2. Repo-relative `native/daemon/target/release/tavcode-daemon.exe`
     let mut search_roots: Vec<PathBuf> = Vec::new();
     if let Ok(cwd) = std::env::current_dir() {
         search_roots.push(cwd);
@@ -129,34 +164,15 @@ pub fn resolve_daemon_launch() -> Option<DaemonLaunchSpec> {
         }
     }
 
-    for root in &search_roots {
-        let node_dist = root.join("apps").join("daemon").join("dist").join("index.js");
-        if node_dist.is_file() {
-            return Some(DaemonLaunchSpec::NodeDist {
-                cwd: root.join("apps").join("daemon"),
-                entry: node_dist,
-            });
-        }
-    }
-
     None
 }
 
 fn spawn_detached(spec: &DaemonLaunchSpec, cfg: &DaemonConfig) -> Result<u32> {
-    let mut cmd = match spec {
-        DaemonLaunchSpec::NativeBinary(bin) => {
-            let mut c = Command::new(bin);
-            if let Some(parent) = bin.parent() {
-                c.current_dir(parent);
-            }
-            c
-        }
-        DaemonLaunchSpec::NodeDist { entry, cwd } => {
-            let mut c = Command::new("node");
-            c.arg(entry).current_dir(cwd);
-            c
-        }
-    };
+    let DaemonLaunchSpec::NativeBinary(bin) = spec;
+    let mut cmd = Command::new(bin);
+    if let Some(parent) = bin.parent() {
+        cmd.current_dir(parent);
+    }
 
     cmd.env("TAVCODE_DAEMON_HOST", &cfg.host)
         .env("TAVCODE_DAEMON_PORT", cfg.port.to_string())
@@ -210,7 +226,7 @@ pub async fn ensure_daemon_started(
                 pid: None,
                 health: None,
                 error: Some(
-                    "找不到背景服務執行檔（同目錄 tavcode-daemon.exe 或 apps/daemon/dist/index.js）"
+                    "找不到原生背景服務執行檔 tavcode-daemon.exe（請放置於同目錄或建置 native/daemon）"
                         .to_string(),
                 ),
             };
@@ -226,7 +242,7 @@ pub async fn ensure_daemon_started(
                 already_running: false,
                 pid: None,
                 health: None,
-                error: Some(format!("啟動背景服務失敗：{e}")),
+                error: Some(format!("啟動原生背景服務失敗：{e}")),
             };
         }
     };
@@ -285,4 +301,21 @@ pub async fn stop_local_daemon(api: &ApiClient, cfg: &DaemonConfig, for_update: 
 pub fn write_pid_file(user_data_dir: &Path, pid: u32) {
     let _ = std::fs::create_dir_all(user_data_dir);
     let _ = std::fs::write(user_data_dir.join("daemon.pid"), format!("{pid}\n"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_verified_loopback_http_url;
+
+    #[test]
+    fn verifies_loopback_urls_strictly() {
+        assert!(is_verified_loopback_http_url("http://127.0.0.1:4380"));
+        assert!(is_verified_loopback_http_url("http://localhost:4380"));
+        assert!(is_verified_loopback_http_url("http://[::1]:4380"));
+        assert!(!is_verified_loopback_http_url("http://127.0.0.1.evil.com:4380"));
+        assert!(!is_verified_loopback_http_url("http://localhost.evil.com:4380"));
+        assert!(!is_verified_loopback_http_url("https://127.0.0.1:4380"));
+        assert!(!is_verified_loopback_http_url("http://192.168.1.20:4380"));
+        assert!(!is_verified_loopback_http_url("http://127.0.0.1@evil.com:4380"));
+    }
 }

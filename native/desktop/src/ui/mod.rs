@@ -1,0 +1,1481 @@
+pub mod chat;
+pub mod context_card;
+pub mod drawer;
+pub mod modals;
+pub mod quick_look;
+pub mod sidebar;
+
+use crate::api::ApiClient;
+use crate::daemon::{DaemonConfig, ensure_daemon_started, stop_local_daemon, write_pid_file};
+use crate::file_ref::{ParsedFileRef, PreviewCapabilities, RefKind, resolve_within_workspace};
+use crate::protocol::*;
+use crate::system::{
+    TrayAction, TrayController, WindowState, desktop_data_dir, get_auto_start,
+    open_local_file_with_os, open_local_folder_in_explorer, open_web_url, pick_directory,
+    reveal_local_file_in_explorer, save_remote_download, save_window_state, set_auto_start,
+};
+use crate::text_input::{TextInput, TextInputEvent};
+use crate::theme::ThemeTokens;
+use crate::timeline::{TimelineBlock, build_timeline_blocks, merge_thread_event};
+use crate::ws::{WsCommand, WsConnectionState, WsEvent, spawn_daemon_socket};
+use gpui::{
+    App, Context, Entity, FocusHandle, Focusable, KeyBinding, Render, SharedString,
+    UniformListScrollHandle, Window, actions, div, prelude::*, px,
+};
+use serde_json::json;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
+
+actions!(
+    tavcode_app,
+    [
+        NewThread,
+        OpenSettings,
+        CloseOverlay,
+        ToggleSidebar,
+        ToggleContextCard,
+        ToggleDrawer,
+        DrawerFiles,
+        DrawerDiff,
+        DrawerSubagents,
+    ]
+);
+
+pub fn register_app_keybindings(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl-n", NewThread, None),
+        KeyBinding::new("ctrl-,", OpenSettings, None),
+        KeyBinding::new("escape", CloseOverlay, None),
+        KeyBinding::new("ctrl-b", ToggleSidebar, None),
+    ]);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SurfaceTab {
+    Subagents,
+    Diff,
+    Files,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsSection {
+    General,
+    Appearance,
+    Voice,
+    Providers,
+    Devices,
+    Processes,
+}
+
+#[derive(Debug, Clone)]
+pub enum ActiveModal {
+    None,
+    Settings(SettingsSection),
+    Usage,
+}
+
+#[derive(Debug, Clone)]
+pub enum QuickLookBody {
+    Loading,
+    Folder {
+        dir: String,
+        entries: Vec<FileEntry>,
+    },
+    TextFile {
+        content: String,
+        truncated: bool,
+        target_line: Option<u32>,
+        end_line: Option<u32>,
+    },
+    Image {
+        mime_type: String,
+        bytes_len: usize,
+        raw_bytes: Arc<Vec<u8>>,
+        dimensions: Option<(u32, u32)>,
+    },
+    Unsupported {
+        reason: String,
+    },
+    Error(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct QuickLookState {
+    pub request_id: u64,
+    pub thread_id: String,
+    pub thread_env_id: String,
+    pub thread_cwd: String,
+    pub event_id: Option<String>,
+    pub current_path: String,
+    pub display_name: String,
+    pub is_folder: bool,
+    pub history_stack: Vec<String>,
+    pub capabilities: PreviewCapabilities,
+    pub body: QuickLookBody,
+}
+
+#[derive(Debug, Clone)]
+pub struct ToastMessage {
+    pub text: String,
+    pub is_error: bool,
+    pub created: Instant,
+}
+
+pub enum UiSignal {
+    BootstrapLoaded(Box<BootstrapSnapshot>),
+    BootstrapError(String),
+    WsEvent(WsEvent),
+    HistoryLoaded {
+        thread_id: String,
+        events: Vec<ThreadEvent>,
+    },
+    DiffLoaded {
+        thread_id: String,
+        files: Vec<DiffFileSummary>,
+    },
+    DiffFileLoaded {
+        path: String,
+        diff: String,
+    },
+    DrawerFilesLoaded {
+        dir: String,
+        entries: Vec<FileEntry>,
+    },
+    QuickLookLoaded {
+        request_id: u64,
+        thread_id: String,
+        env_id: String,
+        path: String,
+        is_folder: bool,
+        body: QuickLookBody,
+    },
+    ThreadCreated(Box<Thread>),
+    InstanceUpdated(Box<ProviderInstance>),
+    UsageRefreshed(Vec<ProviderUsageSnapshot>),
+    Toast {
+        text: String,
+        is_error: bool,
+    },
+}
+
+pub struct TavcodeApp {
+    pub rt: Arc<tokio::runtime::Runtime>,
+    pub daemon_cfg: DaemonConfig,
+    pub api: ApiClient,
+    pub ws_tx: Option<mpsc::UnboundedSender<WsCommand>>,
+    pub ui_tx: mpsc::UnboundedSender<UiSignal>,
+    pub tray: Option<TrayController>,
+
+    pub focus_handle: FocusHandle,
+    pub theme: ThemeTokens,
+    pub dark_mode: bool,
+    pub theme_id: String,
+
+    // Domain state
+    pub local_environment: Option<EnvironmentPeer>,
+    pub peers: Vec<EnvironmentPeer>,
+    pub settings: AppSettings,
+    pub instances: Vec<ProviderInstance>,
+    pub runtimes: Vec<AcpRuntimeInfo>,
+    pub threads: Vec<Thread>,
+    pub usage: Vec<ProviderUsageSnapshot>,
+    pub processes: Vec<TrackedProcess>,
+
+    // Events & cached timeline blocks
+    pub events_by_thread: HashMap<String, Vec<ThreadEvent>>,
+    pub blocks_cache: HashMap<String, Vec<TimelineBlock>>,
+    pub expanded_work_ids: HashSet<String>,
+
+    // Navigation & layout state
+    pub active_thread_id: Option<String>,
+    pub sidebar_open: bool,
+    pub sidebar_width: f32,
+    pub context_card_open: bool,
+    pub subagents_expanded: bool,
+    pub drawer_open: bool,
+    pub drawer_tab: SurfaceTab,
+    pub drawer_width: f32,
+    pub active_modal: ActiveModal,
+    pub model_picker_open: bool,
+    pub filter_open: bool,
+    pub quick_look: Option<QuickLookState>,
+    pub next_quick_look_req_id: u64,
+
+    // Filter state
+    pub filter_query: String,
+    pub filter_status: String,
+    pub filter_include_subagents: bool,
+    pub filter_show_settled: bool,
+
+    // Drawer data
+    pub diff_files: Vec<DiffFileSummary>,
+    pub selected_diff_path: Option<String>,
+    pub selected_diff_content: String,
+    pub drawer_files_dir: String,
+    pub drawer_files: Vec<FileEntry>,
+
+    // Settings editor state
+    pub selected_provider_id: Option<String>,
+    pub usage_env_filter: String,
+    pub usage_driver_filter: String,
+    pub auto_start_enabled: bool,
+    pub update_state: UpdateState,
+
+    // New thread / composer state
+    pub new_thread_cwd: String,
+    pub new_thread_worktree: bool,
+    pub selected_provider_instance_id: Option<String>,
+    pub selected_model: String,
+    pub selected_thinking: ThinkingLevel,
+    pub selected_runtime_mode: RuntimeMode,
+
+    // Connection & diagnostics
+    pub ws_state: WsConnectionState,
+    pub daemon_error: Option<String>,
+    pub toasts: Vec<ToastMessage>,
+    pub boot_started_at: Instant,
+    pub first_interactive_ms: Option<f64>,
+
+    // Inputs & scroll handles
+    pub search_input: Entity<TextInput>,
+    pub composer_input: Entity<TextInput>,
+    pub sidebar_scroll: UniformListScrollHandle,
+}
+
+impl Focusable for TavcodeApp {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl TavcodeApp {
+    pub fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        rt: Arc<tokio::runtime::Runtime>,
+        daemon_cfg: DaemonConfig,
+        tray: Option<TrayController>,
+        boot_started_at: Instant,
+    ) -> Self {
+        let api = ApiClient::new(daemon_cfg.base_url.clone(), daemon_cfg.auth_token.clone());
+        let (ui_tx, mut ui_rx) = mpsc::unbounded_channel::<UiSignal>();
+
+        let search_input = cx.new(|cx| TextInput::new(cx, "搜尋標題或內容", false));
+        let composer_input =
+            cx.new(|cx| TextInput::new(cx, "輸入訊息，/ 開啟指令，@ 引用對話", true));
+
+        cx.subscribe(&search_input, |this, _, ev: &TextInputEvent, cx| {
+            if let TextInputEvent::Changed(q) = ev {
+                this.filter_query = q.clone();
+                cx.notify();
+            }
+        })
+        .detach();
+
+        cx.subscribe(&composer_input, |this, _, ev: &TextInputEvent, cx| {
+            if let TextInputEvent::Submitted(text) = ev {
+                let trimmed = text.trim().to_string();
+                if !trimmed.is_empty() {
+                    this.send_composer_message(trimmed, cx);
+                }
+            }
+        })
+        .detach();
+
+        // Spawn daemon connection & bootstrap on Tokio
+        let boot_api = api.clone();
+        let boot_cfg = daemon_cfg.clone();
+        let boot_tx = ui_tx.clone();
+        let rt_handle = rt.handle().clone();
+        let (ws_tx, mut ws_rx) =
+            spawn_daemon_socket(&rt_handle, daemon_cfg.base_url.clone(), daemon_cfg.auth_token.clone());
+
+        // Forward WS events into UI channel
+        let ws_forward_tx = ui_tx.clone();
+        rt.spawn(async move {
+            while let Some(ev) = ws_rx.recv().await {
+                if ws_forward_tx.send(UiSignal::WsEvent(ev)).is_err() {
+                    break;
+                }
+            }
+        });
+
+        // Ensure daemon started and fetch initial bootstrap snapshot
+        rt.spawn(async move {
+            let res = ensure_daemon_started(&boot_api, &boot_cfg, Duration::from_secs(12)).await;
+            if let Some(pid) = res.pid {
+                write_pid_file(&desktop_data_dir(), pid);
+            }
+            if res.started || res.already_running {
+                match boot_api.bootstrap(None).await {
+                    Ok(snap) => {
+                        let _ = boot_tx.send(UiSignal::BootstrapLoaded(Box::new(snap)));
+                    }
+                    Err(e) => {
+                        let _ = boot_tx.send(UiSignal::BootstrapError(e.to_string()));
+                    }
+                }
+            } else {
+                let _ = boot_tx.send(UiSignal::BootstrapError(
+                    res.error.unwrap_or_else(|| "無法連上背景服務".to_string()),
+                ));
+            }
+        });
+
+        // Pump UI signals & tray events cleanly on GPUI foreground loop
+        cx.spawn(async move |this, cx| {
+            loop {
+                tokio::time::sleep(Duration::from_millis(16)).await;
+                let mut batch = Vec::new();
+                while let Ok(sig) = ui_rx.try_recv() {
+                    batch.push(sig);
+                }
+                let stop = this
+                    .update(cx, |app, cx| {
+                        let mut changed = false;
+                        for sig in batch {
+                            app.handle_signal(sig, cx);
+                            changed = true;
+                        }
+                        if app.poll_tray(cx) {
+                            changed = true;
+                        }
+                        // Prune expired toasts (> 4s)
+                        let before = app.toasts.len();
+                        app.toasts.retain(|t| t.created.elapsed() < Duration::from_secs(4));
+                        if app.toasts.len() != before {
+                            changed = true;
+                        }
+                        if changed {
+                            cx.notify();
+                        }
+                    })
+                    .is_err();
+                if stop {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        // Optional startup modal via env var for deterministic visual verification
+        let initial_modal = match std::env::var("TAVCODE_OPEN_MODAL").ok().as_deref() {
+            Some("settings") | Some("providers") => ActiveModal::Settings(SettingsSection::Providers),
+            Some("usage") => ActiveModal::Usage,
+            Some("appearance") => ActiveModal::Settings(SettingsSection::Appearance),
+            _ => ActiveModal::None,
+        };
+
+        let cwd = std::env::current_dir()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| ".".to_string());
+
+        let theme = ThemeTokens::builtin("default", false);
+        let app = Self {
+            rt,
+            daemon_cfg,
+            api,
+            ws_tx: Some(ws_tx),
+            ui_tx,
+            tray,
+            focus_handle: cx.focus_handle(),
+            theme,
+            dark_mode: false,
+            theme_id: "default".to_string(),
+            local_environment: None,
+            peers: Vec::new(),
+            settings: AppSettings::default(),
+            instances: Vec::new(),
+            runtimes: Vec::new(),
+            threads: Vec::new(),
+            usage: Vec::new(),
+            processes: Vec::new(),
+            events_by_thread: HashMap::new(),
+            blocks_cache: HashMap::new(),
+            expanded_work_ids: HashSet::new(),
+            active_thread_id: None,
+            sidebar_open: true,
+            sidebar_width: 281.0,
+            context_card_open: true,
+            subagents_expanded: true,
+            drawer_open: false,
+            drawer_tab: SurfaceTab::Diff,
+            drawer_width: 420.0,
+            active_modal: initial_modal,
+            model_picker_open: false,
+            filter_open: false,
+            quick_look: None,
+            next_quick_look_req_id: 1,
+            filter_query: String::new(),
+            filter_status: "all".to_string(),
+            filter_include_subagents: false,
+            filter_show_settled: false,
+            diff_files: Vec::new(),
+            selected_diff_path: None,
+            selected_diff_content: String::new(),
+            drawer_files_dir: String::new(),
+            drawer_files: Vec::new(),
+            selected_provider_id: None,
+            usage_env_filter: "all".to_string(),
+            usage_driver_filter: "all".to_string(),
+            auto_start_enabled: get_auto_start(),
+            update_state: UpdateState {
+                version: crate::APP_VERSION.to_string(),
+                automatic: true,
+                stage: "current".to_string(),
+                next: None,
+                percent: None,
+                message: None,
+            },
+            new_thread_cwd: cwd,
+            new_thread_worktree: false,
+            selected_provider_instance_id: None,
+            selected_model: "claude-sonnet-4-5".to_string(),
+            selected_thinking: ThinkingLevel::Medium,
+            selected_runtime_mode: RuntimeMode::AutoAcceptEdits,
+            ws_state: WsConnectionState::Connecting,
+            daemon_error: None,
+            toasts: Vec::new(),
+            boot_started_at,
+            first_interactive_ms: None,
+            search_input,
+            composer_input,
+            sidebar_scroll: UniformListScrollHandle::new(),
+        };
+
+        // Persist window bounds on close
+        let data_dir = desktop_data_dir();
+        window.on_window_should_close(cx, move |window, _cx| {
+            let bounds = window.bounds();
+            save_window_state(
+                &data_dir,
+                &WindowState {
+                    x: Some(f32::from(bounds.origin.x)),
+                    y: Some(f32::from(bounds.origin.y)),
+                    width: f32::from(bounds.size.width),
+                    height: f32::from(bounds.size.height),
+                    is_maximized: window.is_maximized(),
+                },
+            );
+            true
+        });
+
+        app.sync_input_colors(cx);
+        app
+    }
+
+    pub fn sync_input_colors(&self, cx: &mut Context<Self>) {
+        let mut sel: gpui::Hsla = self.theme.accent.into();
+        sel.a = 0.25;
+        let t = self.theme.text;
+        let p = self.theme.placeholder;
+        let a = self.theme.accent;
+        self.search_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
+        self.composer_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
+    }
+
+    pub fn apply_theme(&mut self, theme_id: &str, dark: bool, cx: &mut Context<Self>) {
+        self.theme_id = theme_id.to_string();
+        self.dark_mode = dark;
+        self.theme = ThemeTokens::builtin(theme_id, dark);
+        self.sync_input_colors(cx);
+        cx.notify();
+    }
+
+    pub fn toast(&mut self, text: impl Into<String>, is_error: bool) {
+        self.toasts.push(ToastMessage {
+            text: text.into(),
+            is_error,
+            created: Instant::now(),
+        });
+    }
+
+    fn poll_tray(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(action) = self.tray.as_ref().and_then(|t| t.poll_action()) else {
+            return false;
+        };
+        match action {
+            TrayAction::ShowWindow => {
+                cx.activate(true);
+            }
+            TrayAction::OpenInBrowser => {
+                let _ = open_web_url(&self.daemon_cfg.base_url);
+            }
+            TrayAction::ToggleAutoStart => {
+                let next = !self.auto_start_enabled;
+                self.auto_start_enabled = set_auto_start(next);
+                if let Some(tray) = &self.tray {
+                    tray.autostart_item.set_checked(self.auto_start_enabled);
+                }
+            }
+            TrayAction::QuitUiOnly => {
+                if let Some(tx) = &self.ws_tx {
+                    let _ = tx.send(WsCommand::Shutdown);
+                }
+                cx.quit();
+            }
+            TrayAction::QuitAndStopDaemon => {
+                let api = self.api.clone();
+                let cfg = self.daemon_cfg.clone();
+                let ui_tx = self.ui_tx.clone();
+                self.rt.spawn(async move {
+                    if let Err(e) = stop_local_daemon(&api, &cfg, false).await {
+                        let _ = ui_tx.send(UiSignal::Toast {
+                            text: e.to_string(),
+                            is_error: true,
+                        });
+                    }
+                });
+                cx.quit();
+            }
+        }
+        true
+    }
+
+    fn handle_signal(&mut self, signal: UiSignal, cx: &mut Context<Self>) {
+        match signal {
+            UiSignal::BootstrapLoaded(snap) => {
+                self.daemon_error = None;
+                // Only treat the connected daemon's environment as truly local when BOTH:
+                // 1) the daemon endpoint is a verified local loopback instance, AND
+                // 2) the daemon itself reports `environment.is_local == true`.
+                if self.daemon_cfg.is_local_loopback() && snap.environment.is_local {
+                    self.local_environment = Some(snap.environment);
+                } else {
+                    self.local_environment = None;
+                }
+                self.peers = snap.peers;
+                self.settings = snap.settings;
+                self.instances = snap.instances;
+                self.runtimes = snap.runtimes;
+                self.threads = snap.threads;
+                self.usage = snap.usage;
+                self.processes = snap.processes;
+
+                let want_dark = self.settings.appearance == "dark";
+                let theme_id = self.settings.active_theme_id.clone();
+                self.apply_theme(&theme_id, want_dark, cx);
+
+                if self.selected_provider_id.is_none() {
+                    self.selected_provider_id = self.instances.first().map(|i| i.id.clone());
+                }
+                if self.selected_provider_instance_id.is_none() {
+                    if let Some(inst) = self.instances.first() {
+                        self.selected_provider_instance_id = Some(inst.id.clone());
+                        if let Some(m) = &inst.default_model {
+                            self.selected_model = m.clone();
+                        }
+                    }
+                }
+
+                // Auto-select first top-level thread if none selected
+                if self.active_thread_id.is_none() {
+                    if let Some(first) = self
+                        .threads
+                        .iter()
+                        .find(|t| t.parent_thread_id.is_none() && !t.settled)
+                        .or_else(|| self.threads.first())
+                    {
+                        let id = first.id.clone();
+                        self.select_thread(id, cx);
+                    }
+                }
+
+                if self.first_interactive_ms.is_none() {
+                    let ms = self.boot_started_at.elapsed().as_secs_f64() * 1000.0;
+                    self.first_interactive_ms = Some(ms);
+                    if let Ok(path) = std::env::var("TAVCODE_BENCH_OUT") {
+                        let _ = std::fs::write(
+                            path,
+                            format!("{{\"interactive_ms\":{ms:.2},\"threads\":{}}}\n", self.threads.len()),
+                        );
+                    }
+                }
+            }
+            UiSignal::BootstrapError(err) => {
+                self.daemon_error = Some(err);
+            }
+            UiSignal::WsEvent(ev) => match ev {
+                WsEvent::State(s) => self.ws_state = s,
+                WsEvent::Message(msg) => self.handle_ws_message(msg),
+            },
+            UiSignal::HistoryLoaded { thread_id, events } => {
+                let running = self
+                    .threads
+                    .iter()
+                    .find(|t| t.id == thread_id)
+                    .map(|t| t.status == ThreadStatus::Running)
+                    .unwrap_or(false);
+                let last_seq = events.iter().map(|e| e.seq).max().unwrap_or(0);
+                let blocks = build_timeline_blocks(&events, running);
+                self.events_by_thread.insert(thread_id.clone(), events);
+                self.blocks_cache.insert(thread_id.clone(), blocks);
+                if let Some(tx) = &self.ws_tx {
+                    let _ = tx.send(WsCommand::SubscribeThread {
+                        thread_id,
+                        after_seq: last_seq,
+                    });
+                }
+            }
+            UiSignal::DiffLoaded { thread_id, files } => {
+                if self.active_thread_id.as_deref() == Some(&thread_id) {
+                    self.diff_files = files;
+                    if let Some(first) = self.diff_files.first() {
+                        let path = first.path.clone();
+                        self.load_diff_file(thread_id, path);
+                    }
+                }
+            }
+            UiSignal::DiffFileLoaded { path, diff } => {
+                self.selected_diff_path = Some(path);
+                self.selected_diff_content = diff;
+            }
+            UiSignal::DrawerFilesLoaded { dir, entries } => {
+                self.drawer_files_dir = dir;
+                self.drawer_files = entries;
+            }
+            UiSignal::QuickLookLoaded {
+                request_id,
+                thread_id,
+                env_id,
+                path,
+                is_folder,
+                body,
+            } => {
+                if let Some(ql) = &mut self.quick_look {
+                    if ql.request_id == request_id
+                        && ql.thread_id == thread_id
+                        && ql.thread_env_id == env_id
+                        && ql.current_path == path
+                    {
+                        ql.is_folder = is_folder;
+                        ql.capabilities = PreviewCapabilities::for_target(
+                            &ql.thread_env_id,
+                            self.local_environment.as_ref().map(|e| e.id.as_str()),
+                            is_folder,
+                        );
+                        ql.body = body;
+                    }
+                }
+            }
+            UiSignal::ThreadCreated(t) => {
+                let id = t.id.clone();
+                self.upsert_thread(*t);
+                self.select_thread(id, cx);
+            }
+            UiSignal::InstanceUpdated(inst) => {
+                if let Some(slot) = self.instances.iter_mut().find(|i| i.id == inst.id) {
+                    *slot = *inst;
+                } else {
+                    self.instances.push(*inst);
+                }
+                self.toast("已儲存供應商設定", false);
+            }
+            UiSignal::UsageRefreshed(u) => {
+                self.usage = u;
+                self.toast("已更新剩餘額度", false);
+            }
+            UiSignal::Toast { text, is_error } => {
+                self.toast(text, is_error);
+            }
+        }
+    }
+
+    fn handle_ws_message(&mut self, msg: WsServerMessage) {
+        match msg {
+            WsServerMessage::ThreadUpsert { thread } => {
+                let tid = thread.id.clone();
+                let running = thread.status == ThreadStatus::Running;
+                self.upsert_thread(thread);
+                if let Some(events) = self.events_by_thread.get(&tid) {
+                    let blocks = build_timeline_blocks(events, running);
+                    self.blocks_cache.insert(tid, blocks);
+                }
+            }
+            WsServerMessage::ThreadDeleted { thread_id } => {
+                self.threads.retain(|t| t.id != thread_id);
+                self.events_by_thread.remove(&thread_id);
+                self.blocks_cache.remove(&thread_id);
+                if self.active_thread_id.as_deref() == Some(&thread_id) {
+                    self.active_thread_id = None;
+                }
+            }
+            WsServerMessage::ThreadEvent { event } => {
+                let tid = event.thread_id.clone();
+                let running = self
+                    .threads
+                    .iter()
+                    .find(|t| t.id == tid)
+                    .map(|t| t.status == ThreadStatus::Running)
+                    .unwrap_or(false);
+                let entry = self.events_by_thread.entry(tid.clone()).or_default();
+                merge_thread_event(entry, event);
+                let blocks = build_timeline_blocks(entry, running);
+                self.blocks_cache.insert(tid, blocks);
+            }
+            WsServerMessage::ThreadResync { thread_id } => {
+                self.fetch_thread_history(thread_id);
+            }
+            WsServerMessage::InstancesUpdated { instances } => self.instances = instances,
+            WsServerMessage::RuntimesUpdated { runtimes } => self.runtimes = runtimes,
+            WsServerMessage::UsageUpdated { usage } => self.usage = usage,
+            WsServerMessage::ProcessesUpdated { processes } => self.processes = processes,
+            WsServerMessage::PeersUpdated { peers } => self.peers = peers,
+            WsServerMessage::SettingsUpdated { settings } => self.settings = settings,
+            WsServerMessage::Hello { .. } | WsServerMessage::Pong => {}
+        }
+    }
+
+    fn upsert_thread(&mut self, thread: Thread) {
+        if let Some(slot) = self.threads.iter_mut().find(|t| t.id == thread.id) {
+            *slot = thread;
+        } else {
+            self.threads.insert(0, thread);
+        }
+    }
+
+    pub fn active_thread(&self) -> Option<&Thread> {
+        let id = self.active_thread_id.as_deref()?;
+        self.threads.iter().find(|t| t.id == id)
+    }
+
+    pub fn base_url_for_env(&self, env_id: &str) -> Option<String> {
+        if self
+            .local_environment
+            .as_ref()
+            .map(|e| e.id == env_id)
+            .unwrap_or(false)
+        {
+            return None; // Use default local daemon URL
+        }
+        self.peers
+            .iter()
+            .find(|p| p.id == env_id)
+            .map(|p| {
+                p.active_url
+                    .clone()
+                    .unwrap_or_else(|| "offline://device".to_string())
+            })
+    }
+
+    pub fn filtered_threads(&self) -> Vec<Thread> {
+        let q = self.filter_query.trim().to_lowercase();
+        let mut out: Vec<Thread> = self
+            .threads
+            .iter()
+            .filter(|t| {
+                if !self.filter_include_subagents && t.parent_thread_id.is_some() {
+                    return false;
+                }
+                if !self.filter_show_settled && t.settled {
+                    return false;
+                }
+                match self.filter_status.as_str() {
+                    "active" if t.status != ThreadStatus::Running => return false,
+                    "waiting"
+                        if !matches!(
+                            t.status,
+                            ThreadStatus::WaitingSubagent | ThreadStatus::NeedsApproval
+                        ) =>
+                    {
+                        return false;
+                    }
+                    "error" if t.status != ThreadStatus::Error => return false,
+                    _ => {}
+                }
+                if !q.is_empty() {
+                    let in_title = t.title.to_lowercase().contains(&q);
+                    let in_proj = t
+                        .project_name
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_lowercase()
+                        .contains(&q);
+                    let in_id = t.id.to_lowercase().contains(&q);
+                    if !in_title && !in_proj && !in_id {
+                        return false;
+                    }
+                }
+                true
+            })
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| b.last_message_at.cmp(&a.last_message_at));
+        out
+    }
+
+    pub fn select_thread(&mut self, thread_id: String, cx: &mut Context<Self>) {
+        if self.active_thread_id.as_deref() == Some(&thread_id) {
+            return;
+        }
+        self.active_thread_id = Some(thread_id.clone());
+        self.model_picker_open = false;
+        if let Some(t) = self.threads.iter().find(|t| t.id == thread_id) {
+            self.selected_provider_instance_id = Some(t.provider_instance_id.clone());
+            self.selected_model = t.model.clone();
+            self.selected_thinking = t.thinking_level;
+            self.selected_runtime_mode = t.runtime_mode;
+        }
+        if !self.events_by_thread.contains_key(&thread_id) {
+            self.fetch_thread_history(thread_id.clone());
+        } else {
+            let last_seq = self
+                .events_by_thread
+                .get(&thread_id)
+                .and_then(|ev| ev.iter().map(|e| e.seq).max())
+                .unwrap_or(0);
+            if let Some(tx) = &self.ws_tx {
+                let _ = tx.send(WsCommand::SubscribeThread {
+                    thread_id: thread_id.clone(),
+                    after_seq: last_seq,
+                });
+            }
+        }
+        if self.drawer_open {
+            self.refresh_drawer_data();
+        }
+        cx.notify();
+    }
+
+    fn fetch_thread_history(&self, thread_id: String) {
+        let api = self.api.clone();
+        let ui_tx = self.ui_tx.clone();
+        let base = self
+            .threads
+            .iter()
+            .find(|t| t.id == thread_id)
+            .and_then(|t| self.base_url_for_env(&t.environment_id));
+        self.rt.spawn(async move {
+            let events = match api.history_page(&thread_id, None, base.as_deref()).await {
+                Ok(page) => page.events,
+                Err(_) => api
+                    .get_thread_events(&thread_id, None, base.as_deref())
+                    .await
+                    .unwrap_or_default(),
+            };
+            let _ = ui_tx.send(UiSignal::HistoryLoaded { thread_id, events });
+        });
+    }
+
+    pub fn send_composer_message(&mut self, content: String, cx: &mut Context<Self>) {
+        self.composer_input.update(cx, |inp, cx| inp.clear(cx));
+        let api = self.api.clone();
+        let ui_tx = self.ui_tx.clone();
+
+        if let Some(thread) = self.active_thread().cloned() {
+            let base = self.base_url_for_env(&thread.environment_id);
+            let input = SendMessageInput {
+                content,
+                expected_selection: Some(ExpectedSelection {
+                    provider_instance_id: thread.provider_instance_id.clone(),
+                    runtime_mode: thread.runtime_mode,
+                    model: thread.model.clone(),
+                    thinking_level: thread.thinking_level,
+                }),
+                attachments: None,
+                model: Some(self.selected_model.clone()),
+                thinking_level: Some(self.selected_thinking),
+                runtime_mode: Some(self.selected_runtime_mode),
+                provider_instance_id: self.selected_provider_instance_id.clone(),
+                mode: None,
+            };
+            let tid = thread.id.clone();
+            self.rt.spawn(async move {
+                if let Err(e) = api.send_message(&tid, &input, base.as_deref()).await {
+                    let _ = ui_tx.send(UiSignal::Toast {
+                        text: format!("傳送失敗：{e}"),
+                        is_error: true,
+                    });
+                }
+            });
+        } else {
+            let Some(inst_id) = self
+                .selected_provider_instance_id
+                .clone()
+                .or_else(|| self.instances.first().map(|i| i.id.clone()))
+            else {
+                self.toast("請先在設定中新增服務供應商", true);
+                return;
+            };
+            let input = CreateThreadInput {
+                environment_id: self.local_environment.as_ref().map(|e| e.id.clone()),
+                project_id: None,
+                parent_thread_id: None,
+                title: None,
+                cwd: self.new_thread_cwd.clone(),
+                isolation: Some(if self.new_thread_worktree {
+                    "worktree".to_string()
+                } else {
+                    "shared".to_string()
+                }),
+                provider_instance_id: inst_id,
+                model: Some(self.selected_model.clone()),
+                thinking_level: Some(self.selected_thinking),
+                runtime_mode: Some(self.selected_runtime_mode),
+                initial_prompt: Some(content),
+                attachments: None,
+            };
+            self.rt.spawn(async move {
+                match api.create_thread(&input, None).await {
+                    Ok(thread) => {
+                        let _ = ui_tx.send(UiSignal::ThreadCreated(Box::new(thread)));
+                    }
+                    Err(e) => {
+                        let _ = ui_tx.send(UiSignal::Toast {
+                            text: format!("建立對話失敗：{e}"),
+                            is_error: true,
+                        });
+                    }
+                }
+            });
+        }
+    }
+
+    pub fn stop_active_thread(&self) {
+        let Some(thread) = self.active_thread().cloned() else {
+            return;
+        };
+        let api = self.api.clone();
+        let ui_tx = self.ui_tx.clone();
+        let base = self.base_url_for_env(&thread.environment_id);
+        self.rt.spawn(async move {
+            if let Err(e) = api.stop_thread(&thread.id, base.as_deref()).await {
+                let _ = ui_tx.send(UiSignal::Toast {
+                    text: format!("停止失敗：{e}"),
+                    is_error: true,
+                });
+            }
+        });
+    }
+
+    pub fn open_surface(&mut self, tab: SurfaceTab, cx: &mut Context<Self>) {
+        self.drawer_open = true;
+        self.drawer_tab = tab;
+        self.refresh_drawer_data();
+        cx.notify();
+    }
+
+    pub fn refresh_drawer_data(&self) {
+        let Some(thread) = self.active_thread().cloned() else {
+            return;
+        };
+        let api = self.api.clone();
+        let ui_tx = self.ui_tx.clone();
+        let base = self.base_url_for_env(&thread.environment_id);
+        match self.drawer_tab {
+            SurfaceTab::Diff => {
+                let tid = thread.id.clone();
+                self.rt.spawn(async move {
+                    if let Ok(files) = api.get_diff(&tid, base.as_deref()).await {
+                        let _ = ui_tx.send(UiSignal::DiffLoaded {
+                            thread_id: tid,
+                            files,
+                        });
+                    }
+                });
+            }
+            SurfaceTab::Files => {
+                let tid = thread.id.clone();
+                let dir = self.drawer_files_dir.clone();
+                self.rt.spawn(async move {
+                    let dir_opt = if dir.is_empty() { None } else { Some(dir.as_str()) };
+                    if let Ok(entries) = api.list_files(&tid, dir_opt, base.as_deref()).await {
+                        let _ = ui_tx.send(UiSignal::DrawerFilesLoaded { dir, entries });
+                    }
+                });
+            }
+            SurfaceTab::Subagents => {}
+        }
+    }
+
+    pub fn load_diff_file(&self, thread_id: String, path: String) {
+        let api = self.api.clone();
+        let ui_tx = self.ui_tx.clone();
+        let base = self
+            .threads
+            .iter()
+            .find(|t| t.id == thread_id)
+            .and_then(|t| self.base_url_for_env(&t.environment_id));
+        self.rt.spawn(async move {
+            if let Ok(res) = api.get_diff_file(&thread_id, &path, base.as_deref()).await {
+                let _ = ui_tx.send(UiSignal::DiffFileLoaded {
+                    path: res.path,
+                    diff: res.diff,
+                });
+            }
+        });
+    }
+
+    /// Open the in-place Quick Look preview for any agent-mentioned folder, file, or image.
+    /// Never opens a blank `file://` page, never auto-executes, and always routes through
+    /// the thread's owning device API!
+    pub fn open_quick_look(
+        &mut self,
+        file_ref: ParsedFileRef,
+        event_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(thread) = self.active_thread().cloned() else {
+            return;
+        };
+        let is_folder = file_ref.kind == RefKind::Folder;
+        let caps = PreviewCapabilities::for_target(
+            &thread.environment_id,
+            self.local_environment.as_ref().map(|e| e.id.as_str()),
+            is_folder,
+        );
+        let cwd = thread.worktree_path.clone().unwrap_or_else(|| thread.cwd.clone());
+        let req_id = self.next_quick_look_req_id;
+        self.next_quick_look_req_id = self.next_quick_look_req_id.wrapping_add(1);
+        self.quick_look = Some(QuickLookState {
+            request_id: req_id,
+            thread_id: thread.id.clone(),
+            thread_env_id: thread.environment_id.clone(),
+            thread_cwd: cwd,
+            event_id: event_id.clone(),
+            current_path: file_ref.path.clone(),
+            display_name: file_ref.name.clone(),
+            is_folder,
+            history_stack: Vec::new(),
+            capabilities: caps,
+            body: QuickLookBody::Loading,
+        });
+        self.load_quick_look_target(
+            req_id,
+            thread.id,
+            thread.environment_id,
+            event_id,
+            file_ref.path,
+            file_ref.kind,
+            file_ref.line,
+            file_ref.end_line,
+        );
+        cx.notify();
+    }
+
+    pub fn navigate_quick_look(&mut self, next_path: String, next_kind: RefKind, cx: &mut Context<Self>) {
+        let req_id = self.next_quick_look_req_id;
+        self.next_quick_look_req_id = self.next_quick_look_req_id.wrapping_add(1);
+        let Some(ql) = &mut self.quick_look else {
+            return;
+        };
+        let prev = ql.current_path.clone();
+        ql.request_id = req_id;
+        ql.history_stack.push(prev);
+        ql.current_path = next_path.clone();
+        ql.display_name = next_path
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(&next_path)
+            .to_string();
+        ql.is_folder = next_kind == RefKind::Folder;
+        ql.body = QuickLookBody::Loading;
+        let tid = ql.thread_id.clone();
+        let env_id = ql.thread_env_id.clone();
+        let eid = ql.event_id.clone();
+        self.load_quick_look_target(req_id, tid, env_id, eid, next_path, next_kind, None, None);
+        cx.notify();
+    }
+
+    pub fn quick_look_go_back(&mut self, cx: &mut Context<Self>) {
+        let req_id = self.next_quick_look_req_id;
+        self.next_quick_look_req_id = self.next_quick_look_req_id.wrapping_add(1);
+        let Some(ql) = &mut self.quick_look else {
+            return;
+        };
+        let Some(prev) = ql.history_stack.pop() else {
+            return;
+        };
+        ql.request_id = req_id;
+        ql.current_path = prev.clone();
+        ql.display_name = prev
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(&prev)
+            .to_string();
+        ql.is_folder = true;
+        ql.body = QuickLookBody::Loading;
+        let tid = ql.thread_id.clone();
+        let env_id = ql.thread_env_id.clone();
+        let eid = ql.event_id.clone();
+        self.load_quick_look_target(req_id, tid, env_id, eid, prev, RefKind::Folder, None, None);
+        cx.notify();
+    }
+
+    fn load_quick_look_target(
+        &self,
+        request_id: u64,
+        thread_id: String,
+        env_id: String,
+        event_id: Option<String>,
+        path: String,
+        kind: RefKind,
+        line: Option<u32>,
+        end_line: Option<u32>,
+    ) {
+        let api = self.api.clone();
+        let ui_tx = self.ui_tx.clone();
+        let base = self.base_url_for_env(&env_id);
+
+        self.rt.spawn(async move {
+            let send_ql = |is_folder: bool, body: QuickLookBody| {
+                let _ = ui_tx.send(UiSignal::QuickLookLoaded {
+                    request_id,
+                    thread_id: thread_id.clone(),
+                    env_id: env_id.clone(),
+                    path: path.clone(),
+                    is_folder,
+                    body,
+                });
+            };
+
+            if base.as_deref() == Some("offline://device") {
+                send_ql(
+                    kind == RefKind::Folder,
+                    QuickLookBody::Error("所屬裝置目前已離線，無法讀取此路徑。".to_string()),
+                );
+                return;
+            }
+
+            if kind == RefKind::Folder {
+                match api.list_files(&thread_id, Some(&path), base.as_deref()).await {
+                    Ok(entries) => {
+                        send_ql(
+                            true,
+                            QuickLookBody::Folder {
+                                dir: path.clone(),
+                                entries,
+                            },
+                        );
+                        return;
+                    }
+                    Err(dir_err) => {
+                        if let Ok(file_res) = api.get_file(&thread_id, &path, base.as_deref()).await {
+                            send_ql(
+                                false,
+                                QuickLookBody::TextFile {
+                                    content: file_res.content,
+                                    truncated: file_res.truncated.unwrap_or(false),
+                                    target_line: line,
+                                    end_line,
+                                },
+                            );
+                            return;
+                        }
+                        send_ql(true, QuickLookBody::Error(format!("無法開啟資料夾：{dir_err}")));
+                        return;
+                    }
+                }
+            }
+
+            if kind == RefKind::Image {
+                match api
+                    .get_file_bytes(&thread_id, event_id.as_deref(), &path, base.as_deref())
+                    .await
+                {
+                    Ok((bytes, mime_type)) => {
+                        let dimensions = image::load_from_memory(&bytes)
+                            .ok()
+                            .map(|img| (img.width(), img.height()));
+                        let len = bytes.len();
+                        send_ql(
+                            false,
+                            QuickLookBody::Image {
+                                mime_type,
+                                bytes_len: len,
+                                raw_bytes: Arc::new(bytes),
+                                dimensions,
+                            },
+                        );
+                    }
+                    Err(e) => {
+                        send_ql(false, QuickLookBody::Error(format!("無法載入圖片：{e}")));
+                    }
+                }
+                return;
+            }
+
+            // Regular file
+            match api.get_file(&thread_id, &path, base.as_deref()).await {
+                Ok(res) => {
+                    let body = if res.binary.unwrap_or(false) {
+                        QuickLookBody::Unsupported {
+                            reason: "此檔案為二進位格式，不支援直接文字預覽。".to_string(),
+                        }
+                    } else {
+                        QuickLookBody::TextFile {
+                            content: res.content,
+                            truncated: res.truncated.unwrap_or(false),
+                            target_line: line,
+                            end_line,
+                        }
+                    };
+                    send_ql(false, body);
+                }
+                Err(file_err) => {
+                    if let Ok(entries) = api.list_files(&thread_id, Some(&path), base.as_deref()).await {
+                        send_ql(
+                            true,
+                            QuickLookBody::Folder {
+                                dir: path.clone(),
+                                entries,
+                            },
+                        );
+                    } else {
+                        send_ql(false, QuickLookBody::Error(format!("無法讀取檔案：{file_err}")));
+                    }
+                }
+            }
+        });
+    }
+
+    pub fn quick_look_local_open(&mut self) {
+        let Some(ql) = &self.quick_look else { return };
+        if !ql.capabilities.can_open_in_os {
+            self.toast("遠端裝置檔案不可直接由本機程式開啟", true);
+            return;
+        }
+        let Some(resolved) = resolve_within_workspace(&ql.thread_cwd, &ql.current_path) else {
+            self.toast("路徑超出安全範圍", true);
+            return;
+        };
+        if let Err(e) = open_local_file_with_os(&resolved.to_string_lossy()) {
+            self.toast(e.to_string(), true);
+        }
+    }
+
+    pub fn quick_look_local_reveal(&mut self) {
+        let Some(ql) = &self.quick_look else { return };
+        if !ql.capabilities.can_reveal_in_explorer {
+            self.toast("遠端裝置檔案不可於本機檔案總管顯示", true);
+            return;
+        }
+        let Some(resolved) = resolve_within_workspace(&ql.thread_cwd, &ql.current_path) else {
+            self.toast("路徑超出安全範圍", true);
+            return;
+        };
+        if let Err(e) = reveal_local_file_in_explorer(&resolved.to_string_lossy()) {
+            self.toast(e.to_string(), true);
+        }
+    }
+
+    pub fn quick_look_local_open_folder(&mut self) {
+        let Some(ql) = &self.quick_look else { return };
+        if !ql.capabilities.can_open_folder_in_explorer {
+            self.toast("遠端裝置資料夾不可於本機檔案總管開啟", true);
+            return;
+        }
+        let Some(resolved) = resolve_within_workspace(&ql.thread_cwd, &ql.current_path) else {
+            self.toast("路徑超出安全範圍", true);
+            return;
+        };
+        if let Err(e) = open_local_folder_in_explorer(&resolved.to_string_lossy()) {
+            self.toast(e.to_string(), true);
+        }
+    }
+
+    pub fn quick_look_remote_download(&mut self) {
+        let Some(ql) = &self.quick_look else { return };
+        if !ql.capabilities.can_download {
+            return;
+        }
+        let tid = ql.thread_id.clone();
+        let eid = ql.event_id.clone();
+        let path = ql.current_path.clone();
+        let name = ql.display_name.clone();
+        let base = self.base_url_for_env(&ql.thread_env_id);
+        let api = self.api.clone();
+        let ui_tx = self.ui_tx.clone();
+        self.rt.spawn(async move {
+            match api.get_file_bytes(&tid, eid.as_deref(), &path, base.as_deref()).await {
+                Ok((bytes, _)) => match save_remote_download(&name, &bytes) {
+                    Ok(Some(saved)) => {
+                        let _ = ui_tx.send(UiSignal::Toast {
+                            text: format!("已下載至 {}", saved.display()),
+                            is_error: false,
+                        });
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        let _ = ui_tx.send(UiSignal::Toast {
+                            text: format!("儲存失敗：{e}"),
+                            is_error: true,
+                        });
+                    }
+                },
+                Err(e) => {
+                    let _ = ui_tx.send(UiSignal::Toast {
+                        text: format!("下載失敗：{e}"),
+                        is_error: true,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn pick_new_thread_folder(&mut self, cx: &mut Context<Self>) {
+        if let Some(dir) = pick_directory() {
+            self.new_thread_cwd = dir;
+            cx.notify();
+        }
+    }
+
+    pub fn persist_appearance(&mut self, appearance: &str, theme_id: &str, cx: &mut Context<Self>) {
+        let dark = appearance == "dark";
+        self.settings.appearance = appearance.to_string();
+        self.settings.active_theme_id = theme_id.to_string();
+        self.apply_theme(theme_id, dark, cx);
+        let api = self.api.clone();
+        let patch = json!({
+            "appearance": appearance,
+            "activeThemeId": theme_id,
+        });
+        self.rt.spawn(async move {
+            let _ = api.patch_settings(&patch, None).await;
+        });
+    }
+
+    pub fn refresh_usage_now(&self) {
+        let api = self.api.clone();
+        let ui_tx = self.ui_tx.clone();
+        self.rt.spawn(async move {
+            match api.refresh_usage(None).await {
+                Ok(u) => {
+                    let _ = ui_tx.send(UiSignal::UsageRefreshed(u));
+                }
+                Err(e) => {
+                    let _ = ui_tx.send(UiSignal::Toast {
+                        text: format!("重新整理用量失敗：{e}"),
+                        is_error: true,
+                    });
+                }
+            }
+        });
+    }
+
+    // Action handlers
+    fn on_new_thread(&mut self, _: &NewThread, _w: &mut Window, cx: &mut Context<Self>) {
+        self.active_thread_id = None;
+        self.active_modal = ActiveModal::None;
+        self.quick_look = None;
+        cx.notify();
+    }
+
+    fn on_open_settings(&mut self, _: &OpenSettings, _w: &mut Window, cx: &mut Context<Self>) {
+        self.active_modal = ActiveModal::Settings(SettingsSection::Providers);
+        cx.notify();
+    }
+
+    fn on_close_overlay(&mut self, _: &CloseOverlay, _w: &mut Window, cx: &mut Context<Self>) {
+        if self.quick_look.is_some() {
+            self.quick_look = None;
+        } else if self.model_picker_open {
+            self.model_picker_open = false;
+        } else if self.filter_open {
+            self.filter_open = false;
+        } else if !matches!(self.active_modal, ActiveModal::None) {
+            self.active_modal = ActiveModal::None;
+        }
+        cx.notify();
+    }
+
+    fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, _w: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_open = !self.sidebar_open;
+        cx.notify();
+    }
+
+    fn on_toggle_context(&mut self, _: &ToggleContextCard, _w: &mut Window, cx: &mut Context<Self>) {
+        self.context_card_open = !self.context_card_open;
+        cx.notify();
+    }
+
+    fn on_toggle_drawer(&mut self, _: &ToggleDrawer, _w: &mut Window, cx: &mut Context<Self>) {
+        self.drawer_open = !self.drawer_open;
+        if self.drawer_open {
+            self.refresh_drawer_data();
+        }
+        cx.notify();
+    }
+}
+
+impl Render for TavcodeApp {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme.clone();
+        let with_side = self.sidebar_open;
+
+        div()
+            .id("tavcode-root")
+            .size_full()
+            .flex()
+            .flex_row()
+            .overflow_hidden()
+            .bg(t.sidebar)
+            .text_color(t.text)
+            .font_family("Microsoft JhengHei UI")
+            .text_size(px(14.0))
+            .track_focus(&self.focus_handle(cx))
+            .on_action(cx.listener(Self::on_new_thread))
+            .on_action(cx.listener(Self::on_open_settings))
+            .on_action(cx.listener(Self::on_close_overlay))
+            .on_action(cx.listener(Self::on_toggle_sidebar))
+            .on_action(cx.listener(Self::on_toggle_context))
+            .on_action(cx.listener(Self::on_toggle_drawer))
+            // 1. Left Sidebar
+            .when(with_side, |el| el.child(sidebar::render_sidebar(self, window, cx)))
+            // 2. Main Conversation Pane (rounded left corners 27px when sidebar is open!)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_row()
+                    .bg(t.canvas)
+                    .when(with_side, |el| {
+                        el.rounded_tl(px(t.radius(27.0)))
+                            .rounded_bl(px(t.radius(27.0)))
+                    })
+                    .overflow_hidden()
+                    .relative()
+                    .child(chat::render_chat_pane(self, window, cx))
+                    // 3. Right Surface Drawer
+                    .when(self.drawer_open, |el| {
+                        el.child(drawer::render_surface_drawer(self, window, cx))
+                    }),
+            )
+            // 4. Settings / Usage Modal Overlay
+            .when(!matches!(self.active_modal, ActiveModal::None), |el| {
+                el.child(modals::render_active_modal(self, window, cx))
+            })
+            // 5. In-Place Quick Look Preview Overlay
+            .when(self.quick_look.is_some(), |el| {
+                el.child(quick_look::render_quick_look(self, window, cx))
+            })
+            // 6. Toast Notifications
+            .when(!self.toasts.is_empty(), |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .bottom(px(14.0))
+                        .right(px(14.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(7.0))
+                        .children(self.toasts.iter().map(|toast| {
+                            div()
+                                .px(px(14.0))
+                                .py(px(9.0))
+                                .rounded(px(t.radius(20.0)))
+                                .bg(t.surface_overlay)
+                                .border_1()
+                                .border_color(if toast.is_error { t.error } else { t.border })
+                                .text_size(px(13.0))
+                                .text_color(if toast.is_error { t.error } else { t.text })
+                                .child(SharedString::from(toast.text.clone()))
+                        })),
+                )
+            })
+    }
+}
