@@ -36,6 +36,15 @@ test("remote message downloads enforce authorization and event scope", async t =
   const prompt = db.appendEvent(id, "user_message", {content:"[image](" + pathToFileURL(upload).href + ")"});
   const req = base + "/messages/" + prompt.id + "/file?path=" + encodeURIComponent(upload.replaceAll("\\", "/"));
   assert.equal(await (await fetch(req, {headers})).text(), "sample");
+  const media = url + "/api/media?path=" + encodeURIComponent(upload);
+  assert.equal((await fetch(media, {headers:remote})).status, 401);
+  const thumbnail = await fetch(media, {headers});
+  assert.match(thumbnail.headers.get("cache-control")!, /no-store/);
+  assert.match(thumbnail.headers.get("content-security-policy")!, /sandbox/);
+  assert.equal(await thumbnail.text(), "sample");
+  writeFileSync(join(dir, ".env.local"), "not for preview");
+  const hidden = db.appendEvent(id, "assistant_message", {content:"[settings](.env.local)"});
+  assert.equal((await fetch(base+"/messages/"+hidden.id+"/file?path=.env.local", {headers})).status, 403);
   const file = base + "/messages/" + msg.id + "/file?path=測%20試.txt";
   assert.equal((await fetch(file, {headers:remote})).status, 401);
   const download = await fetch(file, {headers});

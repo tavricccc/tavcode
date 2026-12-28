@@ -6,6 +6,17 @@ import { delimited, archivePreview } from "./src/lib/documentPreview.ts";
 import { zipSync } from "fflate";
 import { messageFiles, parseFileRef } from "@tavcode/shared";
 import { formatInlineFileToken } from "./src/lib/composerDom.ts";
+import { responseBlob } from "./src/lib/responseBlob.ts";
+
+test("preview limits apply to actual bytes even without a reliable length header", async () => {
+  for (const headers of [{}, {"Content-Length":"1"}, {"Content-Length":"100"}]) {
+    await assert.rejects(responseBlob(new Response("abcd",{headers}),3), /超過預覽上限/);
+  }
+  const blob = await responseBlob(new Response("abcd",{headers:{"Content-Type":"image/png"}}),4);
+  assert.equal(blob.type,"image/png");
+  assert.equal(await blob.text(),"abcd");
+  assert.equal((await responseBlob(new Response("abcd"),Infinity)).size,4);
+});
 
 test("composer file references round-trip punctuation and preserve source locations", () => {
   for (const file of ["C:/報告(新版).png", "C:/docs/a&b.png", "C:/完成 100%.txt", "/tmp/無副檔名"]) {

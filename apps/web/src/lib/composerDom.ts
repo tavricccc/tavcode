@@ -40,8 +40,8 @@ function ensureAnchorAfterChip(chip: HTMLElement): Text {
   return anchor;
 }
 
-/** Resolves a saved file to a URL the browser can show. */
-export type MediaUrl = (path: string) => string;
+/** Resolve saved images without putting credentials in the DOM. */
+export type MediaLoader = (path: string) => Promise<Blob>;
 
 function describeFile(name: string, mimeType = "") {
   const ext = name.includes(".") ? name.split(".").pop()!.toLowerCase() : "";
@@ -57,18 +57,36 @@ function describeFile(name: string, mimeType = "") {
  * Swaps the type badge for the picture once it has decoded. A background image is used
  * because caret measurement clones the editor, and cloned <img> nodes would reload.
  */
-function showThumbnail(chip: HTMLElement, url: string, onReady?: () => void) {
-  const image = new Image();
-  image.onload = () => {
+const uploadingImages = new WeakMap<HTMLElement, Blob>();
+export function uploadingImage(chip: HTMLElement) {
+  return uploadingImages.get(chip);
+}
+
+async function showThumbnail(chip: HTMLElement, source: Promise<Blob> | Blob) {
+  let url = "";
+  try {
+    const image = new Image();
+    url = URL.createObjectURL(await source);
+    image.src = url;
+    await image.decode();
     const mark = chip.querySelector<HTMLElement>(".chip-mark");
-    if (mark) {
-      mark.style.backgroundImage = `url("${url}")`;
-      mark.dataset.loaded = "";
-    }
-    onReady?.();
-  };
-  image.onerror = () => onReady?.();
-  image.src = url;
+    if (!mark) return;
+    const canvas = document.createElement("canvas");
+    const scale = 64 / Math.max(image.naturalWidth, image.naturalHeight, 1);
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+    const context = canvas.getContext("2d");
+    if (!context) return;
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    mark.style.backgroundImage = 'url("' + canvas.toDataURL() + '")';
+    mark.dataset.loaded = "";
+  } catch (error) {
+    // Keep the file badge when the device is offline or decoding fails.
+    chip.title = chip.dataset.file || chip.dataset.name || "無法預覽圖片";
+    console.warn("無法讀取縮圖", error);
+  } finally {
+    if (url) URL.revokeObjectURL(url);
+  }
 }
 
 function buildChip(displayName: string, mimeType = ""): HTMLSpanElement {
@@ -101,11 +119,11 @@ function markSaved(chip: HTMLElement, filePath: string) {
   chip.append(remove);
 }
 
-export function createFileChipElement(filePath: string, label?: string, mediaUrl?: MediaUrl): HTMLSpanElement {
+export function createFileChipElement(filePath: string, label?: string, loadMedia?: MediaLoader): HTMLSpanElement {
   const displayName = label?.trim() || parseFileRef(filePath, label)?.name || filePath.split(/[\\/]/).pop() || "file";
   const chip = buildChip(displayName);
   markSaved(chip, filePath);
-  if (mediaUrl && describeFile(filePath).image) showThumbnail(chip, mediaUrl(filePath));
+  if (loadMedia && describeFile(filePath).image) void showThumbnail(chip, loadMedia(filePath));
   return chip;
 }
 
@@ -113,16 +131,16 @@ export function createUploadingChipElement(
   uploadId: string,
   name: string,
   mimeType: string,
-  previewUrl?: string,
+  previewFile?: File,
 ): HTMLSpanElement {
   const displayName = name.trim() || "file";
   const chip = buildChip(displayName, mimeType);
   chip.dataset.uploadId = uploadId;
   chip.dataset.uploading = "true";
   chip.title = `上傳中：${displayName}`;
-  if (previewUrl) {
-    chip.dataset.previewUrl = previewUrl;
-    showThumbnail(chip, previewUrl);
+  if (previewFile) {
+    uploadingImages.set(chip, previewFile);
+    void showThumbnail(chip, previewFile);
   }
   return chip;
 }
@@ -140,8 +158,6 @@ export function finalizeUploadingChip(
   root: HTMLElement,
   uploadId: string,
   filePath: string,
-  mediaUrl?: MediaUrl,
-  onSettled?: () => void,
 ): boolean {
   const chip = findUploadingChip(root, uploadId);
   if (!chip) return false;
@@ -149,12 +165,7 @@ export function finalizeUploadingChip(
   delete chip.dataset.uploading;
   markSaved(chip, filePath);
   ensureAnchorAfterChip(chip);
-  if (chip.dataset.previewUrl && mediaUrl) {
-    showThumbnail(chip, mediaUrl(filePath), () => {
-      delete chip.dataset.previewUrl;
-      onSettled?.();
-    });
-  } else onSettled?.();
+  uploadingImages.delete(chip);
   return true;
 }
 
@@ -246,7 +257,7 @@ function findInlineFileRefs(value: string): InlineMatch[] {
   return matches;
 }
 
-export function hydrateComposerDom(root: HTMLElement, value: string, mediaUrl?: MediaUrl): void {
+export function hydrateComposerDom(root: HTMLElement, value: string, loadMedia?: MediaLoader): void {
   const frag = document.createDocumentFragment();
   if (value) {
     const matches = findInlineFileRefs(value);
@@ -255,7 +266,7 @@ export function hydrateComposerDom(root: HTMLElement, value: string, mediaUrl?: 
       if (m.start > cursor) {
         appendPlainTextWithBreaks(frag, value.slice(cursor, m.start));
       }
-      frag.appendChild(createFileChipElement(m.filePath, m.label, mediaUrl));
+      frag.appendChild(createFileChipElement(m.filePath, m.label, loadMedia));
       cursor = m.end;
     }
     if (cursor < value.length) {
@@ -416,11 +427,11 @@ export function insertFileChipsAtRange(
   root: HTMLElement,
   savedRange: Range | null,
   items: Array<{ path: string; name?: string }>,
-  mediaUrl?: MediaUrl,
+  loadMedia?: MediaLoader,
 ): void {
   insertElementsAtRange(
     root,
     savedRange,
-    items.map((item) => createFileChipElement(item.path, item.name, mediaUrl)),
+    items.map((item) => createFileChipElement(item.path, item.name, loadMedia)),
   );
 }

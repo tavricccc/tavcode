@@ -6,6 +6,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { pipeline } from "node:stream";
 import { fileURLToPath } from "node:url";
 import cors from "cors";
 import express, { type Request, type Response } from "express";
@@ -29,7 +30,7 @@ import { SessionManager } from "./acp/sessionManager.js";
 import { clientGrant, createAuthMiddleware, isAuthorizedRequest, isDirectLocalRequest, SESSION_COOKIE_NAME } from "./auth/middleware.js";
 import { DaemonStore } from "./db/store.js";
 import { identifyProject } from "./git/project.js";
-import { GitService, resolveSafePath } from "./git/service.js";
+import { GitService, isSensitiveRelativePath, resolveSafePath } from "./git/service.js";
 import { InstanceManager } from "./instances/manager.js";
 import { McpServer } from "./mcp/server.js";
 import { getImageMimeType, normalizeLocalFilePath } from "./mcp/htmlPreview.js";
@@ -44,6 +45,28 @@ import { UsageProbeService } from "./usage/probes.js";
 import { mimeTypeForPath, readLocalClipboardFiles } from "./util/clipboardFiles.js";
 
 const VALID_DRIVERS = new Set<DriverKind>(["claude", "codex", "antigravity"]);
+
+async function sendLocalFile(file: string, res: Response) {
+  const target = await fs.promises.realpath(file).catch(() => null);
+  if (!target) return void res.sendStatus(404);
+  if (isSensitiveRelativePath(file) || isSensitiveRelativePath(target)) return void res.sendStatus(403);
+  const stat = await fs.promises.stat(target).catch(() => null);
+  if (!stat?.isFile()) return void res.sendStatus(404);
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+  res.setHeader("Cache-Control", "private, no-store");
+  const mime = getImageMimeType(file);
+  if (mime) res.type(mime);
+  else res.attachment(path.basename(file)).type("application/octet-stream");
+  res.setHeader("Content-Length", stat.size);
+  if (res.req.method === "HEAD" || !stat.size) return void res.end();
+  // Stop reading on disconnect and never stream beyond the advertised size.
+  pipeline(fs.createReadStream(target, { end: stat.size - 1 }), res, error => {
+    if (error && error.code !== "ERR_STREAM_PREMATURE_CLOSE" && error.code !== "ECONNRESET") {
+      console.warn("檔案傳輸失敗", error.code);
+    }
+  });
+}
 
 function isDriverKind(value: string): value is DriverKind {
   return VALID_DRIVERS.has(value as DriverKind);
@@ -1055,23 +1078,11 @@ export class DaemonServer {
           return void res.sendStatus(event ? 403 : 404);
         }
       }
-      const stat = await fs.promises.stat(file).catch(() => null);
-      if (!stat?.isFile()) {
-        res.sendStatus(404);
-        return;
-      }
-      res.setHeader("X-Content-Type-Options", "nosniff");
-      res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox");
-      res.setHeader("Cache-Control", "private, no-store");
-      const mime = getImageMimeType(file);
-      if (mime) res.type(mime);
-      else res.attachment(path.basename(file)).type("application/octet-stream");
-      res.setHeader("Content-Length", stat.size);
-      fs.createReadStream(file).on("error", () => res.destroy()).pipe(res);
+      await sendLocalFile(file, res);
     });
 
     // Local media endpoint for inline conversation images
-    this.app.get("/api/media", (req, res) => {
+    this.app.get("/api/media", async (req, res) => {
       const rawPath = String(req.query.path ?? "");
       const localPath = normalizeLocalFilePath(rawPath);
       if (!localPath) {
@@ -1083,14 +1094,7 @@ export class DaemonServer {
         res.status(403).json({ error: "Only image files are supported" });
         return;
       }
-      if (!fs.existsSync(localPath) || !fs.statSync(localPath).isFile()) {
-        res.status(404).json({ error: "Image not found" });
-        return;
-      }
-      res.setHeader("Content-Type", mime);
-      res.setHeader("X-Content-Type-Options", "nosniff");
-      res.setHeader("Cache-Control", "no-cache");
-      fs.createReadStream(localPath).pipe(res);
+      await sendLocalFile(localPath, res);
     });
 
     // Themes

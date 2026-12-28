@@ -1,6 +1,7 @@
 import { useIsMobile } from "../lib/useIsMobile";
 import { useImagePreview } from "./useImagePreview";
 import { api } from "../lib/api";
+import { readMedia } from "../lib/readFile";
 import { entry } from "../lib/connections";
 import {
   createUploadingChipElement,
@@ -14,6 +15,7 @@ import {
   setCaretAtEnd,
   setCaretTextOffset,
   updateUploadingChipProgress,
+  uploadingImage,
 } from "../lib/composerDom";
 import type { RuntimeMode, ThinkingLevel } from "@tavcode/shared";
 import { ArrowUp, Clock3, Mic, Paperclip, Square, X } from "lucide-react";
@@ -205,7 +207,7 @@ export const Composer: React.FC<ComposerProps> = ({
     if (text) localStorage.setItem(draftKey, text);
     else localStorage.removeItem(draftKey);
   }, [text, draftKey]);
-  const { openZoom, preview } = useImagePreview();
+  const { openZoom, openGallery, preview } = useImagePreview();
   const [attachments, setAttachments] = useState<ComposerAttachment[]>(() => loadDraftAttachments(draftId));
   useEffect(() => {
     saveDraftAttachments(draftId, attachments);
@@ -385,7 +387,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const editorRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const targetBaseUrl = appActions.getPeerBaseUrl(targetEnvId);
-  const mediaUrl = (path: string) => api.getMediaUrl(path, targetBaseUrl);
+  const loadMedia = (path: string) => readMedia(path, targetBaseUrl);
   const isTargetLocal = !targetEnvId || targetEnvId === localEnvironment?.id;
 
   const mentionMatches = useMemo(() => {
@@ -408,7 +410,7 @@ export const Composer: React.FC<ComposerProps> = ({
     const el = editorRef.current;
     if (!el) return;
     if (lastDomTextRef.current === text) return;
-    hydrateComposerDom(el, text, mediaUrl);
+    hydrateComposerDom(el, text, loadMedia);
     lastDomTextRef.current = text;
   }, [text, draftId]);
 
@@ -471,7 +473,7 @@ export const Composer: React.FC<ComposerProps> = ({
     const el = editorRef.current;
     if (!el || items.length === 0) return;
     el.focus();
-    insertFileChipsAtRange(el, dropRange ?? savedRangeRef.current, items, mediaUrl);
+    insertFileChipsAtRange(el, dropRange ?? savedRangeRef.current, items, loadMedia);
     syncFromDom();
   };
 
@@ -483,7 +485,6 @@ export const Composer: React.FC<ComposerProps> = ({
       file: File;
       name: string;
       mimeType: string;
-      previewUrl?: string;
     }> = [];
     const existingNames = new Set<string>();
     const oversized: string[] = [];
@@ -494,9 +495,8 @@ export const Composer: React.FC<ComposerProps> = ({
       }
       const name = normalizeFileName(file, existingNames);
       const mimeType = file.type || "application/octet-stream";
-      const previewUrl = mimeType.startsWith("image/") ? URL.createObjectURL(file) : undefined;
       const id = `up_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      validFiles.push({ id, file, name, mimeType, previewUrl });
+      validFiles.push({ id, file, name, mimeType });
     }
     if (oversized.length > 0) {
       appActions.toast(`檔案超過 100 MB 上限：${oversized.join("、")}`, "error");
@@ -506,7 +506,7 @@ export const Composer: React.FC<ComposerProps> = ({
     // Insert preview chips immediately at caret with live % progress
     el.focus();
     const chipEls = validFiles.map((item) =>
-      createUploadingChipElement(item.id, item.name, item.mimeType, item.previewUrl),
+      createUploadingChipElement(item.id, item.name, item.mimeType, item.mimeType.startsWith("image/") ? item.file : undefined),
     );
     insertElementsAtRange(el, dropRange ?? savedRangeRef.current, chipEls);
     saveSelectionRange();
@@ -514,9 +514,6 @@ export const Composer: React.FC<ComposerProps> = ({
 
     await Promise.all(
       validFiles.map(async (item) => {
-        const releasePreview = () => {
-          if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
-        };
         try {
           const res = await api.uploadTempFile(
             item.file,
@@ -530,10 +527,8 @@ export const Composer: React.FC<ComposerProps> = ({
           );
           const saved = res.files[0];
           const cur = editorRef.current;
-          if (cur && saved && finalizeUploadingChip(cur, item.id, saved.path, mediaUrl, releasePreview)) syncFromDom();
-          else releasePreview();
+          if (cur && saved && finalizeUploadingChip(cur, item.id, saved.path)) syncFromDom();
         } catch (err) {
-          releasePreview();
           const cur = editorRef.current;
           if (cur) {
             removeUploadingChip(cur, item.id);
@@ -907,19 +902,16 @@ export const Composer: React.FC<ComposerProps> = ({
                     return;
                   }
                   const chip = (e.target as HTMLElement).closest<HTMLElement>("[data-file], [data-upload-id]");
-                  if (chip?.dataset.previewUrl && chip.dataset.kind === "image") {
-                    openZoom(chip.dataset.previewUrl, chip.dataset.name || "image");
+                  if (chip?.dataset.kind === "image") {
+                    const local = uploadingImage(chip);
+                    const path = chip.dataset.file;
+                    if (local || path) openGallery([{
+                      alt: chip.dataset.name || "image",
+                      src: signal => local ? Promise.resolve(local) : readMedia(path!, targetBaseUrl, signal),
+                    }], 0);
                     return;
                   }
-                  if (chip?.dataset.file) {
-                    if (chip.dataset.kind === "image") {
-                      openZoom(
-                        mediaUrl(chip.dataset.file),
-                        chip.dataset.name || chip.dataset.file.split(/[\\/]/).pop() || "image",
-                      );
-                    }
-                    return;
-                  }
+                  if (chip?.dataset.file) return;
                   saveSelectionRange();
                   const el = editorRef.current;
                   if (el) detectMention(text, getCaretTextOffset(el));

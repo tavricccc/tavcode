@@ -428,11 +428,6 @@ export const api = {
     const qs = dir ? `?dir=${encodeURIComponent(dir)}` : "";
     return requestJson<BrowseDirResponse>(`/api/fs/browse${qs}`, { baseUrl });
   },
-  getMediaUrl: (absPath: string, baseUrl?: string) => {
-    const base = baseUrl ?? getBaseUrl();
-    const token = authFor(base);
-    return `${base}/api/media?path=${encodeURIComponent(absPath)}${token ? `&token=${encodeURIComponent(token)}` : ""}`;
-  },
 
   // Themes
   listThemes: async (): Promise<StoredTheme[]> => {
