@@ -6,10 +6,13 @@ import { readFile } from "../lib/readFile";
 import { fileName, previewEnabled, type ConversationFile } from "../lib/conversationFiles";
 import { copyText, isImagePath } from "../lib/format";
 import { parseFileRef } from "@tavcode/shared";
+import type { OpenGallery } from "./useImagePreview";
 import "./conversationFiles.css";
 
-type Zoom = (src: string, alt: string) => void;
 const galleryFiles = new WeakMap<Element, ConversationFile>();
+const galleryGroups = new WeakMap<ConversationFile, ConversationFile[]>();
+const loadedImages = new WeakMap<ConversationFile, Blob>();
+const previewLimit = 64 * 1024 * 1024;
 const report = (err: unknown) => appActions.toast(err instanceof Error ? err.message : "檔案讀取失敗", "error");
 
 function device(file: ConversationFile) {
@@ -22,7 +25,7 @@ function device(file: ConversationFile) {
 
 export async function download(file: ConversationFile) {
   try {
-    const blob = await readFile(file, device(file).base);
+    const blob = loadedImages.get(file) ?? await readFile(file, device(file).base);
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
     link.download = fileName(file);
@@ -55,7 +58,7 @@ export function useFileBlob(file: ConversationFile, limit: number, load = true) 
   return result;
 }
 
-function ImageTile({ file }: { file: ConversationFile }) {
+function ImageTile({ file, group }: { file: ConversationFile; group: ConversationFile[] }) {
   const tile = useRef<HTMLButtonElement>(null);
   const [visible, setVisible] = useState(false);
   useEffect(() => {
@@ -68,7 +71,12 @@ function ImageTile({ file }: { file: ConversationFile }) {
     observer.observe(tile.current!);
     return () => observer.disconnect();
   }, []);
-  const { url, error } = useFileBlob(file, 64 * 1024 * 1024, visible && !file.src);
+  const { url, blob, error } = useFileBlob(file, previewLimit, visible && !file.src);
+  useEffect(() => {
+    galleryGroups.set(file, group);
+    if (blob) loadedImages.set(file, blob);
+    return () => { galleryGroups.delete(file); loadedImages.delete(file); };
+  }, [file, group, blob]);
   const src = file.src || url;
   const [broken, setBroken] = useState(false);
   return <button type="button" data-file={file.path} ref={node => { tile.current = node; if (node) galleryFiles.set(node, file); }}
@@ -81,7 +89,7 @@ function ImageTile({ file }: { file: ConversationFile }) {
 
 export function FileGallery({ images }: { images: ConversationFile[] }) {
   return <div className="turn-gallery">{images.map((file, i) =>
-    <ImageTile key={file.eventId + ":" + file.path + i} file={file} />)}</div>;
+    <ImageTile key={file.eventId + ":" + file.path + i} file={file} group={images} />)}</div>;
 }
 
 function targetFile(target: EventTarget, threadId: string, tree: boolean) {
@@ -94,7 +102,7 @@ function targetFile(target: EventTarget, threadId: string, tree: boolean) {
   if (tree || eventId) return { threadId, eventId, path: node.dataset.file };
 }
 
-export function useFileMenu(threadId: string, zoom: Zoom, tree = false) {
+export function useFileMenu(threadId: string, zoom: OpenGallery, tree = false) {
   const [at, setAt] = useState<{file: ConversationFile; x: number; y: number}>();
   const press = useRef<{ timer: number; x: number; y: number } | null>(null);
   const suppress = useRef(0);
@@ -104,16 +112,27 @@ export function useFileMenu(threadId: string, zoom: Zoom, tree = false) {
   };
   useEffect(() => {
     setAt(undefined);
-    const escape = (e: KeyboardEvent) => { if (e.key === "Escape") setAt(undefined); };
-    window.addEventListener("keydown", escape);
-    return () => { cancel(); window.removeEventListener("keydown", escape); };
+    return cancel;
   }, [threadId]);
+  useEffect(() => {
+    if (!at) return;
+    const escape = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      setAt(undefined);
+    };
+    window.addEventListener("keydown", escape, true);
+    return () => window.removeEventListener("keydown", escape, true);
+  }, [at]);
   const image = (file: ConversationFile) => file.src || parseFileRef(file.path)?.image || isImagePath(file.path);
   const open = async (file: ConversationFile) => {
     if (image(file)) {
-      if (file.src) return zoom(file.src, fileName(file));
-      const blob = await readFile(file, device(file).base);
-      zoom(URL.createObjectURL(blob), fileName(file));
+      const group = galleryGroups.get(file) ?? [file];
+      zoom(group.map(item => ({
+        alt: fileName(item),
+        src: item.src || (async signal => loadedImages.get(item) ?? readFile(item, device(item).base, signal, previewLimit)),
+      })), group.indexOf(file));
     } else if (previewEnabled()) appActions.openPreview(file);
     else {
       const { reveal } = device(file);

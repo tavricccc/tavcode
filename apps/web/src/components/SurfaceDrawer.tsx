@@ -373,8 +373,8 @@ const FilesSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
   const baseUrl = appActions.getPeerBaseUrl(thread.environmentId);
   const [tree, setTree] = useState<Record<string, FileEntry[]>>({});
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
-  const { preview, openZoom } = useImagePreview();
-  const files = useFileMenu(thread.id, openZoom, true);
+  const { preview, openGallery } = useImagePreview();
+  const files = useFileMenu(thread.id, openGallery, true);
 
   const loadDir = async (dir: string) => {
     try {

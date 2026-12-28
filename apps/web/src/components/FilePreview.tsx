@@ -84,7 +84,7 @@ export function FilePreview({ file }: { file: ConversationFile }) {
     if (!blob || !url) return;
     let active = true;
     const fail = () => setBody("無法播放或解碼，請下載原檔");
-    if (blob.type.startsWith("image/")) setBody(<button title="查看大圖" onClick={() => openZoom(URL.createObjectURL(blob), name)}><img src={url} alt={name} onError={fail}/></button>);
+    if (blob.type.startsWith("image/")) setBody(<button title="查看大圖" onClick={() => openZoom(url, name)}><img src={url} alt={name} onError={fail}/></button>);
     else if (ext === "pdf") setBody(<Pdf key={url} blob={blob}/>);
     else if (/^(mp4|webm|mov|m4v|ogv)$/.test(ext)) setBody(<video src={url} controls playsInline onError={fail}/>);
     else if (/^(mp3|wav|m4a|ogg|opus|aac|flac)$/.test(ext)) setBody(<audio src={url} controls onError={fail}/>);

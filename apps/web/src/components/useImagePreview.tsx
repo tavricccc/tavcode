@@ -1,42 +1,103 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { X } from "lucide-react";
+import { ChevronLeft, ChevronRight, X, ZoomIn, ZoomOut } from "lucide-react";
 import { usePresence } from "../lib/usePresence";
-import { appActions } from "../store/useAppStore";
+
+type Slide = { alt: string; src: string | ((signal: AbortSignal) => Promise<Blob>) };
+type Gallery = { slides: Slide[]; index: number };
+export type OpenGallery = (slides: Slide[], index: number) => void;
+
+function LightboxImage({ slide, expanded }: { slide: Slide; expanded: boolean }) {
+  const [url, setUrl] = useState("");
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (typeof slide.src === "string") return;
+    const controller = new AbortController();
+    let owned = "";
+    slide.src(controller.signal).then(blob => {
+      if (!controller.signal.aborted) setUrl(owned = URL.createObjectURL(blob));
+    }).catch(err => {
+      if (!controller.signal.aborted) setError(err.message || "載入圖片失敗");
+    });
+    return () => {
+      controller.abort();
+      if (owned) URL.revokeObjectURL(owned);
+    };
+  }, [slide]);
+  const src = typeof slide.src === "string" ? slide.src : url;
+  return <>
+    <div className="lightbox-image" data-expanded={expanded || undefined}>
+      {error || (!src ? "載入圖片…" :
+        <img src={src} draggable={false} alt={slide.alt} onError={() => setError("無法載入圖片")}/>)}
+    </div>
+    <figcaption>
+      <span className="truncate" title={slide.alt}>{slide.alt}</span>
+      {/^(blob:|data:)/.test(src) && <a href={src} download={slide.alt || "image"}>下載原圖</a>}
+    </figcaption>
+  </>;
+}
 
 export function useImagePreview() {
-  const [zoomed, setZoomed] = useState<{ src: string; alt: string } | null>(null);
-  const [shown, setShown] = useState(zoomed);
-  const { mounted, exiting } = usePresence(Boolean(zoomed), 180);
-  const ownedUrl = mounted && shown?.src.startsWith("blob:") ? shown.src : "";
-  useEffect(() => () => { if (ownedUrl) URL.revokeObjectURL(ownedUrl); }, [ownedUrl]);
-  const openZoom = useCallback((src: string, alt: string) => {
-    setShown({ src, alt });
-    setZoomed({ src, alt });
+  const [open, setOpen] = useState(false);
+  const [gallery, setGallery] = useState<Gallery>();
+  const [expanded, setExpanded] = useState(false);
+  const { mounted, exiting } = usePresence(open, 180);
+  const touch = useRef<{x:number; y:number} | null>(null);
+  const openGallery: OpenGallery = useCallback((slides, index) => {
+    setGallery({slides, index});
+    setExpanded(false);
+    setOpen(true);
+  }, []);
+  const openZoom = useCallback((src: string, alt: string) => openGallery([{src, alt}], 0), [openGallery]);
+  const move = useCallback((step: number) => {
+    setExpanded(false);
+    setGallery(g => g && ({ ...g, index: (g.index + step + g.slides.length) % g.slides.length }));
   }, []);
   useEffect(() => {
-    if (!zoomed) return;
+    if (!open && !mounted) setGallery(undefined);
+    if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setZoomed(null);
+      if (e.key === "Escape") setOpen(false);
+      else if (e.key === "ArrowLeft") move(-1);
+      else if (e.key === "ArrowRight") move(1);
+      else return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [zoomed]);
-  const preview = mounted && shown && createPortal(
-        <div className="veil lightbox-veil" data-state={exiting ? "exiting" : "open"} onMouseDown={(e) => e.target === e.currentTarget && setZoomed(null)}>
-          <div className="lightbox" role="dialog" aria-label={shown.alt || "圖片預覽"}>
-            <button type="button" className="lightbox-close" title="關閉" onClick={() => setZoomed(null)}>
-              <X />
-            </button>
-            <img src={shown.src} alt={shown.alt} onError={() => {
-              setZoomed(null);
-              appActions.toast("無法載入圖片", "error");
-            }} />
-            <figcaption>{shown.alt} { /^(blob:|data:)/.test(shown.src) &&
-              <a href={shown.src} download={shown.alt || "image"} className="underline">下載原圖</a>}</figcaption>
-          </div>
-        </div>,
-    document.body,
-  );
-  return { openZoom, preview };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [open, mounted, move]);
+  const slide = gallery?.slides[gallery.index];
+  const preview = mounted && gallery && slide && createPortal(
+    <div className="veil lightbox-veil" data-state={exiting ? "exiting" : "open"}
+      onMouseDown={e => { if (e.target === e.currentTarget) setOpen(false); }}>
+      <div className="lightbox" role="dialog" aria-modal="true" aria-label={slide.alt || "圖片預覽"}
+        onTouchStart={e => {
+          const point = e.touches[0];
+          touch.current = !expanded && e.touches.length === 1 ? {x: point.clientX, y: point.clientY} : null;
+        }}
+        onTouchCancel={() => { touch.current = null; }}
+        onTouchEnd={e => {
+          const start = touch.current;
+          touch.current = null;
+          if (!start || gallery.slides.length < 2) return;
+          const end = e.changedTouches[0];
+          const dx = end.clientX - start.x;
+          if (Math.abs(dx) > Math.max(48, Math.abs(end.clientY - start.y) * 1.5)) move(dx > 0 ? -1 : 1);
+        }}>
+        <nav>
+          {gallery.slides.length > 1 && <>
+            <button title="上一張" onClick={() => move(-1)}><ChevronLeft/></button>
+            <span aria-live="polite">{gallery.index + 1} / {gallery.slides.length}</span>
+            <button title="下一張" onClick={() => move(1)}><ChevronRight/></button>
+          </>}
+          <button title={expanded ? "符合視窗" : "放大"} onClick={() => setExpanded(!expanded)}>
+            {expanded ? <ZoomOut/> : <ZoomIn/>}
+          </button>
+          <button title="關閉" onClick={() => setOpen(false)}><X/></button>
+        </nav>
+        <LightboxImage key={gallery.index} slide={slide} expanded={expanded}/>
+      </div>
+    </div>, document.body);
+  return { openZoom, openGallery, preview };
 }

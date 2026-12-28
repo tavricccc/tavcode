@@ -1058,7 +1058,7 @@ export function TimelineView({
     ? historyWindow.turns.concat(loadedTurns) : loadedTurns, [historyWindow, loadedTurns, compact]);
   const [active, setActive] = useState("");
   const [away, setAway] = useState(false);
-  const { openZoom, preview } = useImagePreview();
+  const { openZoom, openGallery, preview } = useImagePreview();
   const { followBottom: syncBottom, jumpToBottom } = useFollowBottom(scroll, follow, lastTop, threadId);
   const jumpButton = usePresence(away, 160);
   React.useLayoutEffect(() => {
@@ -1133,7 +1133,7 @@ export function TimelineView({
     />
   );
   const gallery = useMemo(() => turnImages(events), [events]);
-  const files = useFileMenu(threadId, openZoom);
+  const files = useFileMenu(threadId, openGallery);
   const renderGallery = (id: string) => {
     const images = gallery.get(id);
     return images && <FileGallery key={"gallery-" + id} images={images} />;
