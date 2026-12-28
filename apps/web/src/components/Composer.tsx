@@ -179,19 +179,22 @@ export const Composer: React.FC<ComposerProps> = ({
   disabled = false,
 }) => {
   const mobile = useIsMobile() && !compact;
-  const { threads, eventsByThread, newThreadCwd, draftEnvironment, localEnvironment, usage, composerSeed, autoResumeBypass } = useAppStore();
+  const { threads, eventsByThread, newThreadCwd, draftEnvironment, localEnvironment, usage, composerSeed, autoResumeOverride } = useAppStore();
   const targetEnvId = environmentId || draftEnvironment || localEnvironment?.id;
   const quotaResetAt = useMemo(
     () => getQuotaExhaustedResetAt(providerInstanceId, targetEnvId),
     [usage, providerInstanceId, targetEnvId],
   );
-  const bypassKey = providerInstanceId && quotaResetAt ? `${providerInstanceId}:${quotaResetAt}` : "";
-  const bypassed = Boolean(bypassKey && autoResumeBypass[draftId] === bypassKey);
-  const quotaStandby = autoResumeEnabled(targetEnvId) && Boolean(quotaResetAt);
+  const overrideKey = providerInstanceId && quotaResetAt ? `${providerInstanceId}:${quotaResetAt}` : "";
+  const override = overrideKey ? autoResumeOverride[draftId] : undefined;
+  const defaultAutoResume = autoResumeEnabled(targetEnvId);
+  const quotaStandbyActive = Boolean(
+    quotaResetAt && (override?.key === overrideKey ? override.enabled : defaultAutoResume),
+  );
 
   const waitResetActive =
     Boolean(onQueueAutoResume) &&
-    (autoResumeActive || (quotaStandby && !bypassed));
+    (autoResumeActive || quotaStandbyActive);
   const draftKey = "draft:" + draftId;
   const [text, setText] = useState(() => localStorage.getItem(draftKey) || "");
   useEffect(() => {
@@ -665,7 +668,7 @@ export const Composer: React.FC<ComposerProps> = ({
             content,
             attachments,
             resumeAt: quotaResetAt,
-            reason: autoResumeActive ? undefined : "quota_exhausted",
+            reason: autoResumeActive ? undefined : (defaultAutoResume ? "quota_exhausted" : "manual"),
           })
         : await onSubmit({ content, attachments, mode: sendMode });
       if (result !== false) {
@@ -932,18 +935,6 @@ export const Composer: React.FC<ComposerProps> = ({
                 >
                   <Paperclip className="h-4 w-4" />
                 </button>
-
-                {!autoResumeActive && quotaStandby && bypassed && Boolean(onQueueAutoResume) && (
-                  <button
-                    type="button"
-                    className="ar-toggle-btn"
-                    title="恢復額度重置後自動送出"
-                    onClick={() => appActions.setAutoResumeBypass(draftId, null)}
-                  >
-                    <Clock3 size={12} />
-                    <span>恢復自動送出</span>
-                  </button>
-                )}
 
                 {isRunning && text && (
                   <div className="md-segmented ml-1">

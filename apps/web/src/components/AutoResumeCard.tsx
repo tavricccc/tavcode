@@ -16,7 +16,7 @@ function formatCountdown(targetIso: string, nowMs: number): string {
 export function pauseReason(thread: Thread) {
   if (!thread.autoResume) return;
   if (thread.autoResume.providerInstanceId !== thread.providerInstanceId) return "已切換供應商，排程暫停";
-  if (!autoResumeEnabled(thread.environmentId)) return "已關閉自動恢復";
+  if (thread.autoResume.reason !== "manual" && !autoResumeEnabled(thread.environmentId)) return "已關閉自動恢復";
 }
 
 export function AutoResumeChip({ thread }: { thread: Thread }) {
@@ -43,18 +43,20 @@ export const AutoResumeCard: React.FC<{
   providerInstanceId?: string;
   environmentId?: string;
 }> = ({ thread, scopeId, providerInstanceId, environmentId }) => {
-  const { instances, instancesByEnv, autoResumeBypass } = useAppStore();
+  const { instances, instancesByEnv, autoResumeOverride } = useAppStore();
   const ar = thread?.autoResume;
   const paused = thread ? pauseReason(thread) : undefined;
   const resolvedScopeId = scopeId ?? thread?.id ?? "new";
   const resolvedProviderId = thread?.providerInstanceId ?? providerInstanceId;
   const resolvedEnvId = thread?.environmentId ?? environmentId;
-  const standbyResetAt = !ar && autoResumeEnabled(resolvedEnvId)
-    ? getQuotaExhaustedResetAt(resolvedProviderId, resolvedEnvId)
-    : undefined;
-  const bypassKey = resolvedProviderId && standbyResetAt ? `${resolvedProviderId}:${standbyResetAt}` : "";
-  const bypassed = Boolean(bypassKey && autoResumeBypass[resolvedScopeId] === bypassKey);
-  const targetResetAt = ar?.resumeAt ?? (!bypassed ? standbyResetAt : undefined);
+  const defaultEnabled = autoResumeEnabled(resolvedEnvId);
+  const standbyResetAt = !ar ? getQuotaExhaustedResetAt(resolvedProviderId, resolvedEnvId) : undefined;
+  const overrideKey = resolvedProviderId && standbyResetAt ? `${resolvedProviderId}:${standbyResetAt}` : "";
+  const override = overrideKey ? autoResumeOverride[resolvedScopeId] : undefined;
+  const standbyActive = Boolean(
+    standbyResetAt && (override?.key === overrideKey ? override.enabled : defaultEnabled),
+  );
+  const targetResetAt = ar?.resumeAt ?? (standbyActive ? standbyResetAt : undefined);
 
   const [now, setNow] = useState(Date.now);
   const [busy, setBusy] = useState(false);
@@ -66,7 +68,41 @@ export const AutoResumeCard: React.FC<{
     return () => clearInterval(timer);
   }, [targetResetAt, paused]);
 
-  if (!ar && (!standbyResetAt || bypassed)) return null;
+  if (!ar && !standbyResetAt) return null;
+
+  const resetTimeText = (ar?.resumeAt ?? standbyResetAt)
+    ? new Date((ar?.resumeAt ?? standbyResetAt)!).toLocaleTimeString("zh-TW", {
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      })
+    : "";
+
+  if (!ar && standbyResetAt && !standbyActive) {
+    const manuallyCancelled = defaultEnabled && override?.key === overrideKey && !override.enabled;
+    return (
+      <div className="ar-card is-bypassed" role="region" aria-label="自動恢復排程">
+        <div className="ar-bypass-row">
+          <Clock3 size={14} className="ar-bypass-icon" />
+          <span className="ar-bypass-text truncate">
+            {manuallyCancelled
+              ? "已暫時取消自動送出"
+              : resetTimeText
+                ? `額度已耗盡 · 預計 ${resetTimeText} 重置`
+                : "額度已耗盡"}
+          </span>
+          <button
+            type="button"
+            className="ar-btn ar-btn-primary"
+            title={manuallyCancelled ? "恢復額度重置後自動送出" : "為本次訊息開啟重置後自動送出"}
+            onClick={() => act.setAutoResumeOverride(resolvedScopeId, overrideKey, true)}
+          >
+            <span>{manuallyCancelled ? "恢復自動送出" : "開啟單次自動送出"}</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const envInstances = (resolvedEnvId ? instancesByEnv[resolvedEnvId] : undefined) ?? instances;
   const driver =
@@ -82,9 +118,6 @@ export const AutoResumeCard: React.FC<{
         : "已排程 · 重置後自動送出"
     : "額度已耗盡 · 重置後自動送出";
 
-  const resetTimeText = targetResetAt
-    ? new Date(targetResetAt).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false })
-    : "";
   const detail = ar
     ? ar.detail
     : resetTimeText
@@ -139,7 +172,7 @@ export const AutoResumeCard: React.FC<{
               type="button"
               className="ar-btn ar-btn-secondary"
               title="暫時取消自動送出，改為立即送出"
-              onClick={() => act.setAutoResumeBypass(resolvedScopeId, bypassKey)}
+              onClick={() => act.setAutoResumeOverride(resolvedScopeId, overrideKey, false)}
             >
               <X size={12} />
               <span>暫時取消</span>

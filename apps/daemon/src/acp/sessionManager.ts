@@ -1557,7 +1557,8 @@ export class SessionManager {
     if (!thread?.autoResume || thread.autoResume.updatedAt !== expected) return thread;
     const ar = thread.autoResume;
     if (opts.isAuto && (thread.status === "running" || thread.status === "needs_approval" ||
-        thread.providerInstanceId !== ar.providerInstanceId || this.store.getAppSettings().autoResumeEnabled === false)) {
+        thread.providerInstanceId !== ar.providerInstanceId ||
+        (ar.reason !== "manual" && this.store.getAppSettings().autoResumeEnabled === false))) {
       return thread;
     }
     const cleared = this.store.updateThread(threadId, { autoResume: null });
@@ -1604,10 +1605,11 @@ export class SessionManager {
 
   async runDueAutoResumes(nowMs = Date.now()): Promise<string[]> {
     const triggered: string[] = [];
-    if (this.store.getAppSettings().autoResumeEnabled === false) return triggered;
+    const globalEnabled = this.store.getAppSettings().autoResumeEnabled !== false;
     for (const thread of this.store.listAutoResumeThreads()) {
       const ar = thread.autoResume;
       if (!ar || ar.providerInstanceId !== thread.providerInstanceId) continue;
+      if (!globalEnabled && ar.reason !== "manual") continue;
       if (thread.status === "running" || thread.status === "needs_approval") continue;
       const dueMs = Date.parse(ar.resumeAt);
       if (Number.isFinite(dueMs) && nowMs >= dueMs) {
@@ -1619,10 +1621,11 @@ export class SessionManager {
   }
 
   reconcileAutoResumesWithUsage(snapshots: ProviderUsageSnapshot[], nowMs = Date.now()): void {
-    if (this.store.getAppSettings().autoResumeEnabled === false) return;
+    const globalEnabled = this.store.getAppSettings().autoResumeEnabled !== false;
     for (const thread of this.store.listAutoResumeThreads()) {
       const ar = thread.autoResume;
       if (!ar || ar.providerInstanceId !== thread.providerInstanceId || ar.retryCount) continue;
+      if (!globalEnabled && ar.reason !== "manual") continue;
       const snapshot = snapshots.find(s => s.providerInstanceId === thread.providerInstanceId);
       if (!snapshot || !(Date.parse(snapshot.checkedAt) > Date.parse(ar.updatedAt))) continue;
       if (thread.status === "running" || thread.status === "needs_approval") continue;

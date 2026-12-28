@@ -62,7 +62,7 @@
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
-.bubble[data-waiting] { opacity: .55; }
+.bubble[data-waiting] > :not(.bubble-pending-bar) { opacity: .55; }
 .jump-latest {
   position: absolute;
   bottom: 16px;

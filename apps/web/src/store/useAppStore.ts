@@ -98,7 +98,7 @@ interface StoreState {
   surfaceExpanded: boolean;
   surfaceTabs: SurfaceTab[];
   activeSurfaceTabId: string | null;
-  autoResumeBypass: Record<string, string>;
+  autoResumeOverride: Record<string, { key: string; enabled: boolean }>;
 
   contextCardOpen: boolean;
   settingsOpen: boolean;
@@ -250,7 +250,7 @@ let state: StoreState = {
   surfaceExpanded: false,
   surfaceTabs: [],
   activeSurfaceTabId: null,
-  autoResumeBypass: {},
+  autoResumeOverride: {},
 
   contextCardOpen: true,
   settingsOpen: false,
@@ -1303,11 +1303,8 @@ export const appActions = {
     }
   },
 
-  setAutoResumeBypass(scopeId: string, key: string | null) {
-    const next = { ...state.autoResumeBypass };
-    if (key) next[scopeId] = key;
-    else delete next[scopeId];
-    setState({ autoResumeBypass: next });
+  setAutoResumeOverride(scopeId: string, key: string, enabled: boolean) {
+    setState({ autoResumeOverride: { ...state.autoResumeOverride, [scopeId]: { key, enabled } } });
   },
 
   async cancelAutoResume(threadId: string) {
@@ -1318,8 +1315,12 @@ export const appActions = {
       upsertThread(updated);
       const resetAt = thread ? getQuotaExhaustedResetAt(thread.providerInstanceId, thread.environmentId) : undefined;
       if (thread && resetAt) {
-        const next = { ...state.autoResumeBypass, [threadId]: `${thread.providerInstanceId}:${resetAt}` };
-        setState({ autoResumeBypass: next });
+        setState({
+          autoResumeOverride: {
+            ...state.autoResumeOverride,
+            [threadId]: { key: `${thread.providerInstanceId}:${resetAt}`, enabled: false },
+          },
+        });
       }
       pushToast("已取消自動恢復", "info");
     } catch (err) {

@@ -911,7 +911,6 @@ const Message = React.memo(function Message({
           />
           {Boolean(p.pending) && (
             <div className="bubble-pending-bar">
-              <span>{p.mode === "steer" ? "引導排隊中" : "等待送出"}</span>
               <button
                 type="button"
                 className="bubble-withdraw-btn"
