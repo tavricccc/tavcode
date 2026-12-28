@@ -392,12 +392,19 @@
 }
 .turns button {
   min-height: 0;
-  flex: 1;
+  flex: 1 1 0;
   display: grid;
-  width: 26px;
+  width: 48px;
   height: 8px;
-  place-items: center;
+  align-items: center;
+  justify-items: end;
+  padding-right: 6px;
   pointer-events: none;
+  transition: flex-grow 240ms var(--ios-spring);
+}
+.turns[data-scrubbing="true"] button {
+  flex-grow: calc(1 + var(--w, 0) * 2.8);
+  transition: flex-grow 55ms ease-out;
 }
 .turns button:before {
   content: "";
@@ -406,29 +413,25 @@
   border-radius: 999px;
   background: var(--text-muted);
   opacity: 0.32;
-  transition: transform 0.14s ease, width 0.14s cubic-bezier(0.2, 0, 0, 1), opacity 0.14s ease, background-color 0.14s ease;
+  transform-origin: right center;
+  transition: width 240ms var(--ios-spring), height 240ms var(--ios-spring), opacity 180ms ease, background-color 180ms ease;
 }
-.turns button[data-near="2"]:before {
-  width: 11px;
-  opacity: 0.55;
-}
-.turns button[data-near="1"]:before {
-  width: 15px;
-  opacity: 0.78;
-}
-.turns button[aria-current="true"]:before,
-.turns:hover button[aria-current="true"]:before {
+.turns:not([data-scrubbing="true"]) button[aria-current="true"]:before,
+.turns:not([data-scrubbing="true"]):hover button[aria-current="true"]:before {
   opacity: 1;
   width: 16px;
   background: var(--accent);
 }
-.turns[data-scrubbing="true"] button[aria-current="true"]:before {
-  width: 22px;
-  transform: scale(1.2, 1.65);
+.turns[data-scrubbing="true"] button:before {
+  width: calc(8px + var(--w, 0) * 34px);
+  height: calc(2.5px + var(--w, 0) * 3px);
+  opacity: calc(0.28 + var(--w, 0) * 0.72);
+  background: color-mix(in srgb, var(--accent) calc(var(--w, 0) * 100%), var(--text-muted));
+  transition: width 50ms linear, height 50ms linear, opacity 50ms linear, background-color 50ms linear;
 }
 .turns-preview {
   position: absolute;
-  right: 34px;
+  right: 54px;
   transform: translateY(-50%);
   display: inline-flex;
   align-items: center;
@@ -1950,7 +1953,7 @@ summary::-webkit-details-marker { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .turns-preview { animation: none; }
-  .thread-grip::before, .turns button::before { transition: none; }
+  .thread-grip::before, .turns button, .turns button::before { transition: none; }
 }
 
 /* Live replies: text fades in behind a dot that marks the next character. */

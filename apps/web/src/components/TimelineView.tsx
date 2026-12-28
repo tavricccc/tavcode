@@ -1466,7 +1466,7 @@ function TurnsScrubber({
   onLoadTurn: (turn: ThreadEvent) => void;
 }) {
   const navRef = useRef<HTMLElement>(null);
-  const [scrub, setScrub] = useState<{ idx: number; y: number } | null>(null);
+  const [scrub, setScrub] = useState<{ idx: number; floatIdx: number; y: number } | null>(null);
   const dragRef = useRef<{
     pointerId: number;
     startY: number;
@@ -1544,7 +1544,7 @@ function TurnsScrubber({
   const handlePointerMove = (e: React.PointerEvent<HTMLElement>) => {
     const d = dragRef.current;
     if (!d || d.pointerId !== e.pointerId) return;
-    if (!d.moved && Math.abs(e.clientY - d.startY) < 4) return;
+    if (!d.moved && Math.abs(e.clientY - d.startY) < 3) return;
     d.moved = true;
     onDetachFollow();
     const { floatIdx, clampedY } = positionToTurn(e.clientY);
@@ -1553,7 +1553,7 @@ function TurnsScrubber({
     const frac = floatIdx - lo;
     d.targetTop = d.stops[lo] + (d.stops[hi] - d.stops[lo]) * frac;
     const nearestIdx = Math.round(floatIdx);
-    setScrub({ idx: nearestIdx, y: clampedY });
+    setScrub({ idx: nearestIdx, floatIdx, y: clampedY });
     const nearest = turns[nearestIdx];
     if (nearest) onSelectActive(nearest.id);
     if (nearest && !document.getElementById(nearest.id)) { stopRaf(); return; }
@@ -1591,7 +1591,9 @@ function TurnsScrubber({
   const previewText = activeTurn
     ? String(activeTurn.payload.content ?? "").replace(/\s+/g, " ").trim().slice(0, 44)
     : "";
-  const itemHeight = turns.length > 36 ? Math.max(4, Math.floor(288 / turns.length)) : 8;
+  const itemHeight = turns.length > 36 ? Math.max(4, Math.floor(288 / turns.length)) : turns.length <= 12 ? 11 : 8;
+  const sigma = turns.length <= 8 ? 1.45 : turns.length <= 20 ? 2.0 : 2.5;
+  const cutoff = sigma * 3.2;
 
   return (
     <nav
@@ -1606,14 +1608,15 @@ function TurnsScrubber({
       onLostPointerCapture={finishDrag}
     >
       {turns.map((e, idx) => {
-        const dist = scrub ? Math.abs(idx - scrub.idx) : Infinity;
+        const dist = scrub ? Math.abs(idx - scrub.floatIdx) : Infinity;
+        const weight = dist < cutoff ? Math.exp(-(dist * dist) / (2 * sigma * sigma)) : 0;
         const isCurrent = scrub ? idx === scrub.idx : activeId === e.id;
         return (
           <button
             key={e.id}
             type="button"
             aria-current={isCurrent}
-            data-near={dist === 1 ? "1" : dist === 2 ? "2" : undefined}
+            style={weight > 0.005 ? ({ "--w": weight.toFixed(4) } as React.CSSProperties) : undefined}
             title={String(e.payload.content)}
             tabIndex={-1}
           />
