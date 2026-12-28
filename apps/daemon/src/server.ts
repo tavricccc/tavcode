@@ -91,6 +91,8 @@ export class DaemonServer {
   private usageRefreshTimer: NodeJS.Timeout | null = null;
   private autoCompactTimer: NodeJS.Timeout | null = null;
   private schedulerTimer: NodeJS.Timeout | null = null;
+  private stopping = false;
+  private pendingWrites = 0;
 
   constructor(options: DaemonServerOptions = {}) {
     this.host =
@@ -213,12 +215,12 @@ export class DaemonServer {
       }, 180_000);
       this.usageRefreshTimer.unref();
       this.autoCompactTimer = setInterval(() => {
-        void this.sessions.checkAutoCompact().catch(() => {});
+        this.runBackgroundWork(() => this.sessions.checkAutoCompact());
       }, 60_000);
       this.autoCompactTimer.unref();
       this.schedulerTimer = setInterval(() => {
-        void this.sessions.runDueScheduledTasks().catch(() => {});
-        void this.sessions.runDueAutoResumes().catch(() => {});
+        this.runBackgroundWork(() => this.sessions.runDueScheduledTasks());
+        this.runBackgroundWork(() => this.sessions.runDueAutoResumes());
       }, 15_000);
       this.schedulerTimer.unref();
       this.peerHealthTimer = setInterval(() => {
@@ -238,7 +240,15 @@ export class DaemonServer {
     };
   }
 
+  private runBackgroundWork(work: () => Promise<unknown>) {
+    if (this.stopping) return;
+    this.pendingWrites++;
+    void work().catch(error => console.warn("背景工作失敗", error))
+      .finally(() => this.pendingWrites--);
+  }
+
   async close(): Promise<void> {
+    this.stopping = true;
     if (this.peerHealthTimer) {
       clearInterval(this.peerHealthTimer);
       this.peerHealthTimer = null;
@@ -275,8 +285,16 @@ export class DaemonServer {
 
   private configureRoutes(): void {
     this.app.use(cors({ origin: true, credentials: true }));
-    this.app.use(express.json({ limit: "50mb" }));
     this.app.use(createAuthMiddleware(this.store));
+    this.app.use((req, res, next) => {
+      if (this.stopping) return void res.status(503).json({error: "背景服務正在停止"});
+      if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && req.path !== "/api/shutdown") {
+        this.pendingWrites++;
+        res.once("close", () => this.pendingWrites--);
+      }
+      next();
+    });
+    this.app.use(express.json({ limit: "50mb" }));
 
     // Built-in Orchestration MCP Server
     this.app.post("/mcp", (req, res) => {
@@ -305,6 +323,7 @@ export class DaemonServer {
         environmentId: env.id,
         environmentName: env.name,
         version: DAEMON_VERSION,
+        supportsIdleShutdown: true,
         tunnelRunning: env.tunnelRunning,
         timestamp: new Date().toISOString(),
       });
@@ -949,19 +968,16 @@ export class DaemonServer {
     });
 
     this.app.post("/api/shutdown", (req, res) => {
-      const remoteAddr = req.socket.remoteAddress ?? "";
-      const isLoopback =
-        remoteAddr === "127.0.0.1" || remoteAddr === "::1" || remoteAddr === "::ffff:127.0.0.1";
-      const proxied = Boolean(req.headers["cf-connecting-ip"] || req.headers["cf-ray"] || req.headers["x-forwarded-for"]);
-      if (!isLoopback || proxied) {
+      if (!isDirectLocalRequest(req)) {
         res.status(403).json({ error: "Shutdown is only allowed from localhost" });
         return;
       }
-      if (req.query.forUpdate === "1" && (["running", "waiting_subagent", "needs_approval"] as const)
-        .some(status => this.store.listThreads({ status }).length)) {
+      if (req.query.forUpdate === "1" && (this.pendingWrites || (["running", "waiting_subagent", "needs_approval"] as const)
+        .some(status => this.store.listThreads({ status, limit: 1 }).length))) {
         res.status(409).json({ error: "工作進行中" });
         return;
       }
+      this.stopping = true;
       res.json({ ok: true });
       setTimeout(() => {
         void this.close().finally(() => process.exit(0));

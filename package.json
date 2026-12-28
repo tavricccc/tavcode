@@ -16,7 +16,7 @@
     "package:win": "npm run build && node scripts/prepare-desktop-bundle.mjs && npx electron-builder --projectDir apps/desktop --config electron-builder.json --win nsis --publish never",
     "typecheck": "npm --workspace=@tavcode/shared run build && npm --workspace=@tavcode/daemon run typecheck && npm --workspace=@tavcode/web run typecheck && npm --workspace=@tavcode/desktop run typecheck",
     "pretest": "npm --workspace=@tavcode/shared run build",
-    "test": "npm --workspace=@tavcode/daemon run test && npm --workspace=@tavcode/web run test"
+    "test": "npm --workspace=@tavcode/daemon run test && npm --workspace=@tavcode/web run test && npm --workspace=@tavcode/desktop run test"
   },
   "devDependencies": {
     "electron-builder": "^26.18.0",

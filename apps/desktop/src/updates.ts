@@ -3,12 +3,12 @@ import path from "node:path";
 import { app, Notification } from "electron";
 import { autoUpdater } from "electron-updater";
 import { DAEMON_URL } from "./constants";
-import { waitUntilStopped } from "./daemonManager";
+import { getHealth, waitUntilStopped } from "./daemonManager";
 
 import type { UpdateState } from "@tavcode/shared";
 
-export function desktopUpdates() {
-  const enabled = app.isPackaged && process.platform === "win32";
+export function desktopUpdates(platform = process.platform) {
+  const enabled = app.isPackaged && platform === "win32";
   const pref = path.join(app.getPath("userData"), "manual-updates");
   const state: UpdateState = {
     version: app.getVersion(), automatic: !fs.existsSync(pref),
@@ -58,11 +58,15 @@ export function desktopUpdates() {
     try {
       // Only the local bundled daemon may be stopped for a desktop update.
       if (!/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(DAEMON_URL)) throw Error("請在本機服務更新");
+      const health = await getHealth();
+      if (!health?.supportsIdleShutdown) throw Error("請先重新啟動本機背景服務，再安裝更新");
       const res = await fetch(DAEMON_URL + "/api/shutdown?forUpdate=1", {
         method: "POST", redirect: "error", signal: AbortSignal.timeout(5000),
       });
       if (res.status === 409) throw Error("仍有工作進行中，請等完成後再安裝");
-      if (!res.ok || !(await waitUntilStopped(10000))) throw Error("背景服務尚未停止，請稍後重試");
+      if (!res.ok || !(await res.json() as {ok?: boolean}).ok || !(await waitUntilStopped(15000))) {
+        throw Error("背景服務尚未停止，請稍後重試");
+      }
       autoUpdater.quitAndInstall(true, restart);
       return true;
     } catch (err) {

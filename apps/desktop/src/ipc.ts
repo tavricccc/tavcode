@@ -27,21 +27,21 @@ export interface IpcHandlerContext {
 
 function assertTrustedSender(
   event: IpcMainInvokeEvent,
-  allowedOrigins: string[],
+  ctx: IpcHandlerContext,
 ): void {
-  const senderUrl = event.senderFrame?.url || event.sender.getURL();
-  if (!senderUrl || senderUrl.startsWith("data:text/html")) {
-    return;
-  }
+  const frame = event.senderFrame;
+  const win = ctx.getMainWindow();
+  if (!frame || !win || win.isDestroyed() || event.sender !== win.webContents ||
+      frame !== event.sender.mainFrame) throw new Error("Unauthorized IPC frame");
   try {
-    const origin = new URL(senderUrl).origin;
-    if (allowedOrigins.includes(origin)) {
+    const origin = new URL(frame.url).origin;
+    if (origin !== "null" && ctx.getAllowedOrigins().includes(origin)) {
       return;
     }
   } catch {
     // Reject malformed URLs below.
   }
-  throw new Error(`Unauthorized IPC sender: ${senderUrl}`);
+  throw new Error("Unauthorized IPC sender");
 }
 
 function assertNonEmptyString(value: unknown, field: string): string {
@@ -282,7 +282,7 @@ export function registerIpcHandlers(ctx: IpcHandlerContext): void {
   ) => {
     ipcMain.removeHandler(channel);
     ipcMain.handle(channel, (event, ...args) => {
-      assertTrustedSender(event, ctx.getAllowedOrigins());
+      assertTrustedSender(event, ctx);
       return fn(event, ...args);
     });
   };

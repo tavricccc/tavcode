@@ -1,10 +1,7 @@
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { promisify } from "node:util";
 import { DAEMON_APP_DIR, DAEMON_HOST, DAEMON_PORT, DAEMON_URL } from "./constants";
-
-const execFileAsync = promisify(execFile);
 
 export interface DaemonHealthResponse {
   ok?: boolean;
@@ -23,7 +20,7 @@ export interface DaemonStartResult {
 
 export interface DaemonStopResult {
   stopped: boolean;
-  method: "already_stopped" | "http_shutdown" | "process_kill" | "failed";
+  method: "already_stopped" | "http_shutdown" | "failed";
   error?: string;
 }
 
@@ -40,19 +37,6 @@ let pidFilePath: string | null = null;
 
 export function configureDaemonPidFile(userDataDir: string): void {
   pidFilePath = path.join(userDataDir, "daemon.pid");
-}
-
-function readPidFile(): number | null {
-  if (!pidFilePath) {
-    return null;
-  }
-  try {
-    const raw = fs.readFileSync(pidFilePath, "utf8").trim();
-    const parsed = Number.parseInt(raw, 10);
-    return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
-  } catch {
-    return null;
-  }
 }
 
 function writePidFile(pid: number): void {
@@ -89,27 +73,14 @@ export async function getHealth(
   try {
     const res = await fetch(`${baseUrl}/api/health`, {
       method: "GET",
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: AbortSignal.timeout(timeoutMs), redirect: "error",
       headers: { Accept: "application/json" },
     });
     if (!res.ok) {
       return null;
     }
-    const text = await res.text();
-    let data: DaemonHealthResponse = { ok: true };
-    if (text.trim()) {
-      try {
-        const parsed = JSON.parse(text) as unknown;
-        if (parsed && typeof parsed === "object") {
-          data = parsed as DaemonHealthResponse;
-        }
-      } catch {
-        // Plain-text 200 OK health response is still considered healthy.
-      }
-    }
-    if (typeof data.pid === "number" && Number.isInteger(data.pid) && data.pid > 0) {
-      writePidFile(data.pid);
-    }
+    const data = await res.json() as DaemonHealthResponse;
+    if (data?.ok !== true || typeof data.environmentId !== "string" || !data.environmentId) return null;
     return data;
   } catch {
     return null;
@@ -130,7 +101,7 @@ export async function isHttpUrlReachable(
   try {
     const res = await fetch(url, {
       method: "GET",
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: AbortSignal.timeout(timeoutMs), redirect: "error",
     });
     return res.status >= 200 && res.status < 500;
   } catch {
@@ -338,95 +309,43 @@ export async function ensureDaemonStarted(options?: {
 }
 
 export async function waitUntilStopped(timeoutMs: number): Promise<boolean> {
+  // A timeout, a proxy error or an invalid health response is not proof of exit.
   const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (!(await checkHealth(DAEMON_URL, 700))) {
-      return true;
+  do {
+    try {
+      const response = await fetch(DAEMON_URL + "/api/health", {
+        redirect: "error", signal: AbortSignal.timeout(700),
+      });
+      await response.body?.cancel();
+    } catch (error) {
+      if ((error as { cause?: NodeJS.ErrnoException }).cause?.code === "ECONNREFUSED") {
+        clearPidFile();
+        return true;
+      }
     }
     await delay(200);
-  }
-  return !(await checkHealth(DAEMON_URL, 700));
-}
-
-async function killProcessTree(pid: number): Promise<boolean> {
-  if (!Number.isInteger(pid) || pid <= 0) {
-    return false;
-  }
-  if (process.platform === "win32") {
-    try {
-      await execFileAsync("taskkill", ["/PID", String(pid), "/T", "/F"], {
-        windowsHide: true,
-      });
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  try {
-    process.kill(-pid, "SIGTERM");
-  } catch {
-    try {
-      process.kill(pid, "SIGTERM");
-    } catch {
-      return false;
-    }
-  }
-
-  const stoppedGracefully = await waitUntilStopped(2000);
-  if (stoppedGracefully) {
-    return true;
-  }
-
-  try {
-    process.kill(-pid, "SIGKILL");
-  } catch {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {
-      return false;
-    }
-  }
-  return true;
+  } while (Date.now() < deadline);
+  return false;
 }
 
 export async function stopDaemon(): Promise<DaemonStopResult> {
-  const health = await getHealth(DAEMON_URL, 1000);
-  if (!health) {
-    clearPidFile();
-    return { stopped: true, method: "already_stopped" };
+  if (!/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(DAEMON_URL)) {
+    return { stopped: false, method: "failed", error: "只能停止本機背景服務" };
   }
-
-  const targetPid =
-    typeof health.pid === "number" && Number.isInteger(health.pid) && health.pid > 0
-      ? health.pid
-      : lastKnownPid ?? readPidFile();
-
+  if (!await checkHealth(DAEMON_URL, 1500)) {
+    if (await waitUntilStopped(500)) return { stopped: true, method: "already_stopped" };
+    return { stopped: false, method: "failed", error: "無法確認背景服務狀態" };
+  }
   try {
-    await fetch(`${DAEMON_URL}/api/shutdown`, {
-      method: "POST",
-      signal: AbortSignal.timeout(3000),
+    const response = await fetch(DAEMON_URL + "/api/shutdown", {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(3000),
     });
-  } catch {
-    // Endpoint may be unavailable or connection closed immediately on exit.
-  }
-
-  if (await waitUntilStopped(4000)) {
-    clearPidFile();
-    return { stopped: true, method: "http_shutdown" };
-  }
-
-  if (targetPid !== null) {
-    await killProcessTree(targetPid);
-    if (await waitUntilStopped(3000)) {
-      clearPidFile();
-      return { stopped: true, method: "process_kill" };
+    if (response.ok && (await response.json() as {ok?: boolean}).ok && await waitUntilStopped(15000)) {
+      return { stopped: true, method: "http_shutdown" };
     }
+  } catch (error) {
+    console.error("Daemon shutdown failed", error);
   }
-
-  return {
-    stopped: false,
-    method: "failed",
-    error: "Daemon did not stop cleanly.",
-  };
+  // A PID saved by an earlier run can now belong to an unrelated application.
+  return { stopped: false, method: "failed", error: "背景服務未確認停止，請稍後重試" };
 }

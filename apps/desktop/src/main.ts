@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { AppSettings } from "@tavcode/shared";
-import { BrowserWindow, Menu, app, shell } from "electron";
+import { BrowserWindow, Menu, app, dialog, shell } from "electron";
 import {
   DAEMON_URL,
   VITE_DEV_URL,
@@ -41,7 +41,7 @@ function getWindowStatePath(): string {
 
 function getAllowedOrigins(): string[] {
   const origins = new Set<string>();
-  for (const candidate of [DAEMON_URL, VITE_DEV_URL, activeAppUrl]) {
+  for (const candidate of [DAEMON_URL, activeAppUrl]) {
     try {
       origins.add(new URL(candidate).origin);
     } catch {
@@ -52,9 +52,6 @@ function getAllowedOrigins(): string[] {
 }
 
 function isAllowedNavigationUrl(targetUrl: string): boolean {
-  if (targetUrl.startsWith("data:text/html")) {
-    return true;
-  }
   try {
     const parsed = new URL(targetUrl);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
@@ -129,7 +126,7 @@ function buildOfflinePageDataUrl(errorMessage: string): string {
   <div class="card">
     <h1>無法連上背景服務</h1>
     <p>${escapeHtml(errorMessage)}</p>
-    <button onclick="location.href=${JSON.stringify(DAEMON_URL)}">重試</button>
+    <button onclick="location.href=${escapeHtml(JSON.stringify(DAEMON_URL))}">重試</button>
   </div>
 </body>
 </html>`;
@@ -342,7 +339,14 @@ async function quitAndStopDaemon(): Promise<void> {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.hide();
   }
-  await stopDaemon();
+  const result = await stopDaemon();
+  if (!result.stopped) {
+    isQuitting = false;
+    startHealthMonitor();
+    mainWindow?.show();
+    dialog.showErrorBox("未能停止 tavcode", result.error ?? "請稍後重試");
+    return;
+  }
   trayController?.destroy();
   trayController = null;
   if (mainWindow && !mainWindow.isDestroyed()) {
