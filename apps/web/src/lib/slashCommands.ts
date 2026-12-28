@@ -7,6 +7,18 @@ export interface SlashCommand {
   action?: "attach" | "new" | "tasks" | "subagents" | "files" | "diff";
 }
 
+export function matchCommands(commands: SlashCommand[], query: string) {
+  if (!query) return commands;
+  const exact: SlashCommand[] = [], prefix: SlashCommand[] = [], descriptions: SlashCommand[] = [];
+  for (const command of commands) {
+    const name = command.name.toLowerCase();
+    if (name === query) exact.push(command);
+    else if (name.startsWith(query)) prefix.push(command);
+    else if (command.description.toLowerCase().includes(query)) descriptions.push(command);
+  }
+  return exact.length || prefix.length ? exact.concat(prefix) : descriptions;
+}
+
 export function slashCommands(events: ThreadEvent[], provider: string, inThread: boolean) {
   const commands: SlashCommand[] = [];
   const update = events.slice().reverse().find(e => e.kind === "status_change" && e.payload.status === "commands");

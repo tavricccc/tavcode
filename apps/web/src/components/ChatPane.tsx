@@ -20,7 +20,7 @@ import {
   WifiOff,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { copyText } from "../lib/format";
+import { copyText, formatCompactCount } from "../lib/format";
 import { useIsMobile } from "../lib/useIsMobile";
 import { usePresence } from "../lib/usePresence";
 import { appActions as act, useAppStore, useThreadEvents } from "../store/useAppStore";
@@ -285,8 +285,15 @@ export function ChatPane({
                 if (await copyText(t.id)) act.toast("已複製對話 ID");
               }}
             >
-              <span className="truncate">{t.title}</span>
-              <Copy />
+              {isMobile ? (
+                <span className="grid min-w-0 text-left">
+                  <span className="truncate leading-tight">{t.title}</span>
+                  <span className="truncate text-[11px] font-normal leading-tight tabular-nums text-[var(--text-muted)]">
+                    上下文 {t.contextUsed >= 0 ? formatCompactCount(t.contextUsed) : "—"} / {t.contextMax > 0 ? formatCompactCount(t.contextMax) : "—"}
+                  </span>
+                </span>
+              ) : <span className="truncate">{t.title}</span>}
+              {!isMobile && <Copy />}
             </button>
           </>
         ) : (

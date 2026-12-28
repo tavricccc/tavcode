@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { slashCommands } from "./src/lib/slashCommands.ts";
+import { matchCommands, slashCommands } from "./src/lib/slashCommands.ts";
 
 test("agent commands replace previous announcements and take precedence over local shortcuts", () => {
   const update = commands => ({ kind: "status_change", payload: { status: "commands", providerInstanceId: "a", commands } });
@@ -13,4 +13,15 @@ test("agent commands replace previous announcements and take precedence over loc
   assert.ok(!slashCommands(events, "b", true).some(c => c.name === "review"));
   assert.ok(!slashCommands(events, "a", false).some(c => c.action === "tasks"));
   assert.equal(slashCommands([], "a", true).find(c => c.name === "tasks").action, "tasks");
+});
+
+test("command names outrank description hits and exact matches lead", () => {
+  const commands = [
+    { name: "review", description: "Review a commit" },
+    { name: "compact", description: "" },
+    { name: "com", description: "" },
+  ];
+  assert.deepEqual(matchCommands(commands, "com").map(c => c.name), ["com", "compact"]);
+  assert.deepEqual(matchCommands(commands, "commit"), [commands[0]]);
+  assert.deepEqual(matchCommands(commands, ""), commands);
 });

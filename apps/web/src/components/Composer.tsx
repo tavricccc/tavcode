@@ -3,7 +3,7 @@ import { useImagePreview } from "./useImagePreview";
 import type { RuntimeMode, ThinkingLevel } from "@tavcode/shared";
 import { ArrowUp, Clock3, Mic, Paperclip, Square, X } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { slashCommands, type SlashCommand } from "../lib/slashCommands";
+import { matchCommands, slashCommands, type SlashCommand } from "../lib/slashCommands";
 import { appActions, autoResumeEnabled, useAppStore } from "../store/useAppStore";
 import { Md3eLoader } from "./Md3eLoader";
 import { ModelPicker } from "./ModelPicker";
@@ -395,8 +395,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const commands = useMemo(() => slashCommands(history ?? [], providerInstanceId, draftId !== "new"),
     [history, providerInstanceId, draftId]);
   const query = !dismissed && /^\/[^\s/]*$/.test(text) ? text.slice(1).toLowerCase() : null;
-  const matches = query === null ? [] : commands.filter(c =>
-    c.name.toLowerCase().startsWith(query) || c.description.toLowerCase().includes(query));
+  const matches = query === null ? [] : matchCommands(commands, query);
   const selected = Math.min(commandIndex, matches.length - 1);
   const menu = useRef<HTMLDivElement>(null);
   useEffect(() => {
