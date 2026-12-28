@@ -113,6 +113,7 @@ export interface Thread {
   cwd: string;
   worktreePath: string | null;
   branch: string | null;
+  baseCommit?: string | null;
   providerInstanceId: string;
   providerInstanceName: string;
   providerDriver: DriverKind;

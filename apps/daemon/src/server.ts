@@ -717,7 +717,7 @@ export class DaemonServer {
         res.status(404).json({ error: "Thread not found" });
         return;
       }
-      const summary = await this.git.getDiffSummary(thread.worktreePath || thread.cwd);
+      const summary = await this.git.getDiffSummary(thread.worktreePath || thread.cwd, thread.baseCommit);
       res.json(summary);
     });
 
@@ -729,7 +729,7 @@ export class DaemonServer {
           return;
         }
         const relPath = String(req.query.path ?? "");
-        const result = await this.git.getFileDiff(thread.worktreePath || thread.cwd, relPath);
+        const result = await this.git.getFileDiff(thread.worktreePath || thread.cwd, relPath, thread.baseCommit);
         res.json(result);
       } catch (err) {
         this.sendError(res, err, 403);

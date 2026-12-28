@@ -123,6 +123,29 @@ export function parseGitStatusPorcelain(output: string): Array<{ path: string; s
   return files;
 }
 
+export function parseGitNameStatus(output: string): Array<{ path: string; status: DiffFileSummary["status"]; oldPath?: string }> {
+  const files: Array<{ path: string; status: DiffFileSummary["status"]; oldPath?: string }> = [];
+  const records = output.split("\0");
+  for (let i = 0; i < records.length; i++) {
+    const code = records[i];
+    if (!code) continue;
+    const kind = code[0];
+    if (kind === "R" || kind === "C") {
+      const oldPath = records[++i];
+      const newPath = records[++i];
+      if (!newPath) continue;
+      files.push({ path: newPath, oldPath, status: kind === "R" ? "renamed" : "added" });
+    } else {
+      const filePath = records[++i];
+      if (!filePath) continue;
+      const status: DiffFileSummary["status"] =
+        kind === "A" ? "added" : kind === "D" ? "deleted" : "modified";
+      files.push({ path: filePath, status });
+    }
+  }
+  return files;
+}
+
 export class GitService {
   async getCurrentBranch(cwd: string): Promise<string | null> {
     const res = await runCommand("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd, timeoutMs: 5000 });
@@ -131,15 +154,74 @@ export class GitService {
     return branch || null;
   }
 
+  async getHeadCommit(cwd: string): Promise<string | null> {
+    const res = await runCommand("git", ["rev-parse", "--verify", "HEAD"], { cwd, timeoutMs: 5000 });
+    if (res.exitCode !== 0) return null;
+    const sha = res.stdout.trim();
+    return sha || null;
+  }
+
   async isGitRepo(cwd: string): Promise<boolean> {
     const res = await runCommand("git", ["rev-parse", "--is-inside-work-tree"], { cwd, timeoutMs: 5000 });
     return res.exitCode === 0 && res.stdout.trim() === "true";
   }
 
-  async getDiffSummary(cwd: string): Promise<DiffSummaryResult> {
+  private countUntrackedLines(cwd: string, relPath: string): { added: number; removed: number } {
+    try {
+      const full = checkedExistingPath(cwd, relPath);
+      if (fs.existsSync(full) && fs.statSync(full).isFile() && fs.statSync(full).size < 256 * 1024) {
+        const text = fs.readFileSync(full, "utf8");
+        return { added: text && !text.includes("\0") ? text.replace(/\n$/, "").split("\n").length : 0, removed: 0 };
+      }
+    } catch {
+      // ignore unreadable untracked file
+    }
+    return { added: 0, removed: 0 };
+  }
+
+  async getDiffSummary(cwd: string, baseCommit?: string | null): Promise<DiffSummaryResult> {
     const prefixResult = await runCommand("git", ["rev-parse", "--show-prefix"], { cwd, timeoutMs: 5000 });
     if (prefixResult.exitCode !== 0) {
       return { branch: null, added: 0, removed: 0, files: [] };
+    }
+
+    if (baseCommit) {
+      const [branch, nameStatusRes, numstatRes, untrackedRes] = await Promise.all([
+        this.getCurrentBranch(cwd),
+        runCommand("git", ["diff", "--relative", "--name-status", "-z", baseCommit], { cwd, timeoutMs: 8000 }),
+        runCommand("git", ["diff", "--relative", "--numstat", "-z", baseCommit], { cwd, timeoutMs: 8000 }),
+        runCommand("git", ["ls-files", "--others", "--exclude-standard", "-z", "--", "."], { cwd, timeoutMs: 8000 }),
+      ]);
+      if (nameStatusRes.exitCode === 0 && numstatRes.exitCode === 0) {
+        const tracked = parseGitNameStatus(nameStatusRes.stdout);
+        const numstat = parseGitNumstat(numstatRes.stdout);
+        const seen = new Set(tracked.map((f) => f.path));
+        const untrackedPaths = untrackedRes.exitCode === 0
+          ? untrackedRes.stdout.split("\0").filter((p) => Boolean(p) && !seen.has(p))
+          : [];
+        const combined = [
+          ...tracked,
+          ...untrackedPaths.map((p) => ({ path: p, status: "untracked" as const, oldPath: undefined })),
+        ];
+
+        let totalAdded = 0;
+        let totalRemoved = 0;
+        const files: DiffFileSummary[] = combined.map((f) => {
+          const counts = f.status === "untracked"
+            ? this.countUntrackedLines(cwd, f.path)
+            : (numstat.get(f.path) ?? { added: 0, removed: 0 });
+          totalAdded += counts.added;
+          totalRemoved += counts.removed;
+          return {
+            path: f.path,
+            oldPath: f.oldPath,
+            status: f.status,
+            added: counts.added,
+            removed: counts.removed,
+          };
+        });
+        return { branch, added: totalAdded, removed: totalRemoved, files };
+      }
     }
 
     const [branch, statusRes, unstagedNumstat, stagedNumstat] = await Promise.all([
@@ -166,18 +248,9 @@ export class GitService {
     let totalAdded = 0;
     let totalRemoved = 0;
     const files: DiffFileSummary[] = statusFiles.map((f) => {
-      let counts = numstat.get(f.path) ?? { added: 0, removed: 0 };
-      if (f.status === "untracked") {
-        try {
-          const full = checkedExistingPath(cwd, f.path);
-          if (fs.existsSync(full) && fs.statSync(full).isFile() && fs.statSync(full).size < 256 * 1024) {
-            const text = fs.readFileSync(full, "utf8");
-            counts = { added: text && !text.includes("\0") ? text.replace(/\n$/, "").split("\n").length : 0, removed: 0 };
-          }
-        } catch {
-          // ignore unreadable untracked file
-        }
-      }
+      const counts = f.status === "untracked"
+        ? this.countUntrackedLines(cwd, f.path)
+        : (numstat.get(f.path) ?? { added: 0, removed: 0 });
       totalAdded += counts.added;
       totalRemoved += counts.removed;
       return {
@@ -192,9 +265,16 @@ export class GitService {
     return { branch, added: totalAdded, removed: totalRemoved, files };
   }
 
-  async getFileDiff(cwd: string, relPath: string): Promise<{ path: string; diff: string }> {
+  async getFileDiff(cwd: string, relPath: string, baseCommit?: string | null): Promise<{ path: string; diff: string }> {
     const safeFull = resolveSafePath(cwd, relPath);
     const rel = path.relative(path.resolve(cwd), safeFull).replace(/\\/g, "/");
+
+    if (baseCommit) {
+      const baseRes = await runCommand("git", ["--literal-pathspecs", "diff", baseCommit, "--", rel], { cwd, timeoutMs: 8000 });
+      if (baseRes.exitCode === 0 && baseRes.stdout.trim()) {
+        return { path: rel, diff: baseRes.stdout };
+      }
+    }
 
     const res = await runCommand("git", ["--literal-pathspecs", "diff", "HEAD", "--", rel], { cwd, timeoutMs: 8000 });
     if (res.exitCode === 0 && res.stdout.trim()) {

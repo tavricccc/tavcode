@@ -58,6 +58,7 @@ export interface CreateThreadRecordInput {
   cwd: string;
   worktreePath?: string | null;
   branch?: string | null;
+  baseCommit?: string | null;
   providerInstanceId: string;
   providerInstanceName: string;
   providerDriver: DriverKind;
@@ -154,6 +155,7 @@ export class DaemonStore {
         cwd TEXT NOT NULL,
         worktree_path TEXT,
         branch TEXT,
+        base_commit TEXT,
         provider_instance_id TEXT NOT NULL,
         provider_instance_name TEXT NOT NULL,
         provider_driver TEXT NOT NULL,
@@ -278,6 +280,11 @@ export class DaemonStore {
     }
     try {
       this.db.exec("ALTER TABLE threads ADD COLUMN auto_resume_json TEXT;");
+    } catch {
+      // column already exists
+    }
+    try {
+      this.db.exec("ALTER TABLE threads ADD COLUMN base_commit TEXT;");
     } catch {
       // column already exists
     }
@@ -874,12 +881,12 @@ export class DaemonStore {
       .prepare(
         `INSERT INTO threads (
           id, environment_id, environment_name, project_id, project_name, project_monogram,
-          parent_thread_id, title, cwd, worktree_path, branch,
+          parent_thread_id, title, cwd, worktree_path, branch, base_commit,
           provider_instance_id, provider_instance_name, provider_driver, provider_badge,
           model, thinking_level, runtime_mode, acp_session_id, status,
           unread, diff_added, diff_removed, active_subagents, total_subagents,
           context_used, context_max, created_at, updated_at, last_message_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, -1, 0, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, -1, 0, ?, ?, ?)`,
       )
       .run(
         id,
@@ -893,6 +900,7 @@ export class DaemonStore {
         input.cwd,
         input.worktreePath ?? null,
         input.branch ?? null,
+        input.baseCommit ?? null,
         input.providerInstanceId,
         input.providerInstanceName,
         input.providerDriver,
@@ -970,6 +978,7 @@ export class DaemonStore {
     patch: Partial<{
       title: string;
       branch: string | null;
+      baseCommit: string | null;
       worktreePath: string | null;
       providerInstanceId: string;
       providerInstanceName: string;
@@ -1001,6 +1010,7 @@ export class DaemonStore {
         `UPDATE threads SET
           title = ?,
           branch = ?,
+          base_commit = ?,
           worktree_path = ?,
           provider_instance_id = ?,
           provider_instance_name = ?,
@@ -1027,6 +1037,7 @@ export class DaemonStore {
       .run(
         patch.title ?? existing.title,
         patch.branch === undefined ? existing.branch : patch.branch,
+        patch.baseCommit === undefined ? (existing.baseCommit ?? null) : patch.baseCommit,
         patch.worktreePath === undefined ? existing.worktreePath : patch.worktreePath,
         patch.providerInstanceId ?? existing.providerInstanceId,
         patch.providerInstanceName ?? existing.providerInstanceName,
@@ -1103,6 +1114,7 @@ export class DaemonStore {
       cwd: String(row.cwd),
       worktreePath: row.worktree_path ? String(row.worktree_path) : null,
       branch: row.branch ? String(row.branch) : null,
+      baseCommit: row.base_commit ? String(row.base_commit) : null,
       providerInstanceId: String(row.provider_instance_id),
       providerInstanceName: String(row.provider_instance_name),
       providerDriver: String(row.provider_driver) as DriverKind,

@@ -7,6 +7,7 @@ import { describe, it } from "node:test";
 import {
   GitService,
   isSensitiveRelativePath,
+  parseGitNameStatus,
   parseGitNumstat,
   parseGitStatusPorcelain,
   resolveSafePath,
@@ -88,6 +89,75 @@ describe("GitService & Usage Parsers", () => {
     const numstat = parseGitNumstat("12\t4\tsrc/a.ts\n5\t0\tsrc/c.ts\n");
     assert.deepEqual(numstat.get("src/a.ts"), { added: 12, removed: 4 });
     assert.deepEqual(numstat.get("src/c.ts"), { added: 5, removed: 0 });
+
+    const nameStatus = parseGitNameStatus("M\0src/a.ts\0A\0src/c.ts\0D\0src/old.ts\0R100\0old.ts\0new.ts\0");
+    assert.deepEqual(nameStatus, [
+      { path: "src/a.ts", status: "modified" },
+      { path: "src/c.ts", status: "added" },
+      { path: "src/old.ts", status: "deleted" },
+      { path: "new.ts", oldPath: "old.ts", status: "renamed" },
+    ]);
+  });
+
+  it("counts committed and uncommitted changes relative to a thread baseCommit", async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "tavcode-base-diff-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const cwd = path.join(root, "app");
+    fs.mkdirSync(cwd);
+    const run = (...args: string[]) =>
+      execFileSync("git", args, {
+        cwd: root,
+        windowsHide: true,
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: "Test",
+          GIT_AUTHOR_EMAIL: "test@example.com",
+          GIT_COMMITTER_NAME: "Test",
+          GIT_COMMITTER_EMAIL: "test@example.com",
+        },
+      });
+    run("init", "-q");
+    fs.writeFileSync(path.join(cwd, "a.txt"), "line1\nline2\n");
+    fs.writeFileSync(path.join(root, "outside.txt"), "root\n");
+    run("add", ".");
+    run("commit", "-q", "-m", "initial");
+
+    const git = new GitService();
+    const baseCommit = await git.getHeadCommit(cwd);
+    assert.ok(baseCommit && baseCommit.length >= 7);
+
+    // Mid-thread commit: modify a.txt (+2/-1) and add b.txt (+3), plus outside.txt (should be excluded by --relative)
+    fs.writeFileSync(path.join(cwd, "a.txt"), "line1\nchanged\nextra\n");
+    fs.writeFileSync(path.join(cwd, "b.txt"), "b1\nb2\nb3\n");
+    fs.writeFileSync(path.join(root, "outside.txt"), "root\nchanged\n");
+    run("add", ".");
+    run("commit", "-q", "-m", "mid-thread work");
+
+    // Uncommitted staged/unstaged edit on b.txt (+1) and untracked c.txt (+2)
+    fs.writeFileSync(path.join(cwd, "b.txt"), "b1\nb2\nb3\nb4\n");
+    fs.writeFileSync(path.join(cwd, "c.txt"), "c1\nc2\n");
+
+    const summary = await git.getDiffSummary(cwd, baseCommit);
+    assert.equal(summary.added, 8); // a.txt(+2) + b.txt(+4) + c.txt(+2)
+    assert.equal(summary.removed, 1); // a.txt(-1)
+    assert.deepEqual(
+      summary.files.map((f) => [f.path, f.status, f.added, f.removed]).sort(),
+      [
+        ["a.txt", "modified", 2, 1],
+        ["b.txt", "added", 4, 0],
+        ["c.txt", "untracked", 2, 0],
+      ],
+    );
+
+    // Committed file diff still shows against baseCommit
+    const aDiff = await git.getFileDiff(cwd, "a.txt", baseCommit);
+    assert.match(aDiff.diff, /\+changed/);
+    assert.match(aDiff.diff, /-line2/);
+
+    // Invalid baseCommit falls back to working-tree diff vs HEAD
+    const fallback = await git.getDiffSummary(cwd, "0000000000000000000000000000000000000000");
+    assert.equal(fallback.added, 3); // b.txt(+1 unstaged) + c.txt(+2 untracked)
+    assert.equal(fallback.removed, 0);
   });
 
   it("parses agy usage JSON buckets into session and weekly windows", () => {

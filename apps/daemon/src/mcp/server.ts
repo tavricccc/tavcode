@@ -691,7 +691,7 @@ export class McpServer {
     }
 
     const effectiveCwd = thread.worktreePath || thread.cwd;
-    const diff = await this.git.getDiffSummary(effectiveCwd).catch(() => ({
+    const diff = await this.git.getDiffSummary(effectiveCwd, thread.baseCommit).catch(() => ({
       branch: thread.branch,
       added: thread.diffAdded,
       removed: thread.diffRemoved,

@@ -270,7 +270,11 @@ export class SessionManager {
       (input.initialPrompt?.trim() || input.attachments?.length) ? await pullIfClean(input.cwd) : undefined;
     let effectiveCwd = input.cwd;
     let worktreePath: string | null = null;
-    let branch = await this.git.getCurrentBranch(input.cwd);
+    const [initialBranch, baseCommit] = await Promise.all([
+      this.git.getCurrentBranch(input.cwd),
+      this.git.getHeadCommit(input.cwd),
+    ]);
+    let branch = initialBranch;
 
     const tempId = undefined;
     const model = input.model || instance.defaultModel || instance.models?.[0]?.id || "default";
@@ -290,6 +294,7 @@ export class SessionManager {
       cwd: effectiveCwd,
       worktreePath,
       branch,
+      baseCommit,
       providerInstanceId: instance.id,
       providerInstanceName: instance.name,
       providerDriver: instance.driver,
@@ -767,7 +772,7 @@ export class SessionManager {
       this.pendingAutoAttempts.delete(threadId);
       // Refresh git diff stats (best effort)
       const effectiveCwd = thread.worktreePath || thread.cwd;
-      const diff = await this.git.getDiffSummary(effectiveCwd).catch(() => null);
+      const diff = await this.git.getDiffSummary(effectiveCwd, thread.baseCommit).catch(() => null);
       if (session.cancelled) return;
       session.running = false;
       session.lastTurnCompletedAt = Date.now();
