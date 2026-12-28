@@ -697,7 +697,7 @@ function scheduleContentSearch(rawQuery: string) {
     setState({ searchMatches: {}, searchLoading: false });
     return;
   }
-  setState({ searchLoading: true });
+  setState({ searchLoading: true, searchMatches: {} });
   contentSearchTimer = window.setTimeout(async () => {
     contentSearchTimer = null;
     try {

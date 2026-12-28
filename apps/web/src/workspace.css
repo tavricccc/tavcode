@@ -77,6 +77,7 @@
   cursor: default;
   opacity: 0.55;
 }
+.bs-sheet button:focus-visible,
 .desk button:focus-visible,
 .desk select:focus-visible,
 .desk input:focus-visible,
@@ -359,7 +360,8 @@
   background: var(--surface-raised);
 }
 .searchline > button {
-  width: 31px;
+  width: 36px;
+  height: 36px;
 }
 .desk .searchline button.new {
   background: var(--accent);
@@ -515,6 +517,7 @@
   color: var(--accent-foreground);
 }
 .filter-check svg { max-width: 12px; max-height: 12px; }
+.desk .side-wrap footer button { width: 34px; height: 34px; }
 .side-wrap footer button svg {
   transition: rotate 0.42s var(--md-fast), scale 0.3s var(--md-fast);
 }
@@ -1647,6 +1650,14 @@ kbd {
   width: 18px;
   height: 18px;
 }
+.m-tab-page:not([hidden]) { display: contents; }
+.m-search[hidden] { display: none; }
+.reset-filters {
+  display: block;
+  margin: 6px auto;
+  color: var(--accent);
+  padding: 8px 12px;
+}
 .m-search {
   display: flex;
   align-items: center;
@@ -1676,14 +1687,14 @@ kbd {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 16px 10px;
+  padding: 2px 16px 6px;
   overflow-x: auto;
   scrollbar-width: none;
   flex: none;
 }
 .m-chip-select .md-select-trigger,
 .m-chip-btn {
-  height: 30px;
+  height: 36px;
   padding: 0 11px;
   border-radius: 999px;
   background: var(--muted);
@@ -1694,6 +1705,7 @@ kbd {
   align-items: center;
   gap: 6px;
 }
+.m-chip-select { flex: 0 0 auto; max-width: 54%; }
 .m-list {
   flex: 1;
   min-height: 0;

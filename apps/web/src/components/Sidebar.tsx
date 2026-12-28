@@ -23,10 +23,11 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import React, { useMemo, useState } from "react";
+import React, { useState } from "react";
 import { copyText, formatCompactCount, formatRelativeTime, monogramTone } from "../lib/format";
 import { usePresence } from "../lib/usePresence";
-import { appActions, useAppStore } from "../store/useAppStore";
+import { useThreadList } from "../lib/useThreadList";
+import { appActions } from "../store/useAppStore";
 import { ProviderBadgeIcon } from "./ProviderIcons";
 import { MdSelect } from "./MdSelect";
 
@@ -48,77 +49,29 @@ interface SidebarProps {
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle, isMobileHome }) => {
-  const {
-    threads,
-    activeThreadId,
-    filters,
-    searchMatches,
-    peers,
-    localEnvironment,
-    resolvedAppearance,
-    connectionState,
-  } = useAppStore();
-
+  const { filteredThreads, filters, searchMatches, activeThreadId, resolvedAppearance,
+    envOptions, showDevice, hasActiveFilter, reset, empty } = useThreadList();
   const [filterOpen, setFilterOpen] = useState(false);
   const filterPresence = usePresence(filterOpen, 180);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; thread: Thread } | null>(null);
 
-  const filteredThreads = useMemo(() => {
-    const q = filters.query.trim().toLowerCase();
-    return threads.filter((t) => {
-      if (!filters.includeSubagents && t.parentThreadId) return false;
-      if (!filters.showSettled && !q && t.settled) return false;
-      if (filters.environmentId !== "all" && t.environmentId !== filters.environmentId) return false;
-      if (filters.status === "active" && t.status !== "running" && t.status !== "waiting_subagent")
-        return false;
-      if (filters.status === "waiting" && t.status !== "waiting_subagent" && t.status !== "needs_approval")
-        return false;
-      if (filters.status === "error" && t.status !== "error") return false;
-      if (q) {
-        const hay =
-          `${t.id} ${t.title} ${t.projectName ?? ""} ${t.branch ?? ""} ${t.environmentName} ${t.providerInstanceName}`.toLowerCase();
-        if (!hay.includes(q) && !searchMatches[t.id]) return false;
-      }
-      return true;
-    });
-  }, [threads, filters, searchMatches]);
-
-  const envOptions = useMemo(() => {
-    const map = new Map<string, string>();
-    if (localEnvironment) map.set(localEnvironment.id, localEnvironment.name);
-    for (const p of peers) map.set(p.id, p.name);
-    for (const t of threads) map.set(t.environmentId, t.environmentName);
-    return Array.from(map.entries());
-  }, [localEnvironment, peers, threads]);
-
-  const handleCopyId = async (e: React.MouseEvent, id: string) => {
-    e.stopPropagation();
-    const ok = await copyText(id);
-    if (ok) {
-      setCopiedId(id);
-      appActions.toast(`已複製 ${id}`, "success");
-      window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1600);
-    }
-  };
-
-  const hasActiveFilter =
-    filters.environmentId !== "all" ||
-    filters.status !== "all" ||
-    filters.includeSubagents ||
-    filters.showSettled;
-
-  const [, tick] = React.useState(0);
   React.useEffect(() => {
-    const timer = setInterval(() => tick((x) => x + 1), 30000);
-    return () => clearInterval(timer);
-  }, []);
+    if (!filterOpen && !contextMenu) return;
+    const close = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      e.preventDefault();
+      setFilterOpen(false);
+      setContextMenu(null);
+    };
+    document.addEventListener("keydown", close);
+    return () => document.removeEventListener("keydown", close);
+  }, [filterOpen, contextMenu]);
   return (
     <aside data-slot="sidebar" data-side="left">
       <div data-slot="sidebar-inner">
         <header className="bar">
           {!isMobileHome && (
-            <button title="收合側邊欄" onClick={onToggle}>
+            <button aria-label="收合側邊欄" title="收合側邊欄" onClick={onToggle}>
               <PanelLeft />
             </button>
           )}
@@ -132,25 +85,31 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
             <Search />
             <input
               placeholder="搜尋標題或內容"
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && filters.query && !filterOpen) {
+                  e.preventDefault();
+                  appActions.setFilters({ query: "" });
+                }
+              }}
               value={filters.query}
               onChange={(e) => appActions.setFilters({ query: e.target.value })}
             />
             {filters.query && (
-              <button title="清除" onClick={() => appActions.setFilters({ query: "" })}>
+              <button aria-label="清除" title="清除" onClick={() => appActions.setFilters({ query: "" })}>
                 <X />
               </button>
             )}
           </label>
           <button
             aria-pressed={hasActiveFilter || filterOpen}
-            title="篩選"
+            aria-label="篩選" title="篩選"
             onClick={() => setFilterOpen(!filterOpen)}
           >
             <ListFilter />
           </button>
           <button
             className="new"
-            title="新對話 (Ctrl+N)"
+            aria-label="新對話" title="新對話 (Ctrl+N)"
             onClick={() => {
               appActions.startNewThread();
               onSelectMobileClose?.();
@@ -166,7 +125,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
                 data-state={filterPresence.exiting ? "exiting" : "open"}
                 className="filter popup"
               >
-                <MdSelect
+                {showDevice && <MdSelect
                   ariaLabel="裝置"
                   align="left"
                   className="mb-1 w-full"
@@ -176,7 +135,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
                     ...envOptions.map(([id, name]) => ({ value: id, label: name })),
                   ]}
                   onChange={(v) => appActions.setFilters({ environmentId: v })}
-                />
+                />}
                 {Object.entries({ all: "全部", active: "執行中", waiting: "等待中", error: "發生錯誤" }).map(
                   ([status, name]) => (
                     <button
@@ -202,8 +161,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
                   onClick={() => appActions.setFilters({ showSettled: !filters.showSettled })}
                 >
                   <span className="filter-check">{filters.showSettled && <Check />}</span>
-                  顯示已結案
+                  含已結案
                 </button>
+                {hasActiveFilter && <button onClick={reset}>清除篩選</button>}
               </div>
             </>
           )}
@@ -227,7 +187,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
                 e.preventDefault();
                 setContextMenu({
                   x: Math.min(e.clientX, innerWidth - 180),
-                  y: Math.min(e.clientY, innerHeight - 100),
+                  y: Math.min(e.clientY, innerHeight - 134),
                   thread: t,
                 });
               }}
@@ -250,8 +210,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
                 <div className="search-snippet truncate">{searchMatches[t.id].snippet}</div>
               )}
               <span>
-                <Server />
-                <span className="truncate">{t.environmentName}</span>
+                {showDevice && <Server />}
+                <span className="truncate">{showDevice ? t.environmentName : t.branch || t.providerInstanceName}</span>
                 <i className="grow" />
                 {!!t.totalSubagents && (
                   <>
@@ -266,20 +226,20 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
             </button>
           ))}
           {!filteredThreads.length && (
-            <p className="empty">{threads.length ? "找不到符合的對話" : "尚無對話"}</p>
+            <div className="empty">{empty}{hasActiveFilter && <button className="reset-filters" onClick={reset}>清除篩選</button>}</div>
           )}
         </ThreadScroll>
         <footer>
-          <button title="設定" onClick={() => appActions.openSettings()}>
+          <button aria-label="設定" title="設定" onClick={() => appActions.openSettings()}>
             <Settings />
           </button>
-          <button title="處理程序" onClick={() => appActions.openSettings("processes")}>
+          <button aria-label="處理程序" title="處理程序" onClick={() => appActions.openSettings("processes")}>
             <Activity />
           </button>
-          <button title="用量" onClick={appActions.openUsage}>
+          <button aria-label="用量" title="用量" onClick={appActions.openUsage}>
             <BarChart3 />
           </button>
-          <button title="切換外觀" onClick={appActions.toggleAppearance}>
+          <button aria-label="切換外觀" title="切換外觀" onClick={appActions.toggleAppearance}>
             {resolvedAppearance === "dark" ? <Sun /> : <Moon />}
           </button>
         </footer>

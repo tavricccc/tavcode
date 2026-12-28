@@ -1,3 +1,4 @@
+import { flushSync } from "react-dom";
 import { ThreadScroll } from "./ThreadScroll";
 import { AutoResumeChip } from "./AutoResumeCard";
 import { ThreadState } from "./ThreadState";
@@ -20,13 +21,13 @@ import {
   Sun,
   X,
 } from "lucide-react";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { formatCompactCount, formatRelativeTime } from "../lib/format";
 import { usePresence } from "../lib/usePresence";
 import { appActions as act, useAppStore } from "../store/useAppStore";
 import { BottomSheet } from "./BottomSheet";
 import { ChatPane } from "./ChatPane";
-import { Disclosure } from "./Disclosure";
+import { useThreadList } from "../lib/useThreadList";
 import { MdSelect } from "./MdSelect";
 import { UsageModal } from "./UsageModal";
 import { ProviderBadgeIcon } from "./ProviderIcons";
@@ -75,43 +76,14 @@ const SETTINGS_COMPONENTS: Record<SettingsPageId, { title: string; Component: Re
 };
 
 const MobileThreadsHome: React.FC<{ onOpenThread: (t: Thread) => void }> = ({ onOpenThread }) => {
-  const { threads, activeThreadId, filters, searchMatches, peers, localEnvironment, resolvedAppearance } = useAppStore();
+  const { filteredThreads, filters, searchMatches, activeThreadId, resolvedAppearance,
+    envOptions, showDevice, hasActiveFilter, reset, empty } = useThreadList();
   const [searchOpen, setSearchOpen] = useState(Boolean(filters.query));
-  const [, tick] = useState(0);
-
-  useEffect(() => {
-    const timer = setInterval(() => tick((n) => n + 1), 30_000);
-    return () => clearInterval(timer);
-  }, []);
-
-  const envOptions = useMemo(() => {
-    const map = new Map<string, string>();
-    if (localEnvironment) map.set(localEnvironment.id, localEnvironment.name);
-    for (const p of peers) map.set(p.id, p.name);
-    for (const t of threads) map.set(t.environmentId, t.environmentName);
-    return Array.from(map.entries());
-  }, [localEnvironment, peers, threads]);
-
-  const filteredThreads = useMemo(() => {
-    const q = filters.query.trim().toLowerCase();
-    return threads.filter((t) => {
-      if (!filters.includeSubagents && t.parentThreadId) return false;
-      if (!filters.showSettled && !q && t.settled) return false;
-      if (filters.environmentId !== "all" && t.environmentId !== filters.environmentId) return false;
-      if (filters.status === "active" && t.status !== "running" && t.status !== "waiting_subagent")
-        return false;
-      if (filters.status === "waiting" && t.status !== "waiting_subagent" && t.status !== "needs_approval")
-        return false;
-      if (filters.status === "error" && t.status !== "error") return false;
-      if (q) {
-        const hay =
-          `${t.id} ${t.title} ${t.projectName ?? ""} ${t.branch ?? ""} ${t.environmentName} ${t.providerInstanceName}`.toLowerCase();
-        if (!hay.includes(q) && !searchMatches[t.id]) return false;
-      }
-      return true;
-    });
-  }, [threads, filters, searchMatches]);
-
+  const searchInput = useRef<HTMLInputElement>(null);
+  const closeSearch = () => {
+    act.setFilters({ query: "" });
+    setSearchOpen(false);
+  };
   return (
     <div className="m-page">
       <header className="m-top">
@@ -120,16 +92,19 @@ const MobileThreadsHome: React.FC<{ onOpenThread: (t: Thread) => void }> = ({ on
           tavcode
         </h1>
         <div className="m-top-pill">
-          <button type="button" title="切換外觀" onClick={act.toggleAppearance}>
+          <button type="button" aria-label="切換外觀" onClick={act.toggleAppearance}>
             {resolvedAppearance === "dark" ? <Sun /> : <Moon />}
           </button>
           <button
             type="button"
-            title="搜尋"
+            aria-label={searchOpen ? "關閉搜尋" : "搜尋對話"}
             aria-pressed={searchOpen}
             onClick={() => {
-              if (searchOpen && filters.query) act.setFilters({ query: "" });
-              setSearchOpen((v) => !v);
+              if (searchOpen) closeSearch();
+              else {
+                flushSync(() => setSearchOpen(true));
+                searchInput.current?.focus();
+              }
             }}
           >
             {searchOpen ? <X /> : <Search />}
@@ -137,31 +112,33 @@ const MobileThreadsHome: React.FC<{ onOpenThread: (t: Thread) => void }> = ({ on
         </div>
       </header>
 
-      <Disclosure open={searchOpen}>
-        <div className="m-search">
+        <div className="m-search" hidden={!searchOpen}>
           <Search />
           <input
+            ref={searchInput}
             placeholder="搜尋標題、內容、專案或裝置"
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && !e.nativeEvent.isComposing) closeSearch();
+            }}
             value={filters.query}
             onChange={(e) => act.setFilters({ query: e.target.value })}
           />
           {filters.query && (
-            <button type="button" title="清除" onClick={() => act.setFilters({ query: "" })}>
+            <button type="button" aria-label="清除搜尋" onClick={() => { act.setFilters({ query: "" }); searchInput.current?.focus(); }}>
               <X />
             </button>
           )}
         </div>
-      </Disclosure>
 
       <div className="m-filters">
-        <MdSelect
+        {showDevice && <MdSelect
           ariaLabel="裝置"
           align="left"
           className="m-chip-select"
           value={filters.environmentId}
           options={[{ value: "all", label: "所有裝置" }, ...envOptions.map(([id, name]) => ({ value: id, label: name }))]}
           onChange={(v) => act.setFilters({ environmentId: v })}
-        />
+        />}
         <MdSelect
           ariaLabel="狀態"
           align="left"
@@ -189,7 +166,7 @@ const MobileThreadsHome: React.FC<{ onOpenThread: (t: Thread) => void }> = ({ on
           aria-pressed={filters.showSettled}
           onClick={() => act.setFilters({ showSettled: !filters.showSettled })}
         >
-          已結案
+          含已結案
         </button>
       </div>
 
@@ -217,8 +194,8 @@ const MobileThreadsHome: React.FC<{ onOpenThread: (t: Thread) => void }> = ({ on
               <div className="search-snippet truncate">{searchMatches[t.id].snippet}</div>
             )}
             <div className="m-thread-sub">
-              <Server />
-              <span className="truncate">{t.environmentName}</span>
+              <span className="truncate">{t.projectName || t.cwd.split(/[\\/]/).pop() || "無專案"}</span>
+              {showDevice && <><Server /><span className="truncate">{t.environmentName}</span></>}
               <AutoResumeChip thread={t} />
               <ThreadState status={t.status} showIdle={t.unread} />
               <i className="grow" />
@@ -235,7 +212,7 @@ const MobileThreadsHome: React.FC<{ onOpenThread: (t: Thread) => void }> = ({ on
           </button>
         ))}
         {!filteredThreads.length && (
-          <p className="empty">{threads.length ? "找不到符合的對話" : "尚無對話"}</p>
+          <div className="empty">{empty}{hasActiveFilter && <button className="reset-filters" onClick={reset}>清除篩選</button>}</div>
         )}
       </ThreadScroll>
     </div>
@@ -312,7 +289,7 @@ const MobileSettingsStack: React.FC<{
   onBack: () => void;
   direct?: boolean;
 }> = ({ page, onOpenPage, onBack, direct }) => {
-  const { processes } = useAppStore();
+  const { processes, settingsOpen, usageOpen } = useAppStore();
   const orphanCount = processes.filter((p) => p.status === "orphan").length;
   const [renderedPage, setRenderedPage] = useState<SettingsPageId | null>(page);
   const subpage = usePresence(Boolean(page), 260);
@@ -320,7 +297,7 @@ const MobileSettingsStack: React.FC<{
   const back = () => navigation.detail ? void navigation.leave() : onBack();
   const swipe = useEdgeSwipeBack(Boolean(page) && !subpage.exiting && !navigation.detail, back);
   useEffect(() => {
-    if (!page) return;
+    if (!page || (!direct && (settingsOpen || usageOpen))) return;
     const key = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !e.defaultPrevented && !e.isComposing && !(e.target as Element)?.closest?.("[inert]")) {
         e.preventDefault();
@@ -423,18 +400,19 @@ export const MobileShell: React.FC = () => {
   return (
     <div className="m-shell">
       <div className="m-root-layer" inert={chatOpen || shortcut.mounted} data-pushed={chatOpen} ref={chatSwipe.background}>
-        {tab === "threads" ? (
+        <div className="m-tab-page" hidden={tab !== "threads"}>
           <MobileThreadsHome
-            key="threads"
             onOpenThread={(t) => {
               act.selectThread(t.id);
               act.setSurfaceOpen(false);
               setChatOpen(true);
             }}
           />
-        ) : tab === "usage" ? (
-          <UsageModal mobile key="usage" />
-        ) : (
+        </div>
+        <div className="m-tab-page" hidden={tab !== "usage"}>
+          <UsageModal mobile />
+        </div>
+        {tab === "settings" && (
           <MobileSettingsStack
             key="settings"
             page={settingsPage}
