@@ -17,8 +17,44 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::Sha256;
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use url::Url;
+
+pub const MAX_PUSH_SUBSCRIPTIONS: usize = 50;
+pub const DEFAULT_DEDUP_WINDOW_MS: i64 = 5_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebPushKind {
+    NeedsApproval,
+    Error,
+    Completed,
+    FormRequest,
+}
+
+impl WebPushKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            WebPushKind::NeedsApproval => "needs_approval",
+            WebPushKind::Error => "error",
+            WebPushKind::Completed => "completed",
+            WebPushKind::FormRequest => "form_request",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebPushPayload {
+    pub thread_id: String,
+    pub body: String,
+    pub environment_id: String,
+    pub kind: WebPushKind,
+    pub tag: String,
+    pub timestamp: i64,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,6 +75,20 @@ pub struct PushSubscription {
     pub keys: PushSubscriptionKeys,
 }
 
+pub type PushSendResult = Result<(), PushSendError>;
+
+#[derive(Debug, Clone)]
+pub struct PushSendError {
+    pub status_code: Option<u16>,
+    pub code: Option<String>,
+}
+
+pub type CustomPushSender = Arc<
+    dyn Fn(PushSubscription, String) -> Pin<Box<dyn Future<Output = PushSendResult> + Send>>
+        + Send
+        + Sync,
+>;
+
 pub fn valid_subscription(s: &PushSubscription) -> bool {
     if s.endpoint.len() > 2048 {
         return false;
@@ -46,7 +96,11 @@ pub fn valid_subscription(s: &PushSubscription) -> bool {
     let Ok(u) = Url::parse(&s.endpoint) else {
         return false;
     };
-    if u.scheme() != "https" || u.port().is_some() || !u.username().is_empty() || u.password().is_some() {
+    if u.scheme() != "https"
+        || u.port().is_some()
+        || !u.username().is_empty()
+        || u.password().is_some()
+    {
         return false;
     }
     let Some(host) = u.host_str() else {
@@ -142,7 +196,6 @@ pub fn encrypt_web_push_payload(
     let mut salt = [0u8; 16];
     OsRng.fill_bytes(&mut salt);
 
-    // PRK_key = HKDF-Extract(auth_secret, ecdh_secret)
     let hk_auth = Hkdf::<Sha256>::new(Some(&auth_secret), shared.raw_secret_bytes());
     let mut key_info = Vec::with_capacity(14 + ua_pub_bytes.len() + as_pub_bytes.len());
     key_info.extend_from_slice(b"WebPush: info\0");
@@ -163,17 +216,17 @@ pub fn encrypt_web_push_payload(
         .expand(b"Content-Encoding: nonce\0", &mut nonce_bytes)
         .map_err(|e| format!("hkdf nonce: {e}"))?;
 
-    // Plaintext + 0x02 delimiter (final record)
     let mut padded = Vec::with_capacity(plaintext.len() + 1);
     padded.extend_from_slice(plaintext);
     padded.push(0x02);
 
     let cipher = Aes128Gcm::new_from_slice(&cek).map_err(|e| format!("aes key: {e}"))?;
+    #[allow(deprecated)]
+    let nonce = Nonce::from_slice(&nonce_bytes);
     let ciphertext = cipher
-        .encrypt(Nonce::from_slice(&nonce_bytes), padded.as_ref())
+        .encrypt(nonce, padded.as_ref())
         .map_err(|e| format!("aes encrypt: {e}"))?;
 
-    // RFC 8188 header: salt (16) || rs (4, BE) || idlen (1) || keyid (65) || ciphertext
     let rs: u32 = 4096;
     let mut body = Vec::with_capacity(16 + 4 + 1 + as_pub_bytes.len() + ciphertext.len());
     body.extend_from_slice(&salt);
@@ -214,11 +267,29 @@ pub fn build_vapid_auth_header(
 pub struct WebNotifications {
     store: Arc<DaemonStore>,
     states: Mutex<HashMap<String, ThreadStatus>>,
+    recent_sends: Mutex<HashMap<String, i64>>,
     http: reqwest::Client,
+    custom_sender: Option<CustomPushSender>,
+    clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+    dedup_window_ms: i64,
 }
 
 impl WebNotifications {
     pub fn new(store: Arc<DaemonStore>) -> Self {
+        Self::with_options(
+            store,
+            None,
+            Arc::new(|| chrono::Utc::now().timestamp_millis()),
+            DEFAULT_DEDUP_WINDOW_MS,
+        )
+    }
+
+    pub fn with_options(
+        store: Arc<DaemonStore>,
+        custom_sender: Option<CustomPushSender>,
+        clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+        dedup_window_ms: i64,
+    ) -> Self {
         let mut initial = HashMap::new();
         for t in store.list_threads(&Default::default()) {
             initial.insert(t.id, t.status);
@@ -230,7 +301,11 @@ impl WebNotifications {
         Self {
             store,
             states: Mutex::new(initial),
+            recent_sends: Mutex::new(HashMap::new()),
             http,
+            custom_sender,
+            clock,
+            dedup_window_ms,
         }
     }
 
@@ -259,7 +334,25 @@ impl WebNotifications {
                 keys: s.keys,
             });
         }
+        if list.len() > MAX_PUSH_SUBSCRIPTIONS {
+            let drain_count = list.len() - MAX_PUSH_SUBSCRIPTIONS;
+            list.drain(0..drain_count);
+        }
         self.store.set_kv("pushSubscriptions", &list);
+    }
+
+    pub fn removed(&self, thread_id: &str) {
+        self.states.lock().remove(thread_id);
+        let prefix = format!("{thread_id}:");
+        self.recent_sends.lock().retain(|k, _| !k.starts_with(&prefix));
+    }
+
+    fn clear_dedup(&self, thread_id: &str, kind: WebPushKind) {
+        let exact = format!("{thread_id}:{}", kind.as_str());
+        let prefix = format!("{exact}:");
+        self.recent_sends
+            .lock()
+            .retain(|k, _| k != &exact && !k.starts_with(&prefix));
     }
 
     pub fn changed(&self, thread: &Thread) {
@@ -270,19 +363,48 @@ impl WebNotifications {
         if previous == Some(thread.status) {
             return;
         }
+        if previous == Some(ThreadStatus::NeedsApproval) {
+            self.clear_dedup(&thread.id, WebPushKind::NeedsApproval);
+        }
+        if previous == Some(ThreadStatus::Error) {
+            self.clear_dedup(&thread.id, WebPushKind::Error);
+        }
         if thread.status == ThreadStatus::NeedsApproval {
-            self.send(&thread.id, "等待核准");
-        } else if thread.status == ThreadStatus::Error {
-            self.send(&thread.id, failure_notice(thread.auto_resume.as_ref()));
-        } else if thread.status == ThreadStatus::Idle
+            self.send(&thread.id, "等待核准", WebPushKind::NeedsApproval, None);
+        }
+        if thread.status == ThreadStatus::Error {
+            self.send(
+                &thread.id,
+                failure_notice(thread.auto_resume.as_ref()),
+                WebPushKind::Error,
+                None,
+            );
+        }
+        if thread.status == ThreadStatus::Idle
             && previous == Some(ThreadStatus::Running)
+            && thread.parent_thread_id.is_none()
             && !self.store.get_app_settings().only_notify_when_needs_you
         {
-            self.send(&thread.id, "已完成");
+            self.send(&thread.id, "已完成", WebPushKind::Completed, None);
         }
     }
 
-    pub fn send(&self, thread_id: &str, body: &str) {
+    pub fn notify_form_request(&self, thread_id: &str, request_id: Option<&str>) {
+        self.send(
+            thread_id,
+            "有問題等你回答",
+            WebPushKind::FormRequest,
+            request_id,
+        );
+    }
+
+    pub fn send(
+        &self,
+        thread_id: &str,
+        body: &str,
+        kind: WebPushKind,
+        dedup_id: Option<&str>,
+    ) {
         let settings = self.store.get_app_settings();
         if !settings.notifications_enabled {
             return;
@@ -291,51 +413,116 @@ impl WebNotifications {
         if subs.is_empty() {
             return;
         }
+
+        let timestamp = (self.clock)();
+        let dedup_key = match dedup_id {
+            Some(id) if !id.is_empty() => format!("{thread_id}:{}:{id}", kind.as_str()),
+            _ => format!("{thread_id}:{}", kind.as_str()),
+        };
+        {
+            let mut recent = self.recent_sends.lock();
+            if let Some(&last_sent) = recent.get(&dedup_key) {
+                if timestamp - last_sent < self.dedup_window_ms {
+                    return;
+                }
+            }
+            recent.insert(dedup_key, timestamp);
+            if recent.len() > 200 {
+                recent.retain(|_, &mut sent_at| timestamp - sent_at < self.dedup_window_ms);
+            }
+        }
+
+        let environment_id = self.store.get_environment_id();
+        let payload = serde_json::to_string(&WebPushPayload {
+            thread_id: thread_id.to_string(),
+            body: body.to_string(),
+            environment_id: environment_id.clone(),
+            kind,
+            tag: format!("tavcode:{environment_id}:{thread_id}"),
+            timestamp,
+        })
+        .unwrap_or_default();
+
         let env_subj = std::env::var("TAVCODE_VAPID_SUBJECT").ok();
         let subject = resolve_vapid_subject(
             Some(settings.tunnel_hostname.as_str()),
             env_subj.as_deref(),
         );
         let keys = self.keys();
-        let payload = json!({ "threadId": thread_id, "body": body }).to_string();
         let http = self.http.clone();
         let store = self.store.clone();
+        let custom_sender = self.custom_sender.clone();
 
         for sub in subs {
-            let payload_bytes = payload.as_bytes().to_vec();
+            let payload_str = payload.clone();
             let subject = subject.clone();
             let keys = keys.clone();
             let http = http.clone();
             let store = store.clone();
+            let custom_sender = custom_sender.clone();
             tokio::spawn(async move {
-                let Ok(encrypted) = encrypt_web_push_payload(
-                    &sub.keys.p256dh,
-                    &sub.keys.auth,
-                    &payload_bytes,
-                ) else {
-                    return;
+                let res = if let Some(sender) = custom_sender {
+                    sender(sub.clone(), payload_str).await
+                } else {
+                    match (
+                        encrypt_web_push_payload(
+                            &sub.keys.p256dh,
+                            &sub.keys.auth,
+                            payload_str.as_bytes(),
+                        ),
+                        build_vapid_auth_header(&sub.endpoint, &subject, &keys),
+                    ) {
+                        (Ok(encrypted), Ok(auth_header)) => match http
+                            .post(&sub.endpoint)
+                            .header("TTL", "600")
+                            .header("Content-Encoding", "aes128gcm")
+                            .header("Content-Type", "application/octet-stream")
+                            .header("Authorization", auth_header)
+                            .body(encrypted)
+                            .send()
+                            .await
+                        {
+                            Ok(resp) if resp.status().is_success() => Ok(()),
+                            Ok(resp) => Err(PushSendError {
+                                status_code: Some(resp.status().as_u16()),
+                                code: None,
+                            }),
+                            Err(_) => Err(PushSendError {
+                                status_code: None,
+                                code: Some("NETWORK_ERROR".to_string()),
+                            }),
+                        },
+                        _ => Err(PushSendError {
+                            status_code: None,
+                            code: Some("CRYPTO_ERROR".to_string()),
+                        }),
+                    }
                 };
-                let Ok(auth_header) = build_vapid_auth_header(&sub.endpoint, &subject, &keys) else {
-                    return;
-                };
-                let res = http
-                    .post(&sub.endpoint)
-                    .header("TTL", "600")
-                    .header("Content-Encoding", "aes128gcm")
-                    .header("Content-Type", "application/octet-stream")
-                    .header("Authorization", auth_header)
-                    .body(encrypted)
-                    .send()
-                    .await;
-                if let Ok(resp) = res {
-                    let status = resp.status().as_u16();
-                    if status == 404 || status == 410 {
+
+                if let Err(err) = res {
+                    if matches!(err.status_code, Some(404) | Some(410)) {
                         let list: Vec<PushSubscription> = store
                             .get_kv::<Vec<PushSubscription>>("pushSubscriptions", Vec::new())
                             .into_iter()
                             .filter(|s| s.endpoint != sub.endpoint)
                             .collect();
                         store.set_kv("pushSubscriptions", &list);
+                    } else {
+                        // Safe logging: never log endpoint URL or secrets
+                        let label = err
+                            .status_code
+                            .map(|c| c.to_string())
+                            .or_else(|| {
+                                err.code.filter(|c| {
+                                    !c.is_empty()
+                                        && c.len() <= 32
+                                        && c.bytes().all(|b| {
+                                            b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+                                        })
+                                })
+                            })
+                            .unwrap_or_else(|| "unknown".to_string());
+                        eprintln!("Web Push failed {label}");
                     }
                 }
             });

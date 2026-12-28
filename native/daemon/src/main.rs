@@ -1,8 +1,17 @@
+use tavcode_daemon::bash_script::run_bash_hook_stdin;
 use tavcode_daemon::db::DaemonStore;
 use tavcode_daemon::paths::resolve_daemon_paths;
+use tavcode_daemon::server::{start_daemon, DaemonServerOptions};
 
-fn main() {
+#[tokio::main]
+async fn main() {
     let args: Vec<String> = std::env::args().collect();
+
+    if args.iter().any(|a| a == "--bash-hook") {
+        run_bash_hook_stdin();
+        return;
+    }
+
     if args.iter().any(|a| a == "--migrate-only") {
         let paths = resolve_daemon_paths(None);
         if !paths.db_path.exists() {
@@ -37,5 +46,28 @@ fn main() {
         return;
     }
 
-    println!("tavcode-daemon booting...");
+    let options = DaemonServerOptions::default();
+    let running = match start_daemon(options).await {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("[tavcode-daemon] fatal startup error: {e}");
+            std::process::exit(1);
+        }
+    };
+
+    println!(
+        "[tavcode-daemon] listening on {} (env={})",
+        running.url,
+        running.state.store.get_environment_id()
+    );
+
+    let shutdown_state = running.state.clone();
+    tokio::spawn(async move {
+        let _ = tokio::signal::ctrl_c().await;
+        println!("[tavcode-daemon] received SIGINT, shutting down...");
+        shutdown_state.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
+        shutdown_state.shutdown_notify.notify_waiters();
+    });
+
+    running.wait_for_shutdown().await;
 }

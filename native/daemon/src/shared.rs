@@ -78,25 +78,58 @@ pub fn parse_file_ref(raw: &str, label: &str) -> Option<ParsedFileRef> {
         .decode_utf8()
         .ok()?
         .replace('\\', "/");
-    if decoded.is_empty()
-        || decoded.starts_with("//")
-        || decoded.contains('\0')
-        || decoded.contains('\r')
-        || decoded.contains('\n')
+    let decoded_trimmed = if decoded.len() > 1 && decoded.ends_with('/') {
+        let s = decoded.trim_end_matches('/');
+        // Preserve Windows drive root like "C:/"
+        if s.len() == 2 && s.as_bytes()[1] == b':' {
+            decoded.as_str()
+        } else {
+            s
+        }
+    } else {
+        decoded.as_str()
+    };
+    if decoded_trimmed.is_empty()
+        || decoded_trimmed.starts_with("//")
+        || decoded_trimmed.contains('\0')
+        || decoded_trimmed.contains('\r')
+        || decoded_trimmed.contains('\n')
     {
         return None;
     }
-    let name = decoded.rsplit('/').next()?.to_string();
-    if name.is_empty() || (!decoded.contains('/') && !name.contains('.')) {
+    let name = decoded_trimmed.rsplit('/').next()?.to_string();
+    let is_known_extensionless = matches!(
+        name.as_str(),
+        "Makefile"
+            | "Dockerfile"
+            | "LICENSE"
+            | "README"
+            | "CHANGELOG"
+            | "Procfile"
+            | "Justfile"
+            | "Taskfile"
+            | "Jenkinsfile"
+            | "Gemfile"
+            | "Rakefile"
+            | "Vagrantfile"
+            | "Brewfile"
+    );
+    if name.is_empty()
+        || (!decoded_trimmed.contains('/') && !name.contains('.') && !is_known_extensionless)
+    {
         return None;
     }
-    let ext = name.rsplit('.').next()?.to_ascii_lowercase();
+    let ext = if let Some((_, e)) = name.rsplit_once('.') {
+        e.to_ascii_lowercase()
+    } else {
+        String::new()
+    };
     let image = matches!(
         ext.as_str(),
         "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "svg" | "ico" | "avif"
     );
     Some(ParsedFileRef {
-        path: decoded,
+        path: decoded_trimmed.to_string(),
         name,
         ext,
         image,
@@ -212,8 +245,12 @@ pub fn tool_image_paths(payload: &Value) -> HashSet<String> {
 }
 
 pub fn mentions_file(event: &ThreadEvent, requested: &str) -> bool {
+    let norm_req = parse_file_ref(requested, "")
+        .map(|f| f.path)
+        .unwrap_or_else(|| requested.replace('\\', "/").trim_end_matches('/').to_string());
     if event.kind == "tool_call" || event.kind == "tool_update" {
-        return tool_image_paths(&event.payload).contains(requested);
+        let paths = tool_image_paths(&event.payload);
+        return paths.contains(requested) || paths.contains(&norm_req);
     }
     let text = event
         .payload
@@ -223,21 +260,30 @@ pub fn mentions_file(event: &ThreadEvent, requested: &str) -> bool {
         .unwrap_or("");
     if event.kind == "user_message" {
         if let Some(atts) = event.payload.get("attachments").and_then(|v| v.as_array()) {
-            if atts
-                .iter()
-                .any(|item| item.get("path").and_then(|p| p.as_str()) == Some(requested))
-            {
+            if atts.iter().any(|item| {
+                item.get("path")
+                    .and_then(|p| p.as_str())
+                    .map(|p| p == requested || p.replace('\\', "/") == norm_req)
+                    .unwrap_or(false)
+            }) {
                 return true;
             }
         }
         for m in bare_file_matches(text) {
-            if parse_file_ref(&m, "").map(|f| f.path).as_deref() == Some(requested) {
-                return true;
+            if let Some(f) = parse_file_ref(&m, "") {
+                if f.path == requested || f.path == norm_req {
+                    return true;
+                }
             }
         }
-        return message_files(text).contains(requested);
+        let files = message_files(text);
+        return files.contains(requested) || files.contains(&norm_req);
     }
-    event.kind == "assistant_message" && message_files(text).contains(requested)
+    if event.kind == "assistant_message" {
+        let files = message_files(text);
+        return files.contains(requested) || files.contains(&norm_req);
+    }
+    false
 }
 
 pub fn exhausted_reset_at(

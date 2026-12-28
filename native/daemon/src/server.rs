@@ -1,0 +1,2121 @@
+use crate::acp::sessions::{SessionCallbacks, SessionManager};
+use crate::auth::{
+    client_grant, is_authorized_request, is_direct_local_request, SESSION_COOKIE_NAME,
+};
+use crate::clipboard::{mime_type_for_path, read_local_clipboard_files};
+use crate::db::{now_iso, DaemonStore, ThreadListFilter, ThreadPatch};
+use crate::git::{
+    get_image_mime_type, is_sensitive_relative_path, normalize_local_file_path, resolve_safe_path,
+    strip_win_verbatim, GitService,
+};
+use crate::instances::InstanceManager;
+use crate::maintenance::{
+    clean_expired_temp_uploads, count_worktree_dirs, get_temp_uploads_stats,
+};
+use crate::mcp::McpServer;
+use crate::paths::{ensure_daemon_dirs, resolve_daemon_paths, DaemonPaths};
+use crate::peers::{PeerManager, DAEMON_VERSION};
+use crate::processes::ProcessTracker;
+use crate::protocol::{
+    ApprovalDecisionInput, BootstrapSnapshot, CreateInstanceInput, CreateThreadInput,
+    SendMessageInput, WsClientMessage, WsServerMessage, DEFAULT_DAEMON_PORT,
+};
+use crate::runtimes::RuntimeManager;
+use crate::shared::mentions_file;
+use crate::themes::ThemeManager;
+use crate::tunnel::TunnelManager;
+use crate::types::*;
+use crate::usage::UsageProbeService;
+use crate::voice::transcribe_audio_with_gemini;
+use crate::web_notifications::{valid_subscription, PushSubscription, WebNotifications};
+use axum::body::Body;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as AxumPath, Query, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, patch, post};
+use axum::{Json, Router};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use futures_util::{SinkExt, StreamExt};
+use parking_lot::Mutex;
+use rand::RngCore;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use tokio::net::TcpListener;
+use tokio::sync::{mpsc, Notify};
+use tower_http::cors::CorsLayer;
+
+#[derive(Debug, Clone)]
+pub struct DaemonServerOptions {
+    pub app_data_dir: Option<PathBuf>,
+    pub host: String,
+    pub port: u16,
+    pub web_dist_dir: Option<PathBuf>,
+    pub extra_theme_dirs: Vec<PathBuf>,
+    pub enable_background_timers: bool,
+}
+
+impl Default for DaemonServerOptions {
+    fn default() -> Self {
+        let host = std::env::var("TAVCODE_DAEMON_HOST")
+            .or_else(|_| std::env::var("HOST"))
+            .unwrap_or_else(|_| "127.0.0.1".to_string());
+        let port = std::env::var("TAVCODE_DAEMON_PORT")
+            .or_else(|_| std::env::var("TAVCODE_PORT"))
+            .or_else(|_| std::env::var("PORT"))
+            .ok()
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(DEFAULT_DAEMON_PORT);
+        let web_dist_dir = std::env::var("TAVCODE_WEB_DIST_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from);
+        Self {
+            app_data_dir: None,
+            host,
+            port,
+            web_dist_dir,
+            extra_theme_dirs: vec![],
+            enable_background_timers: true,
+        }
+    }
+}
+
+struct WsClientEntry {
+    tx: mpsc::UnboundedSender<String>,
+    subscribed_threads: HashSet<String>,
+    explicit_subscriptions: bool,
+}
+
+pub struct AppState {
+    pub paths: DaemonPaths,
+    pub store: Arc<DaemonStore>,
+    pub notifications: Arc<WebNotifications>,
+    pub instances: Arc<InstanceManager>,
+    pub runtimes: Arc<RuntimeManager>,
+    pub git: Arc<GitService>,
+    pub tracker: Arc<ProcessTracker>,
+    pub themes: Arc<ThemeManager>,
+    pub usage: Arc<UsageProbeService>,
+    pub tunnel: Arc<TunnelManager>,
+    pub peers: Arc<PeerManager>,
+    pub sessions: Arc<SessionManager>,
+    pub mcp: Arc<McpServer>,
+    pub web_dist_dir: Option<PathBuf>,
+    pub stopping: AtomicBool,
+    pub pending_writes: AtomicUsize,
+    pub shutdown_notify: Notify,
+    ws_clients: Mutex<HashMap<u64, WsClientEntry>>,
+    next_ws_id: AtomicUsize,
+}
+
+impl AppState {
+    pub fn broadcast(&self, msg: &WsServerMessage) {
+        if let WsServerMessage::ThreadUpsert { thread } = msg {
+            self.notifications.changed(thread);
+        } else if let WsServerMessage::ThreadDeleted { thread_id } = msg {
+            self.notifications.removed(thread_id);
+        }
+        let Ok(payload) = serde_json::to_string(msg) else {
+            return;
+        };
+        let clients = self.ws_clients.lock();
+        for entry in clients.values() {
+            let _ = entry.tx.send(payload.clone());
+        }
+    }
+
+    pub fn broadcast_thread_event(&self, event: &ThreadEvent) {
+        if event.kind == "form_request" {
+            let req_id = event.payload.get("requestId").and_then(|v| v.as_str());
+            self.notifications
+                .notify_form_request(&event.thread_id, req_id);
+        }
+        let mut payload: Option<String> = None;
+        let clients = self.ws_clients.lock();
+        for entry in clients.values() {
+            let wants = (!entry.explicit_subscriptions && entry.subscribed_threads.is_empty())
+                || entry.subscribed_threads.contains(&event.thread_id);
+            if wants {
+                let text = payload.get_or_insert_with(|| {
+                    serde_json::to_string(&WsServerMessage::ThreadEvent {
+                        event: event.clone(),
+                    })
+                    .unwrap_or_default()
+                });
+                let _ = entry.tx.send(text.clone());
+            }
+        }
+    }
+
+    pub async fn collect_maintenance_stats(&self) -> MaintenanceStats {
+        let (db_bytes, wal_bytes) = self.store.get_db_file_sizes();
+        let (temp_bytes, temp_count) = get_temp_uploads_stats();
+        let (active, idle) = self.sessions.get_session_counts().await;
+        MaintenanceStats {
+            db_bytes,
+            wal_bytes,
+            event_count: self.store.get_total_event_count(),
+            temp_uploads_bytes: temp_bytes,
+            temp_uploads_count: temp_count,
+            worktrees_count: count_worktree_dirs(&self.paths.worktrees_dir),
+            active_agent_sessions: active,
+            idle_agent_sessions: idle,
+            daemon_memory_mb: self.tracker.current_daemon_memory_mb(),
+            last_compacted_at: self.store.get_kv("lastCompactedAt", None),
+            db_compaction_version: self.store.get_kv("dbCompactionVersion", None),
+        }
+    }
+}
+
+pub struct RunningDaemon {
+    pub state: Arc<AppState>,
+    pub host: String,
+    pub port: u16,
+    pub url: String,
+    join_handle: tokio::task::JoinHandle<()>,
+}
+
+impl RunningDaemon {
+    pub async fn close(self) {
+        self.state.stopping.store(true, Ordering::SeqCst);
+        self.state.shutdown_notify.notify_waiters();
+        self.state.sessions.shutdown_all().await;
+        self.state.tunnel.stop().await;
+        let _ = self.join_handle.await;
+    }
+
+    pub async fn wait_for_shutdown(self) {
+        let _ = self.join_handle.await;
+    }
+}
+
+pub async fn start_daemon(options: DaemonServerOptions) -> Result<RunningDaemon, String> {
+    let paths = resolve_daemon_paths(options.app_data_dir.as_deref());
+    ensure_daemon_dirs(&paths).map_err(|e| format!("Failed to create daemon dirs: {e}"))?;
+    let store = Arc::new(
+        DaemonStore::open(&paths.db_path)
+            .map_err(|e| format!("Failed to open SQLite database: {e}"))?,
+    );
+    let notifications = Arc::new(WebNotifications::new(store.clone()));
+    let instances = Arc::new(InstanceManager::new(store.clone(), paths.clone()));
+    let runtimes = Arc::new(RuntimeManager::new(store.clone(), paths.clone()));
+    let git = Arc::new(GitService::new());
+    let tracker = Arc::new(ProcessTracker::new(store.clone()));
+    let themes = Arc::new(ThemeManager::new(
+        paths.themes_dir.clone(),
+        options.extra_theme_dirs.clone(),
+    ));
+    let usage = Arc::new(UsageProbeService::new(store.clone(), instances.clone()));
+    let tunnel = Arc::new(TunnelManager::new(store.clone()));
+    let peers = Arc::new(PeerManager::new(store.clone(), tunnel.clone()));
+    let sessions = Arc::new(SessionManager::new(
+        store.clone(),
+        paths.clone(),
+        instances.clone(),
+        runtimes.clone(),
+        git.clone(),
+        tracker.clone(),
+    ));
+    let mcp = Arc::new(McpServer::new(
+        store.clone(),
+        instances.clone(),
+        sessions.clone(),
+        git.clone(),
+        tracker.clone(),
+        usage.clone(),
+        peers.clone(),
+    ));
+
+    let state = Arc::new(AppState {
+        paths,
+        store: store.clone(),
+        notifications,
+        instances: instances.clone(),
+        runtimes: runtimes.clone(),
+        git,
+        tracker: tracker.clone(),
+        themes,
+        usage: usage.clone(),
+        tunnel: tunnel.clone(),
+        peers: peers.clone(),
+        sessions: sessions.clone(),
+        mcp,
+        web_dist_dir: options.web_dist_dir.clone(),
+        stopping: AtomicBool::new(false),
+        pending_writes: AtomicUsize::new(0),
+        shutdown_notify: Notify::new(),
+        ws_clients: Mutex::new(HashMap::new()),
+        next_ws_id: AtomicUsize::new(1),
+    });
+
+    // Wire callbacks
+    {
+        let st = state.clone();
+        instances.set_on_updated(Arc::new(move |list| {
+            st.broadcast(&WsServerMessage::InstancesUpdated { instances: list });
+        }));
+    }
+    {
+        let st = state.clone();
+        runtimes.set_on_updated(Arc::new(move |list| {
+            st.broadcast(&WsServerMessage::RuntimesUpdated { runtimes: list });
+        }));
+    }
+    {
+        let st = state.clone();
+        tracker.set_on_updated(Arc::new(move |list| {
+            st.broadcast(&WsServerMessage::ProcessesUpdated { processes: list });
+        }));
+    }
+    {
+        let st = state.clone();
+        usage.set_on_usage_updated(Arc::new(move |list| {
+            st.broadcast(&WsServerMessage::UsageUpdated {
+                usage: list.clone(),
+            });
+            st.sessions.reconcile_auto_resumes_with_usage(&list);
+        }));
+    }
+    {
+        let st = state.clone();
+        peers.set_on_peers_updated(Arc::new(move |list| {
+            st.broadcast(&WsServerMessage::PeersUpdated { peers: list });
+        }));
+    }
+    {
+        let st1 = state.clone();
+        let st2 = state.clone();
+        let st3 = state.clone();
+        sessions.set_callbacks(SessionCallbacks {
+            on_thread_upsert: Arc::new(move |thread| {
+                st1.broadcast(&WsServerMessage::ThreadUpsert { thread });
+            }),
+            on_thread_deleted: Arc::new(move |thread_id| {
+                st2.broadcast(&WsServerMessage::ThreadDeleted { thread_id });
+            }),
+            on_thread_event: Arc::new(move |event| {
+                st3.broadcast_thread_event(&event);
+            }),
+        });
+    }
+
+    let bind_addr = format!("{}:{}", options.host, options.port);
+    let listener = TcpListener::bind(&bind_addr)
+        .await
+        .map_err(|e| format!("Failed to bind {bind_addr}: {e}"))?;
+    let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(options.port);
+    let local_host = if options.host == "0.0.0.0" || options.host == "::" {
+        "127.0.0.1".to_string()
+    } else {
+        options.host.clone()
+    };
+
+    // Only after binding port do we mark interrupted turns stopped
+    for status in [
+        ThreadStatus::Running,
+        ThreadStatus::NeedsApproval,
+        ThreadStatus::WaitingSubagent,
+    ] {
+        for thread in store.list_threads(&ThreadListFilter {
+            status: Some(status),
+            ..Default::default()
+        }) {
+            let _ = store.update_thread(
+                &thread.id,
+                ThreadPatch {
+                    status: Some(ThreadStatus::Stopped),
+                    unread: Some(true),
+                    ..Default::default()
+                },
+            );
+            let _ = store.append_event(
+                &thread.id,
+                "status_change",
+                json!({
+                    "status": "stopped",
+                    "reason": "背景服務重新啟動，上次的工作已中斷"
+                }),
+                None,
+            );
+        }
+    }
+
+    let _ = store.run_version_migration_if_needed();
+    peers.set_port(actual_port);
+    sessions.set_mcp_endpoint_url(format!("http://{local_host}:{actual_port}/mcp"));
+
+    if options.enable_background_timers {
+        spawn_background_timers(state.clone());
+    }
+
+    let app = build_router(state.clone());
+    let shutdown_state = state.clone();
+    let join_handle = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
+            shutdown_state.shutdown_notify.notified().await;
+        })
+        .await;
+    });
+
+    Ok(RunningDaemon {
+        state,
+        host: options.host,
+        port: actual_port,
+        url: format!("http://{local_host}:{actual_port}"),
+        join_handle,
+    })
+}
+
+fn spawn_background_timers(state: Arc<AppState>) {
+    // Initial async probes
+    let st_init = state.clone();
+    tokio::spawn(async move {
+        let _ = st_init.runtimes.check_all().await;
+        let _ = st_init.usage.refresh_all().await;
+        let _ = st_init.tunnel.start_if_configured().await;
+    });
+
+    // Scheduler + Auto-resume + Process scan every 15s
+    let st_15 = state.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(15));
+        tick.tick().await;
+        loop {
+            tick.tick().await;
+            if st_15.stopping.load(Ordering::Relaxed) {
+                break;
+            }
+            st_15.tracker.scan().await;
+            st_15.sessions.run_due_scheduled_tasks().await;
+            st_15.sessions.run_due_auto_resumes().await;
+        }
+    });
+
+    // Peer health every 30s
+    let st_30 = state.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
+        tick.tick().await;
+        loop {
+            tick.tick().await;
+            if st_30.stopping.load(Ordering::Relaxed) {
+                break;
+            }
+            let stored = st_30.store.list_peers();
+            if stored.is_empty() {
+                continue;
+            }
+            for p in &stored {
+                let _ = st_30.peers.race_peer_health(p).await;
+            }
+            st_30.broadcast(&WsServerMessage::PeersUpdated {
+                peers: st_30.peers.list_peers(),
+            });
+        }
+    });
+
+    // Idle sessions check every 60s
+    let st_60 = state.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+        tick.tick().await;
+        loop {
+            tick.tick().await;
+            if st_60.stopping.load(Ordering::Relaxed) {
+                break;
+            }
+            st_60.sessions.check_idle_sessions().await;
+        }
+    });
+
+    // Usage refresh every 180s
+    let st_180 = state.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(180));
+        tick.tick().await;
+        loop {
+            tick.tick().await;
+            if st_180.stopping.load(Ordering::Relaxed) {
+                break;
+            }
+            let _ = st_180.usage.refresh_all().await;
+        }
+    });
+
+    // Hourly cleanup
+    let st_hr = state.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
+        tick.tick().await;
+        loop {
+            tick.tick().await;
+            if st_hr.stopping.load(Ordering::Relaxed) {
+                break;
+            }
+            let hours = st_hr.store.get_app_settings().auto_clean_temp_uploads_hours;
+            let _ = clean_expired_temp_uploads(hours);
+            if st_hr.sessions.get_active_thread_ids().await.is_empty() {
+                let _ = st_hr.store.vacuum_if_fragmented(5 * 1024 * 1024);
+            }
+        }
+    });
+}
+
+fn build_router(state: Arc<AppState>) -> Router {
+    let cors = CorsLayer::very_permissive();
+
+    let api_router = Router::new()
+        .route("/mcp", post(handle_mcp))
+        .route("/ws", get(handle_ws))
+        .route("/api/push/key", get(handle_push_key))
+        .route("/api/push", post(handle_push_post))
+        .route("/api/health", get(handle_health))
+        .route("/api/bootstrap", get(handle_bootstrap))
+        .route(
+            "/api/instances",
+            get(handle_list_instances).post(handle_create_instance),
+        )
+        .route(
+            "/api/instances/{id}",
+            patch(handle_update_instance).delete(handle_delete_instance),
+        )
+        .route("/api/instances/{id}/models", post(handle_discover_models))
+        .route("/api/instances/{id}/login", post(handle_login_instance))
+        .route("/api/instances/{id}/refresh", post(handle_refresh_instance))
+        .route("/api/runtimes", get(handle_list_runtimes))
+        .route("/api/runtimes/{driver}/check", post(handle_check_runtime))
+        .route("/api/runtimes/{driver}/update", post(handle_update_runtime))
+        .route("/api/runtimes/{driver}", patch(handle_patch_runtime))
+        .route(
+            "/api/threads",
+            get(handle_list_threads).post(handle_create_thread),
+        )
+        .route("/api/threads/search", get(handle_search_threads))
+        .route(
+            "/api/threads/{id}",
+            get(handle_get_thread)
+                .patch(handle_patch_thread)
+                .delete(handle_delete_thread),
+        )
+        .route(
+            "/api/threads/{id}/queue/{event_id}",
+            delete(handle_withdraw_queued),
+        )
+        .route(
+            "/api/threads/{id}/auto-resume",
+            post(handle_queue_auto_resume).delete(handle_cancel_auto_resume),
+        )
+        .route(
+            "/api/threads/{id}/auto-resume/items/{item_id}",
+            delete(handle_remove_auto_resume_item),
+        )
+        .route(
+            "/api/threads/{id}/auto-resume/now",
+            post(handle_trigger_auto_resume_now),
+        )
+        .route("/api/threads/{id}/history", get(handle_thread_history))
+        .route("/api/threads/{id}/events", get(handle_thread_events))
+        .route("/api/threads/{id}/messages", post(handle_send_message))
+        .route("/api/threads/{id}/stop", post(handle_stop_thread))
+        .route("/api/threads/{id}/form", post(handle_answer_form))
+        .route("/api/threads/{id}/approve", post(handle_approve))
+        .route("/api/threads/{id}/secret", post(handle_submit_secret))
+        .route("/api/threads/{id}/organize", post(handle_organize_thread))
+        .route("/api/threads/{id}/diff", get(handle_thread_diff))
+        .route("/api/threads/{id}/diff/file", get(handle_thread_diff_file))
+        .route("/api/threads/{id}/files", get(handle_thread_files))
+        .route("/api/threads/{id}/file", get(handle_thread_file_preview))
+        .route("/api/threads/{id}/file/raw", get(handle_thread_file_raw))
+        .route(
+            "/api/threads/{id}/messages/{event_id}/file",
+            get(handle_thread_message_file),
+        )
+        .route("/api/clipboard/files", get(handle_clipboard_files))
+        .route("/api/uploads/temp", post(handle_uploads_temp))
+        .route("/api/voice/transcribe", post(handle_voice_transcribe))
+        .route("/api/usage", get(handle_get_usage))
+        .route("/api/usage/refresh", post(handle_refresh_usage))
+        .route("/api/processes", get(handle_list_processes))
+        .route("/api/processes/kill-orphans", post(handle_kill_orphans))
+        .route("/api/processes/{id}/kill", post(handle_kill_process))
+        .route("/api/peers", get(handle_list_peers))
+        .route("/api/peers/pair-code", post(handle_create_pair_code))
+        .route("/api/peers/redeem", post(handle_redeem_pair_code))
+        .route("/api/peers/confirm", post(handle_confirm_peer))
+        .route("/api/peers/connections", get(handle_peer_connections))
+        .route("/api/peers/link", post(handle_link_peer))
+        .route("/api/peers/{id}", delete(handle_delete_peer))
+        .route("/api/maintenance/stats", get(handle_maintenance_stats))
+        .route("/api/maintenance/cleanup", post(handle_maintenance_cleanup))
+        .route(
+            "/api/maintenance/close-idle-agents",
+            post(handle_close_idle_agents),
+        )
+        .route(
+            "/api/settings",
+            get(handle_get_settings).patch(handle_patch_settings),
+        )
+        .route("/api/tunnel/restart", post(handle_tunnel_restart))
+        .route("/api/shutdown", post(handle_shutdown))
+        .route("/api/fs/browse", get(handle_fs_browse))
+        .route("/api/media", get(handle_media))
+        .route("/api/themes", get(handle_list_themes))
+        .route("/api/themes/import", post(handle_import_theme))
+        .fallback(handle_static_fallback)
+        .layer(middleware::from_fn_with_state(state.clone(), auth_and_guard_middleware))
+        .layer(DefaultBodyLimit::max(105 * 1024 * 1024))
+        .layer(cors)
+        .with_state(state);
+
+    api_router
+}
+
+async fn auth_and_guard_middleware(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(remote_addr): ConnectInfo<SocketAddr>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let path_lower = req.uri().path().to_ascii_lowercase();
+    let method = req.method().clone();
+
+    // Auth check for /api/* except public health/redeem
+    let is_public = path_lower == "/api/health"
+        || path_lower == "/api/peers/redeem"
+        || path_lower == "/mcp"
+        || !path_lower.starts_with("/api/");
+
+    if !is_public && !is_authorized_request(req.headers(), req.uri(), remote_addr, &state.store) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized: valid bearer token or session cookie required for remote access" })),
+        )
+            .into_response();
+    }
+
+    if state.stopping.load(Ordering::Relaxed) {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "背景服務正在停止" })),
+        )
+            .into_response();
+    }
+
+    let track_write = !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS)
+        && path_lower != "/api/shutdown";
+    if track_write {
+        state.pending_writes.fetch_add(1, Ordering::Relaxed);
+    }
+    let resp = next.run(req).await;
+    if track_write {
+        state.pending_writes.fetch_sub(1, Ordering::Relaxed);
+    }
+    resp
+}
+
+fn err_json(status: StatusCode, msg: impl Into<String>) -> Response {
+    (status, Json(json!({ "error": msg.into() }))).into_response()
+}
+
+// -------------------- Handlers --------------------
+
+async fn handle_mcp(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let auth_hdr = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    let Some(caller_tid) = state.mcp.authenticate(auth_hdr) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "error": { "code": -32001, "message": "Unauthorized: valid MCP bearer token required" }
+            })),
+        )
+            .into_response();
+    };
+    let method = body.get("method").and_then(|v| v.as_str()).unwrap_or("");
+    if body.get("id").is_none() && method.starts_with("notifications/") {
+        return StatusCode::NO_CONTENT.into_response();
+    }
+    let resp = state.mcp.handle_rpc(&body, caller_tid.as_deref()).await;
+    Json(resp).into_response()
+}
+
+async fn handle_push_key(State(state): State<Arc<AppState>>) -> Response {
+    Json(json!({ "key": state.notifications.keys().public_key })).into_response()
+}
+
+#[derive(Deserialize)]
+struct PushActionBody {
+    subscription: Option<PushSubscription>,
+    action: Option<String>,
+}
+
+async fn handle_push_post(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<PushActionBody>,
+) -> Response {
+    let Some(sub) = body.subscription else {
+        return err_json(StatusCode::BAD_REQUEST, "無效的推播訂閱");
+    };
+    let action = body.action.as_deref().unwrap_or("");
+    if !valid_subscription(&sub) || !matches!(action, "enable" | "disable" | "check") {
+        return err_json(StatusCode::BAD_REQUEST, "無效的推播訂閱");
+    }
+    let ep = sub.endpoint.clone();
+    if action != "check" {
+        state
+            .notifications
+            .update(&ep, if action == "enable" { Some(sub) } else { None });
+    }
+    let enabled = state
+        .notifications
+        .subscriptions()
+        .iter()
+        .any(|s| s.endpoint == ep);
+    Json(json!({ "enabled": enabled })).into_response()
+}
+
+async fn handle_health(State(state): State<Arc<AppState>>) -> Response {
+    let env = state.peers.get_local_environment().await;
+    Json(json!({
+        "ok": true,
+        "environmentId": env.id,
+        "environmentName": env.name,
+        "version": DAEMON_VERSION,
+        "supportsIdleShutdown": true,
+        "tunnelRunning": env.tunnel_running,
+        "timestamp": now_iso(),
+    }))
+    .into_response()
+}
+
+async fn handle_bootstrap(State(state): State<Arc<AppState>>) -> Response {
+    let raw_projects = state.store.list_projects();
+    let mut projects = Vec::with_capacity(raw_projects.len());
+    let mut names = HashMap::new();
+    for mut p in raw_projects {
+        if let Some(ident) = state.git.identify_project(&p.path).await {
+            p.name = ident.name;
+            p.repo_key = Some(ident.repo_key);
+        }
+        names.insert(p.id.clone(), p.name.clone());
+        projects.push(p);
+    }
+    let threads: Vec<Thread> = state
+        .store
+        .list_threads(&ThreadListFilter::default())
+        .into_iter()
+        .map(|mut t| {
+            if let Some(ref pid) = t.project_id {
+                if let Some(n) = names.get(pid) {
+                    t.project_name = Some(n.clone());
+                }
+            }
+            t
+        })
+        .collect();
+    let snap = BootstrapSnapshot {
+        environment: state.peers.get_local_environment().await,
+        peers: state.peers.list_peers(),
+        settings: state.store.get_app_settings(),
+        instances: state.instances.list(),
+        runtimes: state.runtimes.list(),
+        projects: Some(projects),
+        threads,
+        usage: state.usage.list_cached(),
+        processes: state.tracker.list(),
+    };
+    Json(snap).into_response()
+}
+
+async fn handle_list_instances(State(state): State<Arc<AppState>>) -> Response {
+    Json(state.instances.list()).into_response()
+}
+
+async fn handle_create_instance(
+    State(state): State<Arc<AppState>>,
+    Json(input): Json<CreateInstanceInput>,
+) -> Response {
+    match state.instances.create(input) {
+        Ok(created) => (StatusCode::CREATED, Json(created)).into_response(),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn handle_update_instance(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(patch): Json<Value>,
+) -> Response {
+    match state.instances.update(&id, &patch) {
+        Ok(Some(updated)) => Json(updated).into_response(),
+        Ok(None) => err_json(StatusCode::NOT_FOUND, "Instance not found"),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn handle_delete_instance(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if state.instances.remove(&id) {
+        Json(json!({ "ok": true })).into_response()
+    } else {
+        err_json(StatusCode::NOT_FOUND, "Instance not found")
+    }
+}
+
+async fn handle_discover_models(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let cwd = body
+        .get("cwd")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| state.paths.app_data_dir.to_string_lossy().into_owned());
+    match state.sessions.discover_models(&id, &cwd).await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn handle_login_instance(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match state.instances.launch_login(&id).await {
+        Ok(res) => {
+            let status = if res.ok {
+                StatusCode::OK
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (status, Json(res)).into_response()
+        }
+        Err(e) => err_json(StatusCode::NOT_FOUND, e),
+    }
+}
+
+async fn handle_refresh_instance(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let Some(existing) = state.instances.get(&id) else {
+        return err_json(StatusCode::NOT_FOUND, "Instance not found");
+    };
+    let snapshot = state.usage.refresh_instance(&id).await;
+    let instance = state.instances.get(&id).unwrap_or(existing);
+    Json(json!({ "instance": instance, "snapshot": snapshot })).into_response()
+}
+
+async fn handle_list_runtimes(State(state): State<Arc<AppState>>) -> Response {
+    Json(state.runtimes.list()).into_response()
+}
+
+async fn handle_check_runtime(
+    State(state): State<Arc<AppState>>,
+    AxumPath(driver): AxumPath<String>,
+) -> Response {
+    let Some(d) = DriverKind::from_str_opt(&driver) else {
+        return err_json(StatusCode::BAD_REQUEST, format!("Unknown driver: {driver}"));
+    };
+    Json(state.runtimes.check(d).await).into_response()
+}
+
+async fn handle_update_runtime(
+    State(state): State<Arc<AppState>>,
+    AxumPath(driver): AxumPath<String>,
+) -> Response {
+    let Some(d) = DriverKind::from_str_opt(&driver) else {
+        return err_json(StatusCode::BAD_REQUEST, format!("Unknown driver: {driver}"));
+    };
+    Json(state.runtimes.update(d).await).into_response()
+}
+
+async fn handle_patch_runtime(
+    State(state): State<Arc<AppState>>,
+    AxumPath(driver): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let Some(d) = DriverKind::from_str_opt(&driver) else {
+        return err_json(StatusCode::BAD_REQUEST, format!("Unknown driver: {driver}"));
+    };
+    let custom = body.get("customBinaryPath").and_then(|v| v.as_str());
+    Json(state.runtimes.set_custom_binary_path(d, custom)).into_response()
+}
+
+async fn handle_list_threads(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let filter = ThreadListFilter {
+        project_id: q.get("projectId").cloned(),
+        environment_id: q.get("environmentId").cloned(),
+        status: q.get("status").and_then(|s| ThreadStatus::from_str_opt(s)),
+        parent_thread_id: None,
+        limit: q.get("limit").and_then(|s| s.parse().ok()),
+    };
+    Json(state.store.list_threads(&filter)).into_response()
+}
+
+async fn handle_search_threads(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let query = q.get("q").map(|s| s.as_str()).unwrap_or("");
+    let limit = q
+        .get("limit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(60);
+    Json(state.store.search_threads_by_content(query, limit)).into_response()
+}
+
+async fn handle_get_thread(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match state.store.get_thread(&id) {
+        Some(t) => Json(t).into_response(),
+        None => err_json(StatusCode::NOT_FOUND, "Thread not found"),
+    }
+}
+
+async fn handle_create_thread(
+    State(state): State<Arc<AppState>>,
+    Json(input): Json<CreateThreadInput>,
+) -> Response {
+    if let Some(ref env_id) = input.environment_id {
+        if env_id != &state.store.get_environment_id() {
+            return err_json(StatusCode::CONFLICT, "執行裝置不符");
+        }
+    }
+    match state.sessions.create_thread(input).await {
+        Ok(thread) => (StatusCode::CREATED, Json(thread)).into_response(),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn handle_patch_thread(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let updated = state
+        .sessions
+        .patch_thread(
+            &id,
+            body.get("providerInstanceId")
+                .and_then(|v| v.as_str())
+                .map(String::from),
+            body.get("title").and_then(|v| v.as_str()).map(String::from),
+            body.get("unread").and_then(|v| v.as_bool()),
+            body.get("model").and_then(|v| v.as_str()).map(String::from),
+            body.get("thinkingLevel")
+                .and_then(|v| v.as_str())
+                .and_then(ThinkingLevel::from_str_opt),
+            body.get("runtimeMode")
+                .and_then(|v| v.as_str())
+                .and_then(RuntimeMode::from_str_opt),
+        )
+        .await;
+    match updated {
+        Some(t) => Json(t).into_response(),
+        None => err_json(StatusCode::NOT_FOUND, "Thread not found"),
+    }
+}
+
+async fn handle_delete_thread(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if state.sessions.delete_thread(&id).await {
+        Json(json!({ "ok": true })).into_response()
+    } else {
+        err_json(StatusCode::NOT_FOUND, "Thread not found")
+    }
+}
+
+async fn handle_withdraw_queued(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, event_id)): AxumPath<(String, String)>,
+) -> Response {
+    match state.sessions.withdraw_queued_message(&id, &event_id) {
+        Some((eid, content)) => {
+            Json(json!({ "ok": true, "eventId": eid, "content": content })).into_response()
+        }
+        None => err_json(StatusCode::CONFLICT, "訊息已開始處理，無法撤回"),
+    }
+}
+
+async fn handle_queue_auto_resume(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let content = body.get("content").and_then(|v| v.as_str()).unwrap_or("");
+    let attachments = body
+        .get("attachments")
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
+    let reason = body.get("reason").and_then(|v| v.as_str());
+    let resume_at = body.get("resumeAt").and_then(|v| v.as_str());
+    let detail = body.get("detail").and_then(|v| v.as_str());
+    match state
+        .sessions
+        .queue_auto_resume(&id, content, attachments, reason, resume_at, detail)
+    {
+        Ok(Some(t)) => Json(t).into_response(),
+        Ok(None) => err_json(StatusCode::NOT_FOUND, "Thread not found"),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn handle_cancel_auto_resume(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match state.sessions.cancel_auto_resume(&id) {
+        Some(t) => Json(t).into_response(),
+        None => err_json(StatusCode::NOT_FOUND, "Thread not found"),
+    }
+}
+
+async fn handle_remove_auto_resume_item(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, item_id)): AxumPath<(String, String)>,
+) -> Response {
+    match state.sessions.remove_auto_resume_item(&id, &item_id) {
+        Some(t) => Json(t).into_response(),
+        None => err_json(StatusCode::CONFLICT, "訊息已送出或已移除，無法撤回"),
+    }
+}
+
+async fn handle_trigger_auto_resume_now(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match state.sessions.trigger_auto_resume_now(&id).await {
+        Ok(Some(t)) => Json(t).into_response(),
+        Ok(None) => err_json(StatusCode::NOT_FOUND, "Thread not found"),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn handle_thread_history(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    if state.store.get_thread(&id).is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let before = match q.get("before") {
+        None => i64::MAX,
+        Some(raw) => match raw.parse::<i64>() {
+            Ok(n) if n > 0 => n,
+            _ => return StatusCode::BAD_REQUEST.into_response(),
+        },
+    };
+    let mut page = state.store.get_thread_page(&id, before);
+    if before == i64::MAX {
+        let live = state.sessions.get_live_turn_events(&id).await;
+        if !live.is_empty() {
+            page.events.extend(live);
+        }
+    }
+
+    let json_bytes = serde_json::to_vec(&page).unwrap_or_default();
+    let accepts_gzip = headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_ascii_lowercase().contains("gzip"))
+        .unwrap_or(false);
+
+    if accepts_gzip {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        if encoder.write_all(&json_bytes).is_ok() {
+            if let Ok(compressed) = encoder.finish() {
+                return (
+                    StatusCode::OK,
+                    [
+                        (header::CONTENT_TYPE, "application/json"),
+                        (header::CONTENT_ENCODING, "gzip"),
+                        (header::CACHE_CONTROL, "private, no-store"),
+                        (header::VARY, "Accept-Encoding"),
+                    ],
+                    compressed,
+                )
+                    .into_response();
+            }
+        }
+    }
+
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CACHE_CONTROL, "private, no-store"),
+            (header::VARY, "Accept-Encoding"),
+        ],
+        json_bytes,
+    )
+        .into_response()
+}
+
+async fn handle_thread_events(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if state.store.get_thread(&id).is_none() {
+        return err_json(StatusCode::NOT_FOUND, "Thread not found");
+    }
+    let after_seq = q
+        .get("afterSeq")
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(0);
+    let limit = q
+        .get("limit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(500);
+    let offset = q
+        .get("offset")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0);
+    Json(state.store.get_thread_events(&id, after_seq, limit, offset)).into_response()
+}
+
+async fn handle_send_message(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(input): Json<SendMessageInput>,
+) -> Response {
+    match state.sessions.send_message(&id, input).await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn handle_stop_thread(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match state.sessions.stop_session(&id, "使用者手動停止").await {
+        Some(t) => Json(t).into_response(),
+        None => err_json(StatusCode::NOT_FOUND, "Thread not found"),
+    }
+}
+
+async fn handle_answer_form(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(reply): Json<FormReply>,
+) -> Response {
+    if state.sessions.answer_form(&id, reply).await {
+        Json(json!({ "ok": true })).into_response()
+    } else {
+        err_json(StatusCode::CONFLICT, "表單已失效或回答格式不符")
+    }
+}
+
+async fn handle_approve(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(input): Json<ApprovalDecisionInput>,
+) -> Response {
+    if state.sessions.approve(&id, input).await {
+        Json(json!({ "ok": true })).into_response()
+    } else {
+        err_json(StatusCode::NOT_FOUND, "Pending approval request not found")
+    }
+}
+
+async fn handle_submit_secret(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(input): Json<SecretSubmissionInput>,
+) -> Response {
+    if state.sessions.submit_secret(&id, input) {
+        Json(json!({ "ok": true })).into_response()
+    } else {
+        err_json(StatusCode::NOT_FOUND, "Pending secret request not found")
+    }
+}
+
+async fn handle_organize_thread(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let Some(action) = body.get("action").and_then(|v| v.as_str()) else {
+        return err_json(StatusCode::BAD_REQUEST, "action is required");
+    };
+    let title = body.get("title").and_then(|v| v.as_str());
+    match state.sessions.organize_thread(&id, action, title) {
+        Ok(Some(t)) => Json(t).into_response(),
+        Ok(None) => err_json(StatusCode::NOT_FOUND, "Thread not found"),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn handle_thread_diff(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let Some(thread) = state.store.get_thread(&id) else {
+        return err_json(StatusCode::NOT_FOUND, "Thread not found");
+    };
+    let root = thread.worktree_path.as_deref().unwrap_or(&thread.cwd);
+    Json(
+        state
+            .git
+            .get_diff_summary(root, thread.base_commit.as_deref())
+            .await,
+    )
+    .into_response()
+}
+
+async fn handle_thread_diff_file(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(thread) = state.store.get_thread(&id) else {
+        return err_json(StatusCode::NOT_FOUND, "Thread not found");
+    };
+    let rel = q.get("path").map(|s| s.as_str()).unwrap_or("");
+    let root = thread.worktree_path.as_deref().unwrap_or(&thread.cwd);
+    match state
+        .git
+        .get_file_diff(root, rel, thread.base_commit.as_deref())
+        .await
+    {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_json(StatusCode::FORBIDDEN, e),
+    }
+}
+
+async fn handle_thread_files(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(thread) = state.store.get_thread(&id) else {
+        return err_json(StatusCode::NOT_FOUND, "Thread not found");
+    };
+    let dir = q.get("dir").map(|s| s.as_str()).unwrap_or("");
+    let root = thread.worktree_path.as_deref().unwrap_or(&thread.cwd);
+    match state.git.list_directory(root, dir) {
+        Ok(entries) => Json(entries).into_response(),
+        Err(e) => err_json(StatusCode::FORBIDDEN, e),
+    }
+}
+
+async fn handle_thread_file_preview(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(thread) = state.store.get_thread(&id) else {
+        return err_json(StatusCode::NOT_FOUND, "Thread not found");
+    };
+    let rel = q.get("path").map(|s| s.as_str()).unwrap_or("");
+    let root = thread.worktree_path.as_deref().unwrap_or(&thread.cwd);
+    match state.git.read_file_preview(root, rel, 512 * 1024) {
+        Ok(preview) => Json(preview).into_response(),
+        Err(e) => err_json(StatusCode::FORBIDDEN, e),
+    }
+}
+
+async fn handle_thread_file_raw(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    serve_thread_file(state, &id, None, q.get("path").map(|s| s.as_str()).unwrap_or("")).await
+}
+
+async fn handle_thread_message_file(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, event_id)): AxumPath<(String, String)>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    serve_thread_file(
+        state,
+        &id,
+        Some(&event_id),
+        q.get("path").map(|s| s.as_str()).unwrap_or(""),
+    )
+    .await
+}
+
+async fn serve_thread_file(
+    state: Arc<AppState>,
+    thread_id: &str,
+    event_id: Option<&str>,
+    requested: &str,
+) -> Response {
+    let Some(thread) = state.store.get_thread(thread_id) else {
+        return err_json(StatusCode::NOT_FOUND, "Thread not found");
+    };
+    if requested.trim().is_empty() {
+        return err_json(StatusCode::NOT_FOUND, "Path is required");
+    }
+    let root = PathBuf::from(thread.worktree_path.as_deref().unwrap_or(&thread.cwd));
+    let event = event_id.and_then(|eid| state.store.get_message_file_event(thread_id, eid));
+    if event_id.is_some() {
+        match &event {
+            Some(ev) if mentions_file(ev, requested) => {}
+            _ => return err_json(StatusCode::FORBIDDEN, "訊息未引用此路徑，無權讀取"),
+        }
+    }
+
+    let req_path = Path::new(requested);
+    let mut file = if req_path.is_absolute() {
+        req_path.to_path_buf()
+    } else {
+        root.join(req_path)
+    };
+
+    if event.is_none() || event.as_ref().map(|e| e.kind.as_str()) == Some("user_message") {
+        let uploads = std::env::temp_dir().join("tavcode-uploads");
+        let is_uploaded = event.is_some() && is_inside_uploads(&uploads, &file);
+        let allowed = if is_uploaded { &uploads } else { &root };
+        let Ok(real_root) = std::fs::canonicalize(allowed).map(|p| strip_win_verbatim(&p)) else {
+            return err_json(StatusCode::NOT_FOUND, "目錄不存在");
+        };
+        let Ok(safe_first) = resolve_safe_path(allowed, &file.to_string_lossy()) else {
+            return err_json(StatusCode::FORBIDDEN, "禁止跨目錄存取");
+        };
+        let Ok(real_target) = std::fs::canonicalize(&safe_first).map(|p| strip_win_verbatim(&p))
+        else {
+            let code = if event.is_some() {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::NOT_FOUND
+            };
+            return err_json(code, "找不到目標檔案或無權存取");
+        };
+        let Ok(verified) = resolve_safe_path(&real_root, &real_target.to_string_lossy()) else {
+            return err_json(StatusCode::FORBIDDEN, "符號連結超出工作區範圍");
+        };
+        file = verified;
+    }
+
+    send_local_file(&file).await
+}
+
+fn is_inside_uploads(uploads: &Path, candidate: &Path) -> bool {
+    let Ok(rel) = candidate.strip_prefix(uploads) else {
+        return false;
+    };
+    let comps: Vec<_> = rel.components().collect();
+    if comps.len() != 2 {
+        return false;
+    }
+    let dir_name = comps[0].as_os_str().to_string_lossy();
+    dir_name.len() == 12 && dir_name.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+async fn send_local_file(file: &Path) -> Response {
+    let Ok(target) = std::fs::canonicalize(file).map(|p| strip_win_verbatim(&p)) else {
+        return err_json(StatusCode::NOT_FOUND, "找不到目標檔案");
+    };
+    if is_sensitive_relative_path(&file.to_string_lossy())
+        || is_sensitive_relative_path(&target.to_string_lossy())
+    {
+        return err_json(StatusCode::FORBIDDEN, "禁止存取敏感檔案");
+    }
+    let Ok(meta) = std::fs::metadata(&target) else {
+        return err_json(StatusCode::NOT_FOUND, "找不到目標檔案");
+    };
+    if !meta.is_file() {
+        return err_json(StatusCode::NOT_FOUND, "目標不是檔案");
+    }
+    let Ok(bytes) = tokio::fs::read(&target).await else {
+        return err_json(StatusCode::INTERNAL_SERVER_ERROR, "讀取檔案失敗");
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; sandbox"),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    if let Some(mime) = get_image_mime_type(&file.to_string_lossy()) {
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    } else {
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/octet-stream"),
+        );
+        let fname = file
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("file")
+            .replace('"', "_");
+        if let Ok(cd) = HeaderValue::from_str(&format!("attachment; filename=\"{fname}\"")) {
+            headers.insert(header::CONTENT_DISPOSITION, cd);
+        }
+    }
+    (StatusCode::OK, headers, bytes).into_response()
+}
+
+async fn handle_clipboard_files(
+    ConnectInfo(remote_addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_direct_local_request(&headers, remote_addr) {
+        return err_json(StatusCode::FORBIDDEN, "僅限本機連線讀取剪貼簿檔案");
+    }
+    match read_local_clipboard_files().await {
+        Ok(files) => Json(json!({ "files": files })).into_response(),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn handle_uploads_temp(
+    Query(q): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let ct = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let sanitize = |raw: &str| -> String {
+        let base = Path::new(raw)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("attachment");
+        let clean: String = base
+            .chars()
+            .map(|c| {
+                if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+                    || (c as u32) < 0x20
+                {
+                    '_'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let trimmed = clean.trim();
+        if trimmed.is_empty() {
+            "attachment".to_string()
+        } else {
+            trimmed.to_string()
+        }
+    };
+
+    if !ct.to_ascii_lowercase().starts_with("application/json") {
+        if body.len() > 100 * 1024 * 1024 {
+            return err_json(StatusCode::PAYLOAD_TOO_LARGE, "檔案超過 100 MB 上限");
+        }
+        let raw_name = q.get("name").map(|s| s.as_str()).unwrap_or("attachment");
+        let safe_name = sanitize(raw_name);
+        let req_mime = q.get("mimeType").map(|s| s.trim()).unwrap_or("");
+        let mime_type = if !req_mime.is_empty() && req_mime != "application/octet-stream" {
+            req_mime.to_string()
+        } else {
+            mime_type_for_path(&safe_name)
+        };
+        let mut rnd = [0u8; 6];
+        rand::thread_rng().fill_bytes(&mut rnd);
+        let dir = std::env::temp_dir()
+            .join("tavcode-uploads")
+            .join(hex::encode(rnd));
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            return err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+        }
+        let file_path = dir.join(&safe_name);
+        if let Err(e) = tokio::fs::write(&file_path, &body).await {
+            return err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+        }
+        return Json(json!({
+            "files": [{
+                "name": safe_name,
+                "mimeType": mime_type,
+                "path": file_path.to_string_lossy(),
+            }]
+        }))
+        .into_response();
+    }
+
+    let Ok(val) = serde_json::from_slice::<Value>(&body) else {
+        return err_json(StatusCode::BAD_REQUEST, "無效的 JSON 上傳資料");
+    };
+    let items: Vec<Value> = if let Some(arr) = val.get("files").and_then(|v| v.as_array()) {
+        arr.clone()
+    } else if val.get("dataUrl").is_some() {
+        vec![val]
+    } else {
+        return err_json(StatusCode::BAD_REQUEST, "缺少上傳檔案資料");
+    };
+
+    let mut saved = Vec::new();
+    for item in items {
+        let Some(data_url) = item.get("dataUrl").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let b64 = data_url.split_once(',').map(|(_, d)| d).unwrap_or(data_url);
+        let Ok(bytes) = STANDARD.decode(b64) else {
+            continue;
+        };
+        let raw_name = item
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("attachment");
+        let safe_name = sanitize(raw_name);
+        let mut rnd = [0u8; 6];
+        rand::thread_rng().fill_bytes(&mut rnd);
+        let dir = std::env::temp_dir()
+            .join("tavcode-uploads")
+            .join(hex::encode(rnd));
+        let _ = std::fs::create_dir_all(&dir);
+        let file_path = dir.join(&safe_name);
+        if tokio::fs::write(&file_path, &bytes).await.is_ok() {
+            let req_mime = item.get("mimeType").and_then(|v| v.as_str()).unwrap_or("");
+            let mime_type = if !req_mime.is_empty() && req_mime != "application/octet-stream" {
+                req_mime.to_string()
+            } else {
+                mime_type_for_path(&safe_name)
+            };
+            saved.push(json!({
+                "name": safe_name,
+                "mimeType": mime_type,
+                "path": file_path.to_string_lossy(),
+            }));
+        }
+    }
+    Json(json!({ "files": saved })).into_response()
+}
+
+async fn handle_voice_transcribe(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> Response {
+    let audio_b64 = body
+        .get("audioBase64")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    if audio_b64.is_empty() {
+        return err_json(StatusCode::BAD_REQUEST, "缺少音訊資料");
+    }
+    let mime = body
+        .get("mimeType")
+        .and_then(|v| v.as_str())
+        .unwrap_or("audio/webm");
+    let settings = state.store.get_app_settings();
+    let api_key = state.store.get_voice_api_key();
+    match transcribe_audio_with_gemini(
+        &settings.voice_base_url,
+        &api_key,
+        &settings.voice_model,
+        &settings.voice_thinking_level,
+        &settings.voice_prompt,
+        audio_b64,
+        mime,
+    )
+    .await
+    {
+        Ok(text) => Json(json!({ "text": text })).into_response(),
+        Err(e) => err_json(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+async fn handle_get_usage(State(state): State<Arc<AppState>>) -> Response {
+    Json(state.usage.list_cached()).into_response()
+}
+
+async fn handle_refresh_usage(State(state): State<Arc<AppState>>) -> Response {
+    Json(state.usage.refresh_all().await).into_response()
+}
+
+async fn handle_list_processes(State(state): State<Arc<AppState>>) -> Response {
+    state.tracker.scan().await;
+    Json(state.tracker.list()).into_response()
+}
+
+async fn handle_kill_orphans(State(state): State<Arc<AppState>>) -> Response {
+    let (killed, ids) = state.tracker.kill_all_orphans().await;
+    Json(json!({ "killed": killed, "ids": ids })).into_response()
+}
+
+async fn handle_kill_process(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if state.tracker.kill_by_id(&id).await {
+        Json(json!({ "ok": true })).into_response()
+    } else {
+        err_json(StatusCode::NOT_FOUND, "Tracked process not found")
+    }
+}
+
+async fn handle_list_peers(State(state): State<Arc<AppState>>) -> Response {
+    Json(json!({
+        "local": state.peers.get_local_environment().await,
+        "peers": state.peers.list_peers(),
+    }))
+    .into_response()
+}
+
+async fn handle_create_pair_code(State(state): State<Arc<AppState>>) -> Response {
+    Json(state.peers.create_pairing_bundle().await).into_response()
+}
+
+async fn handle_redeem_pair_code(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> Response {
+    let code = body
+        .get("pairingCode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    match state.peers.redeem_pairing_code(code).await {
+        Ok(redeemed) => {
+            let cookie = format!(
+                "{}={}; HttpOnly; SameSite=Lax; Path=/",
+                SESSION_COOKIE_NAME, redeemed.token
+            );
+            let mut headers = HeaderMap::new();
+            if let Ok(hv) = HeaderValue::from_str(&cookie) {
+                headers.insert(header::SET_COOKIE, hv);
+            }
+            (StatusCode::OK, headers, Json(redeemed)).into_response()
+        }
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn handle_confirm_peer(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> Response {
+    let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    let token = body.get("token").and_then(|v| v.as_str()).unwrap_or("");
+    let urls: Vec<String> = body
+        .get("urls")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    match state.peers.accept_peer(id, name, &urls, token) {
+        Ok(()) => Json(json!({ "token": state.peers.issue_access(id) })).into_response(),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn handle_peer_connections(State(state): State<Arc<AppState>>) -> Response {
+    let list: Vec<Value> = state
+        .store
+        .list_peers()
+        .into_iter()
+        .filter_map(|p| {
+            let tok = p.token?;
+            Some(json!({
+                "id": p.peer.id,
+                "urls": p.peer.urls,
+                "token": client_grant(&tok, &p.peer.id),
+            }))
+        })
+        .collect();
+    (
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(list),
+    )
+        .into_response()
+}
+
+async fn handle_link_peer(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> Response {
+    let urls: Vec<String> = if let Some(arr) = body.get("urls").and_then(|v| v.as_array()) {
+        arr.iter()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect()
+    } else if let Some(u) = body.get("url").and_then(|v| v.as_str()) {
+        vec![u.to_string()]
+    } else {
+        vec![]
+    };
+    let code = body
+        .get("pairingCode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let expected = body.get("expectedEnvironmentId").and_then(|v| v.as_str());
+    let name = body.get("name").and_then(|v| v.as_str());
+    match state
+        .peers
+        .link_remote_peer(urls, code, expected, name)
+        .await
+    {
+        Ok(peer) => (StatusCode::CREATED, Json(peer)).into_response(),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn handle_delete_peer(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if state.peers.delete_peer(&id) {
+        Json(json!({ "ok": true })).into_response()
+    } else {
+        err_json(StatusCode::NOT_FOUND, "Peer not found")
+    }
+}
+
+async fn handle_maintenance_stats(State(state): State<Arc<AppState>>) -> Response {
+    Json(state.collect_maintenance_stats().await).into_response()
+}
+
+async fn handle_maintenance_cleanup(
+    State(state): State<Arc<AppState>>,
+    body: Option<Json<Value>>,
+) -> Response {
+    let val = body.map(|b| b.0).unwrap_or_else(|| json!({}));
+    let close_idle = val
+        .get("closeIdleAgents")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let clean_temp = val
+        .get("cleanTempUploads")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let idle_closed = if close_idle {
+        state.sessions.close_idle_sessions_now().await
+    } else {
+        0
+    };
+    let active_ids = state.sessions.get_active_thread_ids().await;
+    let report = state
+        .store
+        .compact_all(&active_ids, active_ids.is_empty(), true);
+    let configured_hours = state.store.get_app_settings().auto_clean_temp_uploads_hours;
+    let (temp_removed, temp_bytes) = if clean_temp {
+        let hrs = if configured_hours > 0 {
+            configured_hours.min(1)
+        } else {
+            1
+        };
+        clean_expired_temp_uploads(hrs)
+    } else {
+        (0, 0)
+    };
+    let res = MaintenanceCleanupResult {
+        before_db_bytes: report.before_db_bytes,
+        after_db_bytes: report.after_db_bytes,
+        reclaimed_bytes: report.reclaimed_bytes,
+        events_removed: report.events_removed,
+        events_compacted: report.events_compacted,
+        images_stripped: report.images_stripped,
+        temp_files_removed: temp_removed,
+        temp_bytes_reclaimed: temp_bytes,
+        idle_sessions_closed: idle_closed,
+        stats: state.collect_maintenance_stats().await,
+    };
+    Json(res).into_response()
+}
+
+async fn handle_close_idle_agents(State(state): State<Arc<AppState>>) -> Response {
+    let closed = state.sessions.close_idle_sessions_now().await;
+    Json(json!({
+        "closed": closed,
+        "stats": state.collect_maintenance_stats().await,
+    }))
+    .into_response()
+}
+
+async fn handle_get_settings(State(state): State<Arc<AppState>>) -> Response {
+    let mut val = serde_json::to_value(state.store.get_app_settings()).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert(
+            "tunnel".to_string(),
+            serde_json::to_value(state.tunnel.get_status().await).unwrap_or(Value::Null),
+        );
+    }
+    Json(val).into_response()
+}
+
+async fn handle_patch_settings(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> Response {
+    let updated = state.store.update_app_settings(&body);
+    state.broadcast(&WsServerMessage::SettingsUpdated {
+        settings: updated.clone(),
+    });
+    let mut val = serde_json::to_value(updated).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert(
+            "tunnel".to_string(),
+            serde_json::to_value(state.tunnel.get_status().await).unwrap_or(Value::Null),
+        );
+    }
+    Json(val).into_response()
+}
+
+async fn handle_tunnel_restart(State(state): State<Arc<AppState>>) -> Response {
+    Json(state.tunnel.restart().await).into_response()
+}
+
+async fn handle_shutdown(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(remote_addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !is_direct_local_request(&headers, remote_addr) {
+        return err_json(
+            StatusCode::FORBIDDEN,
+            "Shutdown is only allowed from localhost",
+        );
+    }
+    if q.get("forUpdate").map(|s| s.as_str()) == Some("1") {
+        let has_active = [
+            ThreadStatus::Running,
+            ThreadStatus::WaitingSubagent,
+            ThreadStatus::NeedsApproval,
+        ]
+        .iter()
+        .any(|&st| {
+            !state
+                .store
+                .list_threads(&ThreadListFilter {
+                    status: Some(st),
+                    limit: Some(1),
+                    ..Default::default()
+                })
+                .is_empty()
+        });
+        if state.pending_writes.load(Ordering::Relaxed) > 0 || has_active {
+            return err_json(StatusCode::CONFLICT, "工作進行中");
+        }
+    }
+    state.stopping.store(true, Ordering::SeqCst);
+    let st = state.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        st.shutdown_notify.notify_waiters();
+    });
+    Json(json!({ "ok": true })).into_response()
+}
+
+async fn handle_fs_browse(Query(q): Query<HashMap<String, String>>) -> Response {
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    let raw_dir = q.get("dir").map(|s| s.trim()).unwrap_or("");
+    let mut target = if raw_dir.is_empty() {
+        home.clone()
+    } else {
+        PathBuf::from(raw_dir)
+    };
+    if !target.is_dir() {
+        target = home.clone();
+    }
+    let parent = target.parent().map(|p| p.to_string_lossy().into_owned());
+    let mut roots = vec![home.to_string_lossy().into_owned()];
+    #[cfg(windows)]
+    {
+        for letter in 'A'..='Z' {
+            let drive = format!("{letter}:\\");
+            if Path::new(&drive).exists() && !roots.contains(&drive) {
+                roots.push(drive);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if !roots.contains(&"/".to_string()) {
+            roots.push("/".to_string());
+        }
+    }
+
+    let mut entries = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&target) {
+        for e in rd.flatten() {
+            if !e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name == "." || name == ".." || name.starts_with('$') {
+                continue;
+            }
+            entries.push(json!({
+                "name": name,
+                "path": e.path().to_string_lossy(),
+            }));
+        }
+    }
+    entries.sort_by(|a, b| {
+        let an = a
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_lowercase();
+        let bn = b
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_lowercase();
+        an.cmp(&bn)
+    });
+
+    Json(json!({
+        "dir": target.to_string_lossy(),
+        "parent": parent,
+        "roots": roots,
+        "entries": entries,
+    }))
+    .into_response()
+}
+
+async fn handle_media(Query(q): Query<HashMap<String, String>>) -> Response {
+    let raw = q.get("path").map(|s| s.as_str()).unwrap_or("");
+    let Some(local_path) = normalize_local_file_path(raw) else {
+        return err_json(
+            StatusCode::BAD_REQUEST,
+            "Valid absolute image path is required",
+        );
+    };
+    if get_image_mime_type(&local_path).is_none() {
+        return err_json(StatusCode::FORBIDDEN, "Only image files are supported");
+    }
+    send_local_file(Path::new(&local_path)).await
+}
+
+async fn handle_list_themes(State(state): State<Arc<AppState>>) -> Response {
+    Json(state.themes.list()).into_response()
+}
+
+async fn handle_import_theme(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> Response {
+    let payload = body.get("theme").unwrap_or(&body);
+    let id_override = body.get("id").and_then(|v| v.as_str());
+    match state.themes.import_theme(payload, id_override) {
+        Ok(rec) => (StatusCode::CREATED, Json(rec)).into_response(),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn handle_static_fallback(
+    State(state): State<Arc<AppState>>,
+    uri: Uri,
+) -> Response {
+    let req_path = uri.path();
+    if req_path.starts_with("/api/") || req_path == "/mcp" {
+        return err_json(StatusCode::NOT_FOUND, "Not found");
+    }
+    let Some(ref dist_dir) = state.web_dist_dir else {
+        return (StatusCode::NOT_FOUND, "Web UI not built yet").into_response();
+    };
+    if !dist_dir.is_dir() {
+        return (StatusCode::NOT_FOUND, "Web UI not built yet").into_response();
+    }
+    let rel = req_path.trim_start_matches('/');
+    let candidate = if rel.is_empty() {
+        dist_dir.join("index.html")
+    } else {
+        dist_dir.join(rel)
+    };
+    let target = if candidate.is_file() {
+        candidate
+    } else {
+        dist_dir.join("index.html")
+    };
+    let Ok(bytes) = tokio::fs::read(&target).await else {
+        return (StatusCode::NOT_FOUND, "Web UI not built yet").into_response();
+    };
+    let mime = mime_type_for_path(&target.to_string_lossy());
+    let base = target.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    let cache = if matches!(base, "index.html" | "sw.js" | "manifest.json") {
+        "no-cache, no-store, must-revalidate"
+    } else if target.to_string_lossy().contains("assets") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    let mut headers = HeaderMap::new();
+    if let Ok(hv) = HeaderValue::from_str(&mime) {
+        headers.insert(header::CONTENT_TYPE, hv);
+    }
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    (StatusCode::OK, headers, Body::from(bytes)).into_response()
+}
+
+// -------------------- WebSocket --------------------
+
+async fn handle_ws(
+    ws: WebSocketUpgrade,
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(remote_addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !is_authorized_request(&headers, &uri, remote_addr, &state.store) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let explicit_subs = q.get("subscriptions").map(|s| s.as_str()) == Some("explicit");
+    let last_event_seq = q.get("lastEventSeq").and_then(|s| s.parse::<i64>().ok());
+    ws.on_upgrade(move |socket| {
+        ws_connection_loop(socket, state, explicit_subs, last_event_seq)
+    })
+}
+
+async fn ws_connection_loop(
+    socket: WebSocket,
+    state: Arc<AppState>,
+    explicit_subscriptions: bool,
+    last_event_seq: Option<i64>,
+) {
+    let client_id = state.next_ws_id.fetch_add(1, Ordering::Relaxed) as u64;
+    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    {
+        state.ws_clients.lock().insert(
+            client_id,
+            WsClientEntry {
+                tx: tx.clone(),
+                subscribed_threads: HashSet::new(),
+                explicit_subscriptions,
+            },
+        );
+    }
+
+    let env = state.peers.get_local_environment().await;
+    let hello = WsServerMessage::Hello {
+        environment_id: env.id,
+        environment_name: env.name,
+        version: DAEMON_VERSION.to_string(),
+        supports_thread_resync: Some(true),
+    };
+    if let Ok(s) = serde_json::to_string(&hello) {
+        let _ = tx.send(s);
+    }
+
+    if let Some(after_seq) = last_event_seq.filter(|&n| n >= 0) {
+        for ev in state.store.get_events_since(after_seq) {
+            if let Ok(s) = serde_json::to_string(&WsServerMessage::ThreadEvent { event: ev }) {
+                let _ = tx.send(s);
+            }
+        }
+    }
+
+    let (mut ws_sink, mut ws_stream) = socket.split();
+    let send_task = tokio::spawn(async move {
+        while let Some(text) = rx.recv().await {
+            if ws_sink.send(Message::Text(text.into())).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    while let Some(Ok(msg)) = ws_stream.next().await {
+        match msg {
+            Message::Text(text) => {
+                let Ok(client_msg) = serde_json::from_str::<WsClientMessage>(&text) else {
+                    continue;
+                };
+                match client_msg {
+                    WsClientMessage::Ping => {
+                        if let Ok(s) = serde_json::to_string(&WsServerMessage::Pong) {
+                            let _ = tx.send(s);
+                        }
+                    }
+                    WsClientMessage::SubscribeThread {
+                        thread_id,
+                        after_seq,
+                    } => {
+                        if thread_id.is_empty() {
+                            continue;
+                        }
+                        {
+                            if let Some(entry) = state.ws_clients.lock().get_mut(&client_id) {
+                                entry.subscribed_threads.insert(thread_id.clone());
+                            }
+                        }
+                        if let Some(after) = after_seq {
+                            let limit = if explicit_subscriptions { 1001 } else { 1000 };
+                            let missed = state.store.get_thread_events(&thread_id, after, limit, 0);
+                            if missed.len() > 1000 {
+                                if let Some(entry) = state.ws_clients.lock().get_mut(&client_id) {
+                                    entry.subscribed_threads.remove(&thread_id);
+                                }
+                                if let Ok(s) = serde_json::to_string(&WsServerMessage::ThreadResync {
+                                    thread_id: thread_id.clone(),
+                                }) {
+                                    let _ = tx.send(s);
+                                }
+                                continue;
+                            }
+                            for ev in missed {
+                                if let Ok(s) =
+                                    serde_json::to_string(&WsServerMessage::ThreadEvent { event: ev })
+                                {
+                                    let _ = tx.send(s);
+                                }
+                            }
+                        }
+                        for live_ev in state.sessions.get_live_turn_events(&thread_id).await {
+                            if let Ok(s) =
+                                serde_json::to_string(&WsServerMessage::ThreadEvent { event: live_ev })
+                            {
+                                let _ = tx.send(s);
+                            }
+                        }
+                    }
+                    WsClientMessage::UnsubscribeThread { thread_id } => {
+                        if let Some(entry) = state.ws_clients.lock().get_mut(&client_id) {
+                            entry.subscribed_threads.remove(&thread_id);
+                        }
+                    }
+                }
+            }
+            Message::Close(_) => break,
+            _ => {}
+        }
+    }
+
+    state.ws_clients.lock().remove(&client_id);
+    send_task.abort();
+}

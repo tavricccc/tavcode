@@ -1,0 +1,474 @@
+use crate::db::{now_iso, DaemonStore, StoredPeer};
+use crate::protocol::{PairingBundle, APP_VERSION};
+use crate::tunnel::TunnelManager;
+use crate::types::EnvironmentPeer;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use chrono::{Duration, Utc};
+use parking_lot::Mutex;
+use rand::RngCore;
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::Arc;
+use url::Url;
+
+pub const DAEMON_VERSION: &str = APP_VERSION;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedeemedPairing {
+    pub environment_id: String,
+    pub environment_name: String,
+    pub token: String,
+    pub urls: Vec<String>,
+    pub version: String,
+}
+
+struct PendingPairCode {
+    expires_at_ms: i64,
+}
+
+pub struct PeerManager {
+    store: Arc<DaemonStore>,
+    tunnel: Arc<TunnelManager>,
+    port: AtomicU16,
+    pair_codes: Mutex<HashMap<String, PendingPairCode>>,
+    http: reqwest::Client,
+    on_peers_updated: Mutex<Option<Arc<dyn Fn(Vec<EnvironmentPeer>) + Send + Sync>>>,
+}
+
+impl PeerManager {
+    pub fn new(store: Arc<DaemonStore>, tunnel: Arc<TunnelManager>) -> Self {
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(8))
+            .build()
+            .unwrap_or_default();
+        Self {
+            store,
+            tunnel,
+            port: AtomicU16::new(4380),
+            pair_codes: Mutex::new(HashMap::new()),
+            http,
+            on_peers_updated: Mutex::new(None),
+        }
+    }
+
+    pub fn set_on_peers_updated(&self, cb: Arc<dyn Fn(Vec<EnvironmentPeer>) + Send + Sync>) {
+        *self.on_peers_updated.lock() = Some(cb);
+    }
+
+    pub fn set_port(&self, port: u16) {
+        self.port.store(port, Ordering::Relaxed);
+    }
+
+    fn notify(&self) {
+        if let Some(cb) = self.on_peers_updated.lock().clone() {
+            cb(self.list_peers());
+        }
+    }
+
+    pub async fn get_local_environment(&self) -> EnvironmentPeer {
+        let settings = self.store.get_app_settings();
+        let tunnel_status = self.tunnel.get_status().await;
+        let port = self.port.load(Ordering::Relaxed);
+        let mut urls = vec![format!("http://127.0.0.1:{port}")];
+        if !settings.tunnel_hostname.is_empty() {
+            let host = settings
+                .tunnel_hostname
+                .trim()
+                .trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .trim_end_matches('/');
+            if !host.is_empty() {
+                urls.push(format!("https://{host}"));
+            }
+        }
+        EnvironmentPeer {
+            id: self.store.get_environment_id(),
+            name: settings.environment_name,
+            is_local: true,
+            urls,
+            active_url: Some(format!("http://127.0.0.1:{port}")),
+            status: "online".to_string(),
+            version: Some(DAEMON_VERSION.to_string()),
+            last_seen_at: Some(now_iso()),
+            tunnel_hostname: if settings.tunnel_hostname.is_empty() {
+                None
+            } else {
+                Some(settings.tunnel_hostname)
+            },
+            tunnel_running: tunnel_status.running,
+        }
+    }
+
+    pub fn list_peers(&self) -> Vec<EnvironmentPeer> {
+        self.store
+            .list_peers()
+            .into_iter()
+            .map(|p| p.peer)
+            .collect()
+    }
+
+    pub fn get_stored_peer(&self, id_or_name: &str) -> Option<StoredPeer> {
+        let lower = id_or_name.to_ascii_lowercase();
+        self.store
+            .list_peers()
+            .into_iter()
+            .find(|p| p.peer.id == id_or_name || p.peer.name.to_ascii_lowercase() == lower)
+    }
+
+    pub fn delete_peer(&self, id: &str) -> bool {
+        let deleted = self.store.delete_peer(id);
+        if deleted {
+            self.store.set_kv(&format!("access:{id}"), &"");
+            self.notify();
+        }
+        deleted
+    }
+
+    pub fn issue_access(&self, id: &str) -> String {
+        let key = format!("access:{id}");
+        let existing = self.store.get_kv::<String>(&key, String::new());
+        if !existing.is_empty() {
+            return existing;
+        }
+        let mut buf = [0u8; 32];
+        rand::thread_rng().fill_bytes(&mut buf);
+        let tok = URL_SAFE_NO_PAD.encode(buf);
+        self.store.set_kv(&key, &tok);
+        tok
+    }
+
+    pub fn accept_peer(
+        &self,
+        id: &str,
+        name: &str,
+        urls: &[String],
+        token: &str,
+    ) -> Result<(), String> {
+        let valid_id = id.starts_with("env_")
+            && id.len() > 4
+            && id[4..].bytes().all(|b| b.is_ascii_alphanumeric());
+        if !valid_id || id == self.store.get_environment_id() || token.is_empty() {
+            return Err("Invalid peer".to_string());
+        }
+        let clean_urls: Vec<String> = urls
+            .iter()
+            .filter(|u| is_valid_peer_url(u) && !u.contains("127.0.0.1"))
+            .cloned()
+            .collect();
+        let ts = now_iso();
+        self.store.upsert_peer(&StoredPeer {
+            peer: EnvironmentPeer {
+                id: id.to_string(),
+                name: name.to_string(),
+                is_local: false,
+                urls: clean_urls,
+                active_url: None,
+                status: "offline".to_string(),
+                version: Some(DAEMON_VERSION.to_string()),
+                last_seen_at: Some(ts.clone()),
+                tunnel_hostname: None,
+                tunnel_running: false,
+            },
+            token: Some(token.to_string()),
+            created_at: ts.clone(),
+            updated_at: ts,
+        });
+        self.notify();
+        Ok(())
+    }
+
+    pub async fn create_pairing_bundle(&self) -> PairingBundle {
+        let now_ms = Utc::now().timestamp_millis();
+        let mut buf = [0u8; 4];
+        rand::thread_rng().fill_bytes(&mut buf);
+        let code = hex::encode(buf).to_ascii_uppercase();
+        let expires_at = Utc::now() + Duration::minutes(5);
+        {
+            let mut codes = self.pair_codes.lock();
+            codes.retain(|_, v| v.expires_at_ms >= now_ms);
+            codes.insert(
+                code.clone(),
+                PendingPairCode {
+                    expires_at_ms: expires_at.timestamp_millis(),
+                },
+            );
+        }
+        let env = self.get_local_environment().await;
+        PairingBundle {
+            environment_id: env.id,
+            environment_name: env.name,
+            urls: env.urls,
+            pairing_code: code,
+            expires_at: expires_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        }
+    }
+
+    pub async fn redeem_pairing_code(&self, code: &str) -> Result<RedeemedPairing, String> {
+        let now_ms = Utc::now().timestamp_millis();
+        let normalized = code.trim().to_ascii_uppercase();
+        let valid = {
+            let mut codes = self.pair_codes.lock();
+            codes.retain(|_, v| v.expires_at_ms >= now_ms);
+            codes
+                .remove(&normalized)
+                .map(|e| e.expires_at_ms >= now_ms)
+                .unwrap_or(false)
+        };
+        if !valid {
+            return Err("Invalid or expired pairing code".to_string());
+        }
+        let env = self.get_local_environment().await;
+        Ok(RedeemedPairing {
+            environment_id: env.id,
+            environment_name: env.name,
+            token: self.store.get_remote_auth_token(),
+            urls: env.urls,
+            version: DAEMON_VERSION.to_string(),
+        })
+    }
+
+    pub async fn link_remote_peer(
+        &self,
+        urls: Vec<String>,
+        pairing_code: &str,
+        expected_env_id: Option<&str>,
+        name_override: Option<&str>,
+    ) -> Result<EnvironmentPeer, String> {
+        let mut seen = HashSet::new();
+        let clean_urls: Vec<String> = urls
+            .into_iter()
+            .map(|u| u.trim().trim_end_matches('/').to_string())
+            .filter(|u| is_valid_peer_url(u) && seen.insert(u.clone()))
+            .collect();
+        if clean_urls.is_empty() {
+            return Err("At least one valid HTTP/HTTPS URL is required to link a peer".to_string());
+        }
+        let local = self.get_local_environment().await;
+
+        let mut selected: Option<(String, String)> = None;
+        for u in &clean_urls {
+            if let Ok(resp) = self.http.get(format!("{u}/api/health")).send().await {
+                if resp.status().is_success() {
+                    if let Ok(val) = resp.json::<Value>().await {
+                        if let Some(env_id) = val.get("environmentId").and_then(|v| v.as_str()) {
+                            if !env_id.is_empty()
+                                && env_id != local.id
+                                && expected_env_id.map(|e| e == env_id).unwrap_or(true)
+                            {
+                                selected = Some((u.clone(), env_id.to_string()));
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let Some((sel_url, sel_env_id)) = selected else {
+            return Err("找不到符合的遠端裝置，請確認配對網址".to_string());
+        };
+
+        let redeem_resp = self
+            .http
+            .post(format!("{sel_url}/api/peers/redeem"))
+            .json(&json!({ "pairingCode": pairing_code }))
+            .send()
+            .await
+            .map_err(|_| "配對失敗，請確認配對碼是否已過期".to_string())?;
+        if !redeem_resp.status().is_success() {
+            return Err("配對失敗，請確認配對碼是否已過期".to_string());
+        }
+        let data: Value = redeem_resp
+            .json()
+            .await
+            .map_err(|_| "配對裝置回傳格式錯誤".to_string())?;
+        let env_id = data
+            .get("environmentId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let remote_token = data.get("token").and_then(|v| v.as_str()).unwrap_or("");
+        if env_id != sel_env_id || remote_token.is_empty() {
+            return Err("配對裝置不符".to_string());
+        }
+        let env_name = data
+            .get("environmentName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("remote");
+        let version = data
+            .get("version")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown");
+
+        let mut merged_urls = vec![sel_url.clone()];
+        if let Some(arr) = data.get("urls").and_then(|v| v.as_array()) {
+            for item in arr {
+                if let Some(u) = item.as_str() {
+                    if is_valid_peer_url(u) && !u.contains("127.0.0.1") && !merged_urls.contains(&u.to_string()) {
+                        merged_urls.push(u.to_string());
+                    }
+                }
+            }
+        }
+
+        let confirm_resp = self
+            .http
+            .post(format!("{sel_url}/api/peers/confirm"))
+            .bearer_auth(remote_token)
+            .json(&json!({
+                "id": local.id,
+                "name": local.name,
+                "urls": local.urls,
+                "token": self.issue_access(env_id),
+            }))
+            .send()
+            .await
+            .map_err(|_| "雙向配對失敗，請確認兩台版本並重新產生配對碼".to_string())?;
+        if !confirm_resp.status().is_success() {
+            return Err("雙向配對失敗，請確認兩台版本並重新產生配對碼".to_string());
+        }
+        let confirm_data: Value = confirm_resp
+            .json()
+            .await
+            .map_err(|_| "雙向配對回應無效".to_string())?;
+        let mutual_token = confirm_data
+            .get("token")
+            .and_then(|v| v.as_str())
+            .unwrap_or(remote_token);
+
+        let ts = now_iso();
+        let stored = self.store.upsert_peer(&StoredPeer {
+            peer: EnvironmentPeer {
+                id: env_id.to_string(),
+                name: name_override.unwrap_or(env_name).to_string(),
+                is_local: false,
+                urls: merged_urls,
+                active_url: Some(sel_url),
+                status: "online".to_string(),
+                version: Some(version.to_string()),
+                last_seen_at: Some(ts.clone()),
+                tunnel_hostname: None,
+                tunnel_running: false,
+            },
+            token: Some(mutual_token.to_string()),
+            created_at: ts.clone(),
+            updated_at: ts,
+        });
+        self.notify();
+        Ok(stored.peer)
+    }
+
+    pub async fn race_peer_health(&self, peer: &StoredPeer) -> Option<EnvironmentPeer> {
+        let mut winner: Option<(String, Option<String>)> = None;
+        for u in &peer.peer.urls {
+            if let Ok(resp) = self
+                .http
+                .get(format!("{u}/api/health"))
+                .timeout(std::time::Duration::from_secs(4))
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(val) = resp.json::<Value>().await {
+                        if val.get("environmentId").and_then(|v| v.as_str())
+                            == Some(peer.peer.id.as_str())
+                        {
+                            let ver = val.get("version").and_then(|v| v.as_str()).map(String::from);
+                            winner = Some((u.clone(), ver));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        let current = self.store.get_peer(&peer.peer.id)?;
+        if current.token != peer.token || current.peer.urls != peer.peer.urls {
+            return Some(current.peer);
+        }
+        if winner.is_none() && current.peer.status == "offline" && current.peer.active_url.is_none()
+        {
+            return Some(current.peer);
+        }
+        let mut next = current.clone();
+        if let Some((url, ver)) = winner {
+            next.peer.active_url = Some(url);
+            next.peer.status = "online".to_string();
+            if ver.is_some() {
+                next.peer.version = ver;
+            }
+            next.peer.last_seen_at = Some(now_iso());
+        } else {
+            next.peer.active_url = None;
+            next.peer.status = "offline".to_string();
+        }
+        Some(self.store.upsert_peer(&next).peer)
+    }
+
+    pub async fn forward_mcp_tool_call(
+        &self,
+        env_id_or_name: &str,
+        tool_name: &str,
+        args: &Value,
+    ) -> Result<Value, String> {
+        let peer = self
+            .get_stored_peer(env_id_or_name)
+            .ok_or_else(|| format!("Remote peer \"{env_id_or_name}\" not found"))?;
+        let base_url = if peer.peer.status == "online" && peer.peer.active_url.is_some() {
+            peer.peer.active_url.clone()
+        } else {
+            self.race_peer_health(&peer)
+                .await
+                .and_then(|p| p.active_url)
+        };
+        let Some(url) = base_url else {
+            return Err(format!("No reachable URL for peer \"{}\"", peer.peer.name));
+        };
+        let mut req = self.http.post(format!("{url}/mcp")).json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": tool_name, "arguments": args }
+        }));
+        if let Some(ref tok) = peer.token {
+            req = req.bearer_auth(tok);
+        }
+        let resp = req
+            .timeout(std::time::Duration::from_secs(30))
+            .send()
+            .await
+            .map_err(|e| format!("Peer MCP forwarding failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "Peer MCP forwarding failed ({})",
+                resp.status().as_u16()
+            ));
+        }
+        let rpc: Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("Invalid peer MCP response: {e}"))?;
+        if let Some(err) = rpc.get("error") {
+            let msg = err
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Peer MCP error");
+            return Err(msg.to_string());
+        }
+        Ok(rpc.get("result").cloned().unwrap_or(Value::Null))
+    }
+}
+
+fn is_valid_peer_url(raw: &str) -> bool {
+    let Ok(u) = Url::parse(raw) else { return false };
+    matches!(u.scheme(), "http" | "https")
+        && u.host_str().is_some()
+        && u.username().is_empty()
+        && u.password().is_none()
+        && u.query().is_none()
+        && u.fragment().is_none()
+        && (u.path().is_empty() || u.path() == "/")
+}
