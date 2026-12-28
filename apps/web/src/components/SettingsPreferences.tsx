@@ -766,14 +766,33 @@ function PushSetting() {
     const onVisible = () => {
       if (document.visibilityState === "visible") void syncStatus();
     };
+    const onFocus = () => {
+      void syncStatus();
+    };
     const onSwMessage = (event: MessageEvent) => {
       if (event.data?.type === "PUSH_SUBSCRIPTION_CHANGED") void syncStatus();
     };
+    let permStatus: PermissionStatus | null = null;
+    const onPermChange = () => {
+      void syncStatus();
+    };
+    if (navigator.permissions?.query) {
+      void navigator.permissions
+        .query({ name: "notifications" as PermissionName })
+        .then((status) => {
+          permStatus = status;
+          status.addEventListener("change", onPermChange);
+        })
+        .catch(() => {});
+    }
     document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onFocus);
     navigator.serviceWorker?.addEventListener("message", onSwMessage);
     return () => {
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onFocus);
       navigator.serviceWorker?.removeEventListener("message", onSwMessage);
+      permStatus?.removeEventListener("change", onPermChange);
     };
   }, [localEnvironment?.id]);
 
