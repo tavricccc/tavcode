@@ -24,11 +24,13 @@ function Quota({ window: w, now }: { window: UsageWindow; now: number }) {
         <i style={{ width: remaining + "%" }} />
         {pace > 0 && pace < 100 && <b title="依剩餘時間估算的額度" style={{ left: pace + "%" }} />}
       </div>
-      {countdown && w.resetsAt && (
+      {countdown && w.resetsAt ? (
         <time dateTime={w.resetsAt} title={new Date(w.resetsAt).toLocaleString("zh-TW")}>
           {countdown}{Date.parse(w.resetsAt) > now && " 後重設"}
         </time>
-      )}
+      ) : remaining >= 100 ? (
+        <time>使用後開始計時</time>
+      ) : null}
     </div>
   );
 }

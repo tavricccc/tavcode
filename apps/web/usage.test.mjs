@@ -36,4 +36,6 @@ test("context shows used capacity, quota shows remaining capacity", () => {
   assert.equal(remainingPercent(106), 0);
   assert.equal(remainingPercent(-4), 100);
   assert.equal(windowLabel("weekly Opus"), "每週 Opus");
+  assert.equal(windowLabel("Claude and GPT models weekly"), "其他模型 每週");
+  assert.equal(windowLabel("Claude and GPT models 5h"), "其他模型 5 小時");
 });
