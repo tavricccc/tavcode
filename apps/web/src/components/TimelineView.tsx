@@ -899,7 +899,7 @@ const Message = React.memo(function Message({
           title={p.pending ? "等待 Agent 處理" : p.cancelled ? "已取消" : undefined}>
           {Array.isArray(p.attachments) &&
             p.attachments.map((a, i) =>
-              a.mimeType?.startsWith("image/") ? (
+              a.mimeType?.startsWith("image/") && a.dataUrl ? (
                 <img
                   key={i}
                   loading="lazy"

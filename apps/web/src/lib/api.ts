@@ -204,7 +204,7 @@ export const api = {
     id: string,
     input: {
       content: string;
-      attachments?: Array<{ name: string; mimeType: string; dataUrl: string }>;
+      attachments?: Array<{ name: string; mimeType: string; dataUrl?: string; path?: string }>;
       reason?: "limit_reached" | "quota_exhausted" | "manual";
       resumeAt?: string;
       detail?: string;
@@ -345,6 +345,12 @@ export const api = {
       body: JSON.stringify(patch),
       baseUrl,
     }),
+
+  // Local OS clipboard files fallback (Windows Explorer Ctrl+C -> Ctrl+V)
+  readClipboardFiles: () =>
+    requestJson<{
+      files: Array<{ name: string; mimeType: string; path: string; dataUrl?: string }>;
+    }>("/api/clipboard/files"),
 
   // Voice transcription (runs on target computer's daemon using its Gemini REST settings)
   transcribeVoice: (input: { audioBase64: string; mimeType: string }, baseUrl?: string) =>

@@ -1,5 +1,7 @@
 import { useIsMobile } from "../lib/useIsMobile";
 import { useImagePreview } from "./useImagePreview";
+import { api } from "../lib/api";
+import { entry } from "../lib/connections";
 import type { RuntimeMode, ThinkingLevel } from "@tavcode/shared";
 import { ArrowUp, Clock3, Mic, Paperclip, Square, X } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -13,7 +15,63 @@ import { ProviderBadgeIcon } from "./ProviderIcons";
 export interface ComposerAttachment {
   name: string;
   mimeType: string;
-  dataUrl: string;
+  dataUrl?: string;
+  path?: string;
+}
+
+const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+
+function isLocalDaemonEntry(): boolean {
+  if (typeof window !== "undefined" && (window as unknown as { tavcodeDesktop?: unknown }).tavcodeDesktop) {
+    return true;
+  }
+  try {
+    const host = new URL(entry()).hostname;
+    return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
+function extractClipboardFiles(data: DataTransfer | null): File[] {
+  if (!data) return [];
+  const files: File[] = [];
+  const seen = new Set<string>();
+  const add = (f: File | null) => {
+    if (!f) return;
+    const sig = `${f.name}:${f.size}:${f.type}:${f.lastModified}`;
+    if (seen.has(sig)) return;
+    seen.add(sig);
+    files.push(f);
+  };
+  if (data.items) {
+    for (const item of Array.from(data.items)) {
+      if (item.kind === "file") add(item.getAsFile());
+    }
+  }
+  if (data.files) {
+    for (const file of Array.from(data.files)) add(file);
+  }
+  return files;
+}
+
+function normalizeFileName(file: File, existingNames: Set<string>): string {
+  const raw = file.name?.trim();
+  const isGenericImage = !raw || /^image\.(png|jpe?g|webp|gif|bmp)$/i.test(raw);
+  if (!isGenericImage) {
+    existingNames.add(raw);
+    return raw;
+  }
+  const subtype = (file.type.split("/")[1] || "png").replace(/[^a-z0-9]/gi, "").toLowerCase() || "png";
+  const ext = subtype === "jpeg" ? "jpg" : subtype;
+  let idx = 1;
+  let candidate = raw || `pasted-image.${ext}`;
+  while (existingNames.has(candidate)) {
+    idx += 1;
+    candidate = `pasted-image-${idx}.${ext}`;
+  }
+  existingNames.add(candidate);
+  return candidate;
 }
 
 const draftAttachmentsCache = new Map<string, ComposerAttachment[]>();
@@ -164,6 +222,8 @@ export const Composer: React.FC<ComposerProps> = ({
   }, [composerSeed, draftId]);
   const [sendMode, setSendMode] = useState<"queue" | "steer">("steer");
   const [sending, setSending] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const dragDepthRef = useRef(0);
 
   // Voice input state (records audio and transcribes on target computer's daemon via Gemini REST)
   const [voiceState, setVoiceState] = useState<"idle" | "recording" | "transcribing">("idle");
@@ -369,7 +429,13 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const readFiles = async (fileList: FileList | File[]) => {
     const next: ComposerAttachment[] = [];
+    const existingNames = new Set(attachments.map((a) => a.name));
+    const oversized: string[] = [];
     for (const file of Array.from(fileList)) {
+      if (file.size > MAX_ATTACHMENT_BYTES) {
+        oversized.push(file.name || "未命名檔案");
+        continue;
+      }
       const dataUrl = await new Promise<string>((resolve) => {
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result ?? ""));
@@ -377,10 +443,70 @@ export const Composer: React.FC<ComposerProps> = ({
         reader.readAsDataURL(file);
       });
       if (dataUrl) {
-        next.push({ name: file.name, mimeType: file.type || "application/octet-stream", dataUrl });
+        const name = normalizeFileName(file, existingNames);
+        next.push({ name, mimeType: file.type || "application/octet-stream", dataUrl });
       }
     }
+    if (oversized.length > 0) {
+      appActions.toast(`檔案超過 25 MB 上限：${oversized.join("、")}`, "error");
+    }
     if (next.length > 0) setAttachments((prev) => [...prev, ...next]);
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = extractClipboardFiles(e.clipboardData);
+    if (files.length > 0) {
+      e.preventDefault();
+      void readFiles(files);
+      return;
+    }
+    const hasText =
+      Boolean(e.clipboardData?.getData("text/plain")) ||
+      Boolean(e.clipboardData?.getData("text/html"));
+    if (!hasText && isLocalDaemonEntry()) {
+      void api
+        .readClipboardFiles()
+        .then(({ files: osFiles }) => {
+          if (osFiles.length > 0) {
+            setAttachments((prev) => [...prev, ...osFiles]);
+          }
+        })
+        .catch(() => {
+          // Ignore clipboard fallback errors (e.g. non-local or unsupported).
+        });
+    }
+  };
+
+  const hasDraggedFiles = (e: React.DragEvent) =>
+    Array.from(e.dataTransfer?.types ?? []).includes("Files");
+
+  const handleDragEnter = (e: React.DragEvent<HTMLFormElement>) => {
+    if (!hasDraggedFiles(e)) return;
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setDragOver(true);
+  };
+
+  const handleDragOver = (e: React.DragEvent<HTMLFormElement>) => {
+    if (!hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    if (!dragOver) setDragOver(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent<HTMLFormElement>) => {
+    if (!hasDraggedFiles(e)) return;
+    e.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setDragOver(false);
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLFormElement>) => {
+    dragDepthRef.current = 0;
+    setDragOver(false);
+    if (!e.dataTransfer?.files?.length) return;
+    e.preventDefault();
+    void readFiles(e.dataTransfer.files);
   };
 
   const [commandIndex, setCommandIndex] = useState(0);
@@ -509,7 +635,12 @@ export const Composer: React.FC<ComposerProps> = ({
       <div data-slot="composer-host" className="w-full">
         <form
           {...(!compact ? { "data-chat-composer-form": "" } : {})}
+          data-drag-over={dragOver ? "true" : undefined}
           onSubmit={handleSubmit}
+          onDragEnter={handleDragEnter}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
           className="compose relative flex flex-col"
         >
           {matches.length > 0 && (
@@ -571,9 +702,9 @@ export const Composer: React.FC<ComposerProps> = ({
                   className="relative flex items-center gap-2 overflow-hidden rounded-2xl p-1.5 pr-2.5"
                   style={{ background: "var(--muted)" }}
                 >
-                  {att.mimeType.startsWith("image/") ? (
+                  {att.mimeType.startsWith("image/") && att.dataUrl ? (
                     <button type="button" className="cursor-zoom-in" aria-label={`預覽 ${att.name}`}
-                      onClick={() => openZoom(att.dataUrl, att.name)}>
+                      onClick={() => openZoom(att.dataUrl!, att.name)}>
                       <img src={att.dataUrl} alt={att.name} className="h-9 w-9 rounded-xl object-cover" />
                     </button>
                   ) : (
@@ -624,12 +755,7 @@ export const Composer: React.FC<ComposerProps> = ({
                 }}
                 onClick={(e) => detectMention(text, e.currentTarget.selectionStart ?? text.length)}
                 onKeyDown={handleKeyDown}
-                onPaste={(e) => {
-                  if (e.clipboardData.files && e.clipboardData.files.length > 0) {
-                    e.preventDefault();
-                    void readFiles(e.clipboardData.files);
-                  }
-                }}
+                onPaste={handlePaste}
                 aria-label={placeholder}
                 placeholder={
                   mobile && !autoResumeActive && !waitResetActive && placeholder.startsWith("輸入訊息，") ? "輸入訊息" :

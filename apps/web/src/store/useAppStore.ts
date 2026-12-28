@@ -113,7 +113,7 @@ interface StoreState {
   composerSeed: {
     threadId: string;
     content: string;
-    attachments?: Array<{ name: string; mimeType: string; dataUrl: string }>;
+    attachments?: Array<{ name: string; mimeType: string; dataUrl?: string; path?: string }>;
     nonce: number;
   } | null;
 }
@@ -1133,7 +1133,7 @@ export const appActions = {
     autoPull?: boolean;
     environmentId?: string;
     isolation?: "shared" | "worktree";
-    attachments?: Array<{ name: string; mimeType: string; dataUrl: string }>;
+    attachments?: Array<{ name: string; mimeType: string; dataUrl?: string; path?: string }>;
     schedule?: { resumeAt?: string; reason?: "limit_reached" | "quota_exhausted" | "manual" };
   }) {
     const selection = selectionGeneration;
@@ -1211,7 +1211,7 @@ export const appActions = {
     threadId: string,
     content: string,
     options?: {
-      attachments?: Array<{ name: string; mimeType: string; dataUrl: string }>;
+      attachments?: Array<{ name: string; mimeType: string; dataUrl?: string; path?: string }>;
       reason?: "limit_reached" | "quota_exhausted" | "manual";
       resumeAt?: string;
     },
@@ -1262,7 +1262,7 @@ export const appActions = {
       const updated = await api.removeAutoResumeItem(threadId, item.id, baseUrl);
       upsertThread(updated);
       const validAttachments = (item.attachments ?? []).filter(
-        (a): a is { name: string; mimeType: string; dataUrl: string } => typeof a.dataUrl === "string",
+        (a) => typeof a.dataUrl === "string" || typeof a.path === "string",
       );
       setState({
         composerSeed: {
@@ -1283,7 +1283,7 @@ export const appActions = {
     try {
       const res = await api.withdrawQueuedMessage(threadId, eventId, baseUrl);
       const validAttachments = (res.attachments ?? []).filter(
-        (a): a is { name: string; mimeType: string; dataUrl: string } => typeof a.dataUrl === "string",
+        (a) => typeof a.dataUrl === "string" || typeof a.path === "string",
       );
       setState({
         composerSeed: {

@@ -25,7 +25,7 @@ import {
   type WsServerMessage,
 } from "@tavcode/shared";
 import { SessionManager } from "./acp/sessionManager.js";
-import { clientGrant, createAuthMiddleware, isAuthorizedRequest, SESSION_COOKIE_NAME } from "./auth/middleware.js";
+import { clientGrant, createAuthMiddleware, isAuthorizedRequest, isDirectLocalRequest, SESSION_COOKIE_NAME } from "./auth/middleware.js";
 import { DaemonStore } from "./db/store.js";
 import { identifyProject } from "./git/project.js";
 import { GitService } from "./git/service.js";
@@ -40,6 +40,7 @@ import { ThemeManager } from "./themes/manager.js";
 import { TunnelManager } from "./tunnel/manager.js";
 import { transcribeAudioWithGemini } from "./voice/transcribe.js";
 import { UsageProbeService } from "./usage/probes.js";
+import { readLocalClipboardFiles } from "./util/clipboardFiles.js";
 
 const VALID_DRIVERS = new Set<DriverKind>(["claude", "codex", "antigravity"]);
 
@@ -273,7 +274,7 @@ export class DaemonServer {
 
   private configureRoutes(): void {
     this.app.use(cors({ origin: true, credentials: true }));
-    this.app.use(express.json({ limit: "16mb" }));
+    this.app.use(express.json({ limit: "50mb" }));
     this.app.use(createAuthMiddleware(this.store));
 
     // Built-in Orchestration MCP Server
@@ -702,6 +703,19 @@ export class DaemonServer {
     });
 
     // Usage Probes
+    this.app.get("/api/clipboard/files", async (req, res) => {
+      if (!isDirectLocalRequest(req)) {
+        res.status(403).json({ error: "僅限本機連線讀取剪貼簿檔案" });
+        return;
+      }
+      try {
+        const files = await readLocalClipboardFiles();
+        res.json({ files });
+      } catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
     this.app.post("/api/voice/transcribe", async (req, res) => {
       try {
         const body = req.body as Record<string, unknown>;

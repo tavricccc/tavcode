@@ -64,10 +64,39 @@ function buildTurnContextBlock(input: SendMessageInput, store: DaemonStore): str
   }
   if (input.attachments?.length) {
     for (const att of input.attachments) {
-      parts.push(`<attachment name="${att.name.replace(/"/g, "'")}" mime="${att.mimeType}" />`);
+      const pathAttr = att.path ? ` path="${att.path.replace(/"/g, "'")}"` : "";
+      parts.push(`<attachment name="${att.name.replace(/"/g, "'")}" mime="${att.mimeType}"${pathAttr} />`);
     }
   }
   return parts.length ? `<tavcode_context>${parts.join("")}</tavcode_context>\n` : "";
+}
+
+const MAX_INLINE_TEXT_ATTACHMENT_BYTES = 256 * 1024;
+
+function sanitizeAttachmentsForEvent(
+  attachments: SendMessageInput["attachments"],
+): NonNullable<SendMessageInput["attachments"]> {
+  if (!attachments?.length) return [];
+  return attachments.map((att) =>
+    att.mimeType?.startsWith("image/")
+      ? att
+      : { name: att.name, mimeType: att.mimeType, ...(att.path ? { path: att.path } : {}) },
+  );
+}
+
+function saveAttachmentToDisk(
+  appDataDir: string,
+  threadId: string,
+  name: string,
+  data: Buffer,
+): string {
+  const dir = path.join(appDataDir, "attachments", threadId);
+  fs.mkdirSync(dir, { recursive: true });
+  const base = path.basename(name || "attachment").replace(/[<>:"/\\|?*\x00-\x1f]/g, "_") || "attachment";
+  const filename = `${Date.now()}-${crypto.randomBytes(3).toString("hex")}-${base}`;
+  const target = path.join(dir, filename);
+  fs.writeFileSync(target, data);
+  return target;
 }
 
 interface PendingSecret {
@@ -373,7 +402,7 @@ export class SessionManager {
     if (busy) {
       const queued = this.emitEvent(threadId, "user_message", {
         content: input.content,
-        attachments: input.attachments ?? [],
+        attachments: sanitizeAttachmentsForEvent(input.attachments),
         queued: true,
         pending: true,
         mode: input.mode ?? "queue",
@@ -389,7 +418,7 @@ export class SessionManager {
 
     this.emitEvent(threadId, "user_message", {
       content: input.content,
-      attachments: input.attachments ?? [],
+      attachments: sanitizeAttachmentsForEvent(input.attachments),
       ...(meta?.source ? { source: meta.source } : {}),
     });
 
@@ -643,15 +672,41 @@ export class SessionManager {
       const promptBlocks: Array<Record<string, unknown>> = [{ type: "text", text: contentText }];
       if (input.attachments) {
         for (const att of input.attachments) {
-          if (att.dataUrl && !att.mimeType.startsWith("image/")) {
-            const data = Buffer.from(att.dataUrl.split(",")[1] ?? "", "base64");
-            if (data.includes(0)) throw new Error("不支援此附件格式：" + att.name);
-            promptBlocks.push({ type: "text", text: att.name + "\n" + data.toString("utf8") });
-          }
-          if (att.dataUrl && att.mimeType.startsWith("image/")) {
-            const base64 = att.dataUrl.split(",")[1] ?? "";
+          if (att.mimeType.startsWith("image/")) {
+            let base64 = att.dataUrl ? (att.dataUrl.split(",")[1] ?? "") : "";
+            if (!base64 && att.path && fs.existsSync(att.path)) {
+              try {
+                base64 = fs.readFileSync(att.path).toString("base64");
+              } catch {
+                // ignore unreadable path
+              }
+            }
             if (base64) {
               promptBlocks.push({ type: "image", mimeType: att.mimeType, data: base64 });
+            }
+          } else if (att.path && fs.existsSync(att.path)) {
+            const stat = fs.statSync(att.path);
+            if (stat.isFile() && stat.size <= MAX_INLINE_TEXT_ATTACHMENT_BYTES) {
+              const data = fs.readFileSync(att.path);
+              if (!data.includes(0)) {
+                promptBlocks.push({ type: "text", text: `${att.name} (${att.path})\n${data.toString("utf8")}` });
+                continue;
+              }
+            }
+            promptBlocks.push({
+              type: "text",
+              text: `[附件檔案] ${att.name} (${att.mimeType}, ${stat.size} bytes)\n路徑：${att.path}`,
+            });
+          } else if (att.dataUrl) {
+            const data = Buffer.from(att.dataUrl.split(",")[1] ?? "", "base64");
+            if (!data.includes(0) && data.length <= MAX_INLINE_TEXT_ATTACHMENT_BYTES) {
+              promptBlocks.push({ type: "text", text: att.name + "\n" + data.toString("utf8") });
+            } else {
+              const savedPath = saveAttachmentToDisk(this.paths.appDataDir, thread.id, att.name, data);
+              promptBlocks.push({
+                type: "text",
+                text: `[附件檔案] ${att.name} (${att.mimeType}, ${data.length} bytes)\n已儲存於：${savedPath}`,
+              });
             }
           }
         }

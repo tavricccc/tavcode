@@ -944,6 +944,11 @@
   min-height: 117px;
   justify-content: space-between;
   container-type: inline-size;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.compose[data-drag-over="true"] {
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 24%, transparent);
 }
 .compose textarea {
   display: block;
