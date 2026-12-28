@@ -1,3 +1,4 @@
+import { ThreadScroll } from "./ThreadScroll";
 import { AutoResumeChip } from "./AutoResumeCard";
 import { ThreadState } from "./ThreadState";
 import type { DriverKind, Thread } from "@tavcode/shared";
@@ -207,7 +208,7 @@ const MobileThreadsHome: React.FC<{ onOpenThread: (t: Thread) => void }> = ({ on
         </button>
       </div>
 
-      <div className="m-list">
+      <ThreadScroll className="m-list">
         {filteredThreads.map((t) => (
           <button
             key={t.id}
@@ -251,7 +252,7 @@ const MobileThreadsHome: React.FC<{ onOpenThread: (t: Thread) => void }> = ({ on
         {!filteredThreads.length && (
           <p className="empty">{threads.length ? "找不到符合的對話" : "尚無對話"}</p>
         )}
-      </div>
+      </ThreadScroll>
     </div>
   );
 };

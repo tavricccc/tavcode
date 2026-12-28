@@ -1,3 +1,4 @@
+import { ThreadScroll } from "./ThreadScroll";
 import { confirmAction } from "./confirmAction";
 import { AutoResumeChip } from "./AutoResumeCard";
 import { ThreadState } from "./ThreadState";
@@ -207,7 +208,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
             </>
           )}
         </div>
-        <div className="threads">
+        <ThreadScroll className="threads">
           {filteredThreads.map((t) => (
             <button
               key={t.id}
@@ -267,7 +268,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
           {!filteredThreads.length && (
             <p className="empty">{threads.length ? "找不到符合的對話" : "尚無對話"}</p>
           )}
-        </div>
+        </ThreadScroll>
         <footer>
           <button title="設定" onClick={() => appActions.openSettings()}>
             <Settings />

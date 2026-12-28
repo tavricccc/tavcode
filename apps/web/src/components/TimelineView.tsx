@@ -1376,7 +1376,7 @@ function TurnsScrubber({
     const stops = d.stops;
     dragRef.current = null;
     setScrub(null);
-    if (!wasMoved) {
+    if (!wasMoved && e.type === "pointerup") {
       const { floatIdx } = positionToTurn(e.clientY);
       const idx = Math.round(floatIdx);
       const target = turns[idx];
@@ -1399,11 +1399,13 @@ function TurnsScrubber({
     <nav
       ref={navRef}
       className="turns"
+      style={{ "--turn-count": turns.length, "--turn-height": itemHeight + "px" } as React.CSSProperties}
       data-scrubbing={scrub ? "true" : undefined}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={finishDrag}
       onPointerCancel={finishDrag}
+      onLostPointerCapture={finishDrag}
     >
       {turns.map((e, idx) => {
         const dist = scrub ? Math.abs(idx - scrub.idx) : Infinity;
@@ -1412,7 +1414,6 @@ function TurnsScrubber({
           <button
             key={e.id}
             type="button"
-            style={{ height: `${itemHeight}px` }}
             aria-current={isCurrent}
             data-near={dist === 1 ? "1" : dist === 2 ? "2" : undefined}
             title={String(e.payload.content)}
