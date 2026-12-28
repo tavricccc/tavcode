@@ -70,3 +70,29 @@ export function mergeThreadSnapshot(
     (a, b) => Date.parse(b.lastMessageAt || b.updatedAt) - Date.parse(a.lastMessageAt || a.updatedAt),
   );
 }
+
+// Snapshots are already sorted. Most updates only change status or counts.
+export function upsertSortedThread(threads: Thread[], incoming: Thread) {
+  const index = threads.findIndex(t => t.id === incoming.id);
+  const prior = threads[index];
+  if (prior && prior.updatedAt > incoming.updatedAt) return threads;
+  const thread = prior ? { ...prior, ...incoming } : incoming;
+  const next = threads.slice();
+  const timestamp = thread.lastMessageAt || thread.updatedAt;
+  if (prior && timestamp === (prior.lastMessageAt || prior.updatedAt)) {
+    next[index] = thread;
+    return next;
+  }
+  if (prior) next.splice(index, 1);
+  const time = Date.parse(timestamp);
+  let low = 0, high = next.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    const other = Date.parse(next[mid].lastMessageAt || next[mid].updatedAt);
+    // Keep the previous stable order for ties. A new thread wins ties.
+    if (other > time || (other === time && mid < index)) low = mid + 1;
+    else high = mid;
+  }
+  next.splice(low, 0, thread);
+  return next;
+}

@@ -21,7 +21,7 @@ export function matchCommands(commands: SlashCommand[], query: string) {
 
 export function slashCommands(events: ThreadEvent[], provider: string, inThread: boolean) {
   const commands: SlashCommand[] = [];
-  const update = events.slice().reverse().find(e => e.kind === "status_change" && e.payload.status === "commands");
+  const update = events.findLast(e => e.kind === "status_change" && e.payload.status === "commands");
   if (update?.payload.providerInstanceId === provider && Array.isArray(update.payload.commands)) {
     for (const item of update.payload.commands) {
       if (typeof item?.name !== "string" || !item.name || /[\s/]/.test(item.name)) continue;

@@ -44,9 +44,10 @@ function unavailable(account: ProviderUsageSnapshot) {
   }
 }
 
-export function UsageModal({ exiting = false, mobile = false, onBack }: {
+export function UsageModal({ exiting = false, mobile = false, active = true, onBack }: {
   exiting?: boolean;
   mobile?: boolean;
+  active?: boolean;
   onBack?: () => void;
 }) {
   const { usage, peers, localEnvironment } = useAppStore();
@@ -56,9 +57,12 @@ export function UsageModal({ exiting = false, mobile = false, onBack }: {
   const [refreshing, setRefreshing] = useState(false);
   const [now, tick] = useState(Date.now);
   useEffect(() => {
+    if (!active) return;
+    tick(Date.now());
     const timer = setInterval(() => tick(Date.now()), 30000);
     return () => clearInterval(timer);
-  }, []);
+  }, [active]);
+  if (!active) return null;
 
   const devices = new Map<string, string>();
   if (localEnvironment) devices.set(localEnvironment.id, localEnvironment.name);

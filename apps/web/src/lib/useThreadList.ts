@@ -1,15 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 import { filterThreadList } from "./threadList";
 import { useAppStore, appActions } from "../store/useAppStore";
 
 export function useThreadList() {
   const { threads, filters, searchMatches, searchLoading, peers, localEnvironment, activeThreadId, resolvedAppearance } = useAppStore();
-  const [, tick] = useState(0);
-  useEffect(() => {
-    const timer = setInterval(() => tick((n) => n + 1), 30000);
-    return () => clearInterval(timer);
-  }, []);
-
   const filteredThreads = useMemo(() => {
     return filterThreadList(threads, filters, searchMatches);
   }, [threads, filters, searchMatches]);

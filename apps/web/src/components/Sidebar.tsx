@@ -1,21 +1,18 @@
 import { ThreadScroll } from "./ThreadScroll";
 import { confirmAction } from "./confirmAction";
-import { ThreadState } from "./ThreadState";
+import { ThreadRows } from "./ThreadRows";
 import type { Thread } from "@tavcode/shared";
 import {
   Activity,
   Archive,
   ArchiveRestore,
   BarChart3,
-  Bot,
   Check,
   Copy,
   ListFilter,
-  MessageSquareDashed,
   Moon,
   PanelLeft,
   Search,
-  Server,
   Settings,
   SquarePen,
   Sun,
@@ -23,24 +20,12 @@ import {
   X,
 } from "lucide-react";
 import React, { useState } from "react";
-import { copyText, formatCompactCount, formatRelativeTime, monogramTone } from "../lib/format";
+import { copyText } from "../lib/format";
 import { usePresence } from "../lib/usePresence";
 import { useThreadList } from "../lib/useThreadList";
 import { appActions } from "../store/useAppStore";
-import { ProviderBadgeIcon } from "./ProviderIcons";
 import { MdSelect } from "./MdSelect";
 
-export function ProjectMark({ thread: t }: { thread: Thread }) {
-  const mark = (t.projectMonogram || t.projectName?.slice(0, 2) || "").toUpperCase();
-  const tone = monogramTone(mark);
-  return mark ? (
-    <b className="mono" style={{ background: tone.bg, "--tone": tone.fg } as React.CSSProperties}>
-      {mark.slice(0, 2)}
-    </b>
-  ) : (
-    <MessageSquareDashed />
-  );
-}
 interface SidebarProps {
   onToggle: () => void;
   onSelectMobileClose?: () => void;
@@ -168,61 +153,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
           )}
         </div>
         <ThreadScroll className="threads">
-          {filteredThreads.map((t) => (
-            <button
-              key={t.id}
-              data-thread-item=""
-              data-active={activeThreadId === t.id}
-              aria-current={activeThreadId === t.id}
-              onClick={() => {
-                appActions.selectThread(t.id);
-                const q = filters.query.trim();
-                if (q && searchMatches[t.id]) {
-                  appActions.requestInThreadFind(t.id, q);
-                }
-                onSelectMobileClose?.();
-              }}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                setContextMenu({
-                  x: Math.min(e.clientX, innerWidth - 180),
-                  y: Math.min(e.clientY, innerHeight - 134),
-                  thread: t,
-                });
-              }}
-            >
-              <span>
-                <ProjectMark thread={t} />
-                <span className="truncate">{t.projectName || "無專案"}</span>
-                <i className="grow" />
-                <ThreadState thread={t} />
-                {!t.autoResume && <time className="thread-time">{formatRelativeTime(t.lastMessageAt)}</time>}
-              </span>
-              <strong
-                className="truncate"
-                style={{ fontWeight: t.unread || activeThreadId === t.id ? 550 : 400 }}
-              >
-                {t.title}
-              </strong>
-              {filters.query.trim() && searchMatches[t.id] && (
-                <div className="search-snippet truncate">{searchMatches[t.id].snippet}</div>
-              )}
-              <span>
-                {showDevice && <Server />}
-                <span className="truncate">{showDevice ? t.environmentName : t.branch || t.providerInstanceName}</span>
-                <i className="grow" />
-                {!!t.totalSubagents && (
-                  <>
-                    <Bot />
-                    {t.totalSubagents}
-                  </>
-                )}
-                {!!t.diffAdded && <em className="plus">+{formatCompactCount(t.diffAdded)}</em>}
-                {!!t.diffRemoved && <em className="minus">−{formatCompactCount(t.diffRemoved)}</em>}
-                <ProviderBadgeIcon driver={t.providerDriver} badge={t.providerBadge} size={14} />
-              </span>
-            </button>
-          ))}
+          <ThreadRows threads={filteredThreads} activeId={activeThreadId} showDevice={showDevice}
+            query={filters.query.trim()} matches={searchMatches} onSelect={onSelectMobileClose} onMenu={setContextMenu} />
           {!filteredThreads.length && (
             <div className="empty">{empty}{hasActiveFilter && <button className="reset-filters" onClick={reset}>清除篩選</button>}</div>
           )}

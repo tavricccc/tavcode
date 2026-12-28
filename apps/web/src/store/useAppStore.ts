@@ -1,7 +1,7 @@
 import { exhaustedResetAt, failureNotice } from "@tavcode/shared";
 import { fileName, type ConversationFile } from "../lib/conversationFiles";
 import { cacheHistory, cachedHistory, type HistoryPage } from "../lib/recentHistory";
-import { mergeThreadSnapshot, readThreadHistory } from "../lib/threadSnapshot";
+import { mergeThreadSnapshot, readThreadHistory, upsertSortedThread } from "../lib/threadSnapshot";
 import { mergeEvent } from "../lib/mergeEvent";
 import { alternative, entry, resolvePeers, selectEntry } from "../lib/connections";
 import { withoutHistoryReplay } from "../lib/historyReplay";
@@ -310,16 +310,8 @@ function pushToast(message: string, tone: ToastNotice["tone"] = "info") {
 function upsertThread(thread: Thread) {
   const project = state.projects.find((p) => p.environmentId === thread.environmentId && p.id === thread.projectId);
   if (project?.repoKey) thread = { ...thread, projectName: project.name };
-  const idx = state.threads.findIndex((t) => t.id === thread.id);
-  if (idx !== -1 && state.threads[idx].updatedAt > thread.updatedAt) return;
-  const next =
-    idx === -1
-      ? [thread, ...state.threads]
-      : state.threads.map((t, i) => (i === idx ? { ...t, ...thread } : t));
-  next.sort(
-    (a, b) => Date.parse(b.lastMessageAt || b.updatedAt) - Date.parse(a.lastMessageAt || a.updatedAt),
-  );
-  setState({ threads: next });
+  const threads = upsertSortedThread(state.threads, thread);
+  if (threads !== state.threads) setState({ threads });
 }
 
 type HistoryWindow = Omit<HistoryPage, "events">;
@@ -395,13 +387,17 @@ function stopWatching(threadId: string) {
 
 function forgetThread(threadId: string) {
   stopWatching(threadId);
+  const index = threadLruOrder.indexOf(threadId);
+  if (index >= 0) threadLruOrder.splice(index, 1);
   windows.delete(threadId);
   previews.delete(threadId);
   const thread = state.threads.find(t => t.id === threadId);
   if (thread) void cacheHistory(historyKey(thread));
   eventCursor.delete(threadId);
   const { [threadId]: removed, ...eventsByThread } = state.eventsByThread;
-  state = { ...state, eventsByThread };
+  const { [threadId]: version, ...eventsVersion } = state.eventsVersion;
+  const { [threadId]: loading, ...eventsLoading } = state.eventsLoading;
+  state = { ...state, eventsByThread, eventsVersion, eventsLoading };
   emitThreadEvents(threadId);
 }
 
@@ -423,15 +419,14 @@ function watchOpenThreads(environmentId: string) {
   }
 }
 
-function appendOrPatchEvent(event: ThreadEvent, replay = false) {
+function appendOrPatchEvent(event: ThreadEvent, replay?: ThreadEvent[]) {
   const threadId = event.threadId;
-  const existing = state.eventsByThread[threadId] ?? [];
 
   if (event.seq > 0) {
     if (event.seq <= (eventCursor.get(threadId) ?? 0)) return;
     eventCursor.set(threadId, event.seq);
   }
-  const nextList = replay ? existing : existing.slice();
+  const nextList = replay ?? state.eventsByThread[threadId]?.slice() ?? [];
   mergeEvent(nextList, event);
   if (replay) return;
   if (event.kind === "assistant_message" || event.kind === "user_message") {
@@ -1087,14 +1082,11 @@ export const appActions = {
 
       if (events.length) {
         const list = state.eventsByThread[threadId]?.slice() ?? [];
-        state = { ...state, eventsByThread: { ...state.eventsByThread, [threadId]: list } };
         for (const event of cursor === undefined ? withoutHistoryReplay(events) : events) {
-          appendOrPatchEvent(event, true);
+          appendOrPatchEvent(event, list);
         }
         eventCursor.set(threadId, events.at(-1)!.seq);
-        state = { ...state, eventsVersion: {
-          ...state.eventsVersion, [threadId]: (state.eventsVersion[threadId] ?? 0) + 1,
-        } };
+        publishHistory(threadId, list);
       }
       // init() may have created the primary socket while HTTP was in flight.
       const current = baseUrl ? peerSockets.get(thread.environmentId) : socket;
@@ -1814,14 +1806,17 @@ export function getQuotaExhaustedResetAt(providerInstanceId?: string, environmen
   return exhaustedResetAt(snap);
 }
 
+function subscribeAll(cb: () => void) {
+  allListeners.add(cb);
+  return () => allListeners.delete(cb);
+}
+
 export function useAppStore(): StoreState {
-  return useSyncExternalStore(
-    (cb) => {
-      allListeners.add(cb);
-      return () => allListeners.delete(cb);
-    },
-    () => state,
-  );
+  return useSyncExternalStore(subscribeAll, () => state);
+}
+
+export function useAutoResumeEnabled(environmentId: string) {
+  return useSyncExternalStore(subscribeAll, () => autoResumeEnabled(environmentId));
 }
 
 /** Narrow subscription for a single thread's streaming event list. */

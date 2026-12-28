@@ -387,12 +387,13 @@ export const Composer: React.FC<ComposerProps> = ({
   const mentionMatches = useMemo(() => {
     if (!mentionRange) return [];
     const q = mentionRange.query.toLowerCase();
-    return threads
-      .filter((t) => {
-        if (!q) return true;
-        return `${t.id} ${t.title} ${t.projectName ?? ""} ${t.branch ?? ""}`.toLowerCase().includes(q);
-      })
-      .slice(0, 8);
+    const matches = [];
+    for (const thread of threads) {
+      if (q && ![thread.id, thread.title, thread.projectName, thread.branch].some(value => value?.toLowerCase().includes(q))) continue;
+      matches.push(thread);
+      if (matches.length === 8) break;
+    }
+    return matches;
   }, [mentionRange, threads]);
 
   useEffect(() => {
@@ -427,7 +428,8 @@ export const Composer: React.FC<ComposerProps> = ({
     setCommandIndex(0);
     setText(next);
     saveSelectionRange();
-    detectMention(next, getCaretTextOffset(el));
+    if (next.includes("@")) detectMention(next, getCaretTextOffset(el));
+    else setMentionRange(null);
   };
 
   const detectMention = (value: string, cursor: number) => {
@@ -619,16 +621,19 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const [commandIndex, setCommandIndex] = useState(0);
   const [dismissed, setDismissed] = useState(false);
-  // A draft has no ACP session yet. Reuse only a matching project's announcements.
-  const source = draftId === "new" ? threads.find(t =>
-    t.cwd === newThreadCwd && t.environmentId === (draftEnvironment || localEnvironment?.id) &&
-    t.providerInstanceId === providerInstanceId && !t.worktreePath &&
-    eventsByThread[t.id]?.some(e => e.kind === "status_change" && e.payload.status === "commands")
-  )?.id : draftId;
-  const history = source ? eventsByThread[source] : undefined;
-  const commands = useMemo(() => slashCommands(history ?? [], providerInstanceId, draftId !== "new"),
-    [history, providerInstanceId, draftId]);
   const query = !dismissed && /^\/[^\s/]*$/.test(text) ? text.slice(1).toLowerCase() : null;
+  const hasCommand = text.trimStart().startsWith("/");
+  const commands = useMemo(() => {
+    if (!hasCommand) return [];
+    // A draft has no ACP session yet. Reuse only a matching project's announcements.
+    const source = draftId === "new" ? threads.find(t =>
+      t.cwd === newThreadCwd && t.environmentId === (draftEnvironment || localEnvironment?.id) &&
+      t.providerInstanceId === providerInstanceId && !t.worktreePath &&
+      eventsByThread[t.id]?.some(e => e.kind === "status_change" && e.payload.status === "commands")
+    )?.id : draftId;
+    return slashCommands(source ? eventsByThread[source] ?? [] : [], providerInstanceId, draftId !== "new");
+  }, [hasCommand, draftId, threads, newThreadCwd, draftEnvironment,
+    localEnvironment?.id, providerInstanceId, eventsByThread]);
   const matches = query === null ? [] : matchCommands(commands, query);
   const selected = Math.min(commandIndex, matches.length - 1);
   const menu = useRef<HTMLDivElement>(null);
@@ -901,7 +906,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   if (chip?.dataset.file) return;
                   saveSelectionRange();
                   const el = editorRef.current;
-                  if (el) detectMention(text, getCaretTextOffset(el));
+                  if (el && text.includes("@")) detectMention(text, getCaretTextOffset(el));
                 }}
                 onKeyDown={handleKeyDown}
                 onPaste={handlePaste}

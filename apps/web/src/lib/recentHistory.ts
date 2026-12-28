@@ -31,8 +31,13 @@ export async function cacheHistory(key: string, page?: ThreadEvent[]) {
     const store = db.transaction("threads", "readwrite").objectStore("threads");
     if (!page) return void store.delete(key);
     // Avoid persisting interactive requests, large attachments and terminal output.
-    const events = page.filter(e => ["assistant_message", "user_message"].includes(e.kind) && !e.payload.pending).slice(-12)
-      .map(e => ({...e, payload: {content: e.payload.content, source: e.payload.source}}));
+    const events: ThreadEvent[] = [];
+    for (let i = page.length - 1; i >= 0 && events.length < 12; i--) {
+      const e = page[i];
+      if (e.payload.pending || (e.kind !== "assistant_message" && e.kind !== "user_message")) continue;
+      events.push({ ...e, payload: { content: e.payload.content, source: e.payload.source } });
+    }
+    events.reverse();
     if (JSON.stringify(events).length > 500000) return void store.delete(key);
     store.put({events, saved: Date.now()}, key);
     const keys = store.index("saved").getAllKeys();

@@ -2042,8 +2042,10 @@ export class SessionManager {
 
   async runDueAutoResumes(nowMs = Date.now()): Promise<string[]> {
     const triggered: string[] = [];
+    const schedules = this.store.listAutoResumeThreads();
+    if (!schedules.length) return triggered;
     const globalEnabled = this.store.getAppSettings().autoResumeEnabled !== false;
-    for (const thread of this.store.listAutoResumeThreads()) {
+    for (const thread of schedules) {
       const ar = thread.autoResume;
       if (!ar || ar.providerInstanceId !== thread.providerInstanceId) continue;
       if (!globalEnabled && ar.reason !== "manual") continue;
@@ -2058,8 +2060,10 @@ export class SessionManager {
   }
 
   reconcileAutoResumesWithUsage(snapshots: ProviderUsageSnapshot[], nowMs = Date.now()): void {
+    const schedules = this.store.listAutoResumeThreads();
+    if (!schedules.length) return;
     const globalEnabled = this.store.getAppSettings().autoResumeEnabled !== false;
-    for (const thread of this.store.listAutoResumeThreads()) {
+    for (const thread of schedules) {
       const ar = thread.autoResume;
       if (!ar || ar.providerInstanceId !== thread.providerInstanceId || ar.retryCount) continue;
       if (!globalEnabled && ar.reason !== "manual") continue;

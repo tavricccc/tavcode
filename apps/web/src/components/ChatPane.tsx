@@ -34,7 +34,7 @@ import { Disclosure } from "./Disclosure";
 import { FolderBrowserModal } from "./FolderBrowserModal";
 import { MdSelect } from "./MdSelect";
 import { Md3eLoader } from "./Md3eLoader";
-import { ProjectMark } from "./Sidebar";
+import { ProjectMark } from "./ThreadRows";
 import { TimelineView } from "./TimelineView";
 const BackgroundTaskStrip: React.FC<{ thread: Thread; child?: Thread }> = (props) => {
   const { events } = useThreadEvents(props.thread.id);

@@ -1,7 +1,6 @@
 import { flushSync } from "react-dom";
 import { ThreadScroll } from "./ThreadScroll";
-import { ThreadState } from "./ThreadState";
-import type { Thread } from "@tavcode/shared";
+import { ThreadRows } from "./ThreadRows";
 import {
   Activity,
   ArrowLeft,
@@ -21,7 +20,6 @@ import {
   X,
 } from "lucide-react";
 import React, { useEffect, useRef, useState } from "react";
-import { formatCompactCount, formatRelativeTime } from "../lib/format";
 import { usePresence } from "../lib/usePresence";
 import { appActions as act, useAppStore } from "../store/useAppStore";
 import { BottomSheet } from "./BottomSheet";
@@ -29,13 +27,11 @@ import { ChatPane } from "./ChatPane";
 import { useThreadList } from "../lib/useThreadList";
 import { MdSelect } from "./MdSelect";
 import { UsageModal } from "./UsageModal";
-import { ProviderBadgeIcon } from "./ProviderIcons";
 import { EnvironmentsSection } from "./SettingsEnvironments";
 import { AppearanceSection, GeneralSection, VoiceSection } from "./SettingsPreferences";
 import { ProcessesSection } from "./SettingsProcesses";
 import { useSettingsNavigation, type SettingsNavigation } from "./useSettingsNavigation";
 import { ProvidersSection } from "./SettingsProviders";
-import { ProjectMark } from "./Sidebar";
 import { SurfaceDrawer } from "./SurfaceDrawer";
 
 type MobileTab = "threads" | "usage" | "settings";
@@ -74,7 +70,7 @@ const SETTINGS_COMPONENTS: Record<SettingsPageId, { title: string; Component: Re
   processes: { title: "處理程序", Component: ProcessesSection },
 };
 
-const MobileThreadsHome: React.FC<{ onOpenThread: (t: Thread) => void }> = ({ onOpenThread }) => {
+const MobileThreadsHome: React.FC<{ onOpenThread: () => void }> = ({ onOpenThread }) => {
   const { filteredThreads, filters, searchMatches, activeThreadId, resolvedAppearance,
     envOptions, showDevice, hasActiveFilter, reset, empty } = useThreadList();
   const [searchOpen, setSearchOpen] = useState(Boolean(filters.query));
@@ -170,47 +166,8 @@ const MobileThreadsHome: React.FC<{ onOpenThread: (t: Thread) => void }> = ({ on
       </div>
 
       <ThreadScroll className="m-list">
-        {filteredThreads.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            className="m-thread-row"
-            data-active={activeThreadId === t.id}
-            onClick={() => {
-              const q = filters.query.trim();
-              if (q && searchMatches[t.id]) {
-                act.requestInThreadFind(t.id, q);
-              }
-              onOpenThread(t);
-            }}
-          >
-            <div className="m-thread-top">
-              <ProjectMark thread={t} />
-              <strong className="truncate">{t.title}</strong>
-              {t.autoResume
-                ? <ThreadState thread={t} />
-                : <span className="m-thread-time">{formatRelativeTime(t.lastMessageAt)}</span>}
-            </div>
-            {filters.query.trim() && searchMatches[t.id] && (
-              <div className="search-snippet truncate">{searchMatches[t.id].snippet}</div>
-            )}
-            <div className="m-thread-sub">
-              <span className="truncate">{t.projectName || t.cwd.split(/[\\/]/).pop() || "無專案"}</span>
-              {showDevice && <><Server /><span className="truncate">{t.environmentName}</span></>}
-              {!t.autoResume && <ThreadState thread={t} />}
-              <i className="grow" />
-              {!!t.totalSubagents && (
-                <span className="m-stat">
-                  <Bot />
-                  {t.totalSubagents}
-                </span>
-              )}
-              {!!t.diffAdded && <em className="plus">+{formatCompactCount(t.diffAdded)}</em>}
-              {!!t.diffRemoved && <em className="minus">−{formatCompactCount(t.diffRemoved)}</em>}
-              <ProviderBadgeIcon driver={t.providerDriver} badge={t.providerBadge} size={15} />
-            </div>
-          </button>
-        ))}
+        <ThreadRows mobile threads={filteredThreads} activeId={activeThreadId} showDevice={showDevice}
+          query={filters.query.trim()} matches={searchMatches} onSelect={onOpenThread} />
         {!filteredThreads.length && (
           <div className="empty">{empty}{hasActiveFilter && <button type="button" className="reset-filters" onClick={reset}>清除篩選</button>}</div>
         )}
@@ -380,6 +337,10 @@ export const MobileShell: React.FC = () => {
   }, []);
   const [settingsPage, setSettingsPage] = useState<SettingsPageId | null>(null);
   const chatPresence = usePresence(chatOpen, 260);
+  const openChat = React.useCallback(() => {
+    act.setSurfaceOpen(false);
+    setChatOpen(true);
+  }, []);
   const closeChat = () => {
     act.setSurfaceOpen(false);
     setChatOpen(false);
@@ -402,16 +363,10 @@ export const MobileShell: React.FC = () => {
     <div className="m-shell">
       <div className="m-root-layer" inert={chatOpen || shortcut.mounted} data-pushed={chatOpen} ref={chatSwipe.background}>
         <div className="m-tab-page" hidden={tab !== "threads"}>
-          <MobileThreadsHome
-            onOpenThread={(t) => {
-              act.selectThread(t.id);
-              act.setSurfaceOpen(false);
-              setChatOpen(true);
-            }}
-          />
+          <MobileThreadsHome onOpenThread={openChat} />
         </div>
         <div className="m-tab-page" hidden={tab !== "usage"}>
-          <UsageModal mobile />
+          <UsageModal mobile active={tab === "usage"} />
         </div>
         {tab === "settings" && (
           <MobileSettingsStack
@@ -461,8 +416,7 @@ export const MobileShell: React.FC = () => {
             aria-label="新對話"
             onClick={() => {
               act.startNewThread();
-              act.setSurfaceOpen(false);
-              setChatOpen(true);
+              openChat();
             }}
           >
             <SquarePen />
