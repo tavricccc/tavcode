@@ -1177,8 +1177,13 @@ export class DaemonStore {
 
   // -------------------- Events --------------------
 
-  appendEvent(threadId: string, kind: ThreadEventKind, payload: Record<string, unknown>): ThreadEvent {
-    const id = `evt_${crypto.randomBytes(6).toString("hex")}`;
+  appendEvent(
+    threadId: string,
+    kind: ThreadEventKind,
+    payload: Record<string, unknown>,
+    explicitId?: string,
+  ): ThreadEvent {
+    const id = explicitId || `evt_${crypto.randomBytes(6).toString("hex")}`;
     const createdAt = nowIso();
     const res = this.db
       .prepare(
@@ -1227,12 +1232,28 @@ export class DaemonStore {
     return getDatabaseFreelistBytes(this.db);
   }
 
+  getLatestEventSeq(threadId: string): number {
+    const row = this.db
+      .prepare("SELECT MAX(seq) AS max_seq FROM events WHERE thread_id = ?")
+      .get(threadId) as { max_seq: number | null } | undefined;
+    return Number(row?.max_seq || 0);
+  }
+
   compactThreadTurn(
     threadId: string,
     fromSeq: number,
     compactTools = true,
   ): CompactionCounts {
     return compactThreadEventsInDb(this.db, threadId, { fromSeq, compactTools });
+  }
+
+  compactThreadEventsBefore(
+    threadId: string,
+    beforeSeq: number,
+    compactTools = true,
+  ): CompactionCounts {
+    if (beforeSeq <= 0) return { eventsRemoved: 0, eventsCompacted: 0, imagesStripped: 0 };
+    return compactThreadEventsInDb(this.db, threadId, { fromSeq: 0, beforeSeq, compactTools });
   }
 
   compactAll(options: { excludeThreadIds?: Set<string>; vacuum?: boolean; compactTools?: boolean } = {}): DatabaseCompactionReport {

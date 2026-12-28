@@ -6,9 +6,11 @@ import { applyConfigOptions, configure, sessionOptions } from "./options.js";
 import { extractContextUsage } from "./contextUsage.js";
 import { computeNextCronRun } from "../mcp/scheduler.js";
 import {
-  buildCompactToolPayload,
+  boundUncompactedToolPayload,
+  clipHeadTail,
   createToolCompactState,
   foldIntoToolCompactState,
+  isGenericToolTitle,
   type ToolCompactState,
 } from "../db/compaction.js";
 import { getTempUploadsDir } from "../util/maintenance.js";
@@ -104,8 +106,34 @@ function isEmbeddableTextMime(mime: string): boolean {
 }
 
 const MAX_INLINE_TEXT_ATTACHMENT_BYTES = 256 * 1024;
-const MAX_LIVE_TOOL_OUTPUT_CHARS = 8192;
-const MAX_UNCOMPACTED_TOOL_OUTPUT_CHARS = 16384;
+const MAX_LIVE_TOOL_OUTPUT_CHARS = 65_536;
+const MAX_UNCOMPACTED_TOOL_OUTPUT_CHARS = 65_536;
+
+function isPlainRecord(v: unknown): v is Record<string, unknown> {
+  return Boolean(v && typeof v === "object" && !Array.isArray(v));
+}
+
+function mergeToolPayload(target: Record<string, unknown>, update: Record<string, unknown>): void {
+  for (const [k, v] of Object.entries(update)) {
+    if (v === undefined || v === null) {
+      if (!(k in target)) target[k] = v;
+      continue;
+    }
+    if (k === "rawInput" && isPlainRecord(v) && Object.keys(v).length === 0 && isPlainRecord(target.rawInput) && Object.keys(target.rawInput).length > 0) {
+      continue;
+    }
+    if ((k === "content" || k === "locations") && Array.isArray(v) && v.length === 0 && Array.isArray(target[k]) && (target[k] as unknown[]).length > 0) {
+      continue;
+    }
+    if (k === "title" && typeof v === "string") {
+      const nextTitle = v.trim();
+      const prevTitle = typeof target.title === "string" ? target.title.trim() : "";
+      if (!nextTitle) continue;
+      if (prevTitle && !isGenericToolTitle(prevTitle) && isGenericToolTitle(nextTitle)) continue;
+    }
+    target[k] = v;
+  }
+}
 
 function saveAttachmentToTemp(name: string, data: Buffer): string {
   const dir = path.join(getTempUploadsDir(), crypto.randomBytes(6).toString("hex"));
@@ -759,6 +787,18 @@ export class SessionManager {
         }
       }
       if (session.cancelled) return;
+      // Compact previous completed turns right when the next real user turn begins,
+      // so the turn that just finished remains fully inspectable until the user moves on.
+      if (!opts.silent && !opts.isCompact && this.store.getAppSettings().compactCompletedTurns !== false) {
+        const previousEndSeq = this.store.getLatestEventSeq(threadId);
+        if (previousEndSeq > 0) {
+          try {
+            this.store.compactThreadEventsBefore(threadId, previousEndSeq + 1, true);
+          } catch {
+            // best-effort compaction should never block starting a turn
+          }
+        }
+      }
       session.runtimeMode = input.runtimeMode ?? thread.runtimeMode;
       session.running = true;
       session.assistantBuffer = "";
@@ -823,7 +863,7 @@ export class SessionManager {
         session.assistantBuffer = "";
         session.assistantStreamId = undefined;
       }
-      this.compactSessionToolsInDb(session);
+      this.persistSessionToolsInDb(session);
 
       if (stopReason === "max_tokens" || stopReason === "max_turn_requests") {
         this.emitEvent(threadId, "system_notice", { message: "本回合已達上限", reason: stopReason });
@@ -1416,24 +1456,25 @@ export class SessionManager {
       }
 
       const addedLoc = foldIntoToolCompactState(live.compact, update);
-      for (const [k, v] of Object.entries(update)) {
-        if (v !== undefined && v !== null) live.latestPayload[k] = v;
-        else if (!(k in live.latestPayload)) live.latestPayload[k] = v;
-      }
-      const delta = (update._meta as { terminal_output_delta?: { data?: string } } | undefined)
-        ?.terminal_output_delta?.data;
+      mergeToolPayload(live.latestPayload, update);
+      const meta = update._meta as
+        | { terminal_output_delta?: { data?: string }; terminal_output?: { data?: string } }
+        | undefined;
+      const delta = meta?.terminal_output_delta?.data;
       if (typeof delta === "string" && delta) {
         const nextOut = live.liveOutput + delta;
         live.liveOutput =
           nextOut.length > MAX_LIVE_TOOL_OUTPUT_CHARS
-            ? nextOut.slice(nextOut.length - MAX_LIVE_TOOL_OUTPUT_CHARS)
+            ? clipHeadTail(nextOut, MAX_LIVE_TOOL_OUTPUT_CHARS)
             : nextOut;
+      } else if (typeof meta?.terminal_output?.data === "string" && meta.terminal_output.data) {
+        live.liveOutput = clipHeadTail(meta.terminal_output.data, MAX_LIVE_TOOL_OUTPUT_CHARS);
       }
       // If a tool_update introduced new image/file paths, mirror locations onto the parent DB row
       // immediately so file preview authorization works live before the turn ends.
       if (addedLoc) {
         const locations = Array.from(live.compact.locations).map((p) => ({ path: p }));
-        this.store.updateEventPayload(live.eventId, { ...live.latestPayload, locations });
+        this.store.updateEventPayload(live.eventId, boundUncompactedToolPayload({ ...live.latestPayload, locations }, MAX_UNCOMPACTED_TOOL_OUTPUT_CHARS));
       }
       this.emitLiveEvent(session.threadId, "tool_update", update, live.eventId);
       return;
@@ -2187,28 +2228,35 @@ export class SessionManager {
 
   private flushThinkingToDb(session: ActiveSession): void {
     if (!session.thinkingBuffer) return;
-    this.store.appendEvent(session.threadId, "thinking_delta", { text: session.thinkingBuffer });
+    this.store.appendEvent(
+      session.threadId,
+      "thinking_delta",
+      { text: session.thinkingBuffer },
+      session.thinkingStreamId,
+    );
     session.thinkingBuffer = "";
     session.thinkingStreamId = undefined;
   }
 
-  private compactSessionToolsInDb(session: ActiveSession): void {
+  /**
+   * Persists the full consolidated (reasonably bounded) tool payloads for the turn that just ended.
+   * Compaction of this turn's verbose details is deferred until the next user turn starts.
+   */
+  private persistSessionToolsInDb(session: ActiveSession): void {
     if (session.turnTools.size === 0) return;
-    const shouldCompact = this.store.getAppSettings().compactCompletedTurns !== false;
     for (const live of session.turnTools.values()) {
-      if (shouldCompact) {
-        this.store.updateEventPayload(live.eventId, buildCompactToolPayload(live.compact));
-      } else {
-        const finalPayload: Record<string, unknown> = { ...live.latestPayload };
-        if (live.liveOutput) {
-          finalPayload.terminalOutput = live.liveOutput.slice(-MAX_UNCOMPACTED_TOOL_OUTPUT_CHARS);
-        }
-        if (live.compact.locations.size > 0) {
-          finalPayload.locations = Array.from(live.compact.locations).map((p) => ({ path: p }));
-        }
-        if (finalPayload.status !== "failed") finalPayload.status = "completed";
-        this.store.updateEventPayload(live.eventId, finalPayload);
+      const finalPayload: Record<string, unknown> = { ...live.latestPayload };
+      if (live.liveOutput) {
+        finalPayload.terminalOutput = clipHeadTail(live.liveOutput, MAX_UNCOMPACTED_TOOL_OUTPUT_CHARS);
       }
+      if (live.compact.locations.size > 0) {
+        finalPayload.locations = Array.from(live.compact.locations).map((p) => ({ path: p }));
+      }
+      if (finalPayload.status !== "failed") finalPayload.status = "completed";
+      this.store.updateEventPayload(
+        live.eventId,
+        boundUncompactedToolPayload(finalPayload, MAX_UNCOMPACTED_TOOL_OUTPUT_CHARS),
+      );
     }
     session.turnTools.clear();
     session.lastToolKey = undefined;
@@ -2221,7 +2269,7 @@ export class SessionManager {
       session.assistantBuffer = "";
       session.assistantStreamId = undefined;
     }
-    this.compactSessionToolsInDb(session);
+    this.persistSessionToolsInDb(session);
   }
 
   emitCustomEvent(
