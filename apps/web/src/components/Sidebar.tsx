@@ -1,6 +1,5 @@
 import { ThreadScroll } from "./ThreadScroll";
 import { confirmAction } from "./confirmAction";
-import { AutoResumeChip } from "./AutoResumeCard";
 import { ThreadState } from "./ThreadState";
 import type { Thread } from "@tavcode/shared";
 import {
@@ -196,9 +195,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
                 <ProjectMark thread={t} />
                 <span className="truncate">{t.projectName || "無專案"}</span>
                 <i className="grow" />
-                <AutoResumeChip thread={t} />
-                <ThreadState status={t.status} showIdle={t.unread} />
-                <time className="thread-time">{formatRelativeTime(t.lastMessageAt)}</time>
+                <ThreadState thread={t} />
+                {!t.autoResume && <time className="thread-time">{formatRelativeTime(t.lastMessageAt)}</time>}
               </span>
               <strong
                 className="truncate"

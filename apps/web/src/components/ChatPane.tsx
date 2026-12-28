@@ -129,7 +129,7 @@ export function Reply({ thread: t, compact = false }: { thread: Thread; compact?
   const running = t.status === "running" || t.status === "needs_approval" || t.status === "waiting_subagent";
   return (
     <>
-      {!compact && <AutoResumeCard thread={t} />}
+      {(!compact || t.autoResume) && <AutoResumeCard thread={t} />}
       <PendingForms thread={t} />
       <Composer
         key={t.id}
@@ -138,7 +138,7 @@ export function Reply({ thread: t, compact = false }: { thread: Thread; compact?
         compact={compact}
         isRunning={running}
         onStop={() => void act.stopThread(t.id)}
-        autoResumeActive={Boolean(t.autoResume && !pauseReason(t))}
+        schedule={t.autoResume ? (pauseReason(t) ? "paused" : "active") : undefined}
         onQueueAutoResume={({ content, attachments, resumeAt, reason }) =>
           act.queueAutoResume(t.id, content, { attachments, resumeAt, reason })
         }

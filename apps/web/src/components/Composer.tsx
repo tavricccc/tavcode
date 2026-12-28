@@ -21,7 +21,8 @@ import type { RuntimeMode, ThinkingLevel } from "@tavcode/shared";
 import { ArrowUp, Clock3, Mic, Paperclip, RotateCw, Square, X } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { matchCommands, slashCommands, type SlashCommand } from "../lib/slashCommands";
-import { appActions, autoResumeEnabled, getQuotaExhaustedResetAt, useAppStore } from "../store/useAppStore";
+import { useQuotaStandby } from "../lib/useQuotaStandby";
+import { appActions, useAppStore } from "../store/useAppStore";
 import { Md3eLoader } from "./Md3eLoader";
 import { ModelPicker } from "./ModelPicker";
 import { QuoteSelection } from "./QuoteSelection";
@@ -138,7 +139,7 @@ interface ComposerProps {
     attachments: ComposerAttachment[];
     mode: "queue" | "steer";
   }) => Promise<boolean | void> | void;
-  autoResumeActive?: boolean;
+  schedule?: "active" | "paused";
   onQueueAutoResume?: (payload: {
     content: string;
     attachments: ComposerAttachment[];
@@ -167,7 +168,7 @@ export const Composer: React.FC<ComposerProps> = ({
   isRunning = false,
   onStop,
   onSubmit,
-  autoResumeActive = false,
+  schedule,
   onQueueAutoResume,
   providerInstanceId,
   model,
@@ -180,22 +181,12 @@ export const Composer: React.FC<ComposerProps> = ({
 }) => {
   const mobileInput = useIsMobile();
   const mobile = mobileInput && !compact;
-  const { threads, eventsByThread, newThreadCwd, draftEnvironment, localEnvironment, usage, composerSeed, autoResumeOverride } = useAppStore();
+  const { threads, eventsByThread, newThreadCwd, draftEnvironment, localEnvironment, composerSeed } = useAppStore();
   const targetEnvId = environmentId || draftEnvironment || localEnvironment?.id;
-  const quotaResetAt = useMemo(
-    () => getQuotaExhaustedResetAt(providerInstanceId, targetEnvId),
-    [usage, providerInstanceId, targetEnvId],
-  );
-  const overrideKey = providerInstanceId && quotaResetAt ? `${providerInstanceId}:${quotaResetAt}` : "";
-  const override = overrideKey ? autoResumeOverride[draftId] : undefined;
-  const defaultAutoResume = autoResumeEnabled(targetEnvId);
-  const quotaStandbyActive = Boolean(
-    quotaResetAt && (override?.key === overrideKey ? override.enabled : defaultAutoResume),
-  );
-
-  const waitResetActive =
-    Boolean(onQueueAutoResume) &&
-    (autoResumeActive || quotaStandbyActive);
+  const { resetAt: quotaResetAt, active: quotaStandbyActive, defaultEnabled: defaultAutoResume } =
+    useQuotaStandby(draftId, schedule ? undefined : providerInstanceId, targetEnvId);
+  const autoResumeActive = schedule === "active";
+  const waitResetActive = Boolean(onQueueAutoResume) && (autoResumeActive || quotaStandbyActive);
   const draftKey = "draft:" + draftId;
   const [text, setText] = useState(() => localStorage.getItem(draftKey) || "");
   useEffect(() => {

@@ -183,7 +183,7 @@ function Live({ thread: t }: { thread: Thread }) {
         <button className="truncate" title="複製對話 ID" onClick={() => void copyText(t.id)}>
           {t.title}
         </button>
-        <ThreadState status={t.status} showIdle />
+        <ThreadState thread={t} showIdle />
       </div>
       <TimelineView threadId={t.id} compact />
       <div className="compose-zone">

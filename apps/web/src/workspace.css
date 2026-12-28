@@ -3118,6 +3118,15 @@ kbd {
   flex: none;
 }
 
+.ar-list-chip[data-tone="error"] {
+  background: color-mix(in srgb, var(--error) 12%, transparent);
+  color: var(--error);
+}
+.ar-list-chip[data-tone="muted"] {
+  background: var(--muted);
+  color: var(--text-muted);
+}
+
 /* Voice input button (left of send button) */
 .voice-rec-group {
   display: inline-flex;

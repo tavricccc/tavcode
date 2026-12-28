@@ -1810,12 +1810,18 @@ export function getQuotaExhaustedResetAt(providerInstanceId?: string, environmen
       u.providerInstanceId === providerInstanceId &&
       (!targetEnvId || u.environmentId === targetEnvId),
   );
-  if (!snap || !snap.windows.length) return undefined;
-  const nowMs = Date.now();
-  const exhaustedWin = snap.windows
-    .filter((w) => w.usedPercent >= 99.5 && w.resetsAt && Date.parse(w.resetsAt) > nowMs)
-    .sort((a, b) => Date.parse(b.resetsAt!) - Date.parse(a.resetsAt!))[0];
-  return exhaustedWin?.resetsAt ?? undefined;
+  if (!snap?.available) return undefined;
+  let latest = Date.now();
+  let resetAt: string | undefined;
+  for (const window of snap.windows) {
+    if (window.usedPercent < 99.5 || !window.resetsAt) continue;
+    const ms = Date.parse(window.resetsAt);
+    if (ms > latest) {
+      latest = ms;
+      resetAt = window.resetsAt;
+    }
+  }
+  return resetAt;
 }
 
 export function useAppStore(): StoreState {

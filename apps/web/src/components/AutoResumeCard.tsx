@@ -1,7 +1,9 @@
 import type { Thread } from "@tavcode/shared";
 import { Clock3, Pencil, Play, X } from "lucide-react";
 import React, { useEffect, useState } from "react";
-import { appActions as act, autoResumeEnabled, getQuotaExhaustedResetAt, useAppStore } from "../store/useAppStore";
+import { appActions as act, autoResumeEnabled, useAppStore } from "../store/useAppStore";
+import { useQuotaStandby } from "../lib/useQuotaStandby";
+import { scheduleKind, schedulePause } from "../lib/threadList";
 import { DriverIcon } from "./ProviderIcons";
 
 function formatCountdown(targetIso: string, nowMs: number): string {
@@ -13,28 +15,23 @@ function formatCountdown(targetIso: string, nowMs: number): string {
   return `${pad(totalMin)}:${pad(s)}`;
 }
 
+function Countdown({ target }: { target: string }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const end = Date.parse(target);
+    if (end <= Date.now()) return;
+    const timer = setInterval(() => {
+      const time = Date.now();
+      setNow(time);
+      if (time >= end) clearInterval(timer);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [target]);
+  return <span>{formatCountdown(target, now)}</span>;
+}
+
 export function pauseReason(thread: Thread) {
-  if (!thread.autoResume) return;
-  if (thread.autoResume.providerInstanceId !== thread.providerInstanceId) return "已切換供應商，排程暫停";
-  if (thread.autoResume.reason !== "manual" && !autoResumeEnabled(thread.environmentId)) return "已關閉自動恢復";
-}
-
-export function AutoResumeChip({ thread }: { thread: Thread }) {
-  if (!thread.autoResume) return null;
-  const paused = pauseReason(thread);
-  return <span className="ar-list-chip" title={paused ?? "已排程重置後自動恢復"}>
-    {paused ? "已暫停" : <><Clock3 size={12} /> {formatShortAutoResume(thread.autoResume.resumeAt, Date.now())}</>}
-  </span>;
-}
-
-export function formatShortAutoResume(targetIso: string, nowMs: number): string {
-  const diffSec = Math.max(0, Math.ceil((Date.parse(targetIso) - nowMs) / 1000));
-  if (diffSec <= 60) return "即將恢復";
-  const h = Math.floor(diffSec / 3600);
-  const m = Math.floor((diffSec % 3600) / 60);
-  if (h >= 24) return `${Math.floor(h / 24)}d ${h % 24}h`;
-  if (h > 0) return `${h}h ${m}m`;
-  return `${m}m`;
+  return schedulePause(thread, autoResumeEnabled(thread.environmentId));
 }
 
 export const AutoResumeCard: React.FC<{
@@ -43,35 +40,20 @@ export const AutoResumeCard: React.FC<{
   providerInstanceId?: string;
   environmentId?: string;
 }> = ({ thread, scopeId, providerInstanceId, environmentId }) => {
-  const { instances, instancesByEnv, autoResumeOverride } = useAppStore();
+  const { instances, instancesByEnv } = useAppStore();
   const ar = thread?.autoResume;
   const paused = thread ? pauseReason(thread) : undefined;
   const resolvedScopeId = scopeId ?? thread?.id ?? "new";
   const resolvedProviderId = thread?.providerInstanceId ?? providerInstanceId;
   const resolvedEnvId = thread?.environmentId ?? environmentId;
-  const defaultEnabled = autoResumeEnabled(resolvedEnvId);
-  const standbyResetAt = !ar ? getQuotaExhaustedResetAt(resolvedProviderId, resolvedEnvId) : undefined;
-  const overrideKey = resolvedProviderId && standbyResetAt ? `${resolvedProviderId}:${standbyResetAt}` : "";
-  const override = overrideKey ? autoResumeOverride[resolvedScopeId] : undefined;
-  const standbyActive = Boolean(
-    standbyResetAt && (override?.key === overrideKey ? override.enabled : defaultEnabled),
-  );
-  const targetResetAt = ar?.resumeAt ?? (standbyActive ? standbyResetAt : undefined);
-
-  const [now, setNow] = useState(Date.now);
+  const { resetAt: standbyResetAt, active: standbyActive, overrideKey, defaultEnabled } =
+    useQuotaStandby(resolvedScopeId, ar ? undefined : resolvedProviderId, resolvedEnvId);
   const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    if (!targetResetAt || paused) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [targetResetAt, paused]);
 
   if (!ar && !standbyResetAt) return null;
 
-  const resetTimeText = (ar?.resumeAt ?? standbyResetAt)
-    ? new Date((ar?.resumeAt ?? standbyResetAt)!).toLocaleTimeString("zh-TW", {
+  const resetTimeText = standbyResetAt
+    ? new Date(standbyResetAt).toLocaleTimeString("zh-TW", {
         hour: "2-digit",
         minute: "2-digit",
         hour12: false,
@@ -79,7 +61,7 @@ export const AutoResumeCard: React.FC<{
     : "";
 
   if (!ar && standbyResetAt && !standbyActive) {
-    const manuallyCancelled = defaultEnabled && override?.key === overrideKey && !override.enabled;
+    const manuallyCancelled = defaultEnabled;
     return (
       <div className="ar-card is-bypassed" role="region" aria-label="自動恢復排程">
         <div className="ar-bypass-row">
@@ -110,13 +92,13 @@ export const AutoResumeCard: React.FC<{
     envInstances.find((p) => p.id === resolvedProviderId)?.driver ??
     "codex";
 
-  const heading = ar
-    ? ar.reason === "limit_reached"
+  const heading = ar && scheduleKind(ar) === "retry"
+    ? "自動恢復失敗 · 已排程重試"
+    : ar?.reason === "limit_reached"
       ? "已達額度上限 · 重置後自動繼續"
-      : ar.reason === "quota_exhausted"
-        ? "額度已耗盡 · 重置後自動送出"
-        : "已排程 · 重置後自動送出"
-    : "額度已耗盡 · 重置後自動送出";
+      : ar?.reason === "manual"
+        ? "已排程 · 重置後自動送出"
+        : "額度已耗盡 · 重置後自動送出";
 
   const detail = ar
     ? ar.detail
@@ -124,7 +106,7 @@ export const AutoResumeCard: React.FC<{
       ? `預計 ${resetTimeText} 重置，送出將排程自動執行`
       : undefined;
 
-  const countdown = targetResetAt ? formatCountdown(targetResetAt, now) : "";
+  const target = ar?.resumeAt ?? standbyResetAt!;
 
   return (
     <div className="ar-card" role="region" aria-label="自動恢復排程">
@@ -137,7 +119,7 @@ export const AutoResumeCard: React.FC<{
         </div>
         <div className="ar-timer">
           {!paused && <Clock3 size={12} />}
-          <span>{paused ? "已暫停" : countdown}</span>
+          {paused ? <span>已暫停</span> : <Countdown key={target} target={target} />}
         </div>
         <div className="ar-actions">
           {ar && thread ? (
@@ -145,8 +127,8 @@ export const AutoResumeCard: React.FC<{
               <button
                 type="button"
                 className="ar-btn ar-btn-primary"
-                disabled={busy}
-                title="立即送出排隊中的訊息"
+                disabled={busy || ar.providerInstanceId !== thread.providerInstanceId}
+                title={ar.providerInstanceId !== thread.providerInstanceId ? "請先切回原供應商" : "立即送出排隊中的訊息"}
                 onClick={async () => {
                   setBusy(true);
                   await act.triggerAutoResumeNow(thread.id);

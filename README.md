@@ -17,7 +17,7 @@ Close the window whenever you want: `tavcode` runs a lightweight background serv
 
 ### Thoughtful Everyday Touches
 - **Close the app, tasks keep going**: Closing the desktop window sends `tavcode` to the system tray instead of killing your running agents.
-- **Auto-resume when you hit a rate limit**: Hit a 5-hour or weekly cap? `tavcode` automatically queues a retry with a live countdown, checks early if quota comes back, and lets you pull the queued message back to edit anytime.
+- **Auto-resume when you hit a rate limit**: Hit a 5-hour or weekly cap? `tavcode` automatically queues a retry with a live countdown, checks early if quota comes back, and lets you pull the queued message back to edit anytime. Scheduled chats appear first. A clock marks messages waiting to send. A red alert and countdown mark interrupted turns and failed attempts awaiting retry.
 - **Usage** shows remaining quotas and reset times for each account. Filter by device or provider. Select the context ring in the chat header to see how much context the conversation has used and its limit.
 - **Notifications that don't spam you**: Turn on Web Push alerts for your phone or desktop when an agent asks a question, needs approval, hits an error, or finishes — or tell it to notify you *only* when your input is needed.
 - **One-tap answers to agent questions**: Structured questions show up as clean selectable cards with an optional note box instead of walls of text.

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { filterThreadList } from "./threadList";
 import { useAppStore, appActions } from "../store/useAppStore";
 
 export function useThreadList() {
@@ -10,23 +11,7 @@ export function useThreadList() {
   }, []);
 
   const filteredThreads = useMemo(() => {
-    const q = filters.query.trim().toLowerCase();
-    return threads.filter((t) => {
-      if (!filters.includeSubagents && t.parentThreadId) return false;
-      if (!filters.showSettled && !q && t.settled) return false;
-      if (filters.environmentId !== "all" && t.environmentId !== filters.environmentId) return false;
-      if (filters.status === "active" && t.status !== "running" && t.status !== "waiting_subagent")
-        return false;
-      if (filters.status === "waiting" && t.status !== "waiting_subagent" && t.status !== "needs_approval")
-        return false;
-      if (filters.status === "error" && t.status !== "error") return false;
-      if (q) {
-        const hay =
-          `${t.id} ${t.title} ${t.projectName ?? ""} ${t.branch ?? ""} ${t.environmentName} ${t.providerInstanceName}`.toLowerCase();
-        if (!hay.includes(q) && !searchMatches[t.id]) return false;
-      }
-      return true;
-    });
+    return filterThreadList(threads, filters, searchMatches);
   }, [threads, filters, searchMatches]);
 
   const envOptions = useMemo(() => {

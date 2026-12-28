@@ -1,6 +1,5 @@
 import { flushSync } from "react-dom";
 import { ThreadScroll } from "./ThreadScroll";
-import { AutoResumeChip } from "./AutoResumeCard";
 import { ThreadState } from "./ThreadState";
 import type { Thread } from "@tavcode/shared";
 import {
@@ -188,7 +187,9 @@ const MobileThreadsHome: React.FC<{ onOpenThread: (t: Thread) => void }> = ({ on
             <div className="m-thread-top">
               <ProjectMark thread={t} />
               <strong className="truncate">{t.title}</strong>
-              <span className="m-thread-time">{formatRelativeTime(t.lastMessageAt)}</span>
+              {t.autoResume
+                ? <ThreadState thread={t} />
+                : <span className="m-thread-time">{formatRelativeTime(t.lastMessageAt)}</span>}
             </div>
             {filters.query.trim() && searchMatches[t.id] && (
               <div className="search-snippet truncate">{searchMatches[t.id].snippet}</div>
@@ -196,8 +197,7 @@ const MobileThreadsHome: React.FC<{ onOpenThread: (t: Thread) => void }> = ({ on
             <div className="m-thread-sub">
               <span className="truncate">{t.projectName || t.cwd.split(/[\\/]/).pop() || "無專案"}</span>
               {showDevice && <><Server /><span className="truncate">{t.environmentName}</span></>}
-              <AutoResumeChip thread={t} />
-              <ThreadState status={t.status} showIdle={t.unread} />
+              {!t.autoResume && <ThreadState thread={t} />}
               <i className="grow" />
               {!!t.totalSubagents && (
                 <span className="m-stat">
