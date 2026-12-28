@@ -31,6 +31,15 @@ const LIMIT_PATTERNS = [
   /額度已(?:耗盡|用完)/,
 ];
 
+const ASSISTANT_TEXT_LIMIT_PATTERNS = [
+  /\byou['’]?ve hit your (?:usage |session |weekly |5-hour )?limit\b/i,
+  /\bRESOURCE_EXHAUSTED\b/,
+  /\brate[\s_-]?limit(?:_error|_exceeded|\s+reached|\s+exceeded)\b/i,
+  /\busage[\s_-]?limit\s+(?:reached|exceeded)\b/i,
+  /\bquota[\s_-]?(?:exceeded|exhausted)\b/i,
+  /\bHTTP\s*429\b|\bstatus(?:\s*code)?[:\s]+429\b|\btoo many requests\b/i,
+];
+
 /** Always schedule at the start of the next minute after reset (e.g. 01:16:00 or 01:16:23 -> 01:17:00). */
 export function roundToNextMinute(ms: number): string {
   return new Date(Math.floor(ms / 60_000) * 60_000 + 60_000).toISOString();
@@ -115,6 +124,47 @@ export function detectRateLimit(
   };
 }
 
+/**
+ * Conservative fallback for CLIs (e.g. Claude Code / Codex) that print a short rate-limit notice
+ * as plain assistant output and exit with `end_turn` instead of throwing an error.
+ * Normal conversational replies mentioning "rate limit" or "額度已耗盡" must never match.
+ */
+export function detectAssistantTextRateLimit(
+  text: string,
+  _driver: DriverKind | undefined,
+  snapshots: ProviderUsageSnapshot[],
+  providerInstanceId: string,
+  nowMs = Date.now(),
+): RateLimitDetection {
+  const cleaned = text.trim();
+  if (!cleaned || cleaned.length > 300) {
+    return { isLimitReached: false, resumeAt: null, detail: "" };
+  }
+  const nonEmptyLines = cleaned.split(/\r?\n/).filter((l) => l.trim());
+  if (nonEmptyLines.length > 4) {
+    return { isLimitReached: false, resumeAt: null, detail: "" };
+  }
+  if (/```|^\s*#{1,6}\s|^\s*[-*]\s/m.test(cleaned)) {
+    return { isLimitReached: false, resumeAt: null, detail: "" };
+  }
+  if (EXCLUDE_PATTERNS.some((re) => re.test(cleaned))) {
+    return { isLimitReached: false, resumeAt: null, detail: "" };
+  }
+  if (!ASSISTANT_TEXT_LIMIT_PATTERNS.some((re) => re.test(cleaned))) {
+    return { isLimitReached: false, resumeAt: null, detail: "" };
+  }
+  const resumeAt = parseResetTimeFromText(cleaned, nowMs);
+  const usageExhausted = Boolean(resolveResumeAtFromUsage(snapshots, providerInstanceId, nowMs));
+  if (!resumeAt && !usageExhausted) {
+    return { isLimitReached: false, resumeAt: null, detail: "" };
+  }
+  return {
+    isLimitReached: true,
+    resumeAt,
+    detail: nonEmptyLines[0].trim().slice(0, 160),
+  };
+}
+
 export function resolveResumeAtFromUsage(
   snapshots: ProviderUsageSnapshot[],
   providerInstanceId: string,
@@ -128,16 +178,12 @@ export function resolveResumeAtFromUsage(
     .filter((x) => Number.isFinite(x.ms) && x.ms > nowMs);
   if (!futureWindows.length) return null;
 
-  // Prefer exhausted windows (>= 95% used); if multiple are exhausted, wait for the latest one that blocks us.
+  // Only schedule from windows that are actually exhausted (>= 95% used);
+  // never fabricate a reset schedule from healthy quota windows.
   const exhausted = futureWindows.filter((x) => x.w.usedPercent >= 95);
-  if (exhausted.length) {
-    exhausted.sort((a, b) => b.ms - a.ms);
-    return roundToNextMinute(exhausted[0].ms);
-  }
-
-  // Otherwise pick the soonest reset window.
-  futureWindows.sort((a, b) => a.ms - b.ms);
-  return roundToNextMinute(futureWindows[0].ms);
+  if (!exhausted.length) return null;
+  exhausted.sort((a, b) => b.ms - a.ms);
+  return roundToNextMinute(exhausted[0].ms);
 }
 
 /** Returns true when usage snapshot is valid and every window has recovered quota (< 98% used). */

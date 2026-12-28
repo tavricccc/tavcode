@@ -10,6 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  detectAssistantTextRateLimit,
   detectRateLimit,
   hasRecoveredQuota,
   isQuotaExhaustedInUsage,
@@ -741,7 +742,12 @@ export class SessionManager {
       }
       const limitFromStop = stopReason === "limit_reached"
         ? { isLimitReached: true, resumeAt: null as string | null, detail: "已達使用額度上限" }
-        : detectRateLimit(lastAssistantText, thread.providerDriver);
+        : detectAssistantTextRateLimit(
+            lastAssistantText,
+            thread.providerDriver,
+            this.store.listUsageSnapshots(),
+            thread.providerInstanceId,
+          );
       if (limitFromStop.isLimitReached) {
         const queuedExtras = session.queue.splice(0);
         for (const q of queuedExtras) {

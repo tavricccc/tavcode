@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ProviderUsageSnapshot } from "@tavcode/shared";
 import {
+  detectAssistantTextRateLimit,
   detectRateLimit,
   hasRecoveredQuota,
   isQuotaExhaustedInUsage,
@@ -97,4 +98,48 @@ test("resolveResumeAt aligns to next minute, detects recovered quota, and return
 
   // When no usage snapshot exists for the instance, return null instead of guessing
   assert.equal(resolveResumeAt(null, [], "inst_unknown", NOW), null);
+
+  // Healthy quota windows (< 95%) must NOT fabricate a reset schedule
+  assert.equal(resolveResumeAtFromUsage(recoveredSnapshots, "inst_codex", NOW), null);
+});
+
+test("detectAssistantTextRateLimit ignores normal replies mentioning quota/limit keywords", () => {
+  const healthySnapshots: ProviderUsageSnapshot[] = [
+    {
+      providerInstanceId: "inst_agy",
+      environmentId: "env_1",
+      environmentName: "PC",
+      providerInstanceName: "agy",
+      driver: "antigravity",
+      displayName: "Antigravity",
+      badge: "AG",
+      available: true,
+      windows: [{ kind: "session", label: "5h", usedPercent: 20, resetsAt: "2026-12-28T03:00:00.000Z" }],
+      checkedAt: new Date(NOW).toISOString(),
+    },
+  ];
+
+  // Normal Chinese/English reply discussing rate limits must not trigger
+  const normalReply = "統一自動送出卡片介面：無論是做到一半達上限，或額度已耗盡準備手動送出，都使用同一張卡片。";
+  assert.equal(
+    detectAssistantTextRateLimit(normalReply, "antigravity", healthySnapshots, "inst_agy", NOW).isLimitReached,
+    false,
+  );
+
+  // Short reply mentioning RESOURCE_EXHAUSTED with healthy quota and no reset time must not trigger
+  assert.equal(
+    detectAssistantTextRateLimit("已修復 RESOURCE_EXHAUSTED 判斷問題。", "antigravity", healthySnapshots, "inst_agy", NOW).isLimitReached,
+    false,
+  );
+
+  // Genuine short CLI rate-limit notice with reset time still triggers
+  const realClaude = detectAssistantTextRateLimit(
+    "You've hit your 5-hour limit · resets 3pm",
+    "claude",
+    healthySnapshots,
+    "inst_agy",
+    NOW,
+  );
+  assert.equal(realClaude.isLimitReached, true);
+  assert.ok(realClaude.resumeAt);
 });
