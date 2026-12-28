@@ -719,6 +719,42 @@ export class DaemonServer {
 
     this.app.post("/api/uploads/temp", async (req, res) => {
       try {
+        if (!req.is("application/json")) {
+          const rawName = typeof req.query.name === "string" && req.query.name.trim() ? req.query.name.trim() : "attachment";
+          const safeName =
+            path.basename(rawName).replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").trim() || "attachment";
+          const reqMime = typeof req.query.mimeType === "string" ? req.query.mimeType.trim() : "";
+          const mimeType =
+            reqMime && reqMime !== "application/octet-stream" ? reqMime : mimeTypeForPath(safeName);
+          const dir = path.join(os.tmpdir(), "tavcode-uploads", crypto.randomBytes(6).toString("hex"));
+          await fs.promises.mkdir(dir, { recursive: true });
+          const filePath = path.join(dir, safeName);
+          const maxBytes = 100 * 1024 * 1024;
+          let total = 0;
+          await new Promise<void>((resolve, reject) => {
+            const ws = fs.createWriteStream(filePath);
+            req.on("data", (chunk: Buffer) => {
+              total += chunk.length;
+              if (total > maxBytes) {
+                ws.destroy();
+                reject(Object.assign(new Error("檔案超過 100 MB 上限"), { status: 413 }));
+              }
+            });
+            req.on("error", (err) => {
+              ws.destroy();
+              reject(err);
+            });
+            ws.on("error", reject);
+            ws.on("finish", resolve);
+            req.pipe(ws);
+          }).catch(async (err) => {
+            await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+            throw err;
+          });
+          res.json({ files: [{ name: safeName, mimeType, path: filePath }] });
+          return;
+        }
+
         const body = req.body as {
           files?: Array<{ name?: string; mimeType?: string; dataUrl?: string }>;
           name?: string;
@@ -755,7 +791,8 @@ export class DaemonServer {
         }
         res.json({ files: saved });
       } catch (err) {
-        res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+        const status = (err as { status?: number })?.status ?? 500;
+        res.status(status).json({ error: err instanceof Error ? err.message : String(err) });
       }
     });
 

@@ -27,7 +27,7 @@ export interface ComposerAttachment {
   path?: string;
 }
 
-const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024;
 
 function isLocalDaemonEntry(): boolean {
   if (typeof window !== "undefined" && (window as unknown as { tavcodeDesktop?: unknown }).tavcodeDesktop) {
@@ -469,7 +469,7 @@ export const Composer: React.FC<ComposerProps> = ({
   };
 
   const uploadAndInsertFiles = async (fileList: FileList | File[], dropRange?: Range | null) => {
-    const toUpload: Array<{ name: string; mimeType: string; dataUrl: string }> = [];
+    const validFiles: Array<{ file: File; name: string; mimeType: string }> = [];
     const existingNames = new Set<string>();
     const oversized: string[] = [];
     for (const file of Array.from(fileList)) {
@@ -477,25 +477,21 @@ export const Composer: React.FC<ComposerProps> = ({
         oversized.push(file.name || "未命名檔案");
         continue;
       }
-      const dataUrl = await new Promise<string>((resolve) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result ?? ""));
-        reader.onerror = () => resolve("");
-        reader.readAsDataURL(file);
-      });
-      if (dataUrl) {
-        const name = normalizeFileName(file, existingNames);
-        toUpload.push({ name, mimeType: file.type || "application/octet-stream", dataUrl });
-      }
+      const name = normalizeFileName(file, existingNames);
+      validFiles.push({ file, name, mimeType: file.type || "application/octet-stream" });
     }
     if (oversized.length > 0) {
-      appActions.toast(`檔案超過 25 MB 上限：${oversized.join("、")}`, "error");
+      appActions.toast(`檔案超過 100 MB 上限：${oversized.join("、")}`, "error");
     }
-    if (toUpload.length === 0) return;
+    if (validFiles.length === 0) return;
     setUploading(true);
     try {
-      const { files } = await api.uploadTempFiles(toUpload, targetBaseUrl);
-      insertUploadedChips(files, dropRange);
+      const uploaded: Array<{ name: string; mimeType: string; path: string }> = [];
+      for (const item of validFiles) {
+        const res = await api.uploadTempFile(item.file, item.name, item.mimeType, targetBaseUrl);
+        uploaded.push(...res.files);
+      }
+      insertUploadedChips(uploaded, dropRange);
     } catch (err) {
       appActions.toast(err instanceof Error ? err.message : "暫存檔案失敗", "error");
     } finally {

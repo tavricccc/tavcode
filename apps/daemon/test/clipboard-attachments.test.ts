@@ -70,5 +70,17 @@ describe("Clipboard files & attachment handling", () => {
     assert.equal(path.basename(body.files[0].path), "photo.png");
     assert.deepEqual(fs.readFileSync(body.files[0].path), payload);
     fs.rmSync(path.dirname(body.files[0].path), { recursive: true, force: true });
+
+    const rawRes = await fetch(`${baseUrl}/api/uploads/temp?name=raw.bin&mimeType=application/octet-stream`, {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: payload,
+    });
+    assert.equal(rawRes.status, 200);
+    const rawBody = (await rawRes.json()) as { files: Array<{ name: string; mimeType: string; path: string }> };
+    assert.equal(rawBody.files.length, 1);
+    assert.equal(path.basename(rawBody.files[0].path), "raw.bin");
+    assert.deepEqual(fs.readFileSync(rawBody.files[0].path), payload);
+    fs.rmSync(path.dirname(rawBody.files[0].path), { recursive: true, force: true });
   });
 });

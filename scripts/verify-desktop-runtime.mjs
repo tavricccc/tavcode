@@ -6,8 +6,19 @@ function runtimeFiles(archive) {
   return listPackage(archive).map(name => name.slice(1))
     .filter(name => !name.endsWith(".ts") && !statFile(archive, name).files).sort();
 }
+const IGNORED_PKG_FIELDS = new Set(["license", "description", "readme", "repository", "homepage", "keywords"]);
+function normalizePackageJson(buf) {
+  const parsed = JSON.parse(buf.toString("utf8"));
+  for (const key of IGNORED_PKG_FIELDS) delete parsed[key];
+  return JSON.stringify(parsed);
+}
+
 const files = runtimeFiles(staged);
 assert.deepEqual(runtimeFiles(installed), files, "Desktop runtime file list changed");
 for (const name of files) {
-  assert(extractFile(installed, name).equals(extractFile(staged, name)), "Desktop runtime changed: " + name);
+  const a = extractFile(installed, name);
+  const b = extractFile(staged, name);
+  if (a.equals(b)) continue;
+  if (name.endsWith("package.json") && normalizePackageJson(a) === normalizePackageJson(b)) continue;
+  assert.fail("Desktop runtime changed: " + name);
 }

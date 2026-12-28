@@ -70,7 +70,7 @@ async function requestJson<T>(
     ...(["/api/bootstrap", "/api/themes", "/api/health", "/api/instances"].includes(path) && !rest.method ? { signal: AbortSignal.timeout(6000) } : {}),
     headers: {
       ...(token ? { Authorization: "Bearer " + token } : {}),
-      ...(rest.body && !(rest.body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
+      ...(rest.body && !(rest.body instanceof FormData) && !(rest.body instanceof Blob) ? { "Content-Type": "application/json" } : {}),
       ...headers,
     },
     ...rest,
@@ -352,7 +352,24 @@ export const api = {
       files: Array<{ name: string; mimeType: string; path: string; dataUrl?: string }>;
     }>("/api/clipboard/files"),
 
-  // Save pasted/dropped/picked files to target daemon's temp folder and return their local paths
+  // Save pasted/dropped/picked file to target daemon's temp folder via raw binary stream (no base64 bloat)
+  uploadTempFile: (
+    file: Blob,
+    name: string,
+    mimeType: string,
+    baseUrl?: string,
+  ) => {
+    const qs = new URLSearchParams({ name, mimeType: mimeType || "application/octet-stream" });
+    return requestJson<{
+      files: Array<{ name: string; mimeType: string; path: string }>;
+    }>(`/api/uploads/temp?${qs.toString()}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: file,
+      baseUrl,
+    });
+  },
+
   uploadTempFiles: (
     files: Array<{ name: string; mimeType: string; dataUrl: string }>,
     baseUrl?: string,
