@@ -1820,7 +1820,7 @@ export class SessionManager {
       detail: detail || attempt.detail,
       providerInstanceId: thread.providerInstanceId,
       items: [
-        ...attempt.items,
+        ...attempt.items.map(item => ({ ...item, attempted: true })),
         ...queued.map(({ content, attachments }) => {
           const cleanAtt = attachments?.length ? materializeAttachments(attachments) : undefined;
           return {
@@ -1880,11 +1880,9 @@ export class SessionManager {
     for (const item of items) {
       const content = item.content.trim();
       if (!content && !item.attachments?.length) continue;
-      // Avoid duplicating identical retry prompt if already queued at the tail
-      const tail = nextItems.at(-1);
-      if (tail && tail.content === content && !item.attachments?.length) continue;
       const cleanAtt = item.attachments?.length ? materializeAttachments(item.attachments) : undefined;
       nextItems.push({
+        attempted: nextItems.length === 0,
         id: `ar_${crypto.randomBytes(5).toString("hex")}`,
         content,
         attachments: cleanAtt?.length ? cleanAtt : undefined,
@@ -1962,11 +1960,23 @@ export class SessionManager {
   removeAutoResumeItem(threadId: string, itemId: string): Thread | null {
     const thread = this.store.getThread(threadId);
     if (!thread?.autoResume?.items.some(item => item.id === itemId)) return null;
-    const remaining = thread.autoResume.items.filter((i) => i.id !== itemId);
+    const schedule = thread.autoResume;
+    const remaining = schedule.items.filter(i => i.id !== itemId);
     const nextAutoResume: ThreadAutoResume | null =
       remaining.length > 0
-        ? { ...thread.autoResume, items: remaining, updatedAt: new Date().toISOString() }
+        ? { ...schedule, items: remaining, updatedAt: new Date().toISOString() }
         : null;
+    if (nextAutoResume && schedule.reason === "limit_reached") {
+      // Older queues don't mark items. Their interrupted prompt was first.
+      const hasAttempt = schedule.items.some(i => i.attempted)
+        ? remaining.some(i => i.attempted)
+        : schedule.items[0].id !== itemId;
+      if (!hasAttempt) {
+        nextAutoResume.reason = "quota_exhausted";
+        delete nextAutoResume.retryCount;
+        delete nextAutoResume.detail;
+      }
+    }
     const updated = this.store.updateThread(threadId, { autoResume: nextAutoResume });
     if (updated) this.events.onThreadUpsert?.(updated);
     return updated;
@@ -1998,8 +2008,9 @@ export class SessionManager {
         (ar.reason !== "manual" && this.store.getAppSettings().autoResumeEnabled === false))) {
       return thread;
     }
+    // sendLocked publishes the running state. Avoid briefly exposing the old
+    // stopped/error status between clearing the queue and starting the turn.
     const cleared = this.store.updateThread(threadId, { autoResume: null });
-    if (cleared) this.events.onThreadUpsert?.(cleared);
     const items = ar.items.length
       ? ar.items
       : [{ id: "auto", content: "請繼續未完成的工作", createdAt: new Date().toISOString() }];
@@ -2018,21 +2029,26 @@ export class SessionManager {
       message: opts.isAuto ? "自動繼續執行" : "已送出排程訊息",
     });
     try {
-      await this.sendLocked(threadId, {
+      const sent = await this.sendLocked(threadId, {
         content: combinedContent || "請繼續未完成的工作",
         attachments: combinedAttachments.length ? combinedAttachments : undefined,
         mode: "queue",
       });
+      if (sent.queued && cleared) this.events.onThreadUpsert?.(cleared);
     } catch (err) {
-      if (opts.isAuto) {
+      if (!opts.isAuto) {
+        const restored = this.store.updateThread(threadId, { autoResume: ar });
+        if (restored) this.events.onThreadUpsert?.(restored);
+      } else {
         const attempt = this.pendingAutoAttempts.get(threadId);
         if (attempt) {
           this.pendingAutoAttempts.delete(threadId);
-          this.scheduleAutoResumeRetry(
+          const retry = this.scheduleAutoResumeRetry(
             threadId,
             attempt,
             err instanceof Error ? err.message.slice(0, 160) : String(err).slice(0, 160),
           );
+          if (!retry && cleared) this.events.onThreadUpsert?.(cleared);
         }
       }
       throw err;

@@ -85,6 +85,8 @@ export type ThreadStatus =
 
 export interface AutoResumeItem {
   id: string;
+  /** Already attempted, unlike messages added while waiting for the reset. */
+  attempted?: boolean;
   content: string;
   attachments?: Array<{ name: string; mimeType: string; dataUrl?: string; path?: string }>;
   createdAt: string;

@@ -174,6 +174,11 @@ test("a retry retains messages added during the failed attempt and respects its 
   } as import("@tavcode/shared").ProviderUsageSnapshot]);
   assert.equal(status(), "error");
   assert.equal(daemon.store.getThread(id)?.autoResume?.retryCount, 1);
+  const remaining = sessions.removeAutoResumeItem(id, retry!.items[0].id)?.autoResume;
+  assert.equal(remaining?.reason, "quota_exhausted");
+  assert.equal(remaining?.retryCount, undefined);
+  assert.equal(remaining?.detail, undefined);
+  assert.deepEqual(remaining?.items.map(i => i.content), ["queued", "later"]);
 });
 
 test("a stopped conversation reappears on enqueue and cannot send with another provider", async t => {
@@ -230,6 +235,11 @@ test("a 429 without a deadline uses a targeted refresh unless the user stopped m
   const ar = daemon.store.getThread(id)!.autoResume!;
   assert.equal(ar.reason, "limit_reached");
   assert.equal(ar.items[0].content, "no-reset");
+  const mixed = sessions.queueAutoResume(id, { content: "next" })!.autoResume!;
+  assert.equal(mixed.reason, "limit_reached");
+  assert.equal(sessions.removeAutoResumeItem(id, mixed.items[1].id)?.autoResume?.reason, "limit_reached");
+  sessions.queueAutoResume(id, { content: "handwritten" });
+  assert.equal(sessions.removeAutoResumeItem(id, ar.items[0].id)?.autoResume?.reason, "quota_exhausted");
 });
 
 test("a disabled schedule stays editable and only one device can withdraw an item", async t => {
