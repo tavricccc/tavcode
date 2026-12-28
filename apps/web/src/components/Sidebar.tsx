@@ -11,6 +11,7 @@ import {
   Bot,
   Check,
   Copy,
+  Columns2,
   ListFilter,
   MessageSquareDashed,
   Moon,
@@ -27,6 +28,7 @@ import React, { useState } from "react";
 import { copyText, formatCompactCount, formatRelativeTime, monogramTone } from "../lib/format";
 import { usePresence } from "../lib/usePresence";
 import { useThreadList } from "../lib/useThreadList";
+import { THREAD_DRAG_TYPE } from "../lib/chatLayout";
 import { appActions } from "../store/useAppStore";
 import { ProviderBadgeIcon } from "./ProviderIcons";
 import { MdSelect } from "./MdSelect";
@@ -44,11 +46,14 @@ export function ProjectMark({ thread: t }: { thread: Thread }) {
 }
 interface SidebarProps {
   onToggle: () => void;
+  onSplit?: (id: string) => void;
+  onDragThread?: (id: string | null) => void;
+  openPanes?: (string | null)[];
   onSelectMobileClose?: () => void;
   isMobileHome?: boolean;
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle, isMobileHome }) => {
+export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle, isMobileHome, onSplit, onDragThread, openPanes }) => {
   const { filteredThreads, filters, searchMatches, activeThreadId, resolvedAppearance,
     envOptions, showDevice, hasActiveFilter, reset, empty } = useThreadList();
   const [filterOpen, setFilterOpen] = useState(false);
@@ -173,10 +178,19 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
             <button
               key={t.id}
               data-thread-item=""
+              data-in-pane={openPanes?.includes(t.id)}
+              draggable={!!onDragThread}
+              onDragStart={e => {
+                e.dataTransfer.effectAllowed = "move";
+                e.dataTransfer.setData(THREAD_DRAG_TYPE, t.id);
+                onDragThread?.(t.id);
+              }}
+              onDragEnd={() => onDragThread?.(null)}
               data-active={activeThreadId === t.id}
               aria-current={activeThreadId === t.id}
-              onClick={() => {
-                appActions.selectThread(t.id);
+              onClick={e => {
+                if (e.shiftKey && onSplit) onSplit(t.id);
+                else appActions.selectThread(t.id);
                 const q = filters.query.trim();
                 if (q && searchMatches[t.id]) {
                   appActions.requestInThreadFind(t.id, q);
@@ -187,7 +201,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
                 e.preventDefault();
                 setContextMenu({
                   x: Math.min(e.clientX, innerWidth - 180),
-                  y: Math.min(e.clientY, innerHeight - 134),
+                  y: Math.max(0, Math.min(e.clientY, innerHeight - (onSplit ? 178 : 134))),
                   thread: t,
                 });
               }}
@@ -250,6 +264,12 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
               className="popup fixed"
               style={{ top: contextMenu.y, left: contextMenu.x }}
             >
+              {onSplit && !openPanes?.includes(contextMenu.thread.id) && (
+                <button onClick={() => onSplit(contextMenu.thread.id)} title="Shift + 點選對話">
+                  <Columns2 />
+                  在右側開啟
+                </button>
+              )}
               <button
                 onClick={() =>
                   void appActions.organizeThread(contextMenu.thread.id, {

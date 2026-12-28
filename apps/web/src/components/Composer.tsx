@@ -750,7 +750,7 @@ export const Composer: React.FC<ComposerProps> = ({
       const lineHeight = parseFloat(getComputedStyle(editor).lineHeight);
       if (entry.hasAttribute("data-expanded") && editor.scrollHeight > lineHeight) return;
       entry.removeAttribute("data-expanded");
-      if (editor.scrollHeight > lineHeight || editor.clientWidth < 80) entry.setAttribute("data-expanded", "");
+      if (editor.scrollHeight > lineHeight || editor.clientWidth < 36) entry.setAttribute("data-expanded", "");
     };
     fit();
     const observer = new ResizeObserver(fit);
@@ -980,6 +980,7 @@ export const Composer: React.FC<ComposerProps> = ({
               <div data-chat-composer-actions="right" className="flex items-center gap-1.5">
                 {!hideModelPicker && (
                   <ModelPicker
+                    cwd={threads.find(t => t.id === draftId)?.cwd ?? newThreadCwd}
                     environmentId={environmentId}
                     providerInstanceId={providerInstanceId}
                     model={model}

@@ -6,6 +6,7 @@ import { appActions, useAppStore } from "../store/useAppStore";
 import { ProviderBadgeIcon } from "./ProviderIcons";
 
 interface ModelPickerProps {
+  cwd: string;
   environmentId?: string;
   providerInstanceId: string;
   model: string;
@@ -29,6 +30,7 @@ import { BottomSheet } from "./BottomSheet";
 import { MdSelect } from "./MdSelect";
 import { Md3eLoader } from "./Md3eLoader";
 export function ModelPicker({
+  cwd,
   environmentId,
   providerInstanceId,
   model,
@@ -37,7 +39,7 @@ export function ModelPicker({
   onChange,
 }: ModelPickerProps) {
   const isMobile = useIsMobile();
-  const { instances: localInstances, instancesByEnv, localEnvironment, peers, favoriteModels, newThreadCwd } = useAppStore();
+  const { instances: localInstances, instancesByEnv, localEnvironment, peers, favoriteModels } = useAppStore();
   const isLocalEnv = !environmentId || environmentId === localEnvironment?.id;
   const instances = isLocalEnv ? localInstances : (instancesByEnv[environmentId] ?? []);
   const targetPeer = isLocalEnv ? null : peers.find((p) => p.id === environmentId) ?? null;
@@ -86,7 +88,7 @@ export function ModelPicker({
     setBusy(id);
     setError("");
     try {
-      await api.discoverModels(id, newThreadCwd, targetBaseUrl);
+      await api.discoverModels(id, cwd, targetBaseUrl);
       await appActions.refreshInstances(environmentId);
     } catch (e) {
       if (request === requestNo.current) setError(String(e));

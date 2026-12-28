@@ -153,9 +153,15 @@ export function Reply({ thread: t, compact = false }: { thread: Thread; compact?
   );
 }
 export function ChatPane({
+  paneId,
+  paneControls,
+  lastPane = true,
   onOpenMobileSidebar,
   onBackMobile,
 }: {
+  paneId?: string | null;
+  paneControls?: React.ReactNode;
+  lastPane?: boolean;
   onOpenMobileSidebar?: () => void;
   onBackMobile?: () => void;
 }) {
@@ -192,13 +198,15 @@ export function ChatPane({
     return () => observer.disconnect();
   }, []);
   const visible = room ? contextCardOpen : floating;
-  const t = threads.find((x) => x.id === activeThreadId);
+  const id = paneId === undefined ? activeThreadId : paneId;
+  const focused = id === activeThreadId;
+  const t = threads.find((x) => x.id === id);
   const percent = t ? contextPercent(t.contextUsed, t.contextMax) : null;
 
   useEffect(() => {
     setFindOpen(false);
     setFindSeedQuery("");
-  }, [activeThreadId]);
+  }, [id]);
 
   useEffect(() => {
     if (!t || !inThreadFindRequest || inThreadFindRequest.threadId !== t.id) return;
@@ -208,7 +216,7 @@ export function ChatPane({
   }, [inThreadFindRequest, t?.id]);
 
   useEffect(() => {
-    if (!t || settingsOpen || usageOpen) return;
+    if (!focused || !t || settingsOpen || usageOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "f") {
         e.preventDefault();
@@ -218,7 +226,7 @@ export function ChatPane({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [t?.id, settingsOpen, usageOpen]);
+  }, [focused, t?.id, settingsOpen, usageOpen]);
   const child =
     t &&
     threads.find(
@@ -290,7 +298,7 @@ export function ChatPane({
           </button>
         ) : (
           onOpenMobileSidebar && (
-            <button title="開啟側邊欄" onClick={onOpenMobileSidebar}>
+            <button data-pane-control="" title="開啟側邊欄" onClick={onOpenMobileSidebar}>
               <PanelLeft />
             </button>
           )
@@ -312,7 +320,7 @@ export function ChatPane({
             </button>
           </>
         ) : (
-          isMobile && <span>新對話</span>
+          isMobile && <span className="truncate">新對話</span>
         )}
         <i className="grow" />
         {connectionState === "disconnected" && (
@@ -363,8 +371,10 @@ export function ChatPane({
             )}
           </button>
         )}
-        {!surfaceOpen && (!isMobile || Boolean(t)) && (
+        {paneControls}
+        {lastPane && !surfaceOpen && (!isMobile || Boolean(t)) && (
           <button
+            data-pane-control=""
             aria-label={isMobile ? "開啟工作面板" : "開啟右側面板"}
             title={isMobile ? "開啟工作面板" : "開啟右側面板"}
             onClick={act.toggleSurface}
