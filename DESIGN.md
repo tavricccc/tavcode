@@ -9,8 +9,8 @@
    - `isolated`: uses dedicated `<appData>/instances/<id>/` directory (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, AGY userdata).
    - Runtime processes are ALWAYS isolated per instance.
    - One-click official CLI login launcher per instance.
-3. **Independent ACP Runtime Updater**: Settings → Providers includes an ACP Runtimes section showing installed version, latest version, binary path, custom path override, and per-driver one-click update into `<appData>/runtimes/<driver>/`.
-4. **Usage / Limits Dashboard**: Independent lightweight usage probes per driver (`agy usage --json`, `codex app-server` rate-limit query, Claude SDK/CLI usage) displayed in a multi-account Usage & Limits modal.
+3. **Settings → Providers** lists accounts and ACP runtimes on the selected device. Each entry opens its own editor. Account deletion is under advanced settings. Each runtime shows installed and latest versions, a binary path override and an update action targeting `<appData>/runtimes/<driver>/`.
+4. **Usage** groups accounts by driver. Each device and provider instance pair retains its own quota windows and reset times. The thread context gauge shows used capacity. Its detail view looks up quota only for the thread's device and account.
 5. **Built-in Orchestration MCP Server**: Auto-injected into every ACP session via `mcpServers` with caller thread auth token. Tools:
    - `prepare_bash` (deferred, all providers) stages a UTF-8 script in the user temp directory and returns a Bash source command. The agent runs it through its usual shell permissions. On Windows, Claude also gets a session-only PreToolUse hook for commands over 6,000 estimated bytes or containing consecutive backslashes. Other providers must call the tool explicitly. Scripts older than 24 hours are removed on the next use. Keep secrets out of scripts.
    - `list_instances` (returns named instances, driver, models, remaining quota)
@@ -59,7 +59,7 @@
 - Ctrl+N starts a thread. Ctrl+, opens settings. Open the right panel and press F (Files), D (Diff), or A (Subagents) outside text fields. Drag either divider to resize or double-click to reset.
 - The built-in light theme is the first-run default. An explicit selection under 設定 → 外觀 persists. Theme CSS can decorate the composer using the hooks above.
 - In the model picker, choose an instance to discover its models. Ctrl+1 through Ctrl+9 select the visible results. POST /api/instances/:id/models opens a short-lived ACP session with an optional cwd and sends no prompt. Model and effort choices come from ACP configOptions or the older models response.
-- The dashboard displays remaining quota. Codex uses app-server and Antigravity uses agy usage --json. Claude auth status alone does not report quota. Missing limits are left blank.
+- The dashboard displays remaining quota. Codex uses app-server and Antigravity uses `agy usage --json`. Claude auth status alone does not report quota. Accounts with no reported limits show an availability message.
 - Tool calls, thoughts and work summaries omit clocks. Message times and automatic retry countdowns remain visible. Expand a limit or error card to read the details.
 
 ## Session and sync behavior

@@ -13,12 +13,12 @@ Close the window whenever you want: `tavcode` runs a lightweight background serv
 ### All Your AI Coding Tools & Accounts in One Place
 - **Claude, Codex, and Antigravity together**: Switch models, modes, and reasoning effort without juggling terminal tabs (`Ctrl+1`–`Ctrl+9` in the model picker).
 - **Multiple accounts without mixing them up**: Keep work and personal accounts side-by-side with short badges (`CW`, `CX`, `AG`). Choose whether each account shares your normal CLI config or stays completely isolated in its own folder, with one-click login.
-- **Built-in updates**: Check versions and update each agent's runtime directly inside Settings — no hunting down CLI update commands.
+- **Settings → Providers** lists accounts and ACP runtimes separately. Select an account to sign in or set a default model. Select a runtime to check its version, change its path or install an update.
 
 ### Thoughtful Everyday Touches
 - **Close the app, tasks keep going**: Closing the desktop window sends `tavcode` to the system tray instead of killing your running agents.
 - **Auto-resume when you hit a rate limit**: Hit a 5-hour or weekly cap? `tavcode` automatically queues a retry with a live countdown, checks early if quota comes back, and lets you pull the queued message back to edit anytime.
-- **One dashboard for all your quotas**: See remaining 5-hour and weekly usage across all connected Claude, Codex, and Antigravity accounts at a glance.
+- **Usage** shows remaining quotas and reset times for each account. Filter by device or provider. Select the context ring in the chat header to see how much context the conversation has used and its limit.
 - **Notifications that don't spam you**: Turn on Web Push alerts for your phone or desktop when an agent asks a question, needs approval, hits an error, or finishes — or tell it to notify you *only* when your input is needed.
 - **One-tap answers to agent questions**: Structured questions show up as clean selectable cards with an optional note box instead of walls of text.
 - **Safe password & token prompts**: When an agent needs an API key, PIN, or `sudo` password, `tavcode` pops up a masked input box so secrets never get saved in your chat history.
