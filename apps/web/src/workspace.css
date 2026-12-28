@@ -804,6 +804,14 @@
   margin: auto;
   padding-bottom: 7vh;
 }
+.new-chat-spacer {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: 16px;
+}
 .new-chat h1 {
   font-size: 22px;
   text-align: center;
@@ -824,7 +832,7 @@
 .cwd.cwd-mobile {
   flex-wrap: wrap;
   padding: 0;
-  margin-top: 10px;
+  margin: 0 0 8px;
   gap: 8px;
   background: transparent;
   border-radius: 0;
@@ -842,14 +850,14 @@
   flex: 1;
 }
 .cwd.cwd-mobile .cwd-folder-trigger {
-  height: 42px;
+  height: 36px;
   padding: 0 12px !important;
   border-radius: var(--pill);
   background: var(--muted);
-  font-size: 13.5px;
+  font-size: 13px;
 }
 .cwd.cwd-mobile .cwd-worktree-btn {
-  height: 42px;
+  height: 36px;
   padding: 0 13px;
   border-radius: var(--pill);
   background: var(--muted);

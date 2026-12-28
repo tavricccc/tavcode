@@ -400,16 +400,10 @@ export function ChatPane({
             desktopContextCard.mounted && <ContextCard thread={t} exiting={desktopContextCard.exiting} />
           )}
         </div>
-      ) : (
-        <div className="new-chat">
-          {!isMobile && <h1>新對話</h1>}
-          {error && <p className="minus mb-2 text-center text-[13px]">{error}</p>}
-          <AutoResumeCard
-            scopeId="new"
-            providerInstanceId={draftSelection.providerInstanceId}
-            environmentId={effectiveEnvId || undefined}
-          />
+      ) : (() => {
+        const newChatComposer = (
           <Composer
+            key="new"
             {...draftSelection}
             environmentId={effectiveEnvId || undefined}
             onModelChange={act.setDraftSelection}
@@ -439,6 +433,8 @@ export function ChatPane({
               )
             }
           />
+        );
+        const cwdBar = (
           <div className={isMobile ? "cwd cwd-mobile" : "cwd"}>
             <div className="cwd-picker">
               <button
@@ -570,7 +566,8 @@ export function ChatPane({
               {isMobile ? "Worktree" : "新 Worktree"}
             </button>
           </div>
-
+        );
+        const folderBrowser = (
           <FolderBrowserModal
             open={folderBrowserOpen}
             initialDir={newThreadCwd}
@@ -579,8 +576,44 @@ export function ChatPane({
             onSelect={(dir, envId) => act.setNewThreadCwd(dir, envId ?? effectiveEnvId)}
             onClose={() => setFolderBrowserOpen(false)}
           />
-        </div>
-      )}
+        );
+        const autoResume = (
+          <AutoResumeCard
+            scopeId="new"
+            providerInstanceId={draftSelection.providerInstanceId}
+            environmentId={effectiveEnvId || undefined}
+          />
+        );
+
+        if (isMobile) {
+          return (
+            <div className="conversation">
+              <div className="reading">
+                <div className="new-chat-spacer">
+                  {error && <p className="minus text-center text-[13px]">{error}</p>}
+                </div>
+                <div className="compose-zone">
+                  {autoResume}
+                  {cwdBar}
+                  {newChatComposer}
+                </div>
+              </div>
+              {folderBrowser}
+            </div>
+          );
+        }
+
+        return (
+          <div className="new-chat">
+            <h1>新對話</h1>
+            {error && <p className="minus mb-2 text-center text-[13px]">{error}</p>}
+            {autoResume}
+            {newChatComposer}
+            {cwdBar}
+            {folderBrowser}
+          </div>
+        );
+      })()}
     </section>
   );
 }
