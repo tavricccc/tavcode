@@ -101,3 +101,29 @@ test("tool IDs can repeat across sessions and status updates never hide output",
   for (const data of ["abc", "def"]) push("tool_update", { _meta: { terminal_output_delta: { data } } });
   assert.equal(rows[1].payload.terminalOutput, "abcdef");
 });
+
+import { editPaths } from "./src/lib/editPaths.ts";
+
+test("ACP tool_call_update preserves existing fields when optional fields are null", () => {
+  const rows = [];
+  const push = (kind, payload) => mergeEvent(rows, event(kind, "1", { toolCallId: "t1", ...payload }));
+  push("tool_call", { title: "Edit file", kind: "edit", locations: [{ path: "/repo/a.ts" }] });
+  push("tool_update", { title: null, kind: null, locations: null, status: "completed" });
+  assert.equal(rows[0].payload.title, "Edit file");
+  assert.equal(rows[0].payload.kind, "edit");
+  assert.deepEqual(rows[0].payload.locations, [{ path: "/repo/a.ts" }]);
+  assert.equal(rows[0].payload.status, "completed");
+});
+
+test("editPaths prioritizes ACP diff content and mutating ToolCallKind locations", () => {
+  assert.deepEqual(editPaths({ kind: "delete", locations: [{ path: "/repo/old.ts" }] }), ["/repo/old.ts"]);
+  assert.deepEqual(editPaths({ kind: "move", locations: [{ path: "/repo/moved.ts" }] }), ["/repo/moved.ts"]);
+  assert.deepEqual(
+    editPaths({ kind: "read", locations: [{ path: "/repo/read.ts" }], rawInput: { patch: "*** Update File: /x" } }),
+    [],
+  );
+  assert.deepEqual(
+    editPaths({ kind: "other", content: [{ type: "diff", path: "/repo/diff.ts" }] }),
+    ["/repo/diff.ts"],
+  );
+});

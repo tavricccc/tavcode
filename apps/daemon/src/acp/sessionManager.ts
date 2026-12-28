@@ -9,9 +9,9 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import {
-  detectAssistantTextRateLimit,
-  detectRateLimit,
+  detectRateLimitFromError,
   hasRecoveredQuota,
   isQuotaExhaustedInUsage,
   resolveResumeAt,
@@ -25,6 +25,7 @@ import type {
   ProviderUsageSnapshot,
   SecretSubmissionInput,
   SendMessageInput,
+  ThinkingLevel,
   Thread,
   ThreadAutoResume,
   ThreadEvent,
@@ -36,7 +37,13 @@ import type { InstanceManager } from "../instances/manager.js";
 import type { DaemonPaths } from "../paths.js";
 import type { ProcessTracker } from "../processes/tracker.js";
 import type { RuntimeManager } from "../runtimes/manager.js";
-import { AcpClient, type AcpMcpServerConfig, type AcpPermissionRequest } from "./client.js";
+import {
+  AcpClient,
+  AcpRpcError,
+  type AcpAgentCapabilities,
+  type AcpMcpServerConfig,
+  type AcpPermissionRequest,
+} from "./client.js";
 
 function buildFirstTurnIntro(thread: Thread): string {
   return `<runtime_info>tavcode · ${thread.providerInstanceName}/${thread.model} (${thread.thinkingLevel}) · cwd=${thread.worktreePath || thread.cwd}
@@ -64,13 +71,29 @@ function buildTurnContextBlock(input: SendMessageInput, store: DaemonStore): str
         : `<thread id="${refId}" />`,
     );
   }
-  if (input.attachments?.length) {
-    for (const att of input.attachments) {
-      const pathAttr = att.path ? ` path="${att.path.replace(/"/g, "'")}"` : "";
-      parts.push(`<attachment name="${att.name.replace(/"/g, "'")}" mime="${att.mimeType}"${pathAttr} />`);
-    }
-  }
   return parts.length ? `<tavcode_context>${parts.join("")}</tavcode_context>\n` : "";
+}
+
+function isEmbeddableTextMime(mime: string): boolean {
+  const base = mime.split(";")[0].trim().toLowerCase();
+  if (!base || base === "application/octet-stream") return true;
+  if (base.startsWith("text/")) return true;
+  if (base.endsWith("+json") || base.endsWith("+xml")) return true;
+  return [
+    "application/json",
+    "application/xml",
+    "application/javascript",
+    "application/typescript",
+    "application/x-javascript",
+    "application/x-typescript",
+    "application/yaml",
+    "application/x-yaml",
+    "application/toml",
+    "application/sql",
+    "application/x-sh",
+    "application/x-shellscript",
+    "application/xhtml+xml",
+  ].includes(base);
 }
 
 const MAX_INLINE_TEXT_ATTACHMENT_BYTES = 256 * 1024;
@@ -125,6 +148,8 @@ interface ActiveSession extends SessionStart {
   client: AcpClient;
   sessionId: string;
   mcpToken: string;
+  capabilities: AcpAgentCapabilities;
+  availableCommands: Set<string> | null;
   running: boolean;
   runtimeMode: Thread["runtimeMode"];
   pendingId?: string;
@@ -204,12 +229,16 @@ export class SessionManager {
     });
     try {
       client.start();
-      await client.initialize();
-      const { raw } = await client.sessionNew({ cwd });
+      const init = await client.initialize();
+      const capabilities = (init.agentCapabilities as AcpAgentCapabilities | undefined) ?? {};
+      const { sessionId, raw } = await client.sessionNew({ cwd });
       const options = sessionOptions(raw);
       this.instances.recordModels(id, options.models, options.current);
       if (instance.signedIn !== true) {
         this.store.updateProviderInstance(id, { signedIn: true });
+      }
+      if (capabilities.sessionCapabilities?.close && client.isRunning) {
+        await client.sessionClose(sessionId).catch(() => {});
       }
       return options.models;
     } finally {
@@ -481,7 +510,15 @@ export class SessionManager {
       active.parentNotified = true;
       active.queue.length = 0;
       active.running = false;
-      if (active.sessionId) active.client.sessionCancel(active.sessionId);
+      if (active.sessionId) {
+        if (active.capabilities.sessionCapabilities?.close && active.client.isRunning) {
+          await active.client.sessionClose(active.sessionId).catch(() => {
+            active.client.sessionCancel(active.sessionId);
+          });
+        } else {
+          active.client.sessionCancel(active.sessionId);
+        }
+      }
       this.mcpTokens.delete(active.mcpToken);
       const pid = active.client.pid;
       await active.client.dispose();
@@ -542,16 +579,30 @@ export class SessionManager {
     const pending = active.pendingPermissions.get(decision.requestId);
     if (!pending) return false;
 
-    const chosen = this.pickPermissionOption(pending.options, decision.decision);
-    if (!chosen?.optionId && decision.decision !== "deny") return false;
+    const chosen = decision.optionId
+      ? pending.options.find((o) => o.optionId === decision.optionId)
+      : this.pickPermissionOption(pending.options, decision.decision);
+    const isDeny = decision.decision === "deny" || decision.decision === "deny_always";
+    if (!chosen?.optionId && !isDeny) return false;
     active.pendingPermissions.delete(decision.requestId);
     active.client.respondPermission(pending.rpcId, chosen?.optionId
       ? { outcome: "selected", optionId: chosen.optionId }
       : { outcome: "cancelled" });
 
+    const resolvedDecision =
+      chosen?.kind === "allow_always"
+        ? "approve_always"
+        : chosen?.kind === "reject_always"
+          ? "deny_always"
+          : chosen?.kind === "reject_once"
+            ? "deny"
+            : chosen?.kind === "allow_once"
+              ? "approve"
+              : decision.decision;
     this.emitEvent(threadId, "approval_resolved", {
       requestId: decision.requestId,
-      decision: decision.decision,
+      decision: resolvedDecision,
+      ...(chosen?.optionId ? { optionId: chosen.optionId } : {}),
     });
 
     this.restoreRequestStatus(threadId);
@@ -565,7 +616,12 @@ export class SessionManager {
       ids.map(async (id) => {
         const session = this.sessions.get(id);
         if (!session || session.running || this.starting.has(id)) await this.stopSession(id);
-        else await session?.client.dispose();
+        else {
+          if (session.sessionId && session.capabilities.sessionCapabilities?.close && session.client.isRunning) {
+            await session.client.sessionClose(session.sessionId).catch(() => {});
+          }
+          await session.client.dispose();
+        }
       }),
     );
   }
@@ -582,6 +638,8 @@ export class SessionManager {
       if (session.cancelled || !session.client.isRunning) continue;
       if (!session.hasUserActivitySinceCompact || !session.lastTurnCompletedAt) continue;
       if (nowMs - session.lastTurnCompletedAt < thresholdMs) continue;
+      // Only send /compact when the agent advertises it via ACP available_commands_update.
+      if (session.availableCommands !== null && !session.availableCommands.has("compact")) continue;
 
       const thread = this.store.getThread(threadId);
       if (!thread) continue;
@@ -672,46 +730,10 @@ export class SessionManager {
       if (!command) session.firstPromptSent = true;
 
       const promptBlocks: Array<Record<string, unknown>> = [{ type: "text", text: contentText }];
-      if (input.attachments) {
-        for (const att of input.attachments) {
-          if (att.mimeType.startsWith("image/")) {
-            let base64 = att.dataUrl ? (att.dataUrl.split(",")[1] ?? "") : "";
-            if (!base64 && att.path && fs.existsSync(att.path)) {
-              try {
-                base64 = fs.readFileSync(att.path).toString("base64");
-              } catch {
-                // ignore unreadable path
-              }
-            }
-            if (base64) {
-              promptBlocks.push({ type: "image", mimeType: att.mimeType, data: base64 });
-            }
-          } else if (att.path && fs.existsSync(att.path)) {
-            const stat = fs.statSync(att.path);
-            if (stat.isFile() && stat.size <= MAX_INLINE_TEXT_ATTACHMENT_BYTES) {
-              const data = fs.readFileSync(att.path);
-              if (!data.includes(0)) {
-                promptBlocks.push({ type: "text", text: `${att.name} (${att.path})\n${data.toString("utf8")}` });
-                continue;
-              }
-            }
-            promptBlocks.push({
-              type: "text",
-              text: `[附件檔案] ${att.name} (${att.mimeType}, ${stat.size} bytes)\n路徑：${att.path}`,
-            });
-          } else if (att.dataUrl) {
-            const data = Buffer.from(att.dataUrl.split(",")[1] ?? "", "base64");
-            if (!data.includes(0) && data.length <= MAX_INLINE_TEXT_ATTACHMENT_BYTES) {
-              promptBlocks.push({ type: "text", text: att.name + "\n" + data.toString("utf8") });
-            } else {
-              const savedPath = saveAttachmentToDisk(this.paths.appDataDir, thread.id, att.name, data);
-              promptBlocks.push({
-                type: "text",
-                text: `[附件檔案] ${att.name} (${att.mimeType}, ${data.length} bytes)\n已儲存於：${savedPath}`,
-              });
-            }
-          }
-        }
+      if (input.attachments?.length) {
+        promptBlocks.push(
+          ...this.buildAttachmentBlocks(thread.id, input.attachments, session.capabilities.promptCapabilities),
+        );
       }
 
       if (session.cancelled) return;
@@ -723,7 +745,8 @@ export class SessionManager {
 
       if (session.cancelled) return;
       this.cancelRequests(threadId, session, true);
-      this.finishPending(session, result?.stopReason === "cancelled" ? "cancelled" : "started");
+      const stopReason = String(result?.stopReason ?? "end_turn");
+      this.finishPending(session, stopReason === "cancelled" ? "cancelled" : "started");
       // Prompt usage can sum multiple model calls within one turn.
       this.applyContextUsage(threadId, result);
 
@@ -731,45 +754,17 @@ export class SessionManager {
       if (lastAssistantText) {
         this.emitEvent(threadId, "assistant_message", {
           content: session.assistantBuffer,
-          stopReason: result?.stopReason ?? "end_turn",
+          stopReason,
         });
         session.assistantBuffer = "";
       }
 
-      const stopReason = String(result?.stopReason ?? "");
-      if (["max_tokens", "max_turn_requests", "limit_reached"].includes(stopReason)) {
-        this.emitEvent(threadId, "system_notice", { message: "本回合已達上限", reason: result.stopReason });
+      if (stopReason === "max_tokens" || stopReason === "max_turn_requests") {
+        this.emitEvent(threadId, "system_notice", { message: "本回合已達上限", reason: stopReason });
+      } else if (stopReason === "refusal") {
+        this.emitEvent(threadId, "system_notice", { message: "模型拒絕繼續回應", reason: "refusal" });
       }
-      const limitFromStop = stopReason === "limit_reached"
-        ? { isLimitReached: true, resumeAt: null as string | null, detail: "已達使用額度上限" }
-        : detectAssistantTextRateLimit(
-            lastAssistantText,
-            thread.providerDriver,
-            this.store.listUsageSnapshots(),
-            thread.providerInstanceId,
-          );
-      if (limitFromStop.isLimitReached) {
-        const queuedExtras = session.queue.splice(0);
-        for (const q of queuedExtras) {
-          if (q.queuedId) this.emitEvent(threadId, "status_change", { messageId: q.queuedId, status: "cancelled" });
-        }
-        const attempt = this.pendingAutoAttempts.get(threadId);
-        if (attempt) {
-          this.pendingAutoAttempts.delete(threadId);
-          this.scheduleAutoResumeRetry(threadId, attempt, limitFromStop.detail, queuedExtras);
-        } else {
-          this.scheduleAutoResumeFromLimit(
-            threadId,
-            limitFromStop.resumeAt,
-            limitFromStop.detail,
-            queuedExtras.length
-              ? queuedExtras.map((q) => ({ content: q.content, attachments: q.attachments }))
-              : [{ content: "請繼續未完成的工作" }],
-          );
-        }
-      } else {
-        this.pendingAutoAttempts.delete(threadId);
-      }
+      this.pendingAutoAttempts.delete(threadId);
       // Refresh git diff stats (best effort)
       const effectiveCwd = thread.worktreePath || thread.cwd;
       const diff = await this.git.getDiffSummary(effectiveCwd).catch(() => null);
@@ -810,35 +805,40 @@ export class SessionManager {
       const message = err instanceof Error ? err.message : String(err);
       const hadOutput = Boolean(session?.assistantBuffer.trim());
       if (session) session.running = false;
-      this.markThreadError(threadId, message);
+      const latestBeforeError = this.store.getThread(threadId);
+      const limitHit = detectRateLimitFromError(err, latestBeforeError?.providerDriver);
+      const snapshots = this.store.listUsageSnapshots();
+      const quotaExhausted = latestBeforeError
+        ? isQuotaExhaustedInUsage(snapshots, latestBeforeError.providerInstanceId)
+        : false;
+      const isRateLimit = limitHit.isLimitReached || quotaExhausted;
+      this.markThreadError(threadId, message, {
+        reason: isRateLimit ? "rate_limit" : undefined,
+        errorCode: err instanceof AcpRpcError ? err.code : undefined,
+      });
       const latest = this.store.getThread(threadId);
       const attempt = this.pendingAutoAttempts.get(threadId);
       if (attempt) {
         this.pendingAutoAttempts.delete(threadId);
         this.scheduleAutoResumeRetry(threadId, attempt, message.slice(0, 160), queuedExtras);
-      } else if (latest) {
-        const limitHit = detectRateLimit(message, latest.providerDriver);
-        const snapshots = this.store.listUsageSnapshots();
-        const quotaExhausted = isQuotaExhaustedInUsage(snapshots, latest.providerInstanceId);
-        if (limitHit.isLimitReached || quotaExhausted) {
-          const retryItems: Array<{ content: string; attachments?: SendMessageInput["attachments"] }> = [];
-          if (hadOutput) {
-            retryItems.push({ content: "請繼續未完成的工作" });
-          } else if (input.content.trim() || input.attachments?.length) {
-            retryItems.push({ content: input.content, attachments: input.attachments });
-          } else {
-            retryItems.push({ content: "請繼續未完成的工作" });
-          }
-          for (const q of queuedExtras) {
-            retryItems.push({ content: q.content, attachments: q.attachments });
-          }
-          this.scheduleAutoResumeFromLimit(
-            threadId,
-            limitHit.resumeAt,
-            limitHit.detail || "已達使用額度上限",
-            retryItems,
-          );
+      } else if (latest && isRateLimit) {
+        const retryItems: Array<{ content: string; attachments?: SendMessageInput["attachments"] }> = [];
+        if (hadOutput) {
+          retryItems.push({ content: "請繼續未完成的工作" });
+        } else if (input.content.trim() || input.attachments?.length) {
+          retryItems.push({ content: input.content, attachments: input.attachments });
+        } else {
+          retryItems.push({ content: "請繼續未完成的工作" });
         }
+        for (const q of queuedExtras) {
+          retryItems.push({ content: q.content, attachments: q.attachments });
+        }
+        this.scheduleAutoResumeFromLimit(
+          threadId,
+          limitHit.resumeAt,
+          limitHit.detail || "已達使用額度上限",
+          retryItems,
+        );
       }
       if (latest?.parentThreadId && !session?.parentNotified) {
         if (session) session.parentNotified = true;
@@ -897,6 +897,8 @@ export class SessionManager {
       client,
       sessionId: "",
       mcpToken,
+      capabilities: {},
+      availableCommands: null,
       running: true,
       runtimeMode: thread.runtimeMode,
       queue: start.queue,
@@ -959,33 +961,13 @@ export class SessionManager {
       const cleared = this.store.updateThread(thread.id, { contextUsed: -1, contextMax: 0 });
       if (cleared) this.events.onThreadUpsert?.(cleared);
       const init = await client.initialize();
-      const capabilities = init.agentCapabilities as { loadSession?: boolean } | undefined;
+      const capabilities = (init.agentCapabilities as AcpAgentCapabilities | undefined) ?? {};
+      session.capabilities = capabilities;
       let raw: Record<string, unknown> | undefined;
 
-      const customMcp: AcpMcpServerConfig[] = this.store
-        .getCustomMcpServers()
-        .filter((s) => s.enabled !== false)
-        .map((s) => ({
-          name: s.name,
-          type: s.type,
-          url: s.url,
-          headers: s.headers,
-          command: s.command,
-          args: s.args,
-          env: s.env,
-        }));
+      const mcpServers = this.buildAcpMcpServers(mcpToken, capabilities);
 
-      const mcpServers: AcpMcpServerConfig[] = [
-        {
-          name: "tavcode",
-          type: "http",
-          url: this.mcpEndpointUrl,
-          headers: [{ name: "Authorization", value: `Bearer ${mcpToken}` }],
-        },
-        ...customMcp,
-      ];
-
-      if (thread.acpSessionId && capabilities?.loadSession !== false) {
+      if (thread.acpSessionId && capabilities.loadSession !== false) {
         try {
           // session/load replays history. Enable live updates only after it finishes.
           raw = await client.sessionLoad({
@@ -1029,6 +1011,151 @@ export class SessionManager {
     }
   }
 
+  private buildAcpMcpServers(mcpToken: string, capabilities: AcpAgentCapabilities): AcpMcpServerConfig[] {
+    const mcpCaps = capabilities.mcpCapabilities;
+    const allowHttp = mcpCaps?.http !== false;
+    const allowSse = mcpCaps?.sse !== false;
+    const servers: AcpMcpServerConfig[] = [];
+
+    if (allowHttp) {
+      servers.push({
+        type: "http",
+        name: "tavcode",
+        url: this.mcpEndpointUrl,
+        headers: [{ name: "Authorization", value: `Bearer ${mcpToken}` }],
+      });
+    }
+
+    for (const s of this.store.getCustomMcpServers()) {
+      if (s.enabled === false) continue;
+      if (s.type === "stdio") {
+        if (!s.command) continue;
+        // Standard ACP McpServerStdio omits `type` and requires `args` & `env` arrays.
+        servers.push({
+          name: s.name,
+          command: s.command,
+          args: Array.isArray(s.args) ? s.args : [],
+          env: Array.isArray(s.env) ? s.env : [],
+        });
+      } else if (s.type === "http") {
+        if (!allowHttp || !s.url) continue;
+        servers.push({
+          type: "http",
+          name: s.name,
+          url: s.url,
+          headers: Array.isArray(s.headers) ? s.headers : [],
+        });
+      } else if (s.type === "sse") {
+        if (!allowSse || !s.url) continue;
+        servers.push({
+          type: "sse",
+          name: s.name,
+          url: s.url,
+          headers: Array.isArray(s.headers) ? s.headers : [],
+        });
+      }
+    }
+    return servers;
+  }
+
+  private buildAttachmentBlocks(
+    threadId: string,
+    attachments: NonNullable<SendMessageInput["attachments"]>,
+    promptCaps?: AcpAgentCapabilities["promptCapabilities"],
+  ): Array<Record<string, unknown>> {
+    const blocks: Array<Record<string, unknown>> = [];
+    // When promptCapabilities is omitted (e.g. minimal fixtures), allow image; respect explicit false.
+    const supportsImage = promptCaps ? Boolean(promptCaps.image) : true;
+    const supportsAudio = Boolean(promptCaps?.audio);
+    const supportsEmbedded = Boolean(promptCaps?.embeddedContext);
+
+    for (const att of attachments) {
+      const mime = att.mimeType || "application/octet-stream";
+
+      if (mime.startsWith("image/") && supportsImage) {
+        let base64 = att.dataUrl ? (att.dataUrl.split(",")[1] ?? "") : "";
+        if (!base64 && att.path && fs.existsSync(att.path)) {
+          try {
+            base64 = fs.readFileSync(att.path).toString("base64");
+          } catch {
+            // ignore unreadable path
+          }
+        }
+        if (base64) {
+          blocks.push({ type: "image", mimeType: mime, data: base64 });
+          continue;
+        }
+      }
+
+      if (mime.startsWith("audio/") && supportsAudio) {
+        let base64 = att.dataUrl ? (att.dataUrl.split(",")[1] ?? "") : "";
+        if (!base64 && att.path && fs.existsSync(att.path)) {
+          try {
+            base64 = fs.readFileSync(att.path).toString("base64");
+          } catch {
+            // ignore unreadable path
+          }
+        }
+        if (base64) {
+          blocks.push({ type: "audio", mimeType: mime, data: base64 });
+          continue;
+        }
+      }
+
+      // Resolve a concrete file path (saving inline dataUrl attachments to disk when needed)
+      let filePath = att.path && fs.existsSync(att.path) ? att.path : "";
+      let data: Buffer | null = null;
+      let size: number | undefined;
+
+      if (filePath) {
+        try {
+          const stat = fs.statSync(filePath);
+          if (stat.isFile()) {
+            size = stat.size;
+            if (supportsEmbedded && stat.size <= MAX_INLINE_TEXT_ATTACHMENT_BYTES) {
+              data = fs.readFileSync(filePath);
+            }
+          }
+        } catch {
+          filePath = "";
+        }
+      } else if (att.dataUrl) {
+        data = Buffer.from(att.dataUrl.split(",")[1] ?? "", "base64");
+        size = data.length;
+        filePath = saveAttachmentToDisk(this.paths.appDataDir, threadId, att.name, data);
+      }
+
+      if (!filePath) continue;
+      const uri = pathToFileURL(filePath).href;
+
+      if (
+        supportsEmbedded &&
+        isEmbeddableTextMime(mime) &&
+        data &&
+        data.length <= MAX_INLINE_TEXT_ATTACHMENT_BYTES &&
+        !data.includes(0)
+      ) {
+        blocks.push({
+          type: "resource",
+          resource: {
+            uri,
+            mimeType: mime,
+            text: data.toString("utf8"),
+          },
+        });
+      } else {
+        blocks.push({
+          type: "resource_link",
+          uri,
+          name: att.name || path.basename(filePath),
+          mimeType: mime,
+          ...(size !== undefined ? { size } : {}),
+        });
+      }
+    }
+    return blocks;
+  }
+
   private finishPending(session: ActiveSession, status: "started" | "cancelled") {
     if (!session.pendingId) return;
     this.emitEvent(session.threadId, "status_change", { status, messageId: session.pendingId });
@@ -1040,23 +1167,25 @@ export class SessionManager {
     if (session.sessionId && params.sessionId && params.sessionId !== session.sessionId) return;
     const update = (params.update as Record<string, unknown> | undefined) ?? params;
     if (!update || typeof update !== "object") return;
-    const kind = String(update.sessionUpdate ?? update.type ?? "");
-    // Some adapters announce commands before session/new or session/load resolves.
+    const kind = String(update.sessionUpdate ?? "");
+
+    // Session-level metadata/state updates are valid before session/new or session/load resolves.
     if (kind === "available_commands_update" && Array.isArray(update.availableCommands)) {
+      session.availableCommands = new Set(
+        update.availableCommands
+          .map((c: unknown) => (c && typeof c === "object" && typeof (c as { name?: unknown }).name === "string"
+            ? (c as { name: string }).name
+            : ""))
+          .filter(Boolean),
+      );
       this.emitEvent(session.threadId, "status_change", {
         status: "commands", providerInstanceId: this.store.getThread(session.threadId)?.providerInstanceId,
         commands: update.availableCommands,
       });
       return;
     }
-    if (kind === "session_info_update" || kind === "session_title_update" || kind === "title_update") {
-      const info = update.sessionInfo as { title?: unknown } | undefined;
-      const rawTitle =
-        typeof update.title === "string"
-          ? update.title
-          : typeof info?.title === "string"
-            ? info.title
-            : "";
+    if (kind === "session_info_update") {
+      const rawTitle = typeof update.title === "string" ? update.title : "";
       const nextTitle = rawTitle.replace(/\s+/g, " ").trim().slice(0, 120);
       if (nextTitle && !/^(new thread|new chat|untitled)$/i.test(nextTitle)) {
         const current = this.store.getThread(session.threadId);
@@ -1067,11 +1196,28 @@ export class SessionManager {
       }
       return;
     }
-    if (!session.sessionId) return;
     if (kind === "config_option_update" && Array.isArray(update.configOptions)) {
       applyConfigOptions(session.options, update.configOptions);
       const thread = this.store.getThread(session.threadId);
-      if (thread) this.instances.recordModels(thread.providerInstanceId, session.options.models, session.options.current);
+      if (thread) {
+        this.instances.recordModels(thread.providerInstanceId, session.options.models, session.options.current);
+        const patch: Parameters<DaemonStore["updateThread"]>[1] = {};
+        if (session.options.current && session.options.current !== thread.model) {
+          patch.model = session.options.current;
+        }
+        const effortVal = session.options.effort?.currentValue;
+        if (
+          effortVal &&
+          ["low", "medium", "high", "xhigh", "max"].includes(effortVal) &&
+          effortVal !== thread.thinkingLevel
+        ) {
+          patch.thinkingLevel = effortVal as ThinkingLevel;
+        }
+        if (Object.keys(patch).length > 0) {
+          const updated = this.store.updateThread(session.threadId, patch);
+          if (updated) this.events.onThreadUpsert?.(updated);
+        }
+      }
       return;
     }
     if (kind === "current_mode_update" && typeof update.currentModeId === "string") {
@@ -1079,19 +1225,25 @@ export class SessionManager {
       if (session.options.mode) session.options.mode.currentValue = update.currentModeId;
       return;
     }
+    if (kind === "usage_update") {
+      this.applyContextUsage(session.threadId, update);
+      return;
+    }
+
+    // Suppress history replay chunks during session/load until the session is active.
+    if (!session.sessionId) return;
     if (["agent_message_chunk", "agent_thought_chunk", "tool_call", "plan"].includes(kind)) {
       this.finishPending(session, "started");
     }
 
     if (kind === "agent_message_chunk") {
-      const content = update.content as { type?: string; text?: string } | undefined;
-      const text =
-        typeof content?.text === "string" ? content.text : typeof update.text === "string" ? update.text : "";
+      const content = update.content as Record<string, unknown> | undefined;
       if (content?.type === "image") {
         this.emitEvent(session.threadId, "assistant_message", { content: session.assistantBuffer, images: [content] });
         session.assistantBuffer = "";
         return;
       }
+      const text = this.extractContentBlockText(content);
       // Adapter banners arrive as one complete chunk.
       if (text && stripAgentNotices(text)) {
         session.assistantBuffer += text;
@@ -1102,9 +1254,8 @@ export class SessionManager {
     }
 
     if (kind === "agent_thought_chunk") {
-      const content = update.content as { type?: string; text?: string } | undefined;
-      const text =
-        typeof content?.text === "string" ? content.text : typeof update.text === "string" ? update.text : "";
+      const content = update.content as Record<string, unknown> | undefined;
+      const text = this.extractContentBlockText(content);
       if (text) {
         this.emitEvent(session.threadId, "thinking_delta", { text });
       }
@@ -1125,21 +1276,20 @@ export class SessionManager {
       this.emitEvent(session.threadId, "tool_update", update);
       return;
     }
+  }
 
-    if (kind === "context_compacted") {
-      session.hasUserActivitySinceCompact = false;
-      this.applyContextUsage(session.threadId, update);
-      this.emitEvent(session.threadId, "context_compacted", update);
-      return;
+  private extractContentBlockText(content: Record<string, unknown> | undefined): string {
+    if (!content) return "";
+    if (typeof content.text === "string") return content.text;
+    if (content.type === "resource_link" && typeof content.uri === "string") {
+      const label = typeof content.name === "string" && content.name ? content.name : content.uri;
+      return `[${label}](${content.uri})`;
     }
-    if (kind === "usage_update" || kind === "context_update" || kind === "token_usage" || kind === "usage") {
-      this.applyContextUsage(session.threadId, update);
-      return;
+    if (content.type === "resource" && content.resource && typeof content.resource === "object") {
+      const res = content.resource as { text?: unknown };
+      if (typeof res.text === "string") return res.text;
     }
-    // Also capture usage / context window metadata attached to any other ACP update
-    if ("usage" in update || "contextWindow" in update || ("used" in update && "size" in update)) {
-      this.applyContextUsage(session.threadId, update);
-    }
+    return "";
   }
 
   private handlePermissionRequest(session: ActiveSession, req: AcpPermissionRequest): void {
@@ -1155,7 +1305,9 @@ export class SessionManager {
 
     // Delegate auto mode to the adapter. Explicit permission requests still need a decision.
     if (session.runtimeMode === "full-access") {
-      const allowOpt = this.pickPermissionOption(options, "approve");
+      const allowOpt =
+        options.find((o) => o.kind === "allow_always") ??
+        options.find((o) => o.kind === "allow_once");
       session.client.respondPermission(
         req.rpcId,
         allowOpt?.optionId ? { outcome: "selected", optionId: allowOpt.optionId } : { outcome: "cancelled" },
@@ -1197,17 +1349,28 @@ export class SessionManager {
     options: Array<{ optionId?: string; kind?: string; name?: string }>,
     decision: ApprovalDecisionInput["decision"],
   ) {
+    if (decision === "deny_always") {
+      return options.find((o) => o.kind === "reject_always") ?? options.find((o) => o.kind === "reject_once");
+    }
     if (decision === "deny") {
-      return options.find(o => o.kind === "reject_once" || o.kind === "reject" || o.kind === "deny");
+      return options.find((o) => o.kind === "reject_once") ?? options.find((o) => o.kind === "reject_always");
     }
     if (decision === "approve_always") {
-      return options.find(o => o.kind === "allow_always");
+      return options.find((o) => o.kind === "allow_always");
     }
-    return options.find((o) => o.kind === "allow_once") ?? options.find((o) => o.kind === "allow");
+    return options.find((o) => o.kind === "allow_once") ?? options.find((o) => o.kind === "allow_always");
   }
 
-  private markThreadError(threadId: string, message: string): void {
-    this.emitEvent(threadId, "error", { message });
+  private markThreadError(
+    threadId: string,
+    message: string,
+    meta?: { reason?: string; errorCode?: number },
+  ): void {
+    this.emitEvent(threadId, "error", {
+      message,
+      ...(meta?.reason ? { reason: meta.reason } : {}),
+      ...(meta?.errorCode !== undefined ? { errorCode: meta.errorCode } : {}),
+    });
     const updated = this.store.updateThread(threadId, { status: "error", unread: true });
     if (updated) this.events.onThreadUpsert?.(updated);
   }

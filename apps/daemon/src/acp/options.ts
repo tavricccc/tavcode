@@ -28,9 +28,11 @@ export function sessionOptions(raw: Capabilities) {
       })
         .filter(item => typeof item?.value === "string" && item.value.length > 0),
     }));
-  const mode = config.find(o => o.category === "mode" || o.id === "mode");
-  const model = config.find((o) => o.category === "model" || o.id === "model");
-  const effort = config.find((o) => /thought_level|thinking|reasoning|effort/.test(o.category + " " + o.id));
+  const mode = config.find((o) => o.category === "mode") ?? config.find((o) => o.id === "mode");
+  const model = config.find((o) => o.category === "model") ?? config.find((o) => o.id === "model");
+  const effort =
+    config.find((o) => o.category === "thought_level") ??
+    config.find((o) => /thought_level|thinking|reasoning|effort/.test(o.id));
   const levels = effort?.options
     ?.map((o) => o.value)
     .filter((v): v is ThinkingLevel => ["low", "medium", "high", "xhigh", "max"].includes(v));
@@ -77,12 +79,16 @@ export async function configure(
     else {
       const selected = [options.model, options.mode, options.effort].find(o => o?.id === configId);
       if (selected) selected.currentValue = value;
+      if (selected && selected === options.model) options.current = value;
     }
   };
   if (id && id !== options.current && (id !== "default" || options.models.some((m) => m.id === id))) {
-    if (options.model) await set(options.model.id, id);
-    else await client.sessionSetModel(sessionId, id);
-    options.current = id;
+    if (options.model) {
+      await set(options.model.id, id);
+    } else if (options.legacyModels) {
+      await client.sessionSetModel(sessionId, id);
+      options.current = id;
+    }
   }
   if (
     options.effort &&

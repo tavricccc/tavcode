@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ProviderUsageSnapshot } from "@tavcode/shared";
+import { AcpRpcError } from "../src/acp/client.js";
 import {
-  detectAssistantTextRateLimit,
   detectRateLimit,
+  detectRateLimitFromError,
   hasRecoveredQuota,
   isQuotaExhaustedInUsage,
   parseResetTimeFromText,
@@ -103,43 +104,27 @@ test("resolveResumeAt aligns to next minute, detects recovered quota, and return
   assert.equal(resolveResumeAtFromUsage(recoveredSnapshots, "inst_codex", NOW), null);
 });
 
-test("detectAssistantTextRateLimit ignores normal replies mentioning quota/limit keywords", () => {
-  const healthySnapshots: ProviderUsageSnapshot[] = [
-    {
-      providerInstanceId: "inst_agy",
-      environmentId: "env_1",
-      environmentName: "PC",
-      providerInstanceName: "agy",
-      driver: "antigravity",
-      displayName: "Antigravity",
-      badge: "AG",
-      available: true,
-      windows: [{ kind: "session", label: "5h", usedPercent: 20, resetsAt: "2026-12-28T03:00:00.000Z" }],
-      checkedAt: new Date(NOW).toISOString(),
-    },
-  ];
+test("detectRateLimitFromError inspects structured ACP JSON-RPC error metadata and ignores protocol errors", () => {
+  const structured429 = new AcpRpcError(-32000, "Upstream failure", {
+    status: 429,
+    retryAfter: 180,
+    message: "Too many requests",
+  });
+  const hit = detectRateLimitFromError(structured429, "codex", NOW);
+  assert.equal(hit.isLimitReached, true);
+  assert.equal(hit.resumeAt, new Date(NOW + 180_000).toISOString());
 
-  // Normal Chinese/English reply discussing rate limits must not trigger
-  const normalReply = "統一自動送出卡片介面：無論是做到一半達上限，或額度已耗盡準備手動送出，都使用同一張卡片。";
-  assert.equal(
-    detectAssistantTextRateLimit(normalReply, "antigravity", healthySnapshots, "inst_agy", NOW).isLimitReached,
-    false,
-  );
+  const structuredReset = new AcpRpcError(-32000, "Quota reached", {
+    error: { code: "RESOURCE_EXHAUSTED", resetsAt: "2026-12-28T03:00:00Z" },
+  });
+  const hit2 = detectRateLimitFromError(structuredReset, "antigravity", NOW);
+  assert.equal(hit2.isLimitReached, true);
+  assert.equal(hit2.resumeAt, "2026-12-28T03:00:00.000Z");
 
-  // Short reply mentioning RESOURCE_EXHAUSTED with healthy quota and no reset time must not trigger
-  assert.equal(
-    detectAssistantTextRateLimit("已修復 RESOURCE_EXHAUSTED 判斷問題。", "antigravity", healthySnapshots, "inst_agy", NOW).isLimitReached,
-    false,
-  );
+  // Standard JSON-RPC protocol errors (-32601 Method Not Found, -32602 Invalid Params) must never trigger rate limits
+  const invalidParams = new AcpRpcError(-32602, "Invalid params: rate_limit_exceeded field missing");
+  assert.equal(detectRateLimitFromError(invalidParams, "claude", NOW).isLimitReached, false);
 
-  // Genuine short CLI rate-limit notice with reset time still triggers
-  const realClaude = detectAssistantTextRateLimit(
-    "You've hit your 5-hour limit · resets 3pm",
-    "claude",
-    healthySnapshots,
-    "inst_agy",
-    NOW,
-  );
-  assert.equal(realClaude.isLimitReached, true);
-  assert.ok(realClaude.resumeAt);
+  const methodNotFound = new AcpRpcError(-32601, "Method not found");
+  assert.equal(detectRateLimitFromError(methodNotFound, "claude", NOW).isLimitReached, false);
 });

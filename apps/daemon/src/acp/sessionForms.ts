@@ -1,38 +1,83 @@
 import { randomUUID } from "node:crypto";
-import type { FormField, FormReply } from "@tavcode/shared";
+import type { FormField, FormFieldValue, FormReply } from "@tavcode/shared";
 import type { AcpClient } from "./client.js";
 
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-// Only accept the text and single-choice schema used by Codex questions.
+// Parse standard ACP/MCP elicitation primitive schema (string, boolean, number, integer).
 function fieldsOf(schema: unknown): FormField[] | null {
   if (!record(schema) || schema.type !== "object" || !record(schema.properties)) return null;
+  const requiredList = Array.isArray(schema.required) ? schema.required : [];
   const fields: FormField[] = [];
   for (const [id, field] of Object.entries(schema.properties)) {
-    if (!record(field) || field.type !== "string" || field.format === "password") return null;
+    if (!record(field)) return null;
+    const type = field.type;
+    if (type !== "string" && type !== "boolean" && type !== "number" && type !== "integer") return null;
+    if (type === "string" && field.format === "password") return null;
     const meta = record(field._meta) ? field._meta.codex : undefined;
     if (record(meta) && meta.isSecret) return null;
+
     const options: FormField["options"] = [];
-    if (field.oneOf !== undefined) {
-      if (!Array.isArray(field.oneOf) || !field.oneOf.length) return null;
-      for (const option of field.oneOf) {
-        if (!record(option) || typeof option.const !== "string") return null;
-        options.push({ value: option.const, label: String(option.title ?? option.const),
-          description: typeof option.description === "string" ? option.description : undefined });
-      }
-    } else if (field.enum !== undefined) {
-      if (!Array.isArray(field.enum) || !field.enum.length) return null;
-      for (const value of field.enum) {
-        if (typeof value !== "string") return null;
-        options.push({ value, label: value });
+    if (type === "string") {
+      if (field.oneOf !== undefined) {
+        if (!Array.isArray(field.oneOf) || !field.oneOf.length) return null;
+        for (const option of field.oneOf) {
+          if (!record(option) || typeof option.const !== "string") return null;
+          options.push({
+            value: option.const,
+            label: String(option.title ?? option.const),
+            description: typeof option.description === "string" ? option.description : undefined,
+          });
+        }
+      } else if (field.enum !== undefined) {
+        if (!Array.isArray(field.enum) || !field.enum.length) return null;
+        const enumNames = Array.isArray(field.enumNames) ? field.enumNames : [];
+        for (let i = 0; i < field.enum.length; i++) {
+          const value = field.enum[i];
+          if (typeof value !== "string") return null;
+          const label = typeof enumNames[i] === "string" ? enumNames[i] : value;
+          options.push({ value, label });
+        }
       }
     }
-    fields.push({ id, title: record(meta) && meta.role === "user_note" ? "補充或自訂回答" : String(field.title ?? id),
-      required: Array.isArray(schema.required) && schema.required.includes(id), options });
+
+    const defaultValue =
+      (type === "string" && typeof field.default === "string") ||
+      (type === "boolean" && typeof field.default === "boolean") ||
+      ((type === "number" || type === "integer") && typeof field.default === "number" && Number.isFinite(field.default))
+        ? (field.default as FormFieldValue)
+        : undefined;
+
+    fields.push({
+      id,
+      type,
+      title: record(meta) && meta.role === "user_note" ? "補充或自訂回答" : String(field.title ?? id),
+      description: typeof field.description === "string" ? field.description : undefined,
+      required: requiredList.includes(id),
+      defaultValue,
+      minimum: typeof field.minimum === "number" ? field.minimum : undefined,
+      maximum: typeof field.maximum === "number" ? field.maximum : undefined,
+      options,
+    });
   }
   return fields.length ? fields : null;
+}
+
+function validFieldValue(field: FormField, value: unknown): boolean {
+  const type = field.type ?? "string";
+  if (type === "boolean") return typeof value === "boolean";
+  if (type === "number" || type === "integer") {
+    if (typeof value !== "number" || !Number.isFinite(value)) return false;
+    if (type === "integer" && !Number.isInteger(value)) return false;
+    if (field.minimum !== undefined && value < field.minimum) return false;
+    if (field.maximum !== undefined && value > field.maximum) return false;
+    return true;
+  }
+  if (typeof value !== "string" || !value.trim()) return false;
+  if (field.options.length && !field.options.some((o) => o.value === value)) return false;
+  return true;
 }
 
 export class SessionForms {
@@ -41,8 +86,9 @@ export class SessionForms {
   constructor(private client: AcpClient, sessionId: () => string,
     private emit: (kind: "form_request" | "form_resolved", payload: Record<string, unknown>) => void) {
     client.on("form_request", (rpcId: string | number, params: Record<string, unknown>) => {
+      const mode = params.mode === undefined ? "form" : params.mode;
       const fields = fieldsOf(params.requestedSchema);
-      if (!fields || params.mode !== "form" || !sessionId() || params.sessionId !== sessionId()) {
+      if (!fields || mode !== "form" || !sessionId() || (params.sessionId !== undefined && params.sessionId !== sessionId())) {
         client.respondForm(rpcId, { action: "cancel" });
         return;
       }
@@ -67,11 +113,9 @@ export class SessionForms {
           Object.keys(content).some(id => !form.fields.some(field => field.id === id))) return false;
       for (const field of form.fields) {
         if (!Object.hasOwn(content, field.id) && !field.required) continue;
-        const value = content[field.id];
-        if (typeof value !== "string" || !value.trim() ||
-            (field.options.length && !field.options.some(o => o.value === value))) return false;
+        if (!validFieldValue(field, content[field.id])) return false;
       }
-    } else if (action !== "cancel") return false;
+    } else if (action !== "decline" && action !== "cancel") return false;
     this.client.respondForm(form.rpcId, action === "accept" ? { action, content } : { action });
     this.resolve(reply.requestId, action);
     return true;
@@ -87,6 +131,7 @@ export class SessionForms {
 
   private resolve(requestId: string, action: string) {
     this.pending.delete(requestId);
-    this.emit("form_resolved", { requestId, status: action === "accept" ? "submitted" : "cancelled" });
+    const status = action === "accept" ? "submitted" : action === "decline" ? "declined" : "cancelled";
+    this.emit("form_resolved", { requestId, status });
   }
 }

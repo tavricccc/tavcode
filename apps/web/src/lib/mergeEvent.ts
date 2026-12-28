@@ -53,7 +53,12 @@ export function mergeEvent(nextList: ThreadEvent[], event: ThreadEvent): void {
       }
     }
     const call = nextList[index] ?? event;
-    const payload = { ...call.payload, ...event.payload };
+    // ACP tool_call_update omits or null-serializes unchanged optional fields; preserve existing values.
+    const payload: Record<string, unknown> = { ...call.payload };
+    for (const [key, value] of Object.entries(event.payload)) {
+      if (value !== undefined && value !== null) payload[key] = value;
+      else if (!(key in payload)) payload[key] = value;
+    }
     if (index >= 0) {
       const paths = toolImagePaths(event.payload);
       if (paths.size) payload._imageEvents = {

@@ -3,14 +3,66 @@ import { EventEmitter } from "node:events";
 import readline from "node:readline";
 import { killProcessTree, spawnCmdAware } from "../util/exec.js";
 
-export interface AcpMcpServerConfig {
+export interface AcpMcpServerStdio {
   name: string;
-  type?: "http" | "sse" | "stdio";
-  url?: string;
-  headers?: Array<{ name: string; value: string }>;
-  command?: string;
-  args?: string[];
-  env?: Array<{ name: string; value: string }>;
+  command: string;
+  args: string[];
+  env: Array<{ name: string; value: string }>;
+}
+
+export interface AcpMcpServerHttp {
+  type: "http" | "sse";
+  name: string;
+  url: string;
+  headers: Array<{ name: string; value: string }>;
+}
+
+export type AcpMcpServerConfig = AcpMcpServerStdio | AcpMcpServerHttp;
+
+export interface AcpAgentCapabilities {
+  loadSession?: boolean;
+  promptCapabilities?: {
+    image?: boolean;
+    audio?: boolean;
+    embeddedContext?: boolean;
+  };
+  mcpCapabilities?: {
+    http?: boolean;
+    sse?: boolean;
+  };
+  sessionCapabilities?: {
+    close?: Record<string, unknown> | boolean;
+  };
+}
+
+export class AcpRpcError extends Error {
+  readonly code: number;
+  readonly data?: unknown;
+
+  constructor(code: number, message: string, data?: unknown) {
+    const extra =
+      typeof data === "string"
+        ? data.trim()
+        : data && typeof data === "object"
+          ? extractErrorDataSummary(data as Record<string, unknown>)
+          : "";
+    super([message || `ACP error (${code})`, extra].filter(Boolean).join(" · "));
+    this.name = "AcpRpcError";
+    this.code = code;
+    this.data = data;
+  }
+}
+
+function extractErrorDataSummary(data: Record<string, unknown>): string {
+  for (const key of ["details", "message", "detail", "reason", "error"]) {
+    const val = data[key];
+    if (typeof val === "string" && val.trim()) return val.trim();
+    if (val && typeof val === "object") {
+      const nested = (val as Record<string, unknown>).message;
+      if (typeof nested === "string" && nested.trim()) return nested.trim();
+    }
+  }
+  return "";
 }
 
 export interface AcpPermissionRequest {
@@ -172,7 +224,14 @@ export class AcpClient extends EventEmitter {
     this.notify("session/cancel", { sessionId });
   }
 
-  respondForm(id: number | string, result: { action: "accept" | "cancel"; content?: Record<string, string> }) {
+  async sessionClose(sessionId: string): Promise<void> {
+    await this.request("session/close", { sessionId }, 5_000);
+  }
+
+  respondForm(
+    id: number | string,
+    result: { action: "accept" | "decline" | "cancel"; content?: Record<string, string | number | boolean> },
+  ) {
     this.writeJson({ jsonrpc: "2.0", id, result });
   }
 
@@ -260,11 +319,24 @@ export class AcpClient extends EventEmitter {
     }
 
     if (!msg || typeof msg !== "object" || Array.isArray(msg) || this.disposed) return;
-    const hasId = msg.id !== undefined && msg.id !== null;
+    const hasIdProp = Object.hasOwn(msg, "id") && msg.id !== undefined;
+    const hasValidId = hasIdProp && msg.id !== null;
     const hasMethod = typeof msg.method === "string";
 
+    // ACP rejects JSON-RPC requests with id: null (-32600 Invalid Request).
+    if (hasIdProp && msg.id === null && hasMethod) {
+      if (this.isRunning) {
+        this.writeJson({
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32600, message: "Invalid Request: id must not be null" },
+        });
+      }
+      return;
+    }
+
     // Server -> Client response
-    if (hasId && !hasMethod) {
+    if (hasValidId && !hasMethod) {
       const id = msg.id as number | string;
       const pending = this.pending.get(id);
       if (!pending) return;
@@ -272,16 +344,8 @@ export class AcpClient extends EventEmitter {
       clearTimeout(pending.timer);
       if (msg.error && typeof msg.error === "object") {
         const errObj = msg.error as { message?: string; code?: number; data?: unknown };
-        pending.reject(
-          new Error(
-            [
-              errObj.message || `ACP error (${errObj.code ?? -1})`,
-              typeof errObj.data === "string" ? errObj.data : "",
-            ]
-              .filter(Boolean)
-              .join(" · "),
-          ),
-        );
+        const code = typeof errObj.code === "number" ? errObj.code : -1;
+        pending.reject(new AcpRpcError(code, errObj.message || `ACP error (${code})`, errObj.data));
       } else {
         pending.resolve(msg.result);
       }
@@ -289,7 +353,7 @@ export class AcpClient extends EventEmitter {
     }
 
     // Server -> Client notification
-    if (!hasId && hasMethod) {
+    if (!hasIdProp && hasMethod) {
       if (msg.method === "$/cancel_request") {
         this.emit("form_cancel", (msg.params as { requestId?: unknown })?.requestId);
       }
@@ -300,7 +364,7 @@ export class AcpClient extends EventEmitter {
     }
 
     // Server -> Client request
-    if (hasId && hasMethod) {
+    if (hasValidId && hasMethod) {
       const rpcId = msg.id as number | string;
       const params = (msg.params as Record<string, unknown>) ?? {};
       if (msg.method === "elicitation/create") {

@@ -306,13 +306,19 @@ export interface SecretSubmissionInput {
 export interface FormField {
   id: string;
   title: string;
+  description?: string;
+  type?: "string" | "boolean" | "number" | "integer";
   required: boolean;
+  defaultValue?: string | number | boolean;
+  minimum?: number;
+  maximum?: number;
   options: { value: string; label: string; description?: string }[];
 }
+export type FormFieldValue = string | number | boolean;
 export interface FormReply {
   requestId: string;
-  action: "accept" | "cancel";
-  content?: Record<string, string>;
+  action: "accept" | "decline" | "cancel";
+  content?: Record<string, FormFieldValue>;
 }
 
 export type UpdateState = {

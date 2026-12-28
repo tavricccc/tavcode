@@ -62,14 +62,40 @@ const ApprovalCard: React.FC<{ threadId: string; event: ThreadEvent }> = ({ thre
   const description = String(p.description ?? p.command ?? JSON.stringify(tool?.rawInput, null, 2) ?? "");
   const resolved = Boolean(p.resolved);
   const decision = p.decision ? String(p.decision) : null;
+  const acpOptions = Array.isArray(p.options)
+    ? (p.options as Array<{ optionId?: string; kind?: string; name?: string }>).filter(
+        (o) => o && typeof o.optionId === "string",
+      )
+    : [];
 
-  const decide = async (choice: "approve" | "approve_always" | "deny") => {
+  const decide = async (choice: "approve" | "approve_always" | "deny" | "deny_always", optionId?: string) => {
     setBusy(true);
     try {
-      await appActions.approveTool(threadId, requestId, choice);
+      await appActions.approveTool(threadId, requestId, choice, optionId);
     } finally {
       setBusy(false);
     }
+  };
+
+  const optionAction = (kind?: string): "approve" | "approve_always" | "deny" | "deny_always" => {
+    if (kind === "allow_always") return "approve_always";
+    if (kind === "reject_always") return "deny_always";
+    if (kind === "reject_once" || kind === "reject" || kind === "deny") return "deny";
+    return "approve";
+  };
+
+  const optionLabel = (opt: { kind?: string; name?: string }): string => {
+    if (opt.name?.trim()) return opt.name.trim();
+    if (opt.kind === "allow_always") return "總是允許";
+    if (opt.kind === "reject_always") return "總是拒絕";
+    if (opt.kind === "reject_once") return "拒絕";
+    return "允許一次";
+  };
+
+  const optionBtnClass = (kind?: string): string => {
+    if (kind === "allow_once" || kind === "allow") return "md-btn md-btn-sm md-btn-filled";
+    if (kind === "allow_always") return "md-btn md-btn-sm md-btn-tonal";
+    return "md-btn md-btn-sm md-btn-danger";
   };
 
   return (
@@ -87,9 +113,18 @@ const ApprovalCard: React.FC<{ threadId: string; event: ThreadEvent }> = ({ thre
           <span className="truncate">{title}</span>
         </div>
         {resolved && (
-          <span className="thread-state" data-tone={decision === "deny" ? "error" : "success"}>
-            {decision === "deny" ? <X /> : <Check />}
-            {decision === "deny" ? "已拒絕" : decision === "approve_always" ? "已永遠允許" : "已允許"}
+          <span
+            className="thread-state"
+            data-tone={decision === "deny" || decision === "deny_always" ? "error" : "success"}
+          >
+            {decision === "deny" || decision === "deny_always" ? <X /> : <Check />}
+            {decision === "deny_always"
+              ? "已永遠拒絕"
+              : decision === "deny"
+                ? "已拒絕"
+                : decision === "approve_always"
+                  ? "已永遠允許"
+                  : "已允許"}
           </span>
         )}
       </div>
@@ -108,36 +143,41 @@ const ApprovalCard: React.FC<{ threadId: string; event: ThreadEvent }> = ({ thre
 
       {!resolved && (
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          {(!Array.isArray(p.options) || p.options.some(o => ["allow_once", "allow"].includes(o?.kind))) && (
-          <button
-            type="button"
-            data-slot="button"
-            disabled={busy}
-            onClick={() => void decide("approve")}
-            className="md-btn md-btn-sm md-btn-filled"
-          >
-            允許一次
-          </button>
+          {acpOptions.length > 0 ? (
+            acpOptions.map((opt) => (
+              <button
+                key={opt.optionId}
+                type="button"
+                data-slot="button"
+                disabled={busy}
+                onClick={() => void decide(optionAction(opt.kind), opt.optionId)}
+                className={optionBtnClass(opt.kind)}
+              >
+                {optionLabel(opt)}
+              </button>
+            ))
+          ) : (
+            <>
+              <button
+                type="button"
+                data-slot="button"
+                disabled={busy}
+                onClick={() => void decide("approve")}
+                className="md-btn md-btn-sm md-btn-filled"
+              >
+                允許一次
+              </button>
+              <button
+                type="button"
+                data-slot="button"
+                disabled={busy}
+                onClick={() => void decide("deny")}
+                className="md-btn md-btn-sm md-btn-danger"
+              >
+                拒絕
+              </button>
+            </>
           )}
-          {Array.isArray(p.options) && p.options.some((o) => o?.kind === "allow_always") && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void decide("approve_always")}
-              className="md-btn md-btn-sm md-btn-tonal"
-            >
-              總是允許
-            </button>
-          )}
-          <button
-            type="button"
-            data-slot="button"
-            disabled={busy}
-            onClick={() => void decide("deny")}
-            className="md-btn md-btn-sm md-btn-danger"
-          >
-            拒絕
-          </button>
         </div>
       )}
     </div>
@@ -482,9 +522,37 @@ function shortenPath(raw: string): string {
 
 import { editPaths } from "../lib/editPaths";
 
+function formatToolCallContent(content: unknown): string {
+  if (!Array.isArray(content) || !content.length) return "";
+  const parts: string[] = [];
+  for (const item of content) {
+    if (!item || typeof item !== "object") continue;
+    const entry = item as Record<string, unknown>;
+    if (entry.type === "content" && entry.content && typeof entry.content === "object") {
+      const block = entry.content as Record<string, unknown>;
+      if (typeof block.text === "string") parts.push(block.text);
+      else if (block.type === "resource_link" && typeof block.uri === "string") {
+        parts.push(String(block.name || block.uri));
+      } else if (block.type === "resource" && block.resource && typeof block.resource === "object") {
+        const res = block.resource as { text?: unknown; uri?: unknown };
+        if (typeof res.text === "string") parts.push(res.text);
+        else if (typeof res.uri === "string") parts.push(res.uri);
+      }
+    } else if (entry.type === "diff" && typeof entry.path === "string") {
+      const header = `--- ${entry.path}`;
+      const newText = typeof entry.newText === "string" ? entry.newText : "";
+      parts.push(newText ? `${header}\n${newText}` : header);
+    } else if (entry.type === "terminal" && typeof entry.terminalId === "string") {
+      parts.push(`[terminal ${entry.terminalId}]`);
+    }
+  }
+  return parts.join("\n").trim();
+}
+
 function extractToolMeta(p: Record<string, unknown>, details = false) {
   const rawName = String(p.title || p.name || p.toolName || "執行工具");
-  const kindStr = String(p.kind ?? p.toolName ?? p.name ?? rawName).toLowerCase();
+  const acpKind = typeof p.kind === "string" ? p.kind.toLowerCase() : "";
+  const fallbackKindStr = String(p.toolName ?? p.name ?? rawName).toLowerCase();
   const input = (p.rawInput && typeof p.rawInput === "object" ? p.rawInput : null) as Record<
     string,
     unknown
@@ -497,22 +565,33 @@ function extractToolMeta(p: Record<string, unknown>, details = false) {
         : typeof p.command === "string"
           ? p.command
           : "";
+  const firstLocation = Array.isArray(p.locations)
+    ? (p.locations.find((l) => l && typeof l.path === "string") as { path: string } | undefined)?.path
+    : undefined;
   const filePath =
-    typeof input?.Path === "string"
+    firstLocation ||
+    (typeof input?.Path === "string"
       ? input.Path
       : typeof input?.path === "string"
         ? input.path
         : typeof input?.file_path === "string"
           ? input.file_path
-          : "";
+          : "");
 
+  // Prefer standard ACP ToolCallKind before any heuristic fallback.
   let category: "read" | "edit" | "command" | "search" | "other" = "other";
   const paths = editPaths(p);
-  if (paths.length) category = "edit";
-  else if (cmd || /run_command|bash|shell|terminal|exec|command/.test(kindStr)) category = "command";
-  else if (/edit|write|patch|create_file|replace|update_file/.test(kindStr)) category = "edit";
-  else if (/read|view|open|cat/.test(kindStr)) category = "read";
-  else if (/search|grep|find|glob|list/.test(kindStr)) category = "search";
+  if (acpKind === "edit" || acpKind === "delete" || acpKind === "move") category = "edit";
+  else if (acpKind === "execute") category = "command";
+  else if (acpKind === "read") category = "read";
+  else if (acpKind === "search") category = "search";
+  else if (paths.length) category = "edit";
+  else if (!acpKind || acpKind === "other") {
+    if (cmd || /run_command|bash|shell|terminal|exec|command/.test(fallbackKindStr)) category = "command";
+    else if (/edit|write|patch|create_file|replace|update_file/.test(fallbackKindStr)) category = "edit";
+    else if (/read|view|open|cat/.test(fallbackKindStr)) category = "read";
+    else if (/search|grep|find|glob|list/.test(fallbackKindStr)) category = "search";
+  }
 
   let label = rawName;
   if (category === "command" && cmd) {
@@ -523,14 +602,15 @@ function extractToolMeta(p: Record<string, unknown>, details = false) {
     label = shortenPath(filePath);
   }
 
-  const rawOutput = p.terminalOutput || (p.rawOutput ?? p.content ?? p.result ?? p.output);
+  const acpContent = Array.isArray(p.content) && p.content.length ? p.content : null;
+  const rawOutput = p.terminalOutput || (acpContent ?? p.rawOutput ?? p.result ?? p.output);
   const hasInput = input && Object.keys(input).length > 0;
   const hasDetails = Boolean(cmd || rawOutput != null || hasInput);
   let outputText = "";
   if (details && rawOutput != null) {
     if (typeof rawOutput === "string") outputText = rawOutput;
-    else if (Array.isArray(rawOutput) && rawOutput.every(item => typeof item?.content?.text === "string")) {
-      outputText = rawOutput.map(item => item.content.text).join("\n");
+    else if (rawOutput === acpContent) {
+      outputText = formatToolCallContent(acpContent) || JSON.stringify(acpContent, null, 2);
     } else outputText = JSON.stringify(rawOutput, null, 2);
   }
   const inputText = details && !cmd && hasInput ? JSON.stringify(input, null, 2) : "";
@@ -950,10 +1030,17 @@ const Message = React.memo(function Message({
         return <div className="turn-notice"><RefreshCw size={14} />{text}</div>;
       }
       const turnLimit = p.reason === "max_tokens" || p.reason === "max_turn_requests";
-      const limit = turnLimit || p.reason === "limit_reached" ||
-        /limit[_ ](?:reached|exceeded)|(?:rate|usage)[_ ]limit|quota exceeded|resource_exhausted|已達.{0,8}上限/i.test(text);
-      if (limit || e.kind === "error") {
-        const title = turnLimit ? "本回合已達上限" : limit ? "已達使用上限" : "執行失敗";
+      const refusal = p.reason === "refusal";
+      const rateLimit = p.reason === "rate_limit" || p.reason === "limit_reached";
+      const limit = turnLimit || rateLimit;
+      if (limit || refusal || e.kind === "error") {
+        const title = turnLimit
+          ? "本回合已達上限"
+          : rateLimit
+            ? "已達使用上限"
+            : refusal
+              ? "模型拒絕回應"
+              : "執行失敗";
         const detail = turnLimit
           ? (p.reason === "max_tokens" ? "輸出長度已達上限" : "本回合請求次數已達上限")
           : text;

@@ -1385,11 +1385,16 @@ export const appActions = {
     }
   },
 
-  async approveTool(threadId: string, requestId: string, decision: "approve" | "approve_always" | "deny") {
+  async approveTool(
+    threadId: string,
+    requestId: string,
+    decision: "approve" | "approve_always" | "deny" | "deny_always",
+    optionId?: string,
+  ) {
     const thread = state.threads.find((t) => t.id === threadId);
     const baseUrl = getPeerBaseUrl(thread?.environmentId);
     try {
-      await api.approveTool(threadId, { requestId, decision }, baseUrl);
+      await api.approveTool(threadId, { requestId, decision, ...(optionId ? { optionId } : {}) }, baseUrl);
     } catch (err) {
       pushToast(err instanceof Error ? err.message : "回應核准失敗", "error");
     }

@@ -83,7 +83,8 @@ export interface UpdateInstanceInput {
 
 export interface ApprovalDecisionInput {
   requestId: string;
-  decision: "approve" | "approve_always" | "deny";
+  decision: "approve" | "approve_always" | "deny" | "deny_always";
+  optionId?: string;
 }
 
 export interface PairingBundle {

@@ -19,50 +19,34 @@ function positiveInt(value: unknown): number | undefined {
   return tokenCount(value) || undefined;
 }
 
-function extractFromObject(obj: Record<string, unknown>): ContextUsagePatch {
-  const used =
-    tokenCount(obj.used) ??
-    tokenCount(obj.contextUsed) ??
-    tokenCount(obj.context_used) ??
-    tokenCount(obj.contextTokens) ??
-    tokenCount(obj.context_tokens);
-
-  const max =
-    positiveInt(obj.size) ??
-    positiveInt(obj.contextMax) ??
-    positiveInt(obj.context_max) ??
-    positiveInt(obj.contextWindow) ??
-    positiveInt(obj.context_window) ??
-    positiveInt(obj.maxContextTokens) ??
-    positiveInt(obj.max_context_tokens);
-
-  return { used, max };
+function extractUsagePair(obj: Record<string, unknown>): ContextUsagePatch {
+  return {
+    used: tokenCount(obj.used),
+    max: positiveInt(obj.size) ?? positiveInt(obj.contextWindow),
+  };
 }
 
 /**
- * Extracts context window usage (`used` tokens and `max` context window size)
- * from ACP `usage_update`, `context_update`, `session/prompt` response,
- * `session/new` / `session/load` responses, or nested `usage` / `_meta` objects.
+ * Extracts context window occupancy (`used` tokens and `size` window capacity)
+ * from ACP `usage_update` notifications (`{ used, size }`) and optional
+ * `context` / `_meta.contextWindow` fields on session responses.
+ * Per-turn token counters (`inputTokens`, `totalTokens`, etc.) are intentionally ignored.
  */
 export function extractContextUsage(payload: unknown): ContextUsagePatch | null {
   const root = asRecord(payload);
   if (!root) return null;
 
   const sources: Record<string, unknown>[] = [root];
-  for (const key of ["usage", "context", "contextWindow", "_meta", "meta", "tokenUsage", "token_usage"]) {
+  for (const key of ["context", "_meta"]) {
     const child = asRecord(root[key]);
-    if (child) {
-      sources.push(child);
-      const grandUsage = asRecord(child.usage);
-      if (grandUsage) sources.push(grandUsage);
-    }
+    if (child) sources.push(child);
   }
 
   let used: number | undefined;
   let max: number | undefined;
 
   for (const src of sources) {
-    const found = extractFromObject(src);
+    const found = extractUsagePair(src);
     if (used === undefined && found.used !== undefined) used = found.used;
     if (max === undefined && found.max !== undefined) max = found.max;
   }

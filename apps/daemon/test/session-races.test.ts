@@ -209,3 +209,179 @@ test("native async form survives prompt completion and replies once on the origi
   await until(() => events().some(e => e.payload.text === "confirmed"));
   assert.equal(events().filter(e => e.kind === "form_resolved").length, 1);
 });
+
+test("ACP standard capabilities: attachments, mcpServers, refusal, structured 429, session/close, and config sync", async t => {
+  const { daemon, sessions, id, events, status } = await fixture(t);
+  daemon.store.upsertCustomMcpServer({ name: "local-stdio", type: "stdio", command: "node", args: ["server.js"] });
+  daemon.store.upsertCustomMcpServer({ name: "blocked-sse", type: "sse", url: "http://127.0.0.1:9999/sse" });
+  const capturedPath = join(daemon.paths.appDataDir, "acp-capture.json");
+  const acpFixture = {
+    command: process.execPath,
+    args: ["-e", `
+      const fs = require("node:fs");
+      const cap = { mcpServers: null, prompts: [], closed: false, permissionOutcome: null, formAction: null };
+      const save = () => fs.writeFileSync(${JSON.stringify(capturedPath)}, JSON.stringify(cap));
+      const send = msg => console.log(JSON.stringify({ jsonrpc: "2.0", ...msg }));
+      const reply = (id, result) => send({ id, result });
+      let permPromptId;
+      require("node:readline").createInterface({input:process.stdin}).on("line", line => {
+        const { id, method, params, result } = JSON.parse(line);
+        if (method === "initialize") {
+          return reply(id, {
+            protocolVersion: 1,
+            agentCapabilities: {
+              loadSession: true,
+              promptCapabilities: { image: false, audio: false, embeddedContext: true },
+              mcpCapabilities: { http: true, sse: false },
+              sessionCapabilities: { close: {} },
+            },
+          });
+        }
+        if (method === "session/new") {
+          cap.mcpServers = params.mcpServers;
+          save();
+          send({ method: "session/update", params: { sessionId: "s", update: {
+            sessionUpdate: "available_commands_update",
+            availableCommands: [{ name: "review", description: "Review" }],
+          }}});
+          return reply(id, { sessionId: "s" });
+        }
+        if (method === "session/close") {
+          cap.closed = true;
+          save();
+          return reply(id, {});
+        }
+        if (method === "session/prompt") {
+          cap.prompts.push(params.prompt);
+          save();
+          const text = params.prompt[0].text.split("\\n").pop();
+          if (text === "refuse") return reply(id, { stopReason: "refusal" });
+          if (text === "limit-text") {
+            send({ method: "session/update", params: { sessionId: "s", update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "You've hit your 5-hour limit · resets 3pm" },
+            }}});
+            return reply(id, { stopReason: "end_turn" });
+          }
+          if (text === "rpc-429") {
+            return send({ id, error: { code: -32000, message: "Rate limited", data: { status: 429, retryAfter: 120 } } });
+          }
+          if (text === "config-sync") {
+            send({ method: "session/update", params: { sessionId: "s", update: {
+              sessionUpdate: "config_option_update",
+              configOptions: [
+                { id: "model", category: "model", currentValue: "switched-model", options: [{ value: "switched-model", name: "Switched" }] },
+                { id: "effort", category: "thought_level", currentValue: "high", options: [{ value: "high", name: "High" }] },
+              ],
+            }}});
+            return reply(id, { stopReason: "end_turn" });
+          }
+          if (text === "perm-reject-always") {
+            permPromptId = id;
+            send({ id: 91, method: "session/request_permission", params: {
+              sessionId: "s",
+              options: [
+                { optionId: "opt_allow", kind: "allow_once", name: "Allow" },
+                { optionId: "opt_deny_forever", kind: "reject_always", name: "Never allow" },
+              ],
+            }});
+            return;
+          }
+          if (text === "bool-form") {
+            send({ id: "f-bool", method: "elicitation/create", params: {
+              sessionId: "s",
+              _meta: { codex: { delivery: "async" } },
+              requestedSchema: { type: "object", properties: { confirm: { type: "boolean", title: "Confirm?" } }, required: ["confirm"] },
+            }});
+            return reply(id, { stopReason: "end_turn" });
+          }
+          return reply(id, { stopReason: "end_turn" });
+        }
+        if (!method && result) {
+          if (id === 91) {
+            cap.permissionOutcome = result.outcome;
+            save();
+            reply(permPromptId, { stopReason: "end_turn" });
+          }
+          if (id === "f-bool") {
+            cap.formAction = result.action;
+            save();
+          }
+          return;
+        }
+        if (id != null) reply(id, {});
+      });`],
+  };
+  daemon.runtimes.resolveExecutable = async () => acpFixture;
+
+  // 1. Attachments use standard ACP resource (text) & resource_link (image when promptCapabilities.image=false)
+  const notePath = join(daemon.paths.appDataDir, "note.txt");
+  const { writeFileSync, readFileSync } = await import("node:fs");
+  writeFileSync(notePath, "hello acp", "utf8");
+  await sessions.sendMessage(id, {
+    content: "attachments",
+    attachments: [
+      { name: "note.txt", mimeType: "text/plain", path: notePath },
+      { name: "pic.png", mimeType: "image/png", dataUrl: "data:image/png;base64,iVBORw0KGgo=" },
+    ],
+  });
+  await until(() => status() === "idle");
+
+  // 2. Normal end_turn reply mentioning rate limit text must NEVER schedule auto-resume
+  await sessions.sendMessage(id, { content: "limit-text" });
+  await until(() => status() === "idle" && events().some(e => e.kind === "assistant_message" && String(e.payload.content).includes("5-hour limit")));
+  assert.equal(daemon.store.getThread(id)?.autoResume ?? null, null);
+
+  // 3. Standard ACP stopReason "refusal" emits structured system_notice
+  await sessions.sendMessage(id, { content: "refuse" });
+  await until(() => status() === "idle" && events().some(e => e.kind === "system_notice" && e.payload.reason === "refusal"));
+
+  // 4. Mid-session config_option_update syncs model & thinkingLevel to thread
+  await sessions.sendMessage(id, { content: "config-sync" });
+  await until(() => status() === "idle" && daemon.store.getThread(id)?.model === "switched-model");
+  assert.equal(daemon.store.getThread(id)?.thinkingLevel, "high");
+
+  // 5. Permission optionId selection supports reject_always
+  await sessions.sendMessage(id, { content: "perm-reject-always" });
+  await until(() => events().some(e => e.kind === "approval_request"));
+  const permReqId = String(events().find(e => e.kind === "approval_request")!.payload.requestId);
+  assert.equal(sessions.approve(id, { requestId: permReqId, decision: "deny_always", optionId: "opt_deny_forever" }), true);
+  await until(() => status() === "idle");
+
+  // 6. Standard ACP boolean elicitation + decline action
+  await sessions.sendMessage(id, { content: "bool-form" });
+  await until(() => status() === "idle" && events().some(e => e.kind === "form_request"));
+  const formReqId = String(events().find(e => e.kind === "form_request")!.payload.requestId);
+  assert.equal(sessions.answerForm(id, { requestId: formReqId, action: "decline" }), true);
+
+  // 7. Auto-compact skips sending /compact when agent advertised availableCommands without compact
+  daemon.store.updateThread(id, { contextUsed: 80_000, contextMax: 200_000 });
+  const compacted = await sessions.checkAutoCompact(Date.now() + 120 * 60_000);
+  assert.deepEqual(compacted, []);
+
+  // 8. Structured ACP JSON-RPC 429 error sets reason: "rate_limit" and schedules auto-resume
+  await sessions.sendMessage(id, { content: "rpc-429" });
+  await until(() => status() === "error");
+  const errEvent = events().find(e => e.kind === "error");
+  assert.equal(errEvent?.payload.reason, "rate_limit");
+  assert.equal(errEvent?.payload.errorCode, -32000);
+  assert.ok(daemon.store.getThread(id)?.autoResume?.resumeAt);
+
+  // 9. Stopping invokes ACP session/close when supported
+  await sessions.stopSession(id);
+  const captured = JSON.parse(readFileSync(capturedPath, "utf8"));
+  assert.equal(captured.closed, true);
+  assert.deepEqual(captured.permissionOutcome, { outcome: "selected", optionId: "opt_deny_forever" });
+  assert.equal(captured.formAction, "decline");
+  // MCP servers follow ACP McpServerStdio (no type, args/env arrays) and skip unsupported sse
+  const stdio = captured.mcpServers.find((s: Record<string, unknown>) => s.name === "local-stdio");
+  assert.equal("type" in stdio, false);
+  assert.deepEqual(stdio.args, ["server.js"]);
+  assert.deepEqual(stdio.env, []);
+  assert.equal(captured.mcpServers.some((s: Record<string, unknown>) => s.name === "blocked-sse"), false);
+  // First prompt blocks: text, embedded resource, and resource_link fallback for image
+  assert.equal(captured.prompts[0][1].type, "resource");
+  assert.equal(captured.prompts[0][1].resource.text, "hello acp");
+  assert.equal(captured.prompts[0][2].type, "resource_link");
+  assert.equal(captured.prompts[0][2].mimeType, "image/png");
+});

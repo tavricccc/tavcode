@@ -1,4 +1,5 @@
 import type { DriverKind, ProviderUsageSnapshot } from "@tavcode/shared";
+import { AcpRpcError } from "./client.js";
 
 export interface RateLimitDetection {
   isLimitReached: boolean;
@@ -29,15 +30,6 @@ const LIMIT_PATTERNS = [
   /\bresets? (?:at|in) \d/i,
   /已達(?:使用|額度|速率)?上限/,
   /額度已(?:耗盡|用完)/,
-];
-
-const ASSISTANT_TEXT_LIMIT_PATTERNS = [
-  /\byou['’]?ve hit your (?:usage |session |weekly |5-hour )?limit\b/i,
-  /\bRESOURCE_EXHAUSTED\b/,
-  /\brate[\s_-]?limit(?:_error|_exceeded|\s+reached|\s+exceeded)\b/i,
-  /\busage[\s_-]?limit\s+(?:reached|exceeded)\b/i,
-  /\bquota[\s_-]?(?:exceeded|exhausted)\b/i,
-  /\bHTTP\s*429\b|\bstatus(?:\s*code)?[:\s]+429\b|\btoo many requests\b/i,
 ];
 
 /** Always schedule at the start of the next minute after reset (e.g. 01:16:00 or 01:16:23 -> 01:17:00). */
@@ -124,45 +116,107 @@ export function detectRateLimit(
   };
 }
 
-/**
- * Conservative fallback for CLIs (e.g. Claude Code / Codex) that print a short rate-limit notice
- * as plain assistant output and exit with `end_turn` instead of throwing an error.
- * Normal conversational replies mentioning "rate limit" or "額度已耗盡" must never match.
- */
-export function detectAssistantTextRateLimit(
-  text: string,
-  _driver: DriverKind | undefined,
-  snapshots: ProviderUsageSnapshot[],
-  providerInstanceId: string,
-  nowMs = Date.now(),
-): RateLimitDetection {
-  const cleaned = text.trim();
-  if (!cleaned || cleaned.length > 300) {
-    return { isLimitReached: false, resumeAt: null, detail: "" };
+function asObj(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function parseTimestampValue(value: unknown, nowMs: number): string | null {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    const ms = value > 1e12 ? value : value > 1e9 ? value * 1000 : NaN;
+    if (Number.isFinite(ms) && ms > nowMs) return new Date(ms).toISOString();
   }
-  const nonEmptyLines = cleaned.split(/\r?\n/).filter((l) => l.trim());
-  if (nonEmptyLines.length > 4) {
-    return { isLimitReached: false, resumeAt: null, detail: "" };
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed) && parsed > nowMs) return new Date(parsed).toISOString();
   }
-  if (/```|^\s*#{1,6}\s|^\s*[-*]\s/m.test(cleaned)) {
-    return { isLimitReached: false, resumeAt: null, detail: "" };
+  return null;
+}
+
+function parseRetryAfterValue(value: unknown, nowMs: number): string | null {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 5 && value <= 14 * 86_400) {
+    return new Date(nowMs + value * 1000).toISOString();
   }
-  if (EXCLUDE_PATTERNS.some((re) => re.test(cleaned))) {
-    return { isLimitReached: false, resumeAt: null, detail: "" };
+  if (typeof value === "string" && /^\d+(?:\.\d+)?$/.test(value.trim())) {
+    const sec = Number(value.trim());
+    if (sec >= 5 && sec <= 14 * 86_400) return new Date(nowMs + sec * 1000).toISOString();
   }
-  if (!ASSISTANT_TEXT_LIMIT_PATTERNS.some((re) => re.test(cleaned))) {
-    return { isLimitReached: false, resumeAt: null, detail: "" };
+  return null;
+}
+
+function inspectStructuredErrorData(
+  data: unknown,
+  fallbackMessage: string,
+  nowMs: number,
+): RateLimitDetection | null {
+  const root = asObj(data);
+  if (!root) return null;
+  const nested = asObj(root.error);
+  const sources = nested ? [root, nested] : [root];
+
+  let isRateLimit = false;
+  let resumeAt: string | null = null;
+  let detail = "";
+
+  for (const src of sources) {
+    const status = src.status ?? src.statusCode ?? src.httpStatus;
+    if (status === 429 || status === "429") isRateLimit = true;
+
+    const codeStr = String(src.code ?? src.type ?? src.reason ?? src.errorCode ?? "").toLowerCase();
+    if (
+      /rate[_-]?limit|usage[_-]?limit|quota[_-]?(?:exceeded|exhausted)|resource[_-]?exhausted|too[_-]?many[_-]?requests|overloaded/.test(
+        codeStr,
+      )
+    ) {
+      isRateLimit = true;
+    }
+
+    if (!resumeAt) {
+      for (const key of ["resetsAt", "resetAt", "resets_at", "reset_at", "resetTime", "reset_time"]) {
+        resumeAt = parseTimestampValue(src[key], nowMs);
+        if (resumeAt) break;
+      }
+    }
+    if (!resumeAt) {
+      for (const key of ["retryAfter", "retry_after", "retryAfterSeconds", "retry_after_seconds"]) {
+        resumeAt = parseRetryAfterValue(src[key], nowMs);
+        if (resumeAt) break;
+      }
+    }
+    if (!detail && typeof src.message === "string" && src.message.trim()) {
+      detail = src.message.trim().slice(0, 160);
+    }
   }
-  const resumeAt = parseResetTimeFromText(cleaned, nowMs);
-  const usageExhausted = Boolean(resolveResumeAtFromUsage(snapshots, providerInstanceId, nowMs));
-  if (!resumeAt && !usageExhausted) {
-    return { isLimitReached: false, resumeAt: null, detail: "" };
-  }
+
+  if (!isRateLimit) return null;
+  const firstLine = (detail || fallbackMessage).split(/\r?\n/).find((l) => l.trim())?.trim() ?? "";
   return {
     isLimitReached: true,
-    resumeAt,
-    detail: nonEmptyLines[0].trim().slice(0, 160),
+    resumeAt: resumeAt ?? parseResetTimeFromText(detail || fallbackMessage, nowMs),
+    detail: firstLine.slice(0, 160),
   };
+}
+
+/**
+ * Classifies an ACP `session/prompt` error (never assistant output) for rate/quota limits.
+ * Inspects structured ACP JSON-RPC error `data` first, falling back to error message inspection.
+ */
+export function detectRateLimitFromError(
+  err: unknown,
+  driver?: DriverKind,
+  nowMs = Date.now(),
+): RateLimitDetection {
+  const message = err instanceof Error ? err.message : String(err ?? "");
+  if (err instanceof AcpRpcError) {
+    // Standard JSON-RPC auth/params/method errors are never rate limits.
+    if (err.code === -32600 || err.code === -32601 || err.code === -32602 || err.code === -32700) {
+      return { isLimitReached: false, resumeAt: null, detail: "" };
+    }
+    const structured = inspectStructuredErrorData(err.data, message, nowMs);
+    if (structured) return structured;
+  }
+  return detectRateLimit(message, driver, nowMs);
 }
 
 export function resolveResumeAtFromUsage(

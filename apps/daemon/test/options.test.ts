@@ -132,3 +132,12 @@ it("flattens grouped ACP catalogs and uses the returned mode and effort options"
     ["session/set_config_option", "access", "workspace-write"],
   ]);
 });
+
+it("does not call legacy session/set_model when agent advertises no model catalog", async () => {
+  const options = sessionOptions({});
+  const calls: unknown[] = [];
+  const client = new AcpClient({ command: "unused", cwd: "." });
+  client.request = async (method, params) => { calls.push([method, params]); };
+  await configure(client, "s", options, "some-model", "high", "auto");
+  assert.deepEqual(calls, []);
+});
