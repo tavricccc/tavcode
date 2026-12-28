@@ -12,6 +12,7 @@ export function eventImages(event: ThreadEvent) {
   const result: ConversationFile[] = [];
   const tool = kind === "tool_call" || kind === "tool_update";
   const paths = tool ? [...toolImagePaths(payload)] : [];
+  const seen = new Set<string>();
   function collect(value: unknown, depth = 0) {
     if (!value || typeof value !== "object" || depth > 6) return;
     const item = value as Record<string, unknown>;
@@ -19,13 +20,15 @@ export function eventImages(event: ThreadEvent) {
     const src = typeof item.dataUrl === "string" ? item.dataUrl :
       typeof item.data === "string" && mime.startsWith("image/") ? "data:" + mime + ";base64," + item.data : "";
     if (/^data:image\//i.test(src)) {
+      if (seen.has(src)) return;
+      seen.add(src);
       const path = paths[result.length] || String(item.name || "image-" + (result.length + 1) + "." + (src.split(";",1)[0].slice(11).split("+")[0] || "png"));
       result.push({ threadId, eventId, path, src, named: Boolean(paths[result.length]) });
     } else for (const child of Object.values(item)) collect(child, depth + 1);
   }
   if (tool) {
     collect(payload.content);
-    if (!result.length) collect(payload.rawOutput);
+    collect(payload.rawOutput);
     for (const path of paths.slice(result.length)) {
       const source = (payload._imageEvents as Record<string,string> | undefined)?.[path];
       result.push({ threadId, eventId: source || eventId, path });
@@ -53,6 +56,24 @@ export function eventImages(event: ThreadEvent) {
   return result;
 }
 
+function addImage(images: Map<string, ConversationFile>, image: ConversationFile) {
+  const key = image.src && !image.named ? image.src : image.path;
+  const existing = images.get(key);
+  if (!existing?.src) images.set(key, image);
+  else if (image.src && existing.src !== image.src) images.set(image.src, image);
+}
+
+// Tool updates replace content in the timeline. Keep the earlier snapshots
+// alongside the merged event without duplicating the full tool payload.
+export function preserveToolImages(previous: ThreadEvent, merged: ThreadEvent) {
+  const before = eventImages(previous);
+  if (!before.length) return;
+  const images = new Map<string, ConversationFile>();
+  for (const item of before) addImage(images, item);
+  for (const item of eventImages(merged)) addImage(images, item);
+  cache.set(merged, [...images.values()]);
+}
+
 export function turnImages(events: ThreadEvent[]) {
   const groups = new Map<string, ConversationFile[]>();
   let images = new Map<string, ConversationFile>();
@@ -62,12 +83,7 @@ export function turnImages(events: ThreadEvent[]) {
   }
   for (const event of events) {
     if (event.kind === "user_message" && event.payload.source !== "subagent") flush(event.id);
-    for (const image of eventImages(event)) {
-      const key = image.src && !image.named ? image.src : image.path;
-      const existing = images.get(key);
-      if (!existing?.src) images.set(key, image);
-      else if (image.src && existing.src !== image.src) images.set(image.src, image);
-    }
+    for (const image of eventImages(event)) addImage(images, image);
   }
   flush("");
   return groups;

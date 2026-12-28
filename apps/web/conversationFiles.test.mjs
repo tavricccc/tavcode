@@ -24,3 +24,18 @@ test("quoted tables and ZIP previews", () => {
   assert.deepEqual(delimited('a,"b,c"\r\n"d""e",f',","), [["a","b,c"],['d"e',"f"]]);
   assert.equal(archivePreview(zipSync({"hello.txt":new Uint8Array()}),"zip")[0].text,"hello.txt");
 });
+
+test("successive tool snapshots survive content replacement and mirrored raw output", () => {
+  const events = [];
+  const add = (id, payload) => mergeEvent(events, {id, threadId:"t",
+    kind:id === "a" ? "tool_call" : "tool_update", payload:{toolCallId:"read", ...payload}});
+  const photo = data => ({type:"image", mimeType:"image/png", data});
+  add("a", {rawInput:{path:"chart.png"}});
+  add("b", {content:[photo("YQ==")], rawOutput:[photo("YQ==")]});
+  add("c", {content:[photo("Yg==")], rawOutput:[photo("Yg==")]});
+  add("d", {content:[], rawOutput:{status:"complete"}});
+  assert.deepEqual(turnImages(events).get("").map(f => [f.path, f.src]), [
+    ["chart.png", "data:image/png;base64,YQ=="],
+    ["chart.png", "data:image/png;base64,Yg=="],
+  ]);
+});

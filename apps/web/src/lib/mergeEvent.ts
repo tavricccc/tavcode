@@ -1,4 +1,5 @@
 import { toolImagePaths, type ThreadEvent } from "@tavcode/shared";
+import { preserveToolImages } from "./conversationFiles.ts";
 
 // The caller owns the working array. Shared event objects are immutable.
 export function mergeEvent(nextList: ThreadEvent[], event: ThreadEvent): void {
@@ -63,7 +64,9 @@ export function mergeEvent(nextList: ThreadEvent[], event: ThreadEvent): void {
     const delta = (event.payload._meta as { terminal_output_delta?: { data?: string } })
       ?.terminal_output_delta?.data;
     if (delta) payload.terminalOutput = String(call.payload.terminalOutput ?? "") + delta;
-    nextList[index < 0 ? nextList.length : index] = { ...call, payload };
+    const merged = { ...call, payload };
+    if (index >= 0) preserveToolImages(call, merged);
+    nextList[index < 0 ? nextList.length : index] = merged;
   } else if (event.kind === "approval_resolved") {
     const index = nextList.findIndex(
       (e) => e.kind === "approval_request" && e.payload.requestId === event.payload.requestId,
