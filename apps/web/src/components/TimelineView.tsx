@@ -39,6 +39,7 @@ import { FileGallery, useFileMenu } from "./ConversationFiles";
 import { renderTextWithThreadRefs } from "../lib/markdown";
 import { usePresence } from "../lib/usePresence";
 import { appActions, useAppStore, useThreadEvents } from "../store/useAppStore";
+import { AutoScrollPre } from "./AutoScrollPre";
 import { Disclosure } from "./Disclosure";
 import { Md3eLoader } from "./Md3eLoader";
 import { StreamMarkdown } from "./StreamMarkdown";
@@ -673,7 +674,7 @@ function WorkStepRow({ event: e, live }: { event: ThreadEvent; live?: boolean })
           </span>
         </button>
         <Disclosure open={open}>
-          <StreamMarkdown className="work-thought-box" text={fullText} streaming={live} streamId={e.id} skipReveal />
+          <StreamMarkdown className="work-thought-box" text={fullText} streaming={live} autoScroll={live} streamId={e.id} skipReveal />
         </Disclosure>
       </div>
     );
@@ -703,6 +704,7 @@ function WorkStepRow({ event: e, live }: { event: ThreadEvent; live?: boolean })
             : Wrench;
 
   const { hasDetails } = meta;
+  const toolActive = e.payload.status !== "completed" && e.payload.status !== "failed";
 
   return (
     <div className="work-step">
@@ -730,9 +732,10 @@ function WorkStepRow({ event: e, live }: { event: ThreadEvent; live?: boolean })
                 <code>{meta.cmd}</code>
               </div>
             )}
-            <pre>
-              {meta.outputText || meta.inputText || String(e.payload.status ?? "執行中…")}
-            </pre>
+            <AutoScrollPre
+              active={toolActive}
+              text={meta.outputText || meta.inputText || String(e.payload.status ?? "執行中…")}
+            />
           </div>
         </Disclosure>
       )}
@@ -1152,7 +1155,7 @@ export function TimelineView({
     follow.current = true;
     setAway(false);
     const ro = new ResizeObserver(syncBottom);
-    ro.observe(el.firstElementChild!);
+    if (streamRef.current) ro.observe(streamRef.current);
     ro.observe(el);
     return () => ro.disconnect();
   }, [threadId, syncBottom]);

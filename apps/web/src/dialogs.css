@@ -161,6 +161,10 @@
   overflow-y: auto;
   mask-image: linear-gradient(transparent, black 17px, black calc(100% - 8px), transparent);
   overflow-anchor: none;
+  scrollbar-width: none;
+}
+.scroll::-webkit-scrollbar {
+  display: none;
 }
 .stream {
   padding: 16px 4px 36px;
@@ -370,7 +374,7 @@
 .turns {
   position: absolute;
   top: 50%;
-  left: 18px;
+  right: 8px;
   transform: translateY(-50%);
   display: flex;
   flex-direction: column;
@@ -381,7 +385,7 @@
   touch-action: none;
   user-select: none;
   cursor: ns-resize;
-  z-index: 12;
+  z-index: 3;
 }
 .turns[data-scrubbing="true"] {
   cursor: grabbing;
@@ -424,7 +428,7 @@
 }
 .turns-preview {
   position: absolute;
-  left: 34px;
+  right: 34px;
   transform: translateY(-50%);
   display: inline-flex;
   align-items: center;
@@ -443,7 +447,7 @@
   line-height: 1.35;
   white-space: nowrap;
   pointer-events: none;
-  transform-origin: left center;
+  transform-origin: right center;
   animation: scrub-in 160ms var(--ios-spring);
 }
 .turns-preview-idx {
@@ -458,7 +462,7 @@
 }
 @container (width < 930px) {
   .turns {
-    left: 0;
+    right: 0;
   }
 }
 .stream details,

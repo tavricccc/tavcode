@@ -12,6 +12,8 @@ interface StreamMarkdownProps {
   streamId: string;
   /** Text already on screen elsewhere should appear at once instead of replaying. */
   skipReveal?: boolean;
+  /** Keep a scrollable container pinned to the bottom while active. */
+  autoScroll?: boolean;
   className?: string;
   onClick?: React.MouseEventHandler<HTMLDivElement>;
 }
@@ -20,6 +22,7 @@ interface StreamMarkdownProps {
 const revealed = new Map<string, number>();
 const minCharsPerSecond = 45;
 const dotPulseMs = 1400;
+const dotIdleMs = 280;
 
 function toFragment(html: string): DocumentFragment {
   const template = document.createElement("template");
@@ -41,6 +44,8 @@ class StreamWriter {
   private active = false;
   private settling = false;
   private settledAt = 0;
+  private caughtUpAt = 0;
+  private dotGone = false;
   private text = "";
   private conversation?: boolean;
   private streaming = false;
@@ -64,7 +69,13 @@ class StreamWriter {
       this.root.dataset.live = "";
       this.shown = Math.min(Math.max(0, this.shown), this.text.length);
       // Text that was visible before this mount must not fade in again.
-      if (this.shown > 0) this.draw(performance.now() - inkFadeMs);
+      if (this.shown > 0) {
+        if (this.shown >= this.text.length) {
+          this.caughtUpAt = -Infinity;
+          this.dotGone = true;
+        }
+        this.draw(performance.now() - inkFadeMs);
+      }
     }
     if (this.settling && streaming) this.restart();
     if (!this.frame) {
@@ -102,10 +113,17 @@ class StreamWriter {
   };
 
   private draw(now: number): boolean {
-    const complete = !this.streaming && this.shown >= this.text.length;
+    const caughtUp = this.shown >= this.text.length;
+    if (!caughtUp) {
+      this.caughtUpAt = 0;
+      this.dotGone = false;
+    } else if (!this.caughtUpAt) {
+      this.caughtUpAt = now;
+    }
+    const complete = !this.streaming && caughtUp;
     if (complete && !this.settling) {
       this.settling = true;
-      this.settledAt = now;
+      this.settledAt = this.dotGone ? -Infinity : now;
       this.births = [...new Array<number>(this.frozenText.length).fill(-Infinity), ...this.births];
       this.tailText = this.frozenText + this.tailText;
       this.frozenText = "";
@@ -125,8 +143,28 @@ class StreamWriter {
     this.births = trackInk(this.tailText, this.births, nextText, now);
     this.tailText = nextText;
     const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const leaving = complete && now - this.settledAt < inkFadeMs;
-    const fading = !reduced && (applyInk(content, this.births, now) || leaving);
+    const inkFading = !reduced && applyInk(content, this.births, now);
+    let showDot = false;
+    let dotFading = false;
+    let dotOpacity = "";
+    if (!caughtUp) {
+      showDot = true;
+    } else if (!reduced && !this.dotGone) {
+      const fadeStart = complete ? this.settledAt : this.caughtUpAt + dotIdleMs;
+      if (now < fadeStart) {
+        showDot = true;
+        dotFading = true;
+      } else if (now - fadeStart < inkFadeMs) {
+        showDot = true;
+        dotFading = true;
+        dotOpacity = Math.max(0, 1 - (now - fadeStart) / inkFadeMs).toFixed(3);
+      } else {
+        this.dotGone = true;
+      }
+    } else if (reduced) {
+      this.dotGone = true;
+    }
+    const fading = inkFading || dotFading;
     this.dot.remove();
     patchChildren(this.root, content, this.frozenNodes);
     if (headNodes && this.births.slice(0, headText.length).every(birth => now - birth >= inkFadeMs)) {
@@ -136,11 +174,11 @@ class StreamWriter {
       this.tailText = this.tailText.slice(headText.length);
       this.births = this.births.slice(headText.length);
     }
-    if (!complete || fading) {
+    if (showDot) {
       placeDot(this.root, this.dot);
       // Moving the node restarts its pulse, so resume at the shared phase.
       this.dot.style.animationDelay = `-${Math.round(performance.now() % dotPulseMs)}ms`;
-      this.dot.style.opacity = complete ? Math.max(0, 1 - (now - this.settledAt) / inkFadeMs).toFixed(3) : "";
+      this.dot.style.opacity = dotOpacity;
     }
     return fading;
   }
@@ -148,6 +186,8 @@ class StreamWriter {
   private finish() {
     this.active = false;
     this.settling = false;
+    this.caughtUpAt = 0;
+    this.dotGone = false;
     this.shown = Infinity;
     this.dot.remove();
     delete this.root.dataset.live;
@@ -156,14 +196,49 @@ class StreamWriter {
 }
 
 export function StreamMarkdown({
-  text, conversation = false, streaming = false, streamId, skipReveal = false, className = "", onClick,
+  text, conversation = false, streaming = false, streamId, skipReveal = false, autoScroll = false, className = "", onClick,
 }: StreamMarkdownProps) {
   const root = useRef<HTMLDivElement>(null);
   const writer = useRef<StreamWriter | null>(null);
+  const pinned = useRef(autoScroll);
+  const lastTop = useRef(0);
+  useLayoutEffect(() => {
+    if (autoScroll) pinned.current = true;
+  }, [autoScroll]);
   useLayoutEffect(() => {
     writer.current ??= new StreamWriter(root.current!, streamId, skipReveal);
     writer.current.update(text, conversation, streaming);
   }, [text, conversation, streaming]);
+  useLayoutEffect(() => {
+    const el = root.current;
+    if (!el || !autoScroll) return;
+    const sync = () => {
+      if (!pinned.current) return;
+      el.scrollTop = el.scrollHeight;
+      lastTop.current = el.scrollTop;
+    };
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    const mo = new MutationObserver(sync);
+    mo.observe(el, { childList: true, subtree: true, characterData: true });
+    return () => {
+      ro.disconnect();
+      mo.disconnect();
+    };
+  }, [autoScroll, text]);
   useLayoutEffect(() => () => writer.current?.stop(), []);
-  return <div ref={root} className={`chat-markdown ${className}`} onClick={onClick} />;
+  return (
+    <div
+      ref={root}
+      className={`chat-markdown ${className}`}
+      onClick={onClick}
+      onScroll={autoScroll ? (ev) => {
+        const el = ev.currentTarget;
+        if (el.scrollHeight - el.scrollTop - el.clientHeight <= 4) pinned.current = true;
+        else if (el.scrollTop < lastTop.current) pinned.current = false;
+        lastTop.current = el.scrollTop;
+      } : undefined}
+    />
+  );
 }

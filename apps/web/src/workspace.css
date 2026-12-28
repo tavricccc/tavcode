@@ -745,6 +745,11 @@
 .mini-limits button:only-child {
   grid-column: 1/-1;
 }
+@container (width >= 1100px) {
+  .details-on .turns {
+    right: 296px;
+  }
+}
 @container (1030px <= width < 1350px) {
   .details-on .reading {
     --room: clamp(150px, calc(945px - 66cqw), 270px);

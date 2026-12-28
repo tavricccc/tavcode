@@ -24,6 +24,7 @@ import { copyText, formatCompactCount } from "../lib/format";
 import { useIsMobile } from "../lib/useIsMobile";
 import { usePresence } from "../lib/usePresence";
 import { appActions as act, useAppStore, useThreadEvents } from "../store/useAppStore";
+import { AutoScrollPre } from "./AutoScrollPre";
 import { AutoResumeCard, pauseReason } from "./AutoResumeCard";
 import { BottomSheet } from "./BottomSheet";
 import { Composer } from "./Composer";
@@ -105,7 +106,7 @@ const BackgroundTaskDetails: React.FC<{ thread: Thread; child?: Thread }> = ({ t
   return (
     <div className="bg-task-wrap">
       <Disclosure open={detailsOpen}>
-        <pre className="bg-task-details">{output || `$ ${label}\n執行中…`}</pre>
+        <AutoScrollPre className="bg-task-details" active text={output || `$ ${label}\n執行中…`} />
       </Disclosure>
       <div className="bg-task-bar">
         <span style={{ color: "var(--accent)" }}>
