@@ -1248,8 +1248,8 @@ export class DaemonStore {
     return rows.reverse().map((r) => this.mapEvent(r));
   }
 
-  getAssistantMessage(threadId: string, id: string) {
-    const row = this.db.prepare("SELECT * FROM events WHERE thread_id = ? AND id = ? AND kind = 'assistant_message'")
+  getMessageFileEvent(threadId: string, id: string) {
+    const row = this.db.prepare("SELECT * FROM events WHERE thread_id = ? AND id = ? AND kind IN ('assistant_message','user_message','tool_call','tool_update')")
       .get(threadId, id) as Record<string, unknown> | undefined;
     return row && this.mapEvent(row);
   }

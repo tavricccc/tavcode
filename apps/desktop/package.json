@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@tavcode/shared": "*",
+    "electron-updater": "^6.8.11",
     "tsx": "^4.19.3"
   },
   "devDependencies": {

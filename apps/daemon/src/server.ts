@@ -29,7 +29,7 @@ import { SessionManager } from "./acp/sessionManager.js";
 import { clientGrant, createAuthMiddleware, isAuthorizedRequest, isDirectLocalRequest, SESSION_COOKIE_NAME } from "./auth/middleware.js";
 import { DaemonStore } from "./db/store.js";
 import { identifyProject } from "./git/project.js";
-import { GitService } from "./git/service.js";
+import { GitService, resolveSafePath } from "./git/service.js";
 import { InstanceManager } from "./instances/manager.js";
 import { McpServer } from "./mcp/server.js";
 import { getImageMimeType, normalizeLocalFilePath } from "./mcp/htmlPreview.js";
@@ -1013,15 +1013,22 @@ export class DaemonServer {
       }
     });
 
-    this.app.get("/api/threads/:id/messages/:eventId/file", async (req, res) => {
+    this.app.get<{ id: string; eventId?: string }>(["/api/threads/:id/messages/:eventId/file", "/api/threads/:id/file/raw"], async (req, res) => {
       const thread = this.store.getThread(req.params.id);
-      const event = this.store.getAssistantMessage(req.params.id, req.params.eventId);
       const requested = String(req.query.path ?? "");
-      if (!thread || !event || !requested || !mentionsFile(String(event.payload.content ?? event.payload.text ?? ""), requested)) {
-        res.sendStatus(403);
-        return;
+      if (!thread || !requested) return void res.sendStatus(404);
+      const root = thread.worktreePath || thread.cwd;
+      const event = req.params.eventId && this.store.getMessageFileEvent(thread.id, req.params.eventId);
+      if (req.params.eventId && (!event || !mentionsFile(event, requested))) return void res.sendStatus(403);
+      let file = path.resolve(root, requested);
+      if (!event || event.kind === "user_message") {
+        try {
+          const realRoot = await fs.promises.realpath(root);
+          file = resolveSafePath(realRoot, await fs.promises.realpath(resolveSafePath(root, requested)));
+        } catch {
+          return void res.sendStatus(404);
+        }
       }
-      const file = path.resolve(thread.worktreePath || thread.cwd, requested);
       const stat = await fs.promises.stat(file).catch(() => null);
       if (!stat?.isFile()) {
         res.sendStatus(404);

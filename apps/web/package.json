@@ -12,8 +12,10 @@
     "test": "node --test *.test.mjs"
   },
   "dependencies": {
+    "fflate": "^0.8.4",
     "lucide-react": "^0.475.0",
     "marked": "^15.0.7",
+    "pdfjs-dist": "^6.5.438",
     "qrcode-generator": "^1.4.4",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"

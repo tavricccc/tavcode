@@ -1,17 +1,13 @@
-import { marked } from "marked";
-import { bareFilePattern, parseFileRef } from "@tavcode/shared";
+import { bareFilePattern, messageFiles, parseFileRef, toolImagePaths, type ThreadEvent } from "@tavcode/shared";
 
-export function mentionsFile(content: string, requested: string) {
-  let found = false;
-  const check = (raw: string) => {
-    if (parseFileRef(raw)?.path === requested) found = true;
-  };
-  marked.walkTokens(marked.lexer(content, { gfm: true, breaks: true }), token => {
-    if (token.type === "link" || token.type === "image") check(token.href);
-    if (token.type === "codespan") check(token.text);
-    if (token.type === "text") {
-      for (const match of token.raw.matchAll(bareFilePattern)) check(match[0]);
-    }
-  });
-  return found;
+export function mentionsFile(event: ThreadEvent, requested: string) {
+  if (event.kind === "tool_call" || event.kind === "tool_update") {
+    return toolImagePaths(event.payload).has(requested);
+  }
+  const text = String(event.payload.content ?? event.payload.text ?? "");
+  if (event.kind === "user_message") {
+    return [...text.matchAll(bareFilePattern)].some(match => parseFileRef(match[0])?.path === requested)
+      || messageFiles(text).has(requested);
+  }
+  return event.kind === "assistant_message" && messageFiles(text).has(requested);
 }

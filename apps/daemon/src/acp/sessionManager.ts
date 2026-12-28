@@ -1081,6 +1081,10 @@ export class SessionManager {
       const content = update.content as { type?: string; text?: string } | undefined;
       const text =
         typeof content?.text === "string" ? content.text : typeof update.text === "string" ? update.text : "";
+      if (content?.type === "image") {
+        this.emitEvent(session.threadId, "assistant_message", { content: "", images: [content] });
+        return;
+      }
       // Adapter banners arrive as one complete chunk.
       if (text && stripAgentNotices(text)) {
         session.assistantBuffer += text;
