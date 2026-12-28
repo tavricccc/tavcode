@@ -13,7 +13,7 @@ const undecidedLine = new RegExp(
 );
 /** Paths, thread ids and entities change shape with every character. */
 const undecidedToken =
-  /(?:(?<![\w:/])(?:file:\/\/\/|[a-z]:[\\/]|\/(?=[\w.~-]))[^\s<>"'`，。；（）()]*|\bthr_\w*|&#?\w{0,8}|https?:\/{0,2})$/i;
+  /(?:(?<![\w:/])(?:file:\/\/\/|[a-z]:[\\/]|\/(?=[\w.~-])|\.{1,2}[\\/])[^\s<>"'`，。；（）()]*|\bthr_\w*|&#?\w{0,8}|https?:\/{0,2})$/i;
 const pathLike = /^(?:[a-z]:|\.{0,2}[\\/]|[.\w-]+[\\/])\S*$/i;
 
 const isSpace = (char: string | undefined) => char === undefined || /\s/.test(char);

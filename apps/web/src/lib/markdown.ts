@@ -1,5 +1,5 @@
 import { Marked, Renderer, type Token, type TokensList } from "marked";
-import { bareFilePattern, parseFileRef } from "@tavcode/shared";
+import { bareFilePattern, cleanBareFileMatch, parseCodespanFileRef, parseFileRef } from "@tavcode/shared";
 import { THREAD_ID_REGEX } from "./format";
 
 function escapeHtml(text: string): string {
@@ -58,9 +58,15 @@ renderer.code = ({ text, lang }) => {
 
 renderer.link = ({ href, title, tokens }) => {
   const text = markedInstance.Parser.parseInline(tokens);
-  const safeHref = href && /^(https?:|mailto:|vscode:|vscode-insiders:|cursor:|#)/i.test(href) ? href : "#";
+  const trimmed = (href ?? "").trim();
   const titleAttr = title ? ` title="${escapeAttr(title)}"` : "";
-  return `<a href="${escapeAttr(safeHref)}" target="_blank" rel="noopener noreferrer"${titleAttr}>${text}</a>`;
+  if (/^(https?:|mailto:|vscode:|vscode-insiders:|cursor:)/i.test(trimmed)) {
+    return `<a href="${escapeAttr(trimmed)}" target="_blank" rel="noopener noreferrer"${titleAttr}>${text}</a>`;
+  }
+  if (trimmed.startsWith("#")) {
+    return `<a href="${escapeAttr(trimmed)}"${titleAttr}>${text}</a>`;
+  }
+  return `<span class="unsafe-link"${titleAttr}>${text}</span>`;
 };
 
 function resolveImageSrc(rawHref: string | null | undefined): string | null {
@@ -108,10 +114,10 @@ const markedInstance = new Marked({
 });
 
 function fileButton(file: NonNullable<ReturnType<typeof parseFileRef>>) {
-  const tag = file.image ? "IMG" : file.ext.slice(0, 4).toUpperCase();
-  const kind = file.image ? "image" : /^(tsx?|jsx?)$/.test(file.ext) ? "script" : "file";
+  const tag = file.kind === "folder" ? "DIR" : file.image ? "IMG" : (file.ext ? file.ext.slice(0, 4).toUpperCase() : "FILE");
+  const kind = file.kind === "folder" ? "folder" : file.image ? "image" : /^(tsx?|jsx?)$/.test(file.ext) ? "script" : "file";
   const lines = file.line ? ` data-line="${file.line}" data-end-line="${file.endLine || file.line}"` : "";
-  return `<button type="button" class="message-file" data-file="${escapeAttr(file.path)}"${lines} data-kind="${kind}" title="${escapeAttr(file.path)}"><b>${escapeHtml(tag)}</b>${escapeHtml(file.name + file.lines)}</button>`;
+  return `<button type="button" class="message-file" data-file="${escapeAttr(file.path)}" data-ref-kind="${file.kind}"${lines} data-kind="${kind}" title="${escapeAttr(file.path)}"><b>${escapeHtml(tag)}</b>${escapeHtml(file.name + file.lines)}</button>`;
 }
 
 const chatRenderer = new Renderer();
@@ -122,18 +128,19 @@ chatRenderer.link = token => {
   return file ? fileButton(file) : renderer.link(token);
 };
 chatRenderer.codespan = token => {
-  const file = parseFileRef(token.text);
-  return file && /^(?:[a-z]:\/|\/|[.\w-]+\/)/i.test(file.path) && /\.\w+$/.test(file.name) ? fileButton(file) : renderer.codespan(token);
+  const file = parseCodespanFileRef(token.text);
+  return file ? fileButton(file) : renderer.codespan(token);
 };
 chatRenderer.text = function(token) {
   const html = Renderer.prototype.text.call(this, token);
   if (!token.raw || ("tokens" in token && token.tokens)) return html;
   let result = "", cursor = 0;
   for (const match of token.raw.matchAll(bareFilePattern)) {
-    const file = parseFileRef(match[0]);
+    const cleaned = cleanBareFileMatch(match[0]);
+    const file = parseFileRef(cleaned);
     if (!file) continue;
     result += escapeHtml(token.raw.slice(cursor, match.index)) + fileButton(file);
-    cursor = match.index + match[0].length;
+    cursor = match.index + cleaned.length;
   }
   return cursor ? result + escapeHtml(token.raw.slice(cursor)) : html;
 };
@@ -190,8 +197,10 @@ export function renderTextWithThreadRefs(source: string): string {
   });
 
   out = out.replace(bareFilePattern, (raw) => {
-    const file = parseFileRef(raw);
-    return file ? hold(fileButton(file)) : raw;
+    const cleaned = cleanBareFileMatch(raw);
+    const tail = raw.slice(cleaned.length);
+    const file = parseFileRef(cleaned);
+    return file ? hold(fileButton(file)) + tail : raw;
   });
 
   out = escapeHtml(out).replace(THREAD_ID_REGEX, (match) => {

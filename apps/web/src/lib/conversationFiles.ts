@@ -1,10 +1,22 @@
-import { messageFiles, parseFileRef, toolImagePaths, type ThreadEvent } from "@tavcode/shared";
+import { messageFiles, parseFileRef, toolImagePaths, type FileRefKind, type ThreadEvent } from "@tavcode/shared";
 
 export type ConversationFile = {
-  threadId: string; eventId?: string; path: string; src?: string; named?: boolean;
-  line?: number; endLine?: number;
+  threadId: string;
+  eventId?: string;
+  path: string;
+  subpath?: string;
+  src?: string;
+  named?: boolean;
+  kind?: FileRefKind;
+  line?: number;
+  endLine?: number;
 };
-export const fileName = (file: ConversationFile) => file.path.split(/[\\/]/).pop() || "image";
+export const fileName = (file: ConversationFile) => {
+  const target = file.subpath || file.path;
+  if (target === "/" || /^[a-z]:\/?$/i.test(target)) return target;
+  const trimmed = target.replace(/[\\/]+$/, "");
+  return trimmed.split(/[\\/]/).pop() || "image";
+};
 export const previewEnabled = () => localStorage.getItem("tavcode.filePreview") !== "off";
 
 const cache = new WeakMap<ThreadEvent, ConversationFile[]>();

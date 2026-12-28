@@ -3,6 +3,7 @@
 interface Window {
   tavcodeDesktop?: {
     pickDirectory(): Promise<string | null>;
+    openFile(file: string, cwd: string): Promise<void>;
     openFolder(dir: string): Promise<void>;
     revealFile(file: string, cwd: string): Promise<void>;
     openExternalEditor(dir: string, editor?: string): Promise<void>;
