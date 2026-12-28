@@ -20,12 +20,12 @@
 .file-preview-btn { display:inline-flex; align-items:center; justify-content:center; min-width:30px; height:30px; padding:0 6px; border-radius:999px; color:var(--text-muted); font-size:12px; font-weight:500; transition:background .14s ease,color .14s ease }
 .file-preview-btn:hover:not(:disabled) { background:var(--muted); color:var(--text) }
 .file-preview-counter { font-size:12px; font-variant-numeric:tabular-nums; color:var(--text-muted); padding:0 4px; white-space:nowrap }
-.file-preview > article { padding:14px; overflow:auto; flex:1 }
-.file-preview > article.is-image { display:grid; place-items:center; padding:12px }
-.file-preview > article.is-image[data-zoomed] { display:block }
-.file-preview-img-wrap { display:block; max-width:100%; cursor:zoom-in }
-.file-preview > article.is-image[data-zoomed] .file-preview-img-wrap { width:max-content; max-width:none; cursor:zoom-out }
-.file-preview-img-wrap img { display:block; max-width:100%; max-height:calc(100dvh - 150px); width:auto; height:auto; object-fit:contain; border-radius:10px }
+.file-preview > article { padding:14px; overflow:auto; flex:1; min-height:0 }
+.file-preview > article.is-image { display:flex; align-items:center; justify-content:center; padding:8px; overflow:hidden }
+.file-preview > article.is-image[data-zoomed] { display:block; overflow:auto }
+.file-preview-img-wrap { display:flex; align-items:center; justify-content:center; width:100%; height:100%; max-width:100%; max-height:100%; cursor:zoom-in }
+.file-preview > article.is-image[data-zoomed] .file-preview-img-wrap { display:block; width:max-content; height:auto; max-width:none; max-height:none; cursor:zoom-out }
+.file-preview-img-wrap img { display:block; max-width:100%; max-height:100%; width:auto; height:auto; object-fit:contain; border-radius:8px }
 .file-preview > article.is-image[data-zoomed] .file-preview-img-wrap img { max-width:none; max-height:none; min-width:135% }
 .file-preview pre { white-space:pre-wrap; overflow-wrap:anywhere; font:12px/1.65 ui-monospace,monospace }
 .file-preview :is(video,audio,canvas) { width:100%; height:auto; border-radius:6px }
