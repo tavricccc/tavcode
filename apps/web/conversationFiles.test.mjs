@@ -4,6 +4,18 @@ import { turnImages } from "./src/lib/conversationFiles.ts";
 import { mergeEvent } from "./src/lib/mergeEvent.ts";
 import { delimited, archivePreview } from "./src/lib/documentPreview.ts";
 import { zipSync } from "fflate";
+import { messageFiles, parseFileRef } from "@tavcode/shared";
+import { formatInlineFileToken } from "./src/lib/composerDom.ts";
+
+test("composer file references round-trip punctuation and preserve source locations", () => {
+  for (const file of ["C:/報告(新版).png", "C:/docs/a&b.png", "C:/完成 100%.txt", "/tmp/無副檔名"]) {
+    assert.deepEqual([...messageFiles(formatInlineFileToken(file))], [file]);
+  }
+  const ref = parseFileRef("file:///C:/a%20b.ts#L30-L33");
+  assert.deepEqual([ref.path,ref.line,ref.endLine], ["C:/a b.ts",30,33]);
+  assert.equal(parseFileRef("code.ts","名稱:87").line, 87);
+  assert.deepEqual([...messageFiles("C:/test.ts:12:4")], ["C:/test.ts"]);
+});
 
 test("tool snapshots win over paths in the same turn, including merged tool results", () => {
   const events = [];

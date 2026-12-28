@@ -110,7 +110,8 @@ const markedInstance = new Marked({
 function fileButton(file: NonNullable<ReturnType<typeof parseFileRef>>) {
   const tag = file.image ? "IMG" : file.ext.slice(0, 4).toUpperCase();
   const kind = file.image ? "image" : /^(tsx?|jsx?)$/.test(file.ext) ? "script" : "file";
-  return `<button type="button" class="message-file" data-file="${escapeAttr(file.path)}" data-kind="${kind}" title="${escapeAttr(file.path)}"><b>${escapeHtml(tag)}</b>${escapeHtml(file.name + file.lines)}</button>`;
+  const lines = file.line ? ` data-line="${file.line}" data-end-line="${file.endLine || file.line}"` : "";
+  return `<button type="button" class="message-file" data-file="${escapeAttr(file.path)}"${lines} data-kind="${kind}" title="${escapeAttr(file.path)}"><b>${escapeHtml(tag)}</b>${escapeHtml(file.name + file.lines)}</button>`;
 }
 
 const chatRenderer = new Renderer();
@@ -127,10 +128,14 @@ chatRenderer.codespan = token => {
 chatRenderer.text = function(token) {
   const html = Renderer.prototype.text.call(this, token);
   if (!token.raw || ("tokens" in token && token.tokens)) return html;
-  return html.replace(bareFilePattern, raw => {
-    const file = parseFileRef(raw);
-    return file ? fileButton(file) : raw;
-  });
+  let result = "", cursor = 0;
+  for (const match of token.raw.matchAll(bareFilePattern)) {
+    const file = parseFileRef(match[0]);
+    if (!file) continue;
+    result += escapeHtml(token.raw.slice(cursor, match.index)) + fileButton(file);
+    cursor = match.index + match[0].length;
+  }
+  return cursor ? result + escapeHtml(token.raw.slice(cursor)) : html;
 };
 
 chatRenderer.image = token => {

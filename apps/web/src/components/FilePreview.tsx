@@ -54,20 +54,52 @@ function Pdf({ blob }: { blob: Blob }) {
   </nav><canvas ref={canvas}/></>;
 }
 
-async function documentContent(blob: Blob, path: string, ext: string) {
+function Source({ text, file }: { text: string; file: ConversationFile }) {
+  const focus = useRef<HTMLElement>(null);
+  const { line, endLine } = file;
+  useEffect(() => {
+    const target = focus.current;
+    const panel = target?.closest("article");
+    if (target && panel) panel.scrollTop += target.getBoundingClientRect().top -
+      panel.getBoundingClientRect().top - panel.clientHeight / 3;
+  }, [line, endLine, text]);
+  if (!line) return <pre>{text}</pre>;
+  const lines = text.split(/\r?\n/);
+  if (line > lines.length) return <><p>預覽範圍內沒有第 {line} 行</p><pre>{text}</pre></>;
+  const last = Math.max(line, endLine || line);
+  return <pre>{line > 1 && lines.slice(0, line-1).join("\n") + "\n"}
+    <mark ref={focus}>{lines.slice(line-1, last).join("\n") || " "}</mark>
+    {last < lines.length && "\n" + lines.slice(last).join("\n")}</pre>;
+}
+
+function staticHtml(text: string) {
+  const template = document.createElement("template");
+  template.innerHTML = text;
+  template.content.querySelectorAll("script, iframe, object, embed, meta, base, link").forEach(node => node.remove());
+  template.content.querySelectorAll("a,area").forEach(node => {
+    node.removeAttribute("href");
+    node.removeAttribute("xlink:href");
+  });
+  const policy = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy}">${template.innerHTML}`;
+}
+
+async function documentContent(blob: Blob, file: ConversationFile, ext: string, source: boolean) {
   const { archivePreview, delimited } = await import("../lib/documentPreview");
-  const bytes = new Uint8Array(await blob.arrayBuffer());
   if (/^(docx|xlsx|pptx|odt|ods|odp|zip|docm|xlsm|pptm)$/.test(ext)) {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
     return archivePreview(bytes, ext).map((part,i) => <section key={i}><h4>{part.title}</h4>
       {part.rows ? table(part.rows) : <pre>{part.text}</pre>}</section>);
   }
+  const bytes = new Uint8Array(await blob.slice(0, 1024 * 1024).arrayBuffer());
   const utf16 = bytes[0] === 255 && bytes[1] === 254 ? "utf-16le" : bytes[0] === 254 && bytes[1] === 255 ? "utf-16be" : "";
   if (!utf16 && bytes.subarray(0,8192).includes(0)) throw Error("無法預覽此二進位格式，請下載原檔");
-  const text = new TextDecoder(utf16 || "utf-8").decode(bytes.subarray(0, 1024 * 1024));
-  return <>{bytes.length > 1024 * 1024 && <p>只顯示前 1 MB</p>}
-    {ext === "csv" || ext === "tsv" ? <><p>最多 500 列、100 欄</p>{table(delimited(text, ext === "csv" ? "," : "\t"))}</> :
-      isMarkdownPath(path) ? <div className="chat-markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(text) }}/> :
-      <pre>{text}</pre>}</>;
+  const text = new TextDecoder(utf16 || "utf-8").decode(bytes);
+  const raw = <Source text={text} file={file}/>;
+  return <>{blob.size > bytes.length && <p>只顯示前 1 MB</p>}
+    {source ? raw : ext === "csv" || ext === "tsv" ? <><p>最多 500 列、100 欄</p>{table(delimited(text, ext === "csv" ? "," : "\t"))}</> :
+      isMarkdownPath(file.path) ? <div className="chat-markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(text) }}/> :
+      /^(html?|xhtml)$/.test(ext) ? <iframe title="靜態 HTML 預覽" sandbox="" referrerPolicy="no-referrer" srcDoc={staticHtml(text)}/> : raw}</>;
 }
 
 function table(rows: string[][]) {
@@ -79,6 +111,8 @@ export function FilePreview({ file }: { file: ConversationFile }) {
   const { preview, openZoom } = useImagePreview();
   const name = fileName(file);
   const ext = name.split(".").pop()!.toLowerCase();
+  const [source, setSource] = useState(Boolean(file.line));
+  const toggle = isMarkdownPath(file.path) || /^(html?|xhtml|csv|tsv)$/.test(ext);
   const [body, setBody] = useState<React.ReactNode>();
   useEffect(() => {
     if (!blob || !url) return;
@@ -88,13 +122,14 @@ export function FilePreview({ file }: { file: ConversationFile }) {
     else if (ext === "pdf") setBody(<Pdf key={url} blob={blob}/>);
     else if (/^(mp4|webm|mov|m4v|ogv)$/.test(ext)) setBody(<video src={url} controls playsInline onError={fail}/>);
     else if (/^(mp3|wav|m4a|ogg|opus|aac|flac)$/.test(ext)) setBody(<audio src={url} controls onError={fail}/>);
-    else void documentContent(blob, file.path, ext).then(view => { if (active) setBody(view); })
+    else void documentContent(blob, file, ext, source).then(view => { if (active) setBody(view); })
       .catch(err => { if (active) setBody(String(err.message)); });
     return () => { active = false; };
-  }, [url, blob, file.path, ext, name, openZoom]);
+  }, [url, blob, file, ext, name, openZoom, source]);
   return <div className="file-preview">
     <header><span className="truncate flex-1" title={file.path}>{name}</span>
-      <button title="下載原檔" onClick={() => void download(file)}><Download/></button></header>
+      {toggle && <button onClick={() => setSource(!source)}>{source ? "預覽" : "原始碼"}</button>}
+      <button title="下載原檔" onClick={() => void download(file, blob)}><Download/></button></header>
     <article>{error || (url && body) || "讀取中…"}</article>{preview}
   </div>;
 }

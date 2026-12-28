@@ -5,12 +5,12 @@ const MARKDOWN_FILE_LINK_RE = /\[([^\]\n]+)\]\((file:\/\/\/[^)\s]+)\)/gi;
 export function formatInlineFileToken(filePath: string, name?: string): string {
   const trimmed = filePath.trim();
   if (!trimmed) return "";
-  if (!/\s/.test(trimmed)) return trimmed;
+  if (!/[\s%()，。；（）'`]/.test(trimmed) && /\.\w{1,12}$/.test(trimmed)) return trimmed;
   const normalized = trimmed.replace(/\\/g, "/").replace(/^\/+/, "");
   const encoded = normalized
     .split("/")
     .map((seg, i) => (i === 0 && /^[a-zA-Z]:$/.test(seg) ? seg : encodeURIComponent(seg)))
-    .join("/");
+    .join("/").replaceAll("(", "%28").replaceAll(")", "%29");
   const label = (name?.trim() || trimmed.split(/[\\/]/).pop() || "file").replace(/[\[\]]/g, "");
   return `[${label}](file:///${encoded})`;
 }

@@ -23,9 +23,9 @@ function device(file: ConversationFile) {
     reveal: local && !file.src ? () => local.revealFile(file.path, thread.worktreePath || thread.cwd).catch(report) : null };
 }
 
-export async function download(file: ConversationFile) {
+export async function download(file: ConversationFile, cached?: Blob) {
   try {
-    const blob = loadedImages.get(file) ?? await readFile(file, device(file).base);
+    const blob = cached ?? loadedImages.get(file) ?? await readFile(file, device(file).base);
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
     link.download = fileName(file);
@@ -99,7 +99,8 @@ function targetFile(target: EventTarget, threadId: string, tree: boolean) {
   const image = galleryFiles.get(node);
   if (image) return image;
   const eventId = node.closest<HTMLElement>("[data-event-file]")?.dataset.eventFile;
-  if (tree || eventId) return { threadId, eventId, path: node.dataset.file };
+  if (tree || eventId) return { threadId, eventId, path: node.dataset.file,
+    line: Number(node.dataset.line) || undefined, endLine: Number(node.dataset.endLine) || undefined };
 }
 
 export function useFileMenu(threadId: string, zoom: OpenGallery, tree = false) {

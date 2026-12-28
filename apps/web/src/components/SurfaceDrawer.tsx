@@ -598,7 +598,7 @@ export function SurfaceDrawer({ isMobileSheet = false }: { isMobileSheet?: boole
           ))}
         </div>
       ) : tab?.kind === "preview" ? (
-        <FilePreview key={JSON.stringify([tab.file.threadId, tab.file.eventId, tab.file.path])} file={tab.file} />
+        <FilePreview key={JSON.stringify([tab.file.threadId, tab.file.eventId, tab.file.path, tab.file.line, tab.file.endLine])} file={tab.file} />
       ) : effectiveKind === "tasks" ? (
         <div className="min-h-0 flex-1 overflow-auto p-3" key={parent.id}>
           <TaskList threadId={parent.id} />

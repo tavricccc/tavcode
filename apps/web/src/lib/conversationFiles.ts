@@ -1,6 +1,9 @@
 import { messageFiles, parseFileRef, toolImagePaths, type ThreadEvent } from "@tavcode/shared";
 
-export type ConversationFile = { threadId: string; eventId?: string; path: string; src?: string; named?: boolean };
+export type ConversationFile = {
+  threadId: string; eventId?: string; path: string; src?: string; named?: boolean;
+  line?: number; endLine?: number;
+};
 export const fileName = (file: ConversationFile) => file.path.split(/[\\/]/).pop() || "image";
 export const previewEnabled = () => localStorage.getItem("tavcode.filePreview") !== "off";
 
