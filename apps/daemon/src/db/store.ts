@@ -1149,6 +1149,55 @@ export class DaemonStore {
     return { seq, id, threadId, kind, payload, createdAt };
   }
 
+  // Cut only at user turns so streamed replies and tool updates stay together.
+  getThreadPage(threadId: string, before = Number.MAX_SAFE_INTEGER) {
+    const initial = before === Number.MAX_SAFE_INTEGER;
+    const size = initial ? 4 : 8;
+    const index = this.db.prepare(`
+      SELECT seq, id, thread_id, kind, created_at,
+        CASE WHEN kind='user_message' THEN json_object(
+          'content', substr(json_extract(payload_json,'$.content'),1,90),
+          'pending', json_extract(payload_json,'$.pending'))
+        ELSE payload_json END AS payload_json
+      FROM events WHERE thread_id=? AND seq<? AND (
+        (kind='user_message' AND coalesce(json_extract(payload_json,'$.source'),'') != 'subagent')
+        OR (kind='status_change' AND (json_extract(payload_json,'$.messageId') IS NOT NULL
+          OR json_extract(payload_json,'$.status')='commands'))
+        OR kind IN ('form_request','form_resolved','approval_request','approval_resolved','secret_request','secret_resolved')
+      ) ORDER BY seq`).all(threadId, before);
+    const turns: ThreadEvent[] = [];
+    const pending = new Set<string>();
+    const boundaries: number[] = [];
+    let commands: ThreadEvent | undefined;
+    for (const row of index) {
+      const event = this.mapEvent(row);
+      const {kind, payload, seq} = event;
+      if (kind === "user_message") {
+        if (!pending.size) boundaries.push(seq);
+        turns.push(event);
+        if (payload.pending) pending.add(event.id);
+      } else if (kind === "status_change") {
+        if (payload.status === "commands") commands = event;
+        if (payload.messageId) {
+          pending.delete(String(payload.messageId));
+          if (payload.status === "withdrawn") {
+            const i = turns.findIndex(t => t.id === payload.messageId);
+            if (i >= 0) turns.splice(i, 1);
+          }
+        }
+      } else if (kind.endsWith("_request")) pending.add(String(payload.requestId));
+      else pending.delete(String(payload.requestId));
+    }
+    // Never split a queued message or interactive request from its resolution.
+    const cutoff = turns.at(-size)?.seq ?? 0;
+    const start = turns.length > size ? boundaries.reverse().find(seq => seq <= cutoff) ?? 0 : 0;
+    const rows = this.db.prepare(`SELECT seq,id,thread_id,kind,payload_json,created_at FROM events
+      WHERE thread_id=? AND seq>=? AND seq<? ORDER BY seq`).all(threadId, start, before);
+    const events = this.historyRows(rows);
+    return { events, before: start, turns: initial ? turns.filter(t => t.seq < start) : [],
+      commands: initial && commands && commands.seq < start ? commands : undefined };
+  }
+
   getThreadEvents(
     threadId: string,
     options: { afterSeq?: number; limit?: number; offset?: number } = {},
@@ -1165,6 +1214,10 @@ export class DaemonStore {
          LIMIT ? OFFSET ?`,
       )
       .all(threadId, afterSeq, limit, offset) as Array<Record<string, unknown>>;
+    return this.historyRows(rows);
+  }
+
+  private historyRows(rows: Record<string, unknown>[]) {
     const events = rows.map((r) => this.mapEvent(r));
     // Older Codex sessions stored both fallback text and the native form.
     for (const [i, form] of events.entries()) {

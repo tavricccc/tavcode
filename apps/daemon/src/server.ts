@@ -1,3 +1,4 @@
+import { gzip } from "node:zlib";
 import { WebNotifications, validSubscription } from "./webNotifications.js";
 import { mentionsFile } from "./messageFile.js";
 import fs from "node:fs";
@@ -545,6 +546,20 @@ export class DaemonServer {
         return;
       }
       res.json({ ok: true });
+    });
+
+    this.app.get("/api/threads/:id/history", (req, res) => {
+      const id = String(req.params.id);
+      if (!this.store.getThread(id)) return void res.sendStatus(404);
+      const before = Number(req.query.before ?? Number.MAX_SAFE_INTEGER);
+      if (!Number.isSafeInteger(before) || before <= 0) return void res.sendStatus(400);
+      const page = this.store.getThreadPage(id, before);
+      res.set("Cache-Control", "private, no-store").vary("Accept-Encoding");
+      if (!req.acceptsEncodings("gzip")) return void res.json(page);
+      gzip(JSON.stringify(page), { level: 2 }, (err, data) => {
+        if (err) return void res.json(page);
+        res.type("json").set("Content-Encoding", "gzip").send(data);
+      });
     });
 
     this.app.get("/api/threads/:id/events", (req, res) => {
