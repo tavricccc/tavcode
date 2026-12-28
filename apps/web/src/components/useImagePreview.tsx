@@ -1,9 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChevronLeft, ChevronRight, Download, X, ZoomIn, ZoomOut } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, ExternalLink, FolderOpen, X, ZoomIn, ZoomOut } from "lucide-react";
+import { getPreviewCapabilities } from "../lib/previewPolicy";
 import { usePresence } from "../lib/usePresence";
+import { appActions, useAppStore } from "../store/useAppStore";
 
-type Slide = { alt: string; src: string | ((signal: AbortSignal) => Promise<Blob>) };
+export type Slide = {
+  alt: string;
+  src: string | ((signal: AbortSignal) => Promise<Blob>);
+  environmentId?: string;
+  localPath?: string;
+  cwd?: string;
+};
 type Gallery = { slides: Slide[]; index: number };
 export type OpenGallery = (slides: Slide[], index: number) => void;
 
@@ -31,6 +39,7 @@ function useSlideSrc(slide?: Slide) {
 }
 
 export function useImagePreview() {
+  const { localEnvironment } = useAppStore();
   const [open, setOpen] = useState(false);
   const [gallery, setGallery] = useState<Gallery>();
   const [expanded, setExpanded] = useState(false);
@@ -41,7 +50,8 @@ export function useImagePreview() {
     setExpanded(false);
     setOpen(true);
   }, []);
-  const openZoom = useCallback((src: string, alt: string) => openGallery([{ src, alt }], 0), [openGallery]);
+  const openZoom = useCallback((src: string, alt: string, meta?: Pick<Slide, "environmentId" | "localPath" | "cwd">) =>
+    openGallery([{ src, alt, ...meta }], 0), [openGallery]);
   const move = useCallback((step: number) => {
     setExpanded(false);
     setGallery(g => g && ({ ...g, index: (g.index + step + g.slides.length) % g.slides.length }));
@@ -62,7 +72,19 @@ export function useImagePreview() {
   }, [open, mounted, move]);
   const slide = gallery?.slides[gallery.index];
   const { src, error, setError } = useSlideSrc(slide);
-  const canDownload = Boolean(src && /^(blob:|data:)/.test(src));
+
+  const desktop = typeof window !== "undefined" ? window.tavcodeDesktop : undefined;
+  const caps = getPreviewCapabilities({
+    threadEnvId: slide?.environmentId ?? localEnvironment?.id,
+    localEnvId: localEnvironment?.id,
+    hasDesktopBridge: Boolean(desktop),
+    isFolder: false,
+    hasLocalDiskPath: Boolean(slide?.localPath),
+    isOffline: false,
+  });
+  const canDownload = Boolean(caps.canDownload && src && /^(blob:|data:)/.test(src));
+  const report = (err: unknown) => appActions.toast(err instanceof Error ? err.message : "操作失敗", "error");
+
   const preview = mounted && gallery && slide && createPortal(
     <div className="veil lightbox-veil" data-state={exiting ? "exiting" : "open"}
       onMouseDown={e => { if (e.target === e.currentTarget) setOpen(false); }}>
@@ -89,6 +111,26 @@ export function useImagePreview() {
           <button type="button" title={expanded ? "符合視窗" : "放大"} onClick={() => setExpanded(!expanded)}>
             {expanded ? <ZoomOut /> : <ZoomIn />}
           </button>
+          {caps.canOpenInOs && slide.localPath && desktop?.openFile && (
+            <button
+              type="button"
+              title="開啟"
+              aria-label="開啟"
+              onClick={() => void desktop.openFile(slide.localPath!, slide.cwd || slide.localPath!).catch(report)}
+            >
+              <ExternalLink />
+            </button>
+          )}
+          {caps.canRevealInExplorer && slide.localPath && desktop?.revealFile && (
+            <button
+              type="button"
+              title="在檔案總管中顯示"
+              aria-label="在檔案總管中顯示"
+              onClick={() => void desktop.revealFile(slide.localPath!, slide.cwd || slide.localPath!).catch(report)}
+            >
+              <FolderOpen />
+            </button>
+          )}
           {canDownload && (
             <a className="lightbox-nav-btn" href={src} download={slide.alt || "image"} title="下載原圖" aria-label="下載原圖">
               <Download />

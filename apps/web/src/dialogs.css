@@ -115,6 +115,7 @@
 }
 .message-file[data-kind="image"] b { color: #db4778; }
 .message-file[data-kind="script"] b { color: #288dcc; }
+.message-file[data-kind="folder"] b { color: #c77d19; }
 .quote-selection {
   position: fixed;
   z-index: 200;

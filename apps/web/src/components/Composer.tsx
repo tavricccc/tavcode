@@ -842,7 +842,7 @@ export const Composer: React.FC<ComposerProps> = ({
                 >
                   {att.mimeType.startsWith("image/") && att.dataUrl ? (
                     <button type="button" className="cursor-zoom-in" aria-label={`預覽 ${att.name}`}
-                      onClick={() => openZoom(att.dataUrl!, att.name)}>
+                      onClick={() => openZoom(att.dataUrl!, att.name, { environmentId: targetEnvId, localPath: att.path })}>
                       <img src={att.dataUrl} alt={att.name} className="h-9 w-9 rounded-xl object-cover" />
                     </button>
                   ) : (
@@ -900,6 +900,8 @@ export const Composer: React.FC<ComposerProps> = ({
                     if (local || path) openGallery([{
                       alt: chip.dataset.name || "image",
                       src: signal => local ? Promise.resolve(local) : readMedia(path!, targetBaseUrl, signal),
+                      environmentId: targetEnvId,
+                      localPath: path,
                     }], 0);
                     return;
                   }

@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Copy, Download, FolderOpen, PanelRight } from "lucide-react";
+import { Copy, Download, ExternalLink, FolderOpen, PanelRight } from "lucide-react";
+import type { FileRefKind, ThreadEntryResponse } from "@tavcode/shared";
 import { appActions, useAppStore } from "../store/useAppStore";
-import { readFile } from "../lib/readFile";
+import { inspectEntry, readFile } from "../lib/readFile";
 import { fileName, previewEnabled, type ConversationFile } from "../lib/conversationFiles";
+import { getPreviewCapabilities, type PreviewCapabilities } from "../lib/previewPolicy";
 import { copyText, isImagePath } from "../lib/format";
 import { parseFileRef } from "@tavcode/shared";
 import type { OpenGallery } from "./useImagePreview";
@@ -15,17 +17,65 @@ const loadedImages = new WeakMap<ConversationFile, Blob>();
 const previewLimit = 64 * 1024 * 1024;
 const report = (err: unknown) => appActions.toast(err instanceof Error ? err.message : "檔案讀取失敗", "error");
 
-function device(file: ConversationFile) {
+export interface ResolvedFileDevice {
+  base: string;
+  cwd: string;
+  caps: PreviewCapabilities;
+  openInOs: ((resolvedPath?: string) => void) | null;
+  revealInExplorer: ((resolvedPath?: string) => void) | null;
+  openFolderInExplorer: ((resolvedPath?: string) => void) | null;
+}
+
+export function resolveFileDevice(file: ConversationFile, isFolder: boolean): ResolvedFileDevice {
   const state = appActions.getState();
   const thread = state.threads.find(t => t.id === file.threadId);
-  const local = thread && thread.environmentId === state.localEnvironment?.id && window.tavcodeDesktop;
-  return { base: thread ? appActions.getPeerBaseUrl(thread.environmentId) : "offline://device",
-    reveal: local && !file.src ? () => local.revealFile(file.path, thread.worktreePath || thread.cwd).catch(report) : null };
+  const base = thread ? (appActions.getPeerBaseUrl(thread.environmentId) ?? undefined) : "offline://device";
+  const isOffline = base === "offline://device";
+  const desktop = typeof window !== "undefined" ? window.tavcodeDesktop : undefined;
+  const cwd = thread ? (thread.worktreePath || thread.cwd) : "";
+  const hasLocalDiskPath = Boolean(
+    thread && (!file.src || (file.named && !/^(https?:|data:)/i.test(file.path))),
+  );
+  const caps = getPreviewCapabilities({
+    threadEnvId: thread?.environmentId,
+    localEnvId: state.localEnvironment?.id,
+    hasDesktopBridge: Boolean(desktop),
+    isFolder,
+    hasLocalDiskPath,
+    isOffline,
+  });
+
+  const openInOs = caps.canOpenInOs && desktop?.openFile
+    ? (resolvedPath?: string) => {
+        void desktop.openFile(resolvedPath || file.path, cwd).catch(report);
+      }
+    : null;
+  const revealInExplorer = caps.canRevealInExplorer && desktop?.revealFile
+    ? (resolvedPath?: string) => {
+        void desktop.revealFile(resolvedPath || file.path, cwd).catch(report);
+      }
+    : null;
+  const openFolderInExplorer = caps.canOpenFolderInExplorer && desktop?.openFolder
+    ? (resolvedPath?: string) => {
+        void desktop.openFolder(resolvedPath || file.path).catch(report);
+      }
+    : null;
+
+  return {
+    base: base ?? "",
+    cwd,
+    caps,
+    openInOs,
+    revealInExplorer,
+    openFolderInExplorer,
+  };
 }
 
 export async function download(file: ConversationFile, cached?: Blob) {
+  const { base, caps } = resolveFileDevice(file, file.kind === "folder");
+  if (!caps.canDownload) return;
   try {
-    const blob = cached ?? loadedImages.get(file) ?? await readFile(file, device(file).base);
+    const blob = cached ?? loadedImages.get(file) ?? await readFile(file, base || undefined);
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
     link.download = fileName(file);
@@ -33,28 +83,59 @@ export async function download(file: ConversationFile, cached?: Blob) {
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(link.href), 60000);
-  } catch (err) { report(err); }
+  } catch (err) {
+    report(err);
+  }
+}
+
+export function useEntryInspect(file: ConversationFile, load = true) {
+  useAppStore();
+  const base = resolveFileDevice(file, file.kind === "folder").base;
+  const [result, setResult] = useState<{ entry?: ThreadEntryResponse; error?: string; loading: boolean }>({
+    loading: load && !file.src,
+  });
+  const { threadId, eventId, path, subpath, src } = file;
+  useEffect(() => {
+    if (!load || src) {
+      setResult({ loading: false });
+      return;
+    }
+    const request = new AbortController();
+    setResult({ loading: true });
+    inspectEntry({ threadId, eventId, path, subpath }, base || undefined, request.signal)
+      .then(entry => {
+        if (!request.signal.aborted) setResult({ entry, loading: false });
+      })
+      .catch(err => {
+        if (!request.signal.aborted) setResult({ error: err instanceof Error ? err.message : String(err), loading: false });
+      });
+    return () => { request.abort(); };
+  }, [base, threadId, eventId, path, subpath, src, load]);
+  return result;
 }
 
 export function useFileBlob(file: ConversationFile, limit: number, load = true) {
   useAppStore();
-  const base = device(file).base;
+  const base = resolveFileDevice(file, false).base;
   const [result, setResult] = useState<{ blob?: Blob; url?: string; error?: string }>({});
-  const { threadId, eventId, path, src } = file;
+  const { threadId, eventId, path, subpath, src } = file;
   useEffect(() => {
-    if (!load) return;
+    if (!load) {
+      setResult({});
+      return;
+    }
     const request = new AbortController();
     let url = "";
     setResult({});
-    readFile({ threadId, eventId, path, src }, base, request.signal, limit).then(blob => {
+    readFile({ threadId, eventId, path, subpath, src }, base || undefined, request.signal, limit).then(blob => {
       if (request.signal.aborted) return;
       url = URL.createObjectURL(blob);
       setResult({ blob, url });
     }).catch(err => {
-      if (!request.signal.aborted) setResult({ error: String(err.message) });
+      if (!request.signal.aborted) setResult({ error: err instanceof Error ? err.message : String(err) });
     });
     return () => { request.abort(); if (url) URL.revokeObjectURL(url); };
-  }, [base, threadId, eventId, path, src, limit, load]);
+  }, [base, threadId, eventId, path, subpath, src, limit, load]);
   return result;
 }
 
@@ -96,19 +177,29 @@ export function FileGallery({ images }: { images: ConversationFile[] }) {
     <ImageTile key={file.eventId + ":" + file.path + i} file={file} group={images} />)}</div>;
 }
 
-function targetFile(target: EventTarget, threadId: string, tree: boolean) {
+function targetFile(target: EventTarget, threadId: string, tree: boolean): ConversationFile | undefined {
   if (!(target instanceof Element)) return;
   const node = target.closest<HTMLElement>("[data-file]");
   if (!node?.dataset.file) return;
   const image = galleryFiles.get(node);
   if (image) return image;
   const eventId = node.closest<HTMLElement>("[data-event-file]")?.dataset.eventFile;
-  if (tree || eventId) return { threadId, eventId, path: node.dataset.file,
-    line: Number(node.dataset.line) || undefined, endLine: Number(node.dataset.endLine) || undefined };
+  const kind = node.dataset.refKind as FileRefKind | undefined;
+  const inMessage = Boolean(eventId || node.closest("[data-timeline-row-kind]"));
+  if (tree || inMessage) {
+    return {
+      threadId,
+      eventId,
+      path: node.dataset.file,
+      kind,
+      line: Number(node.dataset.line) || undefined,
+      endLine: Number(node.dataset.endLine) || undefined,
+    };
+  }
 }
 
-export function useFileMenu(threadId: string, zoom: OpenGallery, tree = false) {
-  const [at, setAt] = useState<{file: ConversationFile; x: number; y: number}>();
+export function useFileMenu(threadId: string, _zoom: OpenGallery, tree = false) {
+  const [at, setAt] = useState<{ file: ConversationFile; x: number; y: number }>();
   const press = useRef<{ timer: number; x: number; y: number } | null>(null);
   const suppress = useRef(0);
   const cancel = () => {
@@ -130,19 +221,27 @@ export function useFileMenu(threadId: string, zoom: OpenGallery, tree = false) {
     window.addEventListener("keydown", escape, true);
     return () => window.removeEventListener("keydown", escape, true);
   }, [at]);
-  const image = (file: ConversationFile) => file.src || parseFileRef(file.path)?.image || isImagePath(file.path);
+
+  const isImage = (file: ConversationFile) =>
+    Boolean(file.src || file.kind === "image" || parseFileRef(file.path)?.image || isImagePath(file.path));
+  const isFolderHint = (file: ConversationFile) =>
+    file.kind === "folder" || (!file.src && !file.line && parseFileRef(file.path)?.kind === "folder");
+
   const open = async (file: ConversationFile) => {
-    if (image(file)) {
+    if (isImage(file)) {
       const group = galleryGroups.get(file) ?? [file];
       const idx = group.indexOf(file);
       appActions.openPreview(file, group, idx >= 0 ? idx : 0);
-    } else if (previewEnabled()) appActions.openPreview(file);
-    else {
-      const { reveal } = device(file);
-      if (reveal) await reveal();
-      else await download(file);
+    } else if (previewEnabled() || isFolderHint(file)) {
+      appActions.openPreview(file);
+    } else {
+      const dev = resolveFileDevice(file, false);
+      if (dev.revealInExplorer) dev.revealInExplorer();
+      else if (dev.caps.canDownload) await download(file);
+      else appActions.openPreview(file);
     }
   };
+
   const handlers: React.HTMLAttributes<HTMLDivElement> = {
     onClickCapture(e) {
       if (e.target instanceof Element && e.target.closest(".file-backdrop")) return;
@@ -174,19 +273,36 @@ export function useFileMenu(threadId: string, zoom: OpenGallery, tree = false) {
     },
     onPointerUp: cancel, onPointerCancel: cancel,
   };
+
   const file = at?.file;
-  const reveal = file && device(file).reveal;
-  const menu = at && file && createPortal(
+  const folderHint = file ? isFolderHint(file) : false;
+  const dev = file ? resolveFileDevice(file, folderHint) : null;
+
+  const menu = at && file && dev && createPortal(
     <div className="file-backdrop" onClick={e => { if (e.target !== e.currentTarget || Date.now() >= suppress.current) setAt(undefined); }} onContextMenu={e => e.preventDefault()}>
-      <div className="file-menu" role="menu" style={{ left: Math.max(8, Math.min(at.x, innerWidth - 210)), top: Math.max(8, Math.min(at.y, innerHeight - 252)) }}>
-        {image(file) ? (
-          <button role="menuitem" onClick={() => void open(file).catch(report)}><PanelRight/>預覽圖片</button>
+      <div className="file-menu" role="menu" style={{ left: Math.max(8, Math.min(at.x, innerWidth - 220)), top: Math.max(8, Math.min(at.y, innerHeight - 280)) }}>
+        {isImage(file) ? (
+          <button role="menuitem" onClick={() => void open(file).catch(report)}><PanelRight />預覽圖片</button>
+        ) : folderHint ? (
+          <button role="menuitem" onClick={() => appActions.openPreview(file)}><PanelRight />預覽資料夾</button>
         ) : (
-          previewEnabled() && <button role="menuitem" onClick={() => appActions.openPreview(file)}><PanelRight/>預覽檔案</button>
+          previewEnabled() && <button role="menuitem" onClick={() => appActions.openPreview(file)}><PanelRight />預覽檔案</button>
         )}
-        <button role="menuitem" onClick={() => void download(file)}><Download/>下載原檔</button>
-        <button role="menuitem" onClick={() => void copyText(file.path).then(ok => appActions.toast(ok ? "已複製" : "複製失敗", ok ? "info" : "error"))}><Copy/>{file.src ? "複製檔名" : "複製路徑"}</button>
-        {reveal && <button role="menuitem" onClick={reveal}><FolderOpen/>在檔案總管顯示</button>}
+        {dev.openInOs && (
+          <button role="menuitem" onClick={() => dev.openInOs?.()}><ExternalLink />開啟</button>
+        )}
+        {dev.revealInExplorer && (
+          <button role="menuitem" onClick={() => dev.revealInExplorer?.()}><FolderOpen />在檔案總管中顯示</button>
+        )}
+        {dev.openFolderInExplorer && (
+          <button role="menuitem" onClick={() => dev.openFolderInExplorer?.()}><FolderOpen />在檔案總管中開啟</button>
+        )}
+        {dev.caps.canDownload && (
+          <button role="menuitem" onClick={() => void download(file)}><Download />下載原檔</button>
+        )}
+        <button role="menuitem" onClick={() => void copyText(file.path).then(ok => appActions.toast(ok ? "已複製" : "複製失敗", ok ? "info" : "error"))}>
+          <Copy />{file.src ? "複製檔名" : "複製路徑"}
+        </button>
       </div>
     </div>, document.body);
   return { handlers, menu };
