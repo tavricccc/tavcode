@@ -4,7 +4,14 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { DaemonStore } from "../src/db/store.js";
-import { compareSemver, compactToolPayload } from "../src/db/compaction.js";
+import {
+  buildCompactToolPayload,
+  clipHeadTail,
+  compareSemver,
+  compactToolPayload,
+  createToolCompactState,
+  foldIntoToolCompactState,
+} from "../src/db/compaction.js";
 import { DaemonServer } from "../src/server.js";
 import { cleanExpiredTempUploads, getTempUploadsDir } from "../src/util/maintenance.js";
 
@@ -17,7 +24,7 @@ describe("DB compaction, version migration & maintenance", () => {
     assert.equal(compareSemver("1.0.0", "0.2.0"), 1);
   });
 
-  it("compacts bulky tool payloads down to tool kind, short title/output, and file/image paths", () => {
+  it("compacts bulky tool payloads while keeping command, head+tail output, metadata, and paths", () => {
     const compacted = compactToolPayload({
       toolCallId: "tc_big",
       kind: "execute",
@@ -25,8 +32,10 @@ describe("DB compaction, version migration & maintenance", () => {
       status: "completed",
       rawInput: {
         CommandLine: "npm run test -- " + "x".repeat(200),
+        description: "Run test suite",
+        new_string: "huge code body ".repeat(500),
       },
-      terminalOutput: "PASS all tests\n" + "log line ".repeat(500),
+      terminalOutput: "START_MARKER\n" + "log line\n".repeat(500) + "END_MARKER",
       content: [
         { type: "diff", path: "src/app.ts", oldText: "a".repeat(5000), newText: "b".repeat(5000) },
         { type: "content", content: { type: "image", mimeType: "image/png", data: "A".repeat(20000) } },
@@ -38,16 +47,135 @@ describe("DB compaction, version migration & maintenance", () => {
     assert.equal(compacted.kind, "execute");
     assert.equal(compacted.status, "completed");
     assert.equal(compacted.compacted, true);
-    assert.ok(String(compacted.title).length <= 85);
-    assert.ok(String(compacted.output).length <= 125);
-    assert.ok(!("rawInput" in compacted));
+    assert.ok(String(compacted.title).length <= 205);
+    assert.ok(String(compacted.command).startsWith("npm run test -- "));
+    assert.ok(String(compacted.output).includes("START_MARKER"));
+    assert.ok(String(compacted.output).includes("END_MARKER"));
+    assert.ok(String(compacted.output).length <= 1550);
     assert.ok(!("rawOutput" in compacted));
     assert.ok(!("terminalOutput" in compacted));
     assert.ok(!("content" in compacted));
+    const compactInput = compacted.rawInput as Record<string, unknown>;
+    assert.equal(compactInput.description, "Run test suite");
+    assert.equal("new_string" in compactInput, false);
     const locs = compacted.locations as Array<{ path: string }>;
     assert.ok(locs.some((l) => l.path === "src/app.ts"));
     assert.ok(locs.some((l) => l.path === "C:/tmp/out.png"));
-    assert.ok(JSON.stringify(compacted).length < 400);
+    assert.ok(JSON.stringify(compacted).length < 3000);
+  });
+
+  it("preserves skill name and replaces Claude pre-exec Bash description with real console output", () => {
+    // 1. Claude Skill: initial tool_call has empty input, refinement adds skill name
+    const skillState = createToolCompactState({
+      toolCallId: "tc_skill",
+      kind: "other",
+      title: "Load skill",
+      status: "pending",
+      rawInput: {},
+    });
+    foldIntoToolCompactState(skillState, {
+      toolCallId: "tc_skill",
+      rawInput: { skill: "tavui" },
+    });
+    foldIntoToolCompactState(skillState, {
+      toolCallId: "tc_skill",
+      status: "completed",
+    });
+    const skillCompact = buildCompactToolPayload(skillState);
+    assert.equal(skillCompact.title, "Load skill: tavui");
+    assert.deepEqual(skillCompact.rawInput, { skill: "tavui" });
+
+    // 2. Claude Bash: refinement carries description in content, result carries ```console output
+    const bashState = createToolCompactState({
+      toolCallId: "tc_bash",
+      kind: "execute",
+      title: "Terminal",
+      status: "pending",
+      rawInput: {},
+      content: [],
+    });
+    foldIntoToolCompactState(bashState, {
+      toolCallId: "tc_bash",
+      title: "git status",
+      kind: "execute",
+      rawInput: { command: "git status", description: "Check git status" },
+      content: [{ type: "content", content: { type: "text", text: "Check git status" } }],
+    });
+    foldIntoToolCompactState(bashState, {
+      toolCallId: "tc_bash",
+      status: "completed",
+      content: [{ type: "content", content: { type: "text", text: "```console\nOn branch main\nnothing to commit\n```" } }],
+    });
+    const bashCompact = buildCompactToolPayload(bashState);
+    assert.equal(bashCompact.title, "git status");
+    assert.equal(bashCompact.command, "git status");
+    assert.equal(bashCompact.output, "On branch main\nnothing to commit");
+    assert.equal((bashCompact.rawInput as Record<string, unknown>).description, "Check git status");
+
+    // 3. Head+tail clipping keeps both beginning and end
+    const clipped = clipHeadTail("FIRST_OP\n" + "mid\n".repeat(400) + "LAST_OP", 200);
+    assert.ok(clipped.startsWith("FIRST_OP"));
+    assert.ok(clipped.endsWith("LAST_OP"));
+  });
+
+  it("compacts only previous turns before a cutoff seq while leaving the current turn untouched", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tavcode-prev-turn-"));
+    const dbPath = path.join(dir, "tavcode.db");
+    const store = new DaemonStore(dbPath);
+    try {
+      const inst = store.getProviderInstance("claude")!;
+      const thread = store.createThread({
+        environmentId: store.getEnvironmentId(),
+        environmentName: "local",
+        title: "Two turns",
+        cwd: dir,
+        providerInstanceId: inst.id,
+        providerInstanceName: inst.name,
+        providerDriver: inst.driver,
+        providerBadge: inst.badge,
+        model: "claude-sonnet",
+        thinkingLevel: "medium",
+        runtimeMode: "auto",
+      });
+
+      // Turn 1
+      store.appendEvent(thread.id, "user_message", { content: "Turn 1" });
+      store.appendEvent(thread.id, "tool_call", {
+        toolCallId: "tc_t1",
+        kind: "execute",
+        title: "echo turn1",
+        rawInput: { command: "echo turn1", new_string: "B".repeat(5000) },
+        terminalOutput: "turn1 output",
+        status: "completed",
+      });
+      store.appendEvent(thread.id, "assistant_message", { content: "Done 1" });
+
+      // Start of Turn 2: compact everything before Turn 2's events
+      const turn2User = store.appendEvent(thread.id, "user_message", { content: "Turn 2" });
+      store.compactThreadEventsBefore(thread.id, turn2User.seq + 1, true);
+
+      // Turn 2 tool call persists uncompacted
+      store.appendEvent(thread.id, "tool_call", {
+        toolCallId: "tc_t2",
+        kind: "execute",
+        title: "echo turn2",
+        rawInput: { command: "echo turn2", extra: "keep-full" },
+        terminalOutput: "turn2 full output",
+        status: "completed",
+      });
+
+      const events = store.getThreadEvents(thread.id);
+      const t1 = events.find((e) => e.payload.toolCallId === "tc_t1")!;
+      const t2 = events.find((e) => e.payload.toolCallId === "tc_t2")!;
+      assert.equal(t1.payload.compacted, true);
+      assert.equal(t1.payload.command, "echo turn1");
+      assert.equal(t1.payload.output, "turn1 output");
+      assert.equal(t2.payload.compacted, undefined);
+      assert.equal(t2.payload.terminalOutput, "turn2 full output");
+    } finally {
+      store.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("migrates legacy bloated DB once on 0.2.0 upgrade and shrinks file size via VACUUM", () => {

@@ -484,8 +484,8 @@ export const GeneralSection = ({ navigation }: { navigation: SettingsNavigation 
       <h3>儲存與自動清理</h3>
       <div>
         <RowField
-          label="回合結束精簡工具紀錄"
-          description="回覆結束後只保留工具類型與簡短摘要，移除串流中繼紀錄"
+          label="下一輪自動精簡工具紀錄"
+          description="開始下一輪對話時，精簡上一輪工具調用的冗長輸出與內容，保留指令、參數與摘要"
         >
           <Switch
             checked={settings.compactCompletedTurns !== false}

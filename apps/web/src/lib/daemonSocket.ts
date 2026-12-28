@@ -74,8 +74,12 @@ export class DaemonSocket {
       } else if (msg.type === "thread_event") {
         const { threadId, seq } = msg.event;
         const cursor = this.cursors.get(threadId);
-        if (cursor === undefined || seq <= cursor) return;
-        this.cursors.set(threadId, seq);
+        if (cursor === undefined) return;
+        // Ephemeral live streaming events carry seq === 0 and must pass through without rewinding the persisted cursor.
+        if (seq > 0) {
+          if (seq <= cursor) return;
+          this.cursors.set(threadId, seq);
+        }
       } else if (msg.type === "thread_resync") {
         if (!this.cursors.delete(msg.threadId)) return;
       }

@@ -1,6 +1,36 @@
 import { toolImagePaths, type ThreadEvent } from "@tavcode/shared";
 import { preserveToolImages } from "./conversationFiles.ts";
 
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return Boolean(v && typeof v === "object" && !Array.isArray(v));
+}
+
+function isEmptyPlainObject(v: unknown): boolean {
+  return isPlainObject(v) && Object.keys(v).length === 0;
+}
+
+const GENERIC_TOOL_TITLES = new Set([
+  "terminal",
+  "bash",
+  "load skill",
+  "skill",
+  "read",
+  "read file",
+  "edit",
+  "write",
+  "search",
+  "find",
+  "grep",
+  "glob",
+  "run command",
+  "execute",
+  "執行工具",
+]);
+
+function isGenericToolTitle(title: unknown): boolean {
+  return typeof title === "string" && GENERIC_TOOL_TITLES.has(title.trim().toLowerCase());
+}
+
 // The caller owns the working array. Shared event objects are immutable.
 export function mergeEvent(nextList: ThreadEvent[], event: ThreadEvent): void {
   // Keep waiting bubbles below live output until the corresponding prompt starts.
@@ -27,10 +57,12 @@ export function mergeEvent(nextList: ThreadEvent[], event: ThreadEvent): void {
   } else if (event.kind === "assistant_delta" || event.kind === "thinking_delta") {
     const text = String(event.payload.text ?? event.payload.delta ?? "");
     if (last?.kind === event.kind && last.payload._streamKey === event.payload._streamKey) {
+      // If a persisted snapshot (seq > 0) arrives for the same live stream id, replace instead of duplicating.
+      const replaceLive = event.kind === "thinking_delta" && event.seq > 0 && last.seq === 0 && event.id === last.id;
       nextList[nextList.length - 1] = {
         ...last,
-        seq: event.seq,
-        payload: { ...last.payload, text: String(last.payload.text ?? "") + text },
+        seq: event.seq || last.seq,
+        payload: { ...last.payload, text: replaceLive ? text : String(last.payload.text ?? "") + text },
       };
     } else nextList.push({ ...event, payload: { ...event.payload, text } });
   } else if (event.kind === "plan") {
@@ -42,11 +74,12 @@ export function mergeEvent(nextList: ThreadEvent[], event: ThreadEvent): void {
   } else if (event.kind === "tool_update" || event.kind === "tool_call") {
     const id = event.payload.toolCallId ?? event.payload.callId ?? event.payload.id;
     let index = -1;
-    if (event.kind === "tool_update" && id != null) {
+    if (event.kind === "tool_update") {
       for (let i = nextList.length - 1; i >= 0; --i) {
-        const { kind, payload } = nextList[i];
-        if ((kind === "tool_call" || kind === "tool_update") &&
-            (payload.toolCallId ?? payload.callId ?? payload.id) === id) {
+        const { kind, payload, id: evtId } = nextList[i];
+        if (kind !== "tool_call" && kind !== "tool_update") continue;
+        const targetId = payload.toolCallId ?? payload.callId ?? payload.id;
+        if ((id != null && targetId === id) || (id == null && evtId === event.id)) {
           index = i;
           break;
         }
@@ -56,8 +89,23 @@ export function mergeEvent(nextList: ThreadEvent[], event: ThreadEvent): void {
     // ACP tool_call_update omits or null-serializes unchanged optional fields; preserve existing values.
     const payload: Record<string, unknown> = { ...call.payload };
     for (const [key, value] of Object.entries(event.payload)) {
-      if (value !== undefined && value !== null) payload[key] = value;
-      else if (!(key in payload)) payload[key] = value;
+      if (value === undefined || value === null) {
+        if (!(key in payload)) payload[key] = value;
+        continue;
+      }
+      if (key === "rawInput" && isEmptyPlainObject(value) && isPlainObject(payload.rawInput) && Object.keys(payload.rawInput).length > 0) {
+        continue;
+      }
+      if ((key === "content" || key === "locations") && Array.isArray(value) && value.length === 0 && Array.isArray(payload[key]) && (payload[key] as unknown[]).length > 0) {
+        continue;
+      }
+      if (key === "title" && typeof value === "string") {
+        const nextTitle = value.trim();
+        const prevTitle = typeof payload.title === "string" ? payload.title.trim() : "";
+        if (!nextTitle) continue;
+        if (prevTitle && !isGenericToolTitle(prevTitle) && isGenericToolTitle(nextTitle)) continue;
+      }
+      payload[key] = value;
     }
     if (index >= 0) {
       const paths = toolImagePaths(event.payload);
@@ -66,9 +114,15 @@ export function mergeEvent(nextList: ThreadEvent[], event: ThreadEvent): void {
         ...Object.fromEntries([...paths].map(path => [path, event.id])),
       };
     }
-    const delta = (event.payload._meta as { terminal_output_delta?: { data?: string } })
-      ?.terminal_output_delta?.data;
+    const meta = event.payload._meta as {
+      terminal_output_delta?: { data?: string };
+      terminal_output?: { data?: string };
+    } | undefined;
+    const delta = meta?.terminal_output_delta?.data;
     if (delta) payload.terminalOutput = String(call.payload.terminalOutput ?? "") + delta;
+    else if (typeof meta?.terminal_output?.data === "string" && meta.terminal_output.data) {
+      payload.terminalOutput = meta.terminal_output.data;
+    }
     const merged = { ...call, payload };
     if (index >= 0) preserveToolImages(call, merged);
     nextList[index < 0 ? nextList.length : index] = merged;

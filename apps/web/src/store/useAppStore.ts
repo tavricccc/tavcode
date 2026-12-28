@@ -426,8 +426,10 @@ function appendOrPatchEvent(event: ThreadEvent, replay = false) {
   const threadId = event.threadId;
   const existing = state.eventsByThread[threadId] ?? [];
 
-  if (event.seq && event.seq <= (eventCursor.get(threadId) ?? 0)) return;
-  eventCursor.set(threadId, event.seq);
+  if (event.seq > 0) {
+    if (event.seq <= (eventCursor.get(threadId) ?? 0)) return;
+    eventCursor.set(threadId, event.seq);
+  }
   const nextList = replay ? existing : existing.slice();
   mergeEvent(nextList, event);
   if (replay) return;

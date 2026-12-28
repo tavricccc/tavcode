@@ -4,9 +4,98 @@ import { APP_VERSION, toolImagePaths } from "@tavcode/shared";
 
 export const DB_COMPACTION_TARGET_VERSION = "0.2.0";
 
-const MAX_COMPACT_TITLE_CHARS = 80;
-const MAX_COMPACT_OUTPUT_CHARS = 120;
-const MAX_COMPACT_LOCATIONS = 12;
+const MAX_COMPACT_TITLE_CHARS = 200;
+const MAX_COMPACT_COMMAND_CHARS = 1000;
+const MAX_COMPACT_OUTPUT_CHARS = 1500;
+const MAX_COMPACT_INPUT_VALUE_CHARS = 240;
+const MAX_COMPACT_INPUT_KEYS = 10;
+const MAX_COMPACT_LOCATIONS = 20;
+const MAX_ALREADY_COMPACTED_BYTES = 4096;
+
+const GENERIC_TOOL_TITLES = new Set([
+  "terminal",
+  "bash",
+  "load skill",
+  "skill",
+  "read",
+  "read file",
+  "edit",
+  "write",
+  "search",
+  "find",
+  "grep",
+  "glob",
+  "web search",
+  "websearch",
+  "web fetch",
+  "webfetch",
+  "agent",
+  "task",
+  "run command",
+  "execute",
+  "執行工具",
+]);
+
+const BULKY_INPUT_KEYS = new Set([
+  "content",
+  "new_string",
+  "old_string",
+  "new_str",
+  "old_str",
+  "newtext",
+  "oldtext",
+  "patch",
+  "diff",
+  "replacement",
+  "target",
+  "edits",
+  "changes",
+  "file_text",
+  "file_content",
+  "html",
+  "script",
+  "data",
+  "dataurl",
+  "base64",
+  "image",
+  "images",
+  "attachments",
+  "files",
+  "prompt",
+  "plan",
+]);
+
+const PRIORITY_INPUT_KEYS = [
+  "skill",
+  "args",
+  "command",
+  "CommandLine",
+  "description",
+  "command_description",
+  "file_path",
+  "filePath",
+  "path",
+  "Path",
+  "pattern",
+  "query",
+  "glob",
+  "url",
+  "subagent_type",
+  "name",
+  "tool_name",
+  "tool",
+  "offset",
+  "limit",
+  "StartLine",
+  "EndLine",
+  "cwd",
+  "run_in_background",
+  "background",
+  "title",
+  "action",
+  "threadId",
+  "instance",
+];
 
 export interface CompactionCounts {
   eventsRemoved: number;
@@ -35,11 +124,51 @@ export function compareSemver(a: string | null | undefined, b: string): number {
   return 0;
 }
 
+export function isGenericToolTitle(title: unknown): boolean {
+  return typeof title === "string" && GENERIC_TOOL_TITLES.has(title.trim().toLowerCase());
+}
+
+function stripInlineBase64(raw: string): string {
+  if (!raw.includes("data:image/")) return raw;
+  return raw.replace(/data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+/g, "[image]");
+}
+
 function truncateSingleLine(raw: string, maxChars: number): string {
-  const clean = raw.replace(/\s+/g, " ").trim();
+  const clean = stripInlineBase64(raw).replace(/\s+/g, " ").trim();
   if (!clean) return "";
   const chars = Array.from(clean);
   return chars.length > maxChars ? `${chars.slice(0, maxChars).join("")}…` : clean;
+}
+
+/**
+ * Preserves both the head and tail of long text (with newlines intact) so the opening
+ * operations and final result remain visible instead of silently dropping the start.
+ */
+export function clipHeadTail(raw: string, maxChars: number, headRatio = 0.65): string {
+  const cleaned = stripInlineBase64(raw);
+  if (cleaned.length <= maxChars) return cleaned;
+  const chars = Array.from(cleaned);
+  if (chars.length <= maxChars) return cleaned;
+  const markerReserve = 32;
+  const budget = Math.max(40, maxChars - markerReserve);
+  const headCount = Math.max(20, Math.floor(budget * headRatio));
+  const tailCount = Math.max(12, budget - headCount);
+  const omitted = chars.length - headCount - tailCount;
+  if (omitted <= 0) return cleaned;
+  const head = chars.slice(0, headCount).join("").trimEnd();
+  const tail = chars.slice(chars.length - tailCount).join("").trimStart();
+  return `${head}\n…（已省略 ${omitted} 字元）…\n${tail}`;
+}
+
+/**
+ * Unwraps a single outer fenced console/text block (e.g. claude-agent-acp Bash results)
+ * so outputs render cleanly inside `<pre>` without stray ```console wrappers.
+ */
+export function unwrapConsoleFence(raw: string): string {
+  const trimmed = raw.trim();
+  const m = trimmed.match(/^(`{3,})(?:console|sh|bash|shell|text|output)?\r?\n([\s\S]*?)\r?\n\1$/);
+  if (m) return m[2];
+  return trimmed;
 }
 
 function extractEditAndLocationPaths(payload: Record<string, unknown>): string[] {
@@ -65,7 +194,7 @@ function extractEditAndLocationPaths(payload: Record<string, unknown>): string[]
   }
 
   const input =
-    payload.rawInput && typeof payload.rawInput === "object"
+    payload.rawInput && typeof payload.rawInput === "object" && !Array.isArray(payload.rawInput)
       ? (payload.rawInput as Record<string, unknown>)
       : null;
   if (input) {
@@ -93,58 +222,168 @@ function extractEditAndLocationPaths(payload: Record<string, unknown>): string[]
   return Array.from(paths).slice(0, MAX_COMPACT_LOCATIONS);
 }
 
-function extractShortOutputSnippet(payload: Record<string, unknown>, maxChars = MAX_COMPACT_OUTPUT_CHARS): string {
-  const pickString = (raw: string): string => {
-    if (!raw || raw.startsWith("data:image/")) return "";
-    // Avoid copying huge base64 strings into snippet
-    const stripped = raw.replace(/data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+/g, "[image]");
-    return truncateSingleLine(stripped, maxChars);
-  };
+function sanitizeCompactInputValue(key: string, val: unknown): unknown {
+  if (typeof val === "boolean" || typeof val === "number") return val;
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    if (!trimmed || trimmed.startsWith("data:image/")) return undefined;
+    const limit = key === "command" || key === "CommandLine" ? MAX_COMPACT_COMMAND_CHARS : MAX_COMPACT_INPUT_VALUE_CHARS;
+    return clipHeadTail(trimmed, limit);
+  }
+  if (Array.isArray(val) && val.length > 0 && val.length <= 5 && val.every((x) => typeof x === "string")) {
+    return val.map((x) => truncateSingleLine(x, 80)).filter(Boolean);
+  }
+  return undefined;
+}
+
+function mergeCompactRawInput(
+  target: Record<string, unknown>,
+  rawInput: unknown,
+): void {
+  if (!rawInput || typeof rawInput !== "object" || Array.isArray(rawInput)) return;
+  const input = rawInput as Record<string, unknown>;
+  const orderedKeys = [
+    ...PRIORITY_INPUT_KEYS.filter((k) => k in input),
+    ...Object.keys(input).filter((k) => !PRIORITY_INPUT_KEYS.includes(k)),
+  ];
+  for (const key of orderedKeys) {
+    if (BULKY_INPUT_KEYS.has(key.toLowerCase())) continue;
+    if (!(key in target) && Object.keys(target).length >= MAX_COMPACT_INPUT_KEYS) continue;
+    const cleaned = sanitizeCompactInputValue(key, input[key]);
+    if (cleaned !== undefined) {
+      target[key] = cleaned;
+    }
+  }
+}
+
+function extractTextFromCandidate(candidate: unknown): string {
+  if (typeof candidate === "string") {
+    const trimmed = candidate.trim();
+    if (!trimmed || trimmed.startsWith("data:image/")) return "";
+    return unwrapConsoleFence(trimmed);
+  }
+  if (Array.isArray(candidate)) {
+    const parts: string[] = [];
+    for (const item of candidate) {
+      if (typeof item === "string" && item.trim()) {
+        parts.push(item.trim());
+      } else if (item && typeof item === "object") {
+        const obj = item as Record<string, unknown>;
+        if (typeof obj.text === "string" && obj.text.trim()) {
+          parts.push(unwrapConsoleFence(obj.text));
+        } else if (obj.type === "content" && obj.content && typeof obj.content === "object") {
+          const block = obj.content as Record<string, unknown>;
+          if (typeof block.text === "string" && block.text.trim()) {
+            parts.push(unwrapConsoleFence(block.text));
+          }
+        }
+      }
+    }
+    return parts.join("\n").trim();
+  }
+  if (candidate && typeof candidate === "object") {
+    const obj = candidate as Record<string, unknown>;
+    if (typeof obj.stdout === "string" || typeof obj.stderr === "string") {
+      const combined = [obj.stdout, obj.stderr]
+        .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+        .join("\n");
+      if (combined) return unwrapConsoleFence(combined);
+    }
+    for (const k of ["output", "formatted_output", "text", "message", "summary", "error"]) {
+      if (typeof obj[k] === "string" && (obj[k] as string).trim()) {
+        return unwrapConsoleFence(obj[k] as string);
+      }
+    }
+    if (Array.isArray(obj.content)) {
+      const nested = extractTextFromCandidate(obj.content);
+      if (nested) return nested;
+    }
+  }
+  return "";
+}
+
+function extractOutputFromPayload(payload: Record<string, unknown>): {
+  text: string;
+  isTerminalDelta: boolean;
+  isTerminalSnapshot: boolean;
+  isPreExecDisplay: boolean;
+} {
+  const meta = payload._meta as
+    | { terminal_output_delta?: { data?: unknown }; terminal_output?: { data?: unknown } }
+    | undefined;
 
   if (typeof payload.terminalOutput === "string" && payload.terminalOutput.trim()) {
-    return pickString(payload.terminalOutput);
+    return {
+      text: unwrapConsoleFence(payload.terminalOutput),
+      isTerminalDelta: false,
+      isTerminalSnapshot: true,
+      isPreExecDisplay: false,
+    };
   }
-  const delta = (payload._meta as { terminal_output_delta?: { data?: unknown } } | undefined)
-    ?.terminal_output_delta?.data;
-  if (typeof delta === "string" && delta.trim()) {
-    return pickString(delta);
+  if (typeof meta?.terminal_output_delta?.data === "string" && meta.terminal_output_delta.data) {
+    return {
+      text: meta.terminal_output_delta.data,
+      isTerminalDelta: true,
+      isTerminalSnapshot: false,
+      isPreExecDisplay: false,
+    };
+  }
+  if (typeof meta?.terminal_output?.data === "string" && meta.terminal_output.data.trim()) {
+    return {
+      text: unwrapConsoleFence(meta.terminal_output.data),
+      isTerminalDelta: false,
+      isTerminalSnapshot: true,
+      isPreExecDisplay: false,
+    };
   }
 
-  if (Array.isArray(payload.content)) {
+  const status = typeof payload.status === "string" ? payload.status.toLowerCase() : "";
+  const isFinal = status === "completed" || status === "failed" || status === "cancelled";
+
+  if (Array.isArray(payload.content) && payload.content.length > 0) {
+    const parts: string[] = [];
     for (const item of payload.content) {
       if (!item || typeof item !== "object") continue;
       const entry = item as Record<string, unknown>;
       if (entry.type === "content" && entry.content && typeof entry.content === "object") {
         const block = entry.content as Record<string, unknown>;
-        if (typeof block.text === "string" && block.text.trim()) return pickString(block.text);
-        if (block.type === "resource_link" && typeof block.uri === "string") {
-          return pickString(String(block.name || block.uri));
-        }
-        if (block.type === "resource" && block.resource && typeof block.resource === "object") {
+        if (typeof block.text === "string" && block.text.trim()) {
+          parts.push(unwrapConsoleFence(block.text));
+        } else if (block.type === "resource_link" && typeof block.uri === "string") {
+          parts.push(String(block.name || block.uri));
+        } else if (block.type === "resource" && block.resource && typeof block.resource === "object") {
           const res = block.resource as { text?: unknown; uri?: unknown };
-          if (typeof res.text === "string" && res.text.trim()) return pickString(res.text);
-          if (typeof res.uri === "string" && res.uri.trim()) return pickString(res.uri);
+          if (typeof res.text === "string" && res.text.trim()) parts.push(res.text.trim());
+          else if (typeof res.uri === "string" && res.uri.trim()) parts.push(res.uri.trim());
         }
-      } else if (entry.type === "diff" && typeof entry.path === "string") {
-        return pickString(entry.path);
       }
+    }
+    const joined = parts.join("\n").trim();
+    if (joined) {
+      // claude-agent-acp sends Bash input.description in tool_call/refinement content before execution.
+      const input =
+        payload.rawInput && typeof payload.rawInput === "object" && !Array.isArray(payload.rawInput)
+          ? (payload.rawInput as Record<string, unknown>)
+          : null;
+      const desc =
+        typeof input?.description === "string"
+          ? input.description.trim()
+          : typeof input?.command_description === "string"
+            ? input.command_description.trim()
+            : "";
+      const isPreExecDisplay =
+        !isFinal && (status === "pending" || status === "" || (Boolean(desc) && joined === desc));
+      return { text: joined, isTerminalDelta: false, isTerminalSnapshot: false, isPreExecDisplay };
     }
   }
 
   for (const candidate of [payload.output, payload.rawOutput, payload.result]) {
-    if (typeof candidate === "string" && candidate.trim()) {
-      return pickString(candidate);
-    }
-    if (candidate && typeof candidate === "object") {
-      const obj = candidate as Record<string, unknown>;
-      for (const k of ["output", "stdout", "text", "message", "summary", "error"]) {
-        if (typeof obj[k] === "string" && (obj[k] as string).trim()) {
-          return pickString(obj[k] as string);
-        }
-      }
+    const text = extractTextFromCandidate(candidate);
+    if (text) {
+      return { text, isTerminalDelta: false, isTerminalSnapshot: false, isPreExecDisplay: false };
     }
   }
-  return "";
+  return { text: "", isTerminalDelta: false, isTerminalSnapshot: false, isPreExecDisplay: false };
 }
 
 function inferToolKind(payload: Record<string, unknown>, hasCommand: boolean, hasEditPaths: boolean): string {
@@ -162,6 +401,38 @@ function inferToolKind(payload: Record<string, unknown>, hasCommand: boolean, ha
   return "other";
 }
 
+function enrichToolTitle(
+  baseTitle: string,
+  kind: string,
+  command: string | undefined,
+  rawInput: Record<string, unknown>,
+): string {
+  if (kind === "execute" && command) {
+    return truncateSingleLine(command, MAX_COMPACT_TITLE_CHARS);
+  }
+  const cleanTitle = baseTitle.trim();
+  const skill = typeof rawInput.skill === "string" ? rawInput.skill.trim() : "";
+  if (skill && (!cleanTitle || (isGenericToolTitle(cleanTitle) && !cleanTitle.toLowerCase().includes(skill.toLowerCase())))) {
+    return truncateSingleLine(`${cleanTitle || "Load skill"}: ${skill}`, MAX_COMPACT_TITLE_CHARS);
+  }
+  if (isGenericToolTitle(cleanTitle)) {
+    const pattern = typeof rawInput.pattern === "string" ? rawInput.pattern.trim() : "";
+    const query = typeof rawInput.query === "string" ? rawInput.query.trim() : "";
+    const url = typeof rawInput.url === "string" ? rawInput.url.trim() : "";
+    const desc =
+      typeof rawInput.description === "string"
+        ? rawInput.description.trim()
+        : typeof rawInput.subagent_type === "string"
+          ? rawInput.subagent_type.trim()
+          : "";
+    const hint = pattern || query || url || desc;
+    if (hint) {
+      return truncateSingleLine(`${cleanTitle}: ${hint}`, MAX_COMPACT_TITLE_CHARS);
+    }
+  }
+  return truncateSingleLine(cleanTitle || "執行工具", MAX_COMPACT_TITLE_CHARS) || "執行工具";
+}
+
 export interface ToolCompactState {
   toolCallId?: string;
   kind?: string;
@@ -170,14 +441,21 @@ export interface ToolCompactState {
   toolName?: string;
   command?: string;
   status?: string;
+  background?: boolean;
   locations: Set<string>;
+  rawInput: Record<string, unknown>;
   outputSnippet: string;
+  outputIsPreExec: boolean;
+  terminalStreamBuffer: string;
 }
 
 export function createToolCompactState(payload: Record<string, unknown>): ToolCompactState {
   const state: ToolCompactState = {
     locations: new Set<string>(),
+    rawInput: {},
     outputSnippet: "",
+    outputIsPreExec: false,
+    terminalStreamBuffer: "",
   };
   foldIntoToolCompactState(state, payload);
   return state;
@@ -188,15 +466,28 @@ export function foldIntoToolCompactState(state: ToolCompactState, payload: Recor
   const id = payload.toolCallId ?? payload.callId ?? payload.id;
   if (typeof id === "string" && id) state.toolCallId = id;
   if (typeof payload.kind === "string" && payload.kind.trim()) state.kind = payload.kind.trim().toLowerCase();
-  if (typeof payload.title === "string" && payload.title.trim()) state.title = payload.title.trim();
+  if (typeof payload.title === "string" && payload.title.trim()) {
+    const nextTitle = payload.title.trim();
+    if (!state.title || isGenericToolTitle(state.title) || !isGenericToolTitle(nextTitle)) {
+      state.title = nextTitle;
+    }
+  }
   if (typeof payload.name === "string" && payload.name.trim()) state.name = payload.name.trim();
   if (typeof payload.toolName === "string" && payload.toolName.trim()) state.toolName = payload.toolName.trim();
   if (typeof payload.status === "string" && payload.status.trim()) state.status = payload.status.trim();
 
   const input =
-    payload.rawInput && typeof payload.rawInput === "object"
+    payload.rawInput && typeof payload.rawInput === "object" && !Array.isArray(payload.rawInput)
       ? (payload.rawInput as Record<string, unknown>)
       : null;
+  if (input) {
+    mergeCompactRawInput(state.rawInput, input);
+    if (input.run_in_background === true || input.background === true) {
+      state.background = true;
+    }
+  }
+  if (payload.background === true) state.background = true;
+
   const cmd =
     typeof input?.CommandLine === "string"
       ? input.CommandLine
@@ -205,8 +496,9 @@ export function foldIntoToolCompactState(state: ToolCompactState, payload: Recor
         : typeof payload.command === "string"
           ? payload.command
           : "";
-  if (cmd.trim() && !state.command) {
-    state.command = truncateSingleLine(cmd, MAX_COMPACT_TITLE_CHARS);
+  if (cmd.trim()) {
+    // Allow refinement updates with a fuller command to replace an earlier partial command.
+    state.command = clipHeadTail(cmd.trim(), MAX_COMPACT_COMMAND_CHARS);
   }
 
   for (const loc of extractEditAndLocationPaths(payload)) {
@@ -216,15 +508,28 @@ export function foldIntoToolCompactState(state: ToolCompactState, payload: Recor
     }
   }
 
-  // Keep the first non-empty short preview (never accumulate megabytes in RAM)
-  if (!state.outputSnippet) {
-    const snippet = extractShortOutputSnippet(payload, MAX_COMPACT_OUTPUT_CHARS);
-    if (snippet) state.outputSnippet = snippet;
-  } else {
-    const delta = (payload._meta as { terminal_output_delta?: { data?: unknown } } | undefined)
-      ?.terminal_output_delta?.data;
-    if (typeof delta === "string" && delta && state.outputSnippet.length < MAX_COMPACT_OUTPUT_CHARS) {
-      state.outputSnippet = truncateSingleLine(`${state.outputSnippet} ${delta}`, MAX_COMPACT_OUTPUT_CHARS);
+  const extracted = extractOutputFromPayload(payload);
+  if (extracted.isTerminalDelta) {
+    const nextBuf = state.terminalStreamBuffer + extracted.text;
+    // Bound streaming buffer in RAM while preserving both head and tail.
+    state.terminalStreamBuffer =
+      nextBuf.length > MAX_COMPACT_OUTPUT_CHARS * 4
+        ? clipHeadTail(nextBuf, MAX_COMPACT_OUTPUT_CHARS * 2)
+        : nextBuf;
+    state.outputSnippet = clipHeadTail(state.terminalStreamBuffer.trim(), MAX_COMPACT_OUTPUT_CHARS);
+    state.outputIsPreExec = false;
+  } else if (extracted.text) {
+    if (extracted.isTerminalSnapshot) {
+      state.terminalStreamBuffer = clipHeadTail(extracted.text, MAX_COMPACT_OUTPUT_CHARS * 2);
+      state.outputSnippet = clipHeadTail(extracted.text, MAX_COMPACT_OUTPUT_CHARS);
+      state.outputIsPreExec = false;
+    } else if (!extracted.isPreExecDisplay) {
+      // Real tool result always supersedes any earlier pre-execution display description.
+      state.outputSnippet = clipHeadTail(extracted.text, MAX_COMPACT_OUTPUT_CHARS);
+      state.outputIsPreExec = false;
+    } else if (!state.outputSnippet) {
+      state.outputSnippet = clipHeadTail(extracted.text, MAX_COMPACT_OUTPUT_CHARS);
+      state.outputIsPreExec = true;
     }
   }
 
@@ -239,20 +544,31 @@ export function buildCompactToolPayload(state: ToolCompactState): Record<string,
     locationList.length > 0 && /edit|write|patch|create|replace|update/i.test(state.title || state.name || state.toolName || ""),
   );
 
-  const rawLabel =
-    kind === "execute" && state.command
-      ? state.command
-      : state.title || state.name || state.toolName || "執行工具";
-  const title = truncateSingleLine(rawLabel, MAX_COMPACT_TITLE_CHARS) || "執行工具";
+  const rawLabel = state.title || state.name || state.toolName || "執行工具";
+  const title = enrichToolTitle(rawLabel, kind, state.command, state.rawInput);
   const status = state.status === "failed" ? "failed" : "completed";
+  const hasRawInput = Object.keys(state.rawInput).length > 0;
+
+  // For successful file reads and edits, locations + rawInput already identify the file/range;
+  // omit raw source-code snippets unless the call failed.
+  const omitRedundantFileOutput =
+    status !== "failed" &&
+    locationList.length > 0 &&
+    (kind === "read" || kind === "edit" || kind === "delete" || kind === "move");
+  const finalOutput = omitRedundantFileOutput ? "" : state.outputSnippet;
 
   const out: Record<string, unknown> = {
     ...(state.toolCallId ? { toolCallId: state.toolCallId } : {}),
     kind,
     title,
+    ...(state.name && state.name !== title ? { name: state.name } : {}),
+    ...(state.toolName && state.toolName !== title && state.toolName !== state.name ? { toolName: state.toolName } : {}),
+    ...(state.command ? { command: state.command } : {}),
     status,
+    ...(state.background ? { background: true } : {}),
     ...(locationList.length ? { locations: locationList } : {}),
-    ...(state.outputSnippet ? { output: state.outputSnippet } : {}),
+    ...(hasRawInput ? { rawInput: state.rawInput } : {}),
+    ...(finalOutput ? { output: finalOutput } : {}),
     compacted: true,
   };
   return out;
@@ -260,6 +576,63 @@ export function buildCompactToolPayload(state: ToolCompactState): Record<string,
 
 export function compactToolPayload(payload: Record<string, unknown>): Record<string, unknown> {
   return buildCompactToolPayload(createToolCompactState(payload));
+}
+
+/**
+ * Bounds an uncompacted (current-turn) tool payload so it stays full and readable
+ * while stripping huge inline base64 images and capping extreme multi-MB outputs
+ * with head+tail preservation.
+ */
+export function boundUncompactedToolPayload(
+  payload: Record<string, unknown>,
+  maxTextChars = 65_536,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...payload };
+  if (typeof out.terminalOutput === "string") {
+    out.terminalOutput = clipHeadTail(out.terminalOutput, maxTextChars);
+  }
+  if (typeof out.output === "string") {
+    out.output = clipHeadTail(out.output, maxTextChars);
+  }
+  if (typeof out.rawOutput === "string") {
+    out.rawOutput = clipHeadTail(out.rawOutput, maxTextChars);
+  } else if (Array.isArray(out.rawOutput)) {
+    out.rawOutput = out.rawOutput.map((item) => {
+      if (item && typeof item === "object") {
+        const obj = item as Record<string, unknown>;
+        if (typeof obj.text === "string" && obj.text.length > maxTextChars) {
+          return { ...obj, text: clipHeadTail(obj.text, maxTextChars) };
+        }
+      }
+      return item;
+    });
+  }
+  if (Array.isArray(out.content)) {
+    out.content = out.content.map((item) => {
+      if (!item || typeof item !== "object") return item;
+      const entry = item as Record<string, unknown>;
+      if (entry.type === "content" && entry.content && typeof entry.content === "object") {
+        const block = entry.content as Record<string, unknown>;
+        if (typeof block.text === "string" && block.text.length > maxTextChars) {
+          return { ...entry, content: { ...block, text: clipHeadTail(block.text, maxTextChars) } };
+        }
+        if (block.type === "image" && typeof block.data === "string" && block.data.length > 32_768) {
+          return { ...entry, content: { type: "text", text: "[image]" } };
+        }
+      } else if (entry.type === "diff") {
+        const nextEntry = { ...entry };
+        if (typeof nextEntry.oldText === "string" && nextEntry.oldText.length > maxTextChars) {
+          nextEntry.oldText = clipHeadTail(nextEntry.oldText, maxTextChars);
+        }
+        if (typeof nextEntry.newText === "string" && nextEntry.newText.length > maxTextChars) {
+          nextEntry.newText = clipHeadTail(nextEntry.newText, maxTextChars);
+        }
+        return nextEntry;
+      }
+      return item;
+    });
+  }
+  return out;
 }
 
 export function stripAttachmentDataUrls(payload: Record<string, unknown>): {
@@ -301,18 +674,19 @@ function safeParseJson(raw: string): Record<string, unknown> | null {
 }
 
 /**
- * Compacts completed events of a single thread (either from `fromSeq` for a just-finished turn,
- * or from `0` for full thread maintenance).
+ * Compacts completed events of a single thread (either a range `[fromSeq, beforeSeq)`
+ * for previous turns when a new turn begins, or full thread maintenance when omitted).
  * Streams rows via `iterate()` so memory stays bounded even on threads with 50,000+ tool_update rows.
  */
 export function compactThreadEventsInDb(
   db: DatabaseSync,
   threadId: string,
-  options: { fromSeq?: number; compactTools?: boolean } = {},
+  options: { fromSeq?: number; beforeSeq?: number; compactTools?: boolean } = {},
 ): CompactionCounts {
   const fromSeq = options.fromSeq ?? 0;
+  const beforeSeq = options.beforeSeq;
   const compactTools = options.compactTools !== false;
-  const isFullThread = fromSeq <= 0;
+  const isFullThread = fromSeq <= 0 && beforeSeq === undefined;
 
   const toDelete: number[] = [];
   const toUpdate: Array<{ seq: number; kind?: string; payloadJson: string }> = [];
@@ -373,19 +747,31 @@ export function compactThreadEventsInDb(
   // Duplicate commands status_change tracking (full thread only)
   let lastCommandsSeq: number | null = null;
 
-  const stmt = db.prepare(
-    `SELECT seq, id, kind, payload_json
-     FROM events
-     WHERE thread_id = ? AND seq >= ?
-     ORDER BY seq ASC`,
-  );
+  const stmt =
+    beforeSeq !== undefined
+      ? db.prepare(
+          `SELECT seq, id, kind, payload_json
+           FROM events
+           WHERE thread_id = ? AND seq >= ? AND seq < ?
+           ORDER BY seq ASC`,
+        )
+      : db.prepare(
+          `SELECT seq, id, kind, payload_json
+           FROM events
+           WHERE thread_id = ? AND seq >= ?
+           ORDER BY seq ASC`,
+        );
 
-  for (const row of stmt.iterate(threadId, fromSeq) as Iterable<{
+  const rows = (
+    beforeSeq !== undefined ? stmt.iterate(threadId, fromSeq, beforeSeq) : stmt.iterate(threadId, fromSeq)
+  ) as Iterable<{
     seq: number;
     id: string;
     kind: string;
     payload_json: string;
-  }>) {
+  }>;
+
+  for (const row of rows) {
     const seq = Number(row.seq);
     const kind = String(row.kind);
     const rawJson = String(row.payload_json ?? "");
@@ -496,7 +882,7 @@ export function compactThreadEventsInDb(
 
   if (compactTools) {
     for (const entry of orderedToolEntries) {
-      if (entry.alreadyCompacted && !entry.kindWasUpdate && entry.rawLen <= 512) continue;
+      if (entry.alreadyCompacted && !entry.kindWasUpdate && entry.rawLen <= MAX_ALREADY_COMPACTED_BYTES) continue;
       const compactedJson = JSON.stringify(buildCompactToolPayload(entry.state));
       toUpdate.push({
         seq: entry.seq,

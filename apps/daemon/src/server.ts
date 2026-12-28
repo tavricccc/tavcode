@@ -1316,6 +1316,9 @@ export class DaemonServer {
               this.sendWs(socket, { type: "thread_event", event: evt });
             }
           }
+          for (const liveEvt of this.sessions.getLiveTurnEvents(msg.threadId)) {
+            this.sendWs(socket, { type: "thread_event", event: liveEvt });
+          }
           return;
         }
         if (msg.type === "unsubscribe_thread" && msg.threadId) {

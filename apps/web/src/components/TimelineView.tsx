@@ -525,6 +525,12 @@ function shortenPath(raw: string): string {
 
 import { editPaths } from "../lib/editPaths";
 
+function unwrapConsoleFence(raw: string): string {
+  const trimmed = raw.trim();
+  const m = trimmed.match(/^(`{3,})(?:console|sh|bash|shell|text|output)?\r?\n([\s\S]*?)\r?\n\1$/);
+  return m ? m[2] : raw;
+}
+
 function formatToolCallContent(content: unknown): string {
   if (!Array.isArray(content) || !content.length) return "";
   const parts: string[] = [];
@@ -533,7 +539,7 @@ function formatToolCallContent(content: unknown): string {
     const entry = item as Record<string, unknown>;
     if (entry.type === "content" && entry.content && typeof entry.content === "object") {
       const block = entry.content as Record<string, unknown>;
-      if (typeof block.text === "string") parts.push(block.text);
+      if (typeof block.text === "string") parts.push(unwrapConsoleFence(block.text));
       else if (block.type === "resource_link" && typeof block.uri === "string") {
         parts.push(String(block.name || block.uri));
       } else if (block.type === "resource" && block.resource && typeof block.resource === "object") {
@@ -541,6 +547,8 @@ function formatToolCallContent(content: unknown): string {
         if (typeof res.text === "string") parts.push(res.text);
         else if (typeof res.uri === "string") parts.push(res.uri);
       }
+    } else if (entry.type === "text" && typeof entry.text === "string") {
+      parts.push(unwrapConsoleFence(entry.text));
     } else if (entry.type === "diff" && typeof entry.path === "string") {
       const header = `--- ${entry.path}`;
       const newText = typeof entry.newText === "string" ? entry.newText : "";
@@ -603,6 +611,8 @@ function extractToolMeta(p: Record<string, unknown>, details = false) {
     label = `讀取 ${shortenPath(filePath)}`;
   } else if (category === "edit" && filePath) {
     label = shortenPath(filePath);
+  } else if (typeof input?.skill === "string" && input.skill.trim() && !rawName.toLowerCase().includes(input.skill.trim().toLowerCase())) {
+    label = `${rawName}: ${input.skill.trim()}`;
   }
 
   const acpContent = Array.isArray(p.content) && p.content.length ? p.content : null;
@@ -611,9 +621,9 @@ function extractToolMeta(p: Record<string, unknown>, details = false) {
   const hasDetails = Boolean(cmd || rawOutput != null || hasInput);
   let outputText = "";
   if (details && rawOutput != null) {
-    if (typeof rawOutput === "string") outputText = rawOutput;
-    else if (rawOutput === acpContent) {
-      outputText = formatToolCallContent(acpContent) || JSON.stringify(acpContent, null, 2);
+    if (typeof rawOutput === "string") outputText = unwrapConsoleFence(rawOutput);
+    else if (rawOutput === acpContent || Array.isArray(rawOutput)) {
+      outputText = formatToolCallContent(rawOutput) || JSON.stringify(rawOutput, null, 2);
     } else outputText = JSON.stringify(rawOutput, null, 2);
   }
   const inputText = details && !cmd && hasInput ? JSON.stringify(input, null, 2) : "";
@@ -736,7 +746,11 @@ function WorkStepRow({ event: e, live }: { event: ThreadEvent; live?: boolean })
             )}
             <AutoScrollPre
               active={toolActive}
-              text={meta.outputText || meta.inputText || String(e.payload.status ?? "執行中…")}
+              text={
+                meta.outputText ||
+                meta.inputText ||
+                (e.payload.status === "completed" ? "（無輸出）" : String(e.payload.status ?? "執行中…"))
+              }
             />
           </div>
         </Disclosure>

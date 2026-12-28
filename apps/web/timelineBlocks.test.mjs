@@ -104,14 +104,17 @@ test("tool IDs can repeat across sessions and status updates never hide output",
 
 import { editPaths } from "./src/lib/editPaths.ts";
 
-test("ACP tool_call_update preserves existing fields when optional fields are null", () => {
+test("ACP tool_call_update preserves existing fields when optional fields are null or empty placeholders", () => {
   const rows = [];
   const push = (kind, payload) => mergeEvent(rows, event(kind, "1", { toolCallId: "t1", ...payload }));
-  push("tool_call", { title: "Edit file", kind: "edit", locations: [{ path: "/repo/a.ts" }] });
-  push("tool_update", { title: null, kind: null, locations: null, status: "completed" });
-  assert.equal(rows[0].payload.title, "Edit file");
-  assert.equal(rows[0].payload.kind, "edit");
+  push("tool_call", { title: "Terminal", kind: "execute", rawInput: {}, content: [] });
+  push("tool_update", { title: "git status", rawInput: { command: "git status" }, locations: [{ path: "/repo/a.ts" }] });
+  push("tool_update", { title: "Terminal", rawInput: {}, locations: [], content: [], status: "completed", _meta: { terminal_output: { data: "clean\n" } } });
+  assert.equal(rows[0].payload.title, "git status");
+  assert.equal(rows[0].payload.kind, "execute");
+  assert.deepEqual(rows[0].payload.rawInput, { command: "git status" });
   assert.deepEqual(rows[0].payload.locations, [{ path: "/repo/a.ts" }]);
+  assert.equal(rows[0].payload.terminalOutput, "clean\n");
   assert.equal(rows[0].payload.status, "completed");
 });
 

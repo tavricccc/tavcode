@@ -26,10 +26,12 @@ test("resumes from the last accepted sequence, probes on wake and retires stale 
   assert.equal(client.connected, false);
   first.receive({ type: "hello" });
   assert.equal(first.sent[0].afterSeq, 10);
-  for (const [threadId, seq] of [["a", 12], ["a", 10], ["b", 15]]) {
+  for (const [threadId, seq] of [["a", 12], ["a", 10], ["a", 0], ["b", 15]]) {
     first.receive({ type: "thread_event", event: { threadId, seq } });
   }
-  assert.equal(messages.length, 2);
+  // Accepts hello + persisted seq 12 + ephemeral live seq 0 (drops stale seq 10 and unsubscribed thread b)
+  assert.equal(messages.length, 3);
+  assert.equal(messages[2].event.seq, 0);
   document.dispatchEvent(new Event("visibilitychange"));
   assert.equal(first.sent.at(-1).type, "ping");
   t.mock.timers.tick(10000);
@@ -37,6 +39,7 @@ test("resumes from the last accepted sequence, probes on wake and retires stale 
   window.dispatchEvent(new Event("online"));
   const second = sockets[1];
   second.receive({ type: "hello", supportsThreadResync: true });
+  // Ephemeral seq 0 must not rewind the persisted cursor (stays 12)
   assert.equal(second.sent[0].afterSeq, 12);
   t.mock.timers.tick(800);
   assert.equal(sockets.length, 2);
