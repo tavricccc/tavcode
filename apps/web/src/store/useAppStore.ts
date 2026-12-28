@@ -102,6 +102,7 @@ interface StoreState {
 
   contextCardOpen: boolean;
   settingsOpen: boolean;
+  settingsEnvironmentId?: string;
   settingsSection: SettingsSection;
   usageOpen: boolean;
   draftEnvironment: string;
@@ -1150,7 +1151,7 @@ export const appActions = {
     }
     if (!sel.providerInstanceId) {
       pushToast("尚未設定可用的服務供應商", "error");
-      appActions.openSettings("providers");
+      appActions.openSettings("providers", params.environmentId);
       return null;
     }
 
@@ -1588,8 +1589,8 @@ export const appActions = {
   },
 
   // Modals
-  openSettings(section: SettingsSection = "general") {
-    setState({ settingsOpen: true, settingsSection: section });
+  openSettings(section: SettingsSection = "general", settingsEnvironmentId?: string) {
+    setState({ settingsOpen: true, settingsSection: section, settingsEnvironmentId });
   },
   closeSettings() {
     setState({ settingsOpen: false });

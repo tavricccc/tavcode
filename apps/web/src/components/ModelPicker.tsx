@@ -127,6 +127,17 @@ export function ModelPicker({
       document.removeEventListener("keydown", key);
     };
   });
+  const manageProviders = () => {
+    setOpen(false);
+    appActions.openSettings("providers", environmentId);
+  };
+  if (!providers.length && !current && targetBaseUrl !== "offline://device") {
+    return (
+      <div className="picker">
+        <button type="button" className="trigger" onClick={manageProviders}>設定供應商</button>
+      </div>
+    );
+  }
   const activeAccount = providers.find((i) => i.id === rail);
   const accounts = (
     <>
@@ -140,10 +151,7 @@ export function ModelPicker({
           <span className="truncate">{i.displayName}</span>
         </button>
       ))}
-      <button type="button" title="管理服務供應商" aria-label="管理服務供應商" onClick={() => {
-        setOpen(false);
-        appActions.openSettings("providers");
-      }}>
+      <button type="button" title="管理服務供應商" aria-label="管理服務供應商" onClick={manageProviders}>
         <Settings /><span>管理</span>
       </button>
     </>

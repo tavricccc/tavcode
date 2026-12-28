@@ -367,9 +367,10 @@ export const MobileShell: React.FC = () => {
   const shortcut = usePresence(settingsOpen || usageOpen, 260);
   const [shortcutPage, setShortcutPage] = useState<SettingsPageId | "usage">("usage");
   useEffect(() => {
+    if (surfaceOpen && (settingsOpen || usageOpen)) act.setSurfaceOpen(false);
     if (settingsOpen) setShortcutPage(settingsSection);
     else if (usageOpen) setShortcutPage("usage");
-  }, [usageOpen, settingsOpen, settingsSection]);
+  }, [surfaceOpen, usageOpen, settingsOpen, settingsSection]);
   const [tab, setTab] = useState<MobileTab>("threads");
   const [chatOpen, setChatOpen] = useState(() => new URLSearchParams(location.hash.slice(1)).has("thread"));
   useEffect(() => {

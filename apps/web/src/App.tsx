@@ -179,16 +179,17 @@ export function App() {
         <MobileShell />
       ) : (
         <>
-          <div className="side-wrap" data-open={desktopSideVisible}>
+          <div className="side-wrap" data-open={desktopSideVisible} inert={!desktopSideVisible || settingsOpen || usageOpen}>
             <Sidebar onToggle={toggleDesktopSidebar} />
             <Splitter left />
           </div>
-          <main>
+          <main inert={settingsOpen || usageOpen}>
             <ChatPane onOpenMobileSidebar={desktopSideVisible ? undefined : toggleDesktopSidebar} />
           </main>
           <div
             className={"drawer " + (surfaceExpanded ? "wide" : "")}
             data-open={surfaceOpen}
+            inert={!surfaceOpen || settingsOpen || usageOpen}
           >
             {drawerPresence.mounted && (
               <>

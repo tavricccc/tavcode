@@ -167,6 +167,8 @@ export function ChatPane({
     localEnvironment,
     contextCardOpen,
     surfaceOpen,
+    settingsOpen,
+    usageOpen,
     draftEnvironment,
     newThreadCwd,
     draftSelection,
@@ -206,7 +208,7 @@ export function ChatPane({
   }, [inThreadFindRequest, t?.id]);
 
   useEffect(() => {
-    if (!t) return;
+    if (!t || settingsOpen || usageOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "f") {
         e.preventDefault();
@@ -216,7 +218,7 @@ export function ChatPane({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [t?.id]);
+  }, [t?.id, settingsOpen, usageOpen]);
   const child =
     t &&
     threads.find(

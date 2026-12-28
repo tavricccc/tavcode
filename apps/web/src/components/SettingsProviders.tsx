@@ -80,9 +80,11 @@ function emptyDraft(configMode: ConfigMode = "isolated"): InstanceDraft {
 }
 
 export function ProvidersSection({ navigation }: { navigation: SettingsNavigation }) {
-  const { instances: localInstances, runtimes: localRuntimes, localEnvironment, peers } = useAppStore();
+  const { instances: localInstances, runtimes: localRuntimes, localEnvironment, peers,
+    settingsOpen, settingsEnvironmentId } = useAppStore();
   const localEnvId = localEnvironment?.id ?? "local";
-  const [selectedEnvId, setSelectedEnvId] = useState<string>(localEnvId);
+  const [deviceId, setDeviceId] = useState(settingsOpen ? settingsEnvironmentId : undefined);
+  const selectedEnvId = deviceId ?? localEnvId;
   const deviceOptions = useMemo(() => {
     const opts = [{ value: localEnvId, label: localEnvironment?.name || "本機" }];
     for (const p of peers) {
@@ -107,8 +109,8 @@ export function ProvidersSection({ navigation }: { navigation: SettingsNavigatio
       targetBaseUrl={url}
       localInstances={localInstances}
       localRuntimes={localRuntimes}
-      devicePicker={deviceOptions.length > 1 && (
-        <MdSelect ariaLabel="切換裝置" align="left" value={selectedEnvId} options={deviceOptions} onChange={setSelectedEnvId} />
+      devicePicker={(deviceOptions.length > 1 || !local) && (
+        <MdSelect ariaLabel="切換裝置" align="left" value={selectedEnvId} options={deviceOptions} onChange={setDeviceId} />
       )}
     />
   );
