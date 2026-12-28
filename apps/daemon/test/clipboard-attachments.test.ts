@@ -47,4 +47,28 @@ describe("Clipboard files & attachment handling", () => {
     });
     assert.ok(remoteRes.status === 401 || remoteRes.status === 403);
   });
+
+  it("saves uploaded files to temp preserving basename and exact bytes", async () => {
+    const payload = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02]);
+    const res = await fetch(`${baseUrl}/api/uploads/temp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        files: [
+          {
+            name: "photo.png",
+            mimeType: "image/png",
+            dataUrl: `data:image/png;base64,${payload.toString("base64")}`,
+          },
+        ],
+      }),
+    });
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as { files: Array<{ name: string; mimeType: string; path: string }> };
+    assert.equal(body.files.length, 1);
+    assert.equal(body.files[0].name, "photo.png");
+    assert.equal(path.basename(body.files[0].path), "photo.png");
+    assert.deepEqual(fs.readFileSync(body.files[0].path), payload);
+    fs.rmSync(path.dirname(body.files[0].path), { recursive: true, force: true });
+  });
 });

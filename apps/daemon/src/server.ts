@@ -1,6 +1,7 @@
 import { gzip } from "node:zlib";
 import { WebNotifications, validSubscription } from "./webNotifications.js";
 import { mentionsFile } from "./messageFile.js";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -40,7 +41,7 @@ import { ThemeManager } from "./themes/manager.js";
 import { TunnelManager } from "./tunnel/manager.js";
 import { transcribeAudioWithGemini } from "./voice/transcribe.js";
 import { UsageProbeService } from "./usage/probes.js";
-import { readLocalClipboardFiles } from "./util/clipboardFiles.js";
+import { mimeTypeForPath, readLocalClipboardFiles } from "./util/clipboardFiles.js";
 
 const VALID_DRIVERS = new Set<DriverKind>(["claude", "codex", "antigravity"]);
 
@@ -711,6 +712,48 @@ export class DaemonServer {
       try {
         const files = await readLocalClipboardFiles();
         res.json({ files });
+      } catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.post("/api/uploads/temp", async (req, res) => {
+      try {
+        const body = req.body as {
+          files?: Array<{ name?: string; mimeType?: string; dataUrl?: string }>;
+          name?: string;
+          mimeType?: string;
+          dataUrl?: string;
+        };
+        const list = Array.isArray(body?.files)
+          ? body.files
+          : body?.dataUrl
+            ? [{ name: body.name, mimeType: body.mimeType, dataUrl: body.dataUrl }]
+            : [];
+        if (list.length === 0) {
+          res.status(400).json({ error: "缺少上傳檔案資料" });
+          return;
+        }
+        const saved: Array<{ name: string; mimeType: string; path: string }> = [];
+        for (const item of list) {
+          if (typeof item?.dataUrl !== "string" || !item.dataUrl) continue;
+          const commaIdx = item.dataUrl.indexOf(",");
+          const base64 = commaIdx >= 0 ? item.dataUrl.slice(commaIdx + 1) : item.dataUrl;
+          const data = Buffer.from(base64, "base64");
+          const rawName = typeof item.name === "string" && item.name.trim() ? item.name.trim() : "attachment";
+          const safeName =
+            path.basename(rawName).replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").trim() || "attachment";
+          const dir = path.join(os.tmpdir(), "tavcode-uploads", crypto.randomBytes(6).toString("hex"));
+          await fs.promises.mkdir(dir, { recursive: true });
+          const filePath = path.join(dir, safeName);
+          await fs.promises.writeFile(filePath, data);
+          const mimeType =
+            typeof item.mimeType === "string" && item.mimeType && item.mimeType !== "application/octet-stream"
+              ? item.mimeType
+              : mimeTypeForPath(safeName);
+          saved.push({ name: safeName, mimeType, path: filePath });
+        }
+        res.json({ files: saved });
       } catch (err) {
         res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
       }

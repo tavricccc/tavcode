@@ -352,6 +352,19 @@ export const api = {
       files: Array<{ name: string; mimeType: string; path: string; dataUrl?: string }>;
     }>("/api/clipboard/files"),
 
+  // Save pasted/dropped/picked files to target daemon's temp folder and return their local paths
+  uploadTempFiles: (
+    files: Array<{ name: string; mimeType: string; dataUrl: string }>,
+    baseUrl?: string,
+  ) =>
+    requestJson<{
+      files: Array<{ name: string; mimeType: string; path: string }>;
+    }>("/api/uploads/temp", {
+      method: "POST",
+      body: JSON.stringify({ files }),
+      baseUrl,
+    }),
+
   // Voice transcription (runs on target computer's daemon using its Gemini REST settings)
   transcribeVoice: (input: { audioBase64: string; mimeType: string }, baseUrl?: string) =>
     requestJson<{ text: string }>("/api/voice/transcribe", {
@@ -365,8 +378,11 @@ export const api = {
     const qs = dir ? `?dir=${encodeURIComponent(dir)}` : "";
     return requestJson<BrowseDirResponse>(`/api/fs/browse${qs}`, { baseUrl });
   },
-  getMediaUrl: (absPath: string, baseUrl?: string) =>
-    `${baseUrl ?? getBaseUrl()}/api/media?path=${encodeURIComponent(absPath)}`,
+  getMediaUrl: (absPath: string, baseUrl?: string) => {
+    const base = baseUrl ?? getBaseUrl();
+    const token = authFor(base);
+    return `${base}/api/media?path=${encodeURIComponent(absPath)}${token ? `&token=${encodeURIComponent(token)}` : ""}`;
+  },
 
   // Themes
   listThemes: async (): Promise<StoredTheme[]> => {

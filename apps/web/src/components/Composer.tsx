@@ -2,6 +2,14 @@ import { useIsMobile } from "../lib/useIsMobile";
 import { useImagePreview } from "./useImagePreview";
 import { api } from "../lib/api";
 import { entry } from "../lib/connections";
+import {
+  getCaretTextOffset,
+  hydrateComposerDom,
+  insertFileChipsAtRange,
+  serializeComposerDom,
+  setCaretAtEnd,
+  setCaretTextOffset,
+} from "../lib/composerDom";
 import type { RuntimeMode, ThinkingLevel } from "@tavcode/shared";
 import { ArrowUp, Clock3, Mic, Paperclip, Square, X } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -213,17 +221,20 @@ export const Composer: React.FC<ComposerProps> = ({
       setAttachments((prev) => [...composerSeed.attachments!, ...prev]);
     }
     window.requestAnimationFrame(() => {
-      const el = textareaRef.current;
+      const el = editorRef.current;
       if (el) {
         el.focus();
-        el.setSelectionRange(el.value.length, el.value.length);
+        setCaretAtEnd(el);
       }
     });
   }, [composerSeed, draftId]);
   const [sendMode, setSendMode] = useState<"queue" | "steer">("steer");
   const [sending, setSending] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const dragDepthRef = useRef(0);
+  const savedRangeRef = useRef<Range | null>(null);
+  const lastDomTextRef = useRef<string | null>(null);
 
   // Voice input state (records audio and transcribes on target computer's daemon via Gemini REST)
   const [voiceState, setVoiceState] = useState<"idle" | "recording" | "transcribing">("idle");
@@ -323,7 +334,13 @@ export const Composer: React.FC<ComposerProps> = ({
               const sep = /[\n\s]$/.test(prev) ? "" : " ";
               return `${prev}${sep}${transcript}`;
             });
-            window.requestAnimationFrame(() => textareaRef.current?.focus());
+            window.requestAnimationFrame(() => {
+              const el = editorRef.current;
+              if (el) {
+                el.focus();
+                setCaretAtEnd(el);
+              }
+            });
           }
         } catch (err) {
           appActions.toast(err instanceof Error ? err.message : "語音轉寫失敗", "error");
@@ -359,8 +376,10 @@ export const Composer: React.FC<ComposerProps> = ({
   );
   const [mentionIdx, setMentionIdx] = useState(0);
 
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const editorRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const targetBaseUrl = appActions.getPeerBaseUrl(targetEnvId);
+  const isTargetLocal = !targetEnvId || targetEnvId === localEnvironment?.id;
 
   const mentionMatches = useMemo(() => {
     if (!mentionRange) return [];
@@ -377,26 +396,36 @@ export const Composer: React.FC<ComposerProps> = ({
     setMentionIdx(0);
   }, [mentionRange?.query]);
 
-  // Auto-grow textarea height
+  // Hydrate contenteditable DOM only when `text` changed externally (draft switch, submit clear, quote, voice, etc.)
   useEffect(() => {
-    const el = textareaRef.current;
+    const el = editorRef.current;
     if (!el) return;
-    const resize = () => {
-      el.style.height = "auto";
-      el.style.height = Math.min(el.scrollHeight, compact || mobile ? 140 : 220) + "px";
-    };
-    resize();
-    if (!mobile) return;
-    let width = el.clientWidth;
-    const observer = new ResizeObserver(() => {
-      if (el.clientWidth !== width) {
-        width = el.clientWidth;
-        resize();
-      }
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [text, compact, mobile]);
+    if (lastDomTextRef.current === text) return;
+    hydrateComposerDom(el, text);
+    lastDomTextRef.current = text;
+  }, [text, draftId]);
+
+  const saveSelectionRange = () => {
+    const el = editorRef.current;
+    const sel = window.getSelection();
+    if (!el || !sel || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0);
+    if (el.contains(range.commonAncestorContainer)) {
+      savedRangeRef.current = range.cloneRange();
+    }
+  };
+
+  const syncFromDom = () => {
+    const el = editorRef.current;
+    if (!el) return;
+    const next = serializeComposerDom(el);
+    lastDomTextRef.current = next;
+    setDismissed(false);
+    setCommandIndex(0);
+    setText(next);
+    saveSelectionRange();
+    detectMention(next, getCaretTextOffset(el));
+  };
 
   const detectMention = (value: string, cursor: number) => {
     const before = value.slice(0, cursor);
@@ -418,18 +447,30 @@ export const Composer: React.FC<ComposerProps> = ({
     setText(inserted);
     setMentionRange(null);
     window.requestAnimationFrame(() => {
-      const el = textareaRef.current;
+      const el = editorRef.current;
       if (el) {
         const pos = before.length + threadId.length + 2;
         el.focus();
-        el.setSelectionRange(pos, pos);
+        setCaretTextOffset(el, pos);
+        saveSelectionRange();
       }
     });
   };
 
-  const readFiles = async (fileList: FileList | File[]) => {
-    const next: ComposerAttachment[] = [];
-    const existingNames = new Set(attachments.map((a) => a.name));
+  const insertUploadedChips = (
+    items: Array<{ path: string; name?: string }>,
+    dropRange?: Range | null,
+  ) => {
+    const el = editorRef.current;
+    if (!el || items.length === 0) return;
+    el.focus();
+    insertFileChipsAtRange(el, dropRange ?? savedRangeRef.current, items);
+    syncFromDom();
+  };
+
+  const uploadAndInsertFiles = async (fileList: FileList | File[], dropRange?: Range | null) => {
+    const toUpload: Array<{ name: string; mimeType: string; dataUrl: string }> = [];
+    const existingNames = new Set<string>();
     const oversized: string[] = [];
     for (const file of Array.from(fileList)) {
       if (file.size > MAX_ATTACHMENT_BYTES) {
@@ -444,35 +485,61 @@ export const Composer: React.FC<ComposerProps> = ({
       });
       if (dataUrl) {
         const name = normalizeFileName(file, existingNames);
-        next.push({ name, mimeType: file.type || "application/octet-stream", dataUrl });
+        toUpload.push({ name, mimeType: file.type || "application/octet-stream", dataUrl });
       }
     }
     if (oversized.length > 0) {
       appActions.toast(`檔案超過 25 MB 上限：${oversized.join("、")}`, "error");
     }
-    if (next.length > 0) setAttachments((prev) => [...prev, ...next]);
+    if (toUpload.length === 0) return;
+    setUploading(true);
+    try {
+      const { files } = await api.uploadTempFiles(toUpload, targetBaseUrl);
+      insertUploadedChips(files, dropRange);
+    } catch (err) {
+      appActions.toast(err instanceof Error ? err.message : "暫存檔案失敗", "error");
+    } finally {
+      setUploading(false);
+    }
   };
 
-  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+  const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    saveSelectionRange();
     const files = extractClipboardFiles(e.clipboardData);
     if (files.length > 0) {
       e.preventDefault();
-      void readFiles(files);
+      void uploadAndInsertFiles(files);
       return;
     }
-    const hasText =
-      Boolean(e.clipboardData?.getData("text/plain")) ||
-      Boolean(e.clipboardData?.getData("text/html"));
-    if (!hasText && isLocalDaemonEntry()) {
+    const plain = e.clipboardData?.getData("text/plain") ?? "";
+    if (plain) {
+      e.preventDefault();
+      document.execCommand("insertText", false, plain);
+      syncFromDom();
+      return;
+    }
+    const hasHtml = Boolean(e.clipboardData?.getData("text/html"));
+    if (!hasHtml && isLocalDaemonEntry()) {
+      e.preventDefault();
       void api
         .readClipboardFiles()
-        .then(({ files: osFiles }) => {
-          if (osFiles.length > 0) {
-            setAttachments((prev) => [...prev, ...osFiles]);
+        .then(async ({ files: osFiles }) => {
+          if (osFiles.length === 0) return;
+          if (isTargetLocal) {
+            insertUploadedChips(osFiles.map((f) => ({ path: f.path, name: f.name })));
+            return;
+          }
+          const withData = osFiles.filter(
+            (f): f is { name: string; mimeType: string; path: string; dataUrl: string } =>
+              typeof f.dataUrl === "string" && f.dataUrl.length > 0,
+          );
+          if (withData.length > 0) {
+            const { files: uploaded } = await api.uploadTempFiles(withData, targetBaseUrl);
+            insertUploadedChips(uploaded);
           }
         })
         .catch(() => {
-          // Ignore clipboard fallback errors (e.g. non-local or unsupported).
+          // Ignore clipboard fallback errors.
         });
     }
   };
@@ -506,7 +573,15 @@ export const Composer: React.FC<ComposerProps> = ({
     setDragOver(false);
     if (!e.dataTransfer?.files?.length) return;
     e.preventDefault();
-    void readFiles(e.dataTransfer.files);
+    let dropRange: Range | null = null;
+    const el = editorRef.current;
+    if (el && typeof document.caretRangeFromPoint === "function") {
+      const candidate = document.caretRangeFromPoint(e.clientX, e.clientY);
+      if (candidate && el.contains(candidate.commonAncestorContainer)) {
+        dropRange = candidate;
+      }
+    }
+    void uploadAndInsertFiles(e.dataTransfer.files, dropRange);
   };
 
   const [commandIndex, setCommandIndex] = useState(0);
@@ -538,7 +613,13 @@ export const Composer: React.FC<ComposerProps> = ({
     } else {
       setText("/" + command.name + " ");
     }
-    textareaRef.current?.focus();
+    window.requestAnimationFrame(() => {
+      const el = editorRef.current;
+      if (el) {
+        el.focus();
+        setCaretAtEnd(el);
+      }
+    });
   };
 
   const handleSubmit = async (e?: React.FormEvent) => {
@@ -569,7 +650,7 @@ export const Composer: React.FC<ComposerProps> = ({
     }
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.nativeEvent.isComposing) return;
     if (matches.length && !e.shiftKey) {
       if (e.key === "Escape") {
@@ -611,24 +692,39 @@ export const Composer: React.FC<ComposerProps> = ({
       }
     }
 
+    if (e.key === "Enter" && e.shiftKey) {
+      e.preventDefault();
+      document.execCommand("insertLineBreak");
+      syncFromDom();
+      return;
+    }
+
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       void handleSubmit();
     }
   };
 
-  const canSend = (text.trim().length > 0 || attachments.length > 0) && !disabled && !sending;
+  const canSend = (text.trim().length > 0 || attachments.length > 0) && !disabled && !sending && !uploading;
+  const resolvedPlaceholder =
+    mobile && !autoResumeActive && !waitResetActive && placeholder.startsWith("輸入訊息，")
+      ? "輸入訊息"
+      : autoResumeActive
+        ? "輸入訊息，追加至重置後自動送出佇列…"
+        : waitResetActive
+          ? "輸入訊息，將於額度重置後自動送出（可持續追加）…"
+          : placeholder;
 
   return (
     <div data-slot="composer-shell" className="w-full">
-      <QuoteSelection editor={textareaRef} insert={quote => {
+      <QuoteSelection editor={editorRef} insert={quote => {
         setText(draft => (draft ? draft + "\n\n" : "") + quote + "\n\n");
         setMentionRange(null);
         requestAnimationFrame(() => {
-          const el = textareaRef.current;
+          const el = editorRef.current;
           if (!el) return;
           el.focus({ preventScroll: true });
-          el.setSelectionRange(el.value.length, el.value.length);
+          setCaretAtEnd(el);
           el.scrollTop = el.scrollHeight;
         });
       }} />
@@ -739,35 +835,45 @@ export const Composer: React.FC<ComposerProps> = ({
             </div>
           )}
 
-          {/* Textarea */}
+          {/* Inline rich-chip editor */}
           <div className={mobile ? "mobile-entry" : "contents"}>
             <div className={mobile ? "mobile-input" : compact ? "px-3 pt-2.5 pb-1" : "px-4 pt-3.5 pb-1.5"}>
-              <textarea
-                ref={textareaRef}
-                rows={compact || mobile ? 1 : 2}
-                value={text}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  setDismissed(false);
-                  setCommandIndex(0);
-                  setText(v);
-                  detectMention(v, e.target.selectionStart ?? v.length);
+              <div
+                ref={editorRef}
+                role="textbox"
+                aria-multiline="true"
+                aria-label={placeholder}
+                contentEditable={!disabled && !sending}
+                suppressContentEditableWarning
+                data-empty={text ? undefined : "true"}
+                data-placeholder={resolvedPlaceholder}
+                onInput={syncFromDom}
+                onKeyUp={saveSelectionRange}
+                onMouseUp={saveSelectionRange}
+                onBlur={saveSelectionRange}
+                onClick={(e) => {
+                  const chip = (e.target as HTMLElement).closest<HTMLElement>("[data-file]");
+                  if (chip?.dataset.file) {
+                    if (chip.dataset.kind === "image") {
+                      openZoom(
+                        api.getMediaUrl(chip.dataset.file, targetBaseUrl),
+                        chip.dataset.name || chip.dataset.file.split(/[\\/]/).pop() || "image",
+                      );
+                    }
+                    return;
+                  }
+                  saveSelectionRange();
+                  const el = editorRef.current;
+                  if (el) detectMention(text, getCaretTextOffset(el));
                 }}
-                onClick={(e) => detectMention(text, e.currentTarget.selectionStart ?? text.length)}
                 onKeyDown={handleKeyDown}
                 onPaste={handlePaste}
-                aria-label={placeholder}
-                placeholder={
-                  mobile && !autoResumeActive && !waitResetActive && placeholder.startsWith("輸入訊息，") ? "輸入訊息" :
-                  autoResumeActive
-                    ? "輸入訊息，追加至重置後自動送出佇列…"
-                    : waitResetActive
-                      ? "輸入訊息，將於額度重置後自動送出（可持續追加）…"
-                      : placeholder
-                }
-                disabled={disabled || sending}
-                className="composer-tiptap w-full resize-none bg-transparent text-[13.5px] leading-[1.55] outline-none placeholder:opacity-60"
-                style={{ color: "var(--text)", minHeight: compact || mobile ? "24px" : "42px" }}
+                className="composer-editor composer-tiptap w-full bg-transparent text-[13.5px] leading-[1.55] outline-none"
+                style={{
+                  color: "var(--text)",
+                  minHeight: compact || mobile ? "24px" : "42px",
+                  maxHeight: compact || mobile ? "140px" : "220px",
+                }}
               />
             </div>
 
@@ -780,7 +886,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   multiple
                   className="hidden"
                   onChange={(e) => {
-                    if (e.target.files) void readFiles(e.target.files);
+                    if (e.target.files) void uploadAndInsertFiles(e.target.files);
                     e.target.value = "";
                   }}
                 />

@@ -141,11 +141,30 @@ export function renderMarkdown(source: string, fileUrl?: string): string {
   return linkifyThreadIds(rawHtml);
 }
 
-/** Plain text with clickable thr_... chips (for user bubbles). */
+const MARKDOWN_FILE_LINK_REGEX = /\[([^\]\n]+)\]\((file:\/\/\/[^)\s]+)\)/gi;
+
+/** Plain text with clickable thr_... chips and inline file ref chips (for user bubbles). */
 export function renderTextWithThreadRefs(source: string): string {
-  const escaped = escapeHtml(source);
-  return escaped.replace(THREAD_ID_REGEX, (match) => {
+  const placeholders: string[] = [];
+  const hold = (html: string) => {
+    const idx = placeholders.push(html) - 1;
+    return `\u0000CHIP${idx}\u0000`;
+  };
+
+  let out = source.replace(MARKDOWN_FILE_LINK_REGEX, (full, label: string, href: string) => {
+    const file = parseFileRef(href, label);
+    return file ? hold(fileButton(file)) : full;
+  });
+
+  out = out.replace(bareFilePattern, (raw) => {
+    const file = parseFileRef(raw);
+    return file ? hold(fileButton(file)) : raw;
+  });
+
+  out = escapeHtml(out).replace(THREAD_ID_REGEX, (match) => {
     const id = match.toLowerCase();
     return `<button type="button" class="thread-ref-chip" data-thread-ref="${escapeAttr(id)}" title="開啟對話 ${escapeAttr(id)}">${escapeHtml(id)}</button>`;
   });
+
+  return out.replace(/\u0000CHIP(\d+)\u0000/g, (_, idx) => placeholders[Number(idx)] ?? "");
 }

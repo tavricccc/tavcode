@@ -34,6 +34,7 @@ import {
 } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { copyText, formatClockTime } from "../lib/format";
+import { api } from "../lib/api";
 import { renderMarkdown, renderTextWithThreadRefs } from "../lib/markdown";
 import { appActions, useAppStore, useThreadEvents } from "../store/useAppStore";
 import { Disclosure } from "./Disclosure";
@@ -915,7 +916,25 @@ const Message = React.memo(function Message({
             )}
           <div
             onClick={(ev) => {
-              const id = (ev.target as HTMLElement).dataset.threadRef;
+              const target = ev.target as HTMLElement;
+              const file = target.closest<HTMLElement>("[data-file]");
+              if (file?.dataset.file) {
+                const filePath = file.dataset.file;
+                const st = appActions.getState();
+                const t = st.threads.find((th) => th.id === e.threadId);
+                const isLocal = t && t.environmentId === st.localEnvironment?.id;
+                const base = appActions.getPeerBaseUrl(t?.environmentId);
+                if (file.dataset.kind === "image") {
+                  const name = filePath.split(/[\\/]/).pop() || "image";
+                  onZoomImage(api.getMediaUrl(filePath, base), name);
+                } else if (isLocal && window.tavcodeDesktop) {
+                  void window.tavcodeDesktop
+                    .revealFile(filePath, t?.worktreePath || t?.cwd || "")
+                    .catch(() => appActions.toast("找不到檔案或無法開啟檔案總管", "error"));
+                }
+                return;
+              }
+              const id = target.dataset.threadRef;
               if (id) appActions.selectThread(id);
             }}
             dangerouslySetInnerHTML={{ __html: renderTextWithThreadRefs(text) }}

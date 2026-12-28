@@ -12,7 +12,7 @@ function nearby(node: Node, offset: number, before: boolean) {
 }
 
 export function QuoteSelection({ editor, insert }: {
-  editor: RefObject<HTMLTextAreaElement | null>;
+  editor: RefObject<HTMLElement | null>;
   insert: (quote: string) => void;
 }) {
   const [anchor, setAnchor] = useState<{ left: number; top: number; quote: string } | null>(null);
