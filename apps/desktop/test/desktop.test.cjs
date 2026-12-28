@@ -10,8 +10,13 @@ after(() => fs.rmSync(dir, { recursive: true, force: true }));
 const handlers = new Map();
 const updater = new EventEmitter();
 const application = { isPackaged: true, getPath: () => dir, getVersion: () => "1.0.0" };
+const shellCalls = [];
 require.cache[require.resolve("electron")] = { exports: {
   app: application, Notification: { isSupported: () => false },
+  shell: {
+    openPath: async p => { shellCalls.push(["openPath", p]); return ""; },
+    showItemInFolder: p => { shellCalls.push(["showItemInFolder", p]); },
+  },
   ipcMain: { removeHandler: key => handlers.delete(key), handle: (key, fn) => handlers.set(key, fn) },
 } };
 require.cache[require.resolve("electron-updater")] = { exports: { autoUpdater: updater } };
@@ -32,6 +37,38 @@ test("only the app main frame can invoke desktop operations", () => {
   assert.throws(() => invoke(null), /Unauthorized/);
   frame.url = "data:text/html,offline";
   assert.throws(() => invoke(frame), /Unauthorized/);
+});
+
+test("openFile and openFolder block executables, UNC paths, and mismatched types", async () => {
+  const origin = "http://127.0.0.1:4380";
+  const frame = { url: origin + "/" };
+  const sender = { mainFrame: frame };
+  const win = { webContents: sender, isDestroyed: () => false };
+  registerIpcHandlers({ getAllowedOrigins: () => [origin], getMainWindow: () => win, getDaemonUrl: () => origin });
+  const ev = { sender, senderFrame: frame };
+
+  const sampleTxt = path.join(dir, "readme.txt");
+  const sampleBat = path.join(dir, "run.bat");
+  const sampleSub = path.join(dir, "sub");
+  fs.writeFileSync(sampleTxt, "hello");
+  fs.writeFileSync(sampleBat, "@echo hi");
+  fs.mkdirSync(sampleSub, { recursive: true });
+
+  shellCalls.length = 0;
+  await handlers.get("tavcode:open-file")(ev, "readme.txt", dir);
+  assert.deepEqual(shellCalls.at(-1), ["openPath", sampleTxt]);
+
+  await assert.rejects(() => handlers.get("tavcode:open-file")(ev, "run.bat", dir), /安全考量/);
+  await assert.rejects(() => handlers.get("tavcode:open-file")(ev, "sub", dir), /不是檔案/);
+  await assert.rejects(() => handlers.get("tavcode:open-file")(ev, "\\\\evil\\share\\a.txt", dir), /UNC/);
+
+  await handlers.get("tavcode:open-folder")(ev, sampleSub);
+  assert.deepEqual(shellCalls.at(-1), ["openPath", sampleSub]);
+  await assert.rejects(() => handlers.get("tavcode:open-folder")(ev, sampleTxt), /不是資料夾/);
+  await assert.rejects(() => handlers.get("tavcode:open-folder")(ev, sampleBat), /不是資料夾/);
+
+  await handlers.get("tavcode:reveal-file")(ev, "run.bat", dir);
+  assert.deepEqual(shellCalls.at(-1), ["showItemInFolder", sampleBat]);
 });
 
 test("a generic response or health timeout cannot confirm startup or shutdown", async t => {

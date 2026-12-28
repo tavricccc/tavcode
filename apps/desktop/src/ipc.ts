@@ -54,6 +54,21 @@ function assertNonEmptyString(value: unknown, field: string): string {
   return value;
 }
 
+const BLOCKED_OPEN_EXTENSIONS = new Set([
+  ".exe", ".msi", ".msp", ".bat", ".cmd", ".com", ".scr", ".pif",
+  ".ps1", ".psm1", ".psd1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh",
+  ".hta", ".cpl", ".msc", ".reg", ".inf", ".lnk", ".url",
+  ".sh", ".bash", ".zsh", ".command", ".app", ".pkg", ".dmg", ".appimage",
+]);
+
+function assertSafeLocalPathInput(value: unknown, field: string): string {
+  const text = assertNonEmptyString(value, field);
+  if (/^(?:\\\\|\/\/)/.test(text.trim())) {
+    throw new Error(`Invalid ${field}: UNC paths are not allowed.`);
+  }
+  return text;
+}
+
 function hasUnsafeShellChars(value: string): boolean {
   return /[\r\n"&|<>^%]/.test(value);
 }
@@ -300,14 +315,39 @@ export function registerIpcHandlers(ctx: IpcHandlerContext): void {
     ),
   );
 
+  handle(IPC_CHANNELS.openFile, async (_event, file, cwd) => {
+    const safeFile = assertSafeLocalPathInput(file, "file");
+    const safeCwd = assertSafeLocalPathInput(cwd, "cwd");
+    const resolved = path.resolve(safeCwd, safeFile);
+    const stat = await fs.promises.stat(resolved);
+    if (!stat.isFile()) {
+      throw new Error("此路徑不是檔案，無法以系統程式開啟。");
+    }
+    const ext = path.extname(resolved).toLowerCase();
+    if (BLOCKED_OPEN_EXTENSIONS.has(ext)) {
+      throw new Error("基於安全考量，不支援直接執行此類型檔案，請改用「在檔案總管中顯示」。");
+    }
+    const errorMessage = await shell.openPath(resolved);
+    if (errorMessage) {
+      throw new Error(errorMessage);
+    }
+  });
+
   handle(IPC_CHANNELS.revealFile, async (_event, file, cwd) => {
-    const resolved = path.resolve(assertNonEmptyString(cwd, "cwd"), assertNonEmptyString(file, "file"));
+    const resolved = path.resolve(
+      assertSafeLocalPathInput(cwd, "cwd"),
+      assertSafeLocalPathInput(file, "file"),
+    );
     await fs.promises.access(resolved);
     shell.showItemInFolder(resolved);
   });
 
   handle(IPC_CHANNELS.openFolder, async (_event, dirPath) => {
-    const resolved = path.resolve(assertNonEmptyString(dirPath, "dirPath"));
+    const resolved = path.resolve(assertSafeLocalPathInput(dirPath, "dirPath"));
+    const stat = await fs.promises.stat(resolved);
+    if (!stat.isDirectory()) {
+      throw new Error("此路徑不是資料夾。");
+    }
     const errorMessage = await shell.openPath(resolved);
     if (errorMessage) {
       throw new Error(errorMessage);

@@ -29,6 +29,7 @@ export const WINDOW_DEFAULT_HEIGHT = 820;
 export const IPC_CHANNELS = {
   getDaemonUrl: "tavcode:get-daemon-url",
   openExternalEditor: "tavcode:open-external-editor",
+  openFile: "tavcode:open-file",
   openFolder: "tavcode:open-folder",
   revealFile: "tavcode:reveal-file",
   pickDirectory: "tavcode:pick-directory",
