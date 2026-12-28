@@ -45,13 +45,21 @@ export function resolveSafePath(rootDir: string, requestedPath: string): string 
   const root = path.resolve(rootDir);
   const resolved = path.resolve(root, requestedPath || ".");
   const rel = path.relative(root, resolved);
-  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+  if (rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) {
     throw new Error("Path traversal outside workspace root is not allowed");
   }
   if (isSensitiveRelativePath(rel)) {
     throw new Error("Access to sensitive file is blocked");
   }
   return resolved;
+}
+
+// Preserve the workspace-relative spelling in the UI, but validate both the
+// requested path and the target of any symlink or Windows junction before I/O.
+function checkedExistingPath(root: string, requested: string) {
+  const full = resolveSafePath(root, requested);
+  resolveSafePath(fs.realpathSync(root), fs.realpathSync(full));
+  return full;
 }
 
 export interface DiffSummaryResult {
@@ -63,13 +71,22 @@ export interface DiffSummaryResult {
 
 export function parseGitNumstat(output: string): Map<string, { added: number; removed: number }> {
   const map = new Map<string, { added: number; removed: number }>();
-  for (const line of output.split(/\r?\n/)) {
+  const nul = output.includes("\0");
+  const records = nul ? output.split("\0") : output.split(/\r?\n/);
+  for (let i = 0; i < records.length; i++) {
+    const line = records[i];
     if (!line.trim()) continue;
     const parts = line.split("\t");
     if (parts.length < 3) continue;
     const added = parts[0] === "-" ? 0 : Number.parseInt(parts[0], 10) || 0;
     const removed = parts[1] === "-" ? 0 : Number.parseInt(parts[1], 10) || 0;
-    const filePath = parts.slice(2).join("\t").trim();
+    let filePath = parts.slice(2).join("\t");
+    // -z encodes renames as "added TAB removed TAB NUL old NUL new NUL".
+    if (nul && !filePath) {
+      i += 2;
+      filePath = records[i];
+    }
+    if (!filePath) continue;
     const prev = map.get(filePath) ?? { added: 0, removed: 0 };
     map.set(filePath, { added: prev.added + added, removed: prev.removed + removed });
   }
@@ -78,13 +95,19 @@ export function parseGitNumstat(output: string): Map<string, { added: number; re
 
 export function parseGitStatusPorcelain(output: string): Array<{ path: string; status: DiffFileSummary["status"]; oldPath?: string }> {
   const files: Array<{ path: string; status: DiffFileSummary["status"]; oldPath?: string }> = [];
-  for (const rawLine of output.split(/\r?\n/)) {
+  const nul = output.includes("\0");
+  const records = nul ? output.split("\0") : output.split(/\r?\n/);
+  for (let i = 0; i < records.length; i++) {
+    const rawLine = records[i];
     if (!rawLine || rawLine.length < 4) continue;
     const xy = rawLine.slice(0, 2);
-    const rest = rawLine.slice(3).trim();
+    const rest = rawLine.slice(3);
     if (!rest) continue;
 
-    if (xy === "??") {
+    if (nul && /[RC]/.test(xy)) {
+      const oldPath = records[++i];
+      files.push({ path: rest, oldPath, status: xy.includes("R") ? "renamed" : "added" });
+    } else if (xy === "??") {
       files.push({ path: rest, status: "untracked" });
     } else if (xy.includes("R") && rest.includes(" -> ")) {
       const [oldPath, newPath] = rest.split(" -> ");
@@ -114,18 +137,23 @@ export class GitService {
   }
 
   async getDiffSummary(cwd: string): Promise<DiffSummaryResult> {
-    if (!(await this.isGitRepo(cwd))) {
+    const prefixResult = await runCommand("git", ["rev-parse", "--show-prefix"], { cwd, timeoutMs: 5000 });
+    if (prefixResult.exitCode !== 0) {
       return { branch: null, added: 0, removed: 0, files: [] };
     }
 
     const [branch, statusRes, unstagedNumstat, stagedNumstat] = await Promise.all([
       this.getCurrentBranch(cwd),
-      runCommand("git", ["status", "--porcelain=v1"], { cwd, timeoutMs: 8000 }),
-      runCommand("git", ["diff", "--numstat"], { cwd, timeoutMs: 8000 }),
-      runCommand("git", ["diff", "--cached", "--numstat"], { cwd, timeoutMs: 8000 }),
+      runCommand("git", ["status", "--porcelain=v1", "-z", "--", "."], { cwd, timeoutMs: 8000 }),
+      runCommand("git", ["diff", "--relative", "--numstat", "-z"], { cwd, timeoutMs: 8000 }),
+      runCommand("git", ["diff", "--relative", "--cached", "--numstat", "-z"], { cwd, timeoutMs: 8000 }),
     ]);
 
-    const statusFiles = parseGitStatusPorcelain(statusRes.stdout);
+    const prefix = prefixResult.stdout.replace(/\r?\n$/, "");
+    const statusFiles = parseGitStatusPorcelain(statusRes.stdout)
+      .filter(f => f.path.startsWith(prefix))
+      .map(f => ({ ...f, path: f.path.slice(prefix.length),
+        oldPath: f.oldPath?.startsWith(prefix) ? f.oldPath.slice(prefix.length) : undefined }));
     const numstat = new Map<string, { added: number; removed: number }>();
 
     for (const src of [parseGitNumstat(unstagedNumstat.stdout), parseGitNumstat(stagedNumstat.stdout)]) {
@@ -141,10 +169,10 @@ export class GitService {
       let counts = numstat.get(f.path) ?? { added: 0, removed: 0 };
       if (f.status === "untracked") {
         try {
-          const full = path.join(cwd, f.path);
+          const full = checkedExistingPath(cwd, f.path);
           if (fs.existsSync(full) && fs.statSync(full).isFile() && fs.statSync(full).size < 256 * 1024) {
             const text = fs.readFileSync(full, "utf8");
-            counts = { added: text ? text.split(/\r?\n/).length : 0, removed: 0 };
+            counts = { added: text && !text.includes("\0") ? text.replace(/\n$/, "").split("\n").length : 0, removed: 0 };
           }
         } catch {
           // ignore unreadable untracked file
@@ -168,24 +196,25 @@ export class GitService {
     const safeFull = resolveSafePath(cwd, relPath);
     const rel = path.relative(path.resolve(cwd), safeFull).replace(/\\/g, "/");
 
-    const res = await runCommand("git", ["diff", "HEAD", "--", rel], { cwd, timeoutMs: 8000 });
+    const res = await runCommand("git", ["--literal-pathspecs", "diff", "HEAD", "--", rel], { cwd, timeoutMs: 8000 });
     if (res.exitCode === 0 && res.stdout.trim()) {
       return { path: rel, diff: res.stdout };
     }
 
     // Check unstaged/staged if HEAD doesn't exist yet (fresh repo)
-    const staged = await runCommand("git", ["diff", "--cached", "--", rel], { cwd, timeoutMs: 8000 });
+    const staged = await runCommand("git", ["--literal-pathspecs", "diff", "--cached", "--", rel], { cwd, timeoutMs: 8000 });
     if (staged.stdout.trim()) {
       return { path: rel, diff: staged.stdout };
     }
 
     // Check untracked file -> synthetic unified diff
-    const status = await runCommand("git", ["status", "--porcelain=v1", "--", rel], { cwd, timeoutMs: 5000 });
+    const status = await runCommand("git", ["--literal-pathspecs", "status", "--porcelain=v1", "--", rel], { cwd, timeoutMs: 5000 });
     if (status.stdout.startsWith("??") && fs.existsSync(safeFull) && fs.statSync(safeFull).isFile()) {
       const stat = fs.statSync(safeFull);
       if (stat.size <= 256 * 1024) {
-        const content = fs.readFileSync(safeFull, "utf8");
-        const lines = content.split(/\r?\n/);
+        const content = fs.readFileSync(checkedExistingPath(cwd, rel), "utf8");
+        if (!content || content.includes("\0")) return { path: rel, diff: "" };
+        const lines = content.replace(/\r?\n$/, "").split(/\r?\n/);
         const body = lines.map((l) => `+${l}`).join("\n");
         return {
           path: rel,
@@ -199,7 +228,7 @@ export class GitService {
 
   listDirectory(cwd: string, subDir = ""): FileEntry[] {
     const root = path.resolve(cwd);
-    const targetDir = resolveSafePath(root, subDir || ".");
+    const targetDir = checkedExistingPath(root, subDir || ".");
     if (!fs.existsSync(targetDir) || !fs.statSync(targetDir).isDirectory()) {
       throw new Error(`Directory not found: ${subDir || "."}`);
     }
@@ -239,7 +268,7 @@ export class GitService {
     relPath: string,
     maxBytes = 512 * 1024,
   ): { path: string; content: string; truncated: boolean; binary: boolean; mimeType: string; size: number } {
-    const full = resolveSafePath(cwd, relPath);
+    const full = checkedExistingPath(cwd, relPath);
     const rel = path.relative(path.resolve(cwd), full).replace(/\\/g, "/");
     if (!fs.existsSync(full) || !fs.statSync(full).isFile()) {
       throw new Error(`File not found: ${rel}`);

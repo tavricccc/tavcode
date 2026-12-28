@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -13,6 +14,34 @@ import {
 import { parseAgyUsageJson } from "../src/usage/probes.js";
 
 describe("GitService & Usage Parsers", () => {
+  it("keeps Unicode and literal filenames relative to a nested workspace", async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "tavcode-diff-"));
+    t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+    const cwd = path.join(root, "子專案");
+    fs.mkdirSync(cwd);
+    const run = (...args: string[]) => execFileSync("git", args, {cwd:root, windowsHide:true});
+    run("init", "-q");
+    fs.writeFileSync(path.join(root, "outside.txt"), "ignore me");
+    const name = "報告 [1].txt";
+    fs.writeFileSync(path.join(cwd, name), "hello\nworld\n");
+    run("add", "--", "子專案");
+    fs.writeFileSync(path.join(cwd, "筆記.txt"), "one\n");
+    const git = new GitService();
+    const result = await git.getDiffSummary(cwd);
+    assert.deepEqual(result.files.map(f => [f.path, f.added]), [[name, 2], ["筆記.txt", 1]]);
+    assert.match((await git.getFileDiff(cwd, name)).diff, /\+world/);
+    assert.match((await git.getFileDiff(cwd, "筆記.txt")).diff, /@@ -0,0 \+1,1 @@\n\+one\n$/);
+    fs.symlinkSync(root, path.join(cwd, "external"), "junction");
+    assert.throws(() => git.listDirectory(cwd, "external"), /traversal/);
+    assert.throws(() => git.readFilePreview(cwd, "external/outside.txt"), /traversal/);
+  });
+
+  it("parses NUL-delimited renames with tabs and newlines in paths", () => {
+    const name = "新增\nfile\t.txt";
+    const record = name + "\0old.txt\0";
+    assert.deepEqual(parseGitStatusPorcelain("R  " + record), [{path:name, oldPath:"old.txt", status:"renamed"}]);
+    assert.deepEqual(parseGitNumstat("4\t1\t\0old.txt\0" + name + "\0").get(name), {added:4, removed:1});
+  });
   it("blocks sensitive files and path traversal", () => {
     assert.equal(isSensitiveRelativePath(".env"), true);
     assert.equal(isSensitiveRelativePath("apps/web/.env.local"), true);
