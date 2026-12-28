@@ -461,11 +461,13 @@ async fn test_files_security_paths_and_message_refs() {
     let ev = daemon.state.store.append_event(
         &thread.id,
         "assistant_message",
-        json!({ "content": "Check `hello.txt` and `sub/Makefile`" }),
+        json!({ "content": "Check [hello.txt](hello.txt) and `sub/Makefile` (not `/plan` or `obj.prop`)" }),
         None,
     );
     assert!(mentions_file(&ev, "hello.txt"));
     assert!(mentions_file(&ev, "sub/Makefile"));
+    assert!(!mentions_file(&ev, "/plan"));
+    assert!(!mentions_file(&ev, "obj.prop"));
     assert!(!mentions_file(&ev, ".env"));
 
     let client = reqwest::Client::new();
@@ -520,6 +522,132 @@ async fn test_files_security_paths_and_message_refs() {
             .get(format!(
                 "{}/api/threads/{}/file/raw?path=../../windows/win.ini",
                 daemon.url, thread.id
+            ))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16(),
+        403
+    );
+
+    // Folder entry & safe drill-down for a folder OUTSIDE workspace mentioned by assistant
+    let outside_dir = TempDir::new().unwrap();
+    std::fs::create_dir_all(outside_dir.path().join("nested")).unwrap();
+    std::fs::write(outside_dir.path().join("nested").join("Makefile"), "build:\n\t@true\n").unwrap();
+    std::fs::write(outside_dir.path().join(".env"), "TOP_SECRET=1").unwrap();
+    let outside_posix = outside_dir.path().to_string_lossy().replace('\\', "/");
+
+    let ev_ext = daemon.state.store.append_event(
+        &thread.id,
+        "assistant_message",
+        json!({ "content": format!("Outputs are in `{outside_posix}/`") }),
+        None,
+    );
+    assert!(mentions_file(&ev_ext, &outside_posix));
+
+    let enc_outside = percent_encoding::utf8_percent_encode(
+        &outside_posix,
+        percent_encoding::NON_ALPHANUMERIC,
+    )
+    .to_string();
+
+    // 1. Inspect external folder root via /messages/:eventId/entry
+    let entry_res: Value = client
+        .get(format!(
+            "{}/api/threads/{}/messages/{}/entry?path={}",
+            daemon.url, thread.id, ev_ext.id, enc_outside
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(entry_res["kind"], "directory");
+    assert!(entry_res["parentSubpath"].is_null());
+    let ext_entries = entry_res["entries"].as_array().unwrap();
+    assert!(ext_entries.iter().any(|e| e["name"] == "nested" && e["isDirectory"] == true));
+    assert!(!ext_entries.iter().any(|e| e["name"] == ".env"));
+
+    // 2. Drill down into subpath=nested
+    let sub_res: Value = client
+        .get(format!(
+            "{}/api/threads/{}/messages/{}/entry?path={}&subpath=nested",
+            daemon.url, thread.id, ev_ext.id, enc_outside
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(sub_res["kind"], "directory");
+    assert_eq!(sub_res["subpath"], "nested");
+    assert_eq!(sub_res["parentSubpath"], "");
+    assert!(sub_res["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["name"] == "Makefile" && e["subpath"] == "nested/Makefile"));
+
+    // 3. Read file inside external folder via path + subpath
+    let sub_file = client
+        .get(format!(
+            "{}/api/threads/{}/messages/{}/file?path={}&subpath=nested/Makefile",
+            daemon.url, thread.id, ev_ext.id, enc_outside
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sub_file.status().as_u16(), 200);
+    assert!(sub_file.text().await.unwrap().contains("build:"));
+
+    // 4. Calling /file on a directory returns 400 with clear message
+    let dir_as_file = client
+        .get(format!(
+            "{}/api/threads/{}/messages/{}/file?path={}",
+            daemon.url, thread.id, ev_ext.id, enc_outside
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dir_as_file.status().as_u16(), 400);
+
+    // 5. Reject traversal & absolute subpath on external folder
+    assert_eq!(
+        client
+            .get(format!(
+                "{}/api/threads/{}/messages/{}/entry?path={}&subpath=../",
+                daemon.url, thread.id, ev_ext.id, enc_outside
+            ))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16(),
+        403
+    );
+    assert_eq!(
+        client
+            .get(format!(
+                "{}/api/threads/{}/messages/{}/entry?path={}&subpath=/etc/passwd",
+                daemon.url, thread.id, ev_ext.id, enc_outside
+            ))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16(),
+        403
+    );
+
+    // 6. Unanchored /api/threads/:id/entry cannot access outside_dir (403)
+    assert_eq!(
+        client
+            .get(format!(
+                "{}/api/threads/{}/entry?path={}",
+                daemon.url, thread.id, enc_outside
             ))
             .send()
             .await

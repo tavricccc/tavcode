@@ -17,27 +17,66 @@ pub fn strip_agent_notices(text: &str) -> String {
     re.replace_all(text, "\n\n").trim().to_string()
 }
 
+const KNOWN_EXTENSIONLESS_FILES: &[&str] = &[
+    "makefile",
+    "dockerfile",
+    "containerfile",
+    "vagrantfile",
+    "gemfile",
+    "rakefile",
+    "procfile",
+    "justfile",
+    "brewfile",
+    "license",
+    "licence",
+    "readme",
+    "changelog",
+    "authors",
+    "contributors",
+    "notice",
+    "copying",
+    "cmakelists",
+    "hosts",
+    ".gitignore",
+    ".gitattributes",
+    ".gitmodules",
+    ".editorconfig",
+    ".dockerignore",
+    ".npmrc",
+    ".env",
+];
+
 #[derive(Debug, Clone)]
 pub struct ParsedFileRef {
     pub path: String,
     pub name: String,
     pub ext: String,
     pub image: bool,
+    pub kind: &'static str, // "file" | "image" | "folder"
+    pub is_known_extensionless: bool,
+    pub has_file_scheme: bool,
     pub line: Option<u32>,
     pub end_line: Option<u32>,
 }
 
 pub fn parse_file_ref(raw: &str, label: &str) -> Option<ParsedFileRef> {
     let mut value = raw.trim().replace('\\', "/");
+    let mut has_file_scheme = false;
     if value.len() >= 7 && value[..7].eq_ignore_ascii_case("file://") {
+        has_file_scheme = true;
         value = value[7..].to_string();
+        if value.len() >= 10 && value[..10].eq_ignore_ascii_case("localhost/") {
+            value = value[9..].to_string();
+        } else if !value.starts_with('/') {
+            return None;
+        }
     }
     let bytes = value.as_bytes();
-    if bytes.len() >= 4
+    if bytes.len() >= 3
         && bytes[0] == b'/'
         && bytes[1].is_ascii_alphabetic()
         && bytes[2] == b':'
-        && bytes[3] == b'/'
+        && (bytes.len() == 3 || bytes[3] == b'/')
     {
         value = value[1..].to_string();
     }
@@ -48,12 +87,11 @@ pub fn parse_file_ref(raw: &str, label: &str) -> Option<ParsedFileRef> {
     let bad = BAD_SCHEME.get_or_init(|| {
         Regex::new(r"(?i)^(?:[a-z][\w+.-]+:|[a-z]:[^/])").unwrap()
     });
-    // Allow drive letter like C:/...
-    let is_drive = value.len() >= 3
+    let is_drive_prefix = value.len() >= 2
         && value.as_bytes()[0].is_ascii_alphabetic()
         && value.as_bytes()[1] == b':'
-        && value.as_bytes()[2] == b'/';
-    if !is_drive && bad.is_match(&value) {
+        && (value.len() == 2 || value.as_bytes()[2] == b'/');
+    if !is_drive_prefix && bad.is_match(&value) {
         return None;
     }
 
@@ -74,75 +112,152 @@ pub fn parse_file_ref(raw: &str, label: &str) -> Option<ParsedFileRef> {
         .filter(|&n| n > 0);
 
     let stripped = suffix_re.replace(&value, "");
-    let decoded = percent_decode_str(&stripped)
+    let mut decoded = percent_decode_str(&stripped)
         .decode_utf8()
         .ok()?
         .replace('\\', "/");
-    let decoded_trimmed = if decoded.len() > 1 && decoded.ends_with('/') {
-        let s = decoded.trim_end_matches('/');
-        // Preserve Windows drive root like "C:/"
-        if s.len() == 2 && s.as_bytes()[1] == b':' {
-            decoded.as_str()
-        } else {
-            s
+    if decoded.is_empty()
+        || decoded.starts_with("//")
+        || decoded.contains('\0')
+        || decoded.contains('\r')
+        || decoded.contains('\n')
+    {
+        return None;
+    }
+
+    let is_win_root = decoded.len() <= 3
+        && decoded.len() >= 2
+        && decoded.as_bytes()[0].is_ascii_alphabetic()
+        && decoded.as_bytes()[1] == b':'
+        && (decoded.len() == 2 || decoded.as_bytes()[2] == b'/');
+    let is_posix_root = decoded == "/";
+    let had_trailing_slash = !is_win_root && !is_posix_root && decoded.ends_with('/');
+    if is_win_root {
+        if !decoded.ends_with('/') {
+            decoded.push('/');
         }
+    } else if !is_posix_root {
+        decoded = decoded.trim_end_matches('/').to_string();
+    }
+    if decoded.is_empty() || decoded == "." || decoded == ".." {
+        return None;
+    }
+
+    let name = if is_posix_root || is_win_root {
+        decoded.clone()
     } else {
-        decoded.as_str()
+        decoded.rsplit('/').next()?.to_string()
     };
-    if decoded_trimmed.is_empty()
-        || decoded_trimmed.starts_with("//")
-        || decoded_trimmed.contains('\0')
-        || decoded_trimmed.contains('\r')
-        || decoded_trimmed.contains('\n')
-    {
+    if name.is_empty() {
         return None;
     }
-    let name = decoded_trimmed.rsplit('/').next()?.to_string();
-    let is_known_extensionless = matches!(
-        name.as_str(),
-        "Makefile"
-            | "Dockerfile"
-            | "LICENSE"
-            | "README"
-            | "CHANGELOG"
-            | "Procfile"
-            | "Justfile"
-            | "Taskfile"
-            | "Jenkinsfile"
-            | "Gemfile"
-            | "Rakefile"
-            | "Vagrantfile"
-            | "Brewfile"
-    );
-    if name.is_empty()
-        || (!decoded_trimmed.contains('/') && !name.contains('.') && !is_known_extensionless)
-    {
-        return None;
-    }
-    let ext = if let Some((_, e)) = name.rsplit_once('.') {
-        e.to_ascii_lowercase()
+
+    let lower_name = name.to_ascii_lowercase();
+    let is_known_extensionless = KNOWN_EXTENSIONLESS_FILES.contains(&lower_name.as_str());
+    let has_slash = decoded.contains('/');
+    let ext = if !had_trailing_slash && !is_win_root && !is_posix_root {
+        if let Some((prefix, raw_ext)) = name.rsplit_once('.') {
+            if !prefix.is_empty()
+                && !raw_ext.is_empty()
+                && raw_ext.len() <= 12
+                && raw_ext.bytes().all(|b| b.is_ascii_alphanumeric())
+            {
+                raw_ext.to_ascii_lowercase()
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        }
     } else {
         String::new()
     };
+
+    if !has_slash && ext.is_empty() && !is_known_extensionless {
+        return None;
+    }
+
     let image = matches!(
         ext.as_str(),
         "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "svg" | "ico" | "avif"
     );
+    let kind = if line.is_some() {
+        if image { "image" } else { "file" }
+    } else if had_trailing_slash || is_win_root || is_posix_root {
+        "folder"
+    } else if image {
+        "image"
+    } else if !ext.is_empty() || is_known_extensionless {
+        "file"
+    } else {
+        "folder"
+    };
+
     Some(ParsedFileRef {
-        path: decoded_trimmed.to_string(),
+        path: decoded,
         name,
         ext,
         image,
+        kind,
+        is_known_extensionless,
+        has_file_scheme,
         line,
         end_line,
     })
+}
+
+pub fn parse_codespan_file_ref(raw: &str) -> Option<ParsedFileRef> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\r') || trimmed.contains('\n') {
+        return None;
+    }
+    let is_file_uri = trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("file://");
+    if !is_file_uri
+        && (trimmed.contains("=>")
+            || trimmed.contains("===")
+            || trimmed.contains("!==")
+            || trimmed.contains("&&")
+            || trimmed.contains("||")
+            || trimmed.contains(';')
+            || trimmed.contains('{')
+            || trimmed.contains('}')
+            || trimmed.ends_with("()"))
+    {
+        return None;
+    }
+    let file = parse_file_ref(trimmed, "")?;
+    if file.has_file_scheme || file.is_known_extensionless || file.line.is_some() {
+        return Some(file);
+    }
+    if file.path.len() >= 3
+        && file.path.as_bytes()[0].is_ascii_alphabetic()
+        && file.path.as_bytes()[1] == b':'
+        && file.path.as_bytes()[2] == b'/'
+    {
+        return Some(file);
+    }
+    if file.path.starts_with('/') {
+        let multi_seg = file.path[1..].contains('/');
+        if trimmed.ends_with('/') || !file.ext.is_empty() || multi_seg {
+            return Some(file);
+        }
+        return None;
+    }
+    if file.path.contains('/') {
+        return Some(file);
+    }
+    None
+}
+
+pub fn clean_bare_file_match(raw: &str) -> &str {
+    raw.trim_end_matches(|c| matches!(c, '.' | ',' | ';' | '，' | '。' | '；' | '）' | ')'))
 }
 
 pub fn bare_file_matches(text: &str) -> Vec<String> {
     static BARE_RE: OnceLock<Regex> = OnceLock::new();
     let re = BARE_RE.get_or_init(|| {
         Regex::new(
-            r#"(?i)(?:file:///|[a-z]:[\\/]|/)[^\s<>"'`，。；（）()]+?\.[a-z0-9]{1,12}(?:(?:#L?|:)\d+(?:[-–]L?\d+|:\d+)?)?"#,
+            r#"(?i)(?:file:///[^\s<>"'`，。；（）()]+|[a-z]:[\\/][^\s<>"'`，。；（）()]+|\.{1,2}[\\/][^\s<>"'`，。；（）()]+|/(?:[^\s<>"'`，。；（）()/]+/)+[^\s<>"'`，。；（）()/]*|/[^\s<>"'`，。；（）()/]+\.[a-z0-9]{1,12}(?:(?:#L?|:)\d+(?:[-–]L?\d+|:\d+)?)?)"#,
         )
         .unwrap()
     });
@@ -155,7 +270,7 @@ pub fn bare_file_matches(text: &str) -> Vec<String> {
                 continue;
             }
         }
-        let s = m.as_str().trim_end_matches(|c| matches!(c, ',' | '.' | ';' | '，' | '。' | '；' | '）' | ')'));
+        let s = clean_bare_file_match(m.as_str());
         if !s.is_empty() {
             out.push(s.to_string());
         }
@@ -165,33 +280,31 @@ pub fn bare_file_matches(text: &str) -> Vec<String> {
 
 pub fn message_files(content: &str) -> HashSet<String> {
     let mut found = HashSet::new();
-    let mut check = |raw: &str| {
-        if let Some(f) = parse_file_ref(raw, "") {
-            found.insert(f.path);
-        }
-    };
 
-    // Markdown links & images: [label](href) or ![alt](href)
     static MD_LINK: OnceLock<Regex> = OnceLock::new();
     let md_link = MD_LINK.get_or_init(|| Regex::new(r"!?\[[^\]]*\]\(([^)\s]+)").unwrap());
     for cap in md_link.captures_iter(content) {
         if let Some(href) = cap.get(1) {
-            check(href.as_str());
+            if let Some(f) = parse_file_ref(href.as_str(), "") {
+                found.insert(f.path);
+            }
         }
     }
 
-    // Inline code spans: `...`
     static CODE_SPAN: OnceLock<Regex> = OnceLock::new();
     let code_span = CODE_SPAN.get_or_init(|| Regex::new(r"`([^`\r\n]+)`").unwrap());
     for cap in code_span.captures_iter(content) {
         if let Some(inner) = cap.get(1) {
-            check(inner.as_str());
+            if let Some(f) = parse_codespan_file_ref(inner.as_str()) {
+                found.insert(f.path);
+            }
         }
     }
 
-    // Bare file paths
     for m in bare_file_matches(content) {
-        check(&m);
+        if let Some(f) = parse_file_ref(&m, "") {
+            found.insert(f.path);
+        }
     }
 
     found
@@ -244,13 +357,29 @@ pub fn tool_image_paths(payload: &Value) -> HashSet<String> {
     paths
 }
 
+pub fn normalize_requested_ref(raw: &str) -> String {
+    if let Some(parsed) = parse_file_ref(raw, "") {
+        return parsed.path;
+    }
+    let slash = raw.trim().replace('\\', "/");
+    if slash == "/"
+        || (slash.len() == 3
+            && slash.as_bytes()[0].is_ascii_alphabetic()
+            && slash.as_bytes()[1] == b':'
+            && slash.as_bytes()[2] == b'/')
+    {
+        return slash;
+    }
+    slash.trim_end_matches('/').to_string()
+}
+
 pub fn mentions_file(event: &ThreadEvent, requested: &str) -> bool {
-    let norm_req = parse_file_ref(requested, "")
-        .map(|f| f.path)
-        .unwrap_or_else(|| requested.replace('\\', "/").trim_end_matches('/').to_string());
+    let normalized = normalize_requested_ref(requested);
+    if normalized.is_empty() {
+        return false;
+    }
     if event.kind == "tool_call" || event.kind == "tool_update" {
-        let paths = tool_image_paths(&event.payload);
-        return paths.contains(requested) || paths.contains(&norm_req);
+        return tool_image_paths(&event.payload).contains(&normalized);
     }
     let text = event
         .payload
@@ -263,27 +392,20 @@ pub fn mentions_file(event: &ThreadEvent, requested: &str) -> bool {
             if atts.iter().any(|item| {
                 item.get("path")
                     .and_then(|p| p.as_str())
-                    .map(|p| p == requested || p.replace('\\', "/") == norm_req)
+                    .map(|p| p == requested || normalize_requested_ref(p) == normalized)
                     .unwrap_or(false)
             }) {
                 return true;
             }
         }
         for m in bare_file_matches(text) {
-            if let Some(f) = parse_file_ref(&m, "") {
-                if f.path == requested || f.path == norm_req {
-                    return true;
-                }
+            if parse_file_ref(&m, "").map(|f| f.path).as_deref() == Some(normalized.as_str()) {
+                return true;
             }
         }
-        let files = message_files(text);
-        return files.contains(requested) || files.contains(&norm_req);
+        return message_files(text).contains(&normalized);
     }
-    if event.kind == "assistant_message" {
-        let files = message_files(text);
-        return files.contains(requested) || files.contains(&norm_req);
-    }
-    false
+    event.kind == "assistant_message" && message_files(text).contains(&normalized)
 }
 
 pub fn exhausted_reset_at(

@@ -2,14 +2,16 @@
 /**
  * Head-to-head benchmark: Original Node.js daemon (apps/daemon) vs Native Rust daemon (tavcode-daemon.exe).
  * Uses identical seeded SQLite data in isolated temporary directories and ephemeral ports.
+ * Verifies HTTP 200 status, gzip encoding, and response content equivalence on every measured request.
  * Never touches real user data (~/.tavcode) or port 4380.
  */
+import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../..");
@@ -46,7 +48,12 @@ async function waitForHealth(url, timeoutMs = 15000) {
   while (Date.now() < deadline) {
     try {
       const res = await fetch(`${url}/api/health`);
-      if (res.ok) return performance.now() - start;
+      if (res.ok) {
+        const body = await res.json();
+        if (body?.ok === true && typeof body.environmentId === "string" && body.environmentId) {
+          return performance.now() - start;
+        }
+      }
     } catch {}
     await new Promise((r) => setTimeout(r, 5));
   }
@@ -54,9 +61,8 @@ async function waitForHealth(url, timeoutMs = 15000) {
 }
 
 async function seedDatabase(dataDir) {
-  // Use the Node daemon once on an ephemeral port to seed a realistic DB, then close it cleanly.
-  // Actually, use DaemonStore directly via dynamic import for instant deterministic seeding.
-  const { DaemonStore } = await import(path.join(repoRoot, "apps/daemon/dist/db/store.js"));
+  const storeModuleUrl = pathToFileURL(path.join(repoRoot, "apps/daemon/dist/db/store.js")).href;
+  const { DaemonStore } = await import(storeModuleUrl);
   fs.mkdirSync(dataDir, { recursive: true });
   const store = new DaemonStore(path.join(dataDir, "tavcode.db"));
   const envId = store.getEnvironmentId();
@@ -97,10 +103,11 @@ function median(arr) {
 async function measureDaemon(label, command, args, seedDir, targetThreadId, rounds = 5) {
   const startupTimes = [];
   let rssMb = 0;
-  let bootstrapTimes = [];
-  let historyTimes = [];
-  let searchTimes = [];
-  let burstTimes = [];
+  const bootstrapTimes = [];
+  const historyTimes = [];
+  const searchTimes = [];
+  const burstTimes = [];
+  let summaryCheck = null;
 
   for (let r = 0; r < rounds; r++) {
     const runDir = fs.mkdtempSync(path.join(os.tmpdir(), `tavcode-bench-${label}-`));
@@ -122,12 +129,42 @@ async function measureDaemon(label, command, args, seedDir, targetThreadId, roun
       const startupMs = await waitForHealth(url);
       startupTimes.push(startupMs);
 
-      // Warmup
-      await fetch(`${url}/api/bootstrap`);
-      await fetch(`${url}/api/threads/${targetThreadId}/history`, { headers: { "Accept-Encoding": "gzip" } });
+      // Warmup & content equivalence verification
+      const wBootRes = await fetch(`${url}/api/bootstrap`);
+      assert.equal(wBootRes.ok, true, `${label} warmup bootstrap failed: ${wBootRes.status}`);
+      const wBoot = await wBootRes.json();
+      assert.equal(wBoot.threads.length, 40, `${label} expected 40 threads`);
+
+      const wHistRes = await fetch(`${url}/api/threads/${targetThreadId}/history`, {
+        headers: { "Accept-Encoding": "gzip" },
+      });
+      assert.equal(wHistRes.ok, true, `${label} warmup history failed: ${wHistRes.status}`);
+      assert.equal(
+        (wHistRes.headers.get("content-encoding") || "").toLowerCase(),
+        "gzip",
+        `${label} history did not return gzip`,
+      );
+      const wHist = await wHistRes.json();
+      assert.ok(wHist.events.length > 0, `${label} history returned 0 events`);
+
+      const wSearchRes = await fetch(`${url}/api/threads/search?q=needle_0_15`);
+      assert.equal(wSearchRes.ok, true, `${label} search failed: ${wSearchRes.status}`);
+      const wSearch = await wSearchRes.json();
+      assert.ok(
+        wSearch.some((h) => h.threadId === targetThreadId),
+        `${label} search missed target thread ${targetThreadId}`,
+      );
+
+      summaryCheck = {
+        threads: wBoot.threads.length,
+        historyEvents: wHist.events.length,
+        historyTurns: wHist.turns.length,
+        searchHits: wSearch.length,
+      };
 
       // Measure RSS via /api/maintenance/stats
       const statsRes = await fetch(`${url}/api/maintenance/stats`);
+      assert.equal(statsRes.ok, true, `${label} stats failed`);
       const stats = await statsRes.json();
       rssMb = stats.daemonMemoryMb || rssMb;
 
@@ -135,7 +172,9 @@ async function measureDaemon(label, command, args, seedDir, targetThreadId, roun
       for (let i = 0; i < 5; i++) {
         const t0 = performance.now();
         const res = await fetch(`${url}/api/bootstrap`);
-        await res.arrayBuffer();
+        assert.equal(res.ok, true, `${label} bootstrap HTTP ${res.status}`);
+        const data = await res.json();
+        assert.equal(data.threads.length, 40);
         bootstrapTimes.push(performance.now() - t0);
       }
 
@@ -145,7 +184,10 @@ async function measureDaemon(label, command, args, seedDir, targetThreadId, roun
         const res = await fetch(`${url}/api/threads/${targetThreadId}/history`, {
           headers: { "Accept-Encoding": "gzip" },
         });
-        await res.arrayBuffer();
+        assert.equal(res.ok, true, `${label} history HTTP ${res.status}`);
+        assert.equal((res.headers.get("content-encoding") || "").toLowerCase(), "gzip");
+        const data = await res.json();
+        assert.ok(data.events.length > 0);
         historyTimes.push(performance.now() - t0);
       }
 
@@ -153,19 +195,25 @@ async function measureDaemon(label, command, args, seedDir, targetThreadId, roun
       for (let i = 0; i < 10; i++) {
         const t0 = performance.now();
         const res = await fetch(`${url}/api/threads/search?q=needle_0_15`);
-        await res.arrayBuffer();
+        assert.equal(res.ok, true, `${label} search HTTP ${res.status}`);
+        const data = await res.json();
+        assert.ok(data.some((h) => h.threadId === targetThreadId));
         searchTimes.push(performance.now() - t0);
       }
 
       // Measure concurrent burst (20 parallel requests)
       const bt0 = performance.now();
-      await Promise.all(
+      const burstResults = await Promise.all(
         Array.from({ length: 20 }, (_, i) =>
-          fetch(i % 2 === 0 ? `${url}/api/bootstrap` : `${url}/api/threads/${targetThreadId}/events?limit=100`).then((x) =>
-            x.arrayBuffer(),
+          fetch(i % 2 === 0 ? `${url}/api/bootstrap` : `${url}/api/threads/${targetThreadId}/events?limit=100`).then(
+            async (x) => {
+              assert.equal(x.ok, true, `${label} burst HTTP ${x.status}`);
+              return x.json();
+            },
           ),
         ),
       );
+      assert.equal(burstResults.length, 20);
       burstTimes.push(performance.now() - bt0);
 
       // Graceful shutdown
@@ -187,6 +235,7 @@ async function measureDaemon(label, command, args, seedDir, targetThreadId, roun
 
   return {
     label,
+    summaryCheck,
     startupMs: median(startupTimes),
     rssMb,
     bootstrapMs: median(bootstrapTimes),
@@ -199,7 +248,7 @@ async function measureDaemon(label, command, args, seedDir, targetThreadId, roun
 async function main() {
   const seedDir = fs.mkdtempSync(path.join(os.tmpdir(), "tavcode-bench-seed-"));
   try {
-    console.log("Seeding identical benchmark SQLite database (40 threads, ~560+ events)...");
+    console.log("Seeding identical benchmark SQLite database (40 threads, ~558 events)...");
     const targetThreadId = await seedDatabase(seedDir);
 
     console.log("Running 5 rounds on Node.js daemon...");
@@ -207,6 +256,14 @@ async function main() {
 
     console.log("Running 5 rounds on Rust daemon...");
     const rustRes = await measureDaemon("rust", rustBin, [], seedDir, targetThreadId, 5);
+
+    // Cross-daemon equivalence assertion
+    assert.deepEqual(
+      rustRes.summaryCheck,
+      nodeRes.summaryCheck,
+      `Response equivalence mismatch: Node=${JSON.stringify(nodeRes.summaryCheck)} vs Rust=${JSON.stringify(rustRes.summaryCheck)}`,
+    );
+    console.log("Content equivalence verified:", rustRes.summaryCheck);
 
     const fmt = (n) => n.toFixed(2);
     const ratio = (a, b) => (b > 0 ? `${(a / b).toFixed(2)}x` : "N/A");

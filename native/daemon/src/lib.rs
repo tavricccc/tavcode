@@ -7,6 +7,7 @@ pub mod git;
 pub mod instances;
 pub mod maintenance;
 pub mod mcp;
+pub mod message_file;
 pub mod paths;
 pub mod peers;
 pub mod processes;

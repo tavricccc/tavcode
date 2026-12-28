@@ -5,14 +5,15 @@ use crate::auth::{
 use crate::clipboard::{mime_type_for_path, read_local_clipboard_files};
 use crate::db::{now_iso, DaemonStore, ThreadListFilter, ThreadPatch};
 use crate::git::{
-    get_image_mime_type, is_sensitive_relative_path, normalize_local_file_path, resolve_safe_path,
-    strip_win_verbatim, GitService,
+    get_image_mime_type, is_sensitive_relative_path, normalize_local_file_path, strip_win_verbatim,
+    GitService,
 };
 use crate::instances::InstanceManager;
 use crate::maintenance::{
     clean_expired_temp_uploads, count_worktree_dirs, get_temp_uploads_stats,
 };
 use crate::mcp::McpServer;
+use crate::message_file::{inspect_thread_entry, resolve_thread_target};
 use crate::paths::{ensure_daemon_dirs, resolve_daemon_paths, DaemonPaths};
 use crate::peers::{PeerManager, DAEMON_VERSION};
 use crate::processes::ProcessTracker;
@@ -21,7 +22,6 @@ use crate::protocol::{
     SendMessageInput, WsClientMessage, WsServerMessage, DEFAULT_DAEMON_PORT,
 };
 use crate::runtimes::RuntimeManager;
-use crate::shared::mentions_file;
 use crate::themes::ThemeManager;
 use crate::tunnel::TunnelManager;
 use crate::types::*;
@@ -540,6 +540,11 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/threads/{id}/diff/file", get(handle_thread_diff_file))
         .route("/api/threads/{id}/files", get(handle_thread_files))
         .route("/api/threads/{id}/file", get(handle_thread_file_preview))
+        .route("/api/threads/{id}/entry", get(handle_thread_entry))
+        .route(
+            "/api/threads/{id}/messages/{event_id}/entry",
+            get(handle_thread_message_entry),
+        )
         .route("/api/threads/{id}/file/raw", get(handle_thread_file_raw))
         .route(
             "/api/threads/{id}/messages/{event_id}/file",
@@ -1251,12 +1256,82 @@ async fn handle_thread_file_preview(
     }
 }
 
+async fn handle_thread_entry(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    serve_thread_entry(
+        state,
+        &id,
+        None,
+        q.get("path").map(|s| s.as_str()).unwrap_or(""),
+        q.get("subpath").map(|s| s.as_str()).unwrap_or(""),
+    )
+}
+
+async fn handle_thread_message_entry(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, event_id)): AxumPath<(String, String)>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    serve_thread_entry(
+        state,
+        &id,
+        Some(&event_id),
+        q.get("path").map(|s| s.as_str()).unwrap_or(""),
+        q.get("subpath").map(|s| s.as_str()).unwrap_or(""),
+    )
+}
+
+fn serve_thread_entry(
+    state: Arc<AppState>,
+    thread_id: &str,
+    event_id: Option<&str>,
+    requested: &str,
+    subpath: &str,
+) -> Response {
+    let Some(thread) = state.store.get_thread(thread_id) else {
+        return err_json(StatusCode::NOT_FOUND, "找不到對話或路徑");
+    };
+    if requested.is_empty() {
+        return err_json(StatusCode::NOT_FOUND, "找不到對話或路徑");
+    }
+    let event = event_id.and_then(|eid| state.store.get_message_file_event(thread_id, eid));
+    let resolved = match resolve_thread_target(
+        &thread,
+        event.as_ref(),
+        event_id.is_some(),
+        requested,
+        subpath,
+    ) {
+        Ok(r) => r,
+        Err((status, msg)) => return err_json(status, msg),
+    };
+    match inspect_thread_entry(&resolved) {
+        Ok(data) => (
+            StatusCode::OK,
+            [(header::CACHE_CONTROL, "private, no-store")],
+            Json(data),
+        )
+            .into_response(),
+        Err((status, msg)) => err_json(status, msg),
+    }
+}
+
 async fn handle_thread_file_raw(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    serve_thread_file(state, &id, None, q.get("path").map(|s| s.as_str()).unwrap_or("")).await
+    serve_thread_file(
+        state,
+        &id,
+        None,
+        q.get("path").map(|s| s.as_str()).unwrap_or(""),
+        q.get("subpath").map(|s| s.as_str()).unwrap_or(""),
+    )
+    .await
 }
 
 async fn handle_thread_message_file(
@@ -1269,6 +1344,7 @@ async fn handle_thread_message_file(
         &id,
         Some(&event_id),
         q.get("path").map(|s| s.as_str()).unwrap_or(""),
+        q.get("subpath").map(|s| s.as_str()).unwrap_or(""),
     )
     .await
 }
@@ -1278,67 +1354,32 @@ async fn serve_thread_file(
     thread_id: &str,
     event_id: Option<&str>,
     requested: &str,
+    subpath: &str,
 ) -> Response {
     let Some(thread) = state.store.get_thread(thread_id) else {
         return err_json(StatusCode::NOT_FOUND, "Thread not found");
     };
-    if requested.trim().is_empty() {
+    if requested.is_empty() {
         return err_json(StatusCode::NOT_FOUND, "Path is required");
     }
-    let root = PathBuf::from(thread.worktree_path.as_deref().unwrap_or(&thread.cwd));
     let event = event_id.and_then(|eid| state.store.get_message_file_event(thread_id, eid));
-    if event_id.is_some() {
-        match &event {
-            Some(ev) if mentions_file(ev, requested) => {}
-            _ => return err_json(StatusCode::FORBIDDEN, "訊息未引用此路徑，無權讀取"),
-        }
-    }
-
-    let req_path = Path::new(requested);
-    let mut file = if req_path.is_absolute() {
-        req_path.to_path_buf()
-    } else {
-        root.join(req_path)
+    let resolved = match resolve_thread_target(
+        &thread,
+        event.as_ref(),
+        event_id.is_some(),
+        requested,
+        subpath,
+    ) {
+        Ok(r) => r,
+        Err((status, msg)) => return err_json(status, msg),
     };
-
-    if event.is_none() || event.as_ref().map(|e| e.kind.as_str()) == Some("user_message") {
-        let uploads = std::env::temp_dir().join("tavcode-uploads");
-        let is_uploaded = event.is_some() && is_inside_uploads(&uploads, &file);
-        let allowed = if is_uploaded { &uploads } else { &root };
-        let Ok(real_root) = std::fs::canonicalize(allowed).map(|p| strip_win_verbatim(&p)) else {
-            return err_json(StatusCode::NOT_FOUND, "目錄不存在");
-        };
-        let Ok(safe_first) = resolve_safe_path(allowed, &file.to_string_lossy()) else {
-            return err_json(StatusCode::FORBIDDEN, "禁止跨目錄存取");
-        };
-        let Ok(real_target) = std::fs::canonicalize(&safe_first).map(|p| strip_win_verbatim(&p))
-        else {
-            let code = if event.is_some() {
-                StatusCode::FORBIDDEN
-            } else {
-                StatusCode::NOT_FOUND
-            };
-            return err_json(code, "找不到目標檔案或無權存取");
-        };
-        let Ok(verified) = resolve_safe_path(&real_root, &real_target.to_string_lossy()) else {
-            return err_json(StatusCode::FORBIDDEN, "符號連結超出工作區範圍");
-        };
-        file = verified;
-    }
-
-    send_local_file(&file).await
-}
-
-fn is_inside_uploads(uploads: &Path, candidate: &Path) -> bool {
-    let Ok(rel) = candidate.strip_prefix(uploads) else {
-        return false;
+    let Ok(meta) = std::fs::metadata(&resolved.target) else {
+        return err_json(StatusCode::NOT_FOUND, "找不到檔案");
     };
-    let comps: Vec<_> = rel.components().collect();
-    if comps.len() != 2 {
-        return false;
+    if meta.is_dir() {
+        return err_json(StatusCode::BAD_REQUEST, "此路徑為資料夾，請使用資料夾預覽");
     }
-    let dir_name = comps[0].as_os_str().to_string_lossy();
-    dir_name.len() == 12 && dir_name.bytes().all(|b| b.is_ascii_hexdigit())
+    send_local_file(&resolved.target).await
 }
 
 async fn send_local_file(file: &Path) -> Response {
