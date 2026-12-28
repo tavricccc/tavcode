@@ -2,20 +2,49 @@
 
 English | [繁體中文](./README.zh-TW.md)
 
-An ACP-native Agentic Development Environment (ADE) for running, orchestrating, and switching between multiple AI coding agents across your desktop, laptop, and phone.
+One clean workspace for **Claude Code**, **Codex**, and **Antigravity** — across your desktop, laptop, and phone.
 
-Built as a TypeScript monorepo (`shared` + `daemon` + `web` + `desktop` Electron), `tavcode` keeps a persistent local daemon running in the background so your agents never stop when you close the window or switch devices.
+Close the window whenever you want: `tavcode` runs a lightweight background service so your agents keep working, automatically resume after rate limits, and ping your phone only when they actually need you.
 
 ![tavcode desktop workspace](./docs/screenshots/desktop-workspace.png)
 
+## Why People Like Using It
+
+### All Your AI Coding Tools & Accounts in One Place
+- **Claude, Codex, and Antigravity together**: Switch models, modes, and reasoning effort without juggling terminal tabs (`Ctrl+1`–`Ctrl+9` in the model picker).
+- **Multiple accounts without mixing them up**: Keep work and personal accounts side-by-side with short badges (`CW`, `CX`, `AG`). Choose whether each account shares your normal CLI config or stays completely isolated in its own folder, with one-click login.
+- **Built-in updates**: Check versions and update each agent's runtime directly inside Settings — no hunting down CLI update commands.
+
+### Thoughtful Everyday Touches
+- **Close the app, tasks keep going**: Closing the desktop window sends `tavcode` to the system tray instead of killing your running agents.
+- **Auto-resume when you hit a rate limit**: Hit a 5-hour or weekly cap? `tavcode` automatically queues a retry with a live countdown, checks early if quota comes back, and lets you pull the queued message back to edit anytime.
+- **One dashboard for all your quotas**: See remaining 5-hour and weekly usage across all connected Claude, Codex, and Antigravity accounts at a glance.
+- **Notifications that don't spam you**: Turn on Web Push alerts for your phone or desktop when an agent asks a question, needs approval, hits an error, or finishes — or tell it to notify you *only* when your input is needed.
+- **One-tap answers to agent questions**: Structured questions show up as clean selectable cards with an optional note box instead of walls of text.
+- **Safe password & token prompts**: When an agent needs an API key, PIN, or `sudo` password, `tavcode` pops up a masked input box so secrets never get saved in your chat history.
+- **Voice input that understands code**: Hold to speak and let Gemini transcribe your voice while cleaning up filler words and keeping code terms and file paths intact.
+- **No leftover zombie dev servers**: Stopping a task cleanly shuts down its whole process tree. Any surviving background servers show up in the **Processes** panel with port, memory usage, and which chat started them — kill orphans in one click.
+
+### Built for Multi-Agent Workflows
+- **Let agents delegate to each other**: Ask Claude to hand off a sub-task to Codex or Antigravity — even inside an isolated Git worktree or on another paired computer — then watch the subagent live in the right panel and reply to it directly.
+- **Easy chat handoff**: Copy any chat ID (`thr_...`) in one click or type `@` in the composer to reference another conversation.
+- **Diff, Files & live HTML previews built in**: Inspect file changes, browse your project tree, or preview charts and UI mockups right inside the chat without starting a separate dev server.
+- **Built-in task scheduling**: Ask an agent to run a follow-up check later on a timer or schedule.
+
+### Desktop, Laptop & Phone — Together
+- **Pair machines with a QR code**: Link your desktop and laptop over LAN at home or Cloudflare Tunnel outside — no VPN required, so it works even on restrictive Wi-Fi.
+- **Real mobile web app (PWA)**: Check progress, answer approvals, or start new tasks from your phone. Includes swipe navigation, a smooth turn scrubber with magnified previews for jumping through long chats, and instant cached previews.
+- **Still works if one PC is off**: Host the mobile page on a static URL and your phone automatically talks to whichever paired computer is online.
+- **Light, dark & custom themes**: Built-in light and dark modes, plus support for importing T3 Theme JSON files.
+
 ## Screenshots
 
-| Multi-Account Quota Dashboard | Multi-Instance Providers & ACP Runtimes |
+| Multi-Account Quota Dashboard | Multi-Instance Providers & Runtimes |
 | --- | --- |
-| ![Usage and quota dashboard](./docs/screenshots/usage-quota.png) | ![Providers and ACP runtimes](./docs/screenshots/settings-providers.png) |
+| ![Usage and quota dashboard](./docs/screenshots/usage-quota.png) | ![Providers and runtimes](./docs/screenshots/settings-providers.png) |
 
 <details>
-<summary>Mobile PWA View</summary>
+<summary>Mobile View (PWA)</summary>
 
 <p align="center">
   <img src="./docs/screenshots/mobile-pwa.png" alt="tavcode Mobile PWA" width="320" />
@@ -23,79 +52,36 @@ Built as a TypeScript monorepo (`shared` + `daemon` + `web` + `desktop` Electron
 
 </details>
 
-## Highlights
-
-### 100% ACP-Native Multi-Provider Execution
-- **Unified Agent Support**: Works natively with **Claude Code** (`claude-code-acp`), **Codex** (`codex-acp`), and **Antigravity** (`antigravity-acp`) over the Agent Client Protocol (ACP).
-- **Named Multi-Instance Profiles**: Create multiple named instances per driver (e.g. work/personal accounts) with short badges, choosing between `shared` host config or fully `isolated` per-instance config directories, plus one-click CLI login.
-- **Independent ACP Runtime Updater**: Check versions, override binary paths, and update each driver's ACP runtime independently inside Settings.
-- **Live Model, Mode & Effort Controls**: Dynamically discovers models, modes, and reasoning effort options per instance with keyboard-friendly switching (`Ctrl+1`–`Ctrl+9`).
-
-### Quota Dashboard & Auto-Resume Queue
-- **Multi-Account Usage & Limits**: Inspect remaining quotas across connected accounts from a single dashboard.
-- **Automatic Resume on Rate Limits**: When an agent hits a rate limit or quota cap, `tavcode` queues an automatic resume with a live countdown, early quota-recovery checks, and withdraw-to-edit support.
-
-### Built-in Orchestration MCP Server
-Every ACP session automatically receives a scoped local MCP server (`POST /mcp`) with thread-level auth:
-- **Subagent Delegation**: `delegate_task` spawns child threads on any named instance, model, thinking level, or paired machine — with `shared` workspace or isolated Git `worktree` execution — and notifies the parent on completion.
-- **Thread Handoff & Search**: `thread_create`, `thread_list`, `thread_read`, `thread_search`, `thread_send`, and `thread_organize` (including `thr_...` ID copy-paste and `@thread` mentions).
-- **Interactive HTML Previews**: `html_preview` and `html_render` for charts, comparisons, and UI demos without spinning up a dev server.
-- **Masked Secret Requests**: `request_secret` prompts the user through a masked UI input (never stored in chat history, with optional `0600` temp-file delivery for CLI tools).
-- **Scheduling & Utilities**: `schedule_task` / `schedule_list` / `schedule_cancel`, `mcp_server_update`, `register_background_process`, and Windows `prepare_bash` script staging.
-
-### Cross-Device Peer Mesh & Mobile PWA
-- **Symmetric Machine Mesh**: Link multiple computers via pairing codes or QR codes. Managed `cloudflared` tunnels and multi-URL racing (LAN + HTTPS/WSS) keep connections fast even on networks that block VPNs.
-- **Standalone Mobile PWA**: Access and control all paired machines from your phone with responsive layouts, swipe navigation, a smooth turn scrubber, cached thread previews, and paged history loading.
-- **Opt-in Web Push Alerts**: Receive push notifications on your phone or desktop when an agent asks a question, needs approval, errors out, or finishes a turn.
-
-### Designed for Daily Coding
-- **3-Pane Workspace & Right Surface Drawer**: Inspect live `Subagents` (stream + direct reply), `Diff` (file list + unified diff viewer), and `Files` (directory tree + code/markdown/image preview).
-- **Native ACP Forms & Question Cards**: Answer structured agent questions and multi-field forms directly in the conversation with selectable rows and notes.
-- **Voice Input**: Built-in Gemini REST voice transcription with customizable prompts and per-device routing.
-- **Background Daemon & Orphan Process Tracker**: Close the desktop window to the system tray without interrupting running agents; track descendant PIDs and listening TCP ports with one-click cleanup.
-- **Themeable UI**: Built-in light and dark themes plus importable T3 Theme JSON v1 stylesheets.
-
-## Architecture
-
-```text
-tavcode/
-├── packages/shared/   # Shared TypeScript types and protocol contracts
-├── apps/daemon/       # Node.js background daemon (ACP, MCP, SQLite, peers, tunnel, push)
-├── apps/web/          # React 19 + Vite + Tailwind CSS v4 web client & PWA
-├── apps/desktop/      # Electron wrapper (system tray, auto-start, Windows NSIS installer)
-└── scripts/           # Desktop bundling and staged Windows update scripts
-```
-
 ## Quick Start
 
-### Prerequisites
+### What You Need
 - **Node.js** 22.13+ and **npm**
-- At least one supported CLI/ACP agent installed (`claude`, `codex`, or `agy`), or install/update runtimes from **Settings → Providers**
-- *(Optional)* `cloudflared` on `PATH` for remote access and multi-device pairing
+- At least one supported agent (`claude`, `codex`, or `agy`), or install/update them inside **Settings → Providers**
+- *(Optional)* `cloudflared` on your `PATH` if you want remote access or multi-device pairing
 
-### Install & Run in Development
+### Run Locally
 
 ```bash
 npm ci
 ```
 
-Start the daemon and web frontend in separate terminals:
+Start the background service and web UI in two terminals:
 
 ```bash
-# Terminal 1: background daemon (default http://127.0.0.1:4380)
+# Terminal 1: background service (http://127.0.0.1:4380)
 npm run dev:daemon
 
-# Terminal 2: web UI (Vite dev server)
+# Terminal 2: web interface
 npm run dev:web
 ```
 
-Or launch the Electron desktop app:
+Or launch the Electron desktop app directly:
 
 ```bash
 npm run dev:desktop
 ```
 
-### Build, Typecheck & Test
+### Build & Test
 
 ```bash
 npm run build
@@ -103,30 +89,29 @@ npm run typecheck
 npm test
 ```
 
-### Package Windows Installer
+### Build the Windows Installer
 
 ```bash
 npm run package:win
 ```
 
-The installer is output to `release/tavcode Setup <version>.exe`.
+The installer is saved to `release/tavcode Setup <version>.exe`.
 
-## Multi-Device & Mobile PWA Setup
+## Multi-Device & Architecture Docs
 
-See [DEVICES.md](./DEVICES.md) for step-by-step instructions on pairing two machines via Cloudflare Tunnel and deploying the standalone mobile PWA entry point.
-
-For internal architecture, API contracts, and sync semantics, see [DESIGN.md](./DESIGN.md).
+- **Linking desktop, laptop & phone**: see [DEVICES.md](./DEVICES.md)
+- **Technical architecture & API details**: see [DESIGN.md](./DESIGN.md)
 
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
 | --- | --- |
-| `Ctrl+N` | Start a new thread |
+| `Ctrl+N` | Start a new chat |
 | `Ctrl+,` | Open Settings |
-| `F` / `D` / `A` | Switch right drawer to Files / Diff / Subagents (outside text inputs) |
-| `Ctrl+1` – `Ctrl+9` | Select visible model in the model picker |
-| `/` | Focus search inside Settings |
+| `F` / `D` / `A` | Open Files / Diff / Subagents in the right panel |
+| `Ctrl+1` – `Ctrl+9` | Pick a model in the model selector |
+| `/` | Search inside Settings |
 
 ## License
 
-`tavcode` is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0-only)**. See [LICENSE](./LICENSE) for the full text.
+`tavcode` is free software licensed under the **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)**. See [LICENSE](./LICENSE) for the full text.
