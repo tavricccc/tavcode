@@ -147,52 +147,41 @@ export class PeerManager {
       new Set(
         input.urls
           .map((u) => u.trim().replace(/\/+$/, ""))
-          .filter((u) => /^https?:\/\//i.test(u)),
+          .filter((u) => /^https?:\/\/[^/?#@]+$/i.test(u)),
       ),
     );
     if (cleanUrls.length === 0) {
       throw new Error("At least one valid HTTP/HTTPS URL is required to link a peer");
     }
 
-    const winner = await this.raceUrls<{
-      url: string;
-      environmentId: string;
-      environmentName: string;
-      token: string;
-      urls: string[];
-      version: string;
-    }>(cleanUrls, async (url, signal) => {
-      const res = await fetch(`${url}/api/peers/redeem`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pairingCode: input.pairingCode }),
-        signal,
-      });
-      if (!res.ok) {
-        throw new Error(`Peer ${url} rejected pairing (${res.status})`);
-      }
-      const data = (await res.json()) as {
-        environmentId: string;
-        environmentName: string;
-        token: string;
-        urls?: string[];
-        version?: string;
-      };
-      if (input.expectedEnvironmentId && data.environmentId !== input.expectedEnvironmentId) {
-        throw new Error(`Environment ID mismatch at ${url}`);
-      }
-      return {
-        url,
-        environmentId: data.environmentId,
-        environmentName: data.environmentName,
-        token: data.token,
-        urls: Array.from(new Set([url, ...(data.urls ?? []).filter((u) => !u.includes("127.0.0.1"))])),
-        version: data.version ?? "unknown",
-      };
-    });
-
     const local = this.getLocalEnvironment();
-    if (winner.environmentId === local.id) throw new Error("不能連結自己");
+    // Race only public health checks. A pairing code is single use and should
+    // be sent to just the selected, matching device.
+    const selected = await this.raceUrls(cleanUrls, async (url, signal) => {
+      const health = await fetch(url + "/api/health", { redirect: "error", signal });
+      if (!health.ok) throw new Error("無法連線至裝置");
+      const { environmentId } = await health.json() as { environmentId?: string };
+      if (!environmentId || environmentId === local.id ||
+          (input.expectedEnvironmentId && environmentId !== input.expectedEnvironmentId)) {
+        throw new Error("裝置識別碼不符");
+      }
+      return { url, environmentId };
+    }).catch(() => { throw new Error("找不到符合的遠端裝置，請確認配對網址"); });
+    const res = await fetch(selected.url + "/api/peers/redeem", {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(8000),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pairingCode: input.pairingCode }),
+    });
+    if (!res.ok) throw new Error("配對失敗，請確認配對碼是否已過期");
+    const data = await res.json() as {
+      environmentId: string; environmentName: string; token: string; urls?: string[]; version?: string;
+    };
+    if (data.environmentId !== selected.environmentId || !data.token) throw new Error("配對裝置不符");
+    const winner = {
+      ...data, url: selected.url, version: data.version ?? "unknown",
+      urls: Array.from(new Set([selected.url, ...(data.urls ?? []).filter(u =>
+        /^https?:\/\/[^/?#@]+$/i.test(u) && !u.includes("127.0.0.1"))])),
+    };
     const response = await fetch(winner.url + "/api/peers/confirm", {
       method: "POST", redirect: "error", signal: AbortSignal.timeout(8000),
       headers: { "Content-Type": "application/json", Authorization: "Bearer " + winner.token },
@@ -274,6 +263,7 @@ export class PeerManager {
     }
 
     const res = await fetch(`${baseUrl}/mcp`, {
+      redirect: "error",
       method: "POST",
       headers,
       body: JSON.stringify({

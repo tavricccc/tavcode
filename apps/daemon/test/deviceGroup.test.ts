@@ -20,7 +20,13 @@ test("one pairing grants reciprocal access and independent client connections", 
     const remote = { "cf-ray": "test" };
     const link = await fetch(first.url + "/api/peers/link", { method: "POST", headers: remote });
     assert.equal(link.status, 401);
-    await a.peers.linkRemotePeer({ urls: [second.url], pairingCode: b.peers.createPairingBundle().pairingCode });
+    const bundle = b.peers.createPairingBundle();
+    await assert.rejects(a.peers.linkRemotePeer({
+      urls: [second.url], pairingCode: bundle.pairingCode, expectedEnvironmentId: "other",
+    }), /找不到符合/);
+    await a.peers.linkRemotePeer({
+      urls: [first.url, second.url], pairingCode: bundle.pairingCode, expectedEnvironmentId: bundle.environmentId,
+    });
     const grant = async (url: string) => {
       const response = await fetch(url + "/api/peers/connections");
       assert.equal(response.status, 200);
