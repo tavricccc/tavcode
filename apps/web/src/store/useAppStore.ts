@@ -1,4 +1,5 @@
 import { fileName, type ConversationFile } from "../lib/conversationFiles";
+import { retainPanes, selectPane, type ChatLayout } from "../lib/chatLayout";
 import { cacheHistory, cachedHistory, type HistoryPage } from "../lib/recentHistory";
 import { mergeThreadSnapshot, readThreadHistory } from "../lib/threadSnapshot";
 import { mergeEvent } from "../lib/mergeEvent";
@@ -63,7 +64,7 @@ export interface ToastNotice {
   tone: "info" | "success" | "error";
 }
 
-interface StoreState {
+interface StoreState extends ChatLayout {
   initialized: boolean;
   loading: boolean;
   needsPairing: boolean;
@@ -87,7 +88,6 @@ interface StoreState {
   eventsVersion: Record<string, number>;
   eventsLoading: Record<string, boolean>;
 
-  activeThreadId: string | null;
   draftSelection: DraftModelSelection;
   filters: ThreadFilters;
   searchMatches: Record<string, { snippet: string; matchCount: number }>;
@@ -235,6 +235,7 @@ let state: StoreState = {
   eventsLoading: {},
 
   activeThreadId: null,
+  paneIds: [null],
   draftSelection: {
     providerInstanceId: "",
     model: "",
@@ -338,7 +339,7 @@ function touchThreadCache(threadId: string) {
   if (threadLruOrder.length <= MAX_CACHED_THREAD_HISTORIES) return;
 
   const pinned = new Set<string>();
-  if (state.activeThreadId) pinned.add(state.activeThreadId);
+  for (const id of state.paneIds) if (id) pinned.add(id);
   for (const tab of state.surfaceTabs) {
     if (tab.kind === "subagent") pinned.add(tab.threadId);
   }
@@ -409,13 +410,13 @@ function reconcileOpenThreads(threads: Thread[]) {
   for (const t of state.threads) if (!ids.has(t.id)) forgetThread(t.id);
   return {
     threads,
-    activeThreadId: state.activeThreadId && ids.has(state.activeThreadId) ? state.activeThreadId : null,
+    ...retainPanes(state, id => id === null || ids.has(id)),
     surfaceTabs: state.surfaceTabs.filter(tab => tab.kind !== "subagent" || ids.has(tab.threadId)),
   };
 }
 
 function watchOpenThreads(environmentId: string) {
-  const open = new Set([state.activeThreadId]);
+  const open = new Set(state.paneIds);
   for (const tab of state.surfaceTabs) if (tab.kind === "subagent") open.add(tab.threadId);
   for (const thread of state.threads) {
     if (open.has(thread.id) && thread.environmentId === environmentId) void appActions.loadThreadEvents(thread.id);
@@ -524,14 +525,7 @@ function handleWsMessage(msg: WsServerMessage, sourceEnvId?: string) {
       }
       break;
     case "thread_deleted":
-      forgetThread(msg.threadId);
-      setState({
-        threads: state.threads.filter((t) => t.id !== msg.threadId),
-        activeThreadId: state.activeThreadId === msg.threadId ? null : state.activeThreadId,
-        surfaceTabs: state.surfaceTabs.filter(
-          (tab) => !(tab.kind === "subagent" && tab.threadId === msg.threadId),
-        ),
-      });
+      setState(reconcileOpenThreads(state.threads.filter(t => t.id !== msg.threadId)));
       break;
     case "thread_resync":
       void appActions.loadThreadEvents(msg.threadId, true);
@@ -640,6 +634,7 @@ function bindSystemMedia() {
 let switching = false;
 let refreshGeneration = 0;
 let selectionGeneration = 0;
+let draftGeneration = 0;
 let peerGeneration = 0;
 const peerOrigins = new Map<string, string>();
 const peersToRefresh = new Set<string>();
@@ -1105,30 +1100,30 @@ export const appActions = {
   },
 
   selectThread(threadId: string | null) {
+    appActions.setChatLayout(selectPane(state, threadId));
+  },
+
+  setChatLayout({ paneIds, activeThreadId: threadId }: ChatLayout) {
     ++selectionGeneration;
-    const prev = state.activeThreadId;
-    if (prev && prev !== threadId) {
-      appActions.closeSurfaceTab("preview");
-      const stillOpenInDrawer = state.surfaceTabs.some(
-        (tab) => tab.kind === "subagent" && tab.threadId === prev,
-      );
-      if (!stillOpenInDrawer) {
-        stopWatching(prev);
-      }
+    if (state.paneIds.includes(null) && !paneIds.includes(null)) ++draftGeneration;
+    if (state.activeThreadId !== threadId) appActions.closeSurfaceTab("preview");
+    for (const prev of state.paneIds) {
+      if (prev && !paneIds.includes(prev) &&
+          !state.surfaceTabs.some(tab => tab.kind === "subagent" && tab.threadId === prev)) stopWatching(prev);
     }
 
     localStorage.setItem("lastThread", threadId ?? "");
-    setState({ activeThreadId: threadId });
+    const t = state.threads.find(item => item.id === threadId);
+    // Visiting a neighbour must not change the project or device of an open draft.
+    setState({ paneIds, activeThreadId: threadId,
+      ...(t && !paneIds.includes(null) ? { newThreadCwd: t.cwd, draftEnvironment: t.environmentId } : {}),
+    });
     if (threadId) {
       void appActions.loadThreadEvents(threadId);
-      const t = state.threads.find((item) => item.id === threadId);
-      if (t) {
-        setState({ newThreadCwd: t.cwd, draftEnvironment: t.environmentId });
-        if (t.unread) {
-          const baseUrl = getPeerBaseUrl(t.environmentId);
-          api.updateThread(threadId, { unread: false }, baseUrl).catch(() => {});
-          upsertThread({ ...t, unread: false });
-        }
+      if (t?.unread) {
+        const baseUrl = getPeerBaseUrl(t.environmentId);
+        api.updateThread(threadId, { unread: false }, baseUrl).catch(() => {});
+        upsertThread({ ...t, unread: false });
       }
     }
   },
@@ -1191,6 +1186,7 @@ export const appActions = {
     schedule?: { resumeAt?: string; reason?: "limit_reached" | "quota_exhausted" | "manual" };
   }) {
     const selection = selectionGeneration;
+    const draft = draftGeneration;
     const sel = state.draftSelection;
     const cwd = params.cwd.trim();
     if (!cwd) {
@@ -1253,7 +1249,14 @@ export const appActions = {
         pushToast("已排程於額度重置後送出", "success");
       }
       upsertThread(thread);
-      if (selectionGeneration === selection) appActions.selectThread(thread.id);
+      if (draft === draftGeneration && state.paneIds.includes(null)) {
+        // The send may finish while the user is typing in another pane.
+        appActions.setChatLayout({
+          paneIds: state.paneIds.map(id => id ?? thread.id),
+          activeThreadId: state.activeThreadId ?? thread.id,
+        });
+        if (state.activeThreadId !== thread.id) void appActions.loadThreadEvents(thread.id);
+      }
       return thread;
     } catch (err) {
       pushToast(err instanceof Error ? err.message : "建立對話失敗", "error");
@@ -1499,11 +1502,7 @@ export const appActions = {
     const baseUrl = getPeerBaseUrl(thread?.environmentId);
     try {
       await api.deleteThread(threadId, baseUrl);
-      forgetThread(threadId);
-      setState({
-        threads: state.threads.filter((t) => t.id !== threadId),
-        activeThreadId: state.activeThreadId === threadId ? null : state.activeThreadId,
-      });
+      setState(reconcileOpenThreads(state.threads.filter(t => t.id !== threadId)));
       pushToast("已刪除對話", "success");
     } catch (err) {
       pushToast(err instanceof Error ? err.message : "刪除對話失敗", "error");
@@ -1601,7 +1600,7 @@ export const appActions = {
     const idx = state.surfaceTabs.findIndex((t) => t.id === tabId);
     if (idx === -1) return;
     const removed = state.surfaceTabs[idx];
-    if (removed.kind === "subagent" && removed.threadId !== state.activeThreadId) {
+    if (removed.kind === "subagent" && !state.paneIds.includes(removed.threadId)) {
       stopWatching(removed.threadId);
     }
     const nextTabs = state.surfaceTabs.filter((t) => t.id !== tabId);

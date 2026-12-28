@@ -1251,15 +1251,9 @@ export function TimelineView({
   }, [findOpen, findFocusNonce]);
 
   useEffect(() => {
-    const clearHighlights = () => {
-      const hl = (globalThis as unknown as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights;
-      hl?.delete("chat-find");
-      hl?.delete("chat-find-active");
-    };
     if (!findOpen || !findQuery.trim() || !streamRef.current) {
       setMatchRanges([]);
       setActiveMatchIdx(0);
-      clearHighlights();
       return;
     }
     const needle = findQuery.trim().toLowerCase();
@@ -1283,26 +1277,28 @@ export function TimelineView({
     }
     setMatchRanges(found);
     setActiveMatchIdx((prev) => (found.length === 0 ? 0 : Math.min(prev, found.length - 1)));
-    return clearHighlights;
   }, [findOpen, findQuery, events.length]);
 
   useEffect(() => {
-    const cssHl = (globalThis as unknown as {
-      CSS?: { highlights?: Map<string, unknown> };
-      Highlight?: new (...ranges: Range[]) => unknown;
-    });
-    const hl = cssHl.CSS?.highlights;
-    const HighlightCtor = cssHl.Highlight;
-    if (!findOpen || matchRanges.length === 0) {
-      hl?.delete("chat-find");
-      hl?.delete("chat-find-active");
-      return;
-    }
+    if (!findOpen || !matchRanges.length || !globalThis.CSS?.highlights) return;
+    // CSS highlights belong to the document. Only remove this timeline's ranges.
+    const registry = CSS.highlights;
+    const matches = registry.get("chat-find") ?? new Highlight();
+    const active = registry.get("chat-find-active") ?? new Highlight();
+    const range = matchRanges[activeMatchIdx] ?? matchRanges[0];
+    for (const r of matchRanges) matches.add(r);
+    active.add(range);
+    registry.set("chat-find", matches);
+    registry.set("chat-find-active", active);
+    return () => {
+      for (const r of matchRanges) matches.delete(r);
+      active.delete(range);
+    };
+  }, [findOpen, matchRanges, activeMatchIdx]);
+
+  useEffect(() => {
+    if (!findOpen || !matchRanges.length) return;
     const activeRange = matchRanges[activeMatchIdx] ?? matchRanges[0];
-    if (hl && HighlightCtor) {
-      hl.set("chat-find", new HighlightCtor(...matchRanges));
-      hl.set("chat-find-active", new HighlightCtor(activeRange));
-    }
     const scrollEl = scroll.current;
     if (scrollEl && activeRange) {
       const rect = activeRange.getBoundingClientRect();
