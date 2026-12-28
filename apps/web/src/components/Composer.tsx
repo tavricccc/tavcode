@@ -19,7 +19,7 @@ import {
 } from "../lib/composerDom";
 import type { RuntimeMode, ThinkingLevel } from "@tavcode/shared";
 import { ArrowUp, Clock3, CornerUpRight, ListPlus, Mic, Paperclip, Square, X } from "lucide-react";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { matchCommands, slashCommands, type SlashCommand } from "../lib/slashCommands";
 import { appActions, autoResumeEnabled, getQuotaExhaustedResetAt, useAppStore } from "../store/useAppStore";
 import { Md3eLoader } from "./Md3eLoader";
@@ -400,7 +400,7 @@ export const Composer: React.FC<ComposerProps> = ({
   }, [mentionRange?.query]);
 
   // Hydrate contenteditable DOM only when `text` changed externally (draft switch, submit clear, quote, voice, etc.)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = editorRef.current;
     if (!el) return;
     if (lastDomTextRef.current === text) return;
@@ -740,6 +740,23 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const busy = sending || uploading || voiceState !== "idle";
   const canSend = (text.trim().length > 0 || attachments.length > 0) && !disabled && !busy;
+  useLayoutEffect(() => {
+    const editor = editorRef.current;
+    const entry = editor?.closest(".mobile-entry");
+    if (!editor || !entry || draftId === "new") return;
+    // Always test the inline width. A wrapped line may fit on one line again
+    // once the buttons move down, which would otherwise oscillate on resize.
+    const fit = () => {
+      const lineHeight = parseFloat(getComputedStyle(editor).lineHeight);
+      if (entry.hasAttribute("data-expanded") && editor.scrollHeight > lineHeight) return;
+      entry.removeAttribute("data-expanded");
+      if (editor.scrollHeight > lineHeight || editor.clientWidth < 80) entry.setAttribute("data-expanded", "");
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(editor);
+    return () => observer.disconnect();
+  }, [mobile, draftId, text, canSend, isRunning, voiceState]);
   const resolvedPlaceholder =
     mobile && !autoResumeActive && !waitResetActive && placeholder.startsWith("輸入訊息，")
       ? "輸入訊息"
@@ -861,7 +878,7 @@ export const Composer: React.FC<ComposerProps> = ({
           )}
 
           {/* Inline rich-chip editor */}
-          <div className={mobile ? "mobile-entry" : "contents"}>
+          <div className={mobile ? "mobile-entry" : "contents"} data-reply={draftId !== "new" ? "" : undefined}>
             <div className={mobile ? "mobile-input" : compact ? "px-3 pt-2.5 pb-1" : "px-4 pt-3.5 pb-1.5"}>
               <div
                 ref={editorRef}

@@ -3186,6 +3186,16 @@ kbd {
   .desk .mobile-entry .controls .send { width: 36px; height: 36px; }
   .mobile-entry .voice-btn.is-recording { padding: 0; }
   .mobile-entry .voice-rec-group { gap: 2px; }
+  .mobile-entry[data-reply]:not([data-expanded]) {
+    display: flex;
+    align-items: center;
+    padding-block: 5px;
+    gap: 2px;
+    .controls > div:first-child > button { order: -1; }
+    .mobile-input { flex: 1; min-width: 0; padding: 0; }
+    .controls { display: contents; }
+    .controls::after { display: none; }
+  }
   @container (width < 320px) {
     .mobile-entry .controls { gap: 0; }
     .mobile-entry .controls .trigger { padding: 0 3px; }
