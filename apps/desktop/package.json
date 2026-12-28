@@ -1,6 +1,7 @@
 {
   "name": "@tavcode/desktop",
   "version": "0.1.0",
+  "license": "AGPL-3.0-only",
   "description": "tavcode - Personal ACP-native Agentic Development Environment",
   "author": "tav",
   "private": true,

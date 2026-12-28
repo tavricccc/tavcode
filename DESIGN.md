@@ -28,7 +28,7 @@
    - Tracks descendant PIDs & listening TCP ports; surfaces surviving detached/orphan processes in a Processes panel with thread attribution, port, RAM, uptime, Kill & Kill All Orphans.
 7. **Cross-Device (Desktop ↔ Laptop Peer Mesh + Mobile PWA)**:
    - Symmetric peers: each machine runs `tavcode-daemon`.
-   - Multi-URL racing (LAN IP + Cloudflare Tunnel 443 WSS; no Tailscale required because school Wi-Fi blocks VPNs).
+   - Multi-URL racing (LAN IP + Cloudflare Tunnel 443 WSS; works on restricted networks that block VPNs).
    - Managed `cloudflared` tunnel runner in daemon (paste token once in Settings).
    - Pairing code / QR code exchange; peer-to-peer `/mcp` forwarding for cross-machine `thread_read` and `delegate_task`.
    - Responsive PWA for phone access.
