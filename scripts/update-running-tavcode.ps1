@@ -18,14 +18,48 @@ function Write-UpdateLog($Message) {
   Add-Content -LiteralPath $log -Value "$(Get-Date -Format o) [$Mode] $Message"
 }
 function Start-TavcodeService($Resources) {
-  $env:TAVCODE_DAEMON_HOST = '127.0.0.1'
-  $env:TAVCODE_DAEMON_PORT = "$port"
-  $env:TAVCODE_WEB_DIST_DIR = "$Resources/web"
-  $env:ELECTRON_RUN_AS_NODE = '1'
-  $process = Start-Process -FilePath $exe -ArgumentList ('"{0}/daemon/index.cjs"' -f $Resources) -WorkingDirectory "$Resources/daemon" -WindowStyle Hidden -PassThru
-  if ($Mode -eq 'Apply') { Set-Content -LiteralPath $pidFile -Value $process.Id }
-  Write-UpdateLog "Launched PID $($process.Id)"
-  return $process
+  $prevHost = $env:TAVCODE_DAEMON_HOST
+  $prevPort = $env:TAVCODE_DAEMON_PORT
+  $prevWeb = $env:TAVCODE_WEB_DIST_DIR
+  $prevRunAsNode = $env:ELECTRON_RUN_AS_NODE
+  try {
+    $env:TAVCODE_DAEMON_HOST = '127.0.0.1'
+    $env:TAVCODE_DAEMON_PORT = "$port"
+    $env:TAVCODE_WEB_DIST_DIR = "$Resources/web"
+    $env:ELECTRON_RUN_AS_NODE = '1'
+    $process = Start-Process -FilePath $exe -ArgumentList ('"{0}/daemon/index.cjs"' -f $Resources) -WorkingDirectory "$Resources/daemon" -WindowStyle Hidden -PassThru
+    if ($Mode -eq 'Apply') { Set-Content -LiteralPath $pidFile -Value $process.Id }
+    Write-UpdateLog "Launched PID $($process.Id)"
+    return $process
+  } finally {
+    if ($null -eq $prevHost) { Remove-Item Env:TAVCODE_DAEMON_HOST -ErrorAction SilentlyContinue } else { $env:TAVCODE_DAEMON_HOST = $prevHost }
+    if ($null -eq $prevPort) { Remove-Item Env:TAVCODE_DAEMON_PORT -ErrorAction SilentlyContinue } else { $env:TAVCODE_DAEMON_PORT = $prevPort }
+    if ($null -eq $prevWeb) { Remove-Item Env:TAVCODE_WEB_DIST_DIR -ErrorAction SilentlyContinue } else { $env:TAVCODE_WEB_DIST_DIR = $prevWeb }
+    if ($null -eq $prevRunAsNode) { Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue } else { $env:ELECTRON_RUN_AS_NODE = $prevRunAsNode }
+  }
+}
+function Restart-TavcodeDesktop($DaemonPid) {
+  $uiProcs = @(Get-Process -Name tavcode -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $DaemonPid -and $_.Path -eq $exe })
+  if ($uiProcs.Count -gt 0) {
+    Write-UpdateLog "Stopping $($uiProcs.Count) desktop UI process(es)"
+    foreach ($p in $uiProcs) {
+      Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+    }
+    $deadline = (Get-Date).AddSeconds(15)
+    while ((Get-Date) -lt $deadline) {
+      $remaining = @(Get-Process -Name tavcode -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $DaemonPid -and $_.Path -eq $exe })
+      if ($remaining.Count -eq 0) { break }
+      Start-Sleep -Milliseconds 300
+    }
+  }
+  $prevRunAsNode = $env:ELECTRON_RUN_AS_NODE
+  try {
+    Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+    $ui = Start-Process -FilePath $exe -WorkingDirectory $root -PassThru
+    Write-UpdateLog "Relaunched desktop UI PID $($ui.Id)"
+  } finally {
+    if ($null -ne $prevRunAsNode) { $env:ELECTRON_RUN_AS_NODE = $prevRunAsNode }
+  }
 }
 function Wait-TavcodeHealth($Uri, $ExpectedId, $Seconds) {
   $until = (Get-Date).AddSeconds($Seconds)
@@ -112,6 +146,7 @@ try {
     $null = Wait-TavcodeHealth $RemoteHealth $identity 90
     if ($newProcess.HasExited -or (Get-NetTCPConnection -LocalPort $port -State Listen).OwningProcess -ne $newProcess.Id) { throw 'Wrong service process' }
     Write-UpdateLog "Verified local and remote service PID $($newProcess.Id) SHA256 $DaemonHash"
+    Restart-TavcodeDesktop $newProcess.Id
   } catch {
     Write-UpdateLog "Switch failed: $_"
     if (!$old.HasExited) { throw }
