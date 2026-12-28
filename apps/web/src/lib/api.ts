@@ -78,13 +78,13 @@ async function requestJson<T>(
 
   if (!res.ok) {
     let msg = `${res.status} ${res.statusText}`;
+    const text = await res.text().catch(() => "");
     try {
-      const body = (await res.json()) as { error?: string; message?: string };
+      const body = JSON.parse(text) as { error?: string; message?: string };
       if (body.error) msg = body.error;
       else if (body.message) msg = body.message;
     } catch {
-      const text = await res.text().catch(() => "");
-      if (text) msg = text.slice(0, 200);
+      if (text && !text.trimStart().startsWith("<")) msg = text.slice(0, 200);
     }
     throw Object.assign(new Error(msg), { status: res.status });
   }

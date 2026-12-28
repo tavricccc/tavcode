@@ -669,7 +669,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const content = text.trim();
-    if ((!content && attachments.length === 0) || sending || disabled) return;
+    if ((!content && attachments.length === 0) || sending || disabled || uploading || voiceState !== "idle") return;
     const local = commands.find(c => c.action && content === "/" + c.name);
     if (local) return chooseCommand(local);
     setSending(true);
@@ -749,7 +749,8 @@ export const Composer: React.FC<ComposerProps> = ({
     }
   };
 
-  const canSend = (text.trim().length > 0 || attachments.length > 0) && !disabled && !sending && !uploading;
+  const busy = sending || uploading || voiceState !== "idle";
+  const canSend = (text.trim().length > 0 || attachments.length > 0) && !disabled && !busy;
   const resolvedPlaceholder =
     mobile && !autoResumeActive && !waitResetActive && placeholder.startsWith("輸入訊息，")
       ? "輸入訊息"
@@ -760,7 +761,8 @@ export const Composer: React.FC<ComposerProps> = ({
           : placeholder;
 
   return (
-    <div data-slot="composer-shell" className="w-full">
+    <div data-slot="composer-shell" className="w-full"
+      data-defer-reload={busy || text.trim() || attachments.length ? "" : undefined}>
       <QuoteSelection editor={editorRef} insert={quote => {
         setText(draft => (draft ? draft + "\n\n" : "") + quote + "\n\n");
         setMentionRange(null);

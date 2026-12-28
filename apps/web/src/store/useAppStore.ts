@@ -1057,6 +1057,7 @@ export const appActions = {
     ++selectionGeneration;
     const prev = state.activeThreadId;
     if (prev && prev !== threadId) {
+      appActions.closeSurfaceTab("preview");
       const stillOpenInDrawer = state.surfaceTabs.some(
         (tab) => tab.kind === "subagent" && tab.threadId === prev,
       );

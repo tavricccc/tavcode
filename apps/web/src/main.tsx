@@ -14,6 +14,8 @@ if (import.meta.env.PROD && !window.tavcodeDesktop) {
   let lastCheckAt = 0;
 
   const hasUnsavedInput = () => {
+    if (document.querySelector("[data-defer-reload], [data-uploading], .lightbox, .file-preview, [role=dialog]")) return true;
+    if (document.activeElement?.matches("input, textarea, [contenteditable=true]")) return true;
     for (const el of document.querySelectorAll("textarea")) {
       if ((el as HTMLTextAreaElement).value.trim().length > 0) return true;
     }
@@ -101,6 +103,8 @@ if (import.meta.env.PROD && !window.tavcodeDesktop) {
     else triggerUpdateCheck(false);
   });
   window.setInterval(() => {
-    if (document.visibilityState === "visible") triggerUpdateCheck(false);
+    if (document.visibilityState !== "visible") return;
+    if (pendingReload) applyUpdateIfSafe();
+    else triggerUpdateCheck(false);
   }, 5 * 60 * 1000);
 }

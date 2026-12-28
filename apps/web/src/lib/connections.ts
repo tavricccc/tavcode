@@ -6,7 +6,18 @@ const primaryKey = "tavcode.entry";
 const defaultEntry = import.meta.env.VITE_TAVCODE_ENTRY || location.origin;
 const savedEntry = localStorage.getItem(primaryKey);
 let primary = savedEntry && savedEntry !== location.origin ? savedEntry : defaultEntry;
-let access: Access[] = JSON.parse(localStorage.getItem(storageKey) || "[]");
+function savedAccess(): Access[] {
+  try {
+    const items = JSON.parse(localStorage.getItem(storageKey) || "[]");
+    return Array.isArray(items) ? items.filter(item => item && typeof item.id === "string" &&
+      typeof item.token === "string" && Array.isArray(item.urls) &&
+      item.urls.every((url: unknown) => typeof url === "string")) : [];
+  } catch (error) {
+    console.warn("無法讀取裝置連線設定", error);
+    return [];
+  }
+}
+let access = savedAccess();
 const loopback = (url: string) => /^https?:\/\/(127\.0\.0\.1|localhost)(:|$)/.test(url);
 function usable(url: string) {
   return /^https?:\/\/[^/@?#]+$/.test(url) &&
