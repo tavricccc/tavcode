@@ -28,6 +28,7 @@ import type {
   ThreadAutoResume,
   ThreadEvent,
 } from "@tavcode/shared";
+import { stripAgentNotices } from "@tavcode/shared";
 import type { DaemonStore } from "../db/store.js";
 import type { GitService } from "../git/service.js";
 import type { InstanceManager } from "../instances/manager.js";
@@ -1080,7 +1081,8 @@ export class SessionManager {
       const content = update.content as { type?: string; text?: string } | undefined;
       const text =
         typeof content?.text === "string" ? content.text : typeof update.text === "string" ? update.text : "";
-      if (text) {
+      // Adapter banners arrive as one complete chunk.
+      if (text && stripAgentNotices(text)) {
         session.assistantBuffer += text;
         const chunk = this.emitEvent(session.threadId, "assistant_delta", { text });
         session.lastChunk = { id: chunk.id, text };

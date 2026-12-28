@@ -1,4 +1,4 @@
-import type { ThreadEvent } from "@tavcode/shared";
+import { stripAgentNotices, type ThreadEvent } from "@tavcode/shared";
 
 type Turn = { start: string; end: string; live: boolean };
 type MessageBlock = { final?: boolean; type: "event"; event: ThreadEvent };
@@ -7,6 +7,15 @@ type TimelineBlock =
   | MessageBlock
   | { type: "work"; id: string; items: WorkItem[]; active?: boolean; timing?: Turn };
 
+// Threads recorded before the daemon filtered them still contain adapter banners.
+function withoutAgentNotices(event: ThreadEvent): ThreadEvent {
+  if (event.kind !== "assistant_delta" && event.kind !== "assistant_message") return event;
+  const key = typeof event.payload.content === "string" ? "content" : "text";
+  const before = String(event.payload[key] ?? "");
+  const after = stripAgentNotices(before);
+  return after === before ? event : { ...event, payload: { ...event.payload, [key]: after } };
+}
+
 export function timelineBlocks(events: ThreadEvent[], running: boolean) {
   const blocks: TimelineBlock[] = [];
   let report: MessageBlock | undefined;
@@ -14,9 +23,10 @@ export function timelineBlocks(events: ThreadEvent[], running: boolean) {
   let firstBatch = true;
   let groupIndex = -1;
   let outputStarted = false;
-  for (const event of events) {
+  for (const original of events) {
+    const event = withoutAgentNotices(original);
     const { kind, createdAt, payload } = event;
-    if (kind === "form_resolved") continue;
+    if (kind === "form_resolved" || (event !== original && !payload.text && !payload.content)) continue;
     if (kind === "user_message" && (payload.pending || payload.cancelled)) {
       groupIndex = -1;
       blocks.push({ type: "event", event });
