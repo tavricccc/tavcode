@@ -973,15 +973,30 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  max-width: 170px;
   padding: 0 5px;
-  border-radius: 6px;
+  border-radius: 5px;
   background: color-mix(in srgb, var(--accent) 10%, transparent);
-  user-select: all;
-  -webkit-user-select: all;
-  line-height: 1.35;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+  vertical-align: baseline;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.compose .composer-file-chip b {
+  margin-right: 0;
+  padding: 1px 3px;
+  font-size: 8.5px;
+  flex-shrink: 0;
+}
+.compose .composer-file-chip .chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .compose .composer-file-chip[data-uploading="true"] {
-  padding: 1px 6px 4px 5px;
+  padding: 0 5px 2px 5px;
   background: linear-gradient(
     90deg,
     color-mix(in srgb, var(--accent) 22%, transparent) var(--upload-progress, 0%),
@@ -990,8 +1005,8 @@
   opacity: 0.92;
 }
 .compose .composer-file-chip .chip-thumb {
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
   border-radius: 3px;
   object-fit: cover;
   flex-shrink: 0;
@@ -999,8 +1014,8 @@
 .compose .composer-file-chip .chip-progress {
   position: absolute;
   right: 3px;
-  bottom: -1px;
-  font-size: 9px;
+  bottom: -2px;
+  font-size: 8px;
   line-height: 1;
   font-weight: 700;
   font-variant-numeric: tabular-nums;

@@ -15,6 +15,31 @@ export function formatInlineFileToken(filePath: string, name?: string): string {
   return `[${label}](file:///${encoded})`;
 }
 
+const CARET_ANCHOR = "\u200B";
+
+function truncateFileName(name: string, maxChars = 14): string {
+  const chars = Array.from(name);
+  if (chars.length <= maxChars) return name;
+  const dotIdx = name.lastIndexOf(".");
+  if (dotIdx > 0 && name.length - dotIdx <= 6) {
+    const ext = name.slice(dotIdx);
+    const stemChars = Array.from(name.slice(0, dotIdx));
+    const keep = Math.max(4, maxChars - Array.from(ext).length - 1);
+    return stemChars.slice(0, keep).join("") + "…" + ext;
+  }
+  return chars.slice(0, maxChars - 1).join("") + "…";
+}
+
+function ensureAnchorAfterChip(chip: HTMLElement): Text {
+  const next = chip.nextSibling;
+  if (next && next.nodeType === Node.TEXT_NODE && (next.textContent?.length ?? 0) > 0) {
+    return next as Text;
+  }
+  const anchor = document.createTextNode(CARET_ANCHOR);
+  chip.after(anchor);
+  return anchor;
+}
+
 export function createFileChipElement(filePath: string, label?: string): HTMLSpanElement {
   const parsed = parseFileRef(filePath, label);
   const displayName = label?.trim() || parsed?.name || filePath.split(/[\\/]/).pop() || "file";
@@ -34,7 +59,11 @@ export function createFileChipElement(filePath: string, label?: string): HTMLSpa
   const badge = document.createElement("b");
   badge.textContent = tag;
   chip.appendChild(badge);
-  chip.appendChild(document.createTextNode(displayName));
+
+  const labelEl = document.createElement("span");
+  labelEl.className = "chip-name";
+  labelEl.textContent = truncateFileName(displayName);
+  chip.appendChild(labelEl);
   return chip;
 }
 
@@ -76,7 +105,7 @@ export function createUploadingChipElement(
 
   const labelEl = document.createElement("span");
   labelEl.className = "chip-name";
-  labelEl.textContent = displayName;
+  labelEl.textContent = truncateFileName(displayName);
   chip.appendChild(labelEl);
 
   const prog = document.createElement("span");
@@ -109,6 +138,20 @@ export function finalizeUploadingChip(
   if (!chip) return false;
   const replacement = createFileChipElement(filePath, label || chip.dataset.name);
   chip.replaceWith(replacement);
+  const anchor = ensureAnchorAfterChip(replacement);
+  if (document.activeElement === root) {
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0) {
+      const r = sel.getRangeAt(0);
+      if (!root.contains(r.commonAncestorContainer) || r.startContainer === root) {
+        const nextRange = document.createRange();
+        nextRange.setStart(anchor, anchor.length);
+        nextRange.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(nextRange);
+      }
+    }
+  }
   return true;
 }
 
@@ -119,7 +162,7 @@ export function removeUploadingChip(root: HTMLElement, uploadId: string): void {
 
 function serializeNode(node: Node): string {
   if (node.nodeType === Node.TEXT_NODE) {
-    return (node.textContent ?? "").replace(/\u200B/g, "");
+    return (node.textContent ?? "").replace(/\u200B/g, "").replace(/\u00A0/g, " ");
   }
   if (node.nodeType !== Node.ELEMENT_NODE) return "";
   const el = node as HTMLElement;
@@ -215,6 +258,8 @@ export function hydrateComposerDom(root: HTMLElement, value: string): void {
     }
     if (cursor < value.length) {
       appendPlainTextWithBreaks(frag, value.slice(cursor));
+    } else if (matches.length > 0) {
+      frag.appendChild(document.createTextNode(CARET_ANCHOR));
     }
   }
   root.replaceChildren(frag);
@@ -235,6 +280,22 @@ export function getCaretTextOffset(root: HTMLElement): number {
 }
 
 export function setCaretAtEnd(root: HTMLElement): void {
+  const last = root.lastChild;
+  if (last && last.nodeType === Node.ELEMENT_NODE) {
+    const el = last as HTMLElement;
+    if (el.dataset.file || el.dataset.uploadId) {
+      const anchor = ensureAnchorAfterChip(el);
+      const range = document.createRange();
+      range.setStart(anchor, anchor.length);
+      range.collapse(true);
+      const sel = window.getSelection();
+      if (sel) {
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      return;
+    }
+  }
   const range = document.createRange();
   range.selectNodeContents(root);
   range.collapse(false);
@@ -328,18 +389,18 @@ export function insertElementsAtRange(
   const frag = document.createDocumentFragment();
   if (needsLeadingSpace) frag.appendChild(document.createTextNode(" "));
 
-  let lastSpace: Text | null = null;
+  let lastAnchor: Text | null = null;
   for (const el of elements) {
     frag.appendChild(el);
-    lastSpace = document.createTextNode(" ");
-    frag.appendChild(lastSpace);
+    lastAnchor = document.createTextNode("\u00A0" + CARET_ANCHOR);
+    frag.appendChild(lastAnchor);
   }
 
   range.insertNode(frag);
 
-  if (lastSpace) {
+  if (lastAnchor) {
     const nextRange = document.createRange();
-    nextRange.setStart(lastSpace, lastSpace.length);
+    nextRange.setStart(lastAnchor, lastAnchor.length);
     nextRange.collapse(true);
     const sel = window.getSelection();
     if (sel) {
