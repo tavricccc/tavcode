@@ -124,9 +124,15 @@ export function isProcessAlive(pid: number): boolean {
 export function spawnDetachedCommand(
   command: string,
   args: string[],
-  options: { cwd?: string; env?: NodeJS.ProcessEnv } = {},
+  options: {
+    cwd?: string;
+    env?: NodeJS.ProcessEnv;
+    windowsHide?: boolean;
+    onExit?: (code: number | null) => void;
+  } = {},
 ): { pid: number | null } {
   const isWin = process.platform === "win32";
+  const windowsHide = options.windowsHide ?? false;
   const child = isWin && /\.(cmd|bat|ps1)$/i.test(command)
     ? spawn(
         /\.ps1$/i.test(command) ? "powershell.exe" : "cmd.exe",
@@ -138,7 +144,7 @@ export function spawnDetachedCommand(
           env: options.env ?? process.env,
           detached: true,
           stdio: "ignore",
-          windowsHide: false,
+          windowsHide,
         },
       )
     : spawn(command, args, {
@@ -146,8 +152,13 @@ export function spawnDetachedCommand(
         env: options.env ?? process.env,
         detached: true,
         stdio: "ignore",
-        windowsHide: false,
+        windowsHide,
       });
+  if (options.onExit) {
+    child.once("exit", (code) => {
+      options.onExit?.(code);
+    });
+  }
   child.unref();
   return { pid: child.pid ?? null };
 }

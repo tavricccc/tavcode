@@ -276,6 +276,7 @@ export class DaemonServer {
       clearInterval(this.peerHealthTimer);
       this.peerHealthTimer = null;
     }
+    this.usage.stopWatchers();
     if (this.usageRefreshTimer) {
       clearInterval(this.usageRefreshTimer);
       this.usageRefreshTimer = null;
@@ -416,11 +417,31 @@ export class DaemonServer {
 
     this.app.post("/api/instances/:id/login", async (req, res) => {
       try {
-        const result = await this.instances.launchLogin(String(req.params.id));
+        const id = String(req.params.id);
+        const result = await this.instances.launchLogin(id, {
+          onExit: () => {
+            void this.usage.triggerLoginCheck(id, true).catch(() => {});
+          },
+        });
+        if (result.ok) {
+          this.usage.watchLogin(id);
+        }
         res.status(result.ok ? 200 : 400).json(result);
       } catch (err) {
         this.sendError(res, err, 404);
       }
+    });
+
+    this.app.post("/api/instances/:id/refresh", async (req, res) => {
+      const id = String(req.params.id);
+      const existing = this.instances.get(id);
+      if (!existing) {
+        res.status(404).json({ error: "Instance not found" });
+        return;
+      }
+      const snapshot = await this.usage.triggerLoginCheck(id, false);
+      const instance = this.instances.get(id) ?? existing;
+      res.json({ instance, snapshot });
     });
 
     // ACP Runtimes

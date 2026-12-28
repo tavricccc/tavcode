@@ -14,7 +14,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { appActions, getDriverLabel, useAppStore } from "../store/useAppStore";
 import { DriverIcon, ProviderBadgeIcon } from "./ProviderIcons";
@@ -122,6 +122,10 @@ export const ProvidersSection: React.FC = () => {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [saving, setSaving] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [waitingLogin, setWaitingLogin] = useState<
+    Record<string, { initialSignedIn: boolean; initialEmail: string | null; expiresAt: number }>
+  >({});
+  const lastFocusCheckRef = useRef(0);
   const [runtimeBusy, setRuntimeBusy] = useState<Record<string, boolean>>({});
   const [customPaths, setCustomPaths] = useState<Record<string, string>>({});
 
@@ -280,13 +284,108 @@ export const ProvidersSection: React.FC = () => {
 
   const handleLogin = async (id: string) => {
     try {
+      const targetInst = instances.find((i) => i.id === id);
       const res = await api.loginInstance(id, targetBaseUrl);
       if (!res.ok) throw new Error(res.message || "無法啟動登入視窗");
-      appActions.toast("已啟動登入視窗", "success");
+      setWaitingLogin((prev) => ({
+        ...prev,
+        [id]: {
+          initialSignedIn: targetInst?.signedIn === true,
+          initialEmail: targetInst?.accountEmail ?? null,
+          expiresAt: Date.now() + 180_000,
+        },
+      }));
+      appActions.toast("已啟動登入視窗，完成後會自動更新狀態", "success");
     } catch (err) {
       appActions.toast(err instanceof Error ? err.message : "啟動登入失敗", "error");
     }
   };
+
+  useEffect(() => {
+    const waitingIds = Object.keys(waitingLogin);
+    if (waitingIds.length === 0) return;
+
+    const now = Date.now();
+    let changed = false;
+    const next = { ...waitingLogin };
+    for (const id of waitingIds) {
+      const meta = waitingLogin[id];
+      const inst = instances.find((i) => i.id === id);
+      const completed =
+        !inst ||
+        now >= meta.expiresAt ||
+        (!meta.initialSignedIn && inst.signedIn === true) ||
+        (meta.initialSignedIn && (inst.accountEmail ?? null) !== meta.initialEmail);
+      if (completed) {
+        delete next[id];
+        changed = true;
+      }
+    }
+    if (changed) {
+      setWaitingLogin(next);
+    }
+  }, [instances, waitingLogin]);
+
+  useEffect(() => {
+    const waitingIds = Object.keys(waitingLogin);
+    if (waitingIds.length === 0) return;
+    if (targetBaseUrl === "offline://device") return;
+
+    const checkWaiting = () => {
+      const now = Date.now();
+      if (now - lastFocusCheckRef.current < 2000) return;
+      lastFocusCheckRef.current = now;
+      void Promise.all(
+        waitingIds.map((id) => api.refreshInstance(id, targetBaseUrl).catch(() => null)),
+      ).then((results) => {
+        if (!isLocal) {
+          const updatedMap = new Map(
+            results
+              .filter((r): r is NonNullable<typeof r> => Boolean(r?.instance))
+              .map((r) => [r.instance.id, r.instance]),
+          );
+          if (updatedMap.size > 0) {
+            setRemoteInstances((prev) => prev.map((inst) => updatedMap.get(inst.id) ?? inst));
+          }
+        }
+      });
+    };
+
+    const onFocus = () => checkWaiting();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") checkWaiting();
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+
+    const remoteTimer = !isLocal
+      ? window.setInterval(() => {
+          void api
+            .listInstances(targetBaseUrl)
+            .then((insts) => setRemoteInstances(insts))
+            .catch(() => {});
+        }, 10_000)
+      : null;
+
+    const soonestExpiry = Math.min(...Object.values(waitingLogin).map((w) => w.expiresAt));
+    const expiryTimer = window.setTimeout(() => {
+      const now = Date.now();
+      setWaitingLogin((prev) => {
+        const next: typeof prev = {};
+        for (const [id, meta] of Object.entries(prev)) {
+          if (meta.expiresAt > now) next[id] = meta;
+        }
+        return Object.keys(next).length === Object.keys(prev).length ? prev : next;
+      });
+    }, Math.max(500, soonestExpiry - Date.now() + 200));
+
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+      if (remoteTimer !== null) window.clearInterval(remoteTimer);
+      window.clearTimeout(expiryTimer);
+    };
+  }, [waitingLogin, isLocal, targetBaseUrl]);
 
   const handleRuntimeAction = async (driver: DriverKind, action: "check" | "update") => {
     setRuntimeBusy((prev) => ({ ...prev, [driver]: true }));
@@ -430,25 +529,31 @@ export const ProvidersSection: React.FC = () => {
                       <span
                         className="md-status"
                         data-tone={
-                          selectedInst.signedIn === true
-                            ? "success"
-                            : selectedInst.signedIn === false
-                              ? "warning"
-                              : "muted"
+                          waitingLogin[selectedInst.id]
+                            ? "muted"
+                            : selectedInst.signedIn === true
+                              ? "success"
+                              : selectedInst.signedIn === false
+                                ? "warning"
+                                : "muted"
                         }
                       >
-                        {selectedInst.signedIn === true ? (
+                        {waitingLogin[selectedInst.id] ? (
+                          <Md3eLoader size={12} />
+                        ) : selectedInst.signedIn === true ? (
                           <CircleCheck size={12} />
                         ) : selectedInst.signedIn === false ? (
                           <CircleAlert size={12} />
                         ) : (
                           <CircleDashed size={12} />
                         )}
-                        {selectedInst.signedIn === true
-                          ? "已登入"
-                          : selectedInst.signedIn === false
-                            ? "尚未登入"
-                            : "狀態未確認"}
+                        {waitingLogin[selectedInst.id]
+                          ? "等待登入…"
+                          : selectedInst.signedIn === true
+                            ? "已登入"
+                            : selectedInst.signedIn === false
+                              ? "尚未登入"
+                              : "狀態未確認"}
                       </span>
                       {selectedInst.accountEmail ? <span className="truncate">{selectedInst.accountEmail}</span> : null}
                       {selectedInst.cliVersion ? <span>v{selectedInst.cliVersion}</span> : null}

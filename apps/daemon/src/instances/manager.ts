@@ -282,6 +282,7 @@ export class InstanceManager {
 
   async launchLogin(
     idOrName: string,
+    options?: { onExit?: () => void },
   ): Promise<{ ok: boolean; command: string; args: string[]; pid: number | null; message: string }> {
     const instance = this.get(idOrName);
     if (!instance) {
@@ -300,14 +301,27 @@ export class InstanceManager {
       };
     }
 
-    // Attempt to launch in an interactive terminal window on Windows, falling back to detached spawn.
+    // Attempt to launch in an interactive terminal window on Windows, closing automatically on exit 0
+    // and pausing on non-zero exit so errors remain visible.
     if (process.platform === "win32") {
       const cmdLine = [binary, ...args].map((part) => (part.includes(" ") ? `"${part}"` : part)).join(" ");
       const res = spawnDetachedCommand(
         "cmd.exe",
-        ["/c", "start", `tavcode login (${instance.name})`, "cmd.exe", "/k", cmdLine],
+        [
+          "/d",
+          "/c",
+          "start",
+          `tavcode login (${instance.name})`,
+          "/wait",
+          "cmd.exe",
+          "/d",
+          "/c",
+          `call ${cmdLine} || pause`,
+        ],
         {
           env,
+          windowsHide: true,
+          onExit: () => options?.onExit?.(),
         },
       );
       return {
@@ -319,7 +333,10 @@ export class InstanceManager {
       };
     }
 
-    const res = spawnDetachedCommand(binary, args, { env });
+    const res = spawnDetachedCommand(binary, args, {
+      env,
+      onExit: () => options?.onExit?.(),
+    });
     return {
       ok: true,
       command: binary,

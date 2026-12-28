@@ -277,6 +277,13 @@ interface ProbeOutcome {
   planLabel?: string | null;
 }
 
+interface LoginWatcher {
+  timer: NodeJS.Timeout;
+  deadline: number;
+  initialSignedIn: boolean;
+  initialEmail: string | null;
+}
+
 export class UsageProbeService {
   constructor(
     private readonly store: DaemonStore,
@@ -289,9 +296,174 @@ export class UsageProbeService {
   }
 
   private refreshing?: Promise<ProviderUsageSnapshot[]>;
+  private readonly refreshingByInstance = new Map<string, Promise<ProviderUsageSnapshot | null>>();
+  private readonly loginWatchers = new Map<string, LoginWatcher>();
 
   refreshAll(): Promise<ProviderUsageSnapshot[]> {
     return this.refreshing ??= this.probeAll().finally(() => { this.refreshing = undefined; });
+  }
+
+  refreshInstance(idOrName: string): Promise<ProviderUsageSnapshot | null> {
+    const existing = this.instances.get(idOrName);
+    if (!existing) return Promise.resolve(null);
+    const id = existing.id;
+    const inflight = this.refreshingByInstance.get(id);
+    if (inflight) return inflight;
+    const task = this.probeSingle(id).finally(() => {
+      this.refreshingByInstance.delete(id);
+    });
+    this.refreshingByInstance.set(id, task);
+    return task;
+  }
+
+  watchLogin(
+    idOrName: string,
+    options: { intervalMs?: number; timeoutMs?: number } = {},
+  ): void {
+    const existing = this.instances.get(idOrName);
+    if (!existing) return;
+    const id = existing.id;
+    this.stopLoginWatcher(id);
+
+    const intervalMs = options.intervalMs ?? 10_000;
+    const timeoutMs = options.timeoutMs ?? 180_000;
+    const deadline = Date.now() + timeoutMs;
+    const initialSignedIn = existing.signedIn === true;
+    const initialEmail = existing.accountEmail ?? null;
+
+    const timer = setInterval(() => {
+      if (Date.now() >= deadline) {
+        this.stopLoginWatcher(id);
+        return;
+      }
+      void this.runLoginWatchTick(id);
+    }, intervalMs);
+    timer.unref();
+
+    this.loginWatchers.set(id, {
+      timer,
+      deadline,
+      initialSignedIn,
+      initialEmail,
+    });
+  }
+
+  async triggerLoginCheck(idOrName: string, fromExit = false): Promise<ProviderUsageSnapshot | null> {
+    const existing = this.instances.get(idOrName);
+    if (!existing) return null;
+    const id = existing.id;
+    const snap = await this.refreshInstance(id);
+    const updated = this.instances.get(id);
+    const watcher = this.loginWatchers.get(id);
+    if (watcher) {
+      const completed =
+        !updated ||
+        (!watcher.initialSignedIn && updated.signedIn === true) ||
+        (watcher.initialSignedIn &&
+          ((updated.accountEmail ?? null) !== watcher.initialEmail || fromExit));
+      if (completed || Date.now() >= watcher.deadline) {
+        this.stopLoginWatcher(id);
+      }
+    }
+    return snap;
+  }
+
+  stopLoginWatcher(id: string): void {
+    const watcher = this.loginWatchers.get(id);
+    if (!watcher) return;
+    clearInterval(watcher.timer);
+    this.loginWatchers.delete(id);
+  }
+
+  stopWatchers(): void {
+    for (const watcher of this.loginWatchers.values()) {
+      clearInterval(watcher.timer);
+    }
+    this.loginWatchers.clear();
+  }
+
+  private async runLoginWatchTick(id: string): Promise<void> {
+    try {
+      await this.triggerLoginCheck(id, false);
+    } catch {
+      // Ignore transient probe errors during login polling
+    }
+  }
+
+  private applyProbeOutcome(
+    outcome: ProbeOutcome,
+    previousById: Map<string, ProviderUsageSnapshot>,
+    envName: string,
+    requireShowInUsage: boolean,
+  ): { snap: ProviderUsageSnapshot; instanceChanged: boolean } | null {
+    const rawSnap = outcome.snapshot;
+    const existing = this.store.getProviderInstance(rawSnap.providerInstanceId);
+    if (!existing) return null;
+    if (requireShowInUsage && (!existing.enabled || !existing.showInUsage)) return null;
+    const prev = previousById.get(rawSnap.providerInstanceId);
+    const snap: ProviderUsageSnapshot =
+      !rawSnap.available &&
+      rawSnap.windows.length === 0 &&
+      rawSnap.reason === "probe_failed" &&
+      prev &&
+      prev.windows.length > 0
+        ? {
+            ...prev,
+            environmentName: envName,
+            displayName: rawSnap.displayName,
+            badge: rawSnap.badge,
+            message: rawSnap.message,
+          }
+        : rawSnap;
+    this.store.upsertUsageSnapshot(snap);
+    const nextSignedIn =
+      snap.available || snap.windows.length > 0
+        ? true
+        : snap.reason === "not_signed_in"
+          ? false
+          : undefined;
+    const patch: {
+      signedIn?: boolean;
+      accountEmail?: string | null;
+      planLabel?: string | null;
+    } = {};
+    if (nextSignedIn !== undefined && existing.signedIn !== nextSignedIn) {
+      patch.signedIn = nextSignedIn;
+    }
+    if (outcome.accountEmail !== undefined) {
+      const nextEmail = outcome.accountEmail || null;
+      if ((existing.accountEmail ?? null) !== nextEmail) {
+        patch.accountEmail = nextEmail;
+      }
+    }
+    if (outcome.planLabel !== undefined) {
+      const nextPlan = outcome.planLabel || null;
+      if ((existing.planLabel ?? null) !== nextPlan) {
+        patch.planLabel = nextPlan;
+      }
+    }
+    let instanceChanged = false;
+    if (Object.keys(patch).length > 0) {
+      this.store.updateProviderInstance(snap.providerInstanceId, patch);
+      instanceChanged = true;
+    }
+    return { snap, instanceChanged };
+  }
+
+  private async probeSingle(id: string): Promise<ProviderUsageSnapshot | null> {
+    const instance = this.store.getProviderInstance(id);
+    if (!instance) return null;
+    const envId = this.store.getEnvironmentId();
+    const envName = this.store.getAppSettings().environmentName;
+    const previousById = new Map(this.store.listUsageSnapshots().map((s) => [s.providerInstanceId, s]));
+    const outcome = await this.probeInstance(envId, envName, instance);
+    const applied = this.applyProbeOutcome(outcome, previousById, envName, false);
+    if (!applied) return null;
+    if (applied.instanceChanged) {
+      this.events.onInstancesUpdated?.(this.instances.list());
+    }
+    this.events.onUsageUpdated?.(this.store.listUsageSnapshots());
+    return applied.snap;
   }
 
   private async probeAll(): Promise<ProviderUsageSnapshot[]> {
@@ -304,56 +476,10 @@ export class UsageProbeService {
     const results: ProviderUsageSnapshot[] = [];
     let instancesChanged = false;
     for (const outcome of rawOutcomes) {
-      const rawSnap = outcome.snapshot;
-      const existing = this.store.getProviderInstance(rawSnap.providerInstanceId);
-      if (!existing?.enabled || !existing.showInUsage) continue;
-      const prev = previousById.get(rawSnap.providerInstanceId);
-      const snap: ProviderUsageSnapshot =
-        !rawSnap.available &&
-        rawSnap.windows.length === 0 &&
-        rawSnap.reason === "probe_failed" &&
-        prev &&
-        prev.windows.length > 0
-          ? {
-              ...prev,
-              environmentName: envName,
-              displayName: rawSnap.displayName,
-              badge: rawSnap.badge,
-              message: rawSnap.message,
-            }
-          : rawSnap;
-      results.push(snap);
-      this.store.upsertUsageSnapshot(snap);
-      const nextSignedIn =
-        snap.available || snap.windows.length > 0
-          ? true
-          : snap.reason === "not_signed_in"
-            ? false
-            : undefined;
-      const patch: {
-        signedIn?: boolean;
-        accountEmail?: string | null;
-        planLabel?: string | null;
-      } = {};
-      if (nextSignedIn !== undefined && existing.signedIn !== nextSignedIn) {
-        patch.signedIn = nextSignedIn;
-      }
-      if (outcome.accountEmail !== undefined) {
-        const nextEmail = outcome.accountEmail || null;
-        if ((existing.accountEmail ?? null) !== nextEmail) {
-          patch.accountEmail = nextEmail;
-        }
-      }
-      if (outcome.planLabel !== undefined) {
-        const nextPlan = outcome.planLabel || null;
-        if ((existing.planLabel ?? null) !== nextPlan) {
-          patch.planLabel = nextPlan;
-        }
-      }
-      if (Object.keys(patch).length > 0) {
-        this.store.updateProviderInstance(snap.providerInstanceId, patch);
-        instancesChanged = true;
-      }
+      const applied = this.applyProbeOutcome(outcome, previousById, envName, true);
+      if (!applied) continue;
+      results.push(applied.snap);
+      if (applied.instanceChanged) instancesChanged = true;
     }
     if (instancesChanged) {
       this.events.onInstancesUpdated?.(this.instances.list());

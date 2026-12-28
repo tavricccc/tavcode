@@ -130,6 +130,14 @@ export const api = {
       method: "POST",
       baseUrl,
     }),
+  refreshInstance: (id: string, baseUrl?: string) =>
+    requestJson<{ instance: ProviderInstance; snapshot: ProviderUsageSnapshot | null }>(
+      `/api/instances/${encodeURIComponent(id)}/refresh`,
+      {
+        method: "POST",
+        baseUrl,
+      },
+    ),
 
   // ACP Runtimes
   listRuntimes: (baseUrl?: string) => requestJson<AcpRuntimeInfo[]>("/api/runtimes", { baseUrl }),
