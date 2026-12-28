@@ -1,6 +1,6 @@
 import { gzip } from "node:zlib";
 import { WebNotifications, validSubscription } from "./webNotifications.js";
-import { mentionsFile } from "./messageFile.js";
+import { inspectThreadEntry, resolveThreadTarget } from "./messageFile.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -1170,28 +1170,53 @@ export class DaemonServer {
       }
     });
 
+    this.app.get<{ id: string; eventId?: string }>(
+      ["/api/threads/:id/messages/:eventId/entry", "/api/threads/:id/entry"],
+      async (req, res) => {
+        const thread = this.store.getThread(req.params.id);
+        const requested = String(req.query.path ?? "");
+        const subpath = typeof req.query.subpath === "string" ? req.query.subpath : "";
+        if (!thread || !requested) {
+          res.status(404).json({ error: "找不到對話或路徑" });
+          return;
+        }
+        const event = req.params.eventId ? this.store.getMessageFileEvent(thread.id, req.params.eventId) : null;
+        const resolved = await resolveThreadTarget(thread, event, Boolean(req.params.eventId), requested, subpath);
+        if (!resolved.ok) {
+          res.status(resolved.status).json({ error: resolved.error });
+          return;
+        }
+        const inspected = await inspectThreadEntry(resolved);
+        if (!inspected.ok) {
+          res.status(inspected.status).json({ error: inspected.error });
+          return;
+        }
+        res.setHeader("Cache-Control", "private, no-store");
+        res.json(inspected.data);
+      },
+    );
+
     this.app.get<{ id: string; eventId?: string }>(["/api/threads/:id/messages/:eventId/file", "/api/threads/:id/file/raw"], async (req, res) => {
       const thread = this.store.getThread(req.params.id);
       const requested = String(req.query.path ?? "");
+      const subpath = typeof req.query.subpath === "string" ? req.query.subpath : "";
       if (!thread || !requested) return void res.sendStatus(404);
-      const root = thread.worktreePath || thread.cwd;
-      const event = req.params.eventId && this.store.getMessageFileEvent(thread.id, req.params.eventId);
-      if (req.params.eventId && (!event || !mentionsFile(event, requested))) return void res.sendStatus(403);
-      let file = path.resolve(root, requested);
-      // Composer uploads live outside the worktree. User text alone must never
-      // grant access to arbitrary files outside these two roots.
-      if (!event || event.kind === "user_message") {
-        const uploads = path.join(os.tmpdir(), "tavcode-uploads");
-        const uploaded = event && /^[a-f0-9]{12}[\\/][^\\/]+$/.test(path.relative(uploads, file));
-        const allowed = uploaded ? uploads : root;
-        try {
-          const realRoot = await fs.promises.realpath(allowed);
-          file = resolveSafePath(realRoot, await fs.promises.realpath(resolveSafePath(allowed, file)));
-        } catch {
-          return void res.sendStatus(event ? 403 : 404);
-        }
+      const event = req.params.eventId ? this.store.getMessageFileEvent(thread.id, req.params.eventId) : null;
+      const resolved = await resolveThreadTarget(thread, event, Boolean(req.params.eventId), requested, subpath);
+      if (!resolved.ok) {
+        res.status(resolved.status).json({ error: resolved.error });
+        return;
       }
-      await sendLocalFile(file, res);
+      const stat = await fs.promises.stat(resolved.target).catch(() => null);
+      if (!stat) {
+        res.status(404).json({ error: "找不到檔案" });
+        return;
+      }
+      if (stat.isDirectory()) {
+        res.status(400).json({ error: "此路徑為資料夾，請使用資料夾預覽" });
+        return;
+      }
+      await sendLocalFile(resolved.target, res);
     });
 
     // Local media endpoint for inline conversation images
