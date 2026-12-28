@@ -21,7 +21,7 @@ import type { RuntimeMode, ThinkingLevel } from "@tavcode/shared";
 import { ArrowUp, Clock3, Mic, Paperclip, Square, X } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { matchCommands, slashCommands, type SlashCommand } from "../lib/slashCommands";
-import { appActions, autoResumeEnabled, useAppStore } from "../store/useAppStore";
+import { appActions, autoResumeEnabled, getQuotaExhaustedResetAt, useAppStore } from "../store/useAppStore";
 import { Md3eLoader } from "./Md3eLoader";
 import { ModelPicker } from "./ModelPicker";
 import { QuoteSelection } from "./QuoteSelection";
@@ -179,28 +179,19 @@ export const Composer: React.FC<ComposerProps> = ({
   disabled = false,
 }) => {
   const mobile = useIsMobile() && !compact;
-  const { threads, eventsByThread, newThreadCwd, draftEnvironment, localEnvironment, usage, composerSeed } = useAppStore();
+  const { threads, eventsByThread, newThreadCwd, draftEnvironment, localEnvironment, usage, composerSeed, autoResumeBypass } = useAppStore();
   const targetEnvId = environmentId || draftEnvironment || localEnvironment?.id;
-  const quotaState = useMemo(() => {
-    const snap = usage.find(
-      (u) =>
-        u.providerInstanceId === providerInstanceId &&
-        (!targetEnvId || u.environmentId === targetEnvId),
-    );
-    if (!snap || !snap.windows.length) return { exhausted: false, resetAt: undefined as string | undefined };
-    const nowMs = Date.now();
-    const exhaustedWin = snap.windows
-      .filter((w) => w.usedPercent >= 99.5 && w.resetsAt && Date.parse(w.resetsAt) > nowMs)
-      .sort((a, b) => Date.parse(b.resetsAt!) - Date.parse(a.resetsAt!))[0];
-    if (exhaustedWin) {
-      return { exhausted: true, resetAt: exhaustedWin.resetsAt ?? undefined };
-    }
-    return { exhausted: false, resetAt: undefined as string | undefined };
-  }, [usage, providerInstanceId, targetEnvId]);
+  const quotaResetAt = useMemo(
+    () => getQuotaExhaustedResetAt(providerInstanceId, targetEnvId),
+    [usage, providerInstanceId, targetEnvId],
+  );
+  const bypassKey = providerInstanceId && quotaResetAt ? `${providerInstanceId}:${quotaResetAt}` : "";
+  const bypassed = Boolean(bypassKey && autoResumeBypass[draftId] === bypassKey);
+  const quotaStandby = autoResumeEnabled(targetEnvId) && Boolean(quotaResetAt);
 
   const waitResetActive =
     Boolean(onQueueAutoResume) &&
-    (autoResumeActive || (autoResumeEnabled(targetEnvId) && quotaState.exhausted && Boolean(quotaState.resetAt)));
+    (autoResumeActive || (quotaStandby && !bypassed));
   const draftKey = "draft:" + draftId;
   const [text, setText] = useState(() => localStorage.getItem(draftKey) || "");
   useEffect(() => {
@@ -673,7 +664,7 @@ export const Composer: React.FC<ComposerProps> = ({
         ? await onQueueAutoResume({
             content,
             attachments,
-            resumeAt: quotaState.resetAt,
+            resumeAt: quotaResetAt,
             reason: autoResumeActive ? undefined : "quota_exhausted",
           })
         : await onSubmit({ content, attachments, mode: sendMode });
@@ -866,16 +857,6 @@ export const Composer: React.FC<ComposerProps> = ({
             </div>
           )}
 
-          {/* Quota exhausted auto-resume hint strip */}
-          {!autoResumeActive && waitResetActive && quotaState.resetAt && (
-            <div className="ar-quota-hint">
-              <Clock3 size={12} />
-              <span>
-                {`此供應商額度已耗盡 · 將排程於 ${new Date(quotaState.resetAt).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false })} 重置後自動送出`}
-              </span>
-            </div>
-          )}
-
           {/* Inline rich-chip editor */}
           <div className={mobile ? "mobile-entry" : "contents"}>
             <div className={mobile ? "mobile-input" : compact ? "px-3 pt-2.5 pb-1" : "px-4 pt-3.5 pb-1.5"}>
@@ -951,6 +932,18 @@ export const Composer: React.FC<ComposerProps> = ({
                 >
                   <Paperclip className="h-4 w-4" />
                 </button>
+
+                {!autoResumeActive && quotaStandby && bypassed && Boolean(onQueueAutoResume) && (
+                  <button
+                    type="button"
+                    className="ar-toggle-btn"
+                    title="恢復額度重置後自動送出"
+                    onClick={() => appActions.setAutoResumeBypass(draftId, null)}
+                  >
+                    <Clock3 size={12} />
+                    <span>恢復自動送出</span>
+                  </button>
+                )}
 
                 {isRunning && text && (
                   <div className="md-segmented ml-1">

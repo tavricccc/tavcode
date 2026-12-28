@@ -35,7 +35,7 @@ import {
 export type SettingsSection = "general" | "appearance" | "voice" | "providers" | "environments" | "processes";
 
 export type SurfaceTab =
-  | { id: "preview"; kind: "preview"; title: string; file: ConversationFile }
+  | { id: "preview"; kind: "preview"; title: string; file: ConversationFile; gallery?: ConversationFile[]; index?: number }
   | { id: "tasks"; kind: "tasks"; title: string }
   | { id: "subagents"; kind: "subagents"; title: string }
   | { id: "diff"; kind: "diff"; title: string }
@@ -98,6 +98,7 @@ interface StoreState {
   surfaceExpanded: boolean;
   surfaceTabs: SurfaceTab[];
   activeSurfaceTabId: string | null;
+  autoResumeBypass: Record<string, string>;
 
   contextCardOpen: boolean;
   settingsOpen: boolean;
@@ -249,6 +250,7 @@ let state: StoreState = {
   surfaceExpanded: false,
   surfaceTabs: [],
   activeSurfaceTabId: null,
+  autoResumeBypass: {},
 
   contextCardOpen: true,
   settingsOpen: false,
@@ -1301,12 +1303,24 @@ export const appActions = {
     }
   },
 
+  setAutoResumeBypass(scopeId: string, key: string | null) {
+    const next = { ...state.autoResumeBypass };
+    if (key) next[scopeId] = key;
+    else delete next[scopeId];
+    setState({ autoResumeBypass: next });
+  },
+
   async cancelAutoResume(threadId: string) {
     const thread = state.threads.find((t) => t.id === threadId);
     const baseUrl = getPeerBaseUrl(thread?.environmentId);
     try {
       const updated = await api.cancelAutoResume(threadId, baseUrl);
       upsertThread(updated);
+      const resetAt = thread ? getQuotaExhaustedResetAt(thread.providerInstanceId, thread.environmentId) : undefined;
+      if (thread && resetAt) {
+        const next = { ...state.autoResumeBypass, [threadId]: `${thread.providerInstanceId}:${resetAt}` };
+        setState({ autoResumeBypass: next });
+      }
       pushToast("已取消自動恢復", "info");
     } catch (err) {
       pushToast(err instanceof Error ? err.message : "取消失敗", "error");
@@ -1470,11 +1484,25 @@ export const appActions = {
     }
   },
 
-  openPreview(file: ConversationFile) {
-    const tab: SurfaceTab = { id: "preview", kind: "preview", title: fileName(file), file };
+  openPreview(file: ConversationFile, gallery?: ConversationFile[], index?: number) {
+    const list = gallery && gallery.length > 0 ? gallery : undefined;
+    const idx = list ? Math.max(0, Math.min(index ?? list.indexOf(file), list.length - 1)) : undefined;
+    const current = list && idx !== undefined ? list[idx] : file;
+    const tab: SurfaceTab = { id: "preview", kind: "preview", title: fileName(current), file: current, gallery: list, index: idx };
     setState({
       surfaceOpen: true, activeSurfaceTabId: tab.id,
       surfaceTabs: [...state.surfaceTabs.filter(item => item.kind !== "preview"), tab],
+    });
+  },
+
+  setPreviewIndex(index: number) {
+    const current = state.surfaceTabs.find((item): item is Extract<SurfaceTab, { kind: "preview" }> => item.kind === "preview");
+    if (!current?.gallery?.length) return;
+    const nextIdx = (index + current.gallery.length) % current.gallery.length;
+    const nextFile = current.gallery[nextIdx];
+    const nextTab: SurfaceTab = { ...current, file: nextFile, title: fileName(nextFile), index: nextIdx };
+    setState({
+      surfaceTabs: state.surfaceTabs.map((item) => (item.kind === "preview" ? nextTab : item)),
     });
   },
 
@@ -1720,6 +1748,22 @@ export function autoResumeEnabled(environmentId?: string) {
   return environmentId && environmentId !== state.localEnvironment?.id
     ? state.autoResumeByEnv[environmentId] !== false
     : state.settings.autoResumeEnabled !== false;
+}
+
+export function getQuotaExhaustedResetAt(providerInstanceId?: string, environmentId?: string): string | undefined {
+  if (!providerInstanceId) return undefined;
+  const targetEnvId = environmentId || state.draftEnvironment || state.localEnvironment?.id;
+  const snap = state.usage.find(
+    (u) =>
+      u.providerInstanceId === providerInstanceId &&
+      (!targetEnvId || u.environmentId === targetEnvId),
+  );
+  if (!snap || !snap.windows.length) return undefined;
+  const nowMs = Date.now();
+  const exhaustedWin = snap.windows
+    .filter((w) => w.usedPercent >= 99.5 && w.resetsAt && Date.parse(w.resetsAt) > nowMs)
+    .sort((a, b) => Date.parse(b.resetsAt!) - Date.parse(a.resetsAt!))[0];
+  return exhaustedWin?.resetsAt ?? undefined;
 }
 
 export function useAppStore(): StoreState {

@@ -1,6 +1,12 @@
-.turn-gallery { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr)); gap:10px; margin:14px 0 22px }
-.image-tile { display:grid; place-items:center; min-width:0; min-height:72px; background:var(--surface); border:1px solid var(--border); border-radius:14px; overflow:hidden; cursor:zoom-in; color:var(--text-muted); font-size:13px }
-.image-tile img { width:100%; max-height:65vh; object-fit:contain }
+.turn-gallery { display:grid; grid-template-columns:repeat(auto-fill,minmax(128px,160px)); gap:10px; margin:12px 0 18px }
+@media (max-width:520px) { .turn-gallery { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px } }
+.image-tile { display:flex; flex-direction:column; min-width:0; padding:0; text-align:left; background:var(--surface); border:1px solid var(--border); border-radius:12px; overflow:hidden; cursor:pointer; color:var(--text-muted); font-size:12px; transition:border-color .15s ease,transform .15s ease }
+.image-tile:hover { border-color:color-mix(in srgb,var(--accent) 45%,var(--border)) }
+.image-tile:active { transform:scale(.98) }
+.image-tile-thumb { display:grid; place-items:center; width:100%; aspect-ratio:4/3; background:var(--muted); overflow:hidden }
+.image-tile-thumb img { width:100%; height:100%; object-fit:cover; display:block }
+.image-tile-status { padding:0 8px; text-align:center; font-size:11.5px; color:var(--text-muted) }
+.image-tile-name { padding:6px 8px; font-size:11.5px; line-height:1.3; color:var(--text-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; width:100% }
 [data-file] { -webkit-touch-callout:none; user-select:none }
 .file-backdrop { position:fixed; inset:0; z-index:10000 }
 .file-menu { position:absolute; width:200px; padding:5px; background:var(--surface); color:var(--text); border:1px solid var(--border); border-radius:14px; box-shadow:0 8px 35px #0002; max-height:90dvh; overflow:auto }
@@ -8,10 +14,21 @@
 .file-menu button:hover { background:var(--accent-surface) }
 .file-menu svg,.file-preview svg { width:17px; height:17px; flex-shrink:0 }
 .file-preview { display:flex; flex-direction:column; height:100%; min-height:0; color:var(--text); font-size:13px }
-.file-preview > header { display:flex; gap:12px; align-items:center; padding:10px 14px; border-bottom:1px solid var(--border) }
+.file-preview > header { display:flex; gap:6px; align-items:center; padding:8px 12px; border-bottom:1px solid var(--border); flex-shrink:0 }
+.file-preview-title { min-width:0; flex:1; font-size:13px; font-weight:500 }
+.file-preview-actions { display:inline-flex; align-items:center; gap:2px; flex-shrink:0 }
+.file-preview-btn { display:inline-flex; align-items:center; justify-content:center; min-width:30px; height:30px; padding:0 6px; border-radius:999px; color:var(--text-muted); font-size:12px; font-weight:500; transition:background .14s ease,color .14s ease }
+.file-preview-btn:hover:not(:disabled) { background:var(--muted); color:var(--text) }
+.file-preview-counter { font-size:12px; font-variant-numeric:tabular-nums; color:var(--text-muted); padding:0 4px; white-space:nowrap }
 .file-preview > article { padding:14px; overflow:auto; flex:1 }
+.file-preview > article.is-image { display:grid; place-items:center; padding:12px }
+.file-preview > article.is-image[data-zoomed] { display:block }
+.file-preview-img-wrap { display:block; max-width:100%; cursor:zoom-in }
+.file-preview > article.is-image[data-zoomed] .file-preview-img-wrap { width:max-content; max-width:none; cursor:zoom-out }
+.file-preview-img-wrap img { display:block; max-width:100%; max-height:calc(100dvh - 150px); width:auto; height:auto; object-fit:contain; border-radius:10px }
+.file-preview > article.is-image[data-zoomed] .file-preview-img-wrap img { max-width:none; max-height:none; min-width:135% }
 .file-preview pre { white-space:pre-wrap; overflow-wrap:anywhere; font:12px/1.65 ui-monospace,monospace }
-.file-preview :is(img,video,audio,canvas) { width:100%; height:auto; border-radius:6px }
+.file-preview :is(video,audio,canvas) { width:100%; height:auto; border-radius:6px }
 .file-preview :is(td,th) { padding:5px 10px; border:1px solid var(--border); white-space:pre; text-align:left }
 .file-preview nav { display:flex; justify-content:center; gap:16px; margin-bottom:12px }
 .file-preview button:disabled { opacity:.4 }

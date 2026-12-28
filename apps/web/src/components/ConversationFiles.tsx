@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Copy, Download, FolderOpen, PanelRight, ZoomIn } from "lucide-react";
+import { Copy, Download, FolderOpen, PanelRight } from "lucide-react";
 import { appActions, useAppStore } from "../store/useAppStore";
 import { readFile } from "../lib/readFile";
 import { fileName, previewEnabled, type ConversationFile } from "../lib/conversationFiles";
@@ -79,11 +79,15 @@ function ImageTile({ file, group }: { file: ConversationFile; group: Conversatio
   }, [file, group, blob]);
   const src = file.src || url;
   const [broken, setBroken] = useState(false);
+  const name = fileName(file);
   return <button type="button" data-file={file.path} ref={node => { tile.current = node; if (node) galleryFiles.set(node, file); }}
     title={file.path} className="image-tile">
-    {error || broken ? <span>{fileName(file)} · {error || "無法解碼"}</span> :
-      src ? <img src={src} alt={fileName(file)} loading="lazy" decoding="async" onError={() => setBroken(true)} /> :
-      <span>載入圖片…</span>}
+    <span className="image-tile-thumb">
+      {error || broken ? <span className="image-tile-status">{error || "無法解碼"}</span> :
+        src ? <img src={src} alt={name} loading="lazy" decoding="async" onError={() => setBroken(true)} /> :
+        <span className="image-tile-status">載入中…</span>}
+    </span>
+    <span className="image-tile-name">{name}</span>
   </button>;
 }
 
@@ -130,10 +134,8 @@ export function useFileMenu(threadId: string, zoom: OpenGallery, tree = false) {
   const open = async (file: ConversationFile) => {
     if (image(file)) {
       const group = galleryGroups.get(file) ?? [file];
-      zoom(group.map(item => ({
-        alt: fileName(item),
-        src: item.src || (async signal => loadedImages.get(item) ?? readFile(item, device(item).base, signal, previewLimit)),
-      })), group.indexOf(file));
+      const idx = group.indexOf(file);
+      appActions.openPreview(file, group, idx >= 0 ? idx : 0);
     } else if (previewEnabled()) appActions.openPreview(file);
     else {
       const { reveal } = device(file);
@@ -177,8 +179,11 @@ export function useFileMenu(threadId: string, zoom: OpenGallery, tree = false) {
   const menu = at && file && createPortal(
     <div className="file-backdrop" onClick={e => { if (e.target !== e.currentTarget || Date.now() >= suppress.current) setAt(undefined); }} onContextMenu={e => e.preventDefault()}>
       <div className="file-menu" role="menu" style={{ left: Math.max(8, Math.min(at.x, innerWidth - 210)), top: Math.max(8, Math.min(at.y, innerHeight - 252)) }}>
-        {image(file) && <button role="menuitem" onClick={() => void open(file).catch(report)}><ZoomIn/>查看大圖</button>}
-        {previewEnabled() && <button role="menuitem" onClick={() => appActions.openPreview(file)}><PanelRight/>預覽檔案</button>}
+        {image(file) ? (
+          <button role="menuitem" onClick={() => void open(file).catch(report)}><PanelRight/>預覽圖片</button>
+        ) : (
+          previewEnabled() && <button role="menuitem" onClick={() => appActions.openPreview(file)}><PanelRight/>預覽檔案</button>
+        )}
         <button role="menuitem" onClick={() => void download(file)}><Download/>下載原檔</button>
         <button role="menuitem" onClick={() => void copyText(file.path).then(ok => appActions.toast(ok ? "已複製" : "複製失敗", ok ? "info" : "error"))}><Copy/>{file.src ? "複製檔名" : "複製路徑"}</button>
         {reveal && <button role="menuitem" onClick={reveal}><FolderOpen/>在檔案總管顯示</button>}

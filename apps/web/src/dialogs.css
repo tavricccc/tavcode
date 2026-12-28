@@ -348,19 +348,24 @@
   padding: 3px;
   border-radius: 24px;
 }
-.lightbox nav button {
+.lightbox nav button,
+.lightbox nav a.lightbox-nav-btn {
   display: grid;
   place-items: center;
   width: 40px;
   height: 40px;
   border-radius: 50%;
+  color: inherit;
+  text-decoration: none;
 }
-.lightbox nav button:hover { background: #ffffff20 }
+.lightbox nav button:hover,
+.lightbox nav a.lightbox-nav-btn:hover { background: #ffffff20 }
 .lightbox nav svg { width: 19px; height: 19px }
-.lightbox figcaption a { flex-shrink: 0; text-decoration: underline }
 .bubble img {
-  max-height: 240px;
-  border-radius: 13px;
+  max-width: 168px;
+  max-height: 140px;
+  object-fit: cover;
+  border-radius: 11px;
 }
 .turns {
   position: absolute;

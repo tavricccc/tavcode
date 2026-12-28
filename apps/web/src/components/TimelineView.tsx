@@ -1126,7 +1126,7 @@ export function TimelineView({
       event={event}
       streaming={event.id === liveId}
       skipReveal={streamIdOf(event) === openedWith.current.id}
-      onZoomImage={openZoom}
+      onZoomImage={(src, alt) => appActions.openPreview({ threadId, path: alt || "image.png", src })}
       secretStatus={secretStatusById.get(String(event.payload.requestId ?? event.id))}
       latestSubagentOutcome={latestSubagentOutcomeById.get(String(event.payload.childThreadId ?? ""))}
       inWorkGroup={inWorkGroup}

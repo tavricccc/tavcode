@@ -392,6 +392,11 @@ export function ChatPane({
         <div className="new-chat">
           <h1>新對話</h1>
           {error && <p className="minus mb-2 text-center text-[13px]">{error}</p>}
+          <AutoResumeCard
+            scopeId="new"
+            providerInstanceId={draftSelection.providerInstanceId}
+            environmentId={effectiveEnvId || undefined}
+          />
           <Composer
             {...draftSelection}
             environmentId={effectiveEnvId || undefined}

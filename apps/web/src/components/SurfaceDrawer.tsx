@@ -485,6 +485,7 @@ export function SurfaceDrawer({ isMobileSheet = false }: { isMobileSheet?: boole
   return (
     <section className={isMobileSheet ? "surface surface-mobile" : "surface"}>
       {isMobileSheet ? (
+        effectiveKind === "preview" ? null : (
         <header className="m-surface-bar">
           {effectiveKind === "subagent" && child ? (
             <>
@@ -533,6 +534,7 @@ export function SurfaceDrawer({ isMobileSheet = false }: { isMobileSheet?: boole
             <X className="h-4 w-4" />
           </button>
         </header>
+        )
       ) : (
         <header className="bar">
           <div className="tabs">
@@ -584,7 +586,16 @@ export function SurfaceDrawer({ isMobileSheet = false }: { isMobileSheet?: boole
           </button>
         </header>
       )}
-      {!parent ? (
+      {tab?.kind === "preview" ? (
+        <FilePreview
+          key={JSON.stringify([tab.file.threadId, tab.file.eventId, tab.file.path, tab.file.line, tab.file.endLine, tab.file.src])}
+          file={tab.file}
+          gallery={tab.gallery}
+          index={tab.index}
+          onBack={isMobileSheet && parent ? () => appActions.openSurface(mobileKind) : undefined}
+          onClose={isMobileSheet ? appActions.toggleSurface : undefined}
+        />
+      ) : !parent ? (
         <p className="empty">請先選擇對話</p>
       ) : !effectiveKind ? (
         <div className="launch">
@@ -597,8 +608,6 @@ export function SurfaceDrawer({ isMobileSheet = false }: { isMobileSheet?: boole
             </button>
           ))}
         </div>
-      ) : tab?.kind === "preview" ? (
-        <FilePreview key={JSON.stringify([tab.file.threadId, tab.file.eventId, tab.file.path, tab.file.line, tab.file.endLine])} file={tab.file} />
       ) : effectiveKind === "tasks" ? (
         <div className="min-h-0 flex-1 overflow-auto p-3" key={parent.id}>
           <TaskList threadId={parent.id} />

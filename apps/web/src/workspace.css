@@ -2942,6 +2942,14 @@ kbd {
 .ar-btn-primary:hover:not(:disabled) {
   filter: brightness(1.06);
 }
+.ar-btn-secondary {
+  background: var(--canvas);
+  color: var(--text-muted);
+}
+.ar-btn-secondary:hover:not(:disabled) {
+  color: var(--error);
+  background: color-mix(in srgb, var(--error) 12%, var(--canvas));
+}
 .ar-btn-ghost {
   width: 28px;
   padding: 0;
