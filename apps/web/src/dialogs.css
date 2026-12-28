@@ -81,7 +81,18 @@
     0 6px 20px #17102326,
     0 1px 3px #0002;
   cursor: pointer;
-  animation: md-toast 0.24s var(--md-fast) both;
+  animation: jump-in 0.24s var(--ios-spring) backwards;
+}
+.jump-latest[data-state="exiting"] {
+  opacity: 0;
+  transform: translateX(-50%) translateY(8px) scale(0.9);
+  pointer-events: none;
+}
+@keyframes jump-in {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(8px) scale(0.9);
+  }
 }
 .jump-latest:hover { background: var(--accent-surface); color: var(--accent-surface-foreground); }
 .jump-latest:active { transform: translateX(-50%) scale(0.93); }
@@ -313,6 +324,7 @@
   object-fit: contain;
   box-shadow: 0 24px 60px #0008;
 }
+[data-state="exiting"] > .lightbox { animation: md-dialog-out 0.18s var(--md-effects) forwards; }
 .lightbox figcaption {
   color: #f4f4f6;
   font-size: 13px;
@@ -616,7 +628,6 @@
   color: color-mix(in srgb, var(--text) 80%, var(--text-muted));
   font-size: 12.5px;
   line-height: 1.55;
-  white-space: pre-wrap;
   word-break: break-word;
   max-height: 260px;
   overflow: auto;
@@ -1867,4 +1878,55 @@ summary::-webkit-details-marker { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .turns-preview { animation: none; }
   .thread-grip::before, .turns button::before { transition: none; }
+}
+
+/* Live replies: text fades in behind a dot that marks the next character. */
+.stream-ink { will-change: opacity; }
+.stream-dot {
+  display: inline-block;
+  width: 0.72em;
+  height: 0.72em;
+  margin-left: 0.32em;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: -0.02em;
+  user-select: none;
+  animation: stream-dot 1.4s ease-in-out infinite;
+}
+.stream-waiting {
+  padding: 8px 0;
+  font-size: 14.25px;
+  animation: peer-fade 0.24s ease-out backwards;
+}
+.stream-waiting .stream-dot { margin-left: 2px; }
+@keyframes stream-dot {
+  0%, 100% { transform: scale(0.82); }
+  50% { transform: scale(1); }
+}
+.chat-markdown[data-live] :is(.chat-markdown-codeblock, li, tr, hr, blockquote, img, .message-file, :not(pre) > code) {
+  animation: peer-fade 0.28s ease-out backwards;
+}
+.message-actions,
+.work-label { animation: peer-fade 0.24s ease-out backwards; }
+.work-step,
+.work-row.work-summary,
+.subagent-row,
+.turn-notice,
+.turn-alert,
+.md-timeline-card,
+.chat-find-bar { animation: md-msg-in 0.26s var(--ios-spring) backwards; }
+@media (prefers-reduced-motion: reduce) {
+  .stream-dot,
+  .stream-waiting,
+  .chat-markdown[data-live] *,
+  .message-actions,
+  .work-label,
+  .work-step,
+  .work-row.work-summary,
+  .subagent-row,
+  .turn-notice,
+  .turn-alert,
+  .md-timeline-card,
+  .chat-find-bar,
+  .composer-file-chip { animation: none; }
 }

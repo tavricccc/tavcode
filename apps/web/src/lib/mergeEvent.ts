@@ -87,7 +87,7 @@ export function mergeEvent(nextList: ThreadEvent[], event: ThreadEvent): void {
     if (event.kind === "assistant_message" && last?.kind === "assistant_delta") {
       nextList[nextList.length - 1] = {
         ...event,
-        payload: { ...event.payload, _streamStartedAt: last.createdAt },
+        payload: { ...event.payload, _streamStartedAt: last.createdAt, _streamId: last.id },
       };
     } else nextList.push(event);
   }

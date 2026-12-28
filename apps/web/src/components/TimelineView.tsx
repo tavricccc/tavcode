@@ -35,10 +35,12 @@ import {
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { copyText, formatClockTime } from "../lib/format";
 import { api } from "../lib/api";
-import { renderMarkdown, renderTextWithThreadRefs } from "../lib/markdown";
+import { renderTextWithThreadRefs } from "../lib/markdown";
+import { usePresence } from "../lib/usePresence";
 import { appActions, useAppStore, useThreadEvents } from "../store/useAppStore";
 import { Disclosure } from "./Disclosure";
 import { Md3eLoader } from "./Md3eLoader";
+import { StreamMarkdown } from "./StreamMarkdown";
 import { ProviderBadgeIcon } from "./ProviderIcons";
 
 interface TimelineViewProps {
@@ -384,14 +386,19 @@ const HtmlRenderFrame: React.FC<{ event: ThreadEvent }> = ({ event }) => {
   );
 };
 
+/** A finished reply keeps the identity of the stream it came from. */
+const streamIdOf = (event: ThreadEvent) => String(event.payload._streamId ?? event.id);
+
 const MarkdownMessage: React.FC<{
   event: ThreadEvent;
   text: string;
   createdAt: string;
   final?: boolean;
   showActions?: boolean;
+  streaming?: boolean;
+  skipReveal?: boolean;
   onZoomImage?: (src: string, alt: string) => void;
-}> = ({ event, text, createdAt, final, showActions = true, onZoomImage }) => {
+}> = ({ event, text, createdAt, final, showActions = true, streaming, skipReveal, onZoomImage }) => {
   const [copied, setCopied] = useState(false);
   const state = appActions.getState();
   const thread = state.threads.find(t => t.id === event.threadId);
@@ -400,7 +407,6 @@ const MarkdownMessage: React.FC<{
   const fileUrl = showActions && (local || base)
     ? `${base ?? ""}/api/threads/${encodeURIComponent(event.threadId)}/messages/${encodeURIComponent(event.id)}/file?path=`
     : "";
-  const html = useMemo(() => renderMarkdown(text, fileUrl), [text, fileUrl]);
 
   const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
@@ -453,14 +459,17 @@ const MarkdownMessage: React.FC<{
 
   return (
     <div data-timeline-row-kind="assistant" className="group my-1.5">
-      <div
-        className="chat-markdown"
+      <StreamMarkdown
+        text={text}
+        fileUrl={fileUrl}
+        streaming={streaming}
+        streamId={streamIdOf(event)}
+        skipReveal={skipReveal}
         onClick={handleClick}
-        dangerouslySetInnerHTML={{ __html: html }}
       />
       {final && (
         <div
-          className="mt-1.5 flex items-center gap-2 text-[12.5px] tabular-nums"
+          className="message-actions mt-1.5 flex items-center gap-2 text-[12.5px] tabular-nums"
           style={{ color: "var(--text-muted)" }}
         >
           <button
@@ -580,7 +589,7 @@ function summarizeWorkGroup(events: ThreadEvent[]): string {
   return parts.join("、");
 }
 
-function WorkStepRow({ event: e }: { event: ThreadEvent }) {
+function WorkStepRow({ event: e, live }: { event: ThreadEvent; live?: boolean }) {
   const [open, setOpen] = useState(false);
 
   if (e.kind === "form_request") return <div className="work-row"><Check className="work-icon" />已詢問問題</div>;
@@ -602,7 +611,7 @@ function WorkStepRow({ event: e }: { event: ThreadEvent }) {
   if (e.kind === "thinking_delta") {
     const fullText = String(e.payload.text ?? e.payload.content ?? "").trim();
     if (!fullText) return null;
-    const firstLine = fullText.split(/\r?\n/).find((l) => l.trim())?.trim() ?? fullText;
+    const firstLine = fullText.split(/\r?\n/).map(cleanSingleLine).find(Boolean) ?? "思考中";
     return (
       <div className="work-step">
         <button type="button" className="work-row" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
@@ -613,7 +622,7 @@ function WorkStepRow({ event: e }: { event: ThreadEvent }) {
           </span>
         </button>
         <Disclosure open={open}>
-          <div className="work-thought-box">{fullText}</div>
+          <StreamMarkdown className="work-thought-box" text={fullText} streaming={live} streamId={e.id} skipReveal />
         </Disclosure>
       </div>
     );
@@ -680,7 +689,7 @@ function WorkStepRow({ event: e }: { event: ThreadEvent }) {
   );
 }
 
-function WorkBatch({ events }: { events: ThreadEvent[] }) {
+function WorkBatch({ events, liveId }: { events: ThreadEvent[]; liveId?: string }) {
   const [open, setOpen] = useState(false);
   const summary = useMemo(() => summarizeWorkGroup(events), [events]);
   const tool = events.find((event) => event.kind !== "thinking_delta");
@@ -694,7 +703,7 @@ function WorkBatch({ events }: { events: ThreadEvent[] }) {
       </button>
       <Disclosure open={open}>
         <div className="work-steps">
-          {events.map((event) => <WorkStepRow key={event.id} event={event} />)}
+          {events.map((event) => <WorkStepRow key={event.id} event={event} live={event.id === liveId} />)}
         </div>
       </Disclosure>
     </div>
@@ -717,7 +726,7 @@ function WorkGroup({ active, children }: {
         onClick={() => setExpanded((v) => !v)}
       >
         {active && <span style={{ color: "var(--accent)" }}><Md3eLoader size={13} /></span>}
-        <span className="truncate">{active ? "處理中" : "已處理"}</span>
+        <span key={String(active)} className="work-label truncate">{active ? "處理中" : "已處理"}</span>
         <ChevronRight className="work-chevron" data-open={expanded || undefined} />
       </button>
       <Disclosure open={expanded}>
@@ -869,9 +878,13 @@ const Message = React.memo(function Message({
   secretStatus,
   latestSubagentOutcome,
   inWorkGroup,
+  streaming,
+  skipReveal,
 }: {
   event: ThreadEvent;
   final?: boolean;
+  streaming?: boolean;
+  skipReveal?: boolean;
   onZoomImage: (src: string, alt: string) => void;
   secretStatus?: string;
   latestSubagentOutcome?: ThreadEvent;
@@ -889,6 +902,8 @@ const Message = React.memo(function Message({
           createdAt={e.createdAt}
           final={final}
           showActions={e.kind === "assistant_message"}
+          streaming={streaming}
+          skipReveal={skipReveal}
           onZoomImage={onZoomImage}
         />
       );
@@ -1009,6 +1024,58 @@ const Message = React.memo(function Message({
       return null;
   }
 });
+/** Keeps the newest text in view, gliding over small growth instead of jumping a line at a time. */
+function useFollowBottom(
+  scroll: React.RefObject<HTMLDivElement | null>,
+  follow: React.RefObject<boolean>,
+  lastTop: React.RefObject<number>,
+  threadId: string,
+) {
+  const frame = useRef(0);
+  const instantUntil = useRef(0);
+  React.useLayoutEffect(() => {
+    instantUntil.current = performance.now() + 600;
+    return () => {
+      cancelAnimationFrame(frame.current);
+      frame.current = 0;
+    };
+  }, [threadId]);
+  const followBottom = React.useCallback(() => {
+    const el = scroll.current;
+    if (!el || !follow.current || frame.current) return;
+    const gap = () => el.scrollHeight - el.clientHeight - el.scrollTop;
+    const moveTo = (top: number) => {
+      el.scrollTop = top;
+      lastTop.current = el.scrollTop;
+    };
+    if (performance.now() < instantUntil.current || gap() > el.clientHeight ||
+      matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      moveTo(el.scrollHeight);
+      return;
+    }
+    let last = performance.now();
+    const glide = (now: number) => {
+      frame.current = 0;
+      const left = gap();
+      if (!follow.current || left < 1) return;
+      const share = 1 - Math.exp(-Math.min(64, Math.max(0, now - last)) / 90);
+      last = now;
+      moveTo(el.scrollTop + Math.min(left, Math.max(1, left * share)));
+      frame.current = requestAnimationFrame(glide);
+    };
+    if (gap() >= 1) frame.current = requestAnimationFrame(glide);
+  }, []);
+  const jumpToBottom = React.useCallback(() => {
+    const el = scroll.current;
+    if (!el) return;
+    // Skip most of a long distance, then glide through the last stretch.
+    el.scrollTop = Math.max(el.scrollTop, el.scrollHeight - el.clientHeight * 1.8);
+    lastTop.current = el.scrollTop;
+    followBottom();
+  }, [followBottom]);
+  return { followBottom, jumpToBottom };
+}
+
 export function TimelineView({
   threadId,
   compact,
@@ -1037,12 +1104,8 @@ export function TimelineView({
   const [active, setActive] = useState("");
   const [away, setAway] = useState(false);
   const { openZoom, preview } = useImagePreview();
-  const syncBottom = React.useCallback(() => {
-    const el = scroll.current;
-    if (!el || !follow.current) return;
-    el.scrollTop = el.scrollHeight;
-    lastTop.current = el.scrollTop;
-  }, []);
+  const { followBottom: syncBottom, jumpToBottom } = useFollowBottom(scroll, follow, lastTop, threadId);
+  const jumpButton = usePresence(away, 160);
   React.useLayoutEffect(() => {
     const el = scroll.current!;
     follow.current = true;
@@ -1053,6 +1116,11 @@ export function TimelineView({
     return () => ro.disconnect();
   }, [threadId, syncBottom]);
   React.useLayoutEffect(syncBottom, [threadId, events, syncBottom]);
+  const newest = isThreadRunning ? events.findLast(e => !(e.kind === "user_message" && e.payload.pending)) : undefined;
+  const liveId = newest?.kind === "assistant_delta" || newest?.kind === "thinking_delta" ? newest.id : undefined;
+  // Opening a thread mid-reply shows what is already written. Only later text is revealed.
+  const openedWith = useRef<{ ready: boolean; id?: string }>({ ready: false });
+  if (!openedWith.current.ready) openedWith.current = { ready: !loading && events.length > 0, id: liveId };
   const older = React.useCallback(async (target?: ThreadEvent | "all") => {
     if (!historyWindow?.before || fetching) return;
     setFetching(true);
@@ -1099,8 +1167,10 @@ export function TimelineView({
   const renderMessage = (event: ThreadEvent, final = false, inWorkGroup = false) => (
     <Message
       final={final}
-      key={event.id}
+      key={streamIdOf(event)}
       event={event}
+      streaming={event.id === liveId}
+      skipReveal={streamIdOf(event) === openedWith.current.id}
       onZoomImage={openZoom}
       secretStatus={secretStatusById.get(String(event.payload.requestId ?? event.id))}
       latestSubagentOutcome={latestSubagentOutcomeById.get(String(event.payload.childThreadId ?? ""))}
@@ -1287,19 +1357,22 @@ export function TimelineView({
           {blocks.map((block) => {
             if (block.type === "event") return renderMessage(block.event, block.final, false);
             const items = block.items.map((item) => item.type === "batch"
-              ? <WorkBatch key={item.events[0].id} events={item.events} />
+              ? <WorkBatch key={item.events[0].id} events={item.events} liveId={liveId} />
               : renderMessage(item.event, false, true));
             return block.timing
               ? <WorkGroup key={block.id} active={Boolean(block.active)}>{items}</WorkGroup>
               : <React.Fragment key={block.id}>{items}</React.Fragment>;
           })}
+          {thread?.status === "running" && newest?.kind === "user_message" && (
+            <div className="stream-waiting" role="status" aria-label="等待回覆"><span className="stream-dot" /></div>
+          )}
         </div>
       </div>
-      {away && <button type="button" className="jump-latest" title="回到最新訊息" aria-label="回到最新訊息"
+      {jumpButton.mounted && <button type="button" className="jump-latest" data-state={jumpButton.exiting ? "exiting" : "open"} title="回到最新訊息" aria-label="回到最新訊息"
         onClick={() => {
           follow.current = true;
           setAway(false);
-          syncBottom();
+          jumpToBottom();
         }}><ArrowDown size={17} /></button>}
       {!compact && turns.length > 1 && (
         <TurnsScrubber

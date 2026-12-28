@@ -34,12 +34,29 @@ import { MdSelect } from "./MdSelect";
 import { Md3eLoader } from "./Md3eLoader";
 import { ProjectMark } from "./Sidebar";
 import { TimelineView } from "./TimelineView";
-const BackgroundTaskStrip: React.FC<{ thread: Thread; child?: Thread }> = ({ thread, child }) => {
+const BackgroundTaskStrip: React.FC<{ thread: Thread; child?: Thread }> = (props) => {
+  const { events } = useThreadEvents(props.thread.id);
+  const visible = useMemo(() => Boolean(props.child || props.thread.status === "waiting_subagent" ||
+    backgroundTasks(events).some(task => task.active)), [events, props.child, props.thread.status]);
+  // Keep the last task on screen while the strip folds away.
+  const last = useRef(props);
+  if (visible) last.current = props;
+  return (
+    <Disclosure open={visible}>
+      <BackgroundTaskDetails {...last.current} />
+    </Disclosure>
+  );
+};
+
+const BackgroundTaskDetails: React.FC<{ thread: Thread; child?: Thread }> = ({ thread, child }) => {
   const { events } = useThreadEvents(thread.id);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [now, setNow] = useState(Date.now);
 
-  const activeTool = useMemo(() => backgroundTasks(events).find(task => task.active), [events]);
+  const current = useMemo(() => backgroundTasks(events).find(task => task.active), [events]);
+  const lastTool = useRef(current);
+  if (current) lastTool.current = current;
+  const activeTool = lastTool.current;
 
   const waiting = Boolean(child || thread.status === "waiting_subagent");
   const visible = Boolean(activeTool || waiting);

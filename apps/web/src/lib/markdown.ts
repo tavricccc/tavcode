@@ -1,4 +1,4 @@
-import { Marked, Renderer } from "marked";
+import { Marked, Renderer, type Token, type TokensList } from "marked";
 import { bareFilePattern, parseFileRef } from "@tavcode/shared";
 import { THREAD_ID_REGEX } from "./format";
 
@@ -95,6 +95,16 @@ const markedInstance = new Marked({
   renderer,
   gfm: true,
   breaks: true,
+  extensions: [{
+    // CommonMark rejects bold that ends in punctuation right before CJK text, e.g. **「重點」**是.
+    name: "strong",
+    level: "inline",
+    start: src => src.indexOf("**"),
+    tokenizer(src) {
+      const match = /^\*\*(?![\s*])((?:[^*`\n]|`[^`\n]*`)+?)(?<!\s)\*\*(?!\*)/.exec(src);
+      if (match) return { type: "strong", raw: match[0], text: match[1], tokens: this.lexer.inlineTokens(match[1]) };
+    },
+  }],
 });
 
 function fileButton(file: NonNullable<ReturnType<typeof parseFileRef>>) {
@@ -124,8 +134,7 @@ chatRenderer.text = function(token) {
   });
 };
 
-export function renderMarkdown(source: string, fileUrl?: string): string {
-  if (!source) return "";
+function rendererFor(fileUrl?: string): Renderer {
   const selected = fileUrl === undefined ? renderer : Object.create(chatRenderer) as Renderer;
   if (fileUrl !== undefined) {
     selected.image = token => {
@@ -137,8 +146,37 @@ export function renderMarkdown(source: string, fileUrl?: string): string {
       return `<img class="chat-inline-img" src="${src}" alt="${alt}" loading="lazy" data-zoom-src="${src}" data-zoom-alt="${alt}" />`;
     };
   }
-  const rawHtml = markedInstance.parse(source, { async: false, renderer: selected }) as string;
-  return linkifyThreadIds(rawHtml);
+  return selected;
+}
+
+export function renderMarkdown(source: string, fileUrl?: string): string {
+  if (!source) return "";
+  return linkifyThreadIds(markedInstance.parse(source, { async: false, renderer: rendererFor(fileUrl) }) as string);
+}
+
+/** Later text can still extend a list or table, so recent blocks stay open. */
+const openBlocks = 3;
+
+/**
+ * Parses a growing message without redoing finished blocks. `head` holds blocks that
+ * will not change again; after `commit()` they are left out of later calls.
+ */
+export function createStreamParser(fileUrl?: string) {
+  let done = "";
+  return (source: string) => {
+    if (!source.startsWith(done)) source = done;
+    const tokens = markedInstance.lexer(source.slice(done.length));
+    const options = { ...markedInstance.defaults, renderer: rendererFor(fileUrl) };
+    const html = (part: Token[]) => linkifyThreadIds(markedInstance.parser(part as TokensList, options));
+    const closed = tokens.slice(0, Math.max(0, tokens.length - openBlocks));
+    const next = done + closed.map(token => token.raw).join("");
+    const split = source.startsWith(next) ? closed.length : 0;
+    return {
+      head: split ? html(tokens.slice(0, split)) : "",
+      tail: html(tokens.slice(split)),
+      commit: () => { if (split) done = next; },
+    };
+  };
 }
 
 const MARKDOWN_FILE_LINK_REGEX = /\[([^\]\n]+)\]\((file:\/\/\/[^)\s]+)\)/gi;
