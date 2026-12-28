@@ -622,12 +622,22 @@ export class GitService {
       });
       worktreeRemoved = rmRes.exitCode === 0;
       if (!worktreeRemoved) {
-        // Retry once with --force only because we already verified git status is clean (handles ignored files like copied .env)
-        const forceRes = await runCommand("git", ["worktree", "remove", "--force", worktreePath], {
+        // Retry with --force --force (handles ignored files and submodules; git status was already verified clean)
+        const forceRes = await runCommand("git", ["worktree", "remove", "--force", "--force", worktreePath], {
           cwd: repoDir,
           timeoutMs: 15_000,
         });
         worktreeRemoved = forceRes.exitCode === 0;
+      }
+      if (fs.existsSync(worktreePath)) {
+        unlinkWorktreeSymlinks(repoDir, worktreePath);
+        try {
+          fs.rmSync(worktreePath, { recursive: true, force: true });
+        } catch {
+          // best effort
+        }
+        await runCommand("git", ["worktree", "prune"], { cwd: repoDir, timeoutMs: 8000 });
+        worktreeRemoved = !fs.existsSync(worktreePath);
       }
     } else {
       await runCommand("git", ["worktree", "prune"], { cwd: repoDir, timeoutMs: 8000 });

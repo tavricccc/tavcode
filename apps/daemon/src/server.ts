@@ -114,6 +114,7 @@ export class DaemonServer {
   private usageRefreshTimer: NodeJS.Timeout | null = null;
   private autoCompactTimer: NodeJS.Timeout | null = null;
   private schedulerTimer: NodeJS.Timeout | null = null;
+  private worktreeCleanupTimer: NodeJS.Timeout | null = null;
   private stopping = false;
   private pendingWrites = 0;
 
@@ -246,6 +247,11 @@ export class DaemonServer {
         this.runBackgroundWork(() => this.sessions.runDueAutoResumes());
       }, 15_000);
       this.schedulerTimer.unref();
+      this.runBackgroundWork(() => this.sessions.cleanExpiredMergedWorktrees());
+      this.worktreeCleanupTimer = setInterval(() => {
+        this.runBackgroundWork(() => this.sessions.cleanExpiredMergedWorktrees());
+      }, 3_600_000);
+      this.worktreeCleanupTimer.unref();
       this.peerHealthTimer = setInterval(() => {
         const stored = this.store.listPeers();
         if (stored.length === 0) return;
@@ -288,6 +294,10 @@ export class DaemonServer {
     if (this.schedulerTimer) {
       clearInterval(this.schedulerTimer);
       this.schedulerTimer = null;
+    }
+    if (this.worktreeCleanupTimer) {
+      clearInterval(this.worktreeCleanupTimer);
+      this.worktreeCleanupTimer = null;
     }
     this.tracker.stop();
     await this.sessions.shutdownAll();

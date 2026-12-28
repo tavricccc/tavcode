@@ -1488,6 +1488,36 @@ export class SessionManager {
     });
   }
 
+  async cleanExpiredMergedWorktrees(nowMs = Date.now(), maxAgeDays = 7): Promise<number> {
+    if (this.store.getAppSettings().autoCleanMergedWorktrees === false) return 0;
+    const maxAgeMs = maxAgeDays * 24 * 60 * 60 * 1000;
+    const candidates = this.store.listThreads().filter((t) => {
+      if (!t.worktreePath) return false;
+      if (["running", "waiting_subagent", "needs_approval"].includes(t.status)) return false;
+      const ts = Date.parse(t.lastMessageAt || t.updatedAt);
+      return Number.isFinite(ts) && nowMs - ts >= maxAgeMs;
+    });
+    let removedCount = 0;
+    for (const candidate of candidates) {
+      await this.mutations.run(candidate.id, async () => {
+        const current = this.store.getThread(candidate.id);
+        if (!current?.worktreePath) return;
+        if (["running", "waiting_subagent", "needs_approval"].includes(current.status)) return;
+        const result = await this.git
+          .cleanupWorktree(current.cwd, current.worktreePath, current.branch)
+          .catch(() => null);
+        if (!result?.worktreeRemoved && !result?.branchDeleted) return;
+        removedCount += 1;
+        const cleaned = this.store.updateThread(current.id, {
+          ...(result.worktreeRemoved ? { worktreePath: null } : {}),
+          ...(result.branchDeleted ? { branch: null } : {}),
+        });
+        if (cleaned) this.events.onThreadUpsert?.(cleaned);
+      });
+    }
+    return removedCount;
+  }
+
   requestSecret(
     threadId: string,
     opts: { label: string; reason?: string; delivery: "value" | "file"; timeoutMs: number },

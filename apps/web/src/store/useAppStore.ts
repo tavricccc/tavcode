@@ -134,6 +134,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoCompactIdleMinutes: 45,
   autoCompactMinTokens: 30_000,
   autoResumeEnabled: true,
+  autoCleanMergedWorktrees: true,
   voiceBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
   voiceModel: "gemini-2.5-flash",
   voiceThinkingLevel: "off",

@@ -292,6 +292,15 @@ export const GeneralSection = ({ navigation }: { navigation: SettingsNavigation 
             setPull(value);
           }} />
         </RowField>
+        <RowField
+          label="自動清理已合併工作區"
+          description="已合併且超過 7 天未變動時自動移除 worktree 與分支"
+        >
+          <Switch
+            checked={settings.autoCleanMergedWorktrees !== false}
+            onChange={(v) => void appActions.updateSettings({ autoCleanMergedWorktrees: v })}
+          />
+        </RowField>
         <RowField label="機器名稱" description="顯示在對話列與跨裝置清單中">
           <div className="flex items-center gap-2">
             <input

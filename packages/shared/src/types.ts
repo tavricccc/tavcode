@@ -263,6 +263,7 @@ export interface AppSettings {
   autoCompactIdleMinutes: number;
   autoCompactMinTokens: number;
   autoResumeEnabled: boolean;
+  autoCleanMergedWorktrees: boolean;
   voiceBaseUrl: string;
   voiceModel: string;
   voiceThinkingLevel: "off" | "minimal" | "low" | "medium" | "high";
