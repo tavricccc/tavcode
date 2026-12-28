@@ -1,6 +1,8 @@
 import qrcode from "qrcode-generator";
 import React, { useMemo } from "react";
 
+const RowLabel = React.createContext<string | undefined>(undefined);
+
 export const Switch: React.FC<{
   checked: boolean;
   onChange: (next: boolean) => void;
@@ -9,6 +11,7 @@ export const Switch: React.FC<{
   <button
     type="button"
     role="switch"
+    aria-label={React.useContext(RowLabel)}
     aria-checked={checked}
     data-slot="switch"
     data-checked={checked ? "true" : "false"}
@@ -63,6 +66,6 @@ export const RowField: React.FC<{
         </div>
       )}
     </div>
-    <div className="shrink-0">{children}</div>
+    <div className="shrink-0"><RowLabel.Provider value={label}>{children}</RowLabel.Provider></div>
   </div>
 );

@@ -1887,9 +1887,23 @@ kbd {
   border-bottom: 1px solid var(--border);
   flex: none;
 }
-.m-sub-bar button {
-  width: 34px;
-  height: 34px;
+.m-shortcut {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  background: var(--canvas);
+  animation: ios-push-in .3s var(--ios-spring) backwards;
+}
+.m-shortcut[data-state="exiting"] {
+  animation: ios-pop-out .24s var(--ios-spring) forwards;
+  pointer-events: none;
+}
+.m-shortcut .m-subpage { animation: none; }
+.m-sub-bar button, .m-return {
+  flex: none;
+  width: 44px;
+  height: 44px;
   border-radius: 50%;
   display: grid;
   place-items: center;
@@ -2350,6 +2364,12 @@ kbd {
   .m-settings-detail .general h3:first-child {
     margin-top: 2px !important;
   }
+  .m-settings-detail [role="switch"]::after {
+    content: "";
+    position: absolute;
+    inset: -12px -6px;
+  }
+  .m-settings-detail textarea { font-size: 16px; }
   .m-settings-detail input[type="text"],
   .m-settings-detail input[type="password"],
   .m-settings-detail input[type="url"],
@@ -2373,10 +2393,11 @@ kbd {
     border-radius: 10px;
   }
   .m-settings-detail button:not([data-slot="switch"]):not(.md-select-trigger):not(.w-7):not(.w-8) {
-    min-height: 32px;
+    min-height: 40px;
     font-size: 13px !important;
     font-weight: 500 !important;
   }
+  .m-settings-detail .md-btn-icon { min-width: 40px; }
   .m-settings-detail button.w-7,
   .m-settings-detail button.w-8 {
     width: 32px !important;
@@ -2399,32 +2420,30 @@ kbd {
     font-weight: 400;
     line-height: 1.38;
   }
-  .m-settings-detail .provider-grid {
-    grid-template-columns: 1fr;
-    gap: 8px;
+  .m-settings-detail .provider-editor {
+    padding: 12px;
   }
-  .m-settings-detail .provider-grid > div {
-    border-radius: 16px;
-    padding: 11px 12px;
+  .m-settings-detail .provider-editor label,
+  .m-settings-detail .setting-row:has([role="switch"]),
+  .m-settings-detail .setting-row:has(.md-segmented) {
+    flex-wrap: nowrap;
   }
-  .m-settings-detail .provider-grid > div:first-child button {
-    min-width: 124px;
-    padding: 7px 10px;
-  }
-  .m-settings-detail .provider-grid label:not(:has(label)) {
-    flex-direction: column;
-    align-items: stretch;
+  .m-settings-detail .provider-editor .setting-row {
+    padding-inline: 0;
     gap: 4px;
-    padding: 4px 0;
-    min-height: 0;
   }
-  .m-settings-detail .provider-grid label > span:first-child {
-    font-size: 12px !important;
-    font-weight: 500 !important;
-    color: var(--text-muted) !important;
+  .m-settings-detail .provider-editor label > span:first-child {
+    font-size: 13px;
+    flex: 1;
   }
-  .m-settings-detail .provider-grid label :is(input, select, .md-select) {
-    width: 100% !important;
+  .m-settings-detail .providers .provider-list button {
+    min-height: 44px;
+    padding: 9px 12px;
+    font-size: 14px !important;
+    gap: 12px;
+  }
+  .m-settings-detail .provider-actions {
+    padding-bottom: max(8px, var(--safe-bottom));
   }
   .m-settings-detail .font-semibold,
   .m-settings-detail .font-bold {

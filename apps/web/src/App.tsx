@@ -71,7 +71,7 @@ export function App() {
       const k = e.key.toLowerCase(),
         ctrl = e.ctrlKey || e.metaKey;
       if (k === "escape") {
-        if (settingsOpen) act.closeSettings();
+        if (settingsOpen) return;
         else if (usageOpen) act.closeUsage();
         else if (surfaceOpen) act.setSurfaceOpen(false);
         return;
@@ -80,7 +80,10 @@ export function App() {
       if (ctrl && k === "n") {
         e.preventDefault();
         act.startNewThread();
-        if (phone) act.setSurfaceOpen(false);
+        if (phone) {
+          act.setSurfaceOpen(false);
+          window.dispatchEvent(new Event("tavcode-open-chat"));
+        }
       } else if (ctrl && k === ",") {
         e.preventDefault();
         act.openSettings();

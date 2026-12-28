@@ -35,6 +35,7 @@ import { DriverIcon, ProviderBadgeIcon } from "./ProviderIcons";
 import { EnvironmentsSection } from "./SettingsEnvironments";
 import { AppearanceSection, GeneralSection, VoiceSection } from "./SettingsPreferences";
 import { ProcessesSection } from "./SettingsProcesses";
+import { useProviderNavigation, type ProviderNavigation } from "./useProviderNavigation";
 import { ProvidersSection } from "./SettingsProviders";
 import { ProjectMark } from "./Sidebar";
 import { SurfaceDrawer } from "./SurfaceDrawer";
@@ -80,7 +81,7 @@ const SETTINGS_GROUPS: Array<{
   },
 ];
 
-const SETTINGS_COMPONENTS: Record<SettingsPageId, { title: string; Component: React.FC }> = {
+const SETTINGS_COMPONENTS: Record<SettingsPageId, { title: string; Component: React.ComponentType<{ navigation: ProviderNavigation }> }> = {
   general: { title: "一般", Component: GeneralSection },
   appearance: { title: "外觀", Component: AppearanceSection },
   voice: { title: "語音輸入", Component: VoiceSection },
@@ -257,7 +258,7 @@ const MobileThreadsHome: React.FC<{ onOpenThread: (t: Thread) => void }> = ({ on
   );
 };
 
-const MobileUsagePage: React.FC = () => {
+function MobileUsagePage({ onBack }: { onBack?: () => void }) {
   const { usage, peers, localEnvironment } = useAppStore();
   const [envFilter, setEnvFilter] = useState("all");
   const [driverFilter, setDriverFilter] = useState("all");
@@ -291,7 +292,8 @@ const MobileUsagePage: React.FC = () => {
   return (
     <div className="m-page">
       <header className="m-top">
-        <h1>用量</h1>
+        {onBack && <button className="m-return" aria-label="返回對話" onClick={onBack}><ArrowLeft /></button>}
+        <h1 className="mr-auto">用量</h1>
         <div className="m-top-pill">
           <button
             type="button"
@@ -490,12 +492,26 @@ const MobileSettingsStack: React.FC<{
   page: SettingsPageId | null;
   onOpenPage: (p: SettingsPageId) => void;
   onBack: () => void;
-}> = ({ page, onOpenPage, onBack }) => {
+  direct?: boolean;
+}> = ({ page, onOpenPage, onBack, direct }) => {
   const { processes } = useAppStore();
   const orphanCount = processes.filter((p) => p.status === "orphan").length;
   const [renderedPage, setRenderedPage] = useState<SettingsPageId | null>(page);
   const subpage = usePresence(Boolean(page), 260);
-  const swipe = useEdgeSwipeBack(Boolean(page) && !subpage.exiting, onBack);
+  const navigation = useProviderNavigation();
+  const back = () => navigation.detail ? void navigation.leave() : onBack();
+  const swipe = useEdgeSwipeBack(Boolean(page) && !subpage.exiting && !navigation.detail, back);
+  useEffect(() => {
+    if (!page) return;
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented && !e.isComposing && !(e.target as Element)?.closest?.("[inert]")) {
+        e.preventDefault();
+        back();
+      }
+    };
+    document.addEventListener("keydown", key);
+    return () => document.removeEventListener("keydown", key);
+  });
 
   useEffect(() => {
     if (page) setRenderedPage(page);
@@ -505,7 +521,7 @@ const MobileSettingsStack: React.FC<{
 
   return (
     <div className="m-stack-host">
-      <div className="m-page" data-pushed={Boolean(page)} ref={swipe.background}>
+      {!direct && <div className="m-page" data-pushed={Boolean(page)} inert={Boolean(page)} ref={swipe.background}>
         <header className="m-top">
           <h1>設定</h1>
         </header>
@@ -528,7 +544,7 @@ const MobileSettingsStack: React.FC<{
             </div>
           ))}
         </div>
-      </div>
+      </div>}
 
       {subpage.mounted && activeDef && (
         <div
@@ -537,13 +553,13 @@ const MobileSettingsStack: React.FC<{
           {...swipe.handlers}
         >
           <header className="m-sub-bar">
-            <button type="button" title="返回設定" onClick={onBack}>
+            <button type="button" aria-label={navigation.detail ? "返回供應商清單" : direct ? "返回對話" : "返回設定"} onClick={back}>
               <ArrowLeft />
             </button>
-            <h2>{activeDef.title}</h2>
+            <h2 className="truncate">{navigation.detail?.title ?? activeDef.title}</h2>
           </header>
           <div className="m-scroll-body m-settings-detail">
-            <activeDef.Component />
+            <activeDef.Component navigation={navigation} />
           </div>
         </div>
       )}
@@ -552,7 +568,13 @@ const MobileSettingsStack: React.FC<{
 };
 
 export const MobileShell: React.FC = () => {
-  const { surfaceOpen } = useAppStore();
+  const { surfaceOpen, usageOpen, settingsOpen, settingsSection } = useAppStore();
+  const shortcut = usePresence(settingsOpen || usageOpen, 260);
+  const [shortcutPage, setShortcutPage] = useState<SettingsPageId | "usage">("usage");
+  useEffect(() => {
+    if (settingsOpen) setShortcutPage(settingsSection);
+    else if (usageOpen) setShortcutPage("usage");
+  }, [usageOpen, settingsOpen, settingsSection]);
   const [tab, setTab] = useState<MobileTab>("threads");
   const [chatOpen, setChatOpen] = useState(() => new URLSearchParams(location.hash.slice(1)).has("thread"));
   useEffect(() => {
@@ -570,20 +592,19 @@ export const MobileShell: React.FC = () => {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || settingsOpen || usageOpen) return;
       if (surfaceOpen) act.setSurfaceOpen(false);
       else if (chatOpen) setChatOpen(false);
-      else if (settingsPage) setSettingsPage(null);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [surfaceOpen, chatOpen, settingsPage]);
+  }, [surfaceOpen, chatOpen, settingsOpen, usageOpen]);
 
   const tabIndex = tab === "threads" ? 0 : tab === "usage" ? 1 : 2;
 
   return (
     <div className="m-shell">
-      <div className="m-root-layer" data-pushed={chatOpen} ref={chatSwipe.background}>
+      <div className="m-root-layer" inert={chatOpen || shortcut.mounted} data-pushed={chatOpen} ref={chatSwipe.background}>
         {tab === "threads" ? (
           <MobileThreadsHome
             key="threads"
@@ -604,7 +625,7 @@ export const MobileShell: React.FC = () => {
           />
         )}
 
-        <div className="m-dock">
+        <div className="m-dock" inert={tab === "settings" && Boolean(settingsPage)}>
           <nav className="m-tabbar" aria-label="主導覽">
             <span
               className="m-tabbar-pill"
@@ -640,7 +661,7 @@ export const MobileShell: React.FC = () => {
           <button
             type="button"
             className="m-fab"
-            title="新對話"
+            aria-label="新對話"
             onClick={() => {
               act.startNewThread();
               act.setSurfaceOpen(false);
@@ -655,11 +676,22 @@ export const MobileShell: React.FC = () => {
       {chatPresence.mounted && (
         <main
           className="mobile-chat"
+          inert={shortcut.mounted}
           data-state={chatPresence.exiting ? "exiting" : "open"}
           {...chatSwipe.handlers}
         >
           <ChatPane onBackMobile={closeChat} />
         </main>
+      )}
+
+      {shortcut.mounted && (
+        <div className="m-shortcut" data-state={shortcut.exiting ? "exiting" : "open"}>
+          {shortcutPage === "usage" ? (
+            <MobileUsagePage onBack={act.closeUsage} />
+          ) : (
+            <MobileSettingsStack page={shortcutPage} onBack={act.closeSettings} onOpenPage={act.setSettingsSection} direct />
+          )}
+        </div>
       )}
 
       <BottomSheet

@@ -1,4 +1,5 @@
-import { Activity, Bot, Mic, Palette, Search, Server, SlidersHorizontal, X } from "lucide-react";
+import { useProviderNavigation } from "./useProviderNavigation";
+import { ArrowLeft, Activity, Bot, Mic, Palette, Search, Server, SlidersHorizontal, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { appActions as act, useAppStore } from "../store/useAppStore";
 import { EnvironmentsSection } from "./SettingsEnvironments";
@@ -22,10 +23,19 @@ const pages = [
 ] as const;
 export function SettingsModal({ exiting = false }: { exiting?: boolean }) {
   const { settingsSection } = useAppStore();
+  const navigation = useProviderNavigation();
+  const close = () => void navigation.leave(act.closeSettings);
+  const select = (id: typeof settingsSection) => void navigation.leave(() => act.setSettingsSection(id));
   const [q, set] = useState("");
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
     function key(e: KeyboardEvent) {
+      if (e.defaultPrevented || e.isComposing) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        if (navigation.detail) void navigation.leave();
+        else close();
+      }
       if (e.key === "/" && !(e.target as HTMLElement).closest("input,textarea")) {
         e.preventDefault();
         input.current?.focus();
@@ -33,7 +43,7 @@ export function SettingsModal({ exiting = false }: { exiting?: boolean }) {
     }
     document.addEventListener("keydown", key);
     return () => document.removeEventListener("keydown", key);
-  }, []);
+  });
   const [, name, , Page] = pages.find((p) => p[0] === settingsSection)!;
   const items = pages.filter(([id, label, , , , terms]) =>
     (label + terms + id).toLowerCase().includes(q.toLowerCase()),
@@ -44,7 +54,7 @@ export function SettingsModal({ exiting = false }: { exiting?: boolean }) {
       className="modal-backdrop veil"
       data-state={state}
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) act.closeSettings();
+        if (e.target === e.currentTarget) close();
       }}
     >
       <div data-slot="dialog-popup" data-state={state} role="dialog" aria-label="設定" className="settings dialog">
@@ -53,11 +63,12 @@ export function SettingsModal({ exiting = false }: { exiting?: boolean }) {
             <Search />
             <input
               ref={input}
-              placeholder="搜尋"
+              type="search"
+              placeholder="搜尋設定"
               value={q}
               onChange={(e) => set(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && items.length) act.setSettingsSection(items[0][0]);
+                if (e.key === "Enter" && items.length) select(items[0][0]);
               }}
             />
             <kbd>/</kbd>
@@ -66,7 +77,7 @@ export function SettingsModal({ exiting = false }: { exiting?: boolean }) {
             {items.map(([id, label, Icon, , group]) => (
               <div key={id}>
                 {group && <small>{group}</small>}
-                <button aria-current={id === settingsSection} onClick={() => act.setSettingsSection(id)}>
+                <button aria-current={id === settingsSection} onClick={() => select(id)}>
                   <Icon />
                   {label}
                 </button>
@@ -77,15 +88,22 @@ export function SettingsModal({ exiting = false }: { exiting?: boolean }) {
         </nav>
         <div>
           <header>
-            設定<span>/</span>
-            {name}
-            <button title="關閉設定" onClick={act.closeSettings}>
+            {navigation.detail ? (
+              <>
+                <button className="settings-back" aria-label="返回供應商清單" onClick={() => void navigation.leave()}>
+                  <ArrowLeft /> {name}
+                </button>
+                <span>/</span>
+                <strong className="truncate">{navigation.detail.title}</strong>
+              </>
+            ) : <>設定<span>/</span>{name}</>}
+            <button title="關閉設定" onClick={close}>
               <X />
             </button>
           </header>
           <section key={settingsSection}>
             <article>
-              <Page />
+              <Page navigation={navigation} />
             </article>
           </section>
         </div>
