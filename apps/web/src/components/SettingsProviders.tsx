@@ -756,9 +756,9 @@ export const ProvidersSection: React.FC = () => {
                 return (
                   <div key={rt.driver} className="space-y-3 p-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-3">
+                      <div className="flex min-w-0 flex-1 items-center gap-3">
                         <DriverIcon driver={rt.driver} size={20} />
-                        <div className="space-y-0.5">
+                        <div className="min-w-0 space-y-0.5">
                           <div className="flex flex-wrap items-center gap-2 text-[14px] font-medium">
                             <span>{rt.label}</span>
                             <span className="md-status" data-tone={statusTone}>
@@ -781,7 +781,7 @@ export const ProvidersSection: React.FC = () => {
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex shrink-0 items-center gap-2">
                         <button
                           type="button"
                           data-slot="button"
@@ -793,12 +793,12 @@ export const ProvidersSection: React.FC = () => {
                         >
                           {busy ? <Md3eLoader size={14} /> : <RefreshCw className="h-3.5 w-3.5" />}
                         </button>
-                        {rt.driver !== "antigravity" && (
+                        {rt.driver !== "antigravity" && (hasUpdate || !rt.installedVersion || rt.status === "error") && (
                           <button
                             type="button"
                             disabled={busy}
                             onClick={() => void handleRuntimeAction(rt.driver, "update")}
-                            className={`md-btn md-btn-sm ${hasUpdate || !rt.installedVersion ? "md-btn-filled" : "md-btn-tonal"}`}
+                            className="md-btn md-btn-sm md-btn-filled"
                           >
                             {busy ? <Md3eLoader size={12} /> : <Download className="h-3.5 w-3.5" />}
                             {rt.installedVersion ? "更新" : "安裝"}
