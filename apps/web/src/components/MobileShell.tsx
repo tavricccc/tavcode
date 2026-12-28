@@ -1,19 +1,17 @@
 import { ThreadScroll } from "./ThreadScroll";
 import { AutoResumeChip } from "./AutoResumeCard";
 import { ThreadState } from "./ThreadState";
-import type { DriverKind, Thread } from "@tavcode/shared";
+import type { Thread } from "@tavcode/shared";
 import {
   Activity,
   ArrowLeft,
   BarChart3,
   Bot,
   ChevronRight,
-  ListFilter,
   MessageSquare,
   Mic,
   Moon,
   Palette,
-  RefreshCw,
   Search,
   Server,
   Settings,
@@ -23,15 +21,15 @@ import {
   X,
 } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { formatCompactCount, formatRelativeTime, formatResetCountdown } from "../lib/format";
+import { formatCompactCount, formatRelativeTime } from "../lib/format";
 import { usePresence } from "../lib/usePresence";
-import { appActions as act, getDriverLabel, useAppStore } from "../store/useAppStore";
+import { appActions as act, useAppStore } from "../store/useAppStore";
 import { BottomSheet } from "./BottomSheet";
 import { ChatPane } from "./ChatPane";
 import { Disclosure } from "./Disclosure";
 import { MdSelect } from "./MdSelect";
-import { Md3eLoader } from "./Md3eLoader";
-import { DriverIcon, ProviderBadgeIcon } from "./ProviderIcons";
+import { UsageModal } from "./UsageModal";
+import { ProviderBadgeIcon } from "./ProviderIcons";
 import { EnvironmentsSection } from "./SettingsEnvironments";
 import { AppearanceSection, GeneralSection, VoiceSection } from "./SettingsPreferences";
 import { ProcessesSection } from "./SettingsProcesses";
@@ -42,20 +40,6 @@ import { SurfaceDrawer } from "./SurfaceDrawer";
 
 type MobileTab = "threads" | "usage" | "settings";
 type SettingsPageId = "general" | "appearance" | "voice" | "providers" | "environments" | "processes";
-
-const DRIVER_ORDER: DriverKind[] = ["codex", "claude", "antigravity"];
-
-function barTintForDriver(driver: DriverKind): string {
-  switch (driver) {
-    case "claude":
-      return "rgba(217, 119, 87, 0.55)";
-    case "antigravity":
-      return "rgba(124, 92, 230, 0.48)";
-    case "codex":
-    default:
-      return "rgba(100, 116, 139, 0.55)";
-  }
-}
 
 const SETTINGS_GROUPS: Array<{
   title?: string;
@@ -258,172 +242,6 @@ const MobileThreadsHome: React.FC<{ onOpenThread: (t: Thread) => void }> = ({ on
   );
 };
 
-function MobileUsagePage({ onBack }: { onBack?: () => void }) {
-  const { usage, peers, localEnvironment } = useAppStore();
-  const [envFilter, setEnvFilter] = useState("all");
-  const [driverFilter, setDriverFilter] = useState("all");
-  const [filterOpen, setFilterOpen] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
-  const [now, setNow] = useState(Date.now);
-
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(timer);
-  }, []);
-
-  const envOptions = useMemo(() => {
-    const map = new Map<string, string>();
-    if (localEnvironment) map.set(localEnvironment.id, localEnvironment.name);
-    for (const p of peers) map.set(p.id, p.name);
-    for (const u of usage) map.set(u.environmentId, u.environmentName);
-    return Array.from(map.entries());
-  }, [localEnvironment, peers, usage]);
-
-  const filtered = useMemo(
-    () =>
-      usage.filter((u) => {
-        if (envFilter !== "all" && u.environmentId !== envFilter) return false;
-        if (driverFilter !== "all" && u.driver !== driverFilter) return false;
-        return true;
-      }),
-    [usage, envFilter, driverFilter],
-  );
-
-  return (
-    <div className="m-page">
-      <header className="m-top">
-        {onBack && <button className="m-return" aria-label="返回對話" onClick={onBack}><ArrowLeft /></button>}
-        <h1 className="mr-auto">用量</h1>
-        <div className="m-top-pill">
-          <button
-            type="button"
-            title="重新整理"
-            disabled={refreshing}
-            onClick={async () => {
-              setRefreshing(true);
-              await act.refreshUsage();
-              setRefreshing(false);
-            }}
-          >
-            {refreshing ? <Md3eLoader size={16} /> : <RefreshCw />}
-          </button>
-          <button
-            type="button"
-            title="篩選"
-            aria-pressed={filterOpen || envFilter !== "all" || driverFilter !== "all"}
-            onClick={() => setFilterOpen((v) => !v)}
-          >
-            <ListFilter />
-          </button>
-        </div>
-      </header>
-
-      <Disclosure open={filterOpen}>
-        <div className="m-filters">
-          <MdSelect
-            ariaLabel="裝置"
-            align="left"
-            className="m-chip-select"
-            value={envFilter}
-            options={[{ value: "all", label: "所有裝置" }, ...envOptions.map(([id, n]) => ({ value: id, label: n }))]}
-            onChange={setEnvFilter}
-          />
-          <MdSelect
-            ariaLabel="供應商"
-            align="left"
-            className="m-chip-select"
-            value={driverFilter}
-            options={[
-              { value: "all", label: "所有供應商" },
-              ...DRIVER_ORDER.map((d) => ({ value: d, label: getDriverLabel(d) })),
-            ]}
-            onChange={setDriverFilter}
-          />
-        </div>
-      </Disclosure>
-
-      <div className="m-scroll-body">
-        {!filtered.length && (
-          <div className="empty">
-            {refreshing ? <Md3eLoader size={20} contained label="讀取用量中…" /> : "尚無用量資料"}
-          </div>
-        )}
-        {DRIVER_ORDER.map((driver) => {
-          const accounts = filtered.filter((x) => x.driver === driver);
-          if (!accounts.length) return null;
-          const windows = accounts.flatMap((a) =>
-            a.windows.map((w) => ({ ...w, account: a, remaining: Math.max(0, 100 - w.usedPercent) })),
-          );
-          if (!windows.length) return null;
-          const labels = Array.from(new Set(windows.map((w) => w.label)));
-          return (
-            <section className="m-usage-card" key={driver}>
-              <header className="m-usage-head">
-                <DriverIcon driver={driver} size={18} />
-                <h2>{getDriverLabel(driver)}</h2>
-              </header>
-
-              {labels.map((label) => {
-                const list = windows.filter((w) => w.label === label);
-                const avg = Math.round(list.reduce((v, x) => v + x.remaining, 0) / list.length);
-                const displayLabel = label
-                  .replace(/session/i, "單次時段")
-                  .replace(/weekly/i, "每週")
-                  .replace("5h", "5 小時");
-                const firstReset = list.find((x) => x.resetsAt)?.resetsAt;
-                return (
-                  <div className="m-usage-group" key={label}>
-                    <div className="m-usage-row-head">
-                      <span>{displayLabel}</span>
-                      <strong>{avg}% 剩餘</strong>
-                    </div>
-                    <div className="m-usage-bars">
-                      {list.map((x) => {
-                        const duration = x.kind === "weekly" ? 168 : x.kind === "session" ? 5 : 0;
-                        const pace =
-                          x.resetsAt && duration ? (Date.parse(x.resetsAt) - now) / 36000 / duration : NaN;
-                        return (
-                          <div
-                            key={x.account.environmentId + x.account.providerInstanceId}
-                            className="m-usage-track"
-                            style={{ "--tint": barTintForDriver(driver) } as React.CSSProperties}
-                          >
-                            <i style={{ width: `${x.remaining}%` }} />
-                            {pace > 0 && pace < 100 && <b style={{ left: `${pace}%` }} />}
-                          </div>
-                        );
-                      })}
-                    </div>
-                    {list.length === 1 && firstReset && (
-                      <div className="m-usage-meta">↻ {formatResetCountdown(firstReset, now)}</div>
-                    )}
-                    {list.length > 1 && (
-                      <div className="m-usage-accounts">
-                        {list.map((x, idx) => (
-                          <div key={x.account.environmentId + x.account.providerInstanceId} className="m-usage-acc">
-                            <span className="m-usage-acc-idx">{idx + 1}</span>
-                            <span className="truncate">
-                              {x.account.displayName}
-                              {envFilter === "all" && envOptions.length > 1 ? ` (${x.account.environmentName})` : ""}
-                            </span>
-                            <span className="ml-auto tabular-nums">{Math.round(x.remaining)}%</span>
-                            {x.resetsAt && <time>↻ {formatResetCountdown(x.resetsAt, now)}</time>}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-
-            </section>
-          );
-        })}
-      </div>
-    </div>
-  );
-};
-
 function useEdgeSwipeBack(active: boolean, onBack: () => void) {
   const background = useRef<HTMLDivElement>(null);
   const start = useRef<{ x: number; y: number; time: number; locked: boolean } | null>(null);
@@ -615,7 +433,7 @@ export const MobileShell: React.FC = () => {
             }}
           />
         ) : tab === "usage" ? (
-          <MobileUsagePage key="usage" />
+          <UsageModal mobile key="usage" />
         ) : (
           <MobileSettingsStack
             key="settings"
@@ -687,7 +505,7 @@ export const MobileShell: React.FC = () => {
       {shortcut.mounted && (
         <div className="m-shortcut" data-state={shortcut.exiting ? "exiting" : "open"}>
           {shortcutPage === "usage" ? (
-            <MobileUsagePage onBack={act.closeUsage} />
+            <UsageModal mobile onBack={act.closeUsage} />
           ) : (
             <MobileSettingsStack page={shortcutPage} onBack={act.closeSettings} onOpenPage={act.setSettingsSection} direct />
           )}

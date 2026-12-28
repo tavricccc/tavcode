@@ -1,6 +1,7 @@
 import { backgroundTasks } from "../lib/backgroundTasks";
 import type { Thread } from "@tavcode/shared";
-import { Activity, Bot, ChevronDown, ChevronRight, Code, FileDiff, Folder, GitBranch, PanelRight, Server } from "lucide-react";
+import { Archive, ArchiveRestore, Activity, Bot, ChevronDown, ChevronRight, Code, FileDiff, Folder, GitBranch, PanelRight, Server } from "lucide-react";
+import { contextPercent, remainingPercent, windowLabel } from "../lib/usage";
 import { useState } from "react";
 import { formatCompactCount as count, editorDisplayName } from "../lib/format";
 import { appActions as act, useAppStore } from "../store/useAppStore";
@@ -35,6 +36,8 @@ export function ContextCard({
   const windows = usage.find(
     (x) => x.providerInstanceId === t.providerInstanceId && x.environmentId === t.environmentId,
   )?.windows;
+  const percent = contextPercent(t.contextUsed, t.contextMax);
+  const tasks = backgroundTasks(parentEvents);
   const dir = t.worktreePath || t.cwd;
   const desktop = localEnvironment?.id === t.environmentId ? window.tavcodeDesktop : null;
   const fail = (e: Error) => act.toast(e.message, "error");
@@ -55,6 +58,18 @@ export function ContextCard({
       data-state={exiting ? "exiting" : "open"}
       className={`context ${onClose ? "context-in-sheet" : ""}`}
     >
+      {(t.contextUsed >= 0 || t.contextMax > 0) && (
+        <section className="context-usage">
+          <div>
+            <span>上下文已用</span>
+            {percent !== null && <strong>{percent}%</strong>}
+            <span className="ml-auto" title={`${t.contextUsed >= 0 ? t.contextUsed : "—"} / ${t.contextMax || "—"}`}>
+              {t.contextUsed >= 0 ? count(t.contextUsed) : "—"} / {t.contextMax > 0 ? count(t.contextMax) : "—"}
+            </span>
+          </div>
+          {percent !== null && <span className="quota-track" aria-hidden="true"><i style={{ width: percent + "%" }} /></span>}
+        </section>
+      )}
       <section>
         <button
           onClick={() => {
@@ -103,16 +118,16 @@ export function ContextCard({
           </button>
         </section>
       )}
-      <section>
+      {tasks.length > 0 && <section>
         <button onClick={() => { onClose?.(); act.openSurface("tasks"); }}>
           <Activity />
           <span>背景作業</span>
           <span className="ml-auto tabular-nums" style={{ color: "var(--text-muted)" }}>
-            {backgroundTasks(parentEvents).filter((task) => task.active).length}
+            {tasks.filter((task) => task.active).length}
           </span>
           <ChevronRight />
         </button>
-      </section>
+      </section>}
       {children.length > 0 && (
         <section>
           <div className="context-section-head">
@@ -132,7 +147,7 @@ export function ContextCard({
             <button
               type="button"
               className="context-icon-btn"
-              title="在右側開啟子代理面板"
+              title="開啟子代理面板"
               onClick={() => {
                 onClose?.();
                 act.openSurface("subagents");
@@ -183,6 +198,7 @@ export function ContextCard({
           >
             <DriverIcon driver={t.providerDriver} />
             <span className="truncate">{t.providerInstanceName}</span>
+            {!!windows?.length && <span className="text-[12px] text-[var(--text-muted)]">剩餘額度</span>}
             {windows?.length ? (
               <ChevronDown className="context-chevron ml-auto" data-open={limitsOpen || undefined} />
             ) : (
@@ -201,35 +217,27 @@ export function ContextCard({
                     act.openUsage();
                   }}
                   key={x.id}
-                  style={{
-                    background:
-                      "linear-gradient(to right,color-mix(in srgb,var(--accent) 26%,var(--muted)) " +
-                      (100 - x.usedPercent) +
-                      "%,var(--secondary) 0)",
-                  }}
                 >
-                  <span className="truncate">
-                    {x.label
-                      .replace(/session/i, "單次時段")
-                      .replace("weekly", "每週")
-                      .replace("5h", "5 小時")}
+                  <span className="truncate">{windowLabel(x.label)}</span>
+                  <strong>{Math.round(remainingPercent(x.usedPercent))}%</strong>
+                  <span className="quota-track" aria-hidden="true">
+                    <i style={{ width: remainingPercent(x.usedPercent) + "%" }} />
                   </span>
-                  {Math.round(100 - x.usedPercent)}%
                 </button>
               ))}
             </div>
           </Disclosure>
         ) : null}
       </section>
-      {(t.contextUsed >= 0 || t.contextMax > 0) && (
+      {onClose && (
         <section>
-          <div>
-            <span>上下文</span>
-            {t.contextUsed >= 0 && t.contextMax > 0 && <meter value={t.contextUsed} max={t.contextMax} />}
-            <span className="tabular-nums text-[12px]" style={{ color: "var(--text-muted)" }}>
-              {t.contextUsed >= 0 ? count(t.contextUsed) : "—"} / {t.contextMax > 0 ? count(t.contextMax) : "—"}
-            </span>
-          </div>
+          <button onClick={() => {
+            onClose();
+            void act.organizeThread(t.id, { action: t.settled ? "unsettle" : "settle" });
+          }}>
+            {t.settled ? <ArchiveRestore /> : <Archive />}
+            {t.settled ? "取消結案" : "結案收納"}
+          </button>
         </section>
       )}
     </aside>

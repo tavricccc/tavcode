@@ -20,7 +20,8 @@ import {
   WifiOff,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { copyText, formatCompactCount } from "../lib/format";
+import { contextPercent } from "../lib/usage";
+import { copyText } from "../lib/format";
 import { useIsMobile } from "../lib/useIsMobile";
 import { usePresence } from "../lib/usePresence";
 import { appActions as act, useAppStore, useThreadEvents } from "../store/useAppStore";
@@ -190,6 +191,7 @@ export function ChatPane({
   }, []);
   const visible = room ? contextCardOpen : floating;
   const t = threads.find((x) => x.id === activeThreadId);
+  const percent = t ? contextPercent(t.contextUsed, t.contextMax) : null;
 
   useEffect(() => {
     setFindOpen(false);
@@ -281,7 +283,7 @@ export function ChatPane({
     >
       <header data-chat-header="" className="bar">
         {onBackMobile ? (
-          <button title="返回對話清單" onClick={onBackMobile}>
+          <button aria-label="返回對話清單" onClick={onBackMobile}>
             <ArrowLeft />
           </button>
         ) : (
@@ -303,14 +305,7 @@ export function ChatPane({
                 if (await copyText(t.id)) act.toast("已複製對話 ID");
               }}
             >
-              {isMobile ? (
-                <span className="grid min-w-0 text-left">
-                  <span className="truncate leading-tight">{t.title}</span>
-                  <span className="truncate text-[11px] font-normal leading-tight tabular-nums text-[var(--text-muted)]">
-                    上下文 {t.contextUsed >= 0 ? formatCompactCount(t.contextUsed) : "—"} / {t.contextMax > 0 ? formatCompactCount(t.contextMax) : "—"}
-                  </span>
-                </span>
-              ) : <span className="truncate">{t.title}</span>}
+              <span className="truncate">{t.title}</span>
               {!isMobile && <Copy />}
             </button>
           </>
@@ -325,6 +320,7 @@ export function ChatPane({
         )}
         {t && (
           <button
+            aria-label="在對話中搜尋"
             title="在對話中搜尋 (Ctrl+F)"
             aria-pressed={findOpen}
             onClick={() => {
@@ -335,7 +331,7 @@ export function ChatPane({
             <Search />
           </button>
         )}
-        {t && (
+        {t && !isMobile && (
           <button
             title={t.settled ? "取消結案" : "結案收納"}
             aria-pressed={t.settled}
@@ -346,15 +342,28 @@ export function ChatPane({
         )}
         {t && (
           <button
-            title="對話資訊"
+            className={percent !== null ? "context-trigger" : undefined}
+            title={percent === null ? "對話資訊" : `對話資訊 · 上下文已用 ${percent}%`}
+            aria-label={percent === null ? "對話資訊" : `對話資訊，上下文已用 ${percent}%`}
+            aria-expanded={visible}
             aria-pressed={visible}
             onClick={() => (room ? act.toggleContextCard() : show(!floating))}
           >
-            <SquareMenu />
+            {percent === null ? <SquareMenu /> : (
+              <>
+                <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <circle cx="10" cy="10" r="8" stroke="currentColor" opacity=".18" />
+                  <circle cx="10" cy="10" r="8" pathLength="100" stroke="var(--accent)"
+                    strokeDasharray={`${percent} 100`} transform="rotate(-90 10 10)" />
+                </svg>
+                {percent}%
+              </>
+            )}
           </button>
         )}
         {!surfaceOpen && (!isMobile || Boolean(t)) && (
           <button
+            aria-label={isMobile ? "開啟工作面板" : "開啟右側面板"}
             title={isMobile ? "開啟工作面板" : "開啟右側面板"}
             onClick={act.toggleSurface}
           >

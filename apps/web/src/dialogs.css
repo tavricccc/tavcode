@@ -1161,10 +1161,7 @@
 .settings > nav button,
 .dialog header,
 .dialog h3,
-.setting-row,
-.limit,
-.bars,
-.quota {
+.setting-row {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1389,75 +1386,99 @@
   padding: 8px 0;
 }
 .provider-actions .md-btn-danger { background: transparent; padding-inline: 4px; }
-.usage article {
-  max-width: 958px;
+.usage article { max-width: 958px; }
+.usage header .md-select { max-width: 30%; min-width: 0; }
+.usage header > button:first-of-type { margin-left: auto; }
+.usage header > button:last-child { margin-left: 0; }
+.usage-groups {
+  display: grid;
+  gap: 22px;
+  font-variant-numeric: tabular-nums;
 }
-.usage h3 {
-  margin: 0 0 12px;
+.usage-groups .empty { display: grid; justify-items: center; gap: 12px; }
+.usage-group { min-width: 0; }
+.usage-group h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 4px 8px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.usage-accounts {
+  border-radius: 18px;
+  background: var(--muted);
+  padding: 0 16px;
+}
+.usage-account {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 14px 0;
+}
+.usage-account + .usage-account { border-top: 1px solid var(--border); }
+.usage-name {
+  width: 22%;
   font-size: 14px;
   font-weight: 500;
+  overflow-wrap: anywhere;
 }
-.usage article > div {
-  margin-bottom: 32px;
-}
-.limit {
-  border: 0;
-  background: var(--muted);
-  border-radius: 22px;
-  padding: 18px;
-  min-height: 108px;
-  margin-bottom: 12px;
-}
-.limit > div:first-child {
-  width: 185px;
-}
-.limit strong {
-  font-size: 30px;
-  font-weight: 650;
-}
-.bars {
-  flex: 1;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.quota {
-  min-width: min(200px, 100%);
-  flex: 1;
-  border-radius: 14px;
-  height: 32px;
-  background: repeating-linear-gradient(-45deg, var(--tint) 0 1px, var(--muted) 1px 5px);
-  position: relative;
-  padding: 0 8px;
+.usage-name small, .usage-unavailable, .quota time {
+  color: var(--text-muted);
+  font-weight: 400;
   font-size: 12px;
 }
-.quota i {
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(var(--tint), var(--tint)), var(--canvas);
-  border-radius: 14px;
-  transition: width 0.5s var(--md-default);
+.usage-name small { display: block; }
+.usage-windows {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+  gap: 12px 24px;
 }
-.quota b {
-  position: absolute;
-  width: 2px;
-  background: var(--text);
-  height: 85%;
-  box-shadow: 0 0 0 2px var(--canvas);
+.quota { font-size: 13px; }
+.quota > div:first-child {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  overflow-wrap: anywhere;
 }
-.quota span,
-.quota time {
+.quota strong { font-size: 15px; flex: none; }
+.quota-track {
   position: relative;
+  height: 6px;
+  border-radius: 4px;
+  margin: 5px 0 3px;
+  background: color-mix(in srgb, var(--text) 9%, transparent);
 }
-.quota time {
-  margin-left: auto;
-  background: color-mix(in srgb, var(--canvas) 85%, transparent);
-  white-space: nowrap;
-  padding: 1px 6px;
-  border-radius: 14px;
+.quota-track i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--accent) 80%, var(--muted));
+  transition: width .24s ease;
 }
-.unavailable {
-  color: var(--text-muted);
-  margin-bottom: 6px;
+.quota-track b {
+  position: absolute;
+  inset-block: -1px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--text);
+  box-shadow: 0 0 0 1px var(--muted);
+}
+@media (max-width: 640px) {
+  .usage-groups { gap: 16px; }
+  .usage-accounts { padding-inline: 14px; }
+  .usage-account { flex-wrap: wrap; gap: 5px 12px; padding-block: 11px; }
+  .usage-name { flex: 1; width: auto; }
+  .usage-name small { display: inline; margin-left: 8px; }
+  .usage-windows {
+    flex: 1 0 100%;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 18px;
+  }
+  .quota:only-child { grid-column: 1 / -1; }
 }
 @media (max-width: 899px) {
   .dialog {
@@ -1497,12 +1518,6 @@
   .settings article * {
     max-width: 100%;
     overflow-wrap: anywhere;
-  }
-  .limit {
-    display: block;
-  }
-  .bars {
-    margin-top: 8px;
   }
   .dialog header {
     gap: 3px;
