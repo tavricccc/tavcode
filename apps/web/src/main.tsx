@@ -15,10 +15,14 @@ if (import.meta.env.PROD && !window.tavcodeDesktop) {
 
   const hasUnsavedInput = () => {
     if (document.querySelector("[data-defer-reload], [data-uploading], .lightbox, .file-preview, [role=dialog]")) return true;
-    if (document.activeElement?.matches("input, textarea, [contenteditable=true]")) return true;
     for (const el of document.querySelectorAll("textarea")) {
       if ((el as HTMLTextAreaElement).value.trim().length > 0) return true;
     }
+    for (const el of document.querySelectorAll('[contenteditable="true"]')) {
+      if ((el.textContent ?? "").trim().length > 0) return true;
+    }
+    const active = document.activeElement;
+    if (active instanceof HTMLInputElement && active.value.trim().length > 0) return true;
     return false;
   };
 
@@ -101,6 +105,10 @@ if (import.meta.env.PROD && !window.tavcodeDesktop) {
   window.addEventListener("focus", () => {
     if (pendingReload) applyUpdateIfSafe();
     else triggerUpdateCheck(false);
+  });
+  window.addEventListener("tavcode:reconnected", () => {
+    if (pendingReload) applyUpdateIfSafe();
+    else triggerUpdateCheck(true);
   });
   window.setInterval(() => {
     if (document.visibilityState !== "visible") return;

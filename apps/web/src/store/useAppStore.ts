@@ -792,6 +792,9 @@ function connectPrimary() {
         setState({ connectionState });
         if (connectionState === "connected" && (socket?.reconnected || state.error)) {
           void appActions.refreshAll();
+          if (socket?.reconnected && typeof window !== "undefined") {
+            window.dispatchEvent(new Event("tavcode:reconnected"));
+          }
         }
       },
       onMessage: (msg) => handleWsMessage(msg),

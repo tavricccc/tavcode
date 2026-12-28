@@ -72,7 +72,7 @@ self.addEventListener("fetch", event => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin || event.request.method !== "GET") return;
 
-  if (event.request.mode === "navigate" && url.pathname === "/") {
+  if (event.request.mode === "navigate") {
     const { ready, response } = refreshShell();
     event.waitUntil(ready.catch(() => {}));
     event.respondWith(response.then(fresh => fresh.clone())

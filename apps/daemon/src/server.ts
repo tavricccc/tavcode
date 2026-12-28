@@ -1228,7 +1228,18 @@ export class DaemonServer {
 
     // Static web PWA serving (when apps/web/dist is built)
     if (fs.existsSync(this.webDistDir)) {
-      this.app.use(express.static(this.webDistDir));
+      this.app.use(
+        express.static(this.webDistDir, {
+          setHeaders: (res, filePath) => {
+            const base = path.basename(filePath);
+            if (base === "index.html" || base === "sw.js" || base === "manifest.json") {
+              res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+            } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+              res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+            }
+          },
+        }),
+      );
       this.app.get("/{*splat}", (req, res) => {
         if (req.path.startsWith("/api/") || req.path === "/mcp") {
           res.status(404).json({ error: "Not found" });
@@ -1236,6 +1247,7 @@ export class DaemonServer {
         }
         const indexPath = path.join(this.webDistDir, "index.html");
         if (fs.existsSync(indexPath)) {
+          res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
           res.sendFile(indexPath);
         } else {
           res.status(404).send("Web UI not built yet");
