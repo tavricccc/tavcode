@@ -11,6 +11,7 @@ import {
   parseGitNameStatus,
   parseGitNumstat,
   parseGitStatusPorcelain,
+  resolvePersistedDiffCounts,
   resolveSafePath,
 } from "../src/git/service.js";
 import { parseAgyUsageJson } from "../src/usage/probes.js";
@@ -139,6 +140,7 @@ describe("GitService & Usage Parsers", () => {
     fs.writeFileSync(path.join(cwd, "c.txt"), "c1\nc2\n");
 
     const summary = await git.getDiffSummary(cwd, baseCommit);
+    assert.equal(summary.source, "base_commit");
     assert.equal(summary.added, 8); // a.txt(+2) + b.txt(+4) + c.txt(+2)
     assert.equal(summary.removed, 1); // a.txt(-1)
     assert.deepEqual(
@@ -155,10 +157,32 @@ describe("GitService & Usage Parsers", () => {
     assert.match(aDiff.diff, /\+changed/);
     assert.match(aDiff.diff, /-line2/);
 
-    // Invalid baseCommit falls back to working-tree diff vs HEAD
+    // Invalid baseCommit falls back to working-tree diff vs HEAD,
+    // while resolvePersistedDiffCounts preserves the stored thread counts.
     const fallback = await git.getDiffSummary(cwd, "0000000000000000000000000000000000000000");
+    assert.equal(fallback.source, "working_tree");
     assert.equal(fallback.added, 3); // b.txt(+1 unstaged) + c.txt(+2 untracked)
     assert.equal(fallback.removed, 0);
+    assert.deepEqual(
+      resolvePersistedDiffCounts({ diffAdded: 8, diffRemoved: 1, baseCommit }, fallback),
+      { diffAdded: 8, diffRemoved: 1 },
+    );
+    // Missing directory / deleted worktree reports unavailable and preserves stored counts
+    const missing = await git.getDiffSummary(path.join(root, "deleted-worktree"), baseCommit);
+    assert.equal(missing.source, "unavailable");
+    assert.deepEqual(
+      resolvePersistedDiffCounts({ diffAdded: 8, diffRemoved: 1, baseCommit }, missing),
+      { diffAdded: 8, diffRemoved: 1 },
+    );
+    assert.deepEqual(
+      resolvePersistedDiffCounts({ diffAdded: 8, diffRemoved: 1, baseCommit: null }, missing),
+      { diffAdded: 8, diffRemoved: 1 },
+    );
+    // Valid base_commit diff updates stored counts normally
+    assert.deepEqual(
+      resolvePersistedDiffCounts({ diffAdded: 0, diffRemoved: 0, baseCommit }, summary),
+      { diffAdded: 8, diffRemoved: 1 },
+    );
   });
 
   it("creates word-slug worktrees with env/node_modules hydration and cleans up safely", async t => {

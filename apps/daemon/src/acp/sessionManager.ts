@@ -41,7 +41,7 @@ import type {
 } from "@tavcode/shared";
 import { stripAgentNotices } from "@tavcode/shared";
 import type { DaemonStore } from "../db/store.js";
-import type { GitService } from "../git/service.js";
+import { resolvePersistedDiffCounts, type GitService } from "../git/service.js";
 import type { InstanceManager } from "../instances/manager.js";
 import type { DaemonPaths } from "../paths.js";
 import type { ProcessTracker } from "../processes/tracker.js";
@@ -882,11 +882,12 @@ export class SessionManager {
         .listChildThreads(threadId)
         .some((c) => c.status === "running" || c.status === "needs_approval" || c.status === "waiting_subagent");
       const nextStatus = session.queue.length > 0 ? "running" : activeChildren ? "waiting_subagent" : "idle";
+      const nextDiff = resolvePersistedDiffCounts(thread, diff);
       const updated = this.store.updateThread(threadId, {
         status: nextStatus,
         ...(opts.silent ? {} : { unread: true }),
-        diffAdded: diff?.added ?? thread.diffAdded,
-        diffRemoved: diff?.removed ?? thread.diffRemoved,
+        diffAdded: nextDiff.diffAdded,
+        diffRemoved: nextDiff.diffRemoved,
         branch: diff?.branch ?? thread.branch,
       });
       if (updated) this.events.onThreadUpsert?.(updated);

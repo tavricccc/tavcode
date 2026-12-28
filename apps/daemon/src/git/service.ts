@@ -63,11 +63,27 @@ function checkedExistingPath(root: string, requested: string) {
   return full;
 }
 
+export type DiffSummarySource = "base_commit" | "working_tree" | "unavailable";
+
 export interface DiffSummaryResult {
   branch: string | null;
   added: number;
   removed: number;
   files: DiffFileSummary[];
+  source: DiffSummarySource;
+}
+
+export function resolvePersistedDiffCounts(
+  prev: { diffAdded: number; diffRemoved: number; baseCommit?: string | null },
+  diff: DiffSummaryResult | null,
+): { diffAdded: number; diffRemoved: number } {
+  if (!diff || diff.source === "unavailable") {
+    return { diffAdded: prev.diffAdded, diffRemoved: prev.diffRemoved };
+  }
+  if (prev.baseCommit && diff.source !== "base_commit") {
+    return { diffAdded: prev.diffAdded, diffRemoved: prev.diffRemoved };
+  }
+  return { diffAdded: diff.added, diffRemoved: diff.removed };
 }
 
 export function parseGitNumstat(output: string): Map<string, { added: number; removed: number }> {
@@ -302,9 +318,12 @@ export class GitService {
   }
 
   async getDiffSummary(cwd: string, baseCommit?: string | null): Promise<DiffSummaryResult> {
+    if (!cwd || !fs.existsSync(cwd)) {
+      return { branch: null, added: 0, removed: 0, files: [], source: "unavailable" };
+    }
     const prefixResult = await runCommand("git", ["rev-parse", "--show-prefix"], { cwd, timeoutMs: 5000 });
     if (prefixResult.exitCode !== 0) {
-      return { branch: null, added: 0, removed: 0, files: [] };
+      return { branch: null, added: 0, removed: 0, files: [], source: "unavailable" };
     }
 
     if (baseCommit) {
@@ -342,7 +361,7 @@ export class GitService {
             removed: counts.removed,
           };
         });
-        return { branch, added: totalAdded, removed: totalRemoved, files };
+        return { branch, added: totalAdded, removed: totalRemoved, files, source: "base_commit" };
       }
     }
 
@@ -384,7 +403,7 @@ export class GitService {
       };
     });
 
-    return { branch, added: totalAdded, removed: totalRemoved, files };
+    return { branch, added: totalAdded, removed: totalRemoved, files, source: "working_tree" };
   }
 
   async getFileDiff(cwd: string, relPath: string, baseCommit?: string | null): Promise<{ path: string; diff: string }> {

@@ -4,7 +4,7 @@ import type { Request, Response } from "express";
 import { APP_VERSION, type CustomMcpServerConfig, type RuntimeMode, type ThinkingLevel, type ThreadStatus } from "@tavcode/shared";
 import type { SessionManager } from "../acp/sessionManager.js";
 import type { DaemonStore } from "../db/store.js";
-import type { GitService } from "../git/service.js";
+import { resolvePersistedDiffCounts, type GitService } from "../git/service.js";
 import type { InstanceManager } from "../instances/manager.js";
 import type { PeerManager } from "../peers/manager.js";
 import type { ProcessTracker } from "../processes/tracker.js";
@@ -691,12 +691,8 @@ export class McpServer {
     }
 
     const effectiveCwd = thread.worktreePath || thread.cwd;
-    const diff = await this.git.getDiffSummary(effectiveCwd, thread.baseCommit).catch(() => ({
-      branch: thread.branch,
-      added: thread.diffAdded,
-      removed: thread.diffRemoved,
-      files: [],
-    }));
+    const diff = await this.git.getDiffSummary(effectiveCwd, thread.baseCommit).catch(() => null);
+    const persistedDiff = resolvePersistedDiffCounts(thread, diff);
     const rawRecent = this.store.getRecentThreadEvents(thread.id, includeTools ? 24 : 80);
     const recentEvents = this.filterReadableEvents(rawRecent, { includeTools, includeThinking })
       .slice(-12)
@@ -723,7 +719,7 @@ export class McpServer {
         status: thread.status,
         cwd: thread.cwd,
         worktreePath: thread.worktreePath,
-        branch: diff.branch ?? thread.branch,
+        branch: diff?.branch ?? thread.branch,
         parentThreadId: thread.parentThreadId,
         providerInstanceName: thread.providerInstanceName,
         providerDriver: thread.providerDriver,
@@ -732,9 +728,9 @@ export class McpServer {
         runtimeMode: thread.runtimeMode,
       },
       diffSummary: {
-        added: diff.added,
-        removed: diff.removed,
-        changedFiles: diff.files.map((f) => ({
+        added: persistedDiff.diffAdded,
+        removed: persistedDiff.diffRemoved,
+        changedFiles: (diff?.files ?? []).map((f) => ({
           path: f.path,
           status: f.status,
           added: f.added,
