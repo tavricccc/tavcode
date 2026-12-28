@@ -1,12 +1,12 @@
 import type { DriverKind } from "@tavcode/shared";
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { confirmAction } from "./confirmAction";
 
 type ProviderDetail =
   | { kind: "account"; title: string; id: string }
   | { kind: "runtime"; title: string; driver: DriverKind };
 
-export function useProviderNavigation() {
+export function useSettingsNavigation() {
   const [detail, setDetail] = useState<ProviderDetail | null>(null);
   const editing = useRef({ dirty: false, busy: false });
 
@@ -20,4 +20,11 @@ export function useProviderNavigation() {
   return { detail, setDetail, editing, leave };
 }
 
-export type ProviderNavigation = ReturnType<typeof useProviderNavigation>;
+export type SettingsNavigation = ReturnType<typeof useSettingsNavigation>;
+
+export function useSettingsEdit({ editing }: SettingsNavigation, dirty: boolean, busy = false) {
+  useLayoutEffect(() => {
+    editing.current = { dirty, busy };
+    return () => { editing.current = { dirty: false, busy: false }; };
+  }, [editing, dirty, busy]);
+}

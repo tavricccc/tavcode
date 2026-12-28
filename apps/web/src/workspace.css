@@ -842,14 +842,14 @@
   flex: 1;
 }
 .cwd.cwd-mobile .cwd-folder-trigger {
-  height: 36px;
+  height: 42px;
   padding: 0 12px !important;
   border-radius: 999px;
   background: var(--muted);
   font-size: 13.5px;
 }
 .cwd.cwd-mobile .cwd-worktree-btn {
-  height: 36px;
+  height: 42px;
   padding: 0 13px;
   border-radius: 999px;
   background: var(--muted);
@@ -2252,6 +2252,7 @@ kbd {
   border-top: 0;
   padding: 10px 14px;
 }
+.bs-sheet .folder-nav button, .bs-sheet .folder-confirm { min-height: 42px; min-width: 42px; }
 .bs-sheet .folder-entry {
   height: 44px;
   font-size: 14.5px;
@@ -2337,7 +2338,8 @@ kbd {
     line-height: 1.25 !important;
   }
   .m-settings-detail .md-select-field .md-select-trigger {
-    min-height: 34px;
+    min-height: 40px;
+    min-width: 0;
     padding: 0 11px;
     font-size: 13px;
     font-weight: 400;
@@ -2362,6 +2364,13 @@ kbd {
     padding: 10px 14px;
     min-height: 44px;
   }
+  .m-settings-detail .general .setting-row:has(.md-select) { flex-wrap: nowrap; }
+  .m-settings-detail .general .setting-row:has(.md-select) > div:last-child { max-width: 52%; }
+  .m-settings-detail .general .setting-row:has(.md-select) > div:first-child { padding-right: 4px; }
+  .m-settings-detail .general .setting-row:has(input) > div:last-child { flex: 1 0 100%; }
+  .m-settings-detail .general .setting-row input { width: 100%; background: var(--canvas); }
+  .m-settings-detail .general > div:empty { display: none; }
+  .m-settings-detail .general h3:not(:first-child) { margin-top: 18px !important; }
   .m-settings-detail .setting-row > div:first-child div:first-child {
     font-size: 13.5px;
     font-weight: 500;

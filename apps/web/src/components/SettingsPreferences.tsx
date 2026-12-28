@@ -1,3 +1,4 @@
+import { type SettingsNavigation, useSettingsEdit } from "./useSettingsNavigation";
 import { previewEnabled } from "../lib/conversationFiles";
 import { Check, RefreshCw, Trash2, Upload } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -6,10 +7,11 @@ import { api } from "../lib/api";
 import { parseImportedTheme } from "../lib/theme";
 import { appActions, useAppStore } from "../store/useAppStore";
 
+import { confirmAction } from "./confirmAction";
 import { RowField, Switch } from "./SettingsControls";
 import { MdSelect } from "./MdSelect";
 
-export const VoiceSection: React.FC = () => {
+export const VoiceSection = ({ navigation }: { navigation: SettingsNavigation }) => {
   const { settings, localEnvironment, peers } = useAppStore();
   const deviceOptions = useMemo(() => {
     const list: Array<{ value: string; label: string }> = [];
@@ -36,15 +38,11 @@ export const VoiceSection: React.FC = () => {
   const [loadingRemote, setLoadingRemote] = useState(false);
 
   useEffect(() => {
-    if (isLocal) {
-      setRemoteSettings(null);
-      return;
-    }
+    setRemoteSettings(null);
+    setLoadingRemote(false);
+    if (isLocal) return;
     const baseUrl = appActions.getPeerBaseUrl(targetEnvId);
-    if (!baseUrl || baseUrl === "offline://device") {
-      setRemoteSettings(null);
-      return;
-    }
+    if (!baseUrl || baseUrl === "offline://device") return;
     let cancelled = false;
     setLoadingRemote(true);
     api
@@ -64,23 +62,22 @@ export const VoiceSection: React.FC = () => {
   }, [isLocal, targetEnvId]);
 
   const activeSettings = isLocal ? settings : (remoteSettings ?? settings);
-  const [baseUrl, setBaseUrl] = useState(activeSettings.voiceBaseUrl);
-  const [model, setModel] = useState(activeSettings.voiceModel);
-  const [prompt, setPrompt] = useState(activeSettings.voicePrompt);
+  const [baseUrl, setBaseUrl] = useState(activeSettings.voiceBaseUrl ?? "");
+  const [model, setModel] = useState(activeSettings.voiceModel ?? "");
+  const [prompt, setPrompt] = useState(activeSettings.voicePrompt ?? "");
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    setBaseUrl(activeSettings.voiceBaseUrl);
-    setModel(activeSettings.voiceModel);
-    setPrompt(activeSettings.voicePrompt);
+    setBaseUrl(activeSettings.voiceBaseUrl ?? "");
+    setModel(activeSettings.voiceModel ?? "");
+    setPrompt(activeSettings.voicePrompt ?? "");
     setApiKeyInput("");
   }, [
     targetEnvId,
     activeSettings.voiceBaseUrl,
     activeSettings.voiceModel,
     activeSettings.voicePrompt,
-    activeSettings.hasVoiceApiKey,
   ]);
 
   const savePatch = async (patch: Partial<AppSettings> & { voiceApiKey?: string | null }) => {
@@ -88,43 +85,52 @@ export const VoiceSection: React.FC = () => {
     try {
       const updated = await appActions.updateSettings(patch, isLocal ? undefined : targetEnvId);
       if (updated && !isLocal) setRemoteSettings(updated);
-      if (updated) appActions.toast("已儲存語音設定", "success");
+      if (updated && patch.voiceApiKey !== undefined) setApiKeyInput("");
     } finally {
       setSaving(false);
     }
   };
 
   const dirtyText =
-    baseUrl.trim() !== activeSettings.voiceBaseUrl ||
-    model.trim() !== activeSettings.voiceModel ||
-    prompt !== activeSettings.voicePrompt ||
+    baseUrl.trim() !== (activeSettings.voiceBaseUrl ?? "") ||
+    model.trim() !== (activeSettings.voiceModel ?? "") ||
+    prompt !== (activeSettings.voicePrompt ?? "") ||
     Boolean(apiKeyInput.trim());
+  useSettingsEdit(navigation, dirtyText, saving);
 
   return (
     <div className="general">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="m-hide-subpage-title">語音輸入（Gemini REST）</h3>
+        <h3 className="m-hide-subpage-title">語音轉錄</h3>
         {deviceOptions.length > 1 && (
           <MdSelect
             ariaLabel="選擇要設定語音的電腦"
             className="md-select-field"
             value={targetEnvId}
             options={deviceOptions}
-            onChange={setTargetEnvId}
+            disabled={saving}
+            onChange={async (id) => {
+              if (id === targetEnvId) return;
+              if (dirtyText && !(await confirmAction("要放棄尚未儲存的語音設定嗎？", "放棄變更"))) return;
+              setTargetEnvId(id);
+            }}
           />
         )}
       </div>
-      <div>
+      {!isLocal && !remoteSettings ? (
+        <div className="md-empty">{loadingRemote ? "讀取中…" : "無法取得這台裝置的語音設定"}</div>
+      ) : <div data-defer-reload={dirtyText || undefined}>
         <RowField
           label="REST URL"
-          description="對話在哪台電腦就會送往該電腦並使用其設定；可填自訂中轉 URL"
+          description="語音由執行對話的電腦送出，可自訂中轉網址"
         >
           <input
+            aria-label="REST URL"
             type="url"
             value={baseUrl}
             disabled={loadingRemote}
             onChange={(e) => setBaseUrl(e.target.value)}
-            placeholder="https://generativelanguage.googleapis.com/v1beta"
+            placeholder="留空使用 Gemini 預設網址"
             className="h-8 w-64 max-w-full rounded-full px-3 text-[12.5px] outline-none"
           />
         </RowField>
@@ -135,6 +141,7 @@ export const VoiceSection: React.FC = () => {
         >
           <div className="flex items-center gap-1.5">
             <input
+              aria-label="Gemini API Key"
               type="password"
               value={apiKeyInput}
               disabled={loadingRemote}
@@ -147,7 +154,9 @@ export const VoiceSection: React.FC = () => {
                 type="button"
                 data-slot="button"
                 disabled={saving}
-                onClick={() => void savePatch({ voiceApiKey: null })}
+                onClick={async () => {
+                  if (await confirmAction("清除這台裝置的 Gemini API Key？", "清除")) await savePatch({ voiceApiKey: null });
+                }}
                 className="md-btn md-btn-sm md-btn-danger"
                 title="清除已儲存的 API Key"
               >
@@ -160,6 +169,7 @@ export const VoiceSection: React.FC = () => {
         <RowField label="模型" description="支援 Gemini 2.5 / 3.x 等所有支援音訊輸入的 REST 模型">
           <input
             type="text"
+            aria-label="語音模型"
             value={model}
             disabled={loadingRemote}
             onChange={(e) => setModel(e.target.value)}
@@ -188,10 +198,10 @@ export const VoiceSection: React.FC = () => {
 
         <div className="setting-row !flex-col !items-stretch gap-2">
           <div>
-            <div>自訂 Prompt</div>
-            <div>轉錄與口語整理指令</div>
+            <div>轉錄指令</div>
           </div>
           <textarea
+            aria-label="轉錄指令"
             rows={3}
             value={prompt}
             disabled={loadingRemote}
@@ -218,7 +228,7 @@ export const VoiceSection: React.FC = () => {
             </button>
           </div>
         </div>
-      </div>
+      </div>}
     </div>
   );
 };
@@ -261,18 +271,19 @@ function DesktopUpdates() {
   </>;
 }
 
-export const GeneralSection: React.FC = () => {
+export const GeneralSection = ({ navigation }: { navigation: SettingsNavigation }) => {
   const [preview, setPreview] = useState(previewEnabled);
   const { settings } = useAppStore();
   const [pull, setPull] = useState(() => localStorage.getItem("autoPull") !== "false");
   const [envName, setEnvName] = useState(settings.environmentName);
+  useSettingsEdit(navigation, envName !== settings.environmentName);
 
   useEffect(() => {
     setEnvName(settings.environmentName);
   }, [settings.environmentName]);
 
   return (
-    <div className="general">
+    <div className="general" data-defer-reload={envName !== settings.environmentName || undefined}>
       <h3>工作環境</h3>
       <div>
         <RowField label="自動拉取" description="新對話首次送出時自動更新目前分支">
@@ -285,6 +296,7 @@ export const GeneralSection: React.FC = () => {
           <div className="flex items-center gap-2">
             <input
               type="text"
+              aria-label="機器名稱"
               value={envName}
               onChange={(e) => setEnvName(e.target.value)}
               className="h-8 w-44 rounded-full px-3 text-[12.5px] outline-none"
@@ -324,7 +336,7 @@ export const GeneralSection: React.FC = () => {
       <div>
         <RowField
           label="快取過期前自動壓縮"
-          description="超過指定分鐘數時自動送出 /compact（含等待背景任務期間），避免快取過期重算"
+          description="閒置達指定時間就送出 /compact，包含等待背景任務的時間"
         >
           <MdSelect
             ariaLabel="快取過期前自動壓縮"
@@ -371,7 +383,7 @@ export const GeneralSection: React.FC = () => {
 
         <RowField
           label="額度重置後自動恢復"
-          description="達額度上限或額度耗盡時自動排程於重置後繼續送出（需有額度重置時間資料）"
+          description="供應商有提供重設時間時，才會自動續送"
         >
           <Switch
             checked={settings.autoResumeEnabled !== false}
@@ -381,7 +393,7 @@ export const GeneralSection: React.FC = () => {
       </div>
 
       <h3>檔案</h3>
-      <div><RowField label="在工作面板預覽檔案" description="關閉後，本機檔案會在檔案總管顯示，遠端檔案會直接下載">
+      <div><RowField label="工作面板檔案預覽" description="關閉後，本機檔案會在檔案總管顯示，遠端檔案會直接下載">
         <Switch checked={preview} onChange={enabled => {
           localStorage.setItem("tavcode.filePreview", enabled ? "on" : "off");
           setPreview(enabled);
@@ -492,7 +504,7 @@ export const AppearanceSection: React.FC = () => {
               className="md-btn md-btn-tonal"
             >
               <Upload className="h-3.5 w-3.5" />
-              匯入 .json / .css
+              匯入主題
             </button>
           </div>
         </div>
@@ -506,14 +518,14 @@ export const AppearanceSection: React.FC = () => {
             return (
               <div
                 key={item.id}
-                onClick={() => appActions.selectTheme(item.id)}
-                className="theme-card flex cursor-pointer items-center justify-between gap-3 rounded-2xl p-3 transition-colors"
+                className="theme-card flex items-center justify-between rounded-2xl transition-colors"
                 style={{
                   background: active ? "var(--accent-surface)" : "var(--muted)",
                   color: active ? "var(--accent-surface-foreground)" : "var(--text)",
                 }}
               >
-                <div className="flex min-w-0 items-center gap-2.5">
+                <button type="button" aria-pressed={active} onClick={() => appActions.selectTheme(item.id)}
+                  className="flex min-w-0 flex-1 items-center gap-2.5 rounded-2xl p-3 text-left">
                   <div
                     className="flex h-7 w-7 shrink-0 overflow-hidden rounded-lg border"
                     style={{ borderColor: "var(--border)" }}
@@ -534,18 +546,17 @@ export const AppearanceSection: React.FC = () => {
                       <span className="truncate">{item.id}</span>
                     </div>
                   </div>
-                </div>
+                  {active && <Check className="ml-auto h-4 w-4" style={{ color: "var(--accent)" }} />}
+                </button>
 
                 <div className="flex shrink-0 items-center gap-1">
-                  {active && <Check className="h-4 w-4" style={{ color: "var(--accent)" }} />}
                   {!item.builtin && (
                     <button
                       type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        appActions.removeTheme(item.id);
+                      onClick={async () => {
+                        if (await confirmAction(`移除主題「${item.theme.name}」？`, "移除")) appActions.removeTheme(item.id);
                       }}
-                      className="rounded-full p-1 opacity-50 hover:opacity-100"
+                      className="mr-1 rounded-full p-3 opacity-60 hover:opacity-100"
                       title="移除本機主題"
                     >
                       <Trash2 className="h-3.5 w-3.5" />

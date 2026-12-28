@@ -1,5 +1,5 @@
 import { ArrowUp, Check, ChevronRight, Folder, FolderOpen, Home, RefreshCw, Server, X } from "lucide-react";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { api, type BrowseDirResponse } from "../lib/api";
 import { useIsMobile } from "../lib/useIsMobile";
 import { usePresence } from "../lib/usePresence";
@@ -42,18 +42,22 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
   const activeDevice = devices.find((d) => d.id === selectedEnvId);
   const activeEnvName = activeDevice ? deviceLabel(activeDevice) : environmentName;
 
+  const request = useRef(0);
   const browse = async (target?: string, envId = selectedEnvId) => {
+    const current = ++request.current;
     setLoading(true);
     setError("");
     try {
       const baseUrl = appActions.getPeerBaseUrl(envId || undefined);
       const res = await api.browseDirectories(target, baseUrl);
+      if (current !== request.current) return;
       setData(res);
       setManualPath(res.dir);
     } catch (err) {
+      if (current !== request.current) return;
       setError(err instanceof Error ? err.message : "無法讀取資料夾");
     } finally {
-      setLoading(false);
+      if (current === request.current) setLoading(false);
     }
   };
 
@@ -64,6 +68,7 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
     setData(null);
     setManualPath(initialDir);
     void browse(initialDir || undefined, nextEnv);
+    return () => { request.current++; };
   }, [open, environmentId]);
 
   useEffect(() => {
@@ -115,6 +120,7 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
         <button
           type="button"
           disabled={!data?.parent || loading}
+          aria-label="上一層資料夾"
           title="上一層資料夾"
           onClick={() => data?.parent && void browse(data.parent)}
         >
@@ -124,6 +130,7 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
           <button
             type="button"
             aria-pressed={data?.dir === homeRoot}
+            aria-label="家目錄"
             title={homeRoot}
             onClick={() => void browse(homeRoot)}
           >
@@ -162,6 +169,9 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
         >
           <input
             type="text"
+            aria-label="工作目錄路徑"
+            enterKeyHint="go"
+            readOnly={loading}
             value={manualPath}
             onChange={(e) => setManualPath(e.target.value)}
             placeholder="輸入路徑後按 Enter 前往"
@@ -196,10 +206,11 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
     </div>
   );
 
+  const pendingPath = manualPath.trim() !== data?.dir || Boolean(error);
   const footerContent = (
     <div className="folder-footer">
       <span className="truncate text-[12px]" style={{ color: "var(--text-muted)" }}>
-        {data?.dir || manualPath || "尚未選擇"}
+        {manualPath.trim() || "尚未選擇"}
       </span>
       {!isMobile && (
         <button type="button" className="folder-cancel" onClick={onClose}>
@@ -209,17 +220,15 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
       <button
         type="button"
         className="folder-confirm"
-        disabled={!(data?.dir || manualPath.trim())}
+        disabled={loading || !manualPath.trim()}
         onClick={() => {
-          const chosen = data?.dir || manualPath.trim();
-          if (chosen) {
-            onSelect(chosen, selectedEnvId || undefined);
-            onClose();
-          }
+          if (pendingPath || !data) return void browse(manualPath.trim());
+          onSelect(data.dir, selectedEnvId || undefined);
+          onClose();
         }}
       >
-        <Check />
-        選擇此資料夾
+        {loading ? <Md3eLoader size={15} /> : pendingPath ? <ChevronRight /> : <Check />}
+        {pendingPath ? "前往" : "選擇此資料夾"}
       </button>
     </div>
   );
@@ -238,7 +247,7 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
             type="button"
             className="bs-close"
             title="重新整理"
-            onClick={() => void browse(data?.dir || manualPath || undefined)}
+            onClick={() => void browse(manualPath.trim() || data?.dir || undefined)}
           >
             {loading ? <Md3eLoader size={15} /> : <RefreshCw />}
           </button>
@@ -287,7 +296,7 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
           <button
             type="button"
             title="重新整理"
-            onClick={() => void browse(data?.dir || manualPath || undefined)}
+            onClick={() => void browse(manualPath.trim() || data?.dir || undefined)}
           >
             {loading ? <Md3eLoader size={14} /> : <RefreshCw />}
           </button>

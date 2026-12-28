@@ -1,4 +1,4 @@
-import { useProviderNavigation } from "./useProviderNavigation";
+import { useSettingsNavigation } from "./useSettingsNavigation";
 import { ArrowLeft, Activity, Bot, Mic, Palette, Search, Server, SlidersHorizontal, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { appActions as act, useAppStore } from "../store/useAppStore";
@@ -16,14 +16,14 @@ const pages = [
     Bot,
     ProvidersSection,
     "代理程式",
-    "模型 登入 隔離 Claude Codex Antigravity ACP 執行環境 更新",
+    "帳號 別名 模型 登入 隔離 Claude Codex Antigravity ACP 執行環境 更新",
   ],
-  ["environments", "裝置與連線", Server, EnvironmentsSection, "連線", "Cloudflare Tunnel 配對 QR"],
+  ["environments", "裝置與連線", Server, EnvironmentsSection, "連線", "Cloudflare Tunnel 配對 QR PWA 連結"],
   ["processes", "處理程序", Activity, ProcessesSection, "維護", "背景 孤兒 PID"],
 ] as const;
 export function SettingsModal({ exiting = false }: { exiting?: boolean }) {
   const { settingsSection } = useAppStore();
-  const navigation = useProviderNavigation();
+  const navigation = useSettingsNavigation();
   const close = () => void navigation.leave(act.closeSettings);
   const select = (id: typeof settingsSection) => void navigation.leave(() => act.setSettingsSection(id));
   const [q, set] = useState("");
@@ -33,6 +33,7 @@ export function SettingsModal({ exiting = false }: { exiting?: boolean }) {
       if (e.defaultPrevented || e.isComposing) return;
       if (e.key === "Escape") {
         e.preventDefault();
+        if (q && document.activeElement === input.current) return set("");
         if (navigation.detail) void navigation.leave();
         else close();
       }
@@ -68,7 +69,7 @@ export function SettingsModal({ exiting = false }: { exiting?: boolean }) {
               value={q}
               onChange={(e) => set(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && items.length) select(items[0][0]);
+                if (e.key === "Enter" && !e.nativeEvent.isComposing && items.length) select(items[0][0]);
               }}
             />
             <kbd>/</kbd>

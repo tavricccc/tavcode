@@ -34,7 +34,7 @@ import { ProviderBadgeIcon } from "./ProviderIcons";
 import { EnvironmentsSection } from "./SettingsEnvironments";
 import { AppearanceSection, GeneralSection, VoiceSection } from "./SettingsPreferences";
 import { ProcessesSection } from "./SettingsProcesses";
-import { useProviderNavigation, type ProviderNavigation } from "./useProviderNavigation";
+import { useSettingsNavigation, type SettingsNavigation } from "./useSettingsNavigation";
 import { ProvidersSection } from "./SettingsProviders";
 import { ProjectMark } from "./Sidebar";
 import { SurfaceDrawer } from "./SurfaceDrawer";
@@ -66,7 +66,7 @@ const SETTINGS_GROUPS: Array<{
   },
 ];
 
-const SETTINGS_COMPONENTS: Record<SettingsPageId, { title: string; Component: React.ComponentType<{ navigation: ProviderNavigation }> }> = {
+const SETTINGS_COMPONENTS: Record<SettingsPageId, { title: string; Component: React.ComponentType<{ navigation: SettingsNavigation }> }> = {
   general: { title: "一般", Component: GeneralSection },
   appearance: { title: "外觀", Component: AppearanceSection },
   voice: { title: "語音輸入", Component: VoiceSection },
@@ -112,23 +112,23 @@ const MobileThreadsHome: React.FC<{ onOpenThread: (t: Thread) => void }> = ({ on
         </div>
       </header>
 
-        <div className="m-search" hidden={!searchOpen}>
-          <Search />
-          <input
-            ref={searchInput}
-            placeholder="搜尋標題、內容、專案或裝置"
-            onKeyDown={(e) => {
-              if (e.key === "Escape" && !e.nativeEvent.isComposing) closeSearch();
-            }}
-            value={filters.query}
-            onChange={(e) => act.setFilters({ query: e.target.value })}
-          />
-          {filters.query && (
-            <button type="button" aria-label="清除搜尋" onClick={() => { act.setFilters({ query: "" }); searchInput.current?.focus(); }}>
-              <X />
-            </button>
-          )}
-        </div>
+      <div className="m-search" hidden={!searchOpen}>
+        <Search />
+        <input
+          ref={searchInput}
+          placeholder="搜尋標題、內容、專案或裝置"
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && !e.nativeEvent.isComposing) closeSearch();
+          }}
+          value={filters.query}
+          onChange={(e) => act.setFilters({ query: e.target.value })}
+        />
+        {filters.query && (
+          <button type="button" aria-label="清除搜尋" onClick={() => { act.setFilters({ query: "" }); searchInput.current?.focus(); }}>
+            <X />
+          </button>
+        )}
+      </div>
 
       <div className="m-filters">
         {showDevice && <MdSelect
@@ -212,14 +212,14 @@ const MobileThreadsHome: React.FC<{ onOpenThread: (t: Thread) => void }> = ({ on
           </button>
         ))}
         {!filteredThreads.length && (
-          <div className="empty">{empty}{hasActiveFilter && <button className="reset-filters" onClick={reset}>清除篩選</button>}</div>
+          <div className="empty">{empty}{hasActiveFilter && <button type="button" className="reset-filters" onClick={reset}>清除篩選</button>}</div>
         )}
       </ThreadScroll>
     </div>
   );
 };
 
-function useEdgeSwipeBack(active: boolean, onBack: () => void) {
+function useEdgeSwipeBack(active: boolean, onBack: () => void, resetOnBack = false) {
   const background = useRef<HTMLDivElement>(null);
   const start = useRef<{ x: number; y: number; time: number; locked: boolean } | null>(null);
 
@@ -228,7 +228,7 @@ function useEdgeSwipeBack(active: boolean, onBack: () => void) {
     start.current = null;
     if (!locked) return;
     panel.style.removeProperty("transition");
-    if (!close) panel.style.setProperty("--slide-x", "0px");
+    if (!close || resetOnBack) panel.style.setProperty("--slide-x", "0px");
     const bg = background.current;
     if (bg) {
       bg.style.removeProperty("transition");
@@ -293,9 +293,9 @@ const MobileSettingsStack: React.FC<{
   const orphanCount = processes.filter((p) => p.status === "orphan").length;
   const [renderedPage, setRenderedPage] = useState<SettingsPageId | null>(page);
   const subpage = usePresence(Boolean(page), 260);
-  const navigation = useProviderNavigation();
-  const back = () => navigation.detail ? void navigation.leave() : onBack();
-  const swipe = useEdgeSwipeBack(Boolean(page) && !subpage.exiting && !navigation.detail, back);
+  const navigation = useSettingsNavigation();
+  const back = () => void navigation.leave(navigation.detail ? undefined : onBack);
+  const swipe = useEdgeSwipeBack(Boolean(page) && !subpage.exiting, back, true);
   useEffect(() => {
     if (!page || (!direct && (settingsOpen || usageOpen))) return;
     const key = (e: KeyboardEvent) => {
@@ -316,7 +316,7 @@ const MobileSettingsStack: React.FC<{
 
   return (
     <div className="m-stack-host">
-      {!direct && <div className="m-page" data-pushed={Boolean(page)} inert={Boolean(page)} ref={swipe.background}>
+      {!direct && <div className="m-page" data-pushed={Boolean(page)} inert={Boolean(page)} ref={navigation.detail ? undefined : swipe.background}>
         <header className="m-top">
           <h1>設定</h1>
         </header>

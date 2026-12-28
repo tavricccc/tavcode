@@ -20,7 +20,7 @@ import { RowField, Switch } from "./SettingsControls";
 import { MdSelect } from "./MdSelect";
 import { Md3eLoader } from "./Md3eLoader";
 
-import type { ProviderNavigation } from "./useProviderNavigation";
+import { type SettingsNavigation, useSettingsEdit } from "./useSettingsNavigation";
 
 interface InstanceDraft {
   id?: string;
@@ -79,7 +79,7 @@ function emptyDraft(configMode: ConfigMode = "isolated"): InstanceDraft {
   };
 }
 
-export function ProvidersSection({ navigation }: { navigation: ProviderNavigation }) {
+export function ProvidersSection({ navigation }: { navigation: SettingsNavigation }) {
   const { instances: localInstances, runtimes: localRuntimes, localEnvironment, peers } = useAppStore();
   const localEnvId = localEnvironment?.id ?? "local";
   const [selectedEnvId, setSelectedEnvId] = useState<string>(localEnvId);
@@ -115,13 +115,13 @@ export function ProvidersSection({ navigation }: { navigation: ProviderNavigatio
 }
 
 function ProviderDevice({ navigation, targetBaseUrl, localInstances, localRuntimes, devicePicker }: {
-  navigation: ProviderNavigation;
+  navigation: SettingsNavigation;
   targetBaseUrl?: string;
   localInstances: ProviderInstance[];
   localRuntimes: AcpRuntimeInfo[];
   devicePicker: React.ReactNode;
 }) {
-  const { detail, setDetail, editing } = navigation;
+  const { detail, setDetail } = navigation;
   const isLocal = !targetBaseUrl;
   const [remoteInstances, setRemoteInstances] = useState<ProviderInstance[]>([]);
   const [remoteRuntimes, setRemoteRuntimes] = useState<AcpRuntimeInfo[]>([]);
@@ -134,6 +134,7 @@ function ProviderDevice({ navigation, targetBaseUrl, localInstances, localRuntim
   const runtime = detail?.kind === "runtime" ? runtimes.find((r) => r.driver === detail.driver) : undefined;
   const [draft, setDraft] = useState(() => emptyDraft());
   const original = useRef(draft);
+  const aliasInput = useRef<HTMLInputElement>(null);
   const [customPath, setCustomPath] = useState("");
   const root = useRef<HTMLDivElement>(null);
   const listScroll = useRef(0);
@@ -150,10 +151,7 @@ function ProviderDevice({ navigation, targetBaseUrl, localInstances, localRuntim
     ? JSON.stringify(original.current) !== JSON.stringify(draft)
     : Boolean(runtime && customPath !== (runtime.customBinaryPath ?? ""));
 
-  useLayoutEffect(() => {
-    editing.current = { dirty, busy: saving };
-    return () => { editing.current = { dirty: false, busy: false }; };
-  }, [editing, dirty, saving]);
+  useSettingsEdit(navigation, dirty, saving);
 
   useLayoutEffect(() => {
     const scroller = root.current?.closest(".m-scroll-body, section");
@@ -217,7 +215,8 @@ function ProviderDevice({ navigation, targetBaseUrl, localInstances, localRuntim
   const handleSave = async () => {
     const name = normalizeInstanceName(draft.name);
     if (!name) {
-      appActions.toast("請輸入別名", "error");
+      aliasInput.current?.focus();
+      appActions.toast("請輸入有效的別名", "error");
       return;
     }
     const envObj: Record<string, string> = {};
@@ -543,9 +542,9 @@ function ProviderDevice({ navigation, targetBaseUrl, localInstances, localRuntim
                   className="md-select-field w-full"
                   value={draft.driver}
                   options={[
-                    { value: "claude", label: "Claude (claude-agent-acp)" },
-                    { value: "codex", label: "Codex (codex-acp)" },
-                    { value: "antigravity", label: "Antigravity (antigravity-acp)" },
+                    { value: "claude", label: "Claude" },
+                    { value: "codex", label: "Codex" },
+                    { value: "antigravity", label: "Antigravity" },
                   ]}
                   onChange={(v) => setDraft((d) => ({ ...d, driver: v as DriverKind }))}
                 />
@@ -558,7 +557,7 @@ function ProviderDevice({ navigation, targetBaseUrl, localInstances, localRuntim
                 type="text"
                 value={draft.displayName}
                 onChange={(e) => setDraft((d) => ({ ...d, displayName: e.target.value }))}
-                placeholder="例如 Shared Claude"
+                placeholder="例如 工作帳號"
                 className="md-input"
               />
             </label>
@@ -567,9 +566,12 @@ function ProviderDevice({ navigation, targetBaseUrl, localInstances, localRuntim
               <span style={{ color: "var(--text-muted)" }}>別名（必填）</span>
               <input
                 type="text"
+                ref={aliasInput}
+                autoCapitalize="none"
+                required
                 value={draft.name}
                 onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))}
-                placeholder="例如 shared, nice, codex-work"
+                placeholder="例如 codex-work"
                 className="md-input"
               />
             </label>
@@ -581,7 +583,7 @@ function ProviderDevice({ navigation, targetBaseUrl, localInstances, localRuntim
                 maxLength={3}
                 value={draft.badge}
                 onChange={(e) => setDraft((d) => ({ ...d, badge: e.target.value.toUpperCase() }))}
-                placeholder="SH / NI"
+                placeholder="例如 CW"
                 className="md-input uppercase"
               />
             </label>
@@ -592,7 +594,7 @@ function ProviderDevice({ navigation, targetBaseUrl, localInstances, localRuntim
                 type="text"
                 value={draft.defaultModel}
                 onChange={(e) => setDraft((d) => ({ ...d, defaultModel: e.target.value }))}
-                placeholder="由服務供應商決定"
+                placeholder="使用預設值"
                 className="md-input"
               />
             </label>
@@ -771,7 +773,7 @@ function ProviderDevice({ navigation, targetBaseUrl, localInstances, localRuntim
           </div>
 
           <div className="provider-actions">
-            {selectedId !== "new" ? (
+            {selectedId !== "new" && showAdvanced ? (
               <button
                 type="button"
                 data-slot="button"
@@ -824,11 +826,11 @@ function ProviderDevice({ navigation, targetBaseUrl, localInstances, localRuntim
             <input className="md-input" value={customPath} onChange={(e) => setCustomPath(e.target.value)}
               placeholder={runtime.binaryPath || "留空使用預設路徑"} />
           </label>
-          <div className="flex justify-end">
-            <button className="md-btn md-btn-tonal" disabled={!dirty} onClick={() => void handleSaveCustomPath(runtime.driver)}>
+          {dirty && <div className="flex justify-end">
+            <button className="md-btn md-btn-tonal" onClick={() => void handleSaveCustomPath(runtime.driver)}>
               套用路徑
             </button>
-          </div>
+          </div>}
         </fieldset>
       )}
     </div>

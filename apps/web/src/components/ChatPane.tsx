@@ -310,7 +310,7 @@ export function ChatPane({
             </button>
           </>
         ) : (
-          <span>新對話</span>
+          isMobile && <span>新對話</span>
         )}
         <i className="grow" />
         {connectionState === "disconnected" && (
@@ -400,7 +400,7 @@ export function ChatPane({
         </div>
       ) : (
         <div className="new-chat">
-          <h1>新對話</h1>
+          {!isMobile && <h1>新對話</h1>}
           {error && <p className="minus mb-2 text-center text-[13px]">{error}</p>}
           <AutoResumeCard
             scopeId="new"

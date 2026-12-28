@@ -13,12 +13,13 @@ export const ProcessesSection: React.FC = () => {
   const [mode, setMode] = useState<ProcessGrouping>("agent");
   const groups = groupProcesses(processes, threads, mode);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [killingAll, setKillingAll] = useState(false);
 
   const orphanCount = processes.filter((p) => p.status === "orphan").length;
 
-  const handleKill = async (id: string, envId: string) => {
-    if (!(await confirmAction("結束這個程序？", "結束"))) return;
+  const handleKill = async (id: string, envId: string, pid: number) => {
+    if (!(await confirmAction(`結束程序 ${pid}？`, "結束"))) return;
     setBusyId(id);
     try {
       const baseUrl = appActions.getPeerBaseUrl(envId);
@@ -50,10 +51,11 @@ export const ProcessesSection: React.FC = () => {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-[13px]" style={{ color: "var(--text-muted)" }}>
-          共 {processes.length} 個處理程序 · {orphanCount} 個孤兒程序
+          {processes.length ? `${processes.length} 個處理程序` : "背景程序"}
+          {orphanCount > 0 && ` · ${orphanCount} 個孤兒程序`}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <div role="group" aria-label="分組方式" className="md-segmented" style={{ background: "var(--muted)" }}>
+          {processes.length > 0 && <div role="group" aria-label="分組方式" className="md-segmented" style={{ background: "var(--muted)" }}>
             {(["agent", "project"] as const).map((value) => (
               <button
                 key={value}
@@ -64,15 +66,19 @@ export const ProcessesSection: React.FC = () => {
                 {value === "agent" ? "依 Agent" : "依專案"}
               </button>
             ))}
-          </div>
+          </div>}
           <button
             type="button"
             data-slot="button"
-            onClick={() => void appActions.refreshProcesses()}
+            disabled={refreshing}
+            onClick={async () => {
+              setRefreshing(true);
+              try { await appActions.refreshProcesses(); } finally { setRefreshing(false); }
+            }}
             className="md-btn md-btn-icon"
             title="重新整理"
           >
-            <RefreshCw className="h-3.5 w-3.5" />
+            {refreshing ? <Md3eLoader size={14} /> : <RefreshCw className="h-3.5 w-3.5" />}
           </button>
           {orphanCount > 0 && (
             <button
@@ -165,8 +171,8 @@ export const ProcessesSection: React.FC = () => {
                       type="button"
                       data-slot="button"
                       disabled={busyId === proc.id}
-                      onClick={() => void handleKill(proc.id, proc.environmentId)}
-                      className="md-btn md-btn-sm md-btn-danger shrink-0"
+                      onClick={() => void handleKill(proc.id, proc.environmentId, proc.pid)}
+                      className="md-btn md-btn-sm md-btn-danger shrink-0 self-end sm:self-center"
                     >
                       {busyId === proc.id && <Md3eLoader size={12} />}
                       結束

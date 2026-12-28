@@ -1093,6 +1093,7 @@
   gap: 2px;
 }
 .folder-entry {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1245,7 +1246,7 @@
 .general h3:not(:first-child) {
   margin-top: 34px;
 }
-.general > div {
+.general > div:not(.md-empty) {
   display: grid;
   gap: 3px;
   padding: 0;
@@ -1262,6 +1263,24 @@
   border-radius: 7px;
   min-height: 64px;
 }
+.connections { overflow-wrap: anywhere; }
+.connections .connection-options {
+  font-size: 13px;
+  padding-block: 0;
+}
+.connection-options > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 50px;
+  cursor: pointer;
+  font-weight: 500;
+  list-style: none;
+}
+.connection-options > summary > svg { margin-left: auto; color: var(--text-muted); }
+.connection-options[open] > summary > svg { transform: rotate(90deg); }
+.connections .connection-options[open] { padding-bottom: 16px; }
+.connection-options > :not(summary) + * { margin-top: 10px; }
 .setting-row > div { max-width: 100%; }
 .setting-row :is(input, .md-select) { max-width: 100%; }
 .setting-row:has([role=switch]) > div:first-child { flex: 1; }
