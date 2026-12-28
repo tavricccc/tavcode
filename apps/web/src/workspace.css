@@ -976,7 +976,8 @@
 }
 .compose .composer-editor {
   white-space: pre-wrap;
-  word-break: break-word;
+  overflow-wrap: anywhere;
+  overflow-x: hidden;
   overflow-y: auto;
   max-height: 220px;
 }
@@ -1500,10 +1501,10 @@ kbd {
   .new-chat {
     width: calc(100% - 26px);
   }
-  .controls:has(.send-mode) {
+  .compose:not(:has(.mobile-entry)) .controls:has(.send-mode) {
     flex-wrap: wrap;
   }
-  .controls:has(.send-mode) > div:last-child {
+  .compose:not(:has(.mobile-entry)) .controls:has(.send-mode) > div:last-child {
     margin-left: auto;
     max-width: 100%;
   }
@@ -3169,32 +3170,25 @@ kbd {
 @media (max-width: 899px) {
   .desk .compose-zone { padding-block: 8px calc(8px + var(--safe-bottom)); }
   .desk .compose:has(.mobile-entry) { min-height: 0; border-radius: 24px; }
-  .mobile-entry {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    align-items: end;
-    padding: 5px 6px;
-    gap: 3px;
-  }
-  .mobile-entry .controls { display: contents; }
-  .mobile-entry .controls > div:first-child { display: contents; }
-  .mobile-entry .controls > div:first-child > button { grid-area: 1 / 1; }
-  .mobile-entry .controls > div:last-child { grid-area: 1 / 3; gap: 1px; }
-  .mobile-input { grid-area: 1 / 2; padding: 6px 0; }
-  .desk .mobile-input textarea,
-  .desk .mobile-input .composer-editor { font-size: 16px; line-height: 24px; padding: 0; max-height: 140px; }
+  .mobile-entry { min-width: 0; padding: 10px 7px 6px; }
+  .mobile-input { padding: 0 8px 5px; }
+  .desk .mobile-input .composer-editor { font-size: 16px; line-height: 24px; padding: 0; }
+  .mobile-entry .controls { justify-content: flex-start; flex-wrap: wrap; padding: 0; gap: 2px; }
+  .mobile-entry .controls > div { display: contents; }
+  .mobile-entry .picker { order: 1; }
   .mobile-entry .trigger .truncate { display: none; }
-  .mobile-entry .controls .trigger { padding: 0 5px; gap: 3px; }
+  .mobile-entry .controls .trigger { padding: 0 6px; gap: 3px; }
+  .mobile-entry .send-mode { order: 2; padding: 2px; }
+  .mobile-entry .controls .send-mode button { padding: 0; }
+  .mobile-entry [data-chat-composer-actions] > :not(.picker) { order: 3; }
+  .mobile-entry .controls::after { content: ""; order: 2; flex: 1; }
+  .mobile-entry .controls button { min-width: 36px; }
   .desk .mobile-entry .controls .send { width: 36px; height: 36px; }
-  .mobile-entry .controls > div:first-child > button, .mobile-entry .voice-btn { min-width: 40px; }
-  .mobile-entry .controls > div:last-child { max-width: none; }
-  .mobile-entry:has(.send-mode) .mobile-input { grid-area: 1 / 1 / 2 / -1; padding-inline: 10px 54px; }
-  .mobile-entry:has(.send-mode) .controls > div:first-child > button { grid-area: 2 / 1; }
-  .mobile-entry .send-mode { grid-area: 2 / 2; justify-self: start; }
-  .mobile-entry .send-mode button { font-size: 12px; padding-inline: 8px; white-space: nowrap; }
-  .mobile-entry:has(.send-mode) .controls > div:last-child { display: contents; }
-  .mobile-entry:has(.send-mode) .picker { grid-area: 1 / 3 / 2 / -1; justify-self: end; }
-  .mobile-entry:has(.send-mode) { grid-template-columns: auto minmax(0, 1fr) auto auto auto; }
-  .mobile-entry:has(.send-mode) .controls > div:last-child > :not(.picker) { grid-row: 2; }
-  .mobile-entry:has(.voice-rec-group) .picker { display: none; }
+  .mobile-entry .voice-btn.is-recording { padding: 0; }
+  .mobile-entry .voice-rec-group { gap: 2px; }
+  @container (width < 320px) {
+    .mobile-entry .controls { gap: 0; }
+    .mobile-entry .controls .trigger { padding: 0 3px; }
+    .mobile-entry .controls button { min-width: 32px; }
+  }
 }

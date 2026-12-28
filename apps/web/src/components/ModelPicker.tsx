@@ -134,7 +134,9 @@ export function ModelPicker({
   if (!providers.length && !current && targetBaseUrl !== "offline://device") {
     return (
       <div className="picker">
-        <button type="button" className="trigger" onClick={manageProviders}>設定供應商</button>
+        <button type="button" className="trigger" title="設定供應商" aria-label="設定供應商" onClick={manageProviders}>
+          {isMobile ? <Settings /> : "設定供應商"}
+        </button>
       </div>
     );
   }
@@ -169,7 +171,7 @@ export function ModelPicker({
           setOpen(!open);
         }}
       >
-        {current && <ProviderBadgeIcon driver={current.driver} badge={current.badge} />}
+        {current ? <ProviderBadgeIcon driver={current.driver} badge={current.badge} /> : isMobile && <Settings />}
         <span className="truncate">
           {selected?.label || (model && model !== "default" ? model : current?.displayName || "選擇模型")}{" "}
           {selected?.thinkingLevels?.length ? thinkingLabel(thinkingLevel) : ""}

@@ -18,7 +18,7 @@ import {
   uploadingImage,
 } from "../lib/composerDom";
 import type { RuntimeMode, ThinkingLevel } from "@tavcode/shared";
-import { ArrowUp, Clock3, Mic, Paperclip, Square, X } from "lucide-react";
+import { ArrowUp, Clock3, CornerUpRight, ListPlus, Mic, Paperclip, Square, X } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { matchCommands, slashCommands, type SlashCommand } from "../lib/slashCommands";
 import { appActions, autoResumeEnabled, getQuotaExhaustedResetAt, useAppStore } from "../store/useAppStore";
@@ -178,7 +178,7 @@ export const Composer: React.FC<ComposerProps> = ({
   hideModelPicker = false,
   disabled = false,
 }) => {
-  const mobile = useIsMobile() && !compact;
+  const mobile = useIsMobile();
   const { threads, eventsByThread, newThreadCwd, draftEnvironment, localEnvironment, usage, composerSeed, autoResumeOverride } = useAppStore();
   const targetEnvId = environmentId || draftEnvironment || localEnvironment?.id;
   const quotaResetAt = useMemo(
@@ -941,16 +941,20 @@ export const Composer: React.FC<ComposerProps> = ({
                     <button
                       type="button"
                       aria-pressed={sendMode === "steer"}
+                      aria-label="即時引導"
+                      title="即時引導"
                       onClick={() => setSendMode("steer")}
                     >
-                      即時引導
+                      {mobile ? <CornerUpRight /> : "即時引導"}
                     </button>
                     <button
                       type="button"
                       aria-pressed={sendMode === "queue"}
+                      aria-label="排隊"
+                      title="排隊"
                       onClick={() => setSendMode("queue")}
                     >
-                      排隊
+                      {mobile ? <ListPlus /> : "排隊"}
                     </button>
                   </div>
                 )}
@@ -1001,7 +1005,7 @@ export const Composer: React.FC<ComposerProps> = ({
                       onClick={() => stopRecording(false)}
                     >
                       <span className="voice-rec-dot" aria-hidden="true" />
-                      <span className="voice-rec-time">
+                      <span className={mobile ? "sr-only" : "voice-rec-time"}>
                         {Math.floor(voiceSeconds / 60)}:{String(voiceSeconds % 60).padStart(2, "0")}
                       </span>
                     </button>
