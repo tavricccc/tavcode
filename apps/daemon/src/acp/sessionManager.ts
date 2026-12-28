@@ -1,3 +1,4 @@
+import { SessionForms } from "./sessionForms.js";
 import { KeyedQueue } from "../util/keyedQueue.js";
 import { identifyProject, pullIfClean, serializeStart } from "../git/project.js";
 import bashScript from "../bashScript.cjs";
@@ -17,6 +18,7 @@ import {
 } from "./limitDetect.js";
 import type {
   ApprovalDecisionInput,
+  FormReply,
   AutoResumeItem,
   CreateThreadInput,
   ProviderUsageSnapshot,
@@ -96,6 +98,7 @@ interface ActiveSession extends SessionStart {
   runtimeMode: Thread["runtimeMode"];
   pendingId?: string;
   assistantBuffer: string;
+  forms: SessionForms;
   pendingPermissions: Map<string, PendingPermission>;
   firstPromptSent: boolean;
   options: ReturnType<typeof sessionOptions>;
@@ -470,7 +473,8 @@ export class SessionManager {
     return thread;
   }
 
-  private cancelRequests(threadId: string, session?: ActiveSession) {
+  private cancelRequests(threadId: string, session?: ActiveSession, keepAsyncForms = false) {
+    session?.forms.cancel(keepAsyncForms);
     if (session) {
       for (const { requestId, rpcId } of session.pendingPermissions.values()) {
         if (session.client.isRunning) session.client.respondPermission(rpcId, { outcome: "cancelled" });
@@ -494,6 +498,10 @@ export class SessionManager {
     if (this.store.getThread(threadId)?.status !== "needs_approval") return;
     const thread = this.store.updateThread(threadId, { status: active?.running ? "running" : "idle" });
     if (thread) this.events.onThreadUpsert?.(thread);
+  }
+
+  answerForm(threadId: string, reply: FormReply) {
+    return this.sessions.get(threadId)?.forms.answer(reply) ?? false;
   }
 
   approve(threadId: string, decision: ApprovalDecisionInput): boolean {
@@ -656,7 +664,7 @@ export class SessionManager {
       });
 
       if (session.cancelled) return;
-      this.cancelRequests(threadId, session);
+      this.cancelRequests(threadId, session, true);
       this.finishPending(session, result?.stopReason === "cancelled" ? "cancelled" : "started");
       // Prompt usage can sum multiple model calls within one turn.
       this.applyContextUsage(threadId, result);
@@ -830,6 +838,7 @@ export class SessionManager {
       runtimeMode: thread.runtimeMode,
       queue: start.queue,
       assistantBuffer: "",
+      forms: new SessionForms(client, () => session.sessionId, (kind, payload) => this.emitEvent(thread.id, kind, payload)),
       pendingPermissions: new Map(),
       firstPromptSent: false,
       options: sessionOptions({}),

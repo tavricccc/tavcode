@@ -146,6 +146,8 @@ export type ThreadEventKind =
   | "tool_update"
   | "approval_request"
   | "approval_resolved"
+  | "form_request"
+  | "form_resolved"
   | "secret_request"
   | "secret_resolved"
   | "status_change"
@@ -299,4 +301,16 @@ export interface SecretSubmissionInput {
   requestId: string;
   value?: string;
   cancelled?: boolean;
+}
+
+export interface FormField {
+  id: string;
+  title: string;
+  required: boolean;
+  options: { value: string; label: string; description?: string }[];
+}
+export interface FormReply {
+  requestId: string;
+  action: "accept" | "cancel";
+  content?: Record<string, string>;
 }

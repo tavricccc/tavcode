@@ -108,6 +108,7 @@ export class AcpClient extends EventEmitter {
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
+        ...(this.listenerCount("form_request") ? { elicitation: { form: {} } } : {}),
       },
       clientInfo: {
         name: "tavcode-daemon",
@@ -169,6 +170,10 @@ export class AcpClient extends EventEmitter {
 
   sessionCancel(sessionId: string): void {
     this.notify("session/cancel", { sessionId });
+  }
+
+  respondForm(id: number | string, result: { action: "accept" | "cancel"; content?: Record<string, string> }) {
+    this.writeJson({ jsonrpc: "2.0", id, result });
   }
 
   respondPermission(rpcId: number | string, outcome: Record<string, unknown>): void {
@@ -285,6 +290,9 @@ export class AcpClient extends EventEmitter {
 
     // Server -> Client notification
     if (!hasId && hasMethod) {
+      if (msg.method === "$/cancel_request") {
+        this.emit("form_cancel", (msg.params as { requestId?: unknown })?.requestId);
+      }
       if (msg.method === "session/update") {
         this.emit("update", (msg.params as Record<string, unknown>) ?? {});
       }
@@ -295,7 +303,9 @@ export class AcpClient extends EventEmitter {
     if (hasId && hasMethod) {
       const rpcId = msg.id as number | string;
       const params = (msg.params as Record<string, unknown>) ?? {};
-      if (msg.method === "session/request_permission") {
+      if (msg.method === "elicitation/create") {
+        if (!this.emit("form_request", rpcId, params)) this.respondForm(rpcId, { action: "cancel" });
+      } else if (msg.method === "session/request_permission") {
         const requestId = `perm_${rpcId}_${Date.now().toString(36)}`;
         if (!this.emit("permission_request", { requestId, rpcId, params } satisfies AcpPermissionRequest)) {
           this.respondPermission(rpcId, { outcome: "cancelled" });

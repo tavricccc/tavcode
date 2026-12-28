@@ -566,6 +566,14 @@ export class DaemonServer {
       res.json(thread);
     });
 
+    this.app.post("/api/threads/:id/form", (req, res) => {
+      if (!this.sessions.answerForm(String(req.params.id), req.body)) {
+        res.status(409).json({ error: "表單已失效或回答格式不符" });
+        return;
+      }
+      res.json({ ok: true });
+    });
+
     this.app.post("/api/threads/:id/approve", (req, res) => {
       const ok = this.sessions.approve(String(req.params.id), req.body as ApprovalDecisionInput);
       if (!ok) {

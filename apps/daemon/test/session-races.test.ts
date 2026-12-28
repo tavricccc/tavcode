@@ -35,12 +35,20 @@ const runtime = {
   args: ["-e", `
     const send = msg => console.log(JSON.stringify({ jsonrpc: "2.0", ...msg }));
     const reply = (id, result) => send({ id, result });
-    let pending;
+    let pending, forms;
     require("node:readline").createInterface({input:process.stdin}).on("line", line => {
       const { id, method, params, result } = JSON.parse(line);
+      if (method === "initialize") forms = params.clientCapabilities.elicitation?.form;
       if (method === "session/new") return reply(id, {sessionId:"s"});
       if (method === "session/prompt") {
         const text = params.prompt[0].text.split("\\n").pop();
+        if (text === "question" && forms) {
+          send({id:"form1",method:"elicitation/create",params:{sessionId:"s",mode:"form",
+            _meta:{codex:{delivery:"async"}},requestedSchema:{type:"object",properties:{
+              q:{type:"string",title:"Proceed?",oneOf:[{const:"yes"},{const:"no"}]}
+            }}}});
+          return reply(id,{stopReason:"end_turn"});
+        }
         if (text === "approve") {
           pending = id;
           for (const n of [20,21]) send({id:n, method:"session/request_permission",
@@ -53,6 +61,8 @@ const runtime = {
         return reply(id, {stopReason:"end_turn"});
       }
       if (!method && result) {
+        if (id === "form1" && result.action === "accept" && result.content.q === "yes")
+          send({method:"session/update",params:{sessionId:"s",update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"confirmed"}}}});
         if (id === 21) reply(pending, {stopReason:"end_turn"});
         return;
       }
@@ -184,4 +194,18 @@ test("a stale device cannot silently switch the provider or elevate access by se
   }), /模型或權限已變更/);
   assert.equal(events().length, before);
   assert.deepEqual(daemon.store.getThread(id), thread);
+});
+
+test("native async form survives prompt completion and replies once on the original RPC", async t => {
+  const { daemon, sessions, id, events, status } = await fixture(t);
+  daemon.runtimes.resolveExecutable = async () => runtime;
+  await sessions.sendMessage(id, { content: "question" });
+  await until(() => status() === "idle" && events().some(e => e.kind === "form_request"));
+  const requestId = String(events().find(e => e.kind === "form_request")!.payload.requestId);
+  const reply = { requestId, action: "accept" as const, content: { q: "yes" } };
+  assert.equal(sessions.answerForm(id, { ...reply, content: { q: "invalid" } }), false);
+  assert.equal(sessions.answerForm(id, reply), true);
+  assert.equal(sessions.answerForm(id, reply), false);
+  await until(() => events().some(e => e.payload.text === "confirmed"));
+  assert.equal(events().filter(e => e.kind === "form_resolved").length, 1);
 });
