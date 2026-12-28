@@ -67,7 +67,7 @@ const ThreadRow = memo(function ThreadRow({
     {!!t.totalSubagents && (mobile ? <span className="m-stat"><Bot />{t.totalSubagents}</span> : <><Bot />{t.totalSubagents}</>)}
     {!!t.diffAdded && <em className="plus">+{formatCompactCount(t.diffAdded)}</em>}
     {!!t.diffRemoved && <em className="minus">−{formatCompactCount(t.diffRemoved)}</em>}
-    <ProviderBadgeIcon driver={t.providerDriver} badge={t.providerBadge} size={mobile ? 15 : 14} />
+    <ProviderBadgeIcon environmentId={t.environmentId} driver={t.providerDriver} badge={t.providerBadge} size={mobile ? 15 : 14} />
   </>;
   if (mobile) return (
     <button type="button" className="m-thread-row" data-active={active} onClick={select}>

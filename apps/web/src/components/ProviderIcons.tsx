@@ -2,7 +2,7 @@ import type { DriverKind } from "@tavcode/shared";
 import antigravity from "../marks/antigravity-color.svg";
 import claude from "../marks/claude-color.svg";
 import codex from "../marks/openai.svg";
-import { useAppStore } from "../store/useAppStore";
+import { useProviderInstances } from "../store/useAppStore";
 
 type Props = { driver: DriverKind; size?: number; className?: string; badge?: string };
 export function DriverIcon({ driver, size = 16, className = "" }: Props) {
@@ -17,8 +17,12 @@ export function DriverIcon({ driver, size = 16, className = "" }: Props) {
   );
 }
 /** The badge tells accounts of one provider apart, so a provider with a single account has none. */
-export function ProviderBadgeIcon({ badge, ...props }: Props) {
-  const accounts = useAppStore().instances.filter((i) => i.driver === props.driver).length;
+export function ProviderBadgeIcon({ badge, environmentId, ...props }: Props & { environmentId?: string }) {
+  const instances = useProviderInstances(environmentId);
+  let accounts = 0;
+  for (const instance of instances) {
+    if (instance.driver === props.driver && ++accounts > 1) break;
+  }
   return (
     <span className="provider">
       <DriverIcon {...props} />

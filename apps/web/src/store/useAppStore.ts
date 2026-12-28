@@ -1815,6 +1815,14 @@ export function useAppStore(): StoreState {
   return useSyncExternalStore(subscribeAll, () => state);
 }
 
+export function useProviderInstances(environmentId?: string) {
+  return useSyncExternalStore(subscribeAll, () =>
+    environmentId && environmentId !== state.localEnvironment?.id
+      ? state.instancesByEnv[environmentId] ?? state.instances
+      : state.instances,
+  );
+}
+
 export function useAutoResumeEnabled(environmentId: string) {
   return useSyncExternalStore(subscribeAll, () => autoResumeEnabled(environmentId));
 }
