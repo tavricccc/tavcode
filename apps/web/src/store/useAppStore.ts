@@ -1,3 +1,4 @@
+import { exhaustedResetAt, failureNotice } from "@tavcode/shared";
 import { fileName, type ConversationFile } from "../lib/conversationFiles";
 import { cacheHistory, cachedHistory, type HistoryPage } from "../lib/recentHistory";
 import { mergeThreadSnapshot, readThreadHistory } from "../lib/threadSnapshot";
@@ -500,7 +501,7 @@ function handleWsMessage(msg: WsServerMessage, sourceEnvId?: string) {
             t.status === "needs_approval"
               ? "等待核准"
               : t.status === "error"
-                ? "執行失敗"
+                ? failureNotice(t.autoResume)
                 : t.status === "idle" &&
                     previous.status === "running" &&
                     !state.settings.onlyNotifyWhenNeedsYou
@@ -1810,18 +1811,7 @@ export function getQuotaExhaustedResetAt(providerInstanceId?: string, environmen
       u.providerInstanceId === providerInstanceId &&
       (!targetEnvId || u.environmentId === targetEnvId),
   );
-  if (!snap?.available) return undefined;
-  let latest = Date.now();
-  let resetAt: string | undefined;
-  for (const window of snap.windows) {
-    if (window.usedPercent < 99.5 || !window.resetsAt) continue;
-    const ms = Date.parse(window.resetsAt);
-    if (ms > latest) {
-      latest = ms;
-      resetAt = window.resetsAt;
-    }
-  }
-  return resetAt;
+  return exhaustedResetAt(snap);
 }
 
 export function useAppStore(): StoreState {

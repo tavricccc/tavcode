@@ -191,7 +191,7 @@ export class DaemonServer {
         onThreadEvent: (event) => this.broadcastThreadEvent(event),
       },
     );
-    this.sessions.setUsageRefresh(() => this.usage.refreshAll());
+    this.sessions.setUsageRefresh(id => this.usage.refreshInstance(id));
     this.mcp = new McpServer(
       this.store,
       this.instances,

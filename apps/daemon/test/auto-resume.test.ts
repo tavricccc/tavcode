@@ -67,7 +67,7 @@ test("resolveResumeAt aligns to next minute, detects recovered quota, and return
       available: true,
       windows: [
         { kind: "session", label: "5h", usedPercent: 100, resetsAt: "2026-12-28T01:30:12.000Z" },
-        { kind: "weekly", label: "Weekly", usedPercent: 40, resetsAt: "2026-12-30T00:00:00.000Z" },
+        { kind: "weekly", label: "Weekly", usedPercent: 97, resetsAt: "2026-12-30T00:00:00.000Z" },
       ],
       checkedAt: new Date(NOW).toISOString(),
     },
@@ -78,6 +78,12 @@ test("resolveResumeAt aligns to next minute, detects recovered quota, and return
   assert.equal(fromUsage, "2026-12-28T01:31:00.000Z");
   assert.equal(isQuotaExhaustedInUsage(exhaustedSnapshots, "inst_codex", NOW), true);
   assert.equal(hasRecoveredQuota(exhaustedSnapshots, "inst_codex"), false);
+
+  assert.equal(resolveResumeAtFromUsage([{ ...exhaustedSnapshots[0], available: false }], "inst_codex", NOW), null);
+  assert.equal(resolveResumeAtFromUsage([{
+    ...exhaustedSnapshots[0],
+    windows: exhaustedSnapshots[0].windows.map(w => ({ ...w, usedPercent: 100 })),
+  }], "inst_codex", NOW), "2026-12-30T00:01:00.000Z");
 
   // Parsed reset time also rounds to next minute once
   assert.equal(
@@ -100,7 +106,7 @@ test("resolveResumeAt aligns to next minute, detects recovered quota, and return
   // When no usage snapshot exists for the instance, return null instead of guessing
   assert.equal(resolveResumeAt(null, [], "inst_unknown", NOW), null);
 
-  // Healthy quota windows (< 95%) must NOT fabricate a reset schedule
+  // Healthy quota windows must NOT fabricate a reset schedule
   assert.equal(resolveResumeAtFromUsage(recoveredSnapshots, "inst_codex", NOW), null);
 });
 
@@ -124,6 +130,8 @@ test("detectRateLimitFromError inspects structured ACP JSON-RPC error metadata a
   // Standard JSON-RPC protocol errors (-32601 Method Not Found, -32602 Invalid Params) must never trigger rate limits
   const invalidParams = new AcpRpcError(-32602, "Invalid params: rate_limit_exceeded field missing");
   assert.equal(detectRateLimitFromError(invalidParams, "claude", NOW).isLimitReached, false);
+  assert.equal(detectRateLimitFromError(invalidParams, "claude", NOW, true).isLimitReached, false);
+  assert.equal(detectRateLimitFromError(new Error("Invalid API key"), "codex", NOW, true).isLimitReached, false);
 
   const methodNotFound = new AcpRpcError(-32601, "Method not found");
   assert.equal(detectRateLimitFromError(methodNotFound, "claude", NOW).isLimitReached, false);

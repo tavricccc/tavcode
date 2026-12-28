@@ -1,3 +1,4 @@
+import { failureNotice } from "@tavcode/shared";
 import * as push from "web-push";
 import type { DaemonStore } from "./db/store.js";
 import type { Thread } from "@tavcode/shared";
@@ -54,7 +55,7 @@ export class WebNotifications {
     this.states.set(t.id, t.status);
     if (previous === t.status) return;
     if (t.status === "needs_approval") this.send(t.id, "等待核准");
-    if (t.status === "error") this.send(t.id, "執行失敗");
+    if (t.status === "error") this.send(t.id, failureNotice(t.autoResume));
     if (t.status === "idle" && previous === "running" && !this.store.getAppSettings().onlyNotifyWhenNeedsYou)
       this.send(t.id, "已完成");
   }

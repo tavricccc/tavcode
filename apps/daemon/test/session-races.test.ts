@@ -55,6 +55,12 @@ const runtime = {
             params:{sessionId:"s", options:[{optionId:"once",kind:"allow_once"}]}});
           return;
         }
+        if (text === "no-reset") return send({id,error:{code:-32000,message:"HTTP 429"}});
+        if (text === "partial") {
+          send({method:"session/update",params:{sessionId:"s",
+            update:{sessionUpdate:"tool_call",title:"working",toolCallId:"tool-1",status:"completed"}}});
+          return send({id,error:{code:-32000,message:"HTTP 429",data:{status:429,retryAfter:3600}}});
+        }
         if (text === "fail") return send({id,error:{code:-32000,message:"fixture error"}});
         send({method:"session/update",params:{ sessionId:"s",
           update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}}});
@@ -168,6 +174,62 @@ test("a retry retains messages added during the failed attempt and respects its 
   } as import("@tavcode/shared").ProviderUsageSnapshot]);
   assert.equal(status(), "error");
   assert.equal(daemon.store.getThread(id)?.autoResume?.retryCount, 1);
+});
+
+test("a stopped conversation reappears on enqueue and cannot send with another provider", async t => {
+  const { sessions, id, daemon, status } = await fixture(t);
+  await sessions.stopSession(id);
+  daemon.store.updateThread(id, { settled: true });
+  const resumeAt = new Date(Date.now() + 3600_000).toISOString();
+  const queued = sessions.queueAutoResume(id, { content: "pending", resumeAt })!;
+  assert.equal(queued.settled, false);
+  assert.equal(queued.autoResume?.reason, "quota_exhausted");
+  assert.equal(status(), "stopped");
+  const appended = sessions.queueAutoResume(id, { content: "later", resumeAt: new Date(Date.now() + 60000).toISOString() })!;
+  assert.equal(appended.autoResume?.resumeAt, queued.autoResume?.resumeAt);
+  daemon.store.updateThread(id, { providerInstanceId: "different" });
+  await assert.rejects(sessions.triggerAutoResumeNow(id), /供應商/);
+  assert.deepEqual(await sessions.runDueAutoResumes(Date.now() + 7200_000), []);
+  assert.equal(daemon.store.getThread(id)?.autoResume?.items.length, 2);
+  assert.equal(sessions.cancelAutoResume(id)?.status, "stopped");
+});
+
+test("an interrupted scheduled turn continues after the new reset without replaying completed tool work", async t => {
+  const { sessions, id, daemon, status } = await fixture(t);
+  daemon.runtimes.resolveExecutable = async () => runtime;
+  const start = Date.now();
+  sessions.queueAutoResume(id, { content: "partial", resumeAt: new Date(start + 60_000).toISOString() });
+  await sessions.runDueAutoResumes(start + 130_000);
+  await until(() => status() === "error");
+  const retry = daemon.store.getThread(id)!.autoResume!;
+  assert.equal(retry.reason, "limit_reached");
+  assert.equal(retry.retryCount, 1);
+  assert.ok(Date.parse(retry.resumeAt) >= start + 3600_000);
+  assert.deepEqual(retry.items.map(item => item.content), ["請繼續未完成的工作"]);
+});
+
+test("a 429 without a deadline uses a targeted refresh unless the user stopped meanwhile", async t => {
+  const { sessions, id, daemon, status } = await fixture(t);
+  daemon.runtimes.resolveExecutable = async () => runtime;
+  const snap = {
+    available: true, providerInstanceId: "inst_claude_shared",
+    windows: [{ usedPercent: 100, resetsAt: new Date(Date.now() + 3600_000).toISOString() }],
+  } as import("@tavcode/shared").ProviderUsageSnapshot;
+  const gate = Promise.withResolvers<typeof snap>();
+  const probes: string[] = [];
+  sessions.setUsageRefresh(provider => { probes.push(provider); return gate.promise; });
+  await sessions.sendMessage(id, { content: "no-reset" });
+  await until(() => status() === "error");
+  await sessions.stopSession(id);
+  gate.resolve(snap);
+  await delay(0);
+  assert.equal(daemon.store.getThread(id)?.autoResume, null);
+  await sessions.sendMessage(id, { content: "no-reset" });
+  await until(() => Boolean(daemon.store.getThread(id)?.autoResume));
+  assert.deepEqual(probes, [snap.providerInstanceId, snap.providerInstanceId]);
+  const ar = daemon.store.getThread(id)!.autoResume!;
+  assert.equal(ar.reason, "limit_reached");
+  assert.equal(ar.items[0].content, "no-reset");
 });
 
 test("a disabled schedule stays editable and only one device can withdraw an item", async t => {

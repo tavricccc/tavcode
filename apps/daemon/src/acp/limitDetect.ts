@@ -1,4 +1,4 @@
-import type { DriverKind, ProviderUsageSnapshot } from "@tavcode/shared";
+import { exhaustedResetAt, type DriverKind, type ProviderUsageSnapshot } from "@tavcode/shared";
 import { AcpRpcError } from "./client.js";
 
 export interface RateLimitDetection {
@@ -206,6 +206,7 @@ export function detectRateLimitFromError(
   err: unknown,
   driver?: DriverKind,
   nowMs = Date.now(),
+  quotaExhausted = false,
 ): RateLimitDetection {
   const message = err instanceof Error ? err.message : String(err ?? "");
   if (err instanceof AcpRpcError) {
@@ -216,7 +217,9 @@ export function detectRateLimitFromError(
     const structured = inspectStructuredErrorData(err.data, message, nowMs);
     if (structured) return structured;
   }
-  return detectRateLimit(message, driver, nowMs);
+  const hit = detectRateLimit(message, driver, nowMs);
+  if (hit.isLimitReached || !quotaExhausted || EXCLUDE_PATTERNS.some(re => re.test(message))) return hit;
+  return { isLimitReached: true, resumeAt: null, detail: "" };
 }
 
 export function resolveResumeAtFromUsage(
@@ -225,19 +228,8 @@ export function resolveResumeAtFromUsage(
   nowMs = Date.now(),
 ): string | null {
   const snap = snapshots.find((s) => s.providerInstanceId === providerInstanceId);
-  if (!snap || !snap.windows.length) return null;
-
-  const futureWindows = snap.windows
-    .map((w) => ({ w, ms: w.resetsAt ? Date.parse(w.resetsAt) : NaN }))
-    .filter((x) => Number.isFinite(x.ms) && x.ms > nowMs);
-  if (!futureWindows.length) return null;
-
-  // Only schedule from windows that are actually exhausted (>= 95% used);
-  // never fabricate a reset schedule from healthy quota windows.
-  const exhausted = futureWindows.filter((x) => x.w.usedPercent >= 95);
-  if (!exhausted.length) return null;
-  exhausted.sort((a, b) => b.ms - a.ms);
-  return roundToNextMinute(exhausted[0].ms);
+  const reset = exhaustedResetAt(snap, nowMs);
+  return reset ? roundToNextMinute(Date.parse(reset)) : null;
 }
 
 /** Returns true when usage snapshot is valid and every window has recovered quota (< 98% used). */
@@ -257,10 +249,7 @@ export function isQuotaExhaustedInUsage(
   nowMs = Date.now(),
 ): boolean {
   const snap = snapshots.find((s) => s.providerInstanceId === providerInstanceId);
-  if (!snap || !snap.available || !snap.windows.length) return false;
-  return snap.windows.some(
-    (w) => w.usedPercent >= 99.5 && Boolean(w.resetsAt) && Date.parse(w.resetsAt!) > nowMs,
-  );
+  return Boolean(exhaustedResetAt(snap, nowMs));
 }
 
 export function resolveResumeAt(

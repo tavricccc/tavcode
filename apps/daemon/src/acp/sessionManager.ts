@@ -257,7 +257,7 @@ export class SessionManager {
   >();
   private readonly mcpTokens = new Map<string, string>(); // token -> threadId
   private mcpEndpointUrl = "http://127.0.0.1:4380/mcp";
-  private usageRefresh?: () => Promise<ProviderUsageSnapshot[]>;
+  private usageRefresh?: (id: string) => Promise<ProviderUsageSnapshot | null>;
 
   constructor(
     private readonly store: DaemonStore,
@@ -273,7 +273,7 @@ export class SessionManager {
     this.mcpEndpointUrl = url;
   }
 
-  setUsageRefresh(fn: () => Promise<ProviderUsageSnapshot[]>): void {
+  setUsageRefresh(fn: (id: string) => Promise<ProviderUsageSnapshot | null>): void {
     this.usageRefresh = fn;
   }
 
@@ -910,27 +910,31 @@ export class SessionManager {
       const queuedExtras = (start ?? session)?.queue.splice(0) ?? [];
       if (session) this.finishPending(session, "cancelled");
       const message = err instanceof Error ? err.message : String(err);
-      const hadOutput = Boolean(session?.assistantBuffer.trim());
+      const hadOutput = Boolean(session?.assistantBuffer.trim() || session?.turnTools.size);
       if (session) {
         this.finishTurnPersistence(session);
         session.running = false;
       }
-      const latestBeforeError = this.store.getThread(threadId);
-      const limitHit = detectRateLimitFromError(err, latestBeforeError?.providerDriver);
       const snapshots = this.store.listUsageSnapshots();
-      const quotaExhausted = latestBeforeError
-        ? isQuotaExhaustedInUsage(snapshots, latestBeforeError.providerInstanceId)
-        : false;
-      const isRateLimit = limitHit.isLimitReached || quotaExhausted;
-      this.markThreadError(threadId, message, {
+      const now = Date.now();
+      const limitHit = detectRateLimitFromError(err, thread.providerDriver, now,
+        isQuotaExhaustedInUsage(snapshots, thread.providerInstanceId, now));
+      const isRateLimit = limitHit.isLimitReached;
+      const resetAt = isRateLimit ? resolveResumeAt(limitHit.resumeAt, snapshots, thread.providerInstanceId, now) : null;
+      const latest = this.markThreadError(threadId, message, {
         reason: isRateLimit ? "rate_limit" : undefined,
         errorCode: err instanceof AcpRpcError ? err.code : undefined,
       });
-      const latest = this.store.getThread(threadId);
+      // Publish only the final state so clients don't flash an error or notify
+      // failure before a known quota schedule is visible.
+      let scheduled: Thread | null = null;
       const attempt = this.pendingAutoAttempts.get(threadId);
       if (attempt) {
         this.pendingAutoAttempts.delete(threadId);
-        this.scheduleAutoResumeRetry(threadId, attempt, message.slice(0, 160), queuedExtras);
+        if (isRateLimit && hadOutput) {
+          attempt.items = [{ id: `ar_${crypto.randomBytes(5).toString("hex")}`, content: "請繼續未完成的工作", createdAt: new Date().toISOString() }];
+        }
+        scheduled = this.scheduleAutoResumeRetry(threadId, attempt, message.slice(0, 160), queuedExtras, resetAt);
       } else if (latest && isRateLimit) {
         const retryItems: Array<{ content: string; attachments?: SendMessageInput["attachments"] }> = [];
         if (hadOutput) {
@@ -943,13 +947,14 @@ export class SessionManager {
         for (const q of queuedExtras) {
           retryItems.push({ content: q.content, attachments: q.attachments });
         }
-        this.scheduleAutoResumeFromLimit(
+        scheduled = this.scheduleAutoResumeFromLimit(
           threadId,
-          limitHit.resumeAt,
+          resetAt,
           limitHit.detail || "已達使用額度上限",
           retryItems,
         );
       }
+      if (latest && !scheduled) this.events.onThreadUpsert?.(latest);
       if (latest?.parentThreadId && !session?.parentNotified) {
         if (session) session.parentNotified = true;
         const durationMs = session?.turnStartedAt ? Math.max(0, Date.now() - session.turnStartedAt) : undefined;
@@ -1569,14 +1574,13 @@ export class SessionManager {
     threadId: string,
     message: string,
     meta?: { reason?: string; errorCode?: number },
-  ): void {
+  ): Thread | null {
     this.emitEvent(threadId, "error", {
       message,
       ...(meta?.reason ? { reason: meta.reason } : {}),
       ...(meta?.errorCode !== undefined ? { errorCode: meta.errorCode } : {}),
     });
-    const updated = this.store.updateThread(threadId, { status: "error", unread: true });
-    if (updated) this.events.onThreadUpsert?.(updated);
+    return this.store.updateThread(threadId, { status: "error", unread: true });
   }
 
   private refreshParentAfterChildChange(parentId: string): Thread | null {
@@ -1793,6 +1797,7 @@ export class SessionManager {
     attempt: { retryCount: number; items: AutoResumeItem[]; detail?: string },
     detail?: string,
     queued: SendMessageInput[] = [],
+    resetAt?: string | null,
   ): Thread | null {
     if (this.store.getAppSettings().autoResumeEnabled === false) return null;
     const thread = this.store.getThread(threadId);
@@ -1802,11 +1807,11 @@ export class SessionManager {
       this.emitEvent(threadId, "system_notice", {
         message: `自動恢復已重試 ${MAX_AUTO_RESUME_RETRIES} 次仍失敗，已停止重試`,
       });
-      return thread;
+      return null;
     }
     const nowMs = Date.now();
     const existing = thread.autoResume;
-    const resumeAt = new Date(Math.max(nowMs + AUTO_RESUME_RETRY_DELAY_MS,
+    const resumeAt = new Date(Math.max(nowMs + AUTO_RESUME_RETRY_DELAY_MS, resetAt ? Date.parse(resetAt) : 0,
       existing ? Date.parse(existing.resumeAt) || 0 : 0)).toISOString();
     const nowIso = new Date(nowMs).toISOString();
     const autoResume: ThreadAutoResume = {
@@ -1831,7 +1836,7 @@ export class SessionManager {
       createdAt: nowIso,
       updatedAt: nowIso,
     };
-    const updated = this.store.updateThread(threadId, { autoResume });
+    const updated = this.store.updateThread(threadId, { autoResume, settled: false });
     if (updated) this.events.onThreadUpsert?.(updated);
     this.emitEvent(threadId, "system_notice", {
       message: `自動恢復失敗，已排定第 ${nextRetry}/${MAX_AUTO_RESUME_RETRIES} 次重試`,
@@ -1842,19 +1847,27 @@ export class SessionManager {
 
   private scheduleAutoResumeFromLimit(
     threadId: string,
-    parsedResumeAt: string | null,
+    resumeAt: string | null,
     detail: string,
     items: Array<{ content: string; attachments?: SendMessageInput["attachments"] }>,
   ): Thread | null {
     if (this.store.getAppSettings().autoResumeEnabled === false) return null;
     const thread = this.store.getThread(threadId);
     if (!thread) return null;
-    const snapshots = this.store.listUsageSnapshots();
-    const resumeAt = resolveResumeAt(parsedResumeAt, snapshots, thread.providerInstanceId);
     if (!resumeAt) {
-      if (this.usageRefresh) {
-        void this.usageRefresh().catch(() => {});
-      }
+      // Some adapters return only 429. A later probe must never resurrect a
+      // cancelled schedule or replay a turn superseded while it was in flight.
+      const seq = this.store.getLatestEventSeq(threadId);
+      void this.usageRefresh?.(thread.providerInstanceId).then(snapshot => {
+        if (!snapshot) return;
+        const reset = resolveResumeAtFromUsage([snapshot], thread.providerInstanceId);
+        if (!reset) return;
+        const current = this.store.getThread(threadId);
+        if (!current || current.status !== "error" || current.providerInstanceId !== thread.providerInstanceId ||
+            current.autoResume?.updatedAt !== thread.autoResume?.updatedAt ||
+            this.store.getLatestEventSeq(threadId) !== seq) return;
+        this.scheduleAutoResumeFromLimit(threadId, reset, detail, items);
+      }).catch(error => console.warn("查詢額度重置時間失敗", error));
       return null;
     }
     const now = new Date().toISOString();
@@ -1863,7 +1876,7 @@ export class SessionManager {
       this.emitEvent(threadId, "system_notice", { message: "已保留原供應商的排程，本次訊息未加入排程" });
       return null;
     }
-    const nextItems: AutoResumeItem[] = [...(existing?.items ?? [])];
+    const nextItems: AutoResumeItem[] = [];
     for (const item of items) {
       const content = item.content.trim();
       if (!content && !item.attachments?.length) continue;
@@ -1883,20 +1896,17 @@ export class SessionManager {
       reason: "limit_reached",
       detail,
       providerInstanceId: thread.providerInstanceId,
-      items: nextItems,
+      items: [...nextItems, ...(existing?.items ?? [])],
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     };
-    const updated = this.store.updateThread(threadId, { autoResume });
+    const updated = this.store.updateThread(threadId, { autoResume, settled: false });
     if (updated) this.events.onThreadUpsert?.(updated);
     this.emitEvent(threadId, "system_notice", {
       message: `已達額度上限，已排程於重置後自動繼續`,
       resumeAt,
       detail,
     });
-    if (this.usageRefresh) {
-      void this.usageRefresh().catch(() => {});
-    }
     return updated;
   }
 
@@ -1916,16 +1926,13 @@ export class SessionManager {
     if (!content && !input.attachments?.length) {
       throw new Error("請輸入要排程送出的訊息內容");
     }
-    const snapshots = this.store.listUsageSnapshots();
     const existing = thread.autoResume;
     if (existing && existing.providerInstanceId !== thread.providerInstanceId) {
       throw new Error("排程屬於其他供應商，請先切回原供應商或取消排程");
     }
-    const resumeAt = input.resumeAt
-      ? resolveResumeAt(input.resumeAt, snapshots, thread.providerInstanceId)
-      : existing?.resumeAt && Date.parse(existing.resumeAt) > Date.now()
-        ? existing.resumeAt
-        : resolveResumeAt(null, snapshots, thread.providerInstanceId);
+    // Appending must not round a stored deadline again or shorten a retry delay.
+    const resumeAt = existing?.resumeAt ??
+      resolveResumeAt(input.resumeAt, this.store.listUsageSnapshots(), thread.providerInstanceId);
     if (!resumeAt) {
       throw new Error("目前無額度重置時間資料，無法排程自動恢復");
     }
@@ -1947,7 +1954,7 @@ export class SessionManager {
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     };
-    const updated = this.store.updateThread(threadId, { autoResume });
+    const updated = this.store.updateThread(threadId, { autoResume, settled: false });
     if (updated) this.events.onThreadUpsert?.(updated);
     return updated;
   }
@@ -1983,8 +1990,11 @@ export class SessionManager {
     const thread = this.store.getThread(threadId);
     if (!thread?.autoResume || thread.autoResume.updatedAt !== expected) return thread;
     const ar = thread.autoResume;
+    if (thread.providerInstanceId !== ar.providerInstanceId) {
+      if (opts.isAuto) return thread;
+      throw new Error("排程屬於其他供應商，請先切回原供應商或取消排程");
+    }
     if (opts.isAuto && (thread.status === "running" || thread.status === "needs_approval" ||
-        thread.providerInstanceId !== ar.providerInstanceId ||
         (ar.reason !== "manual" && this.store.getAppSettings().autoResumeEnabled === false))) {
       return thread;
     }
