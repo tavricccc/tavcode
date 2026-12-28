@@ -2,9 +2,11 @@ import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { usePresence } from "./lib/usePresence";
 import { entry, selectEntry } from "./lib/connections";
+import { resolveTheme } from "./lib/theme";
 import { appActions as act, useAppStore } from "./store/useAppStore";
 import { Sidebar } from "./components/Sidebar";
 import { ChatPane } from "./components/ChatPane";
+import { GridBackdrop } from "./components/GridBackdrop";
 import { SurfaceDrawer } from "./components/SurfaceDrawer";
 import { MobileShell } from "./components/MobileShell";
 import { SettingsModal } from "./components/SettingsModal";
@@ -32,7 +34,7 @@ function Splitter({ left = false }: { left?: boolean }) {
   );
 }
 export function App() {
-  const { surfaceOpen, surfaceExpanded, toasts, settingsOpen, usageOpen, needsPairing } = useAppStore();
+  const { surfaceOpen, surfaceExpanded, toasts, settingsOpen, usageOpen, needsPairing, themes, activeThemeId } = useAppStore();
   const [pairHost, setPairHost] = useState(() => entry()),
     [pairCode, setPairCode] = useState(""),
     [pairBusy, setPairBusy] = useState(false),
@@ -143,7 +145,7 @@ export function App() {
             value={pairHost}
             onChange={(e) => setPairHost(e.target.value)}
             placeholder="主機網址（例如 https://pc.example.com）"
-            className="h-10 w-full rounded-full px-4 text-center text-[13.5px]"
+            className="h-10 w-full rounded-(--pill) px-4 text-center text-[13.5px]"
             style={{ background: "var(--canvas)", color: "var(--text)" }}
           />
           <input
@@ -151,7 +153,7 @@ export function App() {
             value={pairCode}
             onChange={(e) => setPairCode(e.target.value.toUpperCase())}
             placeholder="輸入配對碼"
-            className="h-10 w-full rounded-full px-4 text-center text-[15px] tracking-widest tabular-nums"
+            className="h-10 w-full rounded-(--pill) px-4 text-center text-[15px] tracking-widest tabular-nums"
             style={{ background: "var(--canvas)", color: "var(--text)" }}
           />
           {pairError && <p className="minus text-center text-[12px]">{pairError}</p>}
@@ -184,6 +186,7 @@ export function App() {
             <Splitter left />
           </div>
           <main inert={settingsOpen || usageOpen}>
+            {resolveTheme(themes, activeThemeId).theme.backdrop === "grid" && <GridBackdrop />}
             <ChatPane onOpenMobileSidebar={desktopSideVisible ? undefined : toggleDesktopSidebar} />
           </main>
           <div

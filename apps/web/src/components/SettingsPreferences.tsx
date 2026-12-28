@@ -131,7 +131,7 @@ export const VoiceSection = ({ navigation }: { navigation: SettingsNavigation })
             disabled={loadingRemote}
             onChange={(e) => setBaseUrl(e.target.value)}
             placeholder="留空使用 Gemini 預設網址"
-            className="h-8 w-64 max-w-full rounded-full px-3 text-[12.5px] outline-none"
+            className="h-8 w-64 max-w-full rounded-(--pill) px-3 text-[12.5px] outline-none"
           />
         </RowField>
 
@@ -147,7 +147,7 @@ export const VoiceSection = ({ navigation }: { navigation: SettingsNavigation })
               disabled={loadingRemote}
               onChange={(e) => setApiKeyInput(e.target.value)}
               placeholder={activeSettings.hasVoiceApiKey ? "••••••••••••" : "AIza..."}
-              className="h-8 w-44 max-w-full rounded-full px-3 text-[12.5px] outline-none"
+              className="h-8 w-44 max-w-full rounded-(--pill) px-3 text-[12.5px] outline-none"
             />
             {activeSettings.hasVoiceApiKey && (
               <button
@@ -174,7 +174,7 @@ export const VoiceSection = ({ navigation }: { navigation: SettingsNavigation })
             disabled={loadingRemote}
             onChange={(e) => setModel(e.target.value)}
             placeholder="gemini-2.5-flash"
-            className="h-8 w-52 max-w-full rounded-full px-3 text-[12.5px] outline-none"
+            className="h-8 w-52 max-w-full rounded-(--pill) px-3 text-[12.5px] outline-none"
           />
         </RowField>
 
@@ -368,15 +368,15 @@ export const GeneralSection = ({ navigation }: { navigation: SettingsNavigation 
               aria-label="機器名稱"
               value={envName}
               onChange={(e) => setEnvName(e.target.value)}
-              className="h-8 w-44 rounded-full px-3 text-[12.5px] outline-none"
+              className="h-8 w-44 rounded-(--pill) px-3 text-[12.5px] outline-none"
             />
             {envName.trim() && envName !== settings.environmentName && (
               <button
                 type="button"
                 data-slot="button"
                 onClick={() => void appActions.updateSettings({ environmentName: envName.trim() })}
-                className="h-8 rounded-full px-3 text-[12px] font-medium text-white"
-                style={{ background: "var(--accent)" }}
+                className="h-8 rounded-(--pill) px-3 text-[12px] font-medium"
+                style={{ background: "var(--accent)", color: "var(--accent-foreground)" }}
               >
                 儲存
               </button>
@@ -583,7 +583,8 @@ export const GeneralSection = ({ navigation }: { navigation: SettingsNavigation 
 };
 
 export const AppearanceSection: React.FC = () => {
-  const { settings, themes, activeThemeId } = useAppStore();
+  const { settings, themes, activeThemeId, resolvedAppearance } = useAppStore();
+  const activeTheme = themes.find((t) => t.id === activeThemeId || t.palettes?.some((p) => p.id === activeThemeId));
   const fileRef = useRef<HTMLInputElement>(null);
 
   const handleImport = async (file: File) => {
@@ -653,10 +654,14 @@ export const AppearanceSection: React.FC = () => {
 
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {themes.map((item) => {
-            const active = item.id === activeThemeId;
-            const lightAccent = item.theme.colors.accent || item.theme.accent || "#2563EB";
-            const lightCanvas = item.theme.colors.canvas || item.theme.canvas || "#FFFFFF";
-            const darkCanvas = item.theme.variants?.dark?.canvas || "#0E0E11";
+            const active = item === activeTheme;
+            const palette = active ? item.palettes?.find((p) => p.id === activeThemeId)?.theme : undefined;
+            const { colors, variants, accent, canvas } = palette ?? item.theme;
+            const lightAccent = colors.accent || accent || "#2563EB";
+            const halves = [
+              [colors.canvas || canvas || "#FFFFFF", lightAccent],
+              [variants?.dark?.canvas || "#0E0E11", variants?.dark?.accent || lightAccent],
+            ];
             return (
               <div
                 key={item.id}
@@ -669,26 +674,17 @@ export const AppearanceSection: React.FC = () => {
                 <button type="button" aria-pressed={active} onClick={() => appActions.selectTheme(item.id)}
                   className="flex min-w-0 flex-1 items-center gap-2.5 rounded-2xl p-3 text-left">
                   <div
-                    className="flex h-7 w-7 shrink-0 overflow-hidden rounded-lg border"
+                    className="flex h-7 w-12 shrink-0 overflow-hidden rounded-lg border"
                     style={{ borderColor: "var(--border)" }}
                   >
-                    <span className="h-full w-1/2" style={{ background: lightCanvas }} />
-                    <span className="h-full w-1/2" style={{ background: darkCanvas }} />
+                    {halves.map(([background, dot], i) => (
+                      <span key={i} className="grid h-full w-1/2 place-items-center" style={{ background }}>
+                        <span className="h-2 w-2 rounded-full" style={{ background: dot }} />
+                      </span>
+                    ))}
                   </div>
-                  <div className="min-w-0">
-                    <div className="truncate text-[13px] font-medium">{item.theme.name}</div>
-                    <div
-                      className="flex items-center gap-1.5 text-[11px]"
-                      style={{ color: "var(--text-muted)" }}
-                    >
-                      <span
-                        className="inline-block h-2 w-2 rounded-full"
-                        style={{ background: lightAccent }}
-                      />
-                      <span className="truncate">{item.id}</span>
-                    </div>
-                  </div>
-                  {active && <Check className="ml-auto h-4 w-4" style={{ color: "var(--accent)" }} />}
+                  <span className="min-w-0 truncate text-[13px] font-medium">{item.theme.name}</span>
+                  {active && <Check className="ml-auto h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />}
                 </button>
 
                 <div className="flex shrink-0 items-center gap-1">
@@ -698,7 +694,7 @@ export const AppearanceSection: React.FC = () => {
                       onClick={async () => {
                         if (await confirmAction(`移除主題「${item.theme.name}」？`, "移除")) appActions.removeTheme(item.id);
                       }}
-                      className="mr-1 rounded-full p-3 opacity-60 hover:opacity-100"
+                      className="mr-1 rounded-(--pill) p-3 opacity-60 hover:opacity-100"
                       title="移除本機主題"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -710,6 +706,28 @@ export const AppearanceSection: React.FC = () => {
           })}
         </div>
       </section>
+
+      {activeTheme?.palettes && (
+        <div>
+          <RowField label="配色">
+            <div className="palette-swatches">
+              {activeTheme.palettes.map(({ id, name, theme }) => (
+                <button
+                  key={id}
+                  type="button"
+                  title={name}
+                  aria-label={name}
+                  aria-pressed={id === activeThemeId}
+                  onClick={() => appActions.selectTheme(id)}
+                  style={{
+                    "--swatch": (resolvedAppearance === "dark" && theme.variants?.dark?.accent) || theme.colors.accent,
+                  } as React.CSSProperties}
+                />
+              ))}
+            </div>
+          </RowField>
+        </div>
+      )}
     </div>
   );
 };

@@ -850,7 +850,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   <button
                     type="button"
                     onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
-                    className="rounded-full p-1 hover:bg-black/10 dark:hover:bg-white/10"
+                    className="rounded-(--pill) p-1 hover:bg-black/10 dark:hover:bg-white/10"
                     aria-label="移除附件"
                   >
                     <X className="h-3 w-3" />
@@ -928,7 +928,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   type="button"
                   data-slot="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+                  className="flex h-7 w-7 items-center justify-center rounded-(--pill) hover:bg-black/5 dark:hover:bg-white/10"
                   style={{ color: "var(--text-muted)" }}
                   title="附加檔案或圖片"
                   aria-label="附加檔案或圖片"

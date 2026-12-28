@@ -24,10 +24,10 @@ import { api, getWsUrl } from "../lib/api";
 import { DaemonSocket, type WsConnectionState } from "../lib/daemonSocket";
 import {
   applyTheme,
-  BUILTIN_DEFAULT_THEME,
   loadLocalThemes,
   mergeThemeLists,
   removeLocalTheme,
+  resolveTheme,
   saveLocalTheme,
   type StoredTheme,
 } from "../lib/theme";
@@ -205,7 +205,7 @@ const initialLocalThemes = loadLocalThemes();
 const initialThemeId = loadSavedThemeId();
 const initialAppearance = loadSavedAppearance();
 const initialThemes = mergeThemeLists([], initialLocalThemes);
-const initialTheme = initialThemes.find((t) => t.id === initialThemeId)?.theme ?? BUILTIN_DEFAULT_THEME.theme;
+const initialTheme = resolveTheme(initialThemes, initialThemeId).theme;
 
 let state: StoreState = {
   initialized: false,
@@ -610,7 +610,7 @@ function ensureDraftSelection(instances: ProviderInstance[]) {
 }
 
 function applyActiveTheme(themeId: string, appearance: "light" | "dark" | "system") {
-  const match = state.themes.find((t) => t.id === themeId) ?? BUILTIN_DEFAULT_THEME;
+  const match = resolveTheme(state.themes, themeId);
   const resolved = applyTheme(match.theme, appearance);
   try {
     localStorage.setItem(THEME_KEY, match.id);

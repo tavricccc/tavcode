@@ -1,9 +1,29 @@
 import type { ThemeJsonV1 } from "@tavcode/shared";
+import { BUILTIN_DEFAULT_THEME, BUILTIN_THEMES } from "./builtinThemes.ts";
+
+export interface ThemePalette {
+  /** Selectable theme id, e.g. "default/blue". */
+  id: string;
+  name: string;
+  theme: ThemeJsonV1;
+}
 
 export interface StoredTheme {
   id: string;
   theme: ThemeJsonV1;
   builtin?: boolean;
+  /** Colour choices for the same theme. The first one is the theme itself. */
+  palettes?: ThemePalette[];
+}
+
+/** Finds a theme or one of its palettes, falling back to the default theme. */
+export function resolveTheme(themes: StoredTheme[], id: string): { id: string; theme: ThemeJsonV1 } {
+  for (const item of themes) {
+    if (item.id === id) return item;
+    const palette = item.palettes?.find((p) => p.id === id);
+    if (palette) return palette;
+  }
+  return BUILTIN_DEFAULT_THEME;
 }
 
 const STYLE_TAG_ID = "tavcode-theme-css";
@@ -49,101 +69,6 @@ const TOKEN_MAP: Record<string, string[]> = {
   terminalForeground: ["--terminal-foreground"],
   terminalCursor: ["--terminal-cursor"],
   terminalSelection: ["--terminal-selection"],
-};
-
-export const BUILTIN_DEFAULT_THEME: StoredTheme = {
-  id: "default",
-  builtin: true,
-  theme: {
-    version: 1,
-    name: "預設主題",
-    appearance: "light",
-    canvas: "#FFFFFF",
-    accent: "#6750A4",
-    colors: {
-      canvas: "#FFFFFF",
-      chrome: "#EEECF2",
-      toolbar: "#FFFFFF",
-      sidebar: "#F1F1F5",
-      sidebarForeground: "#393642",
-      sidebarMutedForeground: "#615D6B",
-      sidebarControlSurface: "#E9E7EE",
-      sidebarRowHover: "#EAE8EF",
-      sidebarRowActive: "#E3DCF2",
-      sidebarRowSelected: "#E3DCF2",
-      sidebarBorder: "#E2E8F0",
-      surface: "#FFFFFF",
-      surfaceRaised: "#FFFFFF",
-      surfaceOverlay: "#F5F4F8",
-      text: "#222126",
-      textMuted: "#605C68",
-      placeholder: "#615D6B",
-      secondary: "#E9E7EE",
-      secondaryForeground: "#393642",
-      muted: "#F5F4F8",
-      mutedForeground: "#605C68",
-      border: "#E8E6EE",
-      input: "#D4D1DB",
-      focus: "#6750A4",
-      accent: "#6750A4",
-      accentForeground: "#FFFFFF",
-      accentSurface: "#E3DCF2",
-      accentSurfaceForeground: "#302440",
-      messageSurface: "#EEECF2",
-      messageForeground: "#222126",
-      codeBackground: "#EDEBF1",
-      codeForeground: "#36343C",
-      error: "#DC2626",
-      warning: "#D97706",
-      terminalBackground: "#F7F9FC",
-      terminalForeground: "#36343C",
-      terminalCursor: "#6750A4",
-      terminalSelection: "#C9DAF8",
-    },
-    variants: {
-      dark: {
-        canvas: "#19181E",
-        chrome: "#19181E",
-        toolbar: "#19181E",
-        sidebar: "#141319",
-        sidebarForeground: "#E4E4E7",
-        sidebarMutedForeground: "#ADAAB8",
-        sidebarControlSurface: "#15151A",
-        sidebarRowHover: "#17171C",
-        sidebarRowActive: "#3B3250",
-        sidebarRowSelected: "#3B3250",
-        sidebarBorder: "#1E1E24",
-        surface: "#121216",
-        surfaceRaised: "#17171C",
-        surfaceOverlay: "#26242F",
-        text: "#ECECEF",
-        textMuted: "#ADAAB8",
-        placeholder: "#6E6E78",
-        secondary: "#1C1C23",
-        secondaryForeground: "#E4E4E7",
-        muted: "#222129",
-        mutedForeground: "#ADAAB8",
-        border: "#22222A",
-        input: "#272730",
-        focus: "#B49AEF",
-        accent: "#B49AEF",
-        accentForeground: "#211831",
-        accentSurface: "#3C3256",
-        accentSurfaceForeground: "#E9DFFF",
-        messageSurface: "#282532",
-        messageForeground: "#ECECEF",
-        codeBackground: "#0A0A0D",
-        codeForeground: "#D4D4DA",
-        error: "#F87171",
-        warning: "#FBBF24",
-        terminalBackground: "#09090B",
-        terminalForeground: "#D4D4DA",
-        terminalCursor: "#B49AEF",
-        terminalSelection: "#1F3357",
-      },
-    },
-    css: "",
-  },
 };
 
 export function resolveAppearance(mode: "light" | "dark" | "system"): "light" | "dark" {
@@ -264,6 +189,7 @@ export function parseImportedTheme(filename: string, raw: string): { id: string;
     colors: parsed.colors,
     variants: parsed.variants,
     css: typeof parsed.css === "string" ? parsed.css : "",
+    backdrop: parsed.backdrop === "grid" ? "grid" : undefined,
   };
   return { id: slugifyThemeId(parsed.name), theme };
 }
@@ -302,7 +228,7 @@ export function removeLocalTheme(id: string): StoredTheme[] {
 
 export function mergeThemeLists(remoteThemes: StoredTheme[], localThemes: StoredTheme[]): StoredTheme[] {
   const map = new Map<string, StoredTheme>();
-  map.set(BUILTIN_DEFAULT_THEME.id, BUILTIN_DEFAULT_THEME);
+  for (const t of BUILTIN_THEMES) map.set(t.id, t);
   for (const t of remoteThemes) {
     if (t?.id && t?.theme) map.set(t.id, t);
   }

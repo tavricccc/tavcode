@@ -57,14 +57,18 @@
   --terminal-cursor: #2563eb;
   --terminal-selection: #c9daf8;
 
-  /* Compatibility radius vars used by T3 themes */
-  --radius: 12px;
-  --radius-sm: 8px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
-  --radius-xl: 18px;
-  --radius-2xl: 24px;
-  --control-radius: 999px;
+  /* Themes tune corners with --round (scales every radius) and --pill (fully round controls).
+     The --radius-* names stay compatible with T3 themes. */
+  --round: 1;
+  --pill: 999px;
+  --radius: calc(12px * var(--round));
+  --radius-sm: calc(8px * var(--round));
+  --radius-md: calc(10px * var(--round));
+  --radius-lg: calc(14px * var(--round));
+  --radius-xl: calc(18px * var(--round));
+  --radius-2xl: calc(24px * var(--round));
+  --radius-3xl: calc(24px * var(--round));
+  --control-radius: var(--pill);
 
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-top: env(safe-area-inset-top, 0px);
@@ -156,7 +160,7 @@ body,
 }
 ::-webkit-scrollbar-thumb {
   background: rgba(15, 23, 42, 0.14);
-  border-radius: 999px;
+  border-radius: var(--pill);
   border: 2px solid transparent;
   background-clip: content-box;
 }
@@ -284,7 +288,7 @@ body,
   margin: 0.8em 0;
   padding: 0.25em 0.95em;
   color: var(--text-muted);
-  border-radius: 0 8px 8px 0;
+  border-radius: 0 calc(8px * var(--round)) calc(8px * var(--round)) 0;
 }
 .chat-markdown a {
   color: var(--accent);
@@ -336,7 +340,7 @@ body,
   background: var(--code-background);
   color: var(--code-foreground);
   border: 1px solid var(--border);
-  border-radius: 16px;
+  border-radius: calc(16px * var(--round));
   overflow: hidden;
   font-family: var(--font-mono);
   font-size: 12.5px;
@@ -381,7 +385,7 @@ body,
   place-items: center;
   width: calc(var(--loader-size, 24px) * 1.55);
   height: calc(var(--loader-size, 24px) * 1.55);
-  border-radius: 999px;
+  border-radius: var(--pill);
   background: var(--accent-surface);
   color: var(--accent-surface-foreground);
   flex: none;
@@ -463,7 +467,7 @@ body,
   font-size: 0.85em;
   line-height: 1.2;
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: var(--pill);
   background: var(--accent-surface);
   color: var(--accent-surface-foreground);
   border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
@@ -486,7 +490,7 @@ body,
   position: relative;
   z-index: 2;
   background: var(--message-surface);
-  border-radius: 31px;
+  border-radius: calc(31px * var(--round));
 }
 [data-chat-composer-form] {
   position: relative;
@@ -508,7 +512,7 @@ body,
   width: 34px;
   height: 20px;
   flex-shrink: 0;
-  border-radius: 999px;
+  border-radius: var(--pill);
   background: var(--input);
   cursor: pointer;
   border: 1px solid transparent;
@@ -522,13 +526,14 @@ body,
   display: block;
   width: 14px;
   height: 14px;
-  border-radius: 999px;
+  border-radius: calc(var(--pill) - 3px);
   background: #ffffff;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
   transition: translate 0.3s linear(0, 0.075, 0.249, 0.458, 0.659, 0.827, 0.952, 1.034, 1.078, 1.094, 1.091, 1.076, 1.056, 1.037, 1.02, 1.007, 0.998, 0.993, 0.991, 0.991, 0.992, 0.994, 1), scale 0.24s ease;
   translate: 0 0;
 }
 [data-slot="switch"][data-checked="true"] > span {
+  background: var(--accent-foreground);
   translate: 14px 0;
 }
 [data-slot="switch"]:disabled {

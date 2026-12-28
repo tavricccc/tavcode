@@ -249,6 +249,8 @@ export interface ThemeJsonV1 {
     dark?: Record<string, string>;
   };
   css?: string;
+  /** tavcode extension: drawn behind the conversation on desktop. */
+  backdrop?: "grid";
 }
 
 export interface AppSettings {

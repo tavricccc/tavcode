@@ -268,7 +268,7 @@ const DiffSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
             setExpanded({});
             void loadList();
           }}
-          className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+          className="flex h-7 w-7 items-center justify-center rounded-(--pill) hover:bg-black/5 dark:hover:bg-white/10"
           title="重新整理變更"
         >
           {loading ? <Md3eLoader size={14} /> : <RefreshCw className="h-3.5 w-3.5" />}
