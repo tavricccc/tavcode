@@ -168,6 +168,10 @@ export const api = {
       method: "DELETE",
       baseUrl,
     }),
+  historyPage: (id: string, before?: number, baseUrl?: string, signal?: AbortSignal) =>
+    requestJson<{ events: ThreadEvent[]; turns: ThreadEvent[]; before: number; commands?: ThreadEvent }>(
+      `/api/threads/${encodeURIComponent(id)}/history${before ? "?before=" + before : ""}`,
+      { baseUrl, signal: AbortSignal.any([AbortSignal.timeout(20000), ...(signal ? [signal] : [])]) }),
   getThreadEvents: async (id: string, afterSeq?: number, baseUrl?: string, signal?: AbortSignal): Promise<ThreadEvent[]> => {
     const q = afterSeq !== undefined ? `?afterSeq=${afterSeq}` : "";
     const data = await requestJson<ThreadEvent[] | { events: ThreadEvent[] }>(

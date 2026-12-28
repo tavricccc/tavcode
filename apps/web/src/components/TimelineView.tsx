@@ -902,6 +902,8 @@ const Message = React.memo(function Message({
               a.mimeType?.startsWith("image/") ? (
                 <img
                   key={i}
+                  loading="lazy"
+                  decoding="async"
                   src={a.dataUrl}
                   alt={a.name}
                   className="cursor-zoom-in"
@@ -1002,12 +1004,17 @@ export function TimelineView({
     thread?.status === "running" ||
     thread?.status === "waiting_subagent" ||
     thread?.status === "needs_approval";
-  const { events, loading } = useThreadEvents(threadId);
+  const { events: liveEvents, previewEvents, historyWindow, loading } = useThreadEvents(threadId);
+  const events = liveEvents.length ? liveEvents : previewEvents ?? liveEvents;
+  const anchor = useRef<{ threadId: string; id: string; top: number } | null>(null);
+  const [fetching, setFetching] = useState(false);
   const scroll = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const lastTop = useRef(0);
-  const turns = useMemo(() => compact ? [] : events.filter(e =>
+  const loadedTurns = useMemo(() => compact ? [] : events.filter(e =>
     e.kind === "user_message" && e.payload.source !== "subagent"), [events, compact]);
+  const turns = useMemo(() => historyWindow?.turns.length && !compact
+    ? historyWindow.turns.concat(loadedTurns) : loadedTurns, [historyWindow, loadedTurns, compact]);
   const [active, setActive] = useState("");
   const [away, setAway] = useState(false);
   const { openZoom, preview } = useImagePreview();
@@ -1027,6 +1034,31 @@ export function TimelineView({
     return () => ro.disconnect();
   }, [threadId, syncBottom]);
   React.useLayoutEffect(syncBottom, [threadId, events, syncBottom]);
+  const older = React.useCallback(async (target?: ThreadEvent | "all") => {
+    if (!historyWindow?.before || fetching) return;
+    setFetching(true);
+    const dest = target && target !== "all" ? target : undefined;
+    await appActions.loadOlder(threadId, target === "all" ? 0 : dest?.seq, () => {
+      // Measure after the fetch, since momentum scrolling can continue while waiting.
+      const first = loadedTurns[0];
+      const node = first && document.getElementById(first.id);
+      if (dest || node) anchor.current = {threadId, id: dest?.id ?? first.id,
+        top: dest ? (scroll.current?.getBoundingClientRect().top ?? 0) + 12 : node!.getBoundingClientRect().top};
+    });
+    setFetching(false);
+  }, [threadId, historyWindow, fetching, loadedTurns]);
+  React.useLayoutEffect(() => {
+    const a = anchor.current, el = scroll.current;
+    if (!a || !el) return;
+    anchor.current = null;
+    if (a.threadId !== threadId || follow.current) return;
+    const node = document.getElementById(a.id);
+    if (node) el.scrollTop += node.getBoundingClientRect().top - a.top;
+    lastTop.current = el.scrollTop;
+  }, [historyWindow, fetching, threadId]);
+  useEffect(() => {
+    if (findOpen && historyWindow?.before) void older("all");
+  }, [findOpen, historyWindow]);
   const secretStatusById = useMemo(() => {
     const map = new Map<string, string>();
     for (const e of events) {
@@ -1204,23 +1236,30 @@ export function TimelineView({
           // stream. Only an upward move should detach a pinned viewport.
           if (el.scrollHeight - el.scrollTop - el.clientHeight <= 2) follow.current = true;
           else if (el.scrollTop < lastTop.current) follow.current = false;
+          if (el.scrollTop < 240 && el.scrollTop < lastTop.current && !follow.current) void older();
           lastTop.current = el.scrollTop;
           setAway(!follow.current);
-          if (turns.length < 2) return;
+          if (loadedTurns.length < 2) return;
           // User bubbles are rendered in chronological order. Find the last
           // one above the marker without measuring every turn on each scroll.
-          let lo = 0, hi = turns.length;
+          let lo = 0, hi = loadedTurns.length;
           const marker = innerHeight * 0.55;
           while (lo < hi) {
             const mid = (lo + hi) >>> 1;
-            const top = document.getElementById(turns[mid].id)?.getBoundingClientRect().top ?? Infinity;
+            const top = document.getElementById(loadedTurns[mid].id)?.getBoundingClientRect().top ?? Infinity;
             if (top < marker) lo = mid + 1;
             else hi = mid;
           }
-          setActive(turns[Math.max(0, lo - 1)].id);
+          setActive(loadedTurns[Math.max(0, lo - 1)].id);
         }}
       >
         <div className="stream" ref={streamRef}>
+          {!!historyWindow?.before && (
+            <button className="block mx-auto py-2 text-xs opacity-70" disabled={fetching}
+              onClick={() => { follow.current = false; void older(); }}>
+              {fetching ? "載入中…" : "載入更早的對話"}
+            </button>
+          )}
           {loading && !events.length && (
             <div className="py-12 text-center">
               <Md3eLoader size={22} contained label="載入對話中…" />
@@ -1252,6 +1291,7 @@ export function TimelineView({
             follow.current = false;
             setAway(true);
           }}
+          onLoadTurn={turn => void older(turn)}
           onSelectActive={setActive}
         />
       )}
@@ -1266,12 +1306,14 @@ function TurnsScrubber({
   scrollRef,
   onDetachFollow,
   onSelectActive,
+  onLoadTurn,
 }: {
   turns: ThreadEvent[];
   activeId: string;
   scrollRef: React.RefObject<HTMLDivElement | null>;
   onDetachFollow: () => void;
   onSelectActive: (id: string) => void;
+  onLoadTurn: (turn: ThreadEvent) => void;
 }) {
   const navRef = useRef<HTMLElement>(null);
   const [scrub, setScrub] = useState<{ idx: number; y: number } | null>(null);
@@ -1364,6 +1406,7 @@ function TurnsScrubber({
     setScrub({ idx: nearestIdx, y: clampedY });
     const nearest = turns[nearestIdx];
     if (nearest) onSelectActive(nearest.id);
+    if (nearest && !document.getElementById(nearest.id)) { stopRaf(); return; }
     if (d.rafId == null) {
       d.rafId = requestAnimationFrame(pumpSmoothScroll);
     }
@@ -1376,11 +1419,11 @@ function TurnsScrubber({
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
     stopRaf();
-    const wasMoved = d.moved;
+
     const stops = d.stops;
     dragRef.current = null;
     setScrub(null);
-    if (!wasMoved && e.type === "pointerup") {
+    if (e.type === "pointerup") {
       const { floatIdx } = positionToTurn(e.clientY);
       const idx = Math.round(floatIdx);
       const target = turns[idx];
@@ -1388,7 +1431,8 @@ function TurnsScrubber({
       if (target && sc) {
         onDetachFollow();
         onSelectActive(target.id);
-        sc.scrollTo({ top: stops[idx] ?? 0, behavior: "smooth" });
+        if (!document.getElementById(target.id)) onLoadTurn(target);
+        else sc.scrollTo({ top: stops[idx] ?? 0, behavior: "smooth" });
       }
     }
   };

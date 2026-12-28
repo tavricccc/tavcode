@@ -1,3 +1,4 @@
+import { cacheHistory, cachedHistory, type HistoryPage } from "../lib/recentHistory";
 import { mergeThreadSnapshot, readThreadHistory } from "../lib/threadSnapshot";
 import { mergeEvent } from "../lib/mergeEvent";
 import { alternative, entry, resolvePeers, selectEntry } from "../lib/connections";
@@ -310,11 +311,29 @@ function upsertThread(thread: Thread) {
   setState({ threads: next });
 }
 
+type HistoryWindow = Omit<HistoryPage, "events">;
+const windows = new Map<string, HistoryWindow>();
+const previews = new Map<string, ThreadEvent[]>();
+const olderLoads = new Map<string, AbortController>();
+function historyKey(thread: Thread) {
+  return JSON.stringify([entry(), thread.environmentId, thread.id]);
+}
+function publishHistory(id: string, events: ThreadEvent[]) {
+  state = { ...state, eventsByThread: { ...state.eventsByThread, [id]: events },
+    eventsVersion: { ...state.eventsVersion, [id]: (state.eventsVersion[id] ?? 0) + 1 } };
+  emitThreadEvents(id);
+}
+function mergedHistory(events: ThreadEvent[]) {
+  const merged: ThreadEvent[] = [];
+  for (const event of withoutHistoryReplay(events)) mergeEvent(merged, event);
+  return merged;
+}
 const eventCursor = new Map<string, number>();
 const eventLoads = new Map<string, AbortController>();
 const modelWrites = new Map<string, Promise<boolean>>();
 
 function stopWatching(threadId: string) {
+  olderLoads.get(threadId)?.abort();
   eventLoads.get(threadId)?.abort();
   socket?.unsubscribeThread(threadId);
   for (const ps of peerSockets.values()) ps.unsubscribeThread(threadId);
@@ -322,6 +341,10 @@ function stopWatching(threadId: string) {
 
 function forgetThread(threadId: string) {
   stopWatching(threadId);
+  windows.delete(threadId);
+  previews.delete(threadId);
+  const thread = state.threads.find(t => t.id === threadId);
+  if (thread) void cacheHistory(historyKey(thread));
   eventCursor.delete(threadId);
   const { [threadId]: removed, ...eventsByThread } = state.eventsByThread;
   state = { ...state, eventsByThread };
@@ -355,6 +378,10 @@ function appendOrPatchEvent(event: ThreadEvent, replay = false) {
   const nextList = replay ? existing : existing.slice();
   mergeEvent(nextList, event);
   if (replay) return;
+  if (event.kind === "assistant_message" || event.kind === "user_message") {
+    const thread = state.threads.find(t => t.id === threadId);
+    if (thread) void cacheHistory(historyKey(thread), nextList);
+  }
   state = {
     ...state,
     eventsByThread: {
@@ -916,6 +943,39 @@ export const appActions = {
     }
   },
 
+  async loadOlder(threadId: string, through?: number, beforePublish?: () => void) {
+    const thread = state.threads.find(t => t.id === threadId);
+    const page = windows.get(threadId);
+    if (!thread || !page?.before || olderLoads.get(threadId)?.signal.aborted === false) return;
+    const load = new AbortController();
+    olderLoads.set(threadId, load);
+    try {
+      const base = getPeerBaseUrl(thread.environmentId);
+      let before = page.before;
+      const chunks: ThreadEvent[][] = [];
+      do {
+        const next = await api.historyPage(threadId, before, base, load.signal);
+        if (load.signal.aborted || windows.get(threadId) !== page) return;
+        if (next.before >= before) throw Error("對話紀錄未往前載入");
+        chunks.unshift(next.events);
+        before = next.before;
+      } while (through !== undefined && before > through);
+      const turns = page.turns.filter(t => t.seq < before);
+
+      const older = mergedHistory(chunks.flat());
+      const current = state.eventsByThread[threadId] ?? [];
+      const command = current[0]?.seq < page.before ? current[0] : undefined;
+      if (command && command.seq < before) older.unshift(command);
+      beforePublish?.();
+      windows.set(threadId, {before, turns});
+      publishHistory(threadId, older.concat(command ? current.slice(1) : current));
+    } catch (error) {
+      if (!load.signal.aborted) pushToast(String(error), "error");
+    } finally {
+      if (olderLoads.get(threadId) === load) olderLoads.delete(threadId);
+    }
+  },
+
   async loadThreadEvents(threadId: string, force = false) {
     const thread = state.threads.find(t => t.id === threadId);
     if (!thread) return;
@@ -932,6 +992,36 @@ export const appActions = {
 
     try {
       const cursor = eventCursor.get(threadId);
+      if (cursor === undefined) {
+        const key = historyKey(thread);
+        void cachedHistory(key).then(cached => {
+          if (!cached?.events.length || load.signal.aborted || eventLoads.get(threadId) !== load || eventCursor.has(threadId)) return;
+          previews.set(threadId, cached.events);
+          publishHistory(threadId, state.eventsByThread[threadId] ?? []);
+        });
+        try {
+          const page = await api.historyPage(threadId, undefined, baseUrl, load.signal);
+          if (load.signal.aborted) return;
+          const list = mergedHistory(page.events);
+          if (page.commands) list.unshift(page.commands);
+          const latest = page.events.at(-1)?.seq ?? 0;
+          eventCursor.set(threadId, latest);
+          previews.delete(threadId);
+          windows.set(threadId, { before: page.before, turns: page.turns });
+          publishHistory(threadId, list);
+          if (page.commands || list.some(e => e.payload.status === "commands")) emitAll();
+          void cacheHistory(key, list);
+          const current = baseUrl ? peerSockets.get(thread.environmentId) : socket;
+          current?.subscribeThread(threadId, latest);
+          return;
+        } catch (error) {
+          if (load.signal.aborted) return;
+          const status = (error as {status?:number}).status;
+          if (status && status < 500 && ![404, 405, 408].includes(status)) throw error;
+          // A peer running the previous daemon still serves forward pages.
+          previews.delete(threadId);
+        }
+      }
       const events = await readThreadHistory(cursor, load.signal,
         (after, signal) => api.getThreadEvents(threadId, after, baseUrl, signal));
       if (load.signal.aborted) return;
@@ -1634,6 +1724,8 @@ export function useAppStore(): StoreState {
 /** Narrow subscription for a single thread's streaming event list. */
 export function useThreadEvents(threadId: string | null | undefined): {
   events: ThreadEvent[];
+  previewEvents?: ThreadEvent[];
+  historyWindow?: HistoryWindow;
   loading: boolean;
 } {
   const version = useSyncExternalStore(
@@ -1657,6 +1749,8 @@ export function useThreadEvents(threadId: string | null | undefined): {
   if (!threadId) return { events: EMPTY_EVENTS, loading: false };
   return {
     events: state.eventsByThread[threadId] ?? EMPTY_EVENTS,
+    previewEvents: previews.get(threadId),
+    historyWindow: windows.get(threadId),
     loading: Boolean(state.eventsLoading[threadId]),
   };
 }
