@@ -1346,6 +1346,7 @@ export class DaemonServer {
 
   private broadcast(message: WsServerMessage): void {
     if (message.type === "thread_upsert") this.notifications.changed(message.thread);
+    if (message.type === "thread_deleted") this.notifications.removed(message.threadId);
     const payload = JSON.stringify(message);
     for (const client of this.clients) {
       if (client.socket.readyState === WebSocket.OPEN) {
@@ -1355,7 +1356,12 @@ export class DaemonServer {
   }
 
   private broadcastThreadEvent(event: ThreadEvent): void {
-    if (event.kind === "form_request") this.notifications.send(event.threadId, "有問題等你回答");
+    if (event.kind === "form_request") {
+      const requestId = typeof event.payload?.requestId === "string" && event.payload.requestId
+        ? event.payload.requestId
+        : event.id;
+      this.notifications.notifyFormRequest(event.threadId, requestId);
+    }
     let payload: string | undefined;
     for (const client of this.clients) {
       if (client.socket.readyState !== WebSocket.OPEN) continue;
