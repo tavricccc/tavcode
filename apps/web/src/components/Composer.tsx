@@ -1,3 +1,4 @@
+import { useIsMobile } from "../lib/useIsMobile";
 import { useImagePreview } from "./useImagePreview";
 import type { RuntimeMode, ThinkingLevel } from "@tavcode/shared";
 import { ArrowUp, Clock3, Mic, Paperclip, Square, X } from "lucide-react";
@@ -104,6 +105,7 @@ export const Composer: React.FC<ComposerProps> = ({
   hideModelPicker = false,
   disabled = false,
 }) => {
+  const mobile = useIsMobile() && !compact;
   const { threads, eventsByThread, newThreadCwd, draftEnvironment, localEnvironment, usage, composerSeed } = useAppStore();
   const targetEnvId = environmentId || draftEnvironment || localEnvironment?.id;
   const quotaState = useMemo(() => {
@@ -319,9 +321,22 @@ export const Composer: React.FC<ComposerProps> = ({
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, compact ? 140 : 220)}px`;
-  }, [text, compact]);
+    const resize = () => {
+      el.style.height = "auto";
+      el.style.height = Math.min(el.scrollHeight, compact || mobile ? 140 : 220) + "px";
+    };
+    resize();
+    if (!mobile) return;
+    let width = el.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (el.clientWidth !== width) {
+        width = el.clientWidth;
+        resize();
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [text, compact, mobile]);
 
   const detectMention = (value: string, cursor: number) => {
     const before = value.slice(0, cursor);
@@ -595,163 +610,167 @@ export const Composer: React.FC<ComposerProps> = ({
           )}
 
           {/* Textarea */}
-          <div className={compact ? "px-3 pt-2.5 pb-1" : "px-4 pt-3.5 pb-1.5"}>
-            <textarea
-              ref={textareaRef}
-              rows={compact ? 1 : 2}
-              value={text}
-              onChange={(e) => {
-                const v = e.target.value;
-                setDismissed(false);
-                setCommandIndex(0);
-                setText(v);
-                detectMention(v, e.target.selectionStart ?? v.length);
-              }}
-              onClick={(e) => detectMention(text, e.currentTarget.selectionStart ?? text.length)}
-              onKeyDown={handleKeyDown}
-              onPaste={(e) => {
-                if (e.clipboardData.files && e.clipboardData.files.length > 0) {
-                  e.preventDefault();
-                  void readFiles(e.clipboardData.files);
-                }
-              }}
-              placeholder={
-                autoResumeActive
-                  ? "輸入訊息，追加至重置後自動送出佇列…"
-                  : waitResetActive
-                    ? "輸入訊息，將於額度重置後自動送出（可持續追加）…"
-                    : placeholder
-              }
-              disabled={disabled || sending}
-              className="composer-tiptap w-full resize-none bg-transparent text-[13.5px] leading-[1.55] outline-none placeholder:opacity-60"
-              style={{ color: "var(--text)", minHeight: compact ? "24px" : "42px" }}
-            />
-          </div>
-
-          {/* Bottom actions bar */}
-          <div className="controls">
-            <div className="flex items-center gap-1">
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                className="hidden"
+          <div className={mobile ? "mobile-entry" : "contents"}>
+            <div className={mobile ? "mobile-input" : compact ? "px-3 pt-2.5 pb-1" : "px-4 pt-3.5 pb-1.5"}>
+              <textarea
+                ref={textareaRef}
+                rows={compact || mobile ? 1 : 2}
+                value={text}
                 onChange={(e) => {
-                  if (e.target.files) void readFiles(e.target.files);
-                  e.target.value = "";
+                  const v = e.target.value;
+                  setDismissed(false);
+                  setCommandIndex(0);
+                  setText(v);
+                  detectMention(v, e.target.selectionStart ?? v.length);
                 }}
+                onClick={(e) => detectMention(text, e.currentTarget.selectionStart ?? text.length)}
+                onKeyDown={handleKeyDown}
+                onPaste={(e) => {
+                  if (e.clipboardData.files && e.clipboardData.files.length > 0) {
+                    e.preventDefault();
+                    void readFiles(e.clipboardData.files);
+                  }
+                }}
+                aria-label={placeholder}
+                placeholder={
+                  mobile && !autoResumeActive && !waitResetActive && placeholder.startsWith("輸入訊息，") ? "輸入訊息" :
+                  autoResumeActive
+                    ? "輸入訊息，追加至重置後自動送出佇列…"
+                    : waitResetActive
+                      ? "輸入訊息，將於額度重置後自動送出（可持續追加）…"
+                      : placeholder
+                }
+                disabled={disabled || sending}
+                className="composer-tiptap w-full resize-none bg-transparent text-[13.5px] leading-[1.55] outline-none placeholder:opacity-60"
+                style={{ color: "var(--text)", minHeight: compact || mobile ? "24px" : "42px" }}
               />
-              <button
-                type="button"
-                data-slot="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
-                style={{ color: "var(--text-muted)" }}
-                title="附加檔案或圖片"
-                aria-label="附加檔案或圖片"
-              >
-                <Paperclip className="h-4 w-4" />
-              </button>
-
-              {isRunning && text && (
-                <div className="md-segmented ml-1">
-                  <button
-                    type="button"
-                    aria-pressed={sendMode === "steer"}
-                    onClick={() => setSendMode("steer")}
-                  >
-                    即時引導
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={sendMode === "queue"}
-                    onClick={() => setSendMode("queue")}
-                  >
-                    排隊
-                  </button>
-                </div>
-              )}
             </div>
 
-            <div data-chat-composer-actions="right" className="flex items-center gap-1.5">
-              {!hideModelPicker && (
-                <ModelPicker
-                  environmentId={environmentId}
-                  providerInstanceId={providerInstanceId}
-                  model={model}
-                  thinkingLevel={thinkingLevel}
-                  runtimeMode={runtimeMode}
-                  onChange={onModelChange}
-                  compact={compact}
+            {/* Bottom actions bar */}
+            <div className="controls">
+              <div className="flex items-center gap-1">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    if (e.target.files) void readFiles(e.target.files);
+                    e.target.value = "";
+                  }}
                 />
-              )}
-
-              {isRunning && onStop && (
                 <button
                   type="button"
-                  className="send"
-                  data-stop-button=""
-                  aria-label="停止執行"
-                  onClick={onStop}
-                  title="停止執行"
+                  data-slot="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+                  style={{ color: "var(--text-muted)" }}
+                  title="附加檔案或圖片"
+                  aria-label="附加檔案或圖片"
                 >
-                  <Square size={11} fill="currentColor" />
+                  <Paperclip className="h-4 w-4" />
                 </button>
-              )}
 
-              {voiceState === "recording" ? (
-                <div className="voice-rec-group">
+                {isRunning && text && (
+                  <div className="md-segmented ml-1">
+                    <button
+                      type="button"
+                      aria-pressed={sendMode === "steer"}
+                      onClick={() => setSendMode("steer")}
+                    >
+                      即時引導
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={sendMode === "queue"}
+                      onClick={() => setSendMode("queue")}
+                    >
+                      排隊
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div data-chat-composer-actions="right" className="flex items-center gap-1.5">
+                {!hideModelPicker && (
+                  <ModelPicker
+                    environmentId={environmentId}
+                    providerInstanceId={providerInstanceId}
+                    model={model}
+                    thinkingLevel={thinkingLevel}
+                    runtimeMode={runtimeMode}
+                    onChange={onModelChange}
+                    compact={compact}
+                  />
+                )}
+
+                {isRunning && onStop && (
                   <button
                     type="button"
-                    className="voice-cancel-btn"
-                    title="取消錄音"
-                    aria-label="取消錄音"
-                    onClick={() => stopRecording(true)}
+                    className="send"
+                    data-stop-button=""
+                    aria-label="停止執行"
+                    onClick={onStop}
+                    title="停止執行"
                   >
-                    <X size={13} />
+                    <Square size={11} fill="currentColor" />
                   </button>
+                )}
+
+                {voiceState === "recording" ? (
+                  <div className="voice-rec-group">
+                    <button
+                      type="button"
+                      className="voice-cancel-btn"
+                      title="取消錄音"
+                      aria-label="取消錄音"
+                      onClick={() => stopRecording(true)}
+                    >
+                      <X size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="voice-btn is-recording"
+                      title="結束錄音並轉成文字"
+                      aria-label="結束錄音並轉成文字"
+                      onClick={() => stopRecording(false)}
+                    >
+                      <span className="voice-rec-dot" aria-hidden="true" />
+                      <span className="voice-rec-time">
+                        {Math.floor(voiceSeconds / 60)}:{String(voiceSeconds % 60).padStart(2, "0")}
+                      </span>
+                    </button>
+                  </div>
+                ) : (
                   <button
                     type="button"
-                    className="voice-btn is-recording"
-                    title="結束錄音並轉成文字"
-                    aria-label="結束錄音並轉成文字"
-                    onClick={() => stopRecording(false)}
+                    className={`voice-btn ${voiceState === "transcribing" ? "is-busy" : ""}`}
+                    disabled={disabled || voiceState === "transcribing"}
+                    title={voiceState === "transcribing" ? "語音轉寫中…" : "語音輸入（Gemini）"}
+                    aria-label={voiceState === "transcribing" ? "語音轉寫中" : "語音輸入"}
+                    onClick={() => void startRecording()}
                   >
-                    <span className="voice-rec-dot" aria-hidden="true" />
-                    <span className="voice-rec-time">
-                      {Math.floor(voiceSeconds / 60)}:{String(voiceSeconds % 60).padStart(2, "0")}
-                    </span>
+                    {voiceState === "transcribing" ? <Md3eLoader size={14} /> : <Mic size={15} />}
                   </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  className={`voice-btn ${voiceState === "transcribing" ? "is-busy" : ""}`}
-                  disabled={disabled || voiceState === "transcribing"}
-                  title={voiceState === "transcribing" ? "語音轉寫中…" : "語音輸入（Gemini）"}
-                  aria-label={voiceState === "transcribing" ? "語音轉寫中" : "語音輸入"}
-                  onClick={() => void startRecording()}
-                >
-                  {voiceState === "transcribing" ? <Md3eLoader size={14} /> : <Mic size={15} />}
-                </button>
-              )}
+                )}
 
-              {(!isRunning || canSend) && (
-                <button
-                  type="submit"
-                  className={`send ${waitResetActive ? "send-autoresume" : ""}`}
-                  disabled={!canSend}
-                  title={
-                    autoResumeActive
-                      ? "追加到重置後自動送出佇列"
-                      : waitResetActive
-                        ? "排程於額度重置後送出"
-                        : "送出訊息"
-                  }
-                >
-                  {waitResetActive ? <Clock3 size={15} /> : <ArrowUp size={16} />}
-                </button>
-              )}
+                {(!isRunning || canSend) && (
+                  <button
+                    type="submit"
+                    className={`send ${waitResetActive ? "send-autoresume" : ""}`}
+                    disabled={!canSend}
+                    title={
+                      autoResumeActive
+                        ? "追加到重置後自動送出佇列"
+                        : waitResetActive
+                          ? "排程於額度重置後送出"
+                          : "送出訊息"
+                    }
+                  >
+                    {waitResetActive ? <Clock3 size={15} /> : <ArrowUp size={16} />}
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </form>

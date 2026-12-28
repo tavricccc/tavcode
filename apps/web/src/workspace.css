@@ -1482,11 +1482,11 @@ kbd {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 16px 8px;
+  padding: 6px 16px;
   flex: none;
 }
 .m-top h1 {
-  font-size: 24px;
+  font-size: 19px;
   font-weight: 600;
   letter-spacing: -0.02em;
   color: var(--text);
@@ -1548,8 +1548,8 @@ kbd {
 }
 .m-chip-select .md-select-trigger,
 .m-chip-btn {
-  height: 34px;
-  padding: 0 13px;
+  height: 30px;
+  padding: 0 11px;
   border-radius: 999px;
   background: var(--muted);
   color: var(--text);
@@ -1569,9 +1569,9 @@ kbd {
 .m-thread-row {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 2px;
   width: 100%;
-  padding: 14px 16px;
+  padding: 8px 16px;
   text-align: left;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
   color: var(--text);
@@ -1719,7 +1719,7 @@ kbd {
   color: var(--text-muted);
 }
 .m-settings-group {
-  margin-bottom: 20px;
+  margin-bottom: 14px;
 }
 .m-settings-group small {
   display: block;
@@ -1731,8 +1731,8 @@ kbd {
 .m-settings-card {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  border-radius: 22px;
+  gap: 1px;
+  border-radius: 18px;
   overflow: hidden;
 }
 .m-settings-row {
@@ -1740,8 +1740,8 @@ kbd {
   align-items: center;
   gap: 12px;
   width: 100%;
-  min-height: 54px;
-  padding: 0 16px;
+  min-height: 46px;
+  padding: 0 14px;
   border-radius: 6px;
   background: var(--muted);
   color: var(--text);
@@ -2034,33 +2034,32 @@ kbd {
   color: var(--accent);
   font-weight: 500;
 }
+.model-sheet.bs-tall {
+  height: min(73dvh, 680px);
+  inset-inline: 8px;
+  border-radius: 32px 32px 0 0;
+}
 .bs-models {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
   flex: 1;
   min-height: 0;
 }
 .bs-provider-tabs {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 10px 14px 8px;
-  overflow-x: auto;
+  grid-row: 1 / 3;
+  overflow-y: auto;
+  border-right: 1px solid var(--border);
+  padding: 4px;
   scrollbar-width: none;
-  flex: none;
 }
 .bs-provider-tabs button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 36px;
-  padding: 0 13px;
-  border-radius: 999px;
-  background: var(--muted);
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 44px;
+  border-radius: 12px;
   color: var(--text-muted);
-  font-size: 13px;
-  white-space: nowrap;
-  flex: none;
 }
 .bs-provider-tabs button[aria-pressed="true"] {
   background: var(--accent-surface);
@@ -2097,36 +2096,33 @@ kbd {
   outline: none;
   font-size: 16px;
 }
-.bs-levels-bar {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 4px 14px 10px;
-  border-bottom: 1px solid var(--border);
-  flex: none;
+.bs-models .bs-options {
+  overflow-y: auto;
+  padding: 5px 7px;
+  gap: 0;
 }
-.bs-levels-bar small {
-  font-size: 12px;
-  color: var(--text-muted);
+.bs-models .bs-option {
+  min-height: 46px;
+  min-width: 0;
+  padding: 6px 8px;
+  font-size: 14px;
+  gap: 8px;
 }
-.bs-levels-pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.bs-levels-pills button {
-  height: 34px;
-  padding: 0 13px;
-  border-radius: 999px;
+.bs-model-settings {
+  margin: 5px 9px;
+  border-radius: 16px;
   background: var(--muted);
-  color: var(--text);
-  font-size: 13px;
 }
-.bs-levels-pills button[aria-pressed="true"] {
-  background: var(--accent-surface);
-  color: var(--accent-surface-foreground);
-  font-weight: 500;
+.bs-model-settings > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 43px;
+  padding-inline: 10px;
+  font-size: 14px;
 }
+.bs-model-settings > div + div { border-top: 1px solid var(--border); }
+.model-sheet .bs-search { margin: 10px 16px; }
 .bs-model-row {
   display: flex;
   align-items: center;
@@ -2145,12 +2141,7 @@ kbd {
   width: 16px;
   height: 16px;
 }
-.bs-model-footer {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 14px;
-}
+
 .bs-icon-btn {
   width: 36px;
   height: 36px;
@@ -3072,4 +3063,26 @@ kbd {
 .voice-cancel-btn:hover {
   color: var(--text);
   background: color-mix(in srgb, var(--text) 12%, transparent);
+}
+
+@media (max-width: 899px) {
+  .desk .compose-zone { padding-block: 8px calc(8px + var(--safe-bottom)); }
+  .desk .compose:has(.mobile-entry) { min-height: 0; border-radius: 24px; }
+  .mobile-entry {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: end;
+    padding: 5px 6px;
+    gap: 3px;
+  }
+  .mobile-entry .controls { display: contents; }
+  .mobile-entry .controls > div:first-child { grid-area: 1 / 1; }
+  .mobile-entry .controls > div:last-child { grid-area: 1 / 3; gap: 1px; }
+  .mobile-input { grid-area: 1 / 2; padding: 6px 0; }
+  .desk .mobile-input textarea { font-size: 16px; line-height: 24px; padding: 0; }
+  .mobile-entry .trigger .truncate { display: none; }
+  .mobile-entry .controls .trigger { padding: 0 5px; gap: 3px; }
+  .desk .mobile-entry .controls .send { width: 36px; height: 36px; }
+  .mobile-entry .controls > div:first-child button { width: 36px; }
+  .mobile-entry:has(.voice-rec-group) .picker { display: none; }
 }
