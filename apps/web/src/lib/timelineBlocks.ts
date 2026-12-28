@@ -16,6 +16,7 @@ export function timelineBlocks(events: ThreadEvent[], running: boolean) {
   let outputStarted = false;
   for (const event of events) {
     const { kind, createdAt, payload } = event;
+    if (kind === "form_resolved") continue;
     if (kind === "user_message" && (payload.pending || payload.cancelled)) {
       groupIndex = -1;
       blocks.push({ type: "event", event });
@@ -36,6 +37,7 @@ export function timelineBlocks(events: ThreadEvent[], running: boolean) {
     const isWork =
       kind === "thinking_delta" ||
       kind === "plan" ||
+      kind === "form_request" ||
       kind === "tool_call" ||
       kind === "tool_update" ||
       kind === "subagent_spawned";

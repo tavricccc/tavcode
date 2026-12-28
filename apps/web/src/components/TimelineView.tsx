@@ -561,14 +561,17 @@ function summarizeWorkGroup(events: ThreadEvent[]): string {
   const editedFiles = new Set<string>();
   let commandCount = 0;
   let otherCount = 0;
+  let asked = false;
   for (const e of events) {
     if (e.kind === "thinking_delta" || e.kind === "plan") continue;
+    if (e.kind === "form_request") { asked = true; continue; }
     const meta = extractToolMeta(e.payload);
     if (meta.category === "edit") for (const path of meta.paths.length ? meta.paths : [meta.label]) editedFiles.add(path);
     else if (meta.category === "command") commandCount += 1;
     else otherCount += 1;
   }
   const parts: string[] = [];
+  if (asked) parts.push("已詢問問題");
   if (editedFiles.size > 0) parts.push(`變更 ${editedFiles.size} 個檔案`);
   if (commandCount > 0) parts.push(`執行 ${commandCount} 個指令`);
   if (otherCount > 0) parts.push(`${parts.length ? "並完成" : "完成"} ${otherCount} 項操作`);
@@ -579,6 +582,7 @@ function summarizeWorkGroup(events: ThreadEvent[]): string {
 function WorkStepRow({ event: e }: { event: ThreadEvent }) {
   const [open, setOpen] = useState(false);
 
+  if (e.kind === "form_request") return <div className="work-row"><Check className="work-icon" />已詢問問題</div>;
   if (e.kind === "plan") {
     const entries = Array.isArray(e.payload.entries) ? e.payload.entries.filter(item => typeof item?.content === "string") : [];
     return (

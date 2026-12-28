@@ -1,13 +1,19 @@
 import type { ThreadEvent } from "@tavcode/shared";
 
 // The caller owns the working array. Shared event objects are immutable.
-export function mergeEvent(nextList: ThreadEvent[], event: ThreadEvent) {
+export function mergeEvent(nextList: ThreadEvent[], event: ThreadEvent): void {
   // Keep waiting bubbles below live output until the corresponding prompt starts.
   let split = nextList.length;
   while (split && nextList[split - 1].kind === "user_message" && nextList[split - 1].payload.pending) split--;
   const waiting = nextList.splice(split);
   const last = nextList.at(-1);
-  if (event.kind === "status_change" && event.payload.messageId) {
+  if (event.kind === "form_request" && event.payload.replacesChunk === last?.id && last?.kind === "assistant_delta") {
+    nextList.pop();
+  }
+  if (event.kind === "form_resolved" && last?.kind === "assistant_delta") {
+    // A form may resolve in the middle of a streamed sentence.
+    nextList.splice(nextList.length - 1, 0, event);
+  } else if (event.kind === "status_change" && event.payload.messageId) {
     const index = waiting.findIndex(item => item.id === event.payload.messageId);
     if (index >= 0) {
       const [item] = waiting.splice(index, 1);

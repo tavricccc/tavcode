@@ -98,6 +98,7 @@ interface ActiveSession extends SessionStart {
   runtimeMode: Thread["runtimeMode"];
   pendingId?: string;
   assistantBuffer: string;
+  lastChunk?: { id: string; text: string };
   forms: SessionForms;
   pendingPermissions: Map<string, PendingPermission>;
   firstPromptSent: boolean;
@@ -838,7 +839,21 @@ export class SessionManager {
       runtimeMode: thread.runtimeMode,
       queue: start.queue,
       assistantBuffer: "",
-      forms: new SessionForms(client, () => session.sessionId, (kind, payload) => this.emitEvent(thread.id, kind, payload)),
+      forms: new SessionForms(client, () => session.sessionId, (kind, payload) => {
+        // Codex ACP emits a complete fallback message immediately before async elicitation.
+        const chunk = session.lastChunk;
+        if (kind === "form_request" && payload.async && chunk && session.assistantBuffer.endsWith(chunk.text) &&
+            Array.isArray(payload.fields) && payload.fields.some(field => chunk.text.includes(field.title))) {
+          payload.replacesChunk = chunk.id;
+          session.assistantBuffer = session.assistantBuffer.slice(0, -chunk.text.length);
+          session.lastChunk = undefined;
+          if (session.assistantBuffer) {
+            this.emitEvent(thread.id, "assistant_message", { content: session.assistantBuffer });
+            session.assistantBuffer = "";
+          }
+        }
+        this.emitEvent(thread.id, kind, payload);
+      }),
       pendingPermissions: new Map(),
       firstPromptSent: false,
       options: sessionOptions({}),
@@ -1012,7 +1027,8 @@ export class SessionManager {
         typeof content?.text === "string" ? content.text : typeof update.text === "string" ? update.text : "";
       if (text) {
         session.assistantBuffer += text;
-        this.emitEvent(session.threadId, "assistant_delta", { text });
+        const chunk = this.emitEvent(session.threadId, "assistant_delta", { text });
+        session.lastChunk = { id: chunk.id, text };
       }
       return;
     }

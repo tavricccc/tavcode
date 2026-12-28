@@ -1165,7 +1165,20 @@ export class DaemonStore {
          LIMIT ? OFFSET ?`,
       )
       .all(threadId, afterSeq, limit, offset) as Array<Record<string, unknown>>;
-    return rows.map((r) => this.mapEvent(r));
+    const events = rows.map((r) => this.mapEvent(r));
+    // Older Codex sessions stored both fallback text and the native form.
+    for (const [i, form] of events.entries()) {
+      if (form.kind !== "form_request" || !form.payload.async || form.payload.replacesChunk) continue;
+      const before = events[i - 1], after = events[i + 1];
+      if (before?.kind === "assistant_delta" && after?.kind === "assistant_message" &&
+          before.payload.text === after.payload.content && Array.isArray(form.payload.fields) &&
+          form.payload.fields.some(field => String(before.payload.text).includes(field.title))) {
+        form.payload.replacesChunk = before.id;
+        after.kind = "status_change";
+        after.payload = { status: "form_displayed" };
+      }
+    }
+    return events;
   }
 
   getRecentThreadEvents(threadId: string, limit = 20): ThreadEvent[] {
