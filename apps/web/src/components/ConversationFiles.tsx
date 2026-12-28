@@ -57,7 +57,7 @@ export function resolveFileDevice(file: ConversationFile, isFolder: boolean): Re
     : null;
   const openFolderInExplorer = caps.canOpenFolderInExplorer && desktop?.openFolder
     ? (resolvedPath?: string) => {
-        void desktop.openFolder(resolvedPath || file.path).catch(report);
+        void desktop.openFolder(resolvedPath || file.path, cwd || undefined).catch(report);
       }
     : null;
 
@@ -71,8 +71,9 @@ export function resolveFileDevice(file: ConversationFile, isFolder: boolean): Re
   };
 }
 
-export async function download(file: ConversationFile, cached?: Blob) {
-  const { base, caps } = resolveFileDevice(file, file.kind === "folder");
+export async function download(file: ConversationFile, cached?: Blob, isFolderOverride?: boolean) {
+  const isFolder = isFolderOverride ?? (file.kind === "folder" && !file.subpath);
+  const { base, caps } = resolveFileDevice(file, isFolder);
   if (!caps.canDownload) return;
   try {
     const blob = cached ?? loadedImages.get(file) ?? await readFile(file, base || undefined);
@@ -90,53 +91,59 @@ export async function download(file: ConversationFile, cached?: Blob) {
 
 export function useEntryInspect(file: ConversationFile, load = true) {
   useAppStore();
-  const base = resolveFileDevice(file, file.kind === "folder").base;
-  const [result, setResult] = useState<{ entry?: ThreadEntryResponse; error?: string; loading: boolean }>({
-    loading: load && !file.src,
-  });
+  const base = resolveFileDevice(file, file.kind === "folder" && !file.subpath).base;
   const { threadId, eventId, path, subpath, src } = file;
+  const requestKey = JSON.stringify([base, threadId, eventId ?? "", path, subpath ?? ""]);
+  const [result, setResult] = useState<{ key: string; entry?: ThreadEntryResponse; error?: string; loading: boolean }>({
+    key: requestKey,
+    loading: load && !src,
+  });
   useEffect(() => {
     if (!load || src) {
-      setResult({ loading: false });
+      setResult({ key: requestKey, loading: false });
       return;
     }
     const request = new AbortController();
-    setResult({ loading: true });
+    setResult({ key: requestKey, loading: true });
     inspectEntry({ threadId, eventId, path, subpath }, base || undefined, request.signal)
       .then(entry => {
-        if (!request.signal.aborted) setResult({ entry, loading: false });
+        if (!request.signal.aborted) setResult({ key: requestKey, entry, loading: false });
       })
       .catch(err => {
-        if (!request.signal.aborted) setResult({ error: err instanceof Error ? err.message : String(err), loading: false });
+        if (!request.signal.aborted) setResult({ key: requestKey, error: err instanceof Error ? err.message : String(err), loading: false });
       });
     return () => { request.abort(); };
-  }, [base, threadId, eventId, path, subpath, src, load]);
-  return result;
+  }, [requestKey, base, threadId, eventId, path, subpath, src, load]);
+  if (!load || src) return { entry: undefined, error: undefined, loading: false };
+  if (result.key !== requestKey) return { entry: undefined, error: undefined, loading: true };
+  return { entry: result.entry, error: result.error, loading: result.loading };
 }
 
 export function useFileBlob(file: ConversationFile, limit: number, load = true) {
   useAppStore();
   const base = resolveFileDevice(file, false).base;
-  const [result, setResult] = useState<{ blob?: Blob; url?: string; error?: string }>({});
   const { threadId, eventId, path, subpath, src } = file;
+  const requestKey = JSON.stringify([base, threadId, eventId ?? "", path, subpath ?? "", src ?? "", limit]);
+  const [result, setResult] = useState<{ key: string; blob?: Blob; url?: string; error?: string }>({ key: requestKey });
   useEffect(() => {
     if (!load) {
-      setResult({});
+      setResult({ key: requestKey });
       return;
     }
     const request = new AbortController();
     let url = "";
-    setResult({});
+    setResult({ key: requestKey });
     readFile({ threadId, eventId, path, subpath, src }, base || undefined, request.signal, limit).then(blob => {
       if (request.signal.aborted) return;
       url = URL.createObjectURL(blob);
-      setResult({ blob, url });
+      setResult({ key: requestKey, blob, url });
     }).catch(err => {
-      if (!request.signal.aborted) setResult({ error: err instanceof Error ? err.message : String(err) });
+      if (!request.signal.aborted) setResult({ key: requestKey, error: err instanceof Error ? err.message : String(err) });
     });
     return () => { request.abort(); if (url) URL.revokeObjectURL(url); };
-  }, [base, threadId, eventId, path, subpath, src, limit, load]);
-  return result;
+  }, [requestKey, base, threadId, eventId, path, subpath, src, limit, load]);
+  if (!load || result.key !== requestKey) return {};
+  return { blob: result.blob, url: result.url, error: result.error };
 }
 
 function ImageTile({ file, group }: { file: ConversationFile; group: ConversationFile[] }) {

@@ -64,6 +64,8 @@ test("openFile and openFolder block executables, UNC paths, and mismatched types
 
   await handlers.get("tavcode:open-folder")(ev, sampleSub);
   assert.deepEqual(shellCalls.at(-1), ["openPath", sampleSub]);
+  await handlers.get("tavcode:open-folder")(ev, "sub", dir);
+  assert.deepEqual(shellCalls.at(-1), ["openPath", sampleSub]);
   await assert.rejects(() => handlers.get("tavcode:open-folder")(ev, sampleTxt), /不是資料夾/);
   await assert.rejects(() => handlers.get("tavcode:open-folder")(ev, sampleBat), /不是資料夾/);
 

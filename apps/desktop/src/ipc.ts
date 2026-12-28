@@ -342,8 +342,11 @@ export function registerIpcHandlers(ctx: IpcHandlerContext): void {
     shell.showItemInFolder(resolved);
   });
 
-  handle(IPC_CHANNELS.openFolder, async (_event, dirPath) => {
-    const resolved = path.resolve(assertSafeLocalPathInput(dirPath, "dirPath"));
+  handle(IPC_CHANNELS.openFolder, async (_event, dirPath, cwd) => {
+    const safeDir = assertSafeLocalPathInput(dirPath, "dirPath");
+    const resolved = typeof cwd === "string" && cwd.trim()
+      ? path.resolve(assertSafeLocalPathInput(cwd, "cwd"), safeDir)
+      : path.resolve(safeDir);
     const stat = await fs.promises.stat(resolved);
     if (!stat.isDirectory()) {
       throw new Error("此路徑不是資料夾。");

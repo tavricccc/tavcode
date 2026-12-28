@@ -1,6 +1,6 @@
 import { Marked, Renderer, type Token, type TokensList } from "marked";
 import { bareFilePattern, cleanBareFileMatch, parseCodespanFileRef, parseFileRef } from "@tavcode/shared";
-import { THREAD_ID_REGEX } from "./format";
+import { THREAD_ID_REGEX } from "./format.ts";
 
 function escapeHtml(text: string): string {
   return text

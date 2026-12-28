@@ -4,7 +4,7 @@ interface Window {
   tavcodeDesktop?: {
     pickDirectory(): Promise<string | null>;
     openFile(file: string, cwd: string): Promise<void>;
-    openFolder(dir: string): Promise<void>;
+    openFolder(dir: string, cwd?: string): Promise<void>;
     revealFile(file: string, cwd: string): Promise<void>;
     openExternalEditor(dir: string, editor?: string): Promise<void>;
     setAutoStart(enabled: boolean): Promise<boolean>;

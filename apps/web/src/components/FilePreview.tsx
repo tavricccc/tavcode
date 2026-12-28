@@ -240,7 +240,9 @@ export function FilePreview({
 }) {
   const [activeSubpath, setActiveSubpath] = useState(file.subpath ?? "");
   const activeFile = useMemo<ConversationFile>(
-    () => (activeSubpath === (file.subpath ?? "") ? file : { ...file, subpath: activeSubpath, line: undefined, endLine: undefined }),
+    () => (activeSubpath === (file.subpath ?? "")
+      ? file
+      : { ...file, subpath: activeSubpath, kind: undefined, line: undefined, endLine: undefined }),
     [file, activeSubpath],
   );
 
@@ -249,11 +251,18 @@ export function FilePreview({
   }, [file.threadId, file.eventId, file.path, file.subpath, file.src]);
 
   const { entry, error: inspectError, loading: inspectLoading } = useEntryInspect(activeFile, !file.src);
-  const isDirectory = entry?.kind === "directory";
-  const shouldLoadBlob = Boolean(file.src || entry?.kind === "file");
-  const { url, blob, error: blobError } = useFileBlob(activeFile, 64 * 1024 * 1024, shouldLoadBlob);
+  const ready = Boolean(file.src || (!inspectLoading && entry));
+  const isDirectory = Boolean(ready && entry?.kind === "directory");
+  const resolvedFile = useMemo<ConversationFile>(
+    () => (entry
+      ? { ...activeFile, kind: entry.kind === "directory" ? "folder" : entry.isImage ? "image" : "file" }
+      : activeFile),
+    [activeFile, entry],
+  );
+  const shouldLoadBlob = Boolean(file.src || (!inspectLoading && entry?.kind === "file"));
+  const { url, blob, error: blobError } = useFileBlob(resolvedFile, 64 * 1024 * 1024, shouldLoadBlob);
 
-  const dev = resolveFileDevice(activeFile, isDirectory);
+  const dev = resolveFileDevice(resolvedFile, isDirectory);
   const displayPath = entry?.path || activeFile.path;
   const name = entry?.name || fileName(activeFile);
   const dotIdx = name.lastIndexOf(".");
@@ -374,7 +383,7 @@ export function FilePreview({
               {source ? "預覽" : "原始碼"}
             </button>
           )}
-          {!error && dev.openInOs && (
+          {ready && !error && dev.openInOs && (
             <button
               type="button"
               className="file-preview-btn"
@@ -385,7 +394,7 @@ export function FilePreview({
               <ExternalLink />
             </button>
           )}
-          {!error && dev.revealInExplorer && (
+          {ready && !error && dev.revealInExplorer && (
             <button
               type="button"
               className="file-preview-btn"
@@ -396,7 +405,7 @@ export function FilePreview({
               <FolderOpen />
             </button>
           )}
-          {!error && dev.openFolderInExplorer && (
+          {ready && !error && dev.openFolderInExplorer && (
             <button
               type="button"
               className="file-preview-btn"
@@ -407,18 +416,18 @@ export function FilePreview({
               <FolderOpen />
             </button>
           )}
-          {!error && !isDirectory && dev.caps.canDownload && (
+          {ready && !error && !isDirectory && dev.caps.canDownload && (
             <button
               type="button"
               className="file-preview-btn"
               title="下載原檔"
               aria-label="下載原檔"
-              onClick={() => void download(activeFile, blob)}
+              onClick={() => void download(resolvedFile, blob, false)}
             >
               <Download />
             </button>
           )}
-          {!file.src && (
+          {ready && !file.src && (
             <button
               type="button"
               className="file-preview-btn"

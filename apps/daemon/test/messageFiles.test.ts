@@ -154,4 +154,15 @@ test("folder entry inspect supports drill-down, extensionless files, and blocks 
   assert.equal(wsDir.status, 200);
   assert.deepEqual((await wsDir.json()).entries.map((e: { name: string }) => e.name), ["note.txt"]);
   assert.equal((await fetch(`${base}/entry?path=${encodeURIComponent("../secret")}`, { headers })).status, 403);
+
+  // Assistant mentioning filesystem root, UNC/device paths, or sensitive dirs must be blocked
+  const rootPath = process.platform === "win32" ? "C:/" : "/";
+  const dangerousMsg = db.appendEvent(id, "assistant_message", {
+    content: `[根目錄](${rootPath}) [設備](C:/Users/CON/a.txt)`,
+  });
+  assert.equal((await fetch(`${base}/messages/${dangerousMsg.id}/entry?path=${encodeURIComponent(rootPath)}`, { headers })).status, 403);
+  assert.equal((await fetch(`${base}/messages/${dangerousMsg.id}/entry?path=${encodeURIComponent("\\\\server\\share\\a.txt")}`, { headers })).status, 403);
+  assert.equal((await fetch(`${base}/messages/${dangerousMsg.id}/entry?path=${encodeURIComponent("\\\\?\\C:\\Windows")}`, { headers })).status, 403);
+  assert.equal((await fetch(`${base}/messages/${dangerousMsg.id}/entry?path=${encodeURIComponent("C:/Users/CON/a.txt")}`, { headers })).status, 403);
+  assert.equal((await fetch(`${outsideEntryUrl}&subpath=CON`, { headers })).status, 403);
 });

@@ -16,6 +16,27 @@ import { isSensitiveRelativePath, resolveSafePath } from "./git/service.js";
 import { getImageMimeType } from "./mcp/htmlPreview.js";
 import { mimeTypeForPath } from "./util/clipboardFiles.js";
 
+const WINDOWS_DEVICE_SEGMENT = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+
+function isNetworkOrDevicePath(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  // UNC paths (\\server\share, //server/share) and Win32 device namespaces (\\?\, \\.\, //?/, //./)
+  if (/^(?:\\\\|\/\/)/.test(trimmed)) return true;
+  const segments = trimmed.replace(/\\/g, "/").split("/").filter(Boolean);
+  return segments.some(seg => WINDOWS_DEVICE_SEGMENT.test(seg));
+}
+
+function isRootDirectory(resolvedPath: string): boolean {
+  const normalized = path.resolve(resolvedPath);
+  return normalized === path.parse(normalized).root;
+}
+
+function isAbsoluteInputPath(raw: string): boolean {
+  const trimmed = raw.trim();
+  return path.isAbsolute(trimmed) || trimmed.startsWith("/") || trimmed.startsWith("\\") || /^[a-z]:[\\/]/i.test(trimmed);
+}
+
 function normalizeRequestedRef(raw: string): string {
   const parsed = parseFileRef(raw);
   if (parsed) return parsed.path;
@@ -57,8 +78,8 @@ function isAbsoluteSubpath(subpath: string): boolean {
 
 /**
  * Resolves a file or directory target referenced by a thread (optionally anchored to a specific message event)
- * with strict auth, message-mention verification, path traversal rejection, symlink containment, and
- * sensitive-path blocking.
+ * with strict auth, message-mention verification, path traversal rejection, symlink containment,
+ * root/network/device path blocking, and sensitive-path blocking.
  */
 export async function resolveThreadTarget(
   thread: Thread,
@@ -70,18 +91,27 @@ export async function resolveThreadTarget(
   if (!requested || requested.includes("\0") || rawSubpath.includes("\0")) {
     return { ok: false, status: 400, error: "無效的路徑格式" };
   }
-  if (hasEventId && (!event || !mentionsFile(event, requested))) {
+  if (isNetworkOrDevicePath(requested) || isNetworkOrDevicePath(rawSubpath)) {
+    return { ok: false, status: 403, error: "基於安全考量，不支援網路或裝置路徑" };
+  }
+
+  const normalizedRequested = normalizeRequestedRef(requested);
+  if (!normalizedRequested) {
+    return { ok: false, status: 400, error: "無效的路徑格式" };
+  }
+  if (hasEventId && (!event || !mentionsFile(event, normalizedRequested))) {
     return { ok: false, status: 403, error: "沒有存取權限，此訊息未引用該路徑" };
   }
 
   const workspaceRoot = thread.worktreePath || thread.cwd;
-  let anchor = path.resolve(workspaceRoot, requested);
+  const requestedIsAbsolute = isAbsoluteInputPath(normalizedRequested);
+  let anchor = path.resolve(workspaceRoot, normalizedRequested);
 
-  // Composer uploads live outside the worktree. User text or unanchored requests
-  // must never grant access to arbitrary files outside workspaceRoot / temp uploads.
-  if (!event || event.kind === "user_message") {
+  // Composer uploads live outside the worktree. User text, unanchored requests, or
+  // relative paths must stay strictly inside workspaceRoot (or temp uploads for user_message).
+  if (!event || event.kind === "user_message" || !requestedIsAbsolute) {
     const uploads = path.join(os.tmpdir(), "tavcode-uploads");
-    const uploaded = Boolean(event && /^[a-f0-9]{12}[\\/][^\\/]+$/.test(path.relative(uploads, anchor)));
+    const uploaded = Boolean(event?.kind === "user_message" && /^[a-f0-9]{12}[\\/][^\\/]+$/.test(path.relative(uploads, anchor)));
     const allowed = uploaded ? uploads : workspaceRoot;
     let safeAnchor: string;
     try {
@@ -89,10 +119,16 @@ export async function resolveThreadTarget(
     } catch {
       return { ok: false, status: 403, error: "沒有存取權限，不可存取工作區外或敏感路徑" };
     }
+    if (isSensitiveRelativePath(normalizedRequested) || isSensitiveRelativePath(safeAnchor)) {
+      return { ok: false, status: 403, error: "基於安全考量，無法存取敏感檔案或資料夾" };
+    }
     const realAllowed = await fs.promises.realpath(allowed).catch(() => null);
     const realAnchor = await fs.promises.realpath(safeAnchor).catch(() => null);
     if (!realAllowed || !realAnchor) {
-      return { ok: false, status: event ? 403 : 404, error: event ? "沒有存取權限或找不到路徑" : "找不到檔案或資料夾" };
+      return { ok: false, status: event && event.kind === "user_message" ? 403 : 404, error: event && event.kind === "user_message" ? "沒有存取權限或找不到路徑" : "找不到檔案或資料夾" };
+    }
+    if (isNetworkOrDevicePath(realAnchor) || isSensitiveRelativePath(realAnchor)) {
+      return { ok: false, status: 403, error: "基於安全考量，無法存取敏感或受限路徑" };
     }
     try {
       anchor = resolveSafePath(realAllowed, realAnchor);
@@ -100,15 +136,22 @@ export async function resolveThreadTarget(
       return { ok: false, status: 403, error: "沒有存取權限，禁止透過符號連結離開允許目錄" };
     }
   } else {
-    if (isSensitiveRelativePath(requested)) {
+    // Assistant/tool explicitly mentioned an absolute path outside (or inside) workspace.
+    if (isRootDirectory(anchor)) {
+      return { ok: false, status: 403, error: "基於安全考量，不可直接存取磁碟根目錄" };
+    }
+    if (isSensitiveRelativePath(normalizedRequested) || isSensitiveRelativePath(anchor)) {
       return { ok: false, status: 403, error: "基於安全考量，無法存取敏感檔案或資料夾" };
     }
     const realAnchor = await fs.promises.realpath(anchor).catch(() => null);
     if (!realAnchor) {
       return { ok: false, status: 404, error: "找不到檔案或資料夾" };
     }
-    if (isSensitiveRelativePath(realAnchor)) {
-      return { ok: false, status: 403, error: "基於安全考量，無法存取敏感檔案或資料夾" };
+    if (isRootDirectory(realAnchor)) {
+      return { ok: false, status: 403, error: "基於安全考量，不可直接存取磁碟根目錄" };
+    }
+    if (isNetworkOrDevicePath(realAnchor) || isSensitiveRelativePath(realAnchor)) {
+      return { ok: false, status: 403, error: "基於安全考量，無法存取敏感或受限路徑" };
     }
     anchor = realAnchor;
   }
@@ -132,19 +175,22 @@ export async function resolveThreadTarget(
   } catch {
     return { ok: false, status: 403, error: "沒有存取權限，禁止跨目錄存取或敏感路徑" };
   }
+  if (isSensitiveRelativePath(trimmedSubpath) || isSensitiveRelativePath(candidate)) {
+    return { ok: false, status: 403, error: "基於安全考量，無法存取敏感檔案或資料夾" };
+  }
 
   const realTarget = await fs.promises.realpath(candidate).catch(() => null);
   if (!realTarget) {
     return { ok: false, status: 404, error: "找不到檔案或資料夾" };
   }
 
+  if (isNetworkOrDevicePath(realTarget) || isSensitiveRelativePath(realTarget)) {
+    return { ok: false, status: 403, error: "基於安全考量，無法存取敏感或受限路徑" };
+  }
   try {
     resolveSafePath(anchor, realTarget);
   } catch {
     return { ok: false, status: 403, error: "沒有存取權限，禁止透過符號連結離開允許目錄" };
-  }
-  if (isSensitiveRelativePath(realTarget)) {
-    return { ok: false, status: 403, error: "基於安全考量，無法存取敏感檔案或資料夾" };
   }
 
   const relSubpath = path.relative(anchor, candidate).replace(/\\/g, "/");
@@ -183,6 +229,7 @@ export async function inspectThreadEntry(
     const items: ThreadEntryItem[] = [];
     for (const d of dirents) {
       if (d.name === "." || d.name === "..") continue;
+      if (WINDOWS_DEVICE_SEGMENT.test(d.name)) continue;
       const itemSubpath = subpath ? `${subpath}/${d.name}` : d.name;
       if (isSensitiveRelativePath(itemSubpath)) continue;
 
@@ -193,13 +240,13 @@ export async function inspectThreadEntry(
       if (d.isSymbolicLink()) {
         const real = await fs.promises.realpath(full).catch(() => null);
         if (!real) continue;
+        if (isNetworkOrDevicePath(real) || isSensitiveRelativePath(real)) continue;
         try {
           resolveSafePath(rootPath, real);
         } catch {
           // Hide symlinks that escape the anchor directory.
           continue;
         }
-        if (isSensitiveRelativePath(real)) continue;
         const linkStat = await fs.promises.stat(real).catch(() => null);
         if (!linkStat) continue;
         isDirectory = linkStat.isDirectory();
