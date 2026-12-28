@@ -2,7 +2,7 @@ import { type SettingsNavigation, useSettingsEdit } from "./useSettingsNavigatio
 import { previewEnabled } from "../lib/conversationFiles";
 import { Check, RefreshCw, Trash2, Upload } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import type { AppSettings, UpdateState } from "@tavcode/shared";
+import type { AppSettings, MaintenanceStats, UpdateState } from "@tavcode/shared";
 import { api } from "../lib/api";
 import { parseImportedTheme } from "../lib/theme";
 import { appActions, useAppStore } from "../store/useAppStore";
@@ -271,6 +271,68 @@ function DesktopUpdates() {
   </>;
 }
 
+function formatBytesMb(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${Math.max(0, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function StorageMaintenanceRow() {
+  const [stats, setStats] = useState<MaintenanceStats | null>(null);
+  const [cleaning, setCleaning] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getMaintenanceStats()
+      .then((res) => {
+        if (!cancelled) setStats(res);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleCleanup = async () => {
+    setCleaning(true);
+    try {
+      const res = await api.runMaintenanceCleanup({ closeIdleAgents: true, cleanTempUploads: true });
+      setStats(res.stats);
+      const savedBytes = res.reclaimedBytes + res.tempBytesReclaimed;
+      const parts: string[] = [];
+      if (savedBytes > 0) parts.push(`釋放 ${formatBytesMb(savedBytes)}`);
+      if (res.eventsRemoved > 0) parts.push(`清除 ${res.eventsRemoved.toLocaleString()} 筆紀錄`);
+      if (res.idleSessionsClosed > 0) parts.push(`關閉 ${res.idleSessionsClosed} 個閒置代理`);
+      appActions.toast(parts.length ? `清理完成：${parts.join("、")}` : "資料庫與空間已是精簡狀態", "success");
+    } catch (err) {
+      appActions.toast(err instanceof Error ? err.message : "清理失敗", "error");
+    } finally {
+      setCleaning(false);
+    }
+  };
+
+  const summary = stats
+    ? `資料庫 ${formatBytesMb(stats.dbBytes + stats.walBytes)}（${stats.eventCount.toLocaleString()} 筆）· 暫存 ${formatBytesMb(stats.tempUploadsBytes)} · 閒置代理 ${stats.idleAgentSessions} 個 · 服務 ${Math.round(stats.daemonMemoryMb)} MB`
+    : "讀取空間使用量…";
+
+  return (
+    <RowField
+      label="空間與記憶體維護"
+      description={<span className="tabular-nums">{summary}</span>}
+    >
+      <button
+        type="button"
+        data-slot="button"
+        disabled={cleaning}
+        onClick={() => void handleCleanup()}
+        className="md-btn md-btn-sm md-btn-tonal"
+      >
+        {cleaning ? "清理中…" : "立即清理"}
+      </button>
+    </RowField>
+  );
+}
+
 export const GeneralSection = ({ navigation }: { navigation: SettingsNavigation }) => {
   const [preview, setPreview] = useState(previewEnabled);
   const { settings } = useAppStore();
@@ -282,6 +344,13 @@ export const GeneralSection = ({ navigation }: { navigation: SettingsNavigation 
     setEnvName(settings.environmentName);
   }, [settings.environmentName]);
 
+  const worktreeDays =
+    typeof settings.autoCleanWorktreeDays === "number"
+      ? settings.autoCleanWorktreeDays
+      : settings.autoCleanMergedWorktrees === false
+        ? 0
+        : 7;
+
   return (
     <div className="general" data-defer-reload={envName !== settings.environmentName || undefined}>
       <h3>工作環境</h3>
@@ -291,15 +360,6 @@ export const GeneralSection = ({ navigation }: { navigation: SettingsNavigation 
             localStorage.setItem("autoPull", String(value));
             setPull(value);
           }} />
-        </RowField>
-        <RowField
-          label="自動清理已合併工作區"
-          description="已合併且超過 7 天未變動時自動移除 worktree 與分支"
-        >
-          <Switch
-            checked={settings.autoCleanMergedWorktrees !== false}
-            onChange={(v) => void appActions.updateSettings({ autoCleanMergedWorktrees: v })}
-          />
         </RowField>
         <RowField label="機器名稱" description="顯示在對話列與跨裝置清單中">
           <div className="flex items-center gap-2">
@@ -341,8 +401,28 @@ export const GeneralSection = ({ navigation }: { navigation: SettingsNavigation 
         </RowField>
       </div>
 
-      <h3>上下文與快取</h3>
+      <h3>代理與上下文</h3>
       <div>
+        <RowField
+          label="代理閒置自動關閉"
+          description="閒置達指定時間結束背景代理程序以釋放記憶體，下次發訊會自動還原工作階段"
+        >
+          <MdSelect
+            ariaLabel="代理閒置自動關閉"
+            className="md-select-field"
+            value={String(settings.agentIdleShutdownMinutes ?? 60)}
+            options={[
+              { value: "0", label: "關閉" },
+              { value: "15", label: "15 分鐘" },
+              { value: "30", label: "30 分鐘" },
+              { value: "60", label: "1 小時（預設）" },
+              { value: "120", label: "2 小時" },
+              { value: "240", label: "4 小時" },
+            ]}
+            onChange={(v) => void appActions.updateSettings({ agentIdleShutdownMinutes: Number(v) })}
+          />
+        </RowField>
+
         <RowField
           label="快取過期前自動壓縮"
           description="閒置達指定時間就送出 /compact，包含等待背景任務的時間"
@@ -399,6 +479,59 @@ export const GeneralSection = ({ navigation }: { navigation: SettingsNavigation 
             onChange={(v) => void appActions.updateSettings({ autoResumeEnabled: v })}
           />
         </RowField>
+      </div>
+
+      <h3>儲存與自動清理</h3>
+      <div>
+        <RowField
+          label="回合結束精簡工具紀錄"
+          description="回覆結束後只保留工具類型與簡短摘要，移除串流中繼紀錄"
+        >
+          <Switch
+            checked={settings.compactCompletedTurns !== false}
+            onChange={(v) => void appActions.updateSettings({ compactCompletedTurns: v })}
+          />
+        </RowField>
+
+        <RowField
+          label="自動清理已合併工作區"
+          description="已合併且超過指定天數未變動時移除 worktree 與分支"
+        >
+          <MdSelect
+            ariaLabel="自動清理已合併工作區"
+            className="md-select-field"
+            value={String(worktreeDays)}
+            options={[
+              { value: "0", label: "關閉" },
+              { value: "3", label: "3 天" },
+              { value: "7", label: "7 天（預設）" },
+              { value: "14", label: "14 天" },
+              { value: "30", label: "30 天" },
+            ]}
+            onChange={(v) => void appActions.updateSettings({ autoCleanWorktreeDays: Number(v) })}
+          />
+        </RowField>
+
+        <RowField
+          label="自動清理暫存上傳檔"
+          description="清除系統暫存資料夾中超過時間的圖片與附件"
+        >
+          <MdSelect
+            ariaLabel="自動清理暫存上傳檔"
+            className="md-select-field"
+            value={String(settings.autoCleanTempUploadsHours ?? 72)}
+            options={[
+              { value: "0", label: "關閉" },
+              { value: "24", label: "1 天" },
+              { value: "72", label: "3 天（預設）" },
+              { value: "168", label: "7 天" },
+              { value: "720", label: "30 天" },
+            ]}
+            onChange={(v) => void appActions.updateSettings({ autoCleanTempUploadsHours: Number(v) })}
+          />
+        </RowField>
+
+        <StorageMaintenanceRow />
       </div>
 
       <h3>檔案</h3>

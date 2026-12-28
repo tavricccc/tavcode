@@ -1,6 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import readline from "node:readline";
+import { APP_VERSION } from "@tavcode/shared";
 import { killProcessTree, spawnCmdAware } from "../util/exec.js";
 
 export interface AcpMcpServerStdio {
@@ -164,7 +165,7 @@ export class AcpClient extends EventEmitter {
       },
       clientInfo: {
         name: "tavcode-daemon",
-        version: "0.1.0",
+        version: APP_VERSION,
       },
     });
     return (res as Record<string, unknown>) ?? {};

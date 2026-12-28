@@ -25,3 +25,18 @@
   tavDone:
   Pop $0
 !macroend
+
+!macro customInstall
+  ; Run one-time version-detected DB compaction when upgrading an existing installation.
+  IfFileExists "$PROFILE\.tavcode\tavcode.db" 0 tavMigrateSkip
+  IfFileExists "$INSTDIR\resources\daemon\index.cjs" 0 tavMigrateSkip
+  IfFileExists "$INSTDIR\${APP_EXECUTABLE_FILENAME}" 0 tavMigrateSkip
+    DetailPrint "Optimizing existing tavcode database..."
+    Push $0
+    System::Call 'Kernel32::SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", t "1")'
+    nsExec::ExecToLog '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "$INSTDIR\resources\daemon\index.cjs" --migrate-only'
+    Pop $0
+    System::Call 'Kernel32::SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", i 0)'
+    Pop $0
+  tavMigrateSkip:
+!macroend

@@ -18,6 +18,8 @@ import {
   type CreateInstanceInput,
   type CreateThreadInput,
   type DriverKind,
+  type MaintenanceCleanupResult,
+  type MaintenanceStats,
   type SecretSubmissionInput,
   type SendMessageInput,
   type ThreadEvent,
@@ -43,6 +45,11 @@ import { TunnelManager } from "./tunnel/manager.js";
 import { transcribeAudioWithGemini } from "./voice/transcribe.js";
 import { UsageProbeService } from "./usage/probes.js";
 import { mimeTypeForPath, readLocalClipboardFiles } from "./util/clipboardFiles.js";
+import {
+  cleanExpiredTempUploads,
+  countWorktreeDirs,
+  getTempUploadsStats,
+} from "./util/maintenance.js";
 
 const VALID_DRIVERS = new Set<DriverKind>(["claude", "codex", "antigravity"]);
 
@@ -225,12 +232,25 @@ export class DaemonServer {
         });
       }
     }
+    // One-time version-detected DB compaction (skipped instantaneously if installer already migrated).
+    try {
+      const migrated = this.store.runVersionMigrationIfNeeded();
+      if (migrated.ran && migrated.report) {
+        const mb = (b: number) => `${(b / (1024 * 1024)).toFixed(2)} MB`;
+        console.log(
+          `[tavcode-daemon] upgraded DB compaction: ${mb(migrated.report.beforeDbBytes)} -> ${mb(migrated.report.afterDbBytes)} ` +
+            `(removed ${migrated.report.eventsRemoved}, compacted ${migrated.report.eventsCompacted}, stripped ${migrated.report.imagesStripped})`,
+        );
+      }
+    } catch (err) {
+      console.warn("[tavcode-daemon] startup DB migration skipped:", err);
+    }
     this.peers.setPort(this.port);
     const localHost = this.host === "0.0.0.0" || this.host === "::" ? "127.0.0.1" : this.host;
     this.sessions.setMcpEndpointUrl(`http://${localHost}:${this.port}/mcp`);
 
     if (this.enableBackgroundTimers) {
-      this.tracker.start(5000);
+      this.tracker.start(15_000);
       void this.runtimes.checkAll().catch(() => {});
       void this.usage.refreshAll().catch(() => {});
       void this.tunnel.startIfConfigured().catch(() => {});
@@ -240,6 +260,7 @@ export class DaemonServer {
       this.usageRefreshTimer.unref();
       this.autoCompactTimer = setInterval(() => {
         this.runBackgroundWork(() => this.sessions.checkAutoCompact());
+        this.runBackgroundWork(() => this.sessions.checkIdleSessions());
       }, 60_000);
       this.autoCompactTimer.unref();
       this.schedulerTimer = setInterval(() => {
@@ -247,9 +268,17 @@ export class DaemonServer {
         this.runBackgroundWork(() => this.sessions.runDueAutoResumes());
       }, 15_000);
       this.schedulerTimer.unref();
-      this.runBackgroundWork(() => this.sessions.cleanExpiredMergedWorktrees());
+      const runPeriodicCleanup = async () => {
+        await this.sessions.cleanExpiredMergedWorktrees();
+        const tempHours = this.store.getAppSettings().autoCleanTempUploadsHours ?? 72;
+        cleanExpiredTempUploads(tempHours);
+        if (this.sessions.getActiveThreadIds().size === 0) {
+          this.store.vacuumIfFragmented();
+        }
+      };
+      this.runBackgroundWork(runPeriodicCleanup);
       this.worktreeCleanupTimer = setInterval(() => {
-        this.runBackgroundWork(() => this.sessions.cleanExpiredMergedWorktrees());
+        this.runBackgroundWork(runPeriodicCleanup);
       }, 3_600_000);
       this.worktreeCleanupTimer.unref();
       this.peerHealthTimer = setInterval(() => {
@@ -629,6 +658,10 @@ export class DaemonServer {
       const before = Number(req.query.before ?? Number.MAX_SAFE_INTEGER);
       if (!Number.isSafeInteger(before) || before <= 0) return void res.sendStatus(400);
       const page = this.store.getThreadPage(id, before);
+      if (before === Number.MAX_SAFE_INTEGER) {
+        const live = this.sessions.getLiveTurnEvents(id);
+        if (live.length) page.events = [...page.events, ...live];
+      }
       res.set("Cache-Control", "private, no-store").vary("Accept-Encoding");
       if (!req.acceptsEncodings("gzip")) return void res.json(page);
       gzip(JSON.stringify(page), { level: 2 }, (err, data) => {
@@ -999,6 +1032,55 @@ export class DaemonServer {
       res.json({ ok: true });
     });
 
+    // Maintenance & Storage Stats
+    this.app.get("/api/maintenance/stats", (_req, res) => {
+      res.json(this.collectMaintenanceStats());
+    });
+
+    this.app.post("/api/maintenance/cleanup", async (req, res) => {
+      try {
+        const body = (req.body ?? {}) as { closeIdleAgents?: boolean; cleanTempUploads?: boolean };
+        const idleSessionsClosed =
+          body.closeIdleAgents === false ? 0 : await this.sessions.closeIdleSessionsNow();
+        const activeIds = this.sessions.getActiveThreadIds();
+        const report = this.store.compactAll({
+          excludeThreadIds: activeIds,
+          vacuum: activeIds.size === 0,
+          compactTools: true,
+        });
+        const configuredHours = this.store.getAppSettings().autoCleanTempUploadsHours ?? 72;
+        const tempRes =
+          body.cleanTempUploads === false
+            ? { removedCount: 0, reclaimedBytes: 0 }
+            : cleanExpiredTempUploads(configuredHours > 0 ? Math.min(configuredHours, 1) : 1);
+        await this.sessions.cleanExpiredMergedWorktrees().catch(() => {});
+        const result: MaintenanceCleanupResult = {
+          beforeDbBytes: report.beforeDbBytes,
+          afterDbBytes: report.afterDbBytes,
+          reclaimedBytes: report.reclaimedBytes,
+          eventsRemoved: report.eventsRemoved,
+          eventsCompacted: report.eventsCompacted,
+          imagesStripped: report.imagesStripped,
+          tempFilesRemoved: tempRes.removedCount,
+          tempBytesReclaimed: tempRes.reclaimedBytes,
+          idleSessionsClosed,
+          stats: this.collectMaintenanceStats(),
+        };
+        res.json(result);
+      } catch (err) {
+        this.sendError(res, err, 500);
+      }
+    });
+
+    this.app.post("/api/maintenance/close-idle-agents", async (_req, res) => {
+      try {
+        const closed = await this.sessions.closeIdleSessionsNow();
+        res.json({ closed, stats: this.collectMaintenanceStats() });
+      } catch (err) {
+        this.sendError(res, err, 500);
+      }
+    });
+
     // Settings & Tunnel
     this.app.get("/api/settings", (_req, res) => {
       res.json({
@@ -1273,6 +1355,25 @@ export class DaemonServer {
     if (socket.readyState === WebSocket.OPEN) {
       socket.send(JSON.stringify(message));
     }
+  }
+
+  private collectMaintenanceStats(): MaintenanceStats {
+    const { dbBytes, walBytes } = this.store.getDbFileSizes();
+    const temp = getTempUploadsStats();
+    const sessions = this.sessions.getSessionCounts();
+    return {
+      dbBytes,
+      walBytes,
+      eventCount: this.store.getTotalEventCount(),
+      tempUploadsBytes: temp.bytes,
+      tempUploadsCount: temp.count,
+      worktreesCount: countWorktreeDirs(this.paths.worktreesDir),
+      activeAgentSessions: sessions.active,
+      idleAgentSessions: sessions.idle,
+      daemonMemoryMb: Math.round((process.memoryUsage().rss / (1024 * 1024)) * 10) / 10,
+      lastCompactedAt: this.store.getKv<string | null>("lastCompactedAt", null),
+      dbCompactionVersion: this.store.getKv<string | null>("dbCompactionVersion", null),
+    };
   }
 
   private sendError(res: Response, err: unknown, status: number): void {

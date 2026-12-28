@@ -1,7 +1,7 @@
 import { acceptsToken } from "../auth/middleware.js";
 import bashScript from "../bashScript.cjs";
 import type { Request, Response } from "express";
-import type { CustomMcpServerConfig, RuntimeMode, ThinkingLevel, ThreadStatus } from "@tavcode/shared";
+import { APP_VERSION, type CustomMcpServerConfig, type RuntimeMode, type ThinkingLevel, type ThreadStatus } from "@tavcode/shared";
 import type { SessionManager } from "../acp/sessionManager.js";
 import type { DaemonStore } from "../db/store.js";
 import type { GitService } from "../git/service.js";
@@ -471,7 +471,7 @@ export class McpServer {
         capabilities: { tools: {} },
         serverInfo: {
           name: "tavcode-mcp",
-          version: "0.1.0",
+          version: APP_VERSION,
         },
       };
     }

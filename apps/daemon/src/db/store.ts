@@ -1,7 +1,17 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import {
+  compactFullDatabase,
+  compactThreadEventsInDb,
+  compareSemver,
+  DB_COMPACTION_TARGET_VERSION,
+  getDatabaseFreelistBytes,
+  type CompactionCounts,
+  type DatabaseCompactionReport,
+} from "./compaction.js";
 import {
   deriveBadge,
   makeShortThreadId,
@@ -93,11 +103,17 @@ function parseJson<T>(raw: unknown, fallback: T): T {
 
 export class DaemonStore {
   public readonly db: DatabaseSync;
+  public readonly dbPath: string;
 
   constructor(dbPath: string) {
+    this.dbPath = dbPath;
     this.db = new DatabaseSync(dbPath);
     this.db.exec("PRAGMA journal_mode = WAL;");
+    this.db.exec("PRAGMA synchronous = NORMAL;");
     this.db.exec("PRAGMA foreign_keys = ON;");
+    this.db.exec("PRAGMA cache_size = -16000;");
+    this.db.exec("PRAGMA temp_store = MEMORY;");
+    this.db.exec("PRAGMA busy_timeout = 5000;");
     this.initSchema();
     this.ensureDefaults();
   }
@@ -195,6 +211,7 @@ export class DaemonStore {
       );
 
       CREATE INDEX IF NOT EXISTS idx_events_thread_seq ON events(thread_id, seq);
+      CREATE INDEX IF NOT EXISTS idx_events_thread_kind ON events(thread_id, kind);
 
       CREATE TABLE IF NOT EXISTS usage_snapshots (
         provider_instance_id TEXT PRIMARY KEY,
@@ -407,6 +424,10 @@ export class DaemonStore {
       autoCompactMinTokens: 30_000,
       autoResumeEnabled: true,
       autoCleanMergedWorktrees: true,
+      autoCleanWorktreeDays: 7,
+      agentIdleShutdownMinutes: 60,
+      compactCompletedTurns: true,
+      autoCleanTempUploadsHours: 72,
       voiceBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
       voiceModel: "gemini-2.5-flash",
       voiceThinkingLevel: "off",
@@ -421,12 +442,19 @@ export class DaemonStore {
     const saved = this.getKv<Partial<AppSettings>>("appSettings", {});
     const tunnelToken = this.getTunnelToken();
     const voiceApiKey = this.getVoiceApiKey();
-    return {
+    // Keep legacy boolean autoCleanMergedWorktrees and autoCleanWorktreeDays in sync.
+    const merged: AppSettings = {
       ...defaults,
       ...saved,
       hasTunnelToken: Boolean(tunnelToken),
       hasVoiceApiKey: Boolean(voiceApiKey),
     };
+    if (saved.autoCleanWorktreeDays === undefined && saved.autoCleanMergedWorktrees === false) {
+      merged.autoCleanWorktreeDays = 0;
+    } else if (typeof saved.autoCleanWorktreeDays === "number") {
+      merged.autoCleanMergedWorktrees = saved.autoCleanWorktreeDays > 0;
+    }
+    return merged;
   }
 
   updateAppSettings(
@@ -450,7 +478,14 @@ export class DaemonStore {
       voiceApiKey: _vkey,
       ...rest
     } = patch;
-    this.setKv("appSettings", { ...current, ...rest });
+    const synced: Partial<AppSettings> = { ...rest };
+    if (typeof rest.autoCleanWorktreeDays === "number") {
+      synced.autoCleanMergedWorktrees = rest.autoCleanWorktreeDays > 0;
+    } else if (typeof rest.autoCleanMergedWorktrees === "boolean") {
+      const currentDays = typeof current.autoCleanWorktreeDays === "number" ? current.autoCleanWorktreeDays : 7;
+      synced.autoCleanWorktreeDays = rest.autoCleanMergedWorktrees ? (currentDays > 0 ? currentDays : 7) : 0;
+    }
+    this.setKv("appSettings", { ...current, ...synced });
     return this.getAppSettings();
   }
 
@@ -1160,6 +1195,77 @@ export class DaemonStore {
     }
 
     return { seq, id, threadId, kind, payload, createdAt };
+  }
+
+  updateEventPayload(eventId: string, payload: Record<string, unknown>): boolean {
+    const res = this.db
+      .prepare("UPDATE events SET payload_json = ? WHERE id = ?")
+      .run(JSON.stringify(payload), eventId);
+    return res.changes > 0;
+  }
+
+  getTotalEventCount(): number {
+    const row = this.db.prepare("SELECT COUNT(*) AS cnt FROM events").get() as { cnt: number };
+    return Number(row.cnt || 0);
+  }
+
+  getDbFileSizes(): { dbBytes: number; walBytes: number } {
+    const statSize = (p: string) => {
+      try {
+        return fs.statSync(p).size;
+      } catch {
+        return 0;
+      }
+    };
+    return {
+      dbBytes: statSize(this.dbPath),
+      walBytes: statSize(`${this.dbPath}-wal`),
+    };
+  }
+
+  getFreelistBytes(): number {
+    return getDatabaseFreelistBytes(this.db);
+  }
+
+  compactThreadTurn(
+    threadId: string,
+    fromSeq: number,
+    compactTools = true,
+  ): CompactionCounts {
+    return compactThreadEventsInDb(this.db, threadId, { fromSeq, compactTools });
+  }
+
+  compactAll(options: { excludeThreadIds?: Set<string>; vacuum?: boolean; compactTools?: boolean } = {}): DatabaseCompactionReport {
+    const report = compactFullDatabase(this.db, this.dbPath, options);
+    this.setKv("lastCompactedAt", nowIso());
+    this.setKv("dbCompactionVersion", DB_COMPACTION_TARGET_VERSION);
+    return report;
+  }
+
+  runVersionMigrationIfNeeded(): { ran: boolean; report?: DatabaseCompactionReport } {
+    const current = this.getKv<string | null>("dbCompactionVersion", null);
+    if (current && compareSemver(current, DB_COMPACTION_TARGET_VERSION) >= 0) {
+      return { ran: false };
+    }
+    if (this.getTotalEventCount() === 0) {
+      this.setKv("dbCompactionVersion", DB_COMPACTION_TARGET_VERSION);
+      return { ran: false };
+    }
+    const report = this.compactAll({ vacuum: true, compactTools: true });
+    return { ran: true, report };
+  }
+
+  vacuumIfFragmented(minFreelistBytes = 5 * 1024 * 1024): boolean {
+    try {
+      this.db.exec("PRAGMA wal_checkpoint(PASSIVE);");
+      if (this.getFreelistBytes() < minFreelistBytes) return false;
+      this.db.exec("VACUUM;");
+      this.db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+      this.db.exec("PRAGMA optimize;");
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   // Cut only at user turns so streamed replies and tool updates stay together.

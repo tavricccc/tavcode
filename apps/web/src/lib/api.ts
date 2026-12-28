@@ -9,6 +9,8 @@ import type {
   DriverKind,
   EnvironmentPeer,
   FileEntry,
+  MaintenanceCleanupResult,
+  MaintenanceStats,
   PairingBundle,
   ProviderInstance,
   ProviderUsageSnapshot,
@@ -342,7 +344,7 @@ export const api = {
       method: "POST",
     }),
 
-  // Settings
+  // Settings & Maintenance
   getSettings: (baseUrl?: string) => requestJson<AppSettings>("/api/settings", { baseUrl }),
   patchSettings: (
     patch: Partial<AppSettings> & { tunnelToken?: string | null; voiceApiKey?: string | null },
@@ -351,6 +353,17 @@ export const api = {
     requestJson<AppSettings>("/api/settings", {
       method: "PATCH",
       body: JSON.stringify(patch),
+      baseUrl,
+    }),
+  getMaintenanceStats: (baseUrl?: string) =>
+    requestJson<MaintenanceStats>("/api/maintenance/stats", { baseUrl }),
+  runMaintenanceCleanup: (
+    options?: { closeIdleAgents?: boolean; cleanTempUploads?: boolean },
+    baseUrl?: string,
+  ) =>
+    requestJson<MaintenanceCleanupResult>("/api/maintenance/cleanup", {
+      method: "POST",
+      body: JSON.stringify(options ?? {}),
       baseUrl,
     }),
 

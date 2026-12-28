@@ -52,7 +52,7 @@ export const QrCodeSvg: React.FC<{ value: string; size?: number }> = ({ value, s
 
 export const RowField: React.FC<{
   label: string;
-  description?: string;
+  description?: React.ReactNode;
   children: React.ReactNode;
 }> = ({ label, description, children }) => (
   <div className="setting-row">

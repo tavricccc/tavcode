@@ -135,6 +135,10 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoCompactMinTokens: 30_000,
   autoResumeEnabled: true,
   autoCleanMergedWorktrees: true,
+  autoCleanWorktreeDays: 7,
+  agentIdleShutdownMinutes: 60,
+  compactCompletedTurns: true,
+  autoCleanTempUploadsHours: 72,
   voiceBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
   voiceModel: "gemini-2.5-flash",
   voiceThinkingLevel: "off",
@@ -324,9 +328,52 @@ const olderLoads = new Map<string, AbortController>();
 function historyKey(thread: Thread) {
   return JSON.stringify([entry(), thread.environmentId, thread.id]);
 }
+const MAX_CACHED_THREAD_HISTORIES = 8;
+const threadLruOrder: string[] = [];
+
+function touchThreadCache(threadId: string) {
+  const idx = threadLruOrder.indexOf(threadId);
+  if (idx >= 0) threadLruOrder.splice(idx, 1);
+  threadLruOrder.push(threadId);
+  if (threadLruOrder.length <= MAX_CACHED_THREAD_HISTORIES) return;
+
+  const pinned = new Set<string>();
+  if (state.activeThreadId) pinned.add(state.activeThreadId);
+  for (const tab of state.surfaceTabs) {
+    if (tab.kind === "subagent") pinned.add(tab.threadId);
+  }
+  for (const t of state.threads) {
+    if (t.status === "running" || t.status === "needs_approval" || t.status === "waiting_subagent") {
+      pinned.add(t.id);
+    }
+  }
+
+  const nextEventsByThread = { ...state.eventsByThread };
+  let evictedAny = false;
+  for (let i = 0; i < threadLruOrder.length && threadLruOrder.length > MAX_CACHED_THREAD_HISTORIES; ) {
+    const candidate = threadLruOrder[i];
+    if (pinned.has(candidate)) {
+      i += 1;
+      continue;
+    }
+    threadLruOrder.splice(i, 1);
+    if (candidate in nextEventsByThread) {
+      delete nextEventsByThread[candidate];
+      windows.delete(candidate);
+      previews.delete(candidate);
+      eventCursor.delete(candidate);
+      evictedAny = true;
+    }
+  }
+  if (evictedAny) {
+    state = { ...state, eventsByThread: nextEventsByThread };
+  }
+}
+
 function publishHistory(id: string, events: ThreadEvent[]) {
   state = { ...state, eventsByThread: { ...state.eventsByThread, [id]: events },
     eventsVersion: { ...state.eventsVersion, [id]: (state.eventsVersion[id] ?? 0) + 1 } };
+  touchThreadCache(id);
   emitThreadEvents(id);
 }
 function mergedHistory(events: ThreadEvent[]) {
@@ -1010,7 +1057,7 @@ export const appActions = {
           if (load.signal.aborted) return;
           const list = mergedHistory(page.events);
           if (page.commands) list.unshift(page.commands);
-          const latest = page.events.at(-1)?.seq ?? 0;
+          const latest = page.events.reduce((max, e) => (e.seq > max ? e.seq : max), 0);
           eventCursor.set(threadId, latest);
           previews.delete(threadId);
           windows.set(threadId, { before: page.before, turns: page.turns });

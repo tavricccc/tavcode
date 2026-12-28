@@ -264,6 +264,10 @@ export interface AppSettings {
   autoCompactMinTokens: number;
   autoResumeEnabled: boolean;
   autoCleanMergedWorktrees: boolean;
+  autoCleanWorktreeDays: number;
+  agentIdleShutdownMinutes: number;
+  compactCompletedTurns: boolean;
+  autoCleanTempUploadsHours: number;
   voiceBaseUrl: string;
   voiceModel: string;
   voiceThinkingLevel: "off" | "minimal" | "low" | "medium" | "high";
@@ -321,6 +325,33 @@ export interface FormReply {
   requestId: string;
   action: "accept" | "decline" | "cancel";
   content?: Record<string, FormFieldValue>;
+}
+
+export interface MaintenanceStats {
+  dbBytes: number;
+  walBytes: number;
+  eventCount: number;
+  tempUploadsBytes: number;
+  tempUploadsCount: number;
+  worktreesCount: number;
+  activeAgentSessions: number;
+  idleAgentSessions: number;
+  daemonMemoryMb: number;
+  lastCompactedAt: string | null;
+  dbCompactionVersion: string | null;
+}
+
+export interface MaintenanceCleanupResult {
+  beforeDbBytes: number;
+  afterDbBytes: number;
+  reclaimedBytes: number;
+  eventsRemoved: number;
+  eventsCompacted: number;
+  imagesStripped: number;
+  tempFilesRemoved: number;
+  tempBytesReclaimed: number;
+  idleSessionsClosed: number;
+  stats: MaintenanceStats;
 }
 
 export type UpdateState = {

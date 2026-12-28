@@ -40,13 +40,14 @@ export class ProcessTracker {
   private readonly detached = new Map<number, DetachedRegistration>();
   private timer: NodeJS.Timeout | null = null;
   private scanning = false;
+  private lastNotifiedSig = "";
 
   constructor(
     private readonly store: DaemonStore,
     private readonly events: ProcessTrackerEvents = {},
   ) {}
 
-  start(intervalMs = 5000): void {
+  start(intervalMs = 15_000): void {
     if (this.timer) return;
     this.timer = setInterval(() => {
       void this.scan();
@@ -166,10 +167,7 @@ export class ProcessTracker {
         return [];
       }
 
-      const [snapshots, portsByPid] = await Promise.all([
-        this.snapshotProcesses(),
-        this.snapshotListeningPorts(),
-      ]);
+      const { snapshots, portsByPid } = await this.snapshotSystem();
       const byPid = new Map<number, ProcessSnapshot>();
       const childrenByPpid = new Map<number, number[]>();
       for (const snap of snapshots) {
@@ -270,7 +268,7 @@ export class ProcessTracker {
       }
 
       const list = this.store.listTrackedProcesses();
-      this.notify();
+      this.notify(list);
       return list;
     } finally {
       this.scanning = false;
@@ -293,20 +291,27 @@ export class ProcessTracker {
     return out;
   }
 
-  private async snapshotProcesses(): Promise<ProcessSnapshot[]> {
+  private async snapshotSystem(): Promise<{
+    snapshots: ProcessSnapshot[];
+    portsByPid: Map<number, number[]>;
+  }> {
     if (process.platform === "win32") {
+      // Single PowerShell invocation instead of spawning two separate processes every scan.
       const script =
-        "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine,WorkingSetSize,@{N='CreationDate';E={if($_.CreationDate){$_.CreationDate.ToUniversalTime().ToString('o')}else{''}}} | ConvertTo-Json -Compress";
+        "$p=@(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine,WorkingSetSize,@{N='CreationDate';E={if($_.CreationDate){$_.CreationDate.ToUniversalTime().ToString('o')}else{''}}});" +
+        "$n=@(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Select-Object OwningProcess,LocalPort);" +
+        "[PSCustomObject]@{p=$p;n=$n} | ConvertTo-Json -Depth 4 -Compress";
       const res = await runCommand(
         "powershell.exe",
         ["-NoProfile", "-NonInteractive", "-Command", script],
         { timeoutMs: 12_000, maxBuffer: 16 * 1024 * 1024 },
       );
-      if (res.exitCode !== 0 || !res.stdout.trim()) return [];
+      const portsByPid = new Map<number, number[]>();
+      if (res.exitCode !== 0 || !res.stdout.trim()) return { snapshots: [], portsByPid };
       try {
-        const parsed = JSON.parse(res.stdout) as unknown;
-        const arr = Array.isArray(parsed) ? parsed : [parsed];
-        return arr
+        const parsed = JSON.parse(res.stdout) as { p?: unknown; n?: unknown };
+        const procArr = Array.isArray(parsed.p) ? parsed.p : parsed.p ? [parsed.p] : [];
+        const snapshots = procArr
           .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
           .map((item) => ({
             pid: Number(item.ProcessId) || 0,
@@ -319,11 +324,31 @@ export class ProcessTracker {
                 : null,
           }))
           .filter((p) => p.pid > 0);
+        const portArr = Array.isArray(parsed.n) ? parsed.n : parsed.n ? [parsed.n] : [];
+        for (const item of portArr) {
+          if (!item || typeof item !== "object") continue;
+          const pid = Number((item as Record<string, unknown>).OwningProcess);
+          const port = Number((item as Record<string, unknown>).LocalPort);
+          if (pid > 0 && port > 0) {
+            const list = portsByPid.get(pid) ?? [];
+            if (!list.includes(port)) list.push(port);
+            portsByPid.set(pid, list);
+          }
+        }
+        return { snapshots, portsByPid };
       } catch {
-        return [];
+        return { snapshots: [], portsByPid };
       }
     }
 
+    const [snapshots, portsByPid] = await Promise.all([
+      this.snapshotPosixProcesses(),
+      this.snapshotPosixPorts(),
+    ]);
+    return { snapshots, portsByPid };
+  }
+
+  private async snapshotPosixProcesses(): Promise<ProcessSnapshot[]> {
     const res = await runCommand("ps", ["-eo", "pid=,ppid=,rss=,lstart=,args="], { timeoutMs: 8000 });
     if (res.exitCode !== 0) return [];
     const out: ProcessSnapshot[] = [];
@@ -341,36 +366,8 @@ export class ProcessTracker {
     return out;
   }
 
-  private async snapshotListeningPorts(): Promise<Map<number, number[]>> {
+  private async snapshotPosixPorts(): Promise<Map<number, number[]>> {
     const map = new Map<number, number[]>();
-    if (process.platform === "win32") {
-      const script =
-        "Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Select-Object OwningProcess,LocalPort | ConvertTo-Json -Compress";
-      const res = await runCommand(
-        "powershell.exe",
-        ["-NoProfile", "-NonInteractive", "-Command", script],
-        { timeoutMs: 10_000 },
-      );
-      if (res.exitCode !== 0 || !res.stdout.trim()) return map;
-      try {
-        const parsed = JSON.parse(res.stdout) as unknown;
-        const arr = Array.isArray(parsed) ? parsed : [parsed];
-        for (const item of arr) {
-          if (!item || typeof item !== "object") continue;
-          const pid = Number((item as Record<string, unknown>).OwningProcess);
-          const port = Number((item as Record<string, unknown>).LocalPort);
-          if (pid > 0 && port > 0) {
-            const list = map.get(pid) ?? [];
-            if (!list.includes(port)) list.push(port);
-            map.set(pid, list);
-          }
-        }
-      } catch {
-        // ignore parse failure
-      }
-      return map;
-    }
-
     const res = await runCommand("lsof", ["-iTCP", "-sTCP:LISTEN", "-n", "-P", "-F", "pn"], { timeoutMs: 6000 });
     if (res.exitCode !== 0) return map;
     let currentPid = 0;
@@ -390,7 +387,13 @@ export class ProcessTracker {
     return map;
   }
 
-  private notify(): void {
-    this.events.onProcessesUpdated?.(this.store.listTrackedProcesses());
+  private notify(preloaded?: TrackedProcess[]): void {
+    const list = preloaded ?? this.store.listTrackedProcesses();
+    const sig = list
+      .map((p) => `${p.id}:${p.status}:${p.ports.join(",")}:${p.memoryMb != null ? Math.round(p.memoryMb / 5) : ""}:${p.label}`)
+      .join("|");
+    if (sig === this.lastNotifiedSig) return;
+    this.lastNotifiedSig = sig;
+    this.events.onProcessesUpdated?.(list);
   }
 }

@@ -7,7 +7,7 @@ import { AppearanceSection, GeneralSection, VoiceSection } from "./SettingsPrefe
 import { ProcessesSection } from "./SettingsProcesses";
 import { ProvidersSection } from "./SettingsProviders";
 const pages = [
-  ["general", "一般", SlidersHorizontal, GeneralSection, "", "通知 機器 編輯器 啟動 系統列 自動恢復 壓縮"],
+  ["general", "一般", SlidersHorizontal, GeneralSection, "", "通知 機器 編輯器 啟動 系統列 自動恢復 壓縮 清理 空間 資料庫 閒置 自動關閉 記憶體 暫存 代理 worktree"],
   ["appearance", "外觀", Palette, AppearanceSection, "", "主題 深色 淺色 Theme"],
   ["voice", "語音輸入", Mic, VoiceSection, "", "語音 麥克風 Gemini REST Prompt API Key 思考"],
   [

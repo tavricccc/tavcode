@@ -571,7 +571,7 @@ export class UsageProbeService {
     });
     try {
       client.start();
-      await client.request("initialize", { clientInfo: { name: "tavcode", version: "0.1.0" } });
+      await client.request("initialize", { clientInfo: { name: "tavcode", version: "0.2.0" } });
       client.notify("initialized", {});
       const [result, accountRes] = await Promise.all([
         client.request("account/rateLimits/read", {}) as Promise<{

@@ -5,6 +5,13 @@ import bashScript from "../bashScript.cjs";
 import { applyConfigOptions, configure, sessionOptions } from "./options.js";
 import { extractContextUsage } from "./contextUsage.js";
 import { computeNextCronRun } from "../mcp/scheduler.js";
+import {
+  buildCompactToolPayload,
+  createToolCompactState,
+  foldIntoToolCompactState,
+  type ToolCompactState,
+} from "../db/compaction.js";
+import { getTempUploadsDir } from "../util/maintenance.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -97,31 +104,55 @@ function isEmbeddableTextMime(mime: string): boolean {
 }
 
 const MAX_INLINE_TEXT_ATTACHMENT_BYTES = 256 * 1024;
+const MAX_LIVE_TOOL_OUTPUT_CHARS = 8192;
+const MAX_UNCOMPACTED_TOOL_OUTPUT_CHARS = 16384;
+
+function saveAttachmentToTemp(name: string, data: Buffer): string {
+  const dir = path.join(getTempUploadsDir(), crypto.randomBytes(6).toString("hex"));
+  fs.mkdirSync(dir, { recursive: true });
+  const base = path.basename(name || "attachment").replace(/[<>:"/\\|?*\x00-\x1f]/g, "_") || "attachment";
+  const target = path.join(dir, base);
+  fs.writeFileSync(target, data);
+  return target;
+}
+
+/**
+ * Materializes any legacy inline dataUrl attachments into OS temp uploads and strips dataUrl
+ * so neither SQLite events nor auto_resume_json ever store multi-MB Base64 payloads.
+ */
+function materializeAttachments(
+  attachments: SendMessageInput["attachments"],
+): NonNullable<SendMessageInput["attachments"]> {
+  if (!attachments?.length) return [];
+  return attachments.map((att) => {
+    let filePath = att.path && fs.existsSync(att.path) ? att.path : undefined;
+    if (!filePath && att.dataUrl) {
+      try {
+        const commaIdx = att.dataUrl.indexOf(",");
+        const base64 = commaIdx >= 0 ? att.dataUrl.slice(commaIdx + 1) : att.dataUrl;
+        const buf = Buffer.from(base64, "base64");
+        filePath = saveAttachmentToTemp(att.name || "attachment", buf);
+      } catch {
+        // ignore malformed dataUrl
+      }
+    }
+    return {
+      name: att.name,
+      mimeType: att.mimeType,
+      ...(filePath ? { path: filePath } : {}),
+    };
+  });
+}
 
 function sanitizeAttachmentsForEvent(
   attachments: SendMessageInput["attachments"],
 ): NonNullable<SendMessageInput["attachments"]> {
   if (!attachments?.length) return [];
-  return attachments.map((att) =>
-    att.mimeType?.startsWith("image/")
-      ? att
-      : { name: att.name, mimeType: att.mimeType, ...(att.path ? { path: att.path } : {}) },
-  );
-}
-
-function saveAttachmentToDisk(
-  appDataDir: string,
-  threadId: string,
-  name: string,
-  data: Buffer,
-): string {
-  const dir = path.join(appDataDir, "attachments", threadId);
-  fs.mkdirSync(dir, { recursive: true });
-  const base = path.basename(name || "attachment").replace(/[<>:"/\\|?*\x00-\x1f]/g, "_") || "attachment";
-  const filename = `${Date.now()}-${crypto.randomBytes(3).toString("hex")}-${base}`;
-  const target = path.join(dir, filename);
-  fs.writeFileSync(target, data);
-  return target;
+  return attachments.map((att) => ({
+    name: att.name,
+    mimeType: att.mimeType,
+    ...(att.path ? { path: att.path } : {}),
+  }));
 }
 
 interface PendingSecret {
@@ -143,6 +174,14 @@ interface SessionStart {
   cancelled: boolean;
 }
 
+interface LiveToolState {
+  eventId: string;
+  seq: number;
+  compact: ToolCompactState;
+  liveOutput: string;
+  latestPayload: Record<string, unknown>;
+}
+
 interface ActiveSession extends SessionStart {
   threadId: string;
   client: AcpClient;
@@ -154,6 +193,11 @@ interface ActiveSession extends SessionStart {
   runtimeMode: Thread["runtimeMode"];
   pendingId?: string;
   assistantBuffer: string;
+  assistantStreamId?: string;
+  thinkingBuffer: string;
+  thinkingStreamId?: string;
+  turnTools: Map<string, LiveToolState>;
+  lastToolKey?: string;
   lastChunk?: { id: string; text: string };
   forms: SessionForms;
   pendingPermissions: Map<string, PendingPermission>;
@@ -436,19 +480,24 @@ export class SessionManager {
       this.events.onThreadUpsert?.(thread);
     }
 
+    const normalizedAttachments = input.attachments?.length ? materializeAttachments(input.attachments) : undefined;
+    const normalizedInput: SendMessageInput = normalizedAttachments
+      ? { ...input, attachments: normalizedAttachments }
+      : input;
+
     const active = this.sessions.get(threadId);
     const busy = active?.running ? active : this.starting.get(threadId);
     if (busy) {
       const queued = this.emitEvent(threadId, "user_message", {
-        content: input.content,
-        attachments: sanitizeAttachmentsForEvent(input.attachments),
+        content: normalizedInput.content,
+        attachments: sanitizeAttachmentsForEvent(normalizedInput.attachments),
         queued: true,
         pending: true,
-        mode: input.mode ?? "queue",
+        mode: normalizedInput.mode ?? "queue",
         ...(meta?.source ? { source: meta.source } : {}),
       });
-      const item = { ...input, ...expected, queuedId: queued.id };
-      if (input.mode === "steer" && active?.sessionId) {
+      const item = { ...normalizedInput, ...expected, queuedId: queued.id };
+      if (normalizedInput.mode === "steer" && active?.sessionId) {
         active.queue.unshift(item);
         active.client.sessionCancel(active.sessionId);
       } else busy.queue.push(item);
@@ -456,8 +505,8 @@ export class SessionManager {
     }
 
     this.emitEvent(threadId, "user_message", {
-      content: input.content,
-      attachments: sanitizeAttachmentsForEvent(input.attachments),
+      content: normalizedInput.content,
+      attachments: sanitizeAttachmentsForEvent(normalizedInput.attachments),
       ...(meta?.source ? { source: meta.source } : {}),
     });
 
@@ -469,8 +518,8 @@ export class SessionManager {
       if (parent) this.events.onThreadUpsert?.(parent);
     }
 
-    const isManualCompact = input.content.trim().toLowerCase().startsWith("/compact");
-    void this.runTurn(threadId, input, { isCompact: isManualCompact });
+    const isManualCompact = normalizedInput.content.trim().toLowerCase().startsWith("/compact");
+    void this.runTurn(threadId, normalizedInput, { isCompact: isManualCompact });
     return { queued: false, thread: runningThread };
   }
 
@@ -514,6 +563,7 @@ export class SessionManager {
     this.cancelRequests(threadId, active);
 
     if (active) {
+      this.finishTurnPersistence(active);
       active.cancelled = true;
       active.parentNotified = true;
       active.queue.length = 0;
@@ -712,6 +762,11 @@ export class SessionManager {
       session.runtimeMode = input.runtimeMode ?? thread.runtimeMode;
       session.running = true;
       session.assistantBuffer = "";
+      session.assistantStreamId = undefined;
+      session.thinkingBuffer = "";
+      session.thinkingStreamId = undefined;
+      session.turnTools.clear();
+      session.lastToolKey = undefined;
       session.turnStartedAt = Date.now();
       session.parentNotified = false;
 
@@ -758,6 +813,7 @@ export class SessionManager {
       // Prompt usage can sum multiple model calls within one turn.
       this.applyContextUsage(threadId, result);
 
+      this.flushThinkingToDb(session);
       const lastAssistantText = session.assistantBuffer.trim();
       if (lastAssistantText) {
         this.emitEvent(threadId, "assistant_message", {
@@ -765,7 +821,9 @@ export class SessionManager {
           stopReason,
         });
         session.assistantBuffer = "";
+        session.assistantStreamId = undefined;
       }
+      this.compactSessionToolsInDb(session);
 
       if (stopReason === "max_tokens" || stopReason === "max_turn_requests") {
         this.emitEvent(threadId, "system_notice", { message: "本回合已達上限", reason: stopReason });
@@ -812,7 +870,10 @@ export class SessionManager {
       if (session) this.finishPending(session, "cancelled");
       const message = err instanceof Error ? err.message : String(err);
       const hadOutput = Boolean(session?.assistantBuffer.trim());
-      if (session) session.running = false;
+      if (session) {
+        this.finishTurnPersistence(session);
+        session.running = false;
+      }
       const latestBeforeError = this.store.getThread(threadId);
       const limitHit = detectRateLimitFromError(err, latestBeforeError?.providerDriver);
       const snapshots = this.store.listUsageSnapshots();
@@ -911,6 +972,8 @@ export class SessionManager {
       runtimeMode: thread.runtimeMode,
       queue: start.queue,
       assistantBuffer: "",
+      thinkingBuffer: "",
+      turnTools: new Map(),
       forms: new SessionForms(client, () => session.sessionId, (kind, payload) => {
         // Codex ACP emits a complete fallback message immediately before async elicitation.
         const chunk = session.lastChunk;
@@ -922,6 +985,7 @@ export class SessionManager {
           if (session.assistantBuffer) {
             this.emitEvent(thread.id, "assistant_message", { content: session.assistantBuffer });
             session.assistantBuffer = "";
+            session.assistantStreamId = undefined;
           }
         }
         this.emitEvent(thread.id, kind, payload);
@@ -946,6 +1010,7 @@ export class SessionManager {
       if (this.sessions.get(thread.id) !== session) return;
       this.sessions.delete(thread.id);
       if (!session.cancelled && session.running && session.sessionId) {
+        this.finishTurnPersistence(session);
         session.cancelled = true;
         this.cancelRequests(thread.id, session);
         this.pendingAutoAttempts.delete(thread.id);
@@ -1130,7 +1195,7 @@ export class SessionManager {
       } else if (att.dataUrl) {
         data = Buffer.from(att.dataUrl.split(",")[1] ?? "", "base64");
         size = data.length;
-        filePath = saveAttachmentToDisk(this.paths.appDataDir, threadId, att.name, data);
+        filePath = saveAttachmentToTemp(att.name, data);
       }
 
       if (!filePath) continue;
@@ -1245,17 +1310,49 @@ export class SessionManager {
     }
 
     if (kind === "agent_message_chunk") {
+      this.flushThinkingToDb(session);
       const content = update.content as Record<string, unknown> | undefined;
       if (content?.type === "image") {
-        this.emitEvent(session.threadId, "assistant_message", { content: session.assistantBuffer, images: [content] });
+        let imageMarkdown = "";
+        const data = typeof content.data === "string" ? content.data : "";
+        const mime = typeof content.mimeType === "string" ? content.mimeType : "image/png";
+        if (data) {
+          try {
+            const ext = (mime.split("/")[1] || "png").replace(/[^a-z0-9]/gi, "").toLowerCase() || "png";
+            const tempPath = saveAttachmentToTemp(`agent-image.${ext === "jpeg" ? "jpg" : ext}`, Buffer.from(data, "base64"));
+            imageMarkdown = `\n\n![image](${tempPath})`;
+          } catch {
+            // fallback to inline below if write fails
+          }
+        }
+        const combined = `${session.assistantBuffer}${imageMarkdown}`.trim();
+        this.emitEvent(session.threadId, "assistant_message", {
+          content: combined || session.assistantBuffer,
+          ...(imageMarkdown ? {} : { images: [content] }),
+        });
         session.assistantBuffer = "";
+        session.assistantStreamId = undefined;
         return;
       }
       const text = this.extractContentBlockText(content);
       // Adapter banners arrive as one complete chunk.
       if (text && stripAgentNotices(text)) {
+        if (!session.running) {
+          // Out-of-turn updates (e.g. async form confirmations after prompt completion) have no turn end to flush them.
+          const chunk = this.emitEvent(session.threadId, "assistant_delta", { text });
+          session.lastChunk = { id: chunk.id, text };
+          return;
+        }
         session.assistantBuffer += text;
-        const chunk = this.emitEvent(session.threadId, "assistant_delta", { text });
+        if (!session.assistantStreamId) {
+          session.assistantStreamId = `evt_${crypto.randomBytes(6).toString("hex")}`;
+        }
+        const chunk = this.emitLiveEvent(
+          session.threadId,
+          "assistant_delta",
+          { text },
+          session.assistantStreamId,
+        );
         session.lastChunk = { id: chunk.id, text };
       }
       return;
@@ -1265,23 +1362,80 @@ export class SessionManager {
       const content = update.content as Record<string, unknown> | undefined;
       const text = this.extractContentBlockText(content);
       if (text) {
-        this.emitEvent(session.threadId, "thinking_delta", { text });
+        session.thinkingBuffer += text;
+        if (!session.thinkingStreamId) {
+          session.thinkingStreamId = `evt_${crypto.randomBytes(6).toString("hex")}`;
+        }
+        this.emitLiveEvent(session.threadId, "thinking_delta", { text }, session.thinkingStreamId);
       }
       return;
     }
 
     if (kind === "tool_call" || kind === "plan") {
+      this.flushThinkingToDb(session);
       if (session.assistantBuffer) {
         this.emitEvent(session.threadId, "assistant_message", { content: session.assistantBuffer });
         session.assistantBuffer = "";
+        session.assistantStreamId = undefined;
       }
-      if (kind === "tool_call") this.emitEvent(session.threadId, "tool_call", update);
-      else if (Array.isArray(update.entries)) this.emitEvent(session.threadId, "plan", { entries: update.entries });
+      if (kind === "tool_call") {
+        const evt = this.emitEvent(session.threadId, "tool_call", update);
+        const key = String(update.toolCallId ?? update.callId ?? update.id ?? evt.id);
+        session.turnTools.set(key, {
+          eventId: evt.id,
+          seq: evt.seq,
+          compact: createToolCompactState(update),
+          liveOutput: "",
+          latestPayload: { ...update },
+        });
+        session.lastToolKey = key;
+      } else if (Array.isArray(update.entries)) {
+        this.emitEvent(session.threadId, "plan", { entries: update.entries });
+      }
       return;
     }
 
     if (kind === "tool_call_update") {
-      this.emitEvent(session.threadId, "tool_update", update);
+      const rawKey = update.toolCallId ?? update.callId ?? update.id;
+      const key = typeof rawKey === "string" && rawKey ? rawKey : session.lastToolKey;
+      let live = key ? session.turnTools.get(key) : undefined;
+      if (!live) {
+        // Orphan tool_update with no prior tool_call: persist a single anchor tool_call row
+        const evt = this.emitEvent(session.threadId, "tool_call", update);
+        const nextKey = typeof rawKey === "string" && rawKey ? rawKey : evt.id;
+        live = {
+          eventId: evt.id,
+          seq: evt.seq,
+          compact: createToolCompactState(update),
+          liveOutput: "",
+          latestPayload: { ...update },
+        };
+        session.turnTools.set(nextKey, live);
+        session.lastToolKey = nextKey;
+        return;
+      }
+
+      const addedLoc = foldIntoToolCompactState(live.compact, update);
+      for (const [k, v] of Object.entries(update)) {
+        if (v !== undefined && v !== null) live.latestPayload[k] = v;
+        else if (!(k in live.latestPayload)) live.latestPayload[k] = v;
+      }
+      const delta = (update._meta as { terminal_output_delta?: { data?: string } } | undefined)
+        ?.terminal_output_delta?.data;
+      if (typeof delta === "string" && delta) {
+        const nextOut = live.liveOutput + delta;
+        live.liveOutput =
+          nextOut.length > MAX_LIVE_TOOL_OUTPUT_CHARS
+            ? nextOut.slice(nextOut.length - MAX_LIVE_TOOL_OUTPUT_CHARS)
+            : nextOut;
+      }
+      // If a tool_update introduced new image/file paths, mirror locations onto the parent DB row
+      // immediately so file preview authorization works live before the turn ends.
+      if (addedLoc) {
+        const locations = Array.from(live.compact.locations).map((p) => ({ path: p }));
+        this.store.updateEventPayload(live.eventId, { ...live.latestPayload, locations });
+      }
+      this.emitLiveEvent(session.threadId, "tool_update", update, live.eventId);
       return;
     }
   }
@@ -1488,8 +1642,11 @@ export class SessionManager {
     });
   }
 
-  async cleanExpiredMergedWorktrees(nowMs = Date.now(), maxAgeDays = 7): Promise<number> {
-    if (this.store.getAppSettings().autoCleanMergedWorktrees === false) return 0;
+  async cleanExpiredMergedWorktrees(nowMs = Date.now(), overrideMaxAgeDays?: number): Promise<number> {
+    const settings = this.store.getAppSettings();
+    if (settings.autoCleanMergedWorktrees === false) return 0;
+    const maxAgeDays = overrideMaxAgeDays ?? settings.autoCleanWorktreeDays ?? 7;
+    if (!Number.isFinite(maxAgeDays) || maxAgeDays <= 0) return 0;
     const maxAgeMs = maxAgeDays * 24 * 60 * 60 * 1000;
     const candidates = this.store.listThreads().filter((t) => {
       if (!t.worktreePath) return false;
@@ -1617,9 +1774,15 @@ export class SessionManager {
       providerInstanceId: thread.providerInstanceId,
       items: [
         ...attempt.items,
-        ...queued.map(({ content, attachments }) => ({
-          id: `ar_${crypto.randomBytes(5).toString("hex")}`, content, attachments, createdAt: nowIso,
-        })),
+        ...queued.map(({ content, attachments }) => {
+          const cleanAtt = attachments?.length ? materializeAttachments(attachments) : undefined;
+          return {
+            id: `ar_${crypto.randomBytes(5).toString("hex")}`,
+            content,
+            attachments: cleanAtt?.length ? cleanAtt : undefined,
+            createdAt: nowIso,
+          };
+        }),
         ...(existing?.items ?? []),
       ],
       retryCount: nextRetry,
@@ -1665,10 +1828,11 @@ export class SessionManager {
       // Avoid duplicating identical retry prompt if already queued at the tail
       const tail = nextItems.at(-1);
       if (tail && tail.content === content && !item.attachments?.length) continue;
+      const cleanAtt = item.attachments?.length ? materializeAttachments(item.attachments) : undefined;
       nextItems.push({
         id: `ar_${crypto.randomBytes(5).toString("hex")}`,
         content,
-        attachments: item.attachments?.length ? item.attachments : undefined,
+        attachments: cleanAtt?.length ? cleanAtt : undefined,
         createdAt: now,
       });
     }
@@ -1724,10 +1888,11 @@ export class SessionManager {
       throw new Error("目前無額度重置時間資料，無法排程自動恢復");
     }
     const now = new Date().toISOString();
+    const cleanAtt = input.attachments?.length ? materializeAttachments(input.attachments) : undefined;
     const newItem: AutoResumeItem = {
       id: `ar_${crypto.randomBytes(5).toString("hex")}`,
       content,
-      attachments: input.attachments?.length ? input.attachments : undefined,
+      attachments: cleanAtt?.length ? cleanAtt : undefined,
       createdAt: now,
     };
     const autoResume: ThreadAutoResume = {
@@ -1887,12 +2052,202 @@ export class SessionManager {
     return triggered;
   }
 
+  getSessionCounts(): { active: number; idle: number } {
+    let active = 0;
+    let idle = 0;
+    for (const session of this.sessions.values()) {
+      if (session.cancelled || !session.client.isRunning) continue;
+      if (session.running || session.queue.length > 0 || session.pendingPermissions.size > 0) {
+        active += 1;
+      } else {
+        idle += 1;
+      }
+    }
+    return { active, idle };
+  }
+
+  getActiveThreadIds(): Set<string> {
+    const ids = new Set<string>(this.starting.keys());
+    for (const [threadId, session] of this.sessions.entries()) {
+      if (session.running || session.queue.length > 0 || session.pendingPermissions.size > 0) {
+        ids.add(threadId);
+      }
+    }
+    return ids;
+  }
+
+  /**
+   * Returns ephemeral in-flight streaming events (seq: 0) for a currently running turn so
+   * clients opening or reconnecting to a thread mid-turn see live progress without persisting
+   * hundreds of thousands of intermediate delta/tool_update rows to SQLite.
+   */
+  getLiveTurnEvents(threadId: string): ThreadEvent[] {
+    const session = this.sessions.get(threadId);
+    if (!session || !session.running || session.cancelled) return [];
+    const now = new Date().toISOString();
+    const out: ThreadEvent[] = [];
+    for (const live of session.turnTools.values()) {
+      const overlay: Record<string, unknown> = { ...live.latestPayload };
+      if (live.liveOutput) overlay.terminalOutput = live.liveOutput;
+      out.push({
+        seq: 0,
+        id: live.eventId,
+        threadId,
+        kind: "tool_update",
+        payload: overlay,
+        createdAt: now,
+      });
+    }
+    if (session.thinkingBuffer) {
+      out.push({
+        seq: 0,
+        id: session.thinkingStreamId ?? `evt_live_th_${threadId}`,
+        threadId,
+        kind: "thinking_delta",
+        payload: { text: session.thinkingBuffer },
+        createdAt: now,
+      });
+    }
+    if (session.assistantBuffer) {
+      out.push({
+        seq: 0,
+        id: session.assistantStreamId ?? `evt_live_as_${threadId}`,
+        threadId,
+        kind: "assistant_delta",
+        payload: { text: session.assistantBuffer },
+        createdAt: now,
+      });
+    }
+    return out;
+  }
+
+  async checkIdleSessions(nowMs = Date.now()): Promise<number> {
+    const idleMinutes = this.store.getAppSettings().agentIdleShutdownMinutes ?? 60;
+    if (!Number.isFinite(idleMinutes) || idleMinutes <= 0) return 0;
+    const thresholdMs = idleMinutes * 60_000;
+
+    const candidates: Array<{ threadId: string; session: ActiveSession }> = [];
+    for (const [threadId, session] of this.sessions.entries()) {
+      if (session.cancelled || session.running || session.queue.length > 0 || session.pendingPermissions.size > 0) {
+        continue;
+      }
+      if (!session.client.isRunning) continue;
+      const lastActivity = session.lastTurnCompletedAt || session.turnStartedAt;
+      if (!lastActivity || nowMs - lastActivity < thresholdMs) continue;
+      candidates.push({ threadId, session });
+    }
+
+    let closed = 0;
+    for (const { threadId, session } of candidates) {
+      if (await this.closeIdleSessionLocked(threadId, session)) {
+        closed += 1;
+      }
+    }
+    return closed;
+  }
+
+  async closeIdleSessionsNow(): Promise<number> {
+    const candidates = Array.from(this.sessions.entries())
+      .filter(([, s]) => !s.cancelled && !s.running && s.queue.length === 0 && s.pendingPermissions.size === 0)
+      .map(([threadId, session]) => ({ threadId, session }));
+    let closed = 0;
+    for (const { threadId, session } of candidates) {
+      if (await this.closeIdleSessionLocked(threadId, session)) {
+        closed += 1;
+      }
+    }
+    return closed;
+  }
+
+  private closeIdleSessionLocked(threadId: string, expected: ActiveSession): Promise<boolean> {
+    return this.mutations.run(threadId, async () => {
+      const current = this.sessions.get(threadId);
+      if (!current || current !== expected) return false;
+      if (current.cancelled || current.running || current.queue.length > 0 || current.pendingPermissions.size > 0) {
+        return false;
+      }
+      for (const pending of this.pendingSecrets.values()) {
+        if (pending.threadId === threadId) return false;
+      }
+      const thread = this.store.getThread(threadId);
+      if (!thread || thread.status !== "idle") return false;
+
+      current.cancelled = true;
+      this.sessions.delete(threadId);
+      this.mcpTokens.delete(current.mcpToken);
+      if (current.sessionId && current.capabilities.sessionCapabilities?.close && current.client.isRunning) {
+        await current.client.sessionClose(current.sessionId).catch(() => {});
+      }
+      const pid = current.client.pid;
+      await current.client.dispose();
+      if (pid) this.tracker.unregisterRoot(pid);
+      return true;
+    });
+  }
+
+  private flushThinkingToDb(session: ActiveSession): void {
+    if (!session.thinkingBuffer) return;
+    this.store.appendEvent(session.threadId, "thinking_delta", { text: session.thinkingBuffer });
+    session.thinkingBuffer = "";
+    session.thinkingStreamId = undefined;
+  }
+
+  private compactSessionToolsInDb(session: ActiveSession): void {
+    if (session.turnTools.size === 0) return;
+    const shouldCompact = this.store.getAppSettings().compactCompletedTurns !== false;
+    for (const live of session.turnTools.values()) {
+      if (shouldCompact) {
+        this.store.updateEventPayload(live.eventId, buildCompactToolPayload(live.compact));
+      } else {
+        const finalPayload: Record<string, unknown> = { ...live.latestPayload };
+        if (live.liveOutput) {
+          finalPayload.terminalOutput = live.liveOutput.slice(-MAX_UNCOMPACTED_TOOL_OUTPUT_CHARS);
+        }
+        if (live.compact.locations.size > 0) {
+          finalPayload.locations = Array.from(live.compact.locations).map((p) => ({ path: p }));
+        }
+        if (finalPayload.status !== "failed") finalPayload.status = "completed";
+        this.store.updateEventPayload(live.eventId, finalPayload);
+      }
+    }
+    session.turnTools.clear();
+    session.lastToolKey = undefined;
+  }
+
+  private finishTurnPersistence(session: ActiveSession): void {
+    this.flushThinkingToDb(session);
+    if (session.assistantBuffer.trim()) {
+      this.emitEvent(session.threadId, "assistant_message", { content: session.assistantBuffer });
+      session.assistantBuffer = "";
+      session.assistantStreamId = undefined;
+    }
+    this.compactSessionToolsInDb(session);
+  }
+
   emitCustomEvent(
     threadId: string,
     kind: ThreadEvent["kind"],
     payload: Record<string, unknown>,
   ): ThreadEvent {
     return this.emitEvent(threadId, kind, payload);
+  }
+
+  private emitLiveEvent(
+    threadId: string,
+    kind: ThreadEvent["kind"],
+    payload: Record<string, unknown>,
+    id?: string,
+  ): ThreadEvent {
+    const evt: ThreadEvent = {
+      seq: 0,
+      id: id ?? `evt_${crypto.randomBytes(6).toString("hex")}`,
+      threadId,
+      kind,
+      payload,
+      createdAt: new Date().toISOString(),
+    };
+    this.events.onThreadEvent?.(evt);
+    return evt;
   }
 
   private emitEvent(

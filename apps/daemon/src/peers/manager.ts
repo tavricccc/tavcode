@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import os from "node:os";
-import type { EnvironmentPeer, PairingBundle } from "@tavcode/shared";
+import { APP_VERSION, type EnvironmentPeer, type PairingBundle } from "@tavcode/shared";
 import type { DaemonStore, StoredPeer } from "../db/store.js";
 import type { TunnelManager } from "../tunnel/manager.js";
 
@@ -13,7 +13,7 @@ export interface PeerManagerEvents {
   onPeersUpdated?: (peers: EnvironmentPeer[]) => void;
 }
 
-export const DAEMON_VERSION = "0.1.0";
+export const DAEMON_VERSION = APP_VERSION;
 
 export class PeerManager {
   private readonly pairCodes = new Map<string, PendingPairCode>();

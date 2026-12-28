@@ -14,6 +14,7 @@ import type {
   TrackedProcess,
 } from "./types.js";
 
+export const APP_VERSION = "0.2.0";
 export const DEFAULT_DAEMON_PORT = 4380;
 
 export interface CreateThreadInput {
