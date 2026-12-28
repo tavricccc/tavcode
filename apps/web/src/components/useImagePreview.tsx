@@ -8,6 +8,8 @@ export function useImagePreview() {
   const [zoomed, setZoomed] = useState<{ src: string; alt: string } | null>(null);
   const [shown, setShown] = useState(zoomed);
   const { mounted, exiting } = usePresence(Boolean(zoomed), 180);
+  const ownedUrl = mounted && shown?.src.startsWith("blob:") ? shown.src : "";
+  useEffect(() => () => { if (ownedUrl) URL.revokeObjectURL(ownedUrl); }, [ownedUrl]);
   const openZoom = useCallback((src: string, alt: string) => {
     setShown({ src, alt });
     setZoomed({ src, alt });
@@ -30,7 +32,8 @@ export function useImagePreview() {
               setZoomed(null);
               appActions.toast("無法載入圖片", "error");
             }} />
-            {shown.alt && <figcaption>{shown.alt}</figcaption>}
+            <figcaption>{shown.alt} { /^(blob:|data:)/.test(shown.src) &&
+              <a href={shown.src} download={shown.alt || "image"} className="underline">下載原圖</a>}</figcaption>
           </div>
         </div>,
     document.body,

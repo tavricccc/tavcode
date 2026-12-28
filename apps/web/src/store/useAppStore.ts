@@ -33,7 +33,10 @@ import {
 
 export type SettingsSection = "general" | "appearance" | "voice" | "providers" | "environments" | "processes";
 
+import { fileName, type ConversationFile } from "../lib/conversationFiles";
+
 export type SurfaceTab =
+  | { id: "preview"; kind: "preview"; title: string; file: ConversationFile }
   | { id: "tasks"; kind: "tasks"; title: string }
   | { id: "subagents"; kind: "subagents"; title: string }
   | { id: "diff"; kind: "diff"; title: string }
@@ -1465,6 +1468,14 @@ export const appActions = {
     } catch (err) {
       pushToast(err instanceof Error ? err.message : "提交密鑰失敗", "error");
     }
+  },
+
+  openPreview(file: ConversationFile) {
+    const tab: SurfaceTab = { id: "preview", kind: "preview", title: fileName(file), file };
+    setState({
+      surfaceOpen: true, activeSurfaceTabId: tab.id,
+      surfaceTabs: [...state.surfaceTabs.filter(item => item.kind !== "preview"), tab],
+    });
   },
 
   // Surface drawer

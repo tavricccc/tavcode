@@ -1,4 +1,4 @@
-import type { ThreadEvent } from "@tavcode/shared";
+import { toolImagePaths, type ThreadEvent } from "@tavcode/shared";
 
 // The caller owns the working array. Shared event objects are immutable.
 export function mergeEvent(nextList: ThreadEvent[], event: ThreadEvent): void {
@@ -53,6 +53,13 @@ export function mergeEvent(nextList: ThreadEvent[], event: ThreadEvent): void {
     }
     const call = nextList[index] ?? event;
     const payload = { ...call.payload, ...event.payload };
+    if (index >= 0) {
+      const paths = toolImagePaths(event.payload);
+      if (paths.size) payload._imageEvents = {
+        ...(call.payload._imageEvents as Record<string, string>),
+        ...Object.fromEntries([...paths].map(path => [path, event.id])),
+      };
+    }
     const delta = (event.payload._meta as { terminal_output_delta?: { data?: string } })
       ?.terminal_output_delta?.data;
     if (delta) payload.terminalOutput = String(call.payload.terminalOutput ?? "") + delta;

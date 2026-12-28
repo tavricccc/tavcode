@@ -1,0 +1,19 @@
+.turn-gallery { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr)); gap:10px; margin:14px 0 22px }
+.image-tile { display:grid; place-items:center; min-width:0; min-height:72px; background:var(--surface); border:1px solid var(--border); border-radius:14px; overflow:hidden; cursor:zoom-in; color:var(--text-muted); font-size:13px }
+.image-tile img { width:100%; max-height:65vh; object-fit:contain }
+[data-file] { -webkit-touch-callout:none; user-select:none }
+.file-backdrop { position:fixed; inset:0; z-index:10000 }
+.file-menu { position:absolute; width:200px; padding:5px; background:var(--surface); color:var(--text); border:1px solid var(--border); border-radius:14px; box-shadow:0 8px 35px #0002; max-height:90dvh; overflow:auto }
+.file-menu button { display:flex; gap:10px; padding:10px; align-items:center; width:100%; border-radius:9px; font-size:14px }
+.file-menu button:hover { background:var(--accent-surface) }
+.file-menu svg,.file-preview svg { width:17px; height:17px; flex-shrink:0 }
+.file-preview { display:flex; flex-direction:column; height:100%; min-height:0; color:var(--text); font-size:13px }
+.file-preview > header { display:flex; gap:12px; align-items:center; padding:10px 14px; border-bottom:1px solid var(--border) }
+.file-preview > article { padding:14px; overflow:auto; flex:1 }
+.file-preview pre { white-space:pre-wrap; overflow-wrap:anywhere; font:12px/1.65 ui-monospace,monospace }
+.file-preview :is(img,video,audio,canvas) { width:100%; height:auto; border-radius:6px }
+.file-preview :is(td,th) { padding:5px 10px; border:1px solid var(--border); white-space:pre; text-align:left }
+.file-preview nav { display:flex; justify-content:center; gap:16px; margin-bottom:12px }
+.file-preview button:disabled { opacity:.4 }
+.file-preview h4 { margin:12px 0; font-weight:600 }
+

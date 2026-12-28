@@ -1082,7 +1082,8 @@ export class SessionManager {
       const text =
         typeof content?.text === "string" ? content.text : typeof update.text === "string" ? update.text : "";
       if (content?.type === "image") {
-        this.emitEvent(session.threadId, "assistant_message", { content: "", images: [content] });
+        this.emitEvent(session.threadId, "assistant_message", { content: session.assistantBuffer, images: [content] });
+        session.assistantBuffer = "";
         return;
       }
       // Adapter banners arrive as one complete chunk.

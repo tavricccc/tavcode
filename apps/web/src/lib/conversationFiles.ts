@@ -1,0 +1,66 @@
+import { messageFiles, parseFileRef, toolImagePaths, type ThreadEvent } from "@tavcode/shared";
+
+
+export type ConversationFile = { threadId: string; eventId?: string; path: string; src?: string; named?: boolean };
+export const fileName = (file: ConversationFile) => file.path.split(/[\\/]/).pop() || "image";
+export const previewEnabled = () => localStorage.getItem("tavcode.filePreview") !== "off";
+
+const cache = new WeakMap<ThreadEvent, ConversationFile[]>();
+export function eventImages(event: ThreadEvent) {
+  const cached = cache.get(event);
+  if (cached) return cached;
+  const { threadId, id: eventId, kind, payload } = event;
+  const result: ConversationFile[] = [];
+  const tool = kind === "tool_call" || kind === "tool_update";
+  const paths = tool ? [...toolImagePaths(payload)] : [];
+  function collect(value: unknown, depth = 0) {
+    if (!value || typeof value !== "object" || depth > 6) return;
+    const item = value as Record<string, unknown>;
+    const mime = String(item.mimeType ?? item.media_type ?? "");
+    const src = typeof item.dataUrl === "string" ? item.dataUrl :
+      typeof item.data === "string" && mime.startsWith("image/") ? "data:" + mime + ";base64," + item.data : "";
+    if (/^data:image\//i.test(src)) {
+      const path = paths[result.length] || String(item.name || "image-" + (result.length + 1) + "." + (src.split(";",1)[0].slice(11).split("+")[0] || "png"));
+      result.push({ threadId, eventId, path, src, named: Boolean(paths[result.length]) });
+    } else for (const child of Object.values(item)) collect(child, depth + 1);
+  }
+  if (tool) {
+    collect(payload.content);
+    if (!result.length) collect(payload.rawOutput);
+    for (const path of paths.slice(result.length)) {
+      const source = (payload._imageEvents as Record<string,string> | undefined)?.[path];
+      result.push({ threadId, eventId: source || eventId, path });
+    }
+  } else if (kind === "assistant_message" || kind === "user_message") {
+    collect(payload.images ?? payload.attachments);
+    const text = String(payload.content ?? payload.text ?? "");
+    const external = new Set<string>();
+    const refs = messageFiles(text, external);
+    if (kind === "assistant_message") {
+      for (const src of external) result.push({ threadId, eventId, src, path: src.startsWith("data:") ? "image.png" : new URL(src).pathname.split("/").pop() || "image" });
+    }
+    for (const path of refs) {
+      if (parseFileRef(path)?.image) result.push({ threadId, eventId, path });
+    }
+  }
+  cache.set(event, result);
+  return result;
+}
+
+export function turnImages(events: ThreadEvent[]) {
+  const groups = new Map<string, ConversationFile[]>();
+  let images = new Map<string, ConversationFile>();
+  function flush(before: string) {
+    if (images.size) groups.set(before, [...images.values()]);
+    images = new Map();
+  }
+  for (const event of events) {
+    if (event.kind === "user_message" && event.payload.source !== "subagent") flush(event.id);
+    for (const image of eventImages(event)) {
+      const key = image.src && !image.named ? image.src : image.path;
+      if (!images.get(key)?.src) images.set(key, image);
+    }
+  }
+  flush("");
+  return groups;
+}

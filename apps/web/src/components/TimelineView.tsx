@@ -34,7 +34,8 @@ import {
 } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { copyText, formatClockTime } from "../lib/format";
-import { api } from "../lib/api";
+import { turnImages } from "../lib/conversationFiles";
+import { FileGallery, useFileMenu } from "./ConversationFiles";
 import { renderTextWithThreadRefs } from "../lib/markdown";
 import { usePresence } from "../lib/usePresence";
 import { appActions, useAppStore, useThreadEvents } from "../store/useAppStore";
@@ -400,38 +401,9 @@ const MarkdownMessage: React.FC<{
   onZoomImage?: (src: string, alt: string) => void;
 }> = ({ event, text, createdAt, final, showActions = true, streaming, skipReveal, onZoomImage }) => {
   const [copied, setCopied] = useState(false);
-  const state = appActions.getState();
-  const thread = state.threads.find(t => t.id === event.threadId);
-  const local = thread && thread.environmentId === state.localEnvironment?.id;
-  const base = appActions.getPeerBaseUrl(thread?.environmentId);
-  const fileUrl = showActions && (local || base)
-    ? `${base ?? ""}/api/threads/${encodeURIComponent(event.threadId)}/messages/${encodeURIComponent(event.id)}/file?path=`
-    : "";
-
+  const fileUrl = "";
   const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
-    const file = target.closest<HTMLElement>("[data-file]");
-    if (file?.dataset.file) {
-      const path = file.dataset.file;
-      if (!thread) return;
-      if (!local && !base) return appActions.toast("裝置離線", "error");
-      if (file.dataset.kind !== "image" && local && window.tavcodeDesktop) {
-        void window.tavcodeDesktop.revealFile(path, thread.worktreePath || thread.cwd)
-          .catch(() => appActions.toast("找不到檔案或無法開啟檔案總管", "error"));
-        return;
-      }
-      if (!showActions) return appActions.toast("訊息完成後即可開啟檔案", "info");
-      const url = fileUrl + encodeURIComponent(path);
-      const name = path.split("/").pop()!;
-      if (file.dataset.kind === "image") onZoomImage?.(url, name);
-      else {
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = name;
-        link.click();
-      }
-      return;
-    }
     const zoomImg = target.closest("[data-zoom-src]") as HTMLElement | null;
     if (zoomImg?.dataset.zoomSrc && onZoomImage) {
       onZoomImage(zoomImg.dataset.zoomSrc, zoomImg.dataset.zoomAlt || "");
@@ -458,7 +430,7 @@ const MarkdownMessage: React.FC<{
   };
 
   return (
-    <div data-timeline-row-kind="assistant" className="group my-1.5">
+    <div data-event-file={showActions ? event.id : undefined} data-timeline-row-kind="assistant" className="group my-1.5">
       <StreamMarkdown
         text={text}
         fileUrl={fileUrl}
@@ -910,7 +882,7 @@ const Message = React.memo(function Message({
     case "user_message":
       if (p.source === "subagent") return null;
       return (
-        <div data-user-message-bubble="" id={e.id} className="bubble"
+        <div data-event-file={e.id} data-user-message-bubble="" id={e.id} className="bubble"
           data-waiting={p.pending || p.cancelled ? "" : undefined}
           title={p.pending ? "等待 Agent 處理" : p.cancelled ? "已取消" : undefined}>
           {Array.isArray(p.attachments) &&
@@ -932,23 +904,6 @@ const Message = React.memo(function Message({
           <div
             onClick={(ev) => {
               const target = ev.target as HTMLElement;
-              const file = target.closest<HTMLElement>("[data-file]");
-              if (file?.dataset.file) {
-                const filePath = file.dataset.file;
-                const st = appActions.getState();
-                const t = st.threads.find((th) => th.id === e.threadId);
-                const isLocal = t && t.environmentId === st.localEnvironment?.id;
-                const base = appActions.getPeerBaseUrl(t?.environmentId);
-                if (file.dataset.kind === "image") {
-                  const name = filePath.split(/[\\/]/).pop() || "image";
-                  onZoomImage(api.getMediaUrl(filePath, base), name);
-                } else if (isLocal && window.tavcodeDesktop) {
-                  void window.tavcodeDesktop
-                    .revealFile(filePath, t?.worktreePath || t?.cwd || "")
-                    .catch(() => appActions.toast("找不到檔案或無法開啟檔案總管", "error"));
-                }
-                return;
-              }
               const id = target.dataset.threadRef;
               if (id) appActions.selectThread(id);
             }}
@@ -1177,6 +1132,12 @@ export function TimelineView({
       inWorkGroup={inWorkGroup}
     />
   );
+  const gallery = useMemo(() => turnImages(events), [events]);
+  const files = useFileMenu(threadId, openZoom);
+  const renderGallery = (id: string) => {
+    const images = gallery.get(id);
+    return images && <FileGallery key={"gallery-" + id} images={images} />;
+  };
   const blocks = useMemo(() => timelineBlocks(events, isThreadRunning), [events, isThreadRunning]);
 
   const streamRef = useRef<HTMLDivElement>(null);
@@ -1342,7 +1303,8 @@ export function TimelineView({
           setActive(loadedTurns[Math.max(0, lo - 1)].id);
         }}
       >
-        <div className="stream" ref={streamRef}>
+        {files.menu}
+        <div className="stream" ref={streamRef} {...files.handlers}>
           {!!historyWindow?.before && (
             <button className="block mx-auto py-2 text-xs opacity-70" disabled={fetching}
               onClick={() => { follow.current = false; void older(); }}>
@@ -1355,7 +1317,10 @@ export function TimelineView({
             </div>
           )}
           {blocks.map((block) => {
-            if (block.type === "event") return renderMessage(block.event, block.final, false);
+            if (block.type === "event") return <React.Fragment key={streamIdOf(block.event)}>
+              {renderGallery(block.event.id)}
+              {renderMessage(block.event, block.final, false)}
+            </React.Fragment>;
             const items = block.items.map((item) => item.type === "batch"
               ? <WorkBatch key={item.events[0].id} events={item.events} liveId={liveId} />
               : renderMessage(item.event, false, true));
@@ -1363,6 +1328,7 @@ export function TimelineView({
               ? <WorkGroup key={block.id} active={Boolean(block.active)}>{items}</WorkGroup>
               : <React.Fragment key={block.id}>{items}</React.Fragment>;
           })}
+          {renderGallery("")}
           {thread?.status === "running" && newest?.kind === "user_message" && (
             <div className="stream-waiting" role="status" aria-label="等待回覆"><span className="stream-dot" /></div>
           )}

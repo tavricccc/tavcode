@@ -139,11 +139,8 @@ function rendererFor(fileUrl?: string): Renderer {
   if (fileUrl !== undefined) {
     selected.image = token => {
       const file = parseFileRef(token.href);
-      if (!file?.image) return renderer.image(token);
-      if (!fileUrl) return fileButton(file);
-      const src = escapeAttr(fileUrl + encodeURIComponent(file.path));
-      const alt = escapeAttr(token.text || file.name);
-      return `<img class="chat-inline-img" src="${src}" alt="${alt}" loading="lazy" data-zoom-src="${src}" data-zoom-alt="${alt}" />`;
+      if (!file?.image) return /^(https?:|data:image\/)/i.test(token.href) ? escapeHtml(token.text) : renderer.image(token);
+      return fileButton(file);
     };
   }
   return selected;

@@ -222,7 +222,10 @@ export const VoiceSection: React.FC = () => {
   );
 };
 
+import { previewEnabled } from "../lib/conversationFiles";
+
 export const GeneralSection: React.FC = () => {
+  const [preview, setPreview] = useState(previewEnabled);
   const { settings } = useAppStore();
   const [pull, setPull] = useState(() => localStorage.getItem("autoPull") !== "false");
   const [envName, setEnvName] = useState(settings.environmentName);
@@ -340,6 +343,14 @@ export const GeneralSection: React.FC = () => {
         </RowField>
       </div>
 
+      <h3>檔案</h3>
+      <div><RowField label="在工作面板預覽檔案" description="關閉後，本機檔案會在檔案總管顯示，遠端檔案會直接下載">
+        <Switch checked={preview} onChange={enabled => {
+          localStorage.setItem("tavcode.filePreview", enabled ? "on" : "off");
+          setPreview(enabled);
+          if (!enabled) appActions.closeSurfaceTab("preview");
+        }} />
+      </RowField></div>
       <h3>通知</h3>
       <div>
         {!window.tavcodeDesktop && <PushSetting />}

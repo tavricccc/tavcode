@@ -1,13 +1,17 @@
 import { marked } from "marked";
 import { bareFilePattern, parseFileRef } from "./fileRef.js";
 
-export function messageFiles(content: string) {
+export function messageFiles(content: string, external?: Set<string>) {
   const found = new Set<string>();
   const check = (raw: string) => {
     const file = parseFileRef(raw);
     if (file) found.add(file.path);
   };
   marked.walkTokens(marked.lexer(content, { gfm: true, breaks: true }), token => {
+    if (external && token.type === "image" && /^(https?:\/\/|data:image\/)/i.test(token.href) && URL.canParse(token.href)) {
+      external.add(token.href);
+      return;
+    }
     if (token.type === "link" || token.type === "image") check(token.href);
     if (token.type === "codespan") check(token.text);
     if (token.type === "text") {

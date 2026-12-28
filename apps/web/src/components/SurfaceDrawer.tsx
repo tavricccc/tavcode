@@ -19,16 +19,15 @@ import {
   X,
 } from "lucide-react";
 import React, { useEffect, useState } from "react";
-import { api, type FileContentResponse } from "../lib/api";
+import { FilePreview } from "./FilePreview";
+import { useImagePreview } from "./useImagePreview";
+import { useFileMenu } from "./ConversationFiles";
+import { api } from "../lib/api";
 import {
   copyText,
-  fileLanguageHint,
   formatCompactCount,
   formatRelativeTime,
-  isImagePath,
-  isMarkdownPath,
 } from "../lib/format";
-import { renderMarkdown } from "../lib/markdown";
 import { appActions, useAppStore } from "../store/useAppStore";
 import { ProviderBadgeIcon } from "./ProviderIcons";
 import { TimelineView } from "./TimelineView";
@@ -374,9 +373,8 @@ const FilesSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
   const baseUrl = appActions.getPeerBaseUrl(thread.environmentId);
   const [tree, setTree] = useState<Record<string, FileEntry[]>>({});
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
-  const [selectedPath, setSelectedPath] = useState<string | null>(null);
-  const [preview, setPreview] = useState<FileContentResponse | null>(null);
-  const [loadingPreview, setLoadingPreview] = useState(false);
+  const { preview, openZoom } = useImagePreview();
+  const files = useFileMenu(thread.id, openZoom, true);
 
   const loadDir = async (dir: string) => {
     try {
@@ -395,8 +393,6 @@ const FilesSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
   useEffect(() => {
     setTree({});
     setExpandedDirs({});
-    setSelectedPath(null);
-    setPreview(null);
     void loadDir("");
   }, [thread.id]);
 
@@ -408,41 +404,21 @@ const FilesSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
     }
   };
 
-  const openFile = async (filePath: string) => {
-    setSelectedPath(filePath);
-    setLoadingPreview(true);
-    try {
-      const data = await api.readThreadFile(thread.id, filePath, baseUrl);
-      setPreview(
-        data.content.startsWith("data:image/") && data.mimeType?.startsWith("image/")
-          ? { ...data, dataUrl: data.content }
-          : data,
-      );
-    } catch (err) {
-      setPreview({
-        path: filePath,
-        content: err instanceof Error ? err.message : "無法讀取檔案",
-      });
-    } finally {
-      setLoadingPreview(false);
-    }
-  };
-
   const renderNodes = (dir: string, depth: number): React.ReactNode => {
     const entries = tree[dir] ?? [];
     return entries.map((entry) => {
       const isOpen = Boolean(expandedDirs[entry.path]);
-      const isSelected = selectedPath === entry.path;
+
       return (
         <div key={entry.path}>
           <button
             type="button"
-            onClick={() => (entry.isDirectory ? void toggleDir(entry.path) : void openFile(entry.path))}
+            data-file={entry.isDirectory ? undefined : entry.path}
+            onClick={() => entry.isDirectory && void toggleDir(entry.path)}
             className="flex w-full items-center gap-2 rounded-xl py-1.5 pr-2.5 text-left text-[12.5px] hover:bg-black/5 dark:hover:bg-white/5"
             style={{
               paddingLeft: `${depth * 16 + 10}px`,
-              background: isSelected ? "var(--accent-surface)" : undefined,
-              color: isSelected ? "var(--accent-surface-foreground)" : "var(--text)",
+              color: "var(--text)",
             }}
           >
             {entry.isDirectory ? (
@@ -463,11 +439,9 @@ const FilesSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
   };
 
   return (
-    <div className="flex h-full flex-col">
-      <div
-        className="max-h-[45%] min-h-[140px] space-y-0.5 overflow-y-auto border-b p-2"
-        style={{ borderColor: "var(--border)" }}
-      >
+    <div className="h-full overflow-y-auto p-2" {...files.handlers}>
+      {files.menu}{preview}
+      <div>
         {(tree[""] ?? []).length === 0 ? (
           <div className="py-8 text-center text-[12.5px]" style={{ color: "var(--text-muted)" }}>
             {tree[""] ? "空資料夾" : <Md3eLoader size={18} contained label="讀取資料夾中…" />}
@@ -475,51 +449,6 @@ const FilesSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
         ) : (
           renderNodes("", 0)
         )}
-      </div>
-
-      <div className="flex min-h-0 flex-1 flex-col">
-        {selectedPath && (
-          <div
-            className="flex h-8 shrink-0 items-center justify-between border-b px-3 text-[11.5px]"
-            style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}
-          >
-            <span className="truncate">{selectedPath}</span>
-            <span>{fileLanguageHint(selectedPath)}</span>
-          </div>
-        )}
-
-        <div className="min-h-0 flex-1 overflow-auto p-3.5">
-          {!selectedPath ? (
-            <div className="py-10 text-center text-[12.5px]" style={{ color: "var(--text-muted)" }}>
-              點選檔案以預覽內容
-            </div>
-          ) : loadingPreview ? (
-            <div className="py-10 text-center">
-              <Md3eLoader size={20} contained label="讀取檔案中…" />
-            </div>
-          ) : preview?.dataUrl || (preview?.encoding === "base64" && isImagePath(selectedPath)) ? (
-            <img
-              src={preview.dataUrl || `data:${preview.mimeType || "image/png"};base64,${preview.content}`}
-              alt={selectedPath}
-              className="max-h-full max-w-full rounded-lg border object-contain"
-              style={{ borderColor: "var(--border)" }}
-            />
-          ) : preview?.binary ? (
-            <p className="empty">{preview.truncated ? "檔案過大" : "無法預覽二進位檔案"}</p>
-          ) : isMarkdownPath(selectedPath) ? (
-            <div
-              className="chat-markdown"
-              dangerouslySetInnerHTML={{ __html: renderMarkdown(preview?.content || "") }}
-            />
-          ) : (
-            <pre
-              className="whitespace-pre font-mono text-[11.5px] leading-[1.55]"
-              style={{ color: "var(--code-foreground)" }}
-            >
-              {preview?.content ?? ""}
-            </pre>
-          )}
-        </div>
       </div>
     </div>
   );
@@ -540,14 +469,14 @@ export function SurfaceDrawer({ isMobileSheet = false }: { isMobileSheet?: boole
 
   useEffect(() => {
     if (!isMobileSheet) return;
-    if (tab && tab.kind !== "subagent") {
+    if (tab && tab.kind !== "subagent" && tab.kind !== "preview") {
       setMobileKind(tab.kind);
     } else if (!tab && parent) {
       setMobileKind(parent.diffAdded || parent.diffRemoved ? "diff" : "files");
     }
   }, [isMobileSheet, tab?.id, tab?.kind, parent?.id]);
 
-  const effectiveKind = isMobileSheet
+  const effectiveKind = tab?.kind === "preview" ? "preview" : isMobileSheet
     ? tab?.kind === "subagent"
       ? "subagent"
       : mobileKind
@@ -622,7 +551,7 @@ export function SurfaceDrawer({ isMobileSheet = false }: { isMobileSheet?: boole
                 }}
               >
                 <button onClick={() => appActions.setActiveSurfaceTab(t.id)}>
-                  {t.kind === "tasks" ? <Activity /> : t.kind === "diff" ? <FileDiff /> : t.kind === "files" ? <Files /> : <Bot />}
+                  {t.kind === "tasks" ? <Activity /> : t.kind === "diff" ? <FileDiff /> : t.kind === "preview" ? <FileCode2 /> : t.kind === "files" ? <Files /> : <Bot />}
                   <span className="truncate">
                     {t.kind === "files"
                       ? "檔案"
@@ -668,6 +597,8 @@ export function SurfaceDrawer({ isMobileSheet = false }: { isMobileSheet?: boole
             </button>
           ))}
         </div>
+      ) : tab?.kind === "preview" ? (
+        <FilePreview key={JSON.stringify([tab.file.threadId, tab.file.eventId, tab.file.path])} file={tab.file} />
       ) : effectiveKind === "tasks" ? (
         <div className="min-h-0 flex-1 overflow-auto p-3" key={parent.id}>
           <TaskList threadId={parent.id} />
