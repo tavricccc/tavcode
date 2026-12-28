@@ -1,10 +1,17 @@
-import { exhaustedResetAt, failureNotice } from "@tavcode/shared";
+import { exhaustedResetAt } from "@tavcode/shared";
 import { fileName, type ConversationFile } from "../lib/conversationFiles";
 import { cacheHistory, cachedHistory, type HistoryPage } from "../lib/recentHistory";
 import { mergeThreadSnapshot, readThreadHistory, upsertSortedThread } from "../lib/threadSnapshot";
 import { mergeEvent } from "../lib/mergeEvent";
 import { alternative, entry, resolvePeers, selectEntry } from "../lib/connections";
 import { withoutHistoryReplay } from "../lib/historyReplay";
+import {
+  localNotificationDeduper,
+  recoverWebPushSubscription,
+  resolveThreadNotification,
+  showLocalWebNotification,
+  type NotificationTarget,
+} from "../lib/webNotifications";
 import { useSyncExternalStore } from "react";
 import type {
   AcpRuntimeInfo,
@@ -477,6 +484,34 @@ function latestReplyPreview(threadId: string, maxChars = 48): string {
   return "";
 }
 
+let pendingNotificationTarget: NotificationTarget | null = null;
+
+function resolveRemoteEnvironmentName(environmentId: string | undefined): string | undefined {
+  if (!environmentId || environmentId === state.localEnvironment?.id) return undefined;
+  return state.peers.find((p) => p.id === environmentId)?.name;
+}
+
+function findThreadForTarget(threadId: string, environmentId?: string): Thread | undefined {
+  if (environmentId) {
+    return state.threads.find((t) => t.id === threadId && t.environmentId === environmentId);
+  }
+  return state.threads.find((t) => t.id === threadId);
+}
+
+function tryFulfillPendingNotificationTarget(): boolean {
+  if (!pendingNotificationTarget) return false;
+  const target = pendingNotificationTarget;
+  const thread = findThreadForTarget(target.threadId, target.environmentId);
+  if (!thread) return false;
+  pendingNotificationTarget = null;
+  appActions.selectThread(thread.id);
+  appActions.setSurfaceOpen(false);
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event("tavcode-open-chat"));
+  }
+  return true;
+}
+
 function handleWsMessage(msg: WsServerMessage, sourceEnvId?: string) {
   switch (msg.type) {
     case "hello":
@@ -484,25 +519,37 @@ function handleWsMessage(msg: WsServerMessage, sourceEnvId?: string) {
       break;
     case "thread_upsert":
       {
-        const t = msg.thread,
-          previous = state.threads.find((x) => x.id === t.id);
-        if (
-          previous &&
-          previous.status !== t.status &&
-          !document.hasFocus() &&
-          state.settings.notificationsEnabled
-        ) {
-          const status =
-            t.status === "needs_approval"
-              ? "等待核准"
-              : t.status === "error"
-                ? failureNotice(t.autoResume)
-                : t.status === "idle" &&
-                    previous.status === "running" &&
-                    !state.settings.onlyNotifyWhenNeedsYou
-                  ? latestReplyPreview(t.id) || "已完成"
-                  : "";
-          if (status) void window.tavcodeDesktop?.showNotification(t.title, status);
+        const t = msg.thread;
+        const previous = state.threads.find(
+          (x) => x.id === t.id && (!t.environmentId || x.environmentId === t.environmentId),
+        );
+        if (previous && previous.status !== t.status) {
+          if (previous.status === "needs_approval") {
+            localNotificationDeduper.clearKind(t.id, "needs_approval", t.environmentId);
+          }
+          if (previous.status === "error") {
+            localNotificationDeduper.clearKind(t.id, "error", t.environmentId);
+          }
+        }
+        const notice = resolveThreadNotification(previous?.status, t, state.settings, {
+          preview: latestReplyPreview(t.id),
+        });
+        if (notice) {
+          if (window.tavcodeDesktop) {
+            if (!document.hasFocus()) {
+              void window.tavcodeDesktop.showNotification(t.title, notice.body);
+            }
+          } else {
+            void showLocalWebNotification({
+              threadId: t.id,
+              environmentId: t.environmentId,
+              environmentName: resolveRemoteEnvironmentName(t.environmentId),
+              threadTitle: t.title,
+              body: notice.body,
+              kind: notice.kind,
+              onOpenThread: (id, envId) => appActions.openThreadFromNotification(id, envId),
+            });
+          }
         }
         const viewingInDesktop =
           t.unread &&
@@ -519,6 +566,7 @@ function handleWsMessage(msg: WsServerMessage, sourceEnvId?: string) {
         } else {
           upsertThread(t);
         }
+        tryFulfillPendingNotificationTarget();
       }
       break;
     case "thread_deleted":
@@ -536,6 +584,27 @@ function handleWsMessage(msg: WsServerMessage, sourceEnvId?: string) {
       break;
     case "thread_event":
       appendOrPatchEvent(msg.event);
+      if (
+        msg.event.kind === "form_request" &&
+        state.settings.notificationsEnabled &&
+        !window.tavcodeDesktop
+      ) {
+        const envId = sourceEnvId ?? state.localEnvironment?.id;
+        const thread = findThreadForTarget(msg.event.threadId, envId) ?? findThreadForTarget(msg.event.threadId);
+        const requestId = typeof msg.event.payload?.requestId === "string" && msg.event.payload.requestId
+          ? msg.event.payload.requestId
+          : msg.event.id;
+        void showLocalWebNotification({
+          threadId: msg.event.threadId,
+          environmentId: thread?.environmentId ?? envId,
+          environmentName: resolveRemoteEnvironmentName(thread?.environmentId ?? envId),
+          threadTitle: thread?.title,
+          body: "有問題等你回答",
+          kind: "form_request",
+          dedupId: requestId,
+          onOpenThread: (id, targetEnvId) => appActions.openThreadFromNotification(id, targetEnvId),
+        });
+      }
       break;
     case "instances_updated":
       if (!sourceEnvId) {
@@ -688,6 +757,7 @@ async function syncPeerConnections(peers: EnvironmentPeer[], refreshId?: string)
         usage: mergedUsage,
         processes: mergedProcesses,
       });
+      tryFulfillPendingNotificationTarget();
       if (state.draftEnvironment === peer.id && remote.instances?.length) {
         ensureDraftSelection(remote.instances);
       }
@@ -870,13 +940,19 @@ export const appActions = {
         void appActions.refreshUsage();
       }
 
-      // Restore first top-level thread if any
-      const firstRoot =
-        sortedThreads.find((t) => t.id === localStorage.getItem("lastThread")) ??
-        sortedThreads.find((t) => !t.parentThreadId) ??
-        sortedThreads[0];
-      if (firstRoot) {
-        appActions.selectThread(firstRoot.id);
+      if (!tryFulfillPendingNotificationTarget()) {
+        // Restore first top-level thread if any
+        const firstRoot =
+          sortedThreads.find((t) => t.id === localStorage.getItem("lastThread")) ??
+          sortedThreads.find((t) => !t.parentThreadId) ??
+          sortedThreads[0];
+        if (firstRoot) {
+          appActions.selectThread(firstRoot.id);
+        }
+      }
+
+      if (!window.tavcodeDesktop) {
+        void recoverWebPushSubscription(api, snap.environment.id);
       }
 
       syncPeerConnections(snap.peers);
@@ -941,10 +1017,13 @@ export const appActions = {
       });
       if (!state.draftEnvironment || state.draftEnvironment === snap.environment.id) ensureDraftSelection(snap.instances);
       if (nextEntry) connectPrimary();
-      if (recovering && !selectionGeneration) {
+      if (!tryFulfillPendingNotificationTarget() && recovering && !selectionGeneration) {
         const last = localStorage.getItem("lastThread");
         const root = threads.find(t => t.id === last) ?? threads.find(t => !t.parentThreadId) ?? threads[0];
         if (root) appActions.selectThread(root.id);
+      }
+      if (!window.tavcodeDesktop) {
+        void recoverWebPushSubscription(api, snap.environment.id);
       }
       watchOpenThreads(snap.environment.id);
       void syncPeerConnections(snap.peers);
@@ -1103,6 +1182,7 @@ export const appActions = {
   },
 
   selectThread(threadId: string | null) {
+    pendingNotificationTarget = null;
     ++selectionGeneration;
     const prev = state.activeThreadId;
     if (prev && prev !== threadId) {
@@ -1129,6 +1209,35 @@ export const appActions = {
         }
       }
     }
+  },
+
+  openThreadFromNotification(threadId: string, environmentId?: string | null) {
+    const cleanThreadId = threadId?.trim();
+    if (!cleanThreadId) return;
+    const cleanEnvId = environmentId?.trim() || undefined;
+    const existing = findThreadForTarget(cleanThreadId, cleanEnvId);
+    if (existing) {
+      pendingNotificationTarget = null;
+      appActions.selectThread(existing.id);
+      appActions.setSurfaceOpen(false);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("tavcode-open-chat"));
+      }
+      return;
+    }
+    pendingNotificationTarget = { threadId: cleanThreadId, environmentId: cleanEnvId };
+    if (state.initialized) {
+      if (cleanEnvId && cleanEnvId !== state.localEnvironment?.id && state.peers.some((p) => p.id === cleanEnvId)) {
+        void syncPeerConnections(state.peers, cleanEnvId);
+      } else {
+        void appActions.refreshAll();
+      }
+    }
+  },
+
+  recoverWebPush() {
+    if (window.tavcodeDesktop) return;
+    void recoverWebPushSubscription(api, state.localEnvironment?.id);
   },
 
   startNewThread() {

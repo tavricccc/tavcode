@@ -5,6 +5,13 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { AppSettings, MaintenanceStats, UpdateState } from "@tavcode/shared";
 import { api } from "../lib/api";
 import { parseImportedTheme } from "../lib/theme";
+import {
+  checkWebPushStatus,
+  disableWebPush,
+  enableWebPush,
+  getNotificationCapabilities,
+  requestLocalNotificationPermission,
+} from "../lib/webNotifications";
 import { appActions, useAppStore } from "../store/useAppStore";
 
 import { confirmAction } from "./confirmAction";
@@ -733,37 +740,113 @@ export const AppearanceSection: React.FC = () => {
 };
 
 function PushSetting() {
+  const { localEnvironment, settings } = useAppStore();
+  const [caps, setCaps] = useState(getNotificationCapabilities);
   const [enabled, setEnabled] = useState(false);
   const [busy, setBusy] = useState(false);
-  const supported = "PushManager" in window && "Notification" in window && "serviceWorker" in navigator;
+
+  const syncStatus = async () => {
+    const nextCaps = getNotificationCapabilities();
+    setCaps(nextCaps);
+    if (!nextCaps.canUseWebPush) {
+      setEnabled(false);
+      return;
+    }
+    try {
+      const status = await checkWebPushStatus(api, localEnvironment?.id);
+      setEnabled(status.enabled);
+      setCaps(getNotificationCapabilities());
+    } catch {
+      // keep previous state on transient network failure
+    }
+  };
+
   useEffect(() => {
-    if (!supported) return;
-    void navigator.serviceWorker.ready.then(async reg => {
-      const sub = await reg.pushManager.getSubscription();
-      if (sub) setEnabled((await api.push(sub, "check")).enabled);
-    }).catch(() => appActions.toast("無法確認推播訂閱", "error"));
-  }, [supported]);
-  async function toggle(on: boolean) {
+    void syncStatus();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void syncStatus();
+    };
+    const onSwMessage = (event: MessageEvent) => {
+      if (event.data?.type === "PUSH_SUBSCRIPTION_CHANGED") void syncStatus();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    navigator.serviceWorker?.addEventListener("message", onSwMessage);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      navigator.serviceWorker?.removeEventListener("message", onSwMessage);
+    };
+  }, [localEnvironment?.id]);
+
+  async function togglePush(on: boolean) {
     setBusy(true);
     try {
-      if (on && await Notification.requestPermission() !== "granted") throw Error("請在系統設定允許 Tavcode 通知");
-      const reg = await navigator.serviceWorker.ready;
-      let sub = await reg.pushManager.getSubscription();
-      if (on && !sub) {
-        const { key } = await api.pushKey();
-        sub = await reg.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: key});
-      }
-      if (sub) {
-        setEnabled((await api.push(sub, on ? "enable" : "disable")).enabled);
-        if (!on) await sub.unsubscribe();
-      }
+      const res = on
+        ? await enableWebPush(api, localEnvironment?.id)
+        : await disableWebPush(api);
+      setEnabled(res.enabled);
+      setCaps(getNotificationCapabilities());
     } catch (error) {
+      setCaps(getNotificationCapabilities());
       appActions.toast(error instanceof Error ? error.message : "無法更新推播訂閱", "error");
     } finally {
       setBusy(false);
     }
   }
-  return <RowField label="這台裝置的推播" description={supported ? undefined : "iPhone 請加入主畫面後開啟"}>
-    <Switch checked={enabled} disabled={!supported || busy} onChange={toggle} />
-  </RowField>;
+
+  async function grantBrowserNotification() {
+    setBusy(true);
+    try {
+      const permission = await requestLocalNotificationPermission();
+      setCaps(getNotificationCapabilities());
+      if (permission === "granted") {
+        appActions.toast("已開啟背景分頁通知權限", "success");
+      } else if (permission === "denied") {
+        appActions.toast("通知權限已被封鎖，請至瀏覽器網站設定允許通知", "error");
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const pushDescription = (() => {
+    if (caps.isIosBrowserNotStandalone) return "iPhone / iPad 請先加入主畫面後開啟";
+    if (!caps.isSecureContext) return "需要 HTTPS 或本機連線才能使用背景推播";
+    if (!caps.canUseWebPush) return "此瀏覽器不支援背景推播，僅能在背景分頁時通知";
+    if (caps.permission === "denied") return "通知權限已被封鎖，請至瀏覽器網站設定允許";
+    if (!settings.notificationsEnabled) return "系統通知已關閉，開啟下方「系統通知」後才會發送";
+    if (enabled) return "已訂閱目前主連線裝置的離線與背景推播";
+    return "關閉分頁或 PWA 在背景時仍可收到重要通知";
+  })();
+
+  return (
+    <>
+      <RowField label="這台裝置的推播" description={pushDescription}>
+        <Switch
+          checked={enabled}
+          disabled={!caps.canUseWebPush || caps.permission === "denied" || busy}
+          onChange={togglePush}
+        />
+      </RowField>
+      {caps.canUseWebNotifications && !caps.canUseWebPush && caps.permission !== "granted" && (
+        <RowField
+          label="背景分頁通知權限"
+          description={
+            caps.permission === "denied"
+              ? "通知權限已被封鎖，請至瀏覽器網站設定允許"
+              : "允許後，分頁在背景時可收到待核准與錯誤通知"
+          }
+        >
+          <button
+            type="button"
+            data-slot="button"
+            disabled={caps.permission === "denied" || busy}
+            onClick={() => void grantBrowserNotification()}
+            className="md-btn md-btn-sm md-btn-tonal"
+          >
+            允許通知
+          </button>
+        </RowField>
+      )}
+    </>
+  );
 }

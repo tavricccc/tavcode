@@ -84,20 +84,93 @@ self.addEventListener("fetch", event => {
   }
 });
 
+function parsePushPayload(data) {
+  if (!data) return {};
+  try {
+    const parsed = data.json();
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    try {
+      const text = data.text();
+      return text ? { body: text } : {};
+    } catch {
+      return {};
+    }
+  }
+}
+
+function buildThreadTargetUrl(threadId, environmentId) {
+  if (typeof threadId !== "string" || !threadId) return "/";
+  const params = new URLSearchParams();
+  params.set("thread", threadId);
+  if (typeof environmentId === "string" && environmentId) params.set("env", environmentId);
+  return "/#" + params.toString();
+}
+
 self.addEventListener("push", event => {
-  const { threadId, body } = event.data.json();
-  event.waitUntil(self.registration.showNotification("Tavcode", {
-    body, tag: threadId, data: { threadId }, icon: "/icon-192.png",
-  }));
+  const payload = parsePushPayload(event.data);
+  const threadId = typeof payload.threadId === "string" ? payload.threadId : "";
+  const environmentId = typeof payload.environmentId === "string" ? payload.environmentId : "";
+  const kind = typeof payload.kind === "string" ? payload.kind : "";
+  const title = typeof payload.title === "string" && payload.title.trim() ? payload.title.trim() : "Tavcode";
+  const body = typeof payload.body === "string" && payload.body.trim() ? payload.body.trim() : "有新的狀態更新";
+  const tag = typeof payload.tag === "string" && payload.tag.trim()
+    ? payload.tag.trim()
+    : (threadId ? (environmentId ? "tavcode:" + environmentId + ":" + threadId : "tavcode:" + threadId) : "tavcode");
+
+  event.waitUntil((async () => {
+    const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    const focused = clients.some(client => client.visibilityState === "visible" && client.focused);
+    if (focused) return;
+    await self.registration.showNotification(title, {
+      body,
+      tag,
+      renotify: true,
+      data: { threadId, environmentId, kind },
+      icon: "/icon-192.png",
+      badge: "/icon-192.png",
+    });
+  })());
 });
 
 self.addEventListener("notificationclick", event => {
   event.notification.close();
-  const { threadId } = event.notification.data;
+  const data = event.notification.data && typeof event.notification.data === "object" ? event.notification.data : {};
+  const threadId = typeof data.threadId === "string" ? data.threadId : "";
+  const environmentId = typeof data.environmentId === "string" ? data.environmentId : "";
+  const targetUrl = buildThreadTargetUrl(threadId, environmentId);
+
   event.waitUntil((async () => {
-    const [client] = await self.clients.matchAll({ type: "window" });
-    if (!client) return self.clients.openWindow("/#thread=" + encodeURIComponent(threadId));
-    client.postMessage({ type: "OPEN_THREAD", threadId });
-    return client.focus();
+    const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    const sameOrigin = clients.filter(c => {
+      try { return !c.url || new URL(c.url).origin === self.location.origin; }
+      catch { return false; }
+    });
+    const client =
+      sameOrigin.find(c => c.focused) ||
+      sameOrigin.find(c => c.visibilityState === "visible") ||
+      sameOrigin[0];
+    if (!client) return self.clients.openWindow(targetUrl);
+    if (threadId) {
+      client.postMessage({ type: "OPEN_THREAD", threadId, environmentId: environmentId || undefined });
+    }
+    return client.focus ? client.focus() : undefined;
+  })());
+});
+
+self.addEventListener("pushsubscriptionchange", event => {
+  event.waitUntil((async () => {
+    const key = event.oldSubscription?.options?.applicationServerKey;
+    if (key && self.registration?.pushManager?.subscribe) {
+      try {
+        await self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+      } catch {
+        // The foreground app will recover the subscription on next open/reconnect.
+      }
+    }
+    const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    for (const client of clients) {
+      client.postMessage({ type: "PUSH_SUBSCRIPTION_CHANGED" });
+    }
   })());
 });

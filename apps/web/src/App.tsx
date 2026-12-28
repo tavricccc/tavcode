@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { usePresence } from "./lib/usePresence";
 import { entry, selectEntry } from "./lib/connections";
+import { parseNotificationHash } from "./lib/webNotifications";
 import { appActions as act, useAppStore } from "./store/useAppStore";
 import { Sidebar } from "./components/Sidebar";
 import { ChatPane } from "./components/ChatPane";
@@ -40,28 +41,32 @@ export function App() {
   const [phone, setPhone] = useState(innerWidth < 900),
     [hidden, setHidden] = useState(localStorage.hideSidebar === "1");
   useEffect(() => {
-    const openThread = (id: string) => {
-      act.selectThread(id);
-      act.setSurfaceOpen(false);
-      window.dispatchEvent(new Event("tavcode-open-chat"));
+    const openFromHash = () => {
+      const target = parseNotificationHash(location.hash);
+      if (!target) return;
+      history.replaceState(null, "", location.pathname + location.search);
+      act.openThreadFromNotification(target.threadId, target.environmentId);
     };
-    const onPush = (event: MessageEvent) => {
-      if (event.data?.type === "OPEN_THREAD") openThread(event.data.threadId);
-    };
-    navigator.serviceWorker?.addEventListener("message", onPush);
-    void act.init().then(() => {
-      const id = new URLSearchParams(location.hash.slice(1)).get("thread");
-      if (id) {
-        history.replaceState(null, "", location.pathname + location.search);
-        openThread(id);
+    const onPushMessage = (event: MessageEvent) => {
+      if (event.data?.type === "OPEN_THREAD" && typeof event.data.threadId === "string") {
+        act.openThreadFromNotification(event.data.threadId, event.data.environmentId);
+      } else if (event.data?.type === "PUSH_SUBSCRIPTION_CHANGED") {
+        act.recoverWebPush();
       }
+    };
+    navigator.serviceWorker?.addEventListener("message", onPushMessage);
+    window.addEventListener("hashchange", openFromHash);
+    openFromHash();
+    void act.init().then(() => {
+      openFromHash();
     });
     for (const k of ["--left", "--right"])
       if (localStorage[k]) document.documentElement.style.setProperty(k, localStorage[k]);
     const resize = () => setPhone(innerWidth < 900);
     window.addEventListener("resize", resize);
     return () => {
-      navigator.serviceWorker?.removeEventListener("message", onPush);
+      navigator.serviceWorker?.removeEventListener("message", onPushMessage);
+      window.removeEventListener("hashchange", openFromHash);
       window.removeEventListener("resize", resize);
     };
   }, []);
