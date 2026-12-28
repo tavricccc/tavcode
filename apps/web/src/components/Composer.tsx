@@ -3,12 +3,17 @@ import { useImagePreview } from "./useImagePreview";
 import { api } from "../lib/api";
 import { entry } from "../lib/connections";
 import {
+  createUploadingChipElement,
+  finalizeUploadingChip,
   getCaretTextOffset,
   hydrateComposerDom,
+  insertElementsAtRange,
   insertFileChipsAtRange,
+  removeUploadingChip,
   serializeComposerDom,
   setCaretAtEnd,
   setCaretTextOffset,
+  updateUploadingChipProgress,
 } from "../lib/composerDom";
 import type { RuntimeMode, ThinkingLevel } from "@tavcode/shared";
 import { ArrowUp, Clock3, Mic, Paperclip, Square, X } from "lucide-react";
@@ -230,7 +235,8 @@ export const Composer: React.FC<ComposerProps> = ({
   }, [composerSeed, draftId]);
   const [sendMode, setSendMode] = useState<"queue" | "steer">("steer");
   const [sending, setSending] = useState(false);
-  const [uploading, setUploading] = useState(false);
+  const [uploadingCount, setUploadingCount] = useState(0);
+  const uploading = uploadingCount > 0;
   const [dragOver, setDragOver] = useState(false);
   const dragDepthRef = useRef(0);
   const savedRangeRef = useRef<Range | null>(null);
@@ -469,7 +475,15 @@ export const Composer: React.FC<ComposerProps> = ({
   };
 
   const uploadAndInsertFiles = async (fileList: FileList | File[], dropRange?: Range | null) => {
-    const validFiles: Array<{ file: File; name: string; mimeType: string }> = [];
+    const el = editorRef.current;
+    if (!el) return;
+    const validFiles: Array<{
+      id: string;
+      file: File;
+      name: string;
+      mimeType: string;
+      previewUrl?: string;
+    }> = [];
     const existingNames = new Set<string>();
     const oversized: string[] = [];
     for (const file of Array.from(fileList)) {
@@ -478,25 +492,57 @@ export const Composer: React.FC<ComposerProps> = ({
         continue;
       }
       const name = normalizeFileName(file, existingNames);
-      validFiles.push({ file, name, mimeType: file.type || "application/octet-stream" });
+      const mimeType = file.type || "application/octet-stream";
+      const previewUrl = mimeType.startsWith("image/") ? URL.createObjectURL(file) : undefined;
+      const id = `up_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      validFiles.push({ id, file, name, mimeType, previewUrl });
     }
     if (oversized.length > 0) {
       appActions.toast(`檔案超過 100 MB 上限：${oversized.join("、")}`, "error");
     }
     if (validFiles.length === 0) return;
-    setUploading(true);
-    try {
-      const uploaded: Array<{ name: string; mimeType: string; path: string }> = [];
-      for (const item of validFiles) {
-        const res = await api.uploadTempFile(item.file, item.name, item.mimeType, targetBaseUrl);
-        uploaded.push(...res.files);
-      }
-      insertUploadedChips(uploaded, dropRange);
-    } catch (err) {
-      appActions.toast(err instanceof Error ? err.message : "暫存檔案失敗", "error");
-    } finally {
-      setUploading(false);
-    }
+
+    // Insert preview chips immediately at caret with live % progress
+    el.focus();
+    const chipEls = validFiles.map((item) =>
+      createUploadingChipElement(item.id, item.name, item.mimeType, item.previewUrl),
+    );
+    insertElementsAtRange(el, dropRange ?? savedRangeRef.current, chipEls);
+    saveSelectionRange();
+    setUploadingCount((c) => c + validFiles.length);
+
+    await Promise.all(
+      validFiles.map(async (item) => {
+        try {
+          const res = await api.uploadTempFile(
+            item.file,
+            item.name,
+            item.mimeType,
+            targetBaseUrl,
+            (pct) => {
+              const cur = editorRef.current;
+              if (cur) updateUploadingChipProgress(cur, item.id, pct);
+            },
+          );
+          const saved = res.files[0];
+          const cur = editorRef.current;
+          if (cur && saved) {
+            finalizeUploadingChip(cur, item.id, saved.path, saved.name);
+            syncFromDom();
+          }
+        } catch (err) {
+          const cur = editorRef.current;
+          if (cur) {
+            removeUploadingChip(cur, item.id);
+            syncFromDom();
+          }
+          appActions.toast(err instanceof Error ? err.message : "暫存檔案失敗", "error");
+        } finally {
+          if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+          setUploadingCount((c) => Math.max(0, c - 1));
+        }
+      }),
+    );
   };
 
   const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
@@ -841,14 +887,18 @@ export const Composer: React.FC<ComposerProps> = ({
                 aria-label={placeholder}
                 contentEditable={!disabled && !sending}
                 suppressContentEditableWarning
-                data-empty={text ? undefined : "true"}
+                data-empty={text || uploading ? undefined : "true"}
                 data-placeholder={resolvedPlaceholder}
                 onInput={syncFromDom}
                 onKeyUp={saveSelectionRange}
                 onMouseUp={saveSelectionRange}
                 onBlur={saveSelectionRange}
                 onClick={(e) => {
-                  const chip = (e.target as HTMLElement).closest<HTMLElement>("[data-file]");
+                  const chip = (e.target as HTMLElement).closest<HTMLElement>("[data-file], [data-upload-id]");
+                  if (chip?.dataset.previewUrl && chip.dataset.kind === "image") {
+                    openZoom(chip.dataset.previewUrl, chip.dataset.name || "image");
+                    return;
+                  }
                   if (chip?.dataset.file) {
                     if (chip.dataset.kind === "image") {
                       openZoom(

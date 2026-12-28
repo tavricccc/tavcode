@@ -38,6 +38,85 @@ export function createFileChipElement(filePath: string, label?: string): HTMLSpa
   return chip;
 }
 
+export function createUploadingChipElement(
+  uploadId: string,
+  name: string,
+  mimeType: string,
+  previewUrl?: string,
+): HTMLSpanElement {
+  const displayName = name.trim() || "file";
+  const ext = displayName.split(".").pop()?.toLowerCase() || "";
+  const isImage =
+    mimeType.startsWith("image/") || /^(png|jpe?g|gif|bmp|webp|svg|ico|avif)$/i.test(ext);
+  const tag = isImage ? "IMG" : ext.slice(0, 4).toUpperCase() || "FILE";
+  const kind = isImage ? "image" : /^(tsx?|jsx?)$/i.test(ext) ? "script" : "file";
+
+  const chip = document.createElement("span");
+  chip.className = "message-file composer-file-chip";
+  chip.contentEditable = "false";
+  chip.dataset.uploadId = uploadId;
+  chip.dataset.uploading = "true";
+  chip.dataset.name = displayName;
+  chip.dataset.kind = kind;
+  if (previewUrl) chip.dataset.previewUrl = previewUrl;
+  chip.title = `上傳中：${displayName}`;
+  chip.style.setProperty("--upload-progress", "0%");
+
+  if (isImage && previewUrl) {
+    const thumb = document.createElement("img");
+    thumb.className = "chip-thumb";
+    thumb.src = previewUrl;
+    thumb.alt = displayName;
+    chip.appendChild(thumb);
+  } else {
+    const badge = document.createElement("b");
+    badge.textContent = tag;
+    chip.appendChild(badge);
+  }
+
+  const labelEl = document.createElement("span");
+  labelEl.className = "chip-name";
+  labelEl.textContent = displayName;
+  chip.appendChild(labelEl);
+
+  const prog = document.createElement("span");
+  prog.className = "chip-progress";
+  prog.textContent = "0%";
+  chip.appendChild(prog);
+  return chip;
+}
+
+export function updateUploadingChipProgress(
+  root: HTMLElement,
+  uploadId: string,
+  percent: number,
+): void {
+  const chip = root.querySelector<HTMLElement>(`[data-upload-id="${CSS.escape(uploadId)}"]`);
+  if (!chip) return;
+  const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+  chip.style.setProperty("--upload-progress", `${clamped}%`);
+  const prog = chip.querySelector<HTMLElement>(".chip-progress");
+  if (prog) prog.textContent = `${clamped}%`;
+}
+
+export function finalizeUploadingChip(
+  root: HTMLElement,
+  uploadId: string,
+  filePath: string,
+  label?: string,
+): boolean {
+  const chip = root.querySelector<HTMLElement>(`[data-upload-id="${CSS.escape(uploadId)}"]`);
+  if (!chip) return false;
+  const replacement = createFileChipElement(filePath, label || chip.dataset.name);
+  chip.replaceWith(replacement);
+  return true;
+}
+
+export function removeUploadingChip(root: HTMLElement, uploadId: string): void {
+  const chip = root.querySelector<HTMLElement>(`[data-upload-id="${CSS.escape(uploadId)}"]`);
+  chip?.remove();
+}
+
 function serializeNode(node: Node): string {
   if (node.nodeType === Node.TEXT_NODE) {
     return (node.textContent ?? "").replace(/\u200B/g, "");
@@ -47,6 +126,7 @@ function serializeNode(node: Node): string {
   if (el.dataset.file) {
     return formatInlineFileToken(el.dataset.file, el.dataset.name);
   }
+  if (el.dataset.uploadId) return "";
   if (el.tagName === "BR") return "\n";
 
   let out = "";
@@ -219,12 +299,12 @@ export function setCaretTextOffset(root: HTMLElement, targetOffset: number): voi
   sel.addRange(range);
 }
 
-export function insertFileChipsAtRange(
+export function insertElementsAtRange(
   root: HTMLElement,
   savedRange: Range | null,
-  items: Array<{ path: string; name?: string }>,
+  elements: HTMLElement[],
 ): void {
-  if (items.length === 0) return;
+  if (elements.length === 0) return;
 
   let range: Range;
   if (savedRange && root.contains(savedRange.commonAncestorContainer)) {
@@ -237,7 +317,6 @@ export function insertFileChipsAtRange(
 
   range.deleteContents();
 
-  // Check if we need a leading space so the chip doesn't stick to preceding text
   const preRange = document.createRange();
   preRange.setStart(root, 0);
   preRange.setEnd(range.startContainer, range.startOffset);
@@ -250,8 +329,8 @@ export function insertFileChipsAtRange(
   if (needsLeadingSpace) frag.appendChild(document.createTextNode(" "));
 
   let lastSpace: Text | null = null;
-  for (const item of items) {
-    frag.appendChild(createFileChipElement(item.path, item.name));
+  for (const el of elements) {
+    frag.appendChild(el);
     lastSpace = document.createTextNode(" ");
     frag.appendChild(lastSpace);
   }
@@ -268,4 +347,16 @@ export function insertFileChipsAtRange(
       sel.addRange(nextRange);
     }
   }
+}
+
+export function insertFileChipsAtRange(
+  root: HTMLElement,
+  savedRange: Range | null,
+  items: Array<{ path: string; name?: string }>,
+): void {
+  insertElementsAtRange(
+    root,
+    savedRange,
+    items.map((item) => createFileChipElement(item.path, item.name)),
+  );
 }

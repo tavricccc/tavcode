@@ -352,21 +352,54 @@ export const api = {
       files: Array<{ name: string; mimeType: string; path: string; dataUrl?: string }>;
     }>("/api/clipboard/files"),
 
-  // Save pasted/dropped/picked file to target daemon's temp folder via raw binary stream (no base64 bloat)
+  // Save pasted/dropped/picked file to target daemon's temp folder via raw binary stream with progress
   uploadTempFile: (
     file: Blob,
     name: string,
     mimeType: string,
     baseUrl?: string,
-  ) => {
+    onProgress?: (percent: number) => void,
+  ): Promise<{ files: Array<{ name: string; mimeType: string; path: string }> }> => {
+    const base = baseUrl ?? getBaseUrl();
+    if (base === "offline://device") return Promise.reject(new Error("執行裝置離線"));
     const qs = new URLSearchParams({ name, mimeType: mimeType || "application/octet-stream" });
-    return requestJson<{
-      files: Array<{ name: string; mimeType: string; path: string }>;
-    }>(`/api/uploads/temp?${qs.toString()}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/octet-stream" },
-      body: file,
-      baseUrl,
+    const target = `${base}/api/uploads/temp?${qs.toString()}`;
+    const token = authFor(baseUrl ?? entry());
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", target);
+      if (token) xhr.setRequestHeader("Authorization", "Bearer " + token);
+      xhr.setRequestHeader("Content-Type", "application/octet-stream");
+      if (onProgress) {
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && ev.total > 0) {
+            onProgress(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+          }
+        };
+      }
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          onProgress?.(100);
+          try {
+            resolve(JSON.parse(xhr.responseText));
+          } catch {
+            reject(new Error("伺服器回傳格式錯誤"));
+          }
+        } else {
+          let msg = `${xhr.status} ${xhr.statusText}`;
+          try {
+            const body = JSON.parse(xhr.responseText) as { error?: string; message?: string };
+            if (body.error) msg = body.error;
+            else if (body.message) msg = body.message;
+          } catch {
+            // ignore
+          }
+          reject(Object.assign(new Error(msg), { status: xhr.status }));
+        }
+      };
+      xhr.onerror = () => reject(new Error("網路錯誤，無法上傳檔案"));
+      xhr.onabort = () => reject(new Error("上傳已取消"));
+      xhr.send(file);
     });
   },
 
