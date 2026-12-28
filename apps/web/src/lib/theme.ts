@@ -1,5 +1,5 @@
 import type { ThemeJsonV1 } from "@tavcode/shared";
-import { BUILTIN_DEFAULT_THEME, BUILTIN_THEMES } from "./builtinThemes.ts";
+import { BUILTIN_DEFAULT_THEME } from "./builtinThemes.ts";
 
 export interface ThemePalette {
   /** Selectable theme id, e.g. "default/blue". */
@@ -189,7 +189,6 @@ export function parseImportedTheme(filename: string, raw: string): { id: string;
     colors: parsed.colors,
     variants: parsed.variants,
     css: typeof parsed.css === "string" ? parsed.css : "",
-    backdrop: parsed.backdrop === "grid" ? "grid" : undefined,
   };
   return { id: slugifyThemeId(parsed.name), theme };
 }
@@ -228,7 +227,7 @@ export function removeLocalTheme(id: string): StoredTheme[] {
 
 export function mergeThemeLists(remoteThemes: StoredTheme[], localThemes: StoredTheme[]): StoredTheme[] {
   const map = new Map<string, StoredTheme>();
-  for (const t of BUILTIN_THEMES) map.set(t.id, t);
+  map.set(BUILTIN_DEFAULT_THEME.id, BUILTIN_DEFAULT_THEME);
   for (const t of remoteThemes) {
     if (t?.id && t?.theme) map.set(t.id, t);
   }

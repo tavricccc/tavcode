@@ -61,6 +61,9 @@
      The --radius-* names stay compatible with T3 themes. */
   --round: 1;
   --pill: 999px;
+  /* --motion scales every one-shot transition: 0 turns them off, 2 is half speed. Easing comes from --md-* and --ios-spring. */
+  --motion: 1;
+  --default-transition-duration: calc(150ms * var(--motion));
   --radius: calc(12px * var(--round));
   --radius-sm: calc(8px * var(--round));
   --radius-md: calc(10px * var(--round));
@@ -75,43 +78,43 @@
 }
 
 :root.dark {
-  --canvas: #0e0e11;
-  --chrome: #0e0e11;
-  --toolbar: #0e0e11;
-  --sidebar: #0e0e11;
+  --canvas: #212123;
+  --chrome: #212123;
+  --toolbar: #212123;
+  --sidebar: #19191b;
   --sidebar-foreground: #e4e4e7;
-  --sidebar-muted-foreground: #8b8b95;
-  --sidebar-control-surface: #15151a;
-  --sidebar-row-hover: #17171c;
-  --sidebar-row-active: #1f1f27;
-  --sidebar-row-selected: #1f1f27;
-  --sidebar-border: #1e1e24;
-  --surface: #121216;
-  --surface-raised: #17171c;
-  --surface-overlay: #141418;
+  --sidebar-muted-foreground: #b0afb6;
+  --sidebar-control-surface: #222224;
+  --sidebar-row-hover: #252528;
+  --sidebar-row-active: #323236;
+  --sidebar-row-selected: #323236;
+  --sidebar-border: #2d2d30;
+  --surface: #262629;
+  --surface-raised: #2c2c2f;
+  --surface-overlay: #2e2e32;
   --text: #ececef;
-  --text-muted: #8b8b95;
+  --text-muted: #b0afb6;
   --foreground: #ececef;
-  --muted-foreground: #8b8b95;
-  --placeholder: #6e6e78;
-  --secondary: #1c1c23;
+  --muted-foreground: #b0afb6;
+  --placeholder: #96969e;
+  --secondary: #323236;
   --secondary-foreground: #e4e4e7;
-  --muted: #18181f;
-  --border: #22222a;
-  --input: #272730;
+  --muted: #2a2a2d;
+  --border: #37373b;
+  --input: #4a4a50;
   --focus: #3186ff;
   --accent: #3186ff;
   --accent-foreground: #ffffff;
   --accent-surface: #13213a;
   --accent-surface-foreground: #a9c8ff;
-  --message-surface: #16161b;
+  --message-surface: #2f2f33;
   --message-foreground: #ececef;
-  --code-background: #0a0a0d;
+  --code-background: #18181a;
   --code-foreground: #d4d4da;
   --error: #f87171;
   --warning: #fbbf24;
   --success: #4ade80;
-  --terminal-background: #09090b;
+  --terminal-background: #18181a;
   --terminal-foreground: #d4d4da;
   --terminal-cursor: #3186ff;
   --terminal-selection: #1f3357;
@@ -473,7 +476,7 @@ body,
   border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
   cursor: pointer;
   vertical-align: baseline;
-  transition: opacity 0.12s ease, transform 0.12s ease;
+  transition: opacity calc(0.12s * var(--motion)) ease, transform calc(0.12s * var(--motion)) ease;
 }
 @media (hover: hover) and (pointer: fine) {
   .thread-ref-chip:hover {
@@ -517,7 +520,7 @@ body,
   cursor: pointer;
   border: 1px solid transparent;
   padding: 2px;
-  transition: background-color 0.14s ease;
+  transition: background-color calc(0.14s * var(--motion)) ease;
 }
 [data-slot="switch"][data-checked="true"] {
   background: var(--accent);
@@ -529,7 +532,7 @@ body,
   border-radius: calc(var(--pill) - 3px);
   background: #ffffff;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
-  transition: translate 0.3s linear(0, 0.075, 0.249, 0.458, 0.659, 0.827, 0.952, 1.034, 1.078, 1.094, 1.091, 1.076, 1.056, 1.037, 1.02, 1.007, 0.998, 0.993, 0.991, 0.991, 0.992, 0.994, 1), scale 0.24s ease;
+  transition: translate calc(0.3s * var(--motion)) var(--md-fast), scale calc(0.24s * var(--motion)) ease;
   translate: 0 0;
 }
 [data-slot="switch"][data-checked="true"] > span {

@@ -2,11 +2,9 @@ import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { usePresence } from "./lib/usePresence";
 import { entry, selectEntry } from "./lib/connections";
-import { resolveTheme } from "./lib/theme";
 import { appActions as act, useAppStore } from "./store/useAppStore";
 import { Sidebar } from "./components/Sidebar";
 import { ChatPane } from "./components/ChatPane";
-import { GridBackdrop } from "./components/GridBackdrop";
 import { SurfaceDrawer } from "./components/SurfaceDrawer";
 import { MobileShell } from "./components/MobileShell";
 import { SettingsModal } from "./components/SettingsModal";
@@ -34,7 +32,7 @@ function Splitter({ left = false }: { left?: boolean }) {
   );
 }
 export function App() {
-  const { surfaceOpen, surfaceExpanded, toasts, settingsOpen, usageOpen, needsPairing, themes, activeThemeId } = useAppStore();
+  const { surfaceOpen, surfaceExpanded, toasts, settingsOpen, usageOpen, needsPairing } = useAppStore();
   const [pairHost, setPairHost] = useState(() => entry()),
     [pairCode, setPairCode] = useState(""),
     [pairBusy, setPairBusy] = useState(false),
@@ -186,7 +184,6 @@ export function App() {
             <Splitter left />
           </div>
           <main inert={settingsOpen || usageOpen}>
-            {resolveTheme(themes, activeThemeId).theme.backdrop === "grid" && <GridBackdrop />}
             <ChatPane onOpenMobileSidebar={desktopSideVisible ? undefined : toggleDesktopSidebar} />
           </main>
           <div

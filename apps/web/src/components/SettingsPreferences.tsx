@@ -660,7 +660,7 @@ export const AppearanceSection: React.FC = () => {
             const lightAccent = colors.accent || accent || "#2563EB";
             const halves = [
               [colors.canvas || canvas || "#FFFFFF", lightAccent],
-              [variants?.dark?.canvas || "#0E0E11", variants?.dark?.accent || lightAccent],
+              [variants?.dark?.canvas || "#212123", variants?.dark?.accent || lightAccent],
             ];
             return (
               <div

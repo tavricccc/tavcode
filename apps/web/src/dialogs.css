@@ -33,7 +33,7 @@
   font-weight: 600;
   text-align: left;
   border-radius: inherit;
-  transition: background-color 140ms var(--md-effects);
+  transition: background-color calc(140ms * var(--motion)) var(--md-effects);
 }
 .turn-alert button span {
   display: grid;
@@ -47,7 +47,7 @@
 .turn-alert button > svg {
   margin-left: auto;
   color: var(--text-muted);
-  transition: transform 200ms var(--md-effects);
+  transition: transform calc(200ms * var(--motion)) var(--md-effects);
 }
 .turn-alert button[aria-expanded="true"] > svg { transform: rotate(180deg); }
 .turn-alert button:active { background: color-mix(in srgb, var(--tone) 12%, transparent); }
@@ -81,7 +81,7 @@
     0 6px 20px #17102326,
     0 1px 3px #0002;
   cursor: pointer;
-  animation: jump-in 0.24s var(--ios-spring) backwards;
+  animation: jump-in calc(0.24s * var(--motion)) var(--ios-spring) backwards;
 }
 .jump-latest[data-state="exiting"] {
   opacity: 0;
@@ -134,12 +134,12 @@
     0 1px 3px #0002;
   cursor: pointer;
   transform-origin: center bottom;
-  animation: md-menu 0.2s var(--md-fast) both;
+  animation: md-menu calc(0.2s * var(--motion)) var(--md-fast) both;
   transition:
-    background-color 0.14s var(--md-effects),
-    border-color 0.14s var(--md-effects),
-    color 0.14s var(--md-effects),
-    transform 0.18s var(--md-fast);
+    background-color calc(0.14s * var(--motion)) var(--md-effects),
+    border-color calc(0.14s * var(--motion)) var(--md-effects),
+    color calc(0.14s * var(--motion)) var(--md-effects),
+    transform calc(0.18s * var(--motion)) var(--md-fast);
 }
 @media (hover: hover) and (pointer: fine) {
   .quote-selection:hover {
@@ -210,7 +210,7 @@
   max-width: 87%;
   white-space: pre-wrap;
   scroll-margin-top: 20px;
-  animation: md-msg-in 0.28s var(--md-default) both;
+  animation: md-msg-in calc(0.28s * var(--motion)) var(--md-default) both;
 }
 @keyframes md-msg-in {
   from {
@@ -229,7 +229,7 @@
   max-height: 460px;
   border-radius: calc(16px * var(--round));
   cursor: zoom-in;
-  transition: transform 0.24s var(--md-fast), box-shadow 0.2s var(--md-effects);
+  transition: transform calc(0.24s * var(--motion)) var(--md-fast), box-shadow calc(0.2s * var(--motion)) var(--md-effects);
 }
 @media (hover: hover) and (pointer: fine) {
   .chat-inline-img:hover {
@@ -246,7 +246,7 @@
   position: relative;
   margin: 12px 0;
   border-radius: calc(16px * var(--round));
-  animation: peer-fade 0.2s ease-out both;
+  animation: peer-fade calc(0.2s * var(--motion)) ease-out both;
 }
 .html-preview-bar {
   position: absolute;
@@ -265,7 +265,7 @@
   color: var(--text-muted);
   opacity: 0;
   transform: translateY(-3px);
-  transition: opacity 0.18s var(--md-effects), transform 0.24s var(--md-fast);
+  transition: opacity calc(0.18s * var(--motion)) var(--md-effects), transform calc(0.24s * var(--motion)) var(--md-fast);
   max-width: 70%;
 }
 @media (hover: hover) and (pointer: fine) {
@@ -302,7 +302,7 @@
   border: 0;
   background: transparent;
   border-radius: calc(14px * var(--round));
-  transition: height 0.24s var(--md-default);
+  transition: height calc(0.24s * var(--motion)) var(--md-default);
 }
 .html-fullscreen {
   flex-direction: column;
@@ -318,7 +318,7 @@
   align-items: center;
   gap: 10px;
   color: #f4f4f6;
-  animation: md-dialog 0.32s var(--md-default) both;
+  animation: md-dialog calc(0.32s * var(--motion)) var(--md-default) both;
 }
 .lightbox-image {
   max-width: 94vw;
@@ -338,7 +338,7 @@
   min-width: 135vw;
   height: auto;
 }
-[data-state="exiting"] > .lightbox { animation: md-dialog-out 0.18s var(--md-effects) forwards; }
+[data-state="exiting"] > .lightbox { animation: md-dialog-out calc(0.18s * var(--motion)) var(--md-effects) forwards; }
 .lightbox nav, .lightbox figcaption {
   display: flex;
   align-items: center;
@@ -400,11 +400,11 @@
   justify-items: end;
   padding-right: 6px;
   pointer-events: none;
-  transition: flex-grow 240ms var(--ios-spring);
+  transition: flex-grow calc(240ms * var(--motion)) var(--ios-spring);
 }
 .turns[data-scrubbing="true"] button {
   flex-grow: calc(1 + var(--w, 0) * 2.8);
-  transition: flex-grow 55ms ease-out;
+  transition: flex-grow calc(55ms * var(--motion)) ease-out;
 }
 .turns button:before {
   content: "";
@@ -414,7 +414,7 @@
   background: var(--text-muted);
   opacity: 0.32;
   transform-origin: right center;
-  transition: width 240ms var(--ios-spring), height 240ms var(--ios-spring), opacity 180ms ease, background-color 180ms ease;
+  transition: width calc(240ms * var(--motion)) var(--ios-spring), height calc(240ms * var(--motion)) var(--ios-spring), opacity calc(180ms * var(--motion)) ease, background-color calc(180ms * var(--motion)) ease;
 }
 .turns:not([data-scrubbing="true"]) button[aria-current="true"]:before,
 .turns:not([data-scrubbing="true"]):hover button[aria-current="true"]:before {
@@ -427,7 +427,7 @@
   height: calc(2.5px + var(--w, 0) * 3px);
   opacity: calc(0.28 + var(--w, 0) * 0.72);
   background: color-mix(in srgb, var(--accent) calc(var(--w, 0) * 100%), var(--text-muted));
-  transition: width 50ms linear, height 50ms linear, opacity 50ms linear, background-color 50ms linear;
+  transition: width calc(50ms * var(--motion)) linear, height calc(50ms * var(--motion)) linear, opacity calc(50ms * var(--motion)) linear, background-color calc(50ms * var(--motion)) linear;
 }
 .turns-preview {
   position: absolute;
@@ -451,7 +451,7 @@
   white-space: nowrap;
   pointer-events: none;
   transform-origin: right center;
-  animation: scrub-in 160ms var(--ios-spring);
+  animation: scrub-in calc(160ms * var(--motion)) var(--ios-spring);
 }
 .turns-preview-idx {
   font-weight: 600;
@@ -494,7 +494,7 @@
   font-weight: 500;
   font-size: 13px;
   text-align: left;
-  transition: color 0.14s var(--md-effects);
+  transition: color calc(0.14s * var(--motion)) var(--md-effects);
 }
 .work-toggle svg {
   width: 14px;
@@ -502,7 +502,7 @@
   opacity: 0.7;
 }
 .work-chevron {
-  transition: transform 0.22s var(--ios-spring);
+  transition: transform calc(0.22s * var(--motion)) var(--ios-spring);
 }
 .work-chevron[data-open] {
   transform: rotate(90deg);
@@ -547,7 +547,7 @@
   text-align: left;
   color: color-mix(in srgb, var(--text) 80%, var(--text-muted));
   font-size: 13px;
-  transition: background-color 0.14s var(--md-effects), color 0.14s var(--md-effects);
+  transition: background-color calc(0.14s * var(--motion)) var(--md-effects), color calc(0.14s * var(--motion)) var(--md-effects);
 }
 @media (hover: hover) and (pointer: fine) {
   .work-row:hover {
@@ -574,7 +574,7 @@
   color: var(--text-muted);
   opacity: 0;
   flex: none;
-  transition: opacity 0.14s var(--md-effects);
+  transition: opacity calc(0.14s * var(--motion)) var(--md-effects);
 }
 .work-row-right[data-open] {
   opacity: 0.9;
@@ -701,7 +701,7 @@
   flex-direction: column;
   gap: 6px;
   margin: 0 2px 10px;
-  animation: peer-fade 0.18s ease-out both;
+  animation: peer-fade calc(0.18s * var(--motion)) ease-out both;
 }
 .bg-task-bar {
   display: flex;
@@ -767,7 +767,7 @@
   border-radius: calc(10px * var(--round));
   text-align: left;
   width: 100%;
-  transition: background-color 0.14s var(--md-effects), color 0.14s var(--md-effects);
+  transition: background-color calc(0.14s * var(--motion)) var(--md-effects), color calc(0.14s * var(--motion)) var(--md-effects);
 }
 @media (hover: hover) and (pointer: fine) {
   .tool button:hover {
@@ -785,7 +785,7 @@
   padding: 11px 14px;
   margin: 6px 0 13px;
   font-size: 12px;
-  animation: md-msg-in 0.22s var(--md-default) both;
+  animation: md-msg-in calc(0.22s * var(--motion)) var(--md-default) both;
 }
 .tools .tool {
   margin-left: 16px;
@@ -971,10 +971,10 @@
   place-items: center;
   z-index: 50;
   background: #0005;
-  animation: fade 0.18s var(--md-effects) both;
+  animation: fade calc(0.18s * var(--motion)) var(--md-effects) both;
 }
 .veil[data-state="exiting"] {
-  animation: fade-out 0.2s var(--md-effects) forwards;
+  animation: fade-out calc(0.2s * var(--motion)) var(--md-effects) forwards;
   pointer-events: none;
 }
 @keyframes fade {
@@ -990,10 +990,10 @@
   overflow: hidden;
   background: var(--canvas);
   box-shadow: 0 26px 54px -10px #14112166;
-  animation: md-dialog 0.22s var(--ios-spring) both;
+  animation: md-dialog calc(0.22s * var(--motion)) var(--ios-spring) both;
 }
 .dialog[data-state="exiting"] {
-  animation: md-dialog-out 0.16s var(--md-effects) forwards;
+  animation: md-dialog-out calc(0.16s * var(--motion)) var(--md-effects) forwards;
   pointer-events: none;
 }
 .folder-dialog {
@@ -1235,7 +1235,7 @@
   flex: 1;
   min-height: 0;
   padding: 24px;
-  animation: peer-fade 0.14s ease-out both;
+  animation: peer-fade calc(0.14s * var(--motion)) ease-out both;
 }
 .dialog article {
   max-width: 828px;
@@ -1303,7 +1303,7 @@
   height: 32px;
   border-radius: calc(18px * var(--round));
   box-shadow: none;
-  transition: background-color 0.14s var(--md-effects);
+  transition: background-color calc(0.14s * var(--motion)) var(--md-effects);
 }
 .dialog article select {
   background: var(--canvas) var(--chevron) no-repeat right 11px center !important;
@@ -1380,7 +1380,7 @@
   border-radius: calc(18px * var(--round));
   font-size: 14px;
   overflow-wrap: anywhere;
-  animation: peer-fade .14s ease-out;
+  animation: peer-fade calc(.14s * var(--motion)) ease-out;
 }
 .provider-editor label, .provider-editor .setting-row {
   display: flex;
@@ -1479,7 +1479,7 @@
   height: 100%;
   border-radius: inherit;
   background: color-mix(in srgb, var(--accent) 80%, var(--muted));
-  transition: width .24s ease;
+  transition: width calc(.24s * var(--motion)) ease;
 }
 .quota-track b {
   position: absolute;
@@ -1563,7 +1563,7 @@
   display: grid;
   place-items: center;
   background: rgb(0 0 0 / 36%);
-  animation: fade 0.18s var(--md-effects) both;
+  animation: fade calc(0.18s * var(--motion)) var(--md-effects) both;
 }
 .confirm-overlay section {
   width: min(360px, 90vw);
@@ -1572,7 +1572,7 @@
   background: var(--surface-overlay);
   color: var(--text);
   box-shadow: 0 20px 56px rgb(0 0 0 / 22%);
-  animation: md-dialog 0.22s var(--ios-spring) both;
+  animation: md-dialog calc(0.22s * var(--motion)) var(--ios-spring) both;
 }
 .confirm-overlay h2 {
   font-size: 16px;
@@ -1596,7 +1596,7 @@
   font-weight: 500;
   background: var(--muted);
   color: var(--text);
-  transition: filter 0.14s var(--md-effects), transform 0.18s var(--md-fast);
+  transition: filter calc(0.14s * var(--motion)) var(--md-effects), transform calc(0.18s * var(--motion)) var(--md-fast);
 }
 .confirm-overlay button:last-child { color: white; background: var(--error); }
 .confirm-overlay button:hover { filter: brightness(.95); }
@@ -1644,9 +1644,9 @@ summary::-webkit-details-marker { display: none; }
   background: var(--secondary);
   color: var(--secondary-foreground);
   transition:
-    background-color 0.16s var(--md-effects),
-    filter 0.14s var(--md-effects),
-    transform 0.18s var(--md-fast);
+    background-color calc(0.16s * var(--motion)) var(--md-effects),
+    filter calc(0.14s * var(--motion)) var(--md-effects),
+    transform calc(0.18s * var(--motion)) var(--md-fast);
 }
 .md-btn:active:not(:disabled) {
   transform: scale(0.95);
@@ -1747,8 +1747,8 @@ summary::-webkit-details-marker { display: none; }
   color: var(--text-muted);
   background: transparent;
   transition:
-    background-color 0.16s var(--md-effects),
-    color 0.16s var(--md-effects);
+    background-color calc(0.16s * var(--motion)) var(--md-effects),
+    color calc(0.16s * var(--motion)) var(--md-effects);
 }
 .md-segmented button[aria-pressed="true"] {
   background: var(--accent-surface);
@@ -1764,7 +1764,7 @@ summary::-webkit-details-marker { display: none; }
   background: var(--canvas);
   color: var(--text);
   outline: none;
-  transition: background-color 0.14s var(--md-effects);
+  transition: background-color calc(0.14s * var(--motion)) var(--md-effects);
 }
 .md-input:focus {
   background: var(--surface-raised);
@@ -1791,7 +1791,7 @@ summary::-webkit-details-marker { display: none; }
   text-align: left;
   font-size: 13px;
   color: var(--text);
-  transition: background-color 0.14s var(--md-effects);
+  transition: background-color calc(0.14s * var(--motion)) var(--md-effects);
 }
 .subagent-row .provider:has(b) {
   margin-right: 14px;
@@ -1958,7 +1958,7 @@ summary::-webkit-details-marker { display: none; }
   background: var(--text-muted);
   opacity: .38;
   transform-origin: right;
-  transition: transform 160ms, opacity 160ms;
+  transition: transform calc(160ms * var(--motion)), opacity calc(160ms * var(--motion));
 }
 .thread-grip[data-dragging] { cursor: grabbing; }
 .thread-grip[data-dragging]::before {
@@ -1979,7 +1979,7 @@ summary::-webkit-details-marker { display: none; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .history > .scroll, .thread-scroll > :first-child {
-    transition: filter 160ms ease;
+    transition: filter calc(160ms * var(--motion)) ease;
   }
   .history:has(.turns[data-scrubbing]) > .scroll,
   .thread-scroll:has(.thread-grip[data-dragging]) > :first-child {
@@ -2007,7 +2007,7 @@ summary::-webkit-details-marker { display: none; }
 .stream-waiting {
   padding: 8px 0;
   font-size: 14.25px;
-  animation: peer-fade 0.24s ease-out backwards;
+  animation: peer-fade calc(0.24s * var(--motion)) ease-out backwards;
 }
 .stream-waiting .stream-dot { margin-left: 2px; }
 @keyframes stream-dot {
@@ -2015,17 +2015,17 @@ summary::-webkit-details-marker { display: none; }
   50% { transform: scale(1); }
 }
 .chat-markdown[data-live] :is(.chat-markdown-codeblock, li, tr, hr, blockquote, img, .message-file, :not(pre) > code) {
-  animation: peer-fade 0.28s ease-out backwards;
+  animation: peer-fade calc(0.28s * var(--motion)) ease-out backwards;
 }
 .message-actions,
-.work-label { animation: peer-fade 0.24s ease-out backwards; }
+.work-label { animation: peer-fade calc(0.24s * var(--motion)) ease-out backwards; }
 .work-step,
 .work-row.work-summary,
 .subagent-row,
 .turn-notice,
 .turn-alert,
 .md-timeline-card,
-.chat-find-bar { animation: md-msg-in 0.26s var(--ios-spring) backwards; }
+.chat-find-bar { animation: md-msg-in calc(0.26s * var(--motion)) var(--ios-spring) backwards; }
 @media (prefers-reduced-motion: reduce) {
   .stream-dot,
   .stream-waiting,

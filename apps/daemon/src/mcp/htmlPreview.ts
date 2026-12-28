@@ -125,17 +125,17 @@ function buildThemeBaseCss(appearance: "light" | "dark"): string {
   const vars =
     appearance === "dark"
       ? `
-  --background: #19181E;
+  --background: #212123;
   --foreground: #ECECEF;
-  --muted: #222129;
-  --muted-foreground: #ADAAB8;
-  --card: #121216;
+  --muted: #2A2A2D;
+  --muted-foreground: #B0AFB6;
+  --card: #262629;
   --card-foreground: #ECECEF;
-  --popover: #26242F;
+  --popover: #2E2E32;
   --popover-foreground: #ECECEF;
-  --secondary: #1C1C23;
+  --secondary: #323236;
   --secondary-foreground: #E4E4E7;
-  --border: #22222A;
+  --border: #37373B;
   --ring: #B49AEF;
   --primary: #B49AEF;
   --primary-foreground: #211831;
@@ -151,7 +151,7 @@ function buildThemeBaseCss(appearance: "light" | "dark"): string {
   --warning-surface: rgba(251, 191, 36, 0.16);
   --success: #4ADE80;
   --info: #60A5FA;
-  --code-background: #0A0A0D;
+  --code-background: #18181A;
   --code-foreground: #D4D4DA;
   --chart-1: #B49AEF;
   --chart-2: #60A5FA;

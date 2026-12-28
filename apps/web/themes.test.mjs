@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { BUILTIN_THEMES } from "./src/lib/builtinThemes.ts";
-import { mergeThemeLists, parseImportedTheme, resolveTheme } from "./src/lib/theme.ts";
+import { BUILTIN_DEFAULT_THEME } from "./src/lib/builtinThemes.ts";
+import { mergeThemeLists, resolveTheme } from "./src/lib/theme.ts";
 
 const luminance = (hex) => {
   const [r, g, b] = [1, 3, 5].map((i) => {
@@ -15,13 +15,13 @@ const contrast = (a, b) => {
   return (hi + 0.05) / (lo + 0.05);
 };
 
-test("every built-in theme and palette stays readable in light and dark", () => {
+test("every built-in palette stays readable in light and dark", () => {
   const pairs = [
-    ["text", "canvas"], ["textMuted", "canvas"], ["textMuted", "muted"], ["accent", "canvas"],
+    ["text", "canvas"], ["textMuted", "canvas"], ["textMuted", "muted"], ["placeholder", "messageSurface"], ["accent", "canvas"],
     ["accentForeground", "accent"], ["accentSurfaceForeground", "accentSurface"],
     ["messageForeground", "messageSurface"], ["sidebarForeground", "sidebar"], ["sidebarMutedForeground", "sidebar"],
   ];
-  for (const { id, theme } of BUILTIN_THEMES.flatMap((t) => t.palettes ?? [t])) {
+  for (const { id, theme } of BUILTIN_DEFAULT_THEME.palettes) {
     for (const [mode, tokens] of [["light", theme.colors], ["dark", { ...theme.colors, ...theme.variants.dark }]]) {
       for (const value of Object.values(tokens)) assert.match(value, /^#[0-9A-F]{6}$/);
       for (const [front, back] of pairs) {
@@ -39,11 +39,7 @@ test("palettes resolve by id and unknown ids fall back to the default theme", ()
   assert.equal(blue.id, "default/blue");
   assert.notEqual(blue.theme.colors.accent, themes[0].theme.colors.accent);
   assert.equal(blue.theme.colors.error, themes[0].theme.colors.error);
+  assert.equal(blue.theme.variants.dark.canvas, themes[0].theme.variants.dark.canvas);
+  assert.notEqual(blue.theme.variants.dark.accent, themes[0].theme.variants.dark.accent);
   assert.equal(resolveTheme(themes, "removed-theme").id, "default");
-});
-
-test("imported themes keep a supported backdrop only", () => {
-  const load = (backdrop) => parseImportedTheme("x.json", JSON.stringify({ name: "X", colors: {}, backdrop })).theme.backdrop;
-  assert.equal(load("grid"), "grid");
-  assert.equal(load("unknown"), undefined);
 });

@@ -58,6 +58,8 @@
 
 - Ctrl+N starts a thread. Ctrl+, opens settings. Open the right panel and press F (Files), D (Diff), or A (Subagents) outside text fields. Drag either divider to resize or double-click to reset.
 - The built-in light theme is the first-run default. An explicit selection under 設定 → 外觀 persists. Theme CSS can decorate the composer using the hooks above.
+- The built-in theme is Material Design 3 Expressive. Its palettes are saved as theme ids such as `default/blue`; they share lightness and chroma and differ only in hue.
+- A theme shapes corners and motion from its `css`: `:root { --round: 0.5; --pill: 8px; --motion: 0.8; }`. `--round` scales every radius, `--pill` sets fully round controls, and `--motion` scales every one-shot transition (0 turns them off; loading loops keep running). Easing comes from `--md-fast`, `--md-default`, `--md-effects` and `--ios-spring`. New styles should use these variables instead of literal radii or durations.
 - In the model picker, choose an instance to discover its models. Ctrl+1 through Ctrl+9 select the visible results. POST /api/instances/:id/models opens a short-lived ACP session with an optional cwd and sends no prompt. Model and effort choices come from ACP configOptions or the older models response.
 - The dashboard displays remaining quota. Codex uses app-server and Antigravity uses `agy usage --json`. Claude auth status alone does not report quota. Accounts with no reported limits show an availability message.
 - Tool calls, thoughts and work summaries omit clocks. Message times and automatic retry countdowns remain visible. Expand a limit or error card to read the details.

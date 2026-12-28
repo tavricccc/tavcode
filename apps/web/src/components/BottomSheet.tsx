@@ -1,7 +1,7 @@
 import { X } from "lucide-react";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { usePresence } from "../lib/usePresence";
+import { themedMs, usePresence } from "../lib/usePresence";
 
 interface BottomSheetProps {
   /** Controlled open state for smooth exit animations. Defaults to true for legacy conditional mounts. */
@@ -67,7 +67,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
     closeTimerRef.current = window.setTimeout(() => {
       closeTimerRef.current = null;
       onClose();
-    }, EXIT_MS);
+    }, themedMs(EXIT_MS));
   }, [localExiting, propExiting, isControlled, onClose]);
 
   useEffect(() => {

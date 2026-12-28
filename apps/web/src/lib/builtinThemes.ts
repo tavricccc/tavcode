@@ -50,41 +50,41 @@ const EXPRESSIVE: ThemeJsonV1 = {
   },
   variants: {
     dark: {
-      canvas: "#19181E",
-      chrome: "#19181E",
-      toolbar: "#19181E",
-      sidebar: "#141319",
+      canvas: "#212123",
+      chrome: "#212123",
+      toolbar: "#212123",
+      sidebar: "#19191B",
       sidebarForeground: "#E4E4E7",
-      sidebarMutedForeground: "#ADAAB8",
-      sidebarControlSurface: "#15151A",
-      sidebarRowHover: "#17171C",
+      sidebarMutedForeground: "#B0AFB6",
+      sidebarControlSurface: "#222224",
+      sidebarRowHover: "#252528",
       sidebarRowActive: "#3B3250",
       sidebarRowSelected: "#3B3250",
-      sidebarBorder: "#1E1E24",
-      surface: "#121216",
-      surfaceRaised: "#17171C",
-      surfaceOverlay: "#26242F",
+      sidebarBorder: "#2D2D30",
+      surface: "#262629",
+      surfaceRaised: "#2C2C2F",
+      surfaceOverlay: "#2E2E32",
       text: "#ECECEF",
-      textMuted: "#ADAAB8",
-      placeholder: "#6E6E78",
-      secondary: "#1C1C23",
+      textMuted: "#B0AFB6",
+      placeholder: "#96969E",
+      secondary: "#323236",
       secondaryForeground: "#E4E4E7",
-      muted: "#222129",
-      mutedForeground: "#ADAAB8",
-      border: "#22222A",
-      input: "#272730",
+      muted: "#2A2A2D",
+      mutedForeground: "#B0AFB6",
+      border: "#37373B",
+      input: "#4A4A50",
       focus: "#B49AEF",
       accent: "#B49AEF",
       accentForeground: "#211831",
       accentSurface: "#3C3256",
       accentSurfaceForeground: "#E9DFFF",
-      messageSurface: "#282532",
+      messageSurface: "#2F2F33",
       messageForeground: "#ECECEF",
-      codeBackground: "#0A0A0D",
+      codeBackground: "#18181A",
       codeForeground: "#D4D4DA",
       error: "#F87171",
       warning: "#FBBF24",
-      terminalBackground: "#09090B",
+      terminalBackground: "#18181A",
       terminalForeground: "#D4D4DA",
       terminalCursor: "#B49AEF",
       terminalSelection: "#1F3357",
@@ -93,16 +93,16 @@ const EXPRESSIVE: ThemeJsonV1 = {
   css: "",
 };
 
+const STATUS = /^(error|warning)$/;
+const ACCENTED = /accent|focus|rowActive|rowSelected|terminalCursor|terminalSelection/i;
+
 /** Same lightness and strength as the original violet, so contrast carries over to every hue. */
 function expressivePalette(id: string, name: string, hue: number): ThemePalette {
-  const recolor = (tokens: Record<string, string>) =>
-    Object.fromEntries(
-      Object.entries(tokens).map(([key, value]) => [
-        key,
-        key === "error" || key === "warning" ? value : withHue(value, hue),
-      ]),
-    );
-  const colors = recolor(EXPRESSIVE.colors);
+  const recolor = (tokens: Record<string, string>, applies: (key: string) => boolean) =>
+    Object.fromEntries(Object.entries(tokens).map(([key, value]) => [key, applies(key) ? withHue(value, hue) : value]));
+  const colors = recolor(EXPRESSIVE.colors, (key) => !STATUS.test(key));
+  // Dark surfaces stay neutral grey in every palette.
+  const dark = recolor(EXPRESSIVE.variants!.dark!, (key) => ACCENTED.test(key));
   return {
     id: `default/${id}`,
     name,
@@ -110,7 +110,7 @@ function expressivePalette(id: string, name: string, hue: number): ThemePalette 
       ...EXPRESSIVE,
       accent: colors.accent,
       colors,
-      variants: { dark: recolor(EXPRESSIVE.variants!.dark!) },
+      variants: { dark },
     },
   };
 }
@@ -127,171 +127,3 @@ export const BUILTIN_DEFAULT_THEME: StoredTheme = {
     expressivePalette("rose", "玫瑰", 5),
   ],
 };
-
-interface Scheme {
-  canvas: string;
-  sidebar: string;
-  /** Cards, message bubbles and the composer. */
-  panel: string;
-  hover: string;
-  line: string;
-  input: string;
-  text: string;
-  textMuted: string;
-  accent: string;
-  onAccent: string;
-  accentSurface: string;
-  onAccentSurface: string;
-  error: string;
-  warning: string;
-}
-
-function schemeTokens(s: Scheme): Record<string, string> {
-  return {
-    canvas: s.canvas,
-    chrome: s.canvas,
-    toolbar: s.canvas,
-    sidebar: s.sidebar,
-    sidebarForeground: s.text,
-    sidebarMutedForeground: s.textMuted,
-    sidebarControlSurface: s.panel,
-    sidebarRowHover: s.hover,
-    sidebarRowActive: s.accentSurface,
-    sidebarRowSelected: s.accentSurface,
-    sidebarBorder: s.line,
-    surface: s.canvas,
-    surfaceRaised: s.canvas,
-    surfaceOverlay: s.panel,
-    text: s.text,
-    textMuted: s.textMuted,
-    placeholder: s.textMuted,
-    secondary: s.hover,
-    secondaryForeground: s.text,
-    muted: s.panel,
-    mutedForeground: s.textMuted,
-    border: s.line,
-    input: s.input,
-    focus: s.accent,
-    accent: s.accent,
-    accentForeground: s.onAccent,
-    accentSurface: s.accentSurface,
-    accentSurfaceForeground: s.onAccentSurface,
-    messageSurface: s.panel,
-    messageForeground: s.text,
-    codeBackground: s.panel,
-    codeForeground: s.text,
-    error: s.error,
-    warning: s.warning,
-    terminalBackground: s.sidebar,
-    terminalForeground: s.text,
-    terminalCursor: s.accent,
-    terminalSelection: s.accentSurface,
-  };
-}
-
-/** Replaces the expressive shapes (mascot, scalloped send button, morphing loader) with plain ones. */
-const PLAIN_SHAPES = `
-:root [data-chat-composer-form]::before,
-:root [data-chat-composer-form]::after { display: none; }
-:root .desk .controls .send { clip-path: none; border-radius: var(--pill); }
-:root .desk .controls .send[data-stop-button]::before { clip-path: none; border-radius: var(--pill); animation: none; }
-:root .md3e-loader-shape {
-  clip-path: none;
-  background: none;
-  border: 1.5px solid color-mix(in srgb, currentColor 24%, transparent);
-  border-top-color: currentColor;
-  border-radius: 50%;
-}
-@media (prefers-reduced-motion: no-preference) {
-  :root .md3e-loader-shape { animation: plain-spin 0.8s linear infinite; }
-}
-@keyframes plain-spin { to { transform: rotate(360deg); } }
-`;
-
-/** Panes meet at a hairline instead of a rounded sheet over the sidebar. */
-const FLAT_PANES = `
-:root .with-side main { border-radius: 0; border-left: 1px solid var(--border); }
-`;
-
-function plainTheme(
-  id: string,
-  name: string,
-  corners: { round: number; pill: string },
-  light: Scheme,
-  dark: Scheme,
-  extra: Pick<ThemeJsonV1, "css" | "backdrop"> = {},
-): StoredTheme {
-  return {
-    id,
-    builtin: true,
-    theme: {
-      version: 1,
-      name,
-      appearance: "light",
-      canvas: light.canvas,
-      accent: light.accent,
-      colors: schemeTokens(light),
-      variants: { dark: schemeTokens(dark) },
-      backdrop: extra.backdrop,
-      css: `:root { --round: ${corners.round}; --pill: ${corners.pill}; }${PLAIN_SHAPES}${extra.css ?? ""}`,
-    },
-  };
-}
-
-const GRID = plainTheme(
-  "builtin-grid",
-  "Grid",
-  { round: 0.3, pill: "6px" },
-  {
-    canvas: "#F8FAFC", sidebar: "#EFF3F7", panel: "#EBF0F5", hover: "#E2E9F0", line: "#D9E1EA", input: "#B9C6D3",
-    text: "#111A24", textMuted: "#52606E",
-    accent: "#0A6C94", onAccent: "#FFFFFF", accentSurface: "#D3E7F0", onAccentSurface: "#0A3D54",
-    error: "#C92A2A", warning: "#B45309",
-  },
-  {
-    canvas: "#0B0F14", sidebar: "#080B0F", panel: "#131A22", hover: "#18212B", line: "#1D2732", input: "#33424F",
-    text: "#E3EAF1", textMuted: "#93A2B1",
-    accent: "#62C6EE", onAccent: "#04202D", accentSurface: "#12303F", onAccentSurface: "#BFE7F8",
-    error: "#F87171", warning: "#FBBF24",
-  },
-  { css: FLAT_PANES, backdrop: "grid" },
-);
-
-const PAPER = plainTheme(
-  "builtin-paper",
-  "Paper",
-  { round: 0.6, pill: "12px" },
-  {
-    canvas: "#FBFAF7", sidebar: "#F3F1EB", panel: "#F0EDE6", hover: "#E8E4DA", line: "#E2DDD2", input: "#C6BEAF",
-    text: "#24211C", textMuted: "#665F54",
-    accent: "#3F5F4A", onAccent: "#FFFFFF", accentSurface: "#DAE5D9", onAccentSurface: "#203628",
-    error: "#B3372B", warning: "#A65B12",
-  },
-  {
-    canvas: "#1B1A17", sidebar: "#161512", panel: "#25231F", hover: "#2B2924", line: "#302D27", input: "#4A453C",
-    text: "#EBE7DE", textMuted: "#A9A294",
-    accent: "#A3C4A8", onAccent: "#16241A", accentSurface: "#2F3D32", onAccentSurface: "#D5E6D6",
-    error: "#F08A7C", warning: "#E9B864",
-  },
-);
-
-const MONO = plainTheme(
-  "builtin-mono",
-  "Mono",
-  { round: 0.45, pill: "8px" },
-  {
-    canvas: "#FFFFFF", sidebar: "#F8F8F8", panel: "#F3F3F3", hover: "#EBEBEB", line: "#E4E4E4", input: "#C4C4C4",
-    text: "#0A0A0A", textMuted: "#5C5C5C",
-    accent: "#0A0A0A", onAccent: "#FFFFFF", accentSurface: "#E2E2E2", onAccentSurface: "#0A0A0A",
-    error: "#C92A2A", warning: "#B45309",
-  },
-  {
-    canvas: "#000000", sidebar: "#0A0A0A", panel: "#141414", hover: "#1C1C1C", line: "#242424", input: "#404040",
-    text: "#EDEDED", textMuted: "#9A9A9A",
-    accent: "#EDEDED", onAccent: "#0A0A0A", accentSurface: "#2A2A2A", onAccentSurface: "#FFFFFF",
-    error: "#F87171", warning: "#FBBF24",
-  },
-  { css: FLAT_PANES },
-);
-
-export const BUILTIN_THEMES: StoredTheme[] = [BUILTIN_DEFAULT_THEME, GRID, PAPER, MONO];

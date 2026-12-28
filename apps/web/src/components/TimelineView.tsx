@@ -291,17 +291,17 @@ function buildLiveHtmlDoc(rawHtml: string, frameId: string, appearance: "light" 
   const dark = appearance === "dark";
   const baseStyle = `<style data-tavcode-live>
 :root {
-  --background: ${v("--canvas", dark ? "#19181E" : "#FFFFFF")};
+  --background: ${v("--canvas", dark ? "#212123" : "#FFFFFF")};
   --foreground: ${v("--text", dark ? "#ECECEF" : "#222126")};
-  --muted: ${v("--muted", dark ? "#222129" : "#F5F4F8")};
-  --muted-foreground: ${v("--text-muted", dark ? "#ADAAB8" : "#605C68")};
-  --card: ${v("--surface", dark ? "#121216" : "#FFFFFF")};
+  --muted: ${v("--muted", dark ? "#2A2A2D" : "#F5F4F8")};
+  --muted-foreground: ${v("--text-muted", dark ? "#B0AFB6" : "#605C68")};
+  --card: ${v("--surface", dark ? "#262629" : "#FFFFFF")};
   --card-foreground: ${v("--text", dark ? "#ECECEF" : "#222126")};
-  --popover: ${v("--surface-overlay", dark ? "#26242F" : "#F5F4F8")};
+  --popover: ${v("--surface-overlay", dark ? "#2E2E32" : "#F5F4F8")};
   --popover-foreground: ${v("--text", dark ? "#ECECEF" : "#222126")};
-  --secondary: ${v("--secondary", dark ? "#1C1C23" : "#E9E7EE")};
+  --secondary: ${v("--secondary", dark ? "#323236" : "#E9E7EE")};
   --secondary-foreground: ${v("--secondary-foreground", dark ? "#E4E4E7" : "#393642")};
-  --border: ${v("--border", dark ? "#22222A" : "#E8E6EE")};
+  --border: ${v("--border", dark ? "#37373B" : "#E8E6EE")};
   --ring: ${v("--focus", dark ? "#B49AEF" : "#6750A4")};
   --primary: ${v("--accent", dark ? "#B49AEF" : "#6750A4")};
   --primary-foreground: ${v("--accent-foreground", dark ? "#211831" : "#FFFFFF")};
@@ -317,7 +317,7 @@ function buildLiveHtmlDoc(rawHtml: string, frameId: string, appearance: "light" 
   --warning-surface: ${dark ? "rgba(251,191,36,.16)" : "rgba(217,119,6,.12)"};
   --success: ${v("--success", dark ? "#4ADE80" : "#16A34A")};
   --info: ${dark ? "#60A5FA" : "#2563EB"};
-  --code-background: ${v("--code-background", dark ? "#0A0A0D" : "#EDEBF1")};
+  --code-background: ${v("--code-background", dark ? "#18181A" : "#EDEBF1")};
   --code-foreground: ${v("--code-foreground", dark ? "#D4D4DA" : "#36343C")};
   --chart-1: ${v("--accent", dark ? "#B49AEF" : "#6750A4")};
   --chart-2: ${dark ? "#60A5FA" : "#2563EB"};
