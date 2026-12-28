@@ -1,0 +1,231 @@
+#!/usr/bin/env node
+/**
+ * Head-to-head benchmark: Original Node.js daemon (apps/daemon) vs Native Rust daemon (tavcode-daemon.exe).
+ * Uses identical seeded SQLite data in isolated temporary directories and ephemeral ports.
+ * Never touches real user data (~/.tavcode) or port 4380.
+ */
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { performance } from "node:perf_hooks";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, "../../..");
+
+const rustBin = process.argv[2] || path.join(repoRoot, "native/daemon/target/release/tavcode-daemon.exe");
+const nodeEntry = path.join(repoRoot, "apps/daemon/dist/index.js");
+
+if (!fs.existsSync(rustBin)) {
+  console.error(`Rust release binary not found: ${rustBin}`);
+  console.error("Build it first with: cargo build --release --manifest-path native/daemon/Cargo.toml");
+  process.exit(1);
+}
+if (!fs.existsSync(nodeEntry)) {
+  console.error(`Node daemon dist not found: ${nodeEntry}`);
+  console.error("Build it first with: npm --workspace=@tavcode/shared run build && npm --workspace=@tavcode/daemon run build");
+  process.exit(1);
+}
+
+async function getFreePort() {
+  const net = await import("node:net");
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      srv.close(() => resolve(addr.port));
+    });
+    srv.on("error", reject);
+  });
+}
+
+async function waitForHealth(url, timeoutMs = 15000) {
+  const start = performance.now();
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`${url}/api/health`);
+      if (res.ok) return performance.now() - start;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  throw new Error(`Timed out waiting for ${url}/api/health`);
+}
+
+async function seedDatabase(dataDir) {
+  // Use the Node daemon once on an ephemeral port to seed a realistic DB, then close it cleanly.
+  // Actually, use DaemonStore directly via dynamic import for instant deterministic seeding.
+  const { DaemonStore } = await import(path.join(repoRoot, "apps/daemon/dist/db/store.js"));
+  fs.mkdirSync(dataDir, { recursive: true });
+  const store = new DaemonStore(path.join(dataDir, "tavcode.db"));
+  const envId = store.getEnvironmentId();
+  let targetThreadId = "";
+  for (let t = 0; t < 40; t++) {
+    const th = store.createThread({
+      environmentId: envId,
+      environmentName: "bench-box",
+      title: `Benchmark Thread #${t}`,
+      cwd: repoRoot,
+      providerInstanceId: "inst_claude_shared",
+      providerInstanceName: "claude",
+      providerDriver: "claude",
+      providerBadge: "CL",
+      model: "default",
+      thinkingLevel: "medium",
+      runtimeMode: "auto",
+      status: "idle",
+    });
+    if (t === 0) targetThreadId = th.id;
+    const turns = t === 0 ? 30 : 4;
+    for (let i = 0; i < turns; i++) {
+      store.appendEvent(th.id, "user_message", { content: `Question ${i} about performance optimization needle_${t}_${i}` });
+      store.appendEvent(th.id, "tool_call", { toolCallId: `tc_${t}_${i}`, title: "Read file", status: "completed", output: "x".repeat(400) });
+      store.appendEvent(th.id, "assistant_message", { content: `Detailed response ${i} explaining Rust + SQLite WAL concurrency and zero-copy JSON serialization.`.repeat(4) });
+    }
+  }
+  store.close();
+  return targetThreadId;
+}
+
+function median(arr) {
+  const sorted = [...arr].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+async function measureDaemon(label, command, args, seedDir, targetThreadId, rounds = 5) {
+  const startupTimes = [];
+  let rssMb = 0;
+  let bootstrapTimes = [];
+  let historyTimes = [];
+  let searchTimes = [];
+  let burstTimes = [];
+
+  for (let r = 0; r < rounds; r++) {
+    const runDir = fs.mkdtempSync(path.join(os.tmpdir(), `tavcode-bench-${label}-`));
+    fs.cpSync(seedDir, runDir, { recursive: true });
+    const port = await getFreePort();
+    const url = `http://127.0.0.1:${port}`;
+    const child = spawn(command, args, {
+      env: {
+        ...process.env,
+        TAVCODE_DATA_DIR: runDir,
+        TAVCODE_DAEMON_HOST: "127.0.0.1",
+        TAVCODE_DAEMON_PORT: String(port),
+      },
+      stdio: "ignore",
+      windowsHide: true,
+    });
+
+    try {
+      const startupMs = await waitForHealth(url);
+      startupTimes.push(startupMs);
+
+      // Warmup
+      await fetch(`${url}/api/bootstrap`);
+      await fetch(`${url}/api/threads/${targetThreadId}/history`, { headers: { "Accept-Encoding": "gzip" } });
+
+      // Measure RSS via /api/maintenance/stats
+      const statsRes = await fetch(`${url}/api/maintenance/stats`);
+      const stats = await statsRes.json();
+      rssMb = stats.daemonMemoryMb || rssMb;
+
+      // Measure bootstrap (5 calls per round)
+      for (let i = 0; i < 5; i++) {
+        const t0 = performance.now();
+        const res = await fetch(`${url}/api/bootstrap`);
+        await res.arrayBuffer();
+        bootstrapTimes.push(performance.now() - t0);
+      }
+
+      // Measure history + gzip (10 calls per round)
+      for (let i = 0; i < 10; i++) {
+        const t0 = performance.now();
+        const res = await fetch(`${url}/api/threads/${targetThreadId}/history`, {
+          headers: { "Accept-Encoding": "gzip" },
+        });
+        await res.arrayBuffer();
+        historyTimes.push(performance.now() - t0);
+      }
+
+      // Measure full-text search (10 calls per round)
+      for (let i = 0; i < 10; i++) {
+        const t0 = performance.now();
+        const res = await fetch(`${url}/api/threads/search?q=needle_0_15`);
+        await res.arrayBuffer();
+        searchTimes.push(performance.now() - t0);
+      }
+
+      // Measure concurrent burst (20 parallel requests)
+      const bt0 = performance.now();
+      await Promise.all(
+        Array.from({ length: 20 }, (_, i) =>
+          fetch(i % 2 === 0 ? `${url}/api/bootstrap` : `${url}/api/threads/${targetThreadId}/events?limit=100`).then((x) =>
+            x.arrayBuffer(),
+          ),
+        ),
+      );
+      burstTimes.push(performance.now() - bt0);
+
+      // Graceful shutdown
+      await fetch(`${url}/api/shutdown`, { method: "POST" }).catch(() => {});
+      await new Promise((res) => {
+        const timer = setTimeout(() => {
+          child.kill("SIGKILL");
+          res();
+        }, 2000);
+        child.once("exit", () => {
+          clearTimeout(timer);
+          res();
+        });
+      });
+    } finally {
+      fs.rmSync(runDir, { recursive: true, force: true });
+    }
+  }
+
+  return {
+    label,
+    startupMs: median(startupTimes),
+    rssMb,
+    bootstrapMs: median(bootstrapTimes),
+    historyGzipMs: median(historyTimes),
+    searchMs: median(searchTimes),
+    burst20Ms: median(burstTimes),
+  };
+}
+
+async function main() {
+  const seedDir = fs.mkdtempSync(path.join(os.tmpdir(), "tavcode-bench-seed-"));
+  try {
+    console.log("Seeding identical benchmark SQLite database (40 threads, ~560+ events)...");
+    const targetThreadId = await seedDatabase(seedDir);
+
+    console.log("Running 5 rounds on Node.js daemon...");
+    const nodeRes = await measureDaemon("node", process.execPath, [nodeEntry], seedDir, targetThreadId, 5);
+
+    console.log("Running 5 rounds on Rust daemon...");
+    const rustRes = await measureDaemon("rust", rustBin, [], seedDir, targetThreadId, 5);
+
+    const fmt = (n) => n.toFixed(2);
+    const ratio = (a, b) => (b > 0 ? `${(a / b).toFixed(2)}x` : "N/A");
+
+    console.log("\n=== tavcode Daemon Benchmark (Median across 5 rounds, identical SQLite data) ===");
+    console.table([
+      { Metric: "Cold Startup -> /api/health (ms)", Node: fmt(nodeRes.startupMs), Rust: fmt(rustRes.startupMs), Speedup: ratio(nodeRes.startupMs, rustRes.startupMs) },
+      { Metric: "RSS Memory after bootstrap (MB)", Node: fmt(nodeRes.rssMb), Rust: fmt(rustRes.rssMb), Speedup: ratio(nodeRes.rssMb, rustRes.rssMb) },
+      { Metric: "GET /api/bootstrap (ms)", Node: fmt(nodeRes.bootstrapMs), Rust: fmt(rustRes.bootstrapMs), Speedup: ratio(nodeRes.bootstrapMs, rustRes.bootstrapMs) },
+      { Metric: "GET /api/threads/:id/history gzip (ms)", Node: fmt(nodeRes.historyGzipMs), Rust: fmt(rustRes.historyGzipMs), Speedup: ratio(nodeRes.historyGzipMs, rustRes.historyGzipMs) },
+      { Metric: "GET /api/threads/search (ms)", Node: fmt(nodeRes.searchMs), Rust: fmt(rustRes.searchMs), Speedup: ratio(nodeRes.searchMs, rustRes.searchMs) },
+      { Metric: "20x Concurrent Burst (ms)", Node: fmt(nodeRes.burst20Ms), Rust: fmt(rustRes.burst20Ms), Speedup: ratio(nodeRes.burst20Ms, rustRes.burst20Ms) },
+    ]);
+  } finally {
+    fs.rmSync(seedDir, { recursive: true, force: true });
+  }
+}
+
+void main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

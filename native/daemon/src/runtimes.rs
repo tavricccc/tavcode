@@ -11,6 +11,7 @@ use std::sync::Arc;
 use tokio::process::Command;
 
 struct DriverRuntimeSpec {
+    #[allow(dead_code)]
     driver: DriverKind,
     label: &'static str,
     package_name: &'static str,
@@ -124,7 +125,8 @@ impl RuntimeManager {
 
     pub fn set_custom_binary_path(
         &self,
-        driver: DriverKind,
+        #[allow(dead_code)]
+    driver: DriverKind,
         binary_path: Option<&str>,
     ) -> AcpRuntimeInfo {
         self.store.set_custom_runtime_path(driver, binary_path);
@@ -143,7 +145,8 @@ impl RuntimeManager {
 
     pub fn resolve_executable(
         &self,
-        driver: DriverKind,
+        #[allow(dead_code)]
+    driver: DriverKind,
         instance_command: Option<&str>,
     ) -> Option<(String, Vec<String>)> {
         let is_agy_bin = |s: &str| {

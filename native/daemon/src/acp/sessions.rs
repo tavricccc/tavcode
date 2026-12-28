@@ -60,6 +60,7 @@ struct LiveSession {
     client: Arc<AcpClient>,
     session_id: String,
     provider_instance_id: String,
+    #[allow(dead_code)]
     options: ParsedSessionOptions,
     last_activity: std::time::Instant,
     busy: bool,
