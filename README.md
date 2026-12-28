@@ -6,7 +6,22 @@ An ACP-native Agentic Development Environment (ADE) for running, orchestrating, 
 
 Built as a TypeScript monorepo (`shared` + `daemon` + `web` + `desktop` Electron), `tavcode` keeps a persistent local daemon running in the background so your agents never stop when you close the window or switch devices.
 
-<!-- Screenshots will be added here -->
+![tavcode desktop workspace](./docs/screenshots/desktop-workspace.png)
+
+## Screenshots
+
+| Multi-Account Quota Dashboard | Multi-Instance Providers & ACP Runtimes |
+| --- | --- |
+| ![Usage and quota dashboard](./docs/screenshots/usage-quota.png) | ![Providers and ACP runtimes](./docs/screenshots/settings-providers.png) |
+
+<details>
+<summary>Mobile PWA View</summary>
+
+<p align="center">
+  <img src="./docs/screenshots/mobile-pwa.png" alt="tavcode Mobile PWA" width="320" />
+</p>
+
+</details>
 
 ## Highlights
 

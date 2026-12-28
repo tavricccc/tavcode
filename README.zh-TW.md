@@ -6,7 +6,22 @@
 
 本專案採 TypeScript monorepo 架構（`shared` + `daemon` + `web` + `desktop` Electron）。背景 Daemon 會持續在常駐狀態下執行，即使關閉桌面視窗或切換裝置，代理程式的任務也不會中斷。
 
-<!-- Screenshots will be added here -->
+![tavcode 桌面版工作區](./docs/screenshots/desktop-workspace.png)
+
+## 介面預覽
+
+| 多帳號用量與額度面板 | 多實例供應商與 ACP 執行環境 |
+| --- | --- |
+| ![多帳號用量與額度面板](./docs/screenshots/usage-quota.png) | ![多實例供應商與 ACP 執行環境](./docs/screenshots/settings-providers.png) |
+
+<details>
+<summary>手機 PWA 介面</summary>
+
+<p align="center">
+  <img src="./docs/screenshots/mobile-pwa.png" alt="tavcode 手機 PWA" width="320" />
+</p>
+
+</details>
 
 ## 核心特色
 
