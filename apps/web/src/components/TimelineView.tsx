@@ -898,7 +898,8 @@ const Message = React.memo(function Message({
                   onClick={() => onZoomImage(a.dataUrl, a.name || "")}
                 />
               ) : (
-                <span key={i}>{a.name}</span>
+                a.path ? <button type="button" className="message-file" data-file={a.path} key={i}>{a.name}</button>
+                  : <span key={i}>{a.name}</span>
               ),
             )}
           <div

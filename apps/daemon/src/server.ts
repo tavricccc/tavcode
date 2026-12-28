@@ -1026,10 +1026,15 @@ export class DaemonServer {
       const event = req.params.eventId && this.store.getMessageFileEvent(thread.id, req.params.eventId);
       if (req.params.eventId && (!event || !mentionsFile(event, requested))) return void res.sendStatus(403);
       let file = path.resolve(root, requested);
+      // Composer uploads live outside the worktree. User text alone must never
+      // grant access to arbitrary files outside these two roots.
       if (!event || event.kind === "user_message") {
+        const uploads = path.join(os.tmpdir(), "tavcode-uploads");
+        const uploaded = event && /^[a-f0-9]{12}[\\/][^\\/]+$/.test(path.relative(uploads, file));
+        const allowed = uploaded ? uploads : root;
         try {
-          const realRoot = await fs.promises.realpath(root);
-          file = resolveSafePath(realRoot, await fs.promises.realpath(resolveSafePath(root, requested)));
+          const realRoot = await fs.promises.realpath(allowed);
+          file = resolveSafePath(realRoot, await fs.promises.realpath(resolveSafePath(allowed, file)));
         } catch {
           return void res.sendStatus(event ? 403 : 404);
         }

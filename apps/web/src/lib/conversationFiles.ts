@@ -1,6 +1,5 @@
 import { messageFiles, parseFileRef, toolImagePaths, type ThreadEvent } from "@tavcode/shared";
 
-
 export type ConversationFile = { threadId: string; eventId?: string; path: string; src?: string; named?: boolean };
 export const fileName = (file: ConversationFile) => file.path.split(/[\\/]/).pop() || "image";
 export const previewEnabled = () => localStorage.getItem("tavcode.filePreview") !== "off";
@@ -33,6 +32,13 @@ export function eventImages(event: ThreadEvent) {
     }
   } else if (kind === "assistant_message" || kind === "user_message") {
     collect(payload.images ?? payload.attachments);
+    if (Array.isArray(payload.attachments)) {
+      for (const att of payload.attachments) {
+        if (att?.path && !att.dataUrl && att.mimeType?.startsWith("image/")) {
+          result.push({ threadId, eventId, path: att.path });
+        }
+      }
+    }
     const text = String(payload.content ?? payload.text ?? "");
     const external = new Set<string>();
     const refs = messageFiles(text, external);

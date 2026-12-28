@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { DaemonServer } from "../src/server.js";
 
@@ -27,6 +28,14 @@ test("remote message downloads enforce authorization and event scope", async t =
   const base = url + "/api/threads/" + id;
   const remote = {"cf-connecting-ip":"203.0.113.5"};
   const headers = {...remote, authorization:"Bearer " + db.getRemoteAuthToken()};
+  const uploaded = await fetch(url + "/api/uploads/temp?name=sample%20image.png", {
+    method: "POST", headers, body: "sample",
+  });
+  const upload = (await uploaded.json()).files[0].path;
+  t.after(() => rmSync(dirname(upload), {recursive:true, force:true}));
+  const prompt = db.appendEvent(id, "user_message", {content:"[image](" + pathToFileURL(upload).href + ")"});
+  const req = base + "/messages/" + prompt.id + "/file?path=" + encodeURIComponent(upload.replaceAll("\\", "/"));
+  assert.equal(await (await fetch(req, {headers})).text(), "sample");
   const file = base + "/messages/" + msg.id + "/file?path=測%20試.txt";
   assert.equal((await fetch(file, {headers:remote})).status, 401);
   const download = await fetch(file, {headers});
