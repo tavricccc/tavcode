@@ -6,14 +6,15 @@ import type { DaemonStore } from "../db/store.js";
 export const SESSION_COOKIE_NAME = "tavcode_session";
 
 function parseCookies(header: string | undefined): Record<string, string> {
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = Object.create(null);
   if (!header) return out;
   for (const part of header.split(";")) {
     const idx = part.indexOf("=");
     if (idx <= 0) continue;
     const key = part.slice(0, idx).trim();
     const val = part.slice(idx + 1).trim();
-    out[key] = decodeURIComponent(val);
+    try { out[key] = decodeURIComponent(val); }
+    catch { continue; } // Ignore a malformed cookie without discarding the rest.
   }
   return out;
 }
@@ -25,14 +26,11 @@ export function isLoopbackRemoteAddress(addr: string | undefined): boolean {
 
 export function isDirectLocalRequest(req: IncomingMessage): boolean {
   // If request arrived through Cloudflare Tunnel or a reverse proxy, treat it as remote even if socket is loopback.
-  if (req.headers["cf-connecting-ip"] || req.headers["cf-ray"]) {
+  if (["cf-connecting-ip", "cf-ray", "forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto"]
+    .some(name => req.headers[name] !== undefined)) {
     return false;
   }
-  const xff = req.headers["x-forwarded-for"];
-  if (typeof xff === "string" && xff.trim()) {
-    const first = xff.split(",")[0].trim();
-    if (!isLoopbackRemoteAddress(first)) return false;
-  }
+  if (req.headers.host && !/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(req.headers.host)) return false;
   return isLoopbackRemoteAddress(req.socket?.remoteAddress);
 }
 
@@ -49,10 +47,6 @@ export function extractAuthToken(req: IncomingMessage): string | null {
     const token = authHeader.slice(7).trim();
     if (token) return token;
   }
-  const cookies = parseCookies(req.headers.cookie);
-  if (cookies[SESSION_COOKIE_NAME]) {
-    return cookies[SESSION_COOKIE_NAME];
-  }
   if (req.url) {
     try {
       const parsed = new URL(req.url, "http://127.0.0.1");
@@ -62,7 +56,11 @@ export function extractAuthToken(req: IncomingMessage): string | null {
       // ignore malformed URL
     }
   }
-  return null;
+  // Cross-device requests use explicit credentials. Session cookies belong to
+  // the web app served from this same origin.
+  const origin = req.headers.origin;
+  if (origin && origin !== "http://" + req.headers.host && origin !== "https://" + req.headers.host) return null;
+  return parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME] || null;
 }
 
 export function clientGrant(token: string, id: string) {
@@ -93,7 +91,7 @@ export function isAuthorizedRequest(req: IncomingMessage, store: DaemonStore): b
 export function createAuthMiddleware(store: DaemonStore) {
   return (req: Request, res: Response, next: NextFunction): void => {
     // Public endpoints required for health probing and pairing handshake
-    const p = req.path;
+    const p = req.path.toLowerCase();
     if (
       p === "/api/health" ||
       p === "/api/peers/redeem" ||

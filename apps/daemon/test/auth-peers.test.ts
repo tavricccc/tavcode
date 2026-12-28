@@ -27,6 +27,15 @@ describe("Auth & Peers", () => {
     const store = new DaemonStore(path.join(dir, "auth.db"));
     try {
       const token = store.getRemoteAuthToken();
+      for (const headers of [{ forwarded: "for=127.0.0.1" }, {"x-forwarded-for":"127.0.0.1"},
+        {host:"example.invalid"}, {"x-forwarded-proto":"https"}]) {
+        assert.equal(isDirectLocalRequest(fakeReq({headers})), false);
+      }
+      const cookie = "broken=%ZZ; tavcode_session=" + encodeURIComponent(token);
+      assert.equal(isAuthorizedRequest(fakeReq({headers: {"cf-ray":"1", cookie}}), store), true);
+      assert.equal(isAuthorizedRequest(fakeReq({headers: {origin:"https://example.invalid", cookie}}), store), false);
+      assert.equal(isAuthorizedRequest(fakeReq({headers: {origin:"https://example.invalid",
+        authorization:"Bearer " + token}}), store), true);
       assert.equal(isDirectLocalRequest(fakeReq({ remoteAddress: "127.0.0.1" })), true);
       assert.equal(
         isDirectLocalRequest(fakeReq({ remoteAddress: "127.0.0.1", headers: { "cf-connecting-ip": "203.0.113.5" } })),
