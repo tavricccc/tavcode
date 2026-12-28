@@ -238,6 +238,35 @@ export interface FileEntry {
   size?: number;
 }
 
+export interface ThreadEntryItem {
+  name: string;
+  /** Relative path from the anchor directory (used as `subpath` for drill-down). */
+  subpath: string;
+  /** Canonical path on the owning device. */
+  path: string;
+  isDirectory: boolean;
+  size?: number;
+  mimeType?: string;
+  isImage?: boolean;
+}
+
+export interface ThreadEntryResponse {
+  kind: "file" | "directory";
+  name: string;
+  /** Canonical path of this entry on the owning device. */
+  path: string;
+  /** Canonical anchor path (the mentioned path or workspace root). */
+  rootPath: string;
+  /** Current relative subpath from rootPath ("" when at rootPath). */
+  subpath: string;
+  /** Parent relative subpath if not at rootPath, else null. */
+  parentSubpath: string | null;
+  size?: number;
+  mimeType?: string;
+  isImage?: boolean;
+  entries?: ThreadEntryItem[];
+}
+
 /** Compatible with T3 Code Theme JSON v1. */
 export interface ThemeJsonV1 {
   version: 1;
