@@ -1,3 +1,4 @@
+import { ZoomImage, type ImageControls } from "./ZoomImage";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
@@ -275,6 +276,7 @@ export function FilePreview({
   const [zoomed, setZoomed] = useState(false);
   const toggle = !isDirectory && (isMarkdownPath(displayPath) || /^(html?|xhtml|csv|tsv)$/.test(ext));
   const [body, setBody] = useState<React.ReactNode>();
+  const controls = useRef<ImageControls>(null);
   const touch = useRef<{ x: number; y: number } | null>(null);
   const isImage = !isDirectory && Boolean(
     blob?.type.startsWith("image/") || entry?.isImage || file.src?.startsWith("data:image/"),
@@ -313,16 +315,7 @@ export function FilePreview({
     let active = true;
     const fail = () => setBody(`無法播放或解碼，${unsupportedHint}`);
     if (blob.type.startsWith("image/")) {
-      setBody(
-        <button
-          type="button"
-          className="file-preview-img-wrap"
-          title={zoomed ? "符合視窗" : "放大"}
-          onClick={() => setZoomed(z => !z)}
-        >
-          <img src={url} alt={name} draggable={false} onError={fail} />
-        </button>,
-      );
+      setBody(<ZoomImage key={url} src={url} alt={name} controls={controls} onZoom={setZoomed} onError={fail} />);
     } else if (ext === "pdf") setBody(<Pdf key={url} blob={blob} hint={unsupportedHint} />);
     else if (/^(mp4|webm|mov|m4v|ogv)$/.test(ext)) setBody(<video src={url} controls playsInline onError={fail} />);
     else if (/^(mp3|wav|m4a|ogg|opus|aac|flac)$/.test(ext)) setBody(<audio src={url} controls onError={fail} />);
@@ -330,7 +323,7 @@ export function FilePreview({
       .then(view => { if (active) setBody(view); })
       .catch(err => { if (active) setBody(String(err.message)); });
     return () => { active = false; };
-  }, [isDirectory, url, blob, displayPath, ext, name, source, zoomed, activeLine, activeEndLine, unsupportedHint]);
+  }, [isDirectory, url, blob, displayPath, ext, name, source, activeLine, activeEndLine, unsupportedHint]);
 
   const canGoUp = entry?.parentSubpath !== null && entry?.parentSubpath !== undefined;
   const headerBack = canGoUp
@@ -374,7 +367,7 @@ export function FilePreview({
               className="file-preview-btn"
               title={zoomed ? "符合視窗" : "放大"}
               aria-label={zoomed ? "符合視窗" : "放大"}
-              onClick={() => setZoomed(z => !z)}
+              onClick={() => controls.current?.centerView(zoomed ? 1 : 2.5)}
             >
               {zoomed ? <ZoomOut /> : <ZoomIn />}
             </button>
@@ -448,7 +441,6 @@ export function FilePreview({
       </header>
       <article
         className={isImage ? "is-image" : isDirectory ? "is-folder" : undefined}
-        data-zoomed={isImage && zoomed ? "" : undefined}
         onTouchStart={e => {
           const point = e.touches[0];
           touch.current = isImage && !zoomed && hasGallery && e.touches.length === 1 ? { x: point.clientX, y: point.clientY } : null;

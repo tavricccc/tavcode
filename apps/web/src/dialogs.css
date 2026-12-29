@@ -322,23 +322,13 @@
   animation: md-dialog calc(0.32s * var(--motion)) var(--md-default) both;
 }
 .lightbox-image {
-  max-width: 94vw;
-  max-height: calc(94dvh - 100px);
-  overflow: auto;
+  width: 94vw;
+  height: calc(94dvh - 100px);
+  overflow: hidden;
   overscroll-behavior: contain;
-  border-radius: calc(12px * var(--round));
 }
-.lightbox-image img {
-  max-width: 94vw;
-  max-height: calc(94dvh - 100px);
-  object-fit: contain;
-}
-.lightbox-image[data-expanded] img {
-  max-width: none;
-  max-height: none;
-  min-width: 135vw;
-  height: auto;
-}
+.zoom-viewport { cursor: grab; user-select: none; }
+.zoom-viewport:active { cursor: grabbing; }
 [data-state="exiting"] > .lightbox { animation: md-dialog-out calc(0.18s * var(--motion)) var(--md-effects) forwards; }
 .lightbox nav, .lightbox figcaption {
   display: flex;

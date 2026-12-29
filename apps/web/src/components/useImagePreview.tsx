@@ -1,3 +1,4 @@
+import { ZoomImage, type ImageControls } from "./ZoomImage";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChevronLeft, ChevronRight, Download, ExternalLink, FolderOpen, X, ZoomIn, ZoomOut } from "lucide-react";
@@ -44,6 +45,7 @@ export function useImagePreview() {
   const [gallery, setGallery] = useState<Gallery>();
   const [expanded, setExpanded] = useState(false);
   const { mounted, exiting } = usePresence(open, 180);
+  const controls = useRef<ImageControls>(null);
   const touch = useRef<{ x: number; y: number } | null>(null);
   const openGallery: OpenGallery = useCallback((slides, index) => {
     setGallery({ slides, index });
@@ -108,7 +110,7 @@ export function useImagePreview() {
             <span aria-live="polite">{gallery.index + 1} / {gallery.slides.length}</span>
             <button type="button" title="下一張" onClick={() => move(1)}><ChevronRight /></button>
           </>}
-          <button type="button" title={expanded ? "符合視窗" : "放大"} onClick={() => setExpanded(!expanded)}>
+          <button type="button" title={expanded ? "符合視窗" : "放大"} onClick={() => controls.current?.centerView(expanded ? 1 : 2.5)}>
             {expanded ? <ZoomOut /> : <ZoomIn />}
           </button>
           {caps.canOpenInOs && slide.localPath && desktop?.openFile && (
@@ -138,9 +140,9 @@ export function useImagePreview() {
           )}
           <button type="button" title="關閉" onClick={() => setOpen(false)}><X /></button>
         </nav>
-        <div className="lightbox-image" data-expanded={expanded || undefined}>
+        <div className="lightbox-image" >
           {error || (!src ? "載入圖片…" :
-            <img src={src} draggable={false} alt={slide.alt} onError={() => setError("無法載入圖片")} />)}
+            <ZoomImage key={src} src={src} alt={slide.alt} controls={controls} onZoom={setExpanded} onError={() => setError("無法載入圖片")} />)}
         </div>
         {slide.alt && (
           <figcaption>

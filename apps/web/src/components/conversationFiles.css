@@ -40,11 +40,6 @@
 .file-preview-entry-chevron { width:14px !important; height:14px !important; color:var(--text-muted); opacity:.5; flex-shrink:0 }
 .file-preview-empty { padding:28px 14px; text-align:center; color:var(--text-muted); font-size:12.5px }
 .file-preview-error { padding:14px; border-radius:calc(10px * var(--round)); background:color-mix(in srgb,var(--error) 10%,transparent); color:var(--error); font-size:13px; line-height:1.5 }
-.file-preview > article.is-image[data-zoomed] { display:block; overflow:auto }
-.file-preview-img-wrap { display:flex; align-items:center; justify-content:center; width:100%; height:100%; max-width:100%; max-height:100%; cursor:zoom-in }
-.file-preview > article.is-image[data-zoomed] .file-preview-img-wrap { display:block; width:max-content; height:auto; max-width:none; max-height:none; cursor:zoom-out }
-.file-preview-img-wrap img { display:block; max-width:100%; max-height:100%; width:auto; height:auto; object-fit:contain; border-radius:calc(8px * var(--round)) }
-.file-preview > article.is-image[data-zoomed] .file-preview-img-wrap img { max-width:none; max-height:none; min-width:135% }
 .file-preview pre { white-space:pre-wrap; overflow-wrap:anywhere; font:12px/1.65 ui-monospace,monospace }
 .file-preview :is(video,audio,canvas) { width:100%; height:auto; border-radius:6px }
 .file-preview :is(td,th) { padding:5px 10px; border:1px solid var(--border); white-space:pre; text-align:left }
