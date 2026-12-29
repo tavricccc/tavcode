@@ -7,6 +7,8 @@ use reqwest::Client;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use url::Url;
 
@@ -14,7 +16,14 @@ use url::Url;
 pub struct ApiClient {
     http: Client,
     default_base_url: String,
-    auth_token: Option<String>,
+    /// Per-origin bearer tokens (`scheme://host[:port]` -> token).
+    /// Strictly isolated by origin so the local daemon token is NEVER leaked to a remote peer.
+    tokens_by_origin: Arc<RwLock<HashMap<String, String>>>,
+}
+
+pub fn origin_of(raw_url: &str) -> Option<String> {
+    let parsed = Url::parse(raw_url).ok()?;
+    Some(parsed.origin().ascii_serialization())
 }
 
 impl ApiClient {
@@ -26,11 +35,33 @@ impl ApiClient {
             .build()
             .unwrap_or_else(|_| Client::new());
         let cleaned = base_url.into().trim_end_matches('/').to_string();
+        let mut map = HashMap::new();
+        if let (Some(orig), Some(tok)) = (origin_of(&cleaned), auth_token) {
+            if !tok.trim().is_empty() {
+                map.insert(orig, tok);
+            }
+        }
         Self {
             http,
             default_base_url: cleaned,
-            auth_token,
+            tokens_by_origin: Arc::new(RwLock::new(map)),
         }
+    }
+
+    pub fn set_origin_token(&self, base_url: &str, token: String) {
+        if let Some(orig) = origin_of(base_url) {
+            if let Ok(mut guard) = self.tokens_by_origin.write() {
+                guard.insert(orig, token);
+            }
+        }
+    }
+
+    pub fn token_for_url(&self, target_url: &str) -> Option<String> {
+        let orig = origin_of(target_url)?;
+        self.tokens_by_origin
+            .read()
+            .ok()
+            .and_then(|g| g.get(&orig).cloned())
     }
 
     pub fn base_url(&self) -> &str {
@@ -50,7 +81,7 @@ impl ApiClient {
     async fn get_json<T: DeserializeOwned>(&self, path: &str, base: Option<&str>) -> Result<T> {
         let url = self.resolve_url(path, base)?;
         let mut req = self.http.get(&url).header("Accept", "application/json");
-        if let Some(tok) = &self.auth_token {
+        if let Some(tok) = self.token_for_url(&url) {
             req = req.bearer_auth(tok);
         }
         let resp = req.send().await.with_context(|| format!("GET {url}"))?;
@@ -69,7 +100,7 @@ impl ApiClient {
             .post(&url)
             .header("Accept", "application/json")
             .json(body);
-        if let Some(tok) = &self.auth_token {
+        if let Some(tok) = self.token_for_url(&url) {
             req = req.bearer_auth(tok);
         }
         let resp = req.send().await.with_context(|| format!("POST {url}"))?;
@@ -79,7 +110,7 @@ impl ApiClient {
     async fn post_empty<T: DeserializeOwned>(&self, path: &str, base: Option<&str>) -> Result<T> {
         let url = self.resolve_url(path, base)?;
         let mut req = self.http.post(&url).header("Accept", "application/json");
-        if let Some(tok) = &self.auth_token {
+        if let Some(tok) = self.token_for_url(&url) {
             req = req.bearer_auth(tok);
         }
         let resp = req.send().await.with_context(|| format!("POST {url}"))?;
@@ -98,7 +129,7 @@ impl ApiClient {
             .patch(&url)
             .header("Accept", "application/json")
             .json(body);
-        if let Some(tok) = &self.auth_token {
+        if let Some(tok) = self.token_for_url(&url) {
             req = req.bearer_auth(tok);
         }
         let resp = req.send().await.with_context(|| format!("PATCH {url}"))?;
@@ -108,7 +139,7 @@ impl ApiClient {
     async fn delete_json<T: DeserializeOwned>(&self, path: &str, base: Option<&str>) -> Result<T> {
         let url = self.resolve_url(path, base)?;
         let mut req = self.http.delete(&url).header("Accept", "application/json");
-        if let Some(tok) = &self.auth_token {
+        if let Some(tok) = self.token_for_url(&url) {
             req = req.bearer_auth(tok);
         }
         let resp = req.send().await.with_context(|| format!("DELETE {url}"))?;
@@ -231,6 +262,103 @@ impl ApiClient {
         self.post_json(&path, decision, base).await
     }
 
+    pub async fn answer_form(
+        &self,
+        thread_id: &str,
+        reply: &FormReply,
+        base: Option<&str>,
+    ) -> Result<Value> {
+        let path = format!("/api/threads/{}/form", encode_segment(thread_id));
+        self.post_json(&path, reply, base).await
+    }
+
+    pub async fn submit_secret(
+        &self,
+        thread_id: &str,
+        input: &SecretSubmissionInput,
+        base: Option<&str>,
+    ) -> Result<Value> {
+        let path = format!("/api/threads/{}/secret", encode_segment(thread_id));
+        self.post_json(&path, input, base).await
+    }
+
+    pub async fn upload_temp_file(
+        &self,
+        name: &str,
+        mime_type: &str,
+        bytes: Vec<u8>,
+        base: Option<&str>,
+    ) -> Result<UploadTempResponse> {
+        let path = format!(
+            "/api/uploads/temp?name={}&mimeType={}",
+            encode_query(name),
+            encode_query(mime_type)
+        );
+        let url = self.resolve_url(&path, base)?;
+        let mut req = self
+            .http
+            .post(&url)
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/octet-stream")
+            .body(bytes);
+        if let Some(tok) = self.token_for_url(&url) {
+            req = req.bearer_auth(tok);
+        }
+        let resp = req.send().await.with_context(|| format!("POST {url}"))?;
+        self.parse_response(resp).await
+    }
+
+    pub async fn create_instance(
+        &self,
+        input: &CreateInstanceInput,
+        base: Option<&str>,
+    ) -> Result<ProviderInstance> {
+        self.post_json("/api/instances", input, base).await
+    }
+
+    pub async fn generate_pair_code(&self) -> Result<PairingBundle> {
+        self.post_empty("/api/peers/pair-code", None).await
+    }
+
+    pub async fn link_peer(
+        &self,
+        peer_url: &str,
+        pairing_code: &str,
+        name: Option<&str>,
+    ) -> Result<EnvironmentPeer> {
+        let body = json!({
+            "url": peer_url,
+            "pairingCode": pairing_code,
+            "name": name,
+        });
+        self.post_json("/api/peers/link", &body, None).await
+    }
+
+    pub async fn delete_peer(&self, peer_id: &str) -> Result<Value> {
+        let path = format!("/api/peers/{}", encode_segment(peer_id));
+        self.delete_json(&path, None).await
+    }
+
+    pub async fn transcribe_voice(
+        &self,
+        audio_base64: &str,
+        mime_type: &str,
+        base: Option<&str>,
+    ) -> Result<String> {
+        let val: Value = self
+            .post_json(
+                "/api/voice/transcribe",
+                &json!({ "audioBase64": audio_base64, "mimeType": mime_type }),
+                base,
+            )
+            .await?;
+        Ok(val
+            .get("text")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string())
+    }
+
     pub async fn organize_thread(
         &self,
         thread_id: &str,
@@ -301,30 +429,67 @@ impl ApiClient {
         }
     }
 
+    pub async fn inspect_entry(
+        &self,
+        thread_id: &str,
+        event_id: Option<&str>,
+        file_path: &str,
+        subpath: Option<&str>,
+        base: Option<&str>,
+    ) -> Result<ThreadEntryResponse> {
+        let mut endpoint = if let Some(eid) = event_id {
+            format!(
+                "/api/threads/{}/messages/{}/entry?path={}",
+                encode_segment(thread_id),
+                encode_segment(eid),
+                encode_query(file_path)
+            )
+        } else {
+            format!(
+                "/api/threads/{}/entry?path={}",
+                encode_segment(thread_id),
+                encode_query(file_path)
+            )
+        };
+        if let Some(sub) = subpath {
+            if !sub.is_empty() {
+                endpoint.push_str(&format!("&subpath={}", encode_query(sub)));
+            }
+        }
+        self.get_json(&endpoint, base).await
+    }
+
     pub async fn get_file(
         &self,
         thread_id: &str,
         file_path: &str,
+        subpath: Option<&str>,
         base: Option<&str>,
     ) -> Result<FileContentResponse> {
-        let path = format!(
+        let mut path = format!(
             "/api/threads/{}/file?path={}",
             encode_segment(thread_id),
             encode_query(file_path)
         );
+        if let Some(sub) = subpath {
+            if !sub.is_empty() {
+                path.push_str(&format!("&subpath={}", encode_query(sub)));
+            }
+        }
         self.get_json(&path, base).await
     }
 
     /// Fetch raw file bytes from either the message-verified endpoint (when `event_id` is known)
-    /// or the workspace raw endpoint. Used for image preview and remote-only download.
+    /// or the workspace raw endpoint, supporting `path` + `subpath` for anchored folder drill-down.
     pub async fn get_file_bytes(
         &self,
         thread_id: &str,
         event_id: Option<&str>,
         file_path: &str,
+        subpath: Option<&str>,
         base: Option<&str>,
     ) -> Result<(Vec<u8>, String)> {
-        let endpoint = if let Some(eid) = event_id {
+        let mut endpoint = if let Some(eid) = event_id {
             format!(
                 "/api/threads/{}/messages/{}/file?path={}",
                 encode_segment(thread_id),
@@ -338,9 +503,14 @@ impl ApiClient {
                 encode_query(file_path)
             )
         };
+        if let Some(sub) = subpath {
+            if !sub.is_empty() {
+                endpoint.push_str(&format!("&subpath={}", encode_query(sub)));
+            }
+        }
         let url = self.resolve_url(&endpoint, base)?;
         let mut req = self.http.get(&url);
-        if let Some(tok) = &self.auth_token {
+        if let Some(tok) = self.token_for_url(&url) {
             req = req.bearer_auth(tok);
         }
         let resp = req.send().await.with_context(|| format!("GET {url}"))?;

@@ -2,7 +2,7 @@
 //! and Usage Modal (matching `docs/screenshots/usage-quota.png`).
 
 use crate::format::{format_reset_countdown, remaining_percent};
-use crate::icons::driver_icon_path;
+use crate::icons::{driver_icon_color, driver_icon_path};
 use crate::protocol::{ConfigMode, DriverKind, ProviderInstance, UpdateInstanceInput};
 use crate::system::set_auto_start;
 use crate::theme::{BUILTIN_PALETTES, ThemeTokens};
@@ -171,7 +171,7 @@ fn render_settings_dialog(
                             SettingsSection::Providers => render_settings_providers(app, t, cx),
                             SettingsSection::Appearance => render_settings_appearance(app, t, cx),
                             SettingsSection::General => render_settings_general(app, t, cx),
-                            SettingsSection::Devices => render_settings_devices(app, t),
+                            SettingsSection::Devices => render_settings_devices(app, t, cx),
                             SettingsSection::Processes => render_settings_processes(app, t, cx),
                             SettingsSection::Voice => div()
                                 .text_size(px(13.5))
@@ -311,6 +311,7 @@ fn render_settings_providers(
                         )
                         .child(
                             div()
+                                .id("prov-add-btn")
                                 .px(px(14.0))
                                 .h(px(34.0))
                                 .rounded(px(999.0))
@@ -321,6 +322,34 @@ fn render_settings_providers(
                                 .flex()
                                 .items_center()
                                 .gap(px(6.0))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, _| {
+                                    let api = this.api.clone();
+                                    let tx = this.ui_tx.clone();
+                                    let idx = this.instances.len() + 1;
+                                    let input = crate::protocol::CreateInstanceInput {
+                                        name: format!("claude-{idx}"),
+                                        display_name: Some(format!("Claude {idx}")),
+                                        badge: Some(format!("C{idx}")),
+                                        driver: DriverKind::Claude,
+                                        config_mode: ConfigMode::Isolated,
+                                        default_model: Some("claude-sonnet-4-5".to_string()),
+                                        show_in_usage: Some(true),
+                                    };
+                                    this.rt.spawn(async move {
+                                        match api.create_instance(&input, None).await {
+                                            Ok(created) => {
+                                                let _ = tx.send(UiSignal::InstanceUpdated(Box::new(created)));
+                                            }
+                                            Err(e) => {
+                                                let _ = tx.send(UiSignal::Toast {
+                                                    text: format!("新增供應商失敗：{e}"),
+                                                    is_error: true,
+                                                });
+                                            }
+                                        }
+                                    });
+                                }))
                                 .child("+ 新增供應商"),
                         ),
                 ),
@@ -373,9 +402,7 @@ fn render_settings_providers(
                                     svg()
                                         .path(driver_icon_path(inst.driver))
                                         .size(px(18.0))
-                                        .when(matches!(inst.driver, DriverKind::Codex), |s| {
-                                            s.text_color(if dark { rgb(0xECECEF) } else { rgb(0x222126) })
-                                        }),
+                                        .text_color(driver_icon_color(inst.driver, dark)),
                                 )
                                 .child(
                                     div()
@@ -431,7 +458,12 @@ fn render_settings_providers(
                                             .flex()
                                             .items_center()
                                             .gap(px(10.0))
-                                            .child(svg().path(driver_icon_path(inst.driver)).size(px(20.0)))
+                                            .child(
+                                                svg()
+                                                    .path(driver_icon_path(inst.driver))
+                                                    .size(px(20.0))
+                                                    .text_color(driver_icon_color(inst.driver, dark)),
+                                            )
                                             .child(
                                                 div()
                                                     .flex()
@@ -561,8 +593,10 @@ fn render_settings_providers(
                                 inst.default_model.as_deref().unwrap_or(""),
                                 t,
                             ))
-                            // Config mode segmented toggle
-                            .child(
+                            // Config mode segmented toggle (real PATCH /api/instances/:id)
+                            .child({
+                                let id_sh = inst.id.clone();
+                                let id_iso = inst.id.clone();
                                 div()
                                     .flex()
                                     .items_center()
@@ -578,26 +612,60 @@ fn render_settings_providers(
                                             .gap(px(2.0))
                                             .child(
                                                 div()
+                                                    .id("prov-mode-shared")
                                                     .px(px(12.0))
                                                     .py(px(4.0))
                                                     .rounded(px(999.0))
+                                                    .cursor_pointer()
                                                     .when(is_shared, |s| {
                                                         s.bg(t.accent_surface).text_color(t.accent_surface_foreground)
                                                     })
+                                                    .on_click(cx.listener(move |this, _, _, _| {
+                                                        let api = this.api.clone();
+                                                        let id = id_sh.clone();
+                                                        let tx = this.ui_tx.clone();
+                                                        let patch = UpdateInstanceInput {
+                                                            name: None, display_name: None, badge: None,
+                                                            enabled: None, show_in_usage: None,
+                                                            config_mode: Some(ConfigMode::Shared), default_model: None,
+                                                        };
+                                                        this.rt.spawn(async move {
+                                                            if let Ok(u) = api.update_instance(&id, &patch, None).await {
+                                                                let _ = tx.send(UiSignal::InstanceUpdated(Box::new(u)));
+                                                            }
+                                                        });
+                                                    }))
                                                     .child("共用"),
                                             )
                                             .child(
                                                 div()
+                                                    .id("prov-mode-isolated")
                                                     .px(px(12.0))
                                                     .py(px(4.0))
                                                     .rounded(px(999.0))
+                                                    .cursor_pointer()
                                                     .when(!is_shared, |s| {
                                                         s.bg(t.accent_surface).text_color(t.accent_surface_foreground)
                                                     })
+                                                    .on_click(cx.listener(move |this, _, _, _| {
+                                                        let api = this.api.clone();
+                                                        let id = id_iso.clone();
+                                                        let tx = this.ui_tx.clone();
+                                                        let patch = UpdateInstanceInput {
+                                                            name: None, display_name: None, badge: None,
+                                                            enabled: None, show_in_usage: None,
+                                                            config_mode: Some(ConfigMode::Isolated), default_model: None,
+                                                        };
+                                                        this.rt.spawn(async move {
+                                                            if let Ok(u) = api.update_instance(&id, &patch, None).await {
+                                                                let _ = tx.send(UiSignal::InstanceUpdated(Box::new(u)));
+                                                            }
+                                                        });
+                                                    }))
                                                     .child("隔離"),
                                             ),
-                                    ),
-                            )
+                                    )
+                            })
                             // Show in usage toggle
                             .child(
                                 div()
@@ -720,7 +788,12 @@ fn render_settings_providers(
                                         .flex()
                                         .items_center()
                                         .gap(px(10.0))
-                                        .child(svg().path(driver_icon_path(driver)).size(px(18.0)))
+                                        .child(
+                                            svg()
+                                                .path(driver_icon_path(driver))
+                                                .size(px(18.0))
+                                                .text_color(driver_icon_color(driver, dark)),
+                                        )
                                         .child(
                                             div()
                                                 .flex()
@@ -1047,12 +1120,125 @@ fn render_settings_general(
         .into_any_element()
 }
 
-fn render_settings_devices(app: &TavcodeApp, t: &ThemeTokens) -> AnyElement {
+fn render_settings_devices(
+    app: &TavcodeApp,
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+) -> AnyElement {
     div()
         .flex()
         .flex_col()
-        .gap(px(12.0))
-        .child(div().text_size(px(16.0)).font_weight(FontWeight::SEMIBOLD).child("裝置與連線"))
+        .gap(px(14.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(div().text_size(px(16.0)).font_weight(FontWeight::SEMIBOLD).child("裝置與連線"))
+                .child(
+                    div()
+                        .id("dev-gen-pair")
+                        .h(px(32.0))
+                        .px(px(14.0))
+                        .rounded(px(999.0))
+                        .bg(t.accent)
+                        .text_color(t.accent_foreground)
+                        .text_size(px(12.5))
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, _| {
+                            this.generate_pair_code_now();
+                        }))
+                        .child("產生配對碼"),
+                ),
+        )
+        .when_some(app.active_pair_bundle.as_ref(), |el, bundle| {
+            let code_copy = bundle.pairing_code.clone();
+            el.child(
+                div()
+                    .p(px(14.0))
+                    .rounded(px(t.radius(16.0)))
+                    .bg(t.accent_surface)
+                    .text_color(t.accent_surface_foreground)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(SharedString::from(format!("配對碼：{}", bundle.pairing_code)))
+                    .child(
+                        div()
+                            .id("dev-copy-pair")
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .rounded(px(999.0))
+                            .bg(t.canvas)
+                            .text_color(t.text)
+                            .text_size(px(12.0))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(code_copy.clone()));
+                                this.toast("已複製配對碼", false);
+                                cx.notify();
+                            }))
+                            .child("複製"),
+                    ),
+            )
+        })
+        // Pair remote device form
+        .child(
+            div()
+                .p(px(14.0))
+                .rounded(px(t.radius(16.0)))
+                .bg(t.muted)
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(div().font_weight(FontWeight::MEDIUM).text_size(px(13.5)).child("配對遠端裝置"))
+                .child(
+                    div()
+                        .h(px(34.0))
+                        .px(px(12.0))
+                        .rounded(px(999.0))
+                        .bg(t.canvas)
+                        .flex()
+                        .items_center()
+                        .child(app.peer_url_input.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .h(px(34.0))
+                                .px(px(12.0))
+                                .rounded(px(999.0))
+                                .bg(t.canvas)
+                                .flex()
+                                .items_center()
+                                .child(app.peer_code_input.clone()),
+                        )
+                        .child(
+                            div()
+                                .id("dev-link-peer")
+                                .h(px(34.0))
+                                .px(px(16.0))
+                                .rounded(px(999.0))
+                                .bg(t.accent)
+                                .text_color(t.accent_foreground)
+                                .text_size(px(13.0))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.link_peer_now(cx);
+                                }))
+                                .child("配對連線"),
+                        ),
+                ),
+        )
         .when_some(app.local_environment.as_ref(), |el, env| {
             el.child(
                 div()
@@ -1066,7 +1252,8 @@ fn render_settings_devices(app: &TavcodeApp, t: &ThemeTokens) -> AnyElement {
                     .child(div().text_color(t.success).text_size(px(12.5)).child("線上")),
             )
         })
-        .children(app.peers.iter().map(|peer| {
+        .children(app.peers.iter().enumerate().map(|(i, peer)| {
+            let pid = peer.id.clone();
             div()
                 .p(px(14.0))
                 .rounded(px(t.radius(16.0)))
@@ -1074,16 +1261,38 @@ fn render_settings_devices(app: &TavcodeApp, t: &ThemeTokens) -> AnyElement {
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(px(10.0))
                 .child(SharedString::from(peer.name.clone()))
                 .child(
                     div()
-                        .text_size(px(12.5))
-                        .text_color(if peer.status == "online" {
-                            t.success
-                        } else {
-                            t.text_muted
-                        })
-                        .child(SharedString::from(peer.status.clone())),
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(if peer.status == "online" {
+                                    t.success
+                                } else {
+                                    t.text_muted
+                                })
+                                .child(SharedString::from(peer.status.clone())),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("dev-rm-{i}")))
+                                .px(px(10.0))
+                                .py(px(3.0))
+                                .rounded(px(999.0))
+                                .bg(rgb(0xFCE7E7))
+                                .text_color(t.error)
+                                .text_size(px(12.0))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, _| {
+                                    this.remove_peer_now(pid.clone());
+                                }))
+                                .child("移除"),
+                        ),
                 )
         }))
         .into_any_element()
@@ -1304,9 +1513,7 @@ fn render_usage_dialog(
                                         svg()
                                             .path(driver_icon_path(drv))
                                             .size(px(16.0))
-                                            .when(matches!(drv, DriverKind::Codex), |s| {
-                                                s.text_color(if dark { rgb(0xECECEF) } else { rgb(0x222126) })
-                                            }),
+                                            .text_color(driver_icon_color(drv, dark)),
                                     )
                                     .child(drv.label()),
                             )

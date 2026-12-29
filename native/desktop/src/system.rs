@@ -271,6 +271,13 @@ pub fn pick_directory() -> Option<String> {
         .map(|p| p.to_string_lossy().to_string())
 }
 
+/// Pick one or more files to attach to a chat message.
+pub fn pick_attachment_files() -> Vec<PathBuf> {
+    rfd::FileDialog::new()
+        .pick_files()
+        .unwrap_or_default()
+}
+
 /// Save bytes downloaded from a REMOTE device via native Save File dialog.
 pub fn save_remote_download(suggested_name: &str, bytes: &[u8]) -> Result<Option<PathBuf>> {
     let target = rfd::FileDialog::new()

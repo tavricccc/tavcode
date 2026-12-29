@@ -2,10 +2,10 @@
 //! matching `docs/screenshots/desktop-workspace.png` and `ContextCard.tsx`.
 
 use crate::format::{format_compact_count, remaining_percent};
-use crate::icons::driver_icon_path;
-use crate::protocol::{DriverKind, Thread, ThreadStatus};
+use crate::icons::{driver_icon_color, driver_icon_path};
+use crate::protocol::{Thread, ThreadStatus};
 use crate::ui::{ActiveModal, SurfaceTab, TavcodeApp};
-use gpui::{Context, FontWeight, SharedString, Window, div, prelude::*, px, rgb, svg};
+use gpui::{Context, FontWeight, SharedString, Window, div, prelude::*, px, svg};
 
 pub fn render_context_card(
     app: &TavcodeApp,
@@ -39,10 +39,8 @@ pub fn render_context_card(
 
     let mut card = div()
         .id("context-card")
-        .absolute()
-        .right(px(15.0))
-        .top(px(11.0))
         .w(px(274.0))
+        .flex_none()
         .rounded(px(t.radius(27.0)))
         .bg(t.muted)
         .text_color(t.secondary_foreground)
@@ -304,13 +302,7 @@ pub fn render_context_card(
                                         svg()
                                             .path(driver_icon_path(sub.provider_driver))
                                             .size(px(15.0))
-                                            .when(matches!(sub.provider_driver, DriverKind::Codex), |s| {
-                                                s.text_color(if dark {
-                                                    rgb(0xECECEF)
-                                                } else {
-                                                    rgb(0x222126)
-                                                })
-                                            }),
+                                            .text_color(driver_icon_color(sub.provider_driver, dark)),
                                     )
                                     .child(
                                         div()
@@ -368,7 +360,8 @@ pub fn render_context_card(
                     .child(
                         svg()
                             .path(driver_icon_path(thread.provider_driver))
-                            .size(px(15.0)),
+                            .size(px(15.0))
+                            .text_color(driver_icon_color(thread.provider_driver, dark)),
                     )
                     .child(
                         div()

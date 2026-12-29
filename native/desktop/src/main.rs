@@ -94,7 +94,7 @@ fn main() {
                     }),
                     titlebar: Some(TitlebarOptions {
                         title: Some("tavcode".into()),
-                        appears_transparent: false,
+                        appears_transparent: true,
                         traffic_light_position: None,
                     }),
                     ..Default::default()
@@ -102,7 +102,7 @@ fn main() {
                 move |window, cx| {
                     if let Some(ms) = auto_exit_ms {
                         cx.spawn(async move |cx| {
-                            tokio::time::sleep(Duration::from_millis(ms)).await;
+                            cx.background_executor().timer(Duration::from_millis(ms)).await;
                             let _ = cx.update(|cx| cx.quit());
                         })
                         .detach();

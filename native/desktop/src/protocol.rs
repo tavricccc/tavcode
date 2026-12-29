@@ -416,6 +416,42 @@ pub struct FileEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ThreadEntryItem {
+    pub name: String,
+    pub subpath: String,
+    pub path: String,
+    pub is_directory: bool,
+    #[serde(default)]
+    pub size: Option<u64>,
+    #[serde(default)]
+    pub mime_type: Option<String>,
+    #[serde(default)]
+    pub is_image: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadEntryResponse {
+    pub kind: String, // "directory" | "file"
+    pub name: String,
+    pub path: String,
+    pub root_path: String,
+    #[serde(default)]
+    pub subpath: String,
+    #[serde(default)]
+    pub parent_subpath: Option<String>,
+    #[serde(default)]
+    pub entries: Option<Vec<ThreadEntryItem>>,
+    #[serde(default)]
+    pub size: Option<u64>,
+    #[serde(default)]
+    pub mime_type: Option<String>,
+    #[serde(default)]
+    pub is_image: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FileContentResponse {
     pub path: String,
     #[serde(default)]
@@ -671,6 +707,67 @@ pub struct ApprovalDecisionInput {
     pub decision: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub option_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormReply {
+    pub request_id: String,
+    pub action: String, // "accept" | "decline" | "cancel"
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<HashMap<String, Value>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretSubmissionInput {
+    pub request_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cancelled: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingBundle {
+    pub environment_id: String,
+    pub environment_name: String,
+    #[serde(default)]
+    pub urls: Vec<String>,
+    pub pairing_code: String,
+    #[serde(default)]
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateInstanceInput {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub badge: Option<String>,
+    pub driver: DriverKind,
+    pub config_mode: ConfigMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_in_usage: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadedTempFile {
+    pub name: String,
+    pub mime_type: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadTempResponse {
+    pub files: Vec<UploadedTempFile>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

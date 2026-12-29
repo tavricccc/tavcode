@@ -2,7 +2,7 @@
 //! Uses GPUI `uniform_list` for O(visible rows) performance even with 500+ threads.
 
 use crate::format::format_relative_time;
-use crate::icons::driver_icon_path;
+use crate::icons::{driver_icon_color, driver_icon_path};
 use crate::protocol::ThreadStatus;
 use crate::theme::project_monogram_tone;
 use crate::ui::{ActiveModal, SettingsSection, TavcodeApp};
@@ -70,7 +70,20 @@ pub fn render_sidebar(
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .child(svg().path("icons/tavcode.svg").size(px(18.0)))
+                        .child(
+                            div()
+                                .w(px(18.0))
+                                .h(px(18.0))
+                                .rounded(px(5.0))
+                                .bg(rgb(0x18181B))
+                                .text_color(rgb(0xFFFFFF))
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::BOLD)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child("T"),
+                        )
                         .child(
                             div()
                                 .font_weight(FontWeight::BOLD)
@@ -422,19 +435,10 @@ pub fn render_sidebar(
                                                             svg()
                                                                 .path(driver_svg)
                                                                 .size(px(14.0))
-                                                                .when(
-                                                                    matches!(
-                                                                        thr.provider_driver,
-                                                                        crate::protocol::DriverKind::Codex
-                                                                    ),
-                                                                    |s| {
-                                                                        s.text_color(if dark {
-                                                                            rgb(0xECECEF)
-                                                                        } else {
-                                                                            rgb(0x222126)
-                                                                        })
-                                                                    },
-                                                                ),
+                                                                .text_color(driver_icon_color(
+                                                                    thr.provider_driver,
+                                                                    dark,
+                                                                )),
                                                         ),
                                                 ),
                                         )

@@ -11,12 +11,14 @@ use crate::file_ref::{ParsedFileRef, PreviewCapabilities, RefKind, resolve_withi
 use crate::protocol::*;
 use crate::system::{
     TrayAction, TrayController, WindowState, desktop_data_dir, get_auto_start,
-    open_local_file_with_os, open_local_folder_in_explorer, open_web_url, pick_directory,
-    reveal_local_file_in_explorer, save_remote_download, save_window_state, set_auto_start,
+    open_local_file_with_os, open_local_folder_in_explorer, open_web_url, pick_attachment_files,
+    pick_directory, reveal_local_file_in_explorer, save_remote_download, save_window_state,
+    set_auto_start,
 };
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::ThemeTokens;
 use crate::timeline::{TimelineBlock, build_timeline_blocks, merge_thread_event};
+use crate::voice::{NativeVoiceRecorder, VoiceState, encode_base64};
 use crate::ws::{WsCommand, WsConnectionState, WsEvent, spawn_daemon_socket};
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, KeyBinding, Render, SharedString,
@@ -81,7 +83,7 @@ pub enum QuickLookBody {
     Loading,
     Folder {
         dir: String,
-        entries: Vec<FileEntry>,
+        entries: Vec<ThreadEntryItem>,
     },
     TextFile {
         content: String,
@@ -108,10 +110,15 @@ pub struct QuickLookState {
     pub thread_env_id: String,
     pub thread_cwd: String,
     pub event_id: Option<String>,
-    pub current_path: String,
+    /// Original root path referenced in the message or drawer.
+    pub anchor_path: String,
+    /// Relative drill-down subpath inside `anchor_path` (`""` at root).
+    pub subpath: String,
+    pub parent_subpath: Option<String>,
+    /// Server-resolved canonical path (used for local OS open/reveal ONLY when `is_local_device`).
+    pub resolved_path: String,
     pub display_name: String,
     pub is_folder: bool,
-    pub history_stack: Vec<String>,
     pub capabilities: PreviewCapabilities,
     pub body: QuickLookBody,
 }
@@ -147,13 +154,23 @@ pub enum UiSignal {
         request_id: u64,
         thread_id: String,
         env_id: String,
-        path: String,
+        anchor_path: String,
+        subpath: String,
+        parent_subpath: Option<String>,
+        resolved_path: String,
+        display_name: String,
         is_folder: bool,
         body: QuickLookBody,
     },
     ThreadCreated(Box<Thread>),
     InstanceUpdated(Box<ProviderInstance>),
     UsageRefreshed(Vec<ProviderUsageSnapshot>),
+    AttachmentsUploaded(Vec<AttachmentInput>),
+    PairCodeGenerated(PairingBundle),
+    PeerLinked(Box<EnvironmentPeer>),
+    PeerRemoved(String),
+    VoiceTranscribed(String),
+    VoiceFailed(String),
     Toast {
         text: String,
         is_error: bool,
@@ -230,6 +247,11 @@ pub struct TavcodeApp {
     pub selected_model: String,
     pub selected_thinking: ThinkingLevel,
     pub selected_runtime_mode: RuntimeMode,
+    pub pending_attachments: Vec<AttachmentInput>,
+    pub active_pair_bundle: Option<PairingBundle>,
+    pub voice_state: VoiceState,
+    pub voice_recorder: Option<NativeVoiceRecorder>,
+    pub last_voice_wav: Option<Arc<Vec<u8>>>,
 
     // Connection & diagnostics
     pub ws_state: WsConnectionState,
@@ -241,6 +263,9 @@ pub struct TavcodeApp {
     // Inputs & scroll handles
     pub search_input: Entity<TextInput>,
     pub composer_input: Entity<TextInput>,
+    pub peer_url_input: Entity<TextInput>,
+    pub peer_code_input: Entity<TextInput>,
+    pub secret_input: Entity<TextInput>,
     pub sidebar_scroll: UniformListScrollHandle,
 }
 
@@ -265,6 +290,9 @@ impl TavcodeApp {
         let search_input = cx.new(|cx| TextInput::new(cx, "搜尋標題或內容", false));
         let composer_input =
             cx.new(|cx| TextInput::new(cx, "輸入訊息，/ 開啟指令，@ 引用對話", true));
+        let peer_url_input = cx.new(|cx| TextInput::new(cx, "https://your-peer.example 或 http://192.168.1.10:4380", false));
+        let peer_code_input = cx.new(|cx| TextInput::new(cx, "輸入配對碼", false));
+        let secret_input = cx.new(|cx| TextInput::new(cx, "輸入機密值…", false));
 
         cx.subscribe(&search_input, |this, _, ev: &TextInputEvent, cx| {
             if let TextInputEvent::Changed(q) = ev {
@@ -327,7 +355,7 @@ impl TavcodeApp {
         // Pump UI signals & tray events cleanly on GPUI foreground loop
         cx.spawn(async move |this, cx| {
             loop {
-                tokio::time::sleep(Duration::from_millis(16)).await;
+                cx.background_executor().timer(Duration::from_millis(16)).await;
                 let mut batch = Vec::new();
                 while let Ok(sig) = ui_rx.try_recv() {
                     batch.push(sig);
@@ -435,6 +463,11 @@ impl TavcodeApp {
             selected_model: "claude-sonnet-4-5".to_string(),
             selected_thinking: ThinkingLevel::Medium,
             selected_runtime_mode: RuntimeMode::AutoAcceptEdits,
+            pending_attachments: Vec::new(),
+            active_pair_bundle: None,
+            voice_state: VoiceState::Idle,
+            voice_recorder: None,
+            last_voice_wav: None,
             ws_state: WsConnectionState::Connecting,
             daemon_error: None,
             toasts: Vec::new(),
@@ -442,6 +475,9 @@ impl TavcodeApp {
             first_interactive_ms: None,
             search_input,
             composer_input,
+            peer_url_input,
+            peer_code_input,
+            secret_input,
             sidebar_scroll: UniformListScrollHandle::new(),
         };
 
@@ -474,6 +510,9 @@ impl TavcodeApp {
         let a = self.theme.accent;
         self.search_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         self.composer_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
+        self.peer_url_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
+        self.peer_code_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
+        self.secret_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
     }
 
     pub fn apply_theme(&mut self, theme_id: &str, dark: bool, cx: &mut Context<Self>) {
@@ -640,7 +679,11 @@ impl TavcodeApp {
                 request_id,
                 thread_id,
                 env_id,
-                path,
+                anchor_path,
+                subpath,
+                parent_subpath,
+                resolved_path,
+                display_name,
                 is_folder,
                 body,
             } => {
@@ -648,8 +691,14 @@ impl TavcodeApp {
                     if ql.request_id == request_id
                         && ql.thread_id == thread_id
                         && ql.thread_env_id == env_id
-                        && ql.current_path == path
+                        && ql.anchor_path == anchor_path
+                        && ql.subpath == subpath
                     {
+                        ql.parent_subpath = parent_subpath;
+                        ql.resolved_path = resolved_path;
+                        if !display_name.is_empty() {
+                            ql.display_name = display_name;
+                        }
                         ql.is_folder = is_folder;
                         ql.capabilities = PreviewCapabilities::for_target(
                             &ql.thread_env_id,
@@ -676,6 +725,43 @@ impl TavcodeApp {
             UiSignal::UsageRefreshed(u) => {
                 self.usage = u;
                 self.toast("已更新剩餘額度", false);
+            }
+            UiSignal::AttachmentsUploaded(files) => {
+                let count = files.len();
+                self.pending_attachments.extend(files);
+                self.toast(format!("已附加 {count} 個檔案"), false);
+            }
+            UiSignal::PairCodeGenerated(bundle) => {
+                self.active_pair_bundle = Some(bundle);
+                self.toast("已產生配對碼", false);
+            }
+            UiSignal::PeerLinked(peer) => {
+                self.peers.push(*peer);
+                self.peer_url_input.update(cx, |i, cx| i.clear(cx));
+                self.peer_code_input.update(cx, |i, cx| i.clear(cx));
+                self.toast("已成功配對遠端裝置", false);
+            }
+            UiSignal::PeerRemoved(id) => {
+                self.peers.retain(|p| p.id != id);
+                self.toast("已移除裝置", false);
+            }
+            UiSignal::VoiceTranscribed(text) => {
+                self.voice_state = VoiceState::Idle;
+                self.last_voice_wav = None;
+                if !text.trim().is_empty() {
+                    let existing = self.composer_input.read(cx).text().to_string();
+                    let next = if existing.is_empty() {
+                        text
+                    } else {
+                        format!("{existing} {text}")
+                    };
+                    self.composer_input.update(cx, |i, cx| i.set_text(next, cx));
+                    self.toast("語音轉錄完成", false);
+                }
+            }
+            UiSignal::VoiceFailed(err) => {
+                self.voice_state = VoiceState::Failed(err.clone());
+                self.toast(format!("語音轉錄失敗：{err}"), true);
             }
             UiSignal::Toast { text, is_error } => {
                 self.toast(text, is_error);
@@ -861,6 +947,11 @@ impl TavcodeApp {
 
     pub fn send_composer_message(&mut self, content: String, cx: &mut Context<Self>) {
         self.composer_input.update(cx, |inp, cx| inp.clear(cx));
+        let attachments = if self.pending_attachments.is_empty() {
+            None
+        } else {
+            Some(std::mem::take(&mut self.pending_attachments))
+        };
         let api = self.api.clone();
         let ui_tx = self.ui_tx.clone();
 
@@ -874,7 +965,7 @@ impl TavcodeApp {
                     model: thread.model.clone(),
                     thinking_level: thread.thinking_level,
                 }),
-                attachments: None,
+                attachments,
                 model: Some(self.selected_model.clone()),
                 thinking_level: Some(self.selected_thinking),
                 runtime_mode: Some(self.selected_runtime_mode),
@@ -915,7 +1006,7 @@ impl TavcodeApp {
                 thinking_level: Some(self.selected_thinking),
                 runtime_mode: Some(self.selected_runtime_mode),
                 initial_prompt: Some(content),
-                attachments: None,
+                attachments,
             };
             self.rt.spawn(async move {
                 match api.create_thread(&input, None).await {
@@ -931,6 +1022,216 @@ impl TavcodeApp {
                 }
             });
         }
+    }
+
+    pub fn attach_files_from_dialog(&mut self, cx: &mut Context<Self>) {
+        let picked = pick_attachment_files();
+        if picked.is_empty() {
+            return;
+        }
+        let base = self
+            .active_thread()
+            .and_then(|t| self.base_url_for_env(&t.environment_id));
+        let api = self.api.clone();
+        let ui_tx = self.ui_tx.clone();
+        self.rt.spawn(async move {
+            let mut uploaded = Vec::new();
+            for path in picked {
+                let name = path
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "file".to_string());
+                let ext = path
+                    .extension()
+                    .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                    .unwrap_or_default();
+                let mime = match ext.as_str() {
+                    "png" => "image/png",
+                    "jpg" | "jpeg" => "image/jpeg",
+                    "webp" => "image/webp",
+                    "gif" => "image/gif",
+                    "svg" => "image/svg+xml",
+                    "pdf" => "application/pdf",
+                    "json" => "application/json",
+                    "md" | "txt" | "rs" | "ts" | "tsx" | "js" => "text/plain",
+                    _ => "application/octet-stream",
+                };
+                match std::fs::read(&path) {
+                    Ok(bytes) => match api.upload_temp_file(&name, mime, bytes, base.as_deref()).await {
+                        Ok(res) => {
+                            for f in res.files {
+                                uploaded.push(AttachmentInput {
+                                    name: f.name,
+                                    mime_type: f.mime_type,
+                                    data_url: None,
+                                    path: Some(f.path),
+                                });
+                            }
+                        }
+                        Err(e) => {
+                            let _ = ui_tx.send(UiSignal::Toast {
+                                text: format!("上傳 {name} 失敗：{e}"),
+                                is_error: true,
+                            });
+                        }
+                    },
+                    Err(e) => {
+                        let _ = ui_tx.send(UiSignal::Toast {
+                            text: format!("讀取 {name} 失敗：{e}"),
+                            is_error: true,
+                        });
+                    }
+                }
+            }
+            if !uploaded.is_empty() {
+                let _ = ui_tx.send(UiSignal::AttachmentsUploaded(uploaded));
+            }
+        });
+        cx.notify();
+    }
+
+    /// Native one-click start / stop microphone recording with retryable transcription.
+    /// Never opens a file picker and never starts recording automatically.
+    pub fn handle_mic_click(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.voice_state, VoiceState::Transcribing) {
+            return;
+        }
+        if matches!(self.voice_state, VoiceState::Recording) {
+            if let Some(rec) = self.voice_recorder.take() {
+                match rec.stop_and_read() {
+                    Ok(wav_bytes) if !wav_bytes.is_empty() => {
+                        let shared = Arc::new(wav_bytes);
+                        self.last_voice_wav = Some(shared.clone());
+                        self.transcribe_voice_wav(shared, cx);
+                    }
+                    Ok(_) => {
+                        self.voice_state = VoiceState::Idle;
+                        self.toast("未錄到有效音訊", true);
+                    }
+                    Err(e) => {
+                        self.voice_state = VoiceState::Failed(e.to_string());
+                        self.toast(format!("結束錄音失敗：{e}"), true);
+                    }
+                }
+            } else {
+                self.voice_state = VoiceState::Idle;
+            }
+            cx.notify();
+            return;
+        }
+
+        if !self.settings.has_voice_api_key && self.settings.voice_base_url.is_empty() {
+            self.active_modal = ActiveModal::Settings(SettingsSection::Voice);
+            self.toast("請先在「設定 → 語音輸入」設定語音 API 金鑰或端點", false);
+            cx.notify();
+            return;
+        }
+
+        match NativeVoiceRecorder::start(&desktop_data_dir().join("voice-tmp")) {
+            Ok(rec) => {
+                self.voice_recorder = Some(rec);
+                self.voice_state = VoiceState::Recording;
+            }
+            Err(e) => {
+                self.voice_state = VoiceState::Failed(e.to_string());
+                self.toast(format!("無法啟動麥克風：{e}"), true);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn retry_voice_transcription(&mut self, cx: &mut Context<Self>) {
+        if let Some(wav) = self.last_voice_wav.clone() {
+            self.transcribe_voice_wav(wav, cx);
+        }
+    }
+
+    pub fn clear_voice_error(&mut self, cx: &mut Context<Self>) {
+        self.voice_state = VoiceState::Idle;
+        self.last_voice_wav = None;
+        cx.notify();
+    }
+
+    fn transcribe_voice_wav(&mut self, wav: Arc<Vec<u8>>, cx: &mut Context<Self>) {
+        self.voice_state = VoiceState::Transcribing;
+        let base = self
+            .active_thread()
+            .and_then(|t| self.base_url_for_env(&t.environment_id));
+        let api = self.api.clone();
+        let ui_tx = self.ui_tx.clone();
+        self.rt.spawn(async move {
+            let b64 = encode_base64(&wav);
+            match api.transcribe_voice(&b64, "audio/wav", base.as_deref()).await {
+                Ok(text) => {
+                    let _ = ui_tx.send(UiSignal::VoiceTranscribed(text));
+                }
+                Err(e) => {
+                    let _ = ui_tx.send(UiSignal::VoiceFailed(e.to_string()));
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    pub fn generate_pair_code_now(&self) {
+        let api = self.api.clone();
+        let ui_tx = self.ui_tx.clone();
+        self.rt.spawn(async move {
+            match api.generate_pair_code().await {
+                Ok(bundle) => {
+                    let _ = ui_tx.send(UiSignal::PairCodeGenerated(bundle));
+                }
+                Err(e) => {
+                    let _ = ui_tx.send(UiSignal::Toast {
+                        text: format!("產生配對碼失敗：{e}"),
+                        is_error: true,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn link_peer_now(&mut self, cx: &mut Context<Self>) {
+        let url = self.peer_url_input.read(cx).text().trim().to_string();
+        let code = self.peer_code_input.read(cx).text().trim().to_string();
+        if url.is_empty() || code.is_empty() {
+            self.toast("請輸入遠端裝置網址與配對碼", true);
+            cx.notify();
+            return;
+        }
+        let api = self.api.clone();
+        let ui_tx = self.ui_tx.clone();
+        self.rt.spawn(async move {
+            match api.link_peer(&url, &code, None).await {
+                Ok(peer) => {
+                    let _ = ui_tx.send(UiSignal::PeerLinked(Box::new(peer)));
+                }
+                Err(e) => {
+                    let _ = ui_tx.send(UiSignal::Toast {
+                        text: format!("配對裝置失敗：{e}"),
+                        is_error: true,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn remove_peer_now(&self, peer_id: String) {
+        let api = self.api.clone();
+        let ui_tx = self.ui_tx.clone();
+        self.rt.spawn(async move {
+            match api.delete_peer(&peer_id).await {
+                Ok(_) => {
+                    let _ = ui_tx.send(UiSignal::PeerRemoved(peer_id));
+                }
+                Err(e) => {
+                    let _ = ui_tx.send(UiSignal::Toast {
+                        text: format!("移除裝置失敗：{e}"),
+                        is_error: true,
+                    });
+                }
+            }
+        });
     }
 
     pub fn stop_active_thread(&self) {
@@ -1035,10 +1336,12 @@ impl TavcodeApp {
             thread_env_id: thread.environment_id.clone(),
             thread_cwd: cwd,
             event_id: event_id.clone(),
-            current_path: file_ref.path.clone(),
+            anchor_path: file_ref.path.clone(),
+            subpath: String::new(),
+            parent_subpath: None,
+            resolved_path: file_ref.path.clone(),
             display_name: file_ref.name.clone(),
             is_folder,
-            history_stack: Vec::new(),
             capabilities: caps,
             body: QuickLookBody::Loading,
         });
@@ -1048,34 +1351,29 @@ impl TavcodeApp {
             thread.environment_id,
             event_id,
             file_ref.path,
-            file_ref.kind,
+            String::new(),
             file_ref.line,
             file_ref.end_line,
         );
         cx.notify();
     }
 
-    pub fn navigate_quick_look(&mut self, next_path: String, next_kind: RefKind, cx: &mut Context<Self>) {
+    pub fn navigate_quick_look_subpath(&mut self, next_subpath: String, next_name: String, is_folder: bool, cx: &mut Context<Self>) {
         let req_id = self.next_quick_look_req_id;
         self.next_quick_look_req_id = self.next_quick_look_req_id.wrapping_add(1);
         let Some(ql) = &mut self.quick_look else {
             return;
         };
-        let prev = ql.current_path.clone();
         ql.request_id = req_id;
-        ql.history_stack.push(prev);
-        ql.current_path = next_path.clone();
-        ql.display_name = next_path
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or(&next_path)
-            .to_string();
-        ql.is_folder = next_kind == RefKind::Folder;
+        ql.subpath = next_subpath.clone();
+        ql.display_name = next_name;
+        ql.is_folder = is_folder;
         ql.body = QuickLookBody::Loading;
         let tid = ql.thread_id.clone();
         let env_id = ql.thread_env_id.clone();
         let eid = ql.event_id.clone();
-        self.load_quick_look_target(req_id, tid, env_id, eid, next_path, next_kind, None, None);
+        let anchor = ql.anchor_path.clone();
+        self.load_quick_look_target(req_id, tid, env_id, eid, anchor, next_subpath, None, None);
         cx.notify();
     }
 
@@ -1085,22 +1383,18 @@ impl TavcodeApp {
         let Some(ql) = &mut self.quick_look else {
             return;
         };
-        let Some(prev) = ql.history_stack.pop() else {
+        let Some(parent_sub) = ql.parent_subpath.clone() else {
             return;
         };
         ql.request_id = req_id;
-        ql.current_path = prev.clone();
-        ql.display_name = prev
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or(&prev)
-            .to_string();
+        ql.subpath = parent_sub.clone();
         ql.is_folder = true;
         ql.body = QuickLookBody::Loading;
         let tid = ql.thread_id.clone();
         let env_id = ql.thread_env_id.clone();
         let eid = ql.event_id.clone();
-        self.load_quick_look_target(req_id, tid, env_id, eid, prev, RefKind::Folder, None, None);
+        let anchor = ql.anchor_path.clone();
+        self.load_quick_look_target(req_id, tid, env_id, eid, anchor, parent_sub, None, None);
         cx.notify();
     }
 
@@ -1110,8 +1404,8 @@ impl TavcodeApp {
         thread_id: String,
         env_id: String,
         event_id: Option<String>,
-        path: String,
-        kind: RefKind,
+        anchor_path: String,
+        subpath: String,
         line: Option<u32>,
         end_line: Option<u32>,
     ) {
@@ -1120,12 +1414,20 @@ impl TavcodeApp {
         let base = self.base_url_for_env(&env_id);
 
         self.rt.spawn(async move {
-            let send_ql = |is_folder: bool, body: QuickLookBody| {
+            let send_ql = |is_folder: bool,
+                           parent_subpath: Option<String>,
+                           resolved_path: String,
+                           display_name: String,
+                           body: QuickLookBody| {
                 let _ = ui_tx.send(UiSignal::QuickLookLoaded {
                     request_id,
                     thread_id: thread_id.clone(),
                     env_id: env_id.clone(),
-                    path: path.clone(),
+                    anchor_path: anchor_path.clone(),
+                    subpath: subpath.clone(),
+                    parent_subpath,
+                    resolved_path,
+                    display_name,
                     is_folder,
                     body,
                 });
@@ -1133,98 +1435,174 @@ impl TavcodeApp {
 
             if base.as_deref() == Some("offline://device") {
                 send_ql(
-                    kind == RefKind::Folder,
+                    false,
+                    None,
+                    anchor_path.clone(),
+                    String::new(),
                     QuickLookBody::Error("所屬裝置目前已離線，無法讀取此路徑。".to_string()),
                 );
                 return;
             }
 
-            if kind == RefKind::Folder {
-                match api.list_files(&thread_id, Some(&path), base.as_deref()).await {
-                    Ok(entries) => {
+            let sub_opt = if subpath.is_empty() {
+                None
+            } else {
+                Some(subpath.as_str())
+            };
+
+            // Primary path: use `/api/threads/:id/messages/:eventId/entry` or `/api/threads/:id/entry`
+            // (supports external-to-workspace folders, safe subpath drill-down, extensionless files, and symlink containment).
+            match api
+                .inspect_entry(&thread_id, event_id.as_deref(), &anchor_path, sub_opt, base.as_deref())
+                .await
+            {
+                Ok(entry) => {
+                    if entry.kind == "directory" {
+                        let items = entry.entries.unwrap_or_default();
                         send_ql(
                             true,
+                            entry.parent_subpath,
+                            entry.path.clone(),
+                            entry.name,
                             QuickLookBody::Folder {
-                                dir: path.clone(),
-                                entries,
+                                dir: entry.path,
+                                entries: items,
                             },
                         );
                         return;
                     }
-                    Err(dir_err) => {
-                        if let Ok(file_res) = api.get_file(&thread_id, &path, base.as_deref()).await {
+
+                    // File entry
+                    if entry.is_image.unwrap_or(false) {
+                        match api
+                            .get_file_bytes(&thread_id, event_id.as_deref(), &anchor_path, sub_opt, base.as_deref())
+                            .await
+                        {
+                            Ok((bytes, mime_type)) => {
+                                let dimensions = image::load_from_memory(&bytes)
+                                    .ok()
+                                    .map(|img| (img.width(), img.height()));
+                                let len = bytes.len();
+                                send_ql(
+                                    false,
+                                    entry.parent_subpath,
+                                    entry.path,
+                                    entry.name,
+                                    QuickLookBody::Image {
+                                        mime_type,
+                                        bytes_len: len,
+                                        raw_bytes: Arc::new(bytes),
+                                        dimensions,
+                                    },
+                                );
+                            }
+                            Err(e) => {
+                                send_ql(
+                                    false,
+                                    entry.parent_subpath,
+                                    entry.path,
+                                    entry.name,
+                                    QuickLookBody::Error(format!("無法載入圖片：{e}")),
+                                );
+                            }
+                        }
+                        return;
+                    }
+
+                    // Non-image file: read raw bytes via message-verified endpoint (supports external-to-workspace!)
+                    match api
+                        .get_file_bytes(&thread_id, event_id.as_deref(), &anchor_path, sub_opt, base.as_deref())
+                        .await
+                    {
+                        Ok((bytes, _mime)) => {
+                            let is_binary = bytes.iter().take(4096).any(|&b| b == 0);
+                            if is_binary {
+                                send_ql(
+                                    false,
+                                    entry.parent_subpath,
+                                    entry.path,
+                                    entry.name,
+                                    QuickLookBody::Unsupported {
+                                        reason: "此檔案為二進位格式，不支援直接文字預覽。".to_string(),
+                                    },
+                                );
+                            } else {
+                                let max_bytes = 512 * 1024;
+                                let truncated = bytes.len() > max_bytes;
+                                let slice = if truncated { &bytes[..max_bytes] } else { &bytes[..] };
+                                let content = String::from_utf8_lossy(slice).to_string();
+                                send_ql(
+                                    false,
+                                    entry.parent_subpath,
+                                    entry.path,
+                                    entry.name,
+                                    QuickLookBody::TextFile {
+                                        content,
+                                        truncated,
+                                        target_line: line,
+                                        end_line,
+                                    },
+                                );
+                            }
+                        }
+                        Err(e) => {
                             send_ql(
                                 false,
-                                QuickLookBody::TextFile {
-                                    content: file_res.content,
-                                    truncated: file_res.truncated.unwrap_or(false),
-                                    target_line: line,
-                                    end_line,
-                                },
+                                entry.parent_subpath,
+                                entry.path,
+                                entry.name,
+                                QuickLookBody::Error(format!("無法讀取檔案：{e}")),
                             );
-                            return;
                         }
-                        send_ql(true, QuickLookBody::Error(format!("無法開啟資料夾：{dir_err}")));
-                        return;
                     }
                 }
-            }
-
-            if kind == RefKind::Image {
-                match api
-                    .get_file_bytes(&thread_id, event_id.as_deref(), &path, base.as_deref())
-                    .await
-                {
-                    Ok((bytes, mime_type)) => {
-                        let dimensions = image::load_from_memory(&bytes)
-                            .ok()
-                            .map(|img| (img.width(), img.height()));
-                        let len = bytes.len();
-                        send_ql(
-                            false,
-                            QuickLookBody::Image {
-                                mime_type,
-                                bytes_len: len,
-                                raw_bytes: Arc::new(bytes),
-                                dimensions,
-                            },
-                        );
-                    }
-                    Err(e) => {
-                        send_ql(false, QuickLookBody::Error(format!("無法載入圖片：{e}")));
-                    }
-                }
-                return;
-            }
-
-            // Regular file
-            match api.get_file(&thread_id, &path, base.as_deref()).await {
-                Ok(res) => {
-                    let body = if res.binary.unwrap_or(false) {
-                        QuickLookBody::Unsupported {
-                            reason: "此檔案為二進位格式，不支援直接文字預覽。".to_string(),
-                        }
-                    } else {
-                        QuickLookBody::TextFile {
-                            content: res.content,
-                            truncated: res.truncated.unwrap_or(false),
-                            target_line: line,
-                            end_line,
-                        }
-                    };
-                    send_ql(false, body);
-                }
-                Err(file_err) => {
-                    if let Ok(entries) = api.list_files(&thread_id, Some(&path), base.as_deref()).await {
+                Err(entry_err) => {
+                    // Fallback for older daemons without `/entry`: try `/file` then `/files`
+                    if let Ok(res) = api.get_file(&thread_id, &anchor_path, sub_opt, base.as_deref()).await {
+                        let body = if res.binary.unwrap_or(false) {
+                            QuickLookBody::Unsupported {
+                                reason: "此檔案為二進位格式，不支援直接文字預覽。".to_string(),
+                            }
+                        } else {
+                            QuickLookBody::TextFile {
+                                content: res.content,
+                                truncated: res.truncated.unwrap_or(false),
+                                target_line: line,
+                                end_line,
+                            }
+                        };
+                        send_ql(false, None, res.path, String::new(), body);
+                    } else if let Ok(entries) = api.list_files(&thread_id, Some(&anchor_path), base.as_deref()).await {
+                        let mapped = entries
+                            .into_iter()
+                            .map(|e| ThreadEntryItem {
+                                subpath: e.name.clone(),
+                                name: e.name,
+                                path: e.path,
+                                is_directory: e.is_directory,
+                                size: e.size,
+                                mime_type: None,
+                                is_image: None,
+                            })
+                            .collect();
                         send_ql(
                             true,
+                            None,
+                            anchor_path.clone(),
+                            String::new(),
                             QuickLookBody::Folder {
-                                dir: path.clone(),
-                                entries,
+                                dir: anchor_path.clone(),
+                                entries: mapped,
                             },
                         );
                     } else {
-                        send_ql(false, QuickLookBody::Error(format!("無法讀取檔案：{file_err}")));
+                        send_ql(
+                            false,
+                            None,
+                            anchor_path.clone(),
+                            String::new(),
+                            QuickLookBody::Error(format!("無法開啟預覽：{entry_err}")),
+                        );
                     }
                 }
             }
@@ -1237,11 +1615,15 @@ impl TavcodeApp {
             self.toast("遠端裝置檔案不可直接由本機程式開啟", true);
             return;
         }
-        let Some(resolved) = resolve_within_workspace(&ql.thread_cwd, &ql.current_path) else {
+        let target = if std::path::Path::new(&ql.resolved_path).is_absolute() {
+            ql.resolved_path.clone()
+        } else if let Some(resolved) = resolve_within_workspace(&ql.thread_cwd, &ql.resolved_path) {
+            resolved.to_string_lossy().to_string()
+        } else {
             self.toast("路徑超出安全範圍", true);
             return;
         };
-        if let Err(e) = open_local_file_with_os(&resolved.to_string_lossy()) {
+        if let Err(e) = open_local_file_with_os(&target) {
             self.toast(e.to_string(), true);
         }
     }
@@ -1252,11 +1634,15 @@ impl TavcodeApp {
             self.toast("遠端裝置檔案不可於本機檔案總管顯示", true);
             return;
         }
-        let Some(resolved) = resolve_within_workspace(&ql.thread_cwd, &ql.current_path) else {
+        let target = if std::path::Path::new(&ql.resolved_path).is_absolute() {
+            ql.resolved_path.clone()
+        } else if let Some(resolved) = resolve_within_workspace(&ql.thread_cwd, &ql.resolved_path) {
+            resolved.to_string_lossy().to_string()
+        } else {
             self.toast("路徑超出安全範圍", true);
             return;
         };
-        if let Err(e) = reveal_local_file_in_explorer(&resolved.to_string_lossy()) {
+        if let Err(e) = reveal_local_file_in_explorer(&target) {
             self.toast(e.to_string(), true);
         }
     }
@@ -1267,11 +1653,15 @@ impl TavcodeApp {
             self.toast("遠端裝置資料夾不可於本機檔案總管開啟", true);
             return;
         }
-        let Some(resolved) = resolve_within_workspace(&ql.thread_cwd, &ql.current_path) else {
+        let target = if std::path::Path::new(&ql.resolved_path).is_absolute() {
+            ql.resolved_path.clone()
+        } else if let Some(resolved) = resolve_within_workspace(&ql.thread_cwd, &ql.resolved_path) {
+            resolved.to_string_lossy().to_string()
+        } else {
             self.toast("路徑超出安全範圍", true);
             return;
         };
-        if let Err(e) = open_local_folder_in_explorer(&resolved.to_string_lossy()) {
+        if let Err(e) = open_local_folder_in_explorer(&target) {
             self.toast(e.to_string(), true);
         }
     }
@@ -1283,13 +1673,21 @@ impl TavcodeApp {
         }
         let tid = ql.thread_id.clone();
         let eid = ql.event_id.clone();
-        let path = ql.current_path.clone();
+        let anchor = ql.anchor_path.clone();
+        let sub = if ql.subpath.is_empty() {
+            None
+        } else {
+            Some(ql.subpath.clone())
+        };
         let name = ql.display_name.clone();
         let base = self.base_url_for_env(&ql.thread_env_id);
         let api = self.api.clone();
         let ui_tx = self.ui_tx.clone();
         self.rt.spawn(async move {
-            match api.get_file_bytes(&tid, eid.as_deref(), &path, base.as_deref()).await {
+            match api
+                .get_file_bytes(&tid, eid.as_deref(), &anchor, sub.as_deref(), base.as_deref())
+                .await
+            {
                 Ok((bytes, _)) => match save_remote_download(&name, &bytes) {
                     Ok(Some(saved)) => {
                         let _ = ui_tx.send(UiSignal::Toast {

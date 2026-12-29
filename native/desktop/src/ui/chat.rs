@@ -2,7 +2,7 @@
 //! Includes 40px header, scrollable timeline with native Markdown & file/folder Quick Look chips,
 //! floating ContextCard, floating Composer, and 3-column Model Picker popover.
 
-use crate::icons::driver_icon_path;
+use crate::icons::{driver_icon_color, driver_icon_path};
 use crate::markdown::{InlineSpan, MdBlock, parse_markdown_blocks};
 use crate::protocol::{DriverKind, RuntimeMode, ThinkingLevel, Thread, ThreadEvent, ThreadStatus};
 use crate::system::open_web_url;
@@ -67,10 +67,26 @@ pub fn render_chat_pane(
                 .map(|container| {
                     if let Some(thread) = active_thread.clone() {
                         container
-                            .child(render_thread_timeline(app, &thread, &t, cx))
-                            .child(render_composer_zone(app, Some(&thread), &t, cx))
+                            .flex_row()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .flex()
+                                    .flex_col()
+                                    .child(render_thread_timeline(app, &thread, &t, cx))
+                                    .child(render_composer_zone(app, Some(&thread), &t, cx)),
+                            )
                             .when(app.context_card_open, |el| {
-                                el.child(context_card::render_context_card(app, &thread, window, cx))
+                                el.child(
+                                    div()
+                                        .flex_none()
+                                        .pt(px(11.0))
+                                        .pr(px(15.0))
+                                        .pl(px(4.0))
+                                        .child(context_card::render_context_card(app, &thread, window, cx)),
+                                )
                             })
                     } else {
                         container.child(render_new_chat_view(app, &t, cx))
@@ -408,7 +424,6 @@ fn render_thread_timeline(
         .get(&thread.id)
         .cloned()
         .unwrap_or_default();
-    let pad_right = if app.context_card_open { 286.0 } else { 24.0 };
 
     div()
         .id("chat-scroll-area")
@@ -416,8 +431,7 @@ fn render_thread_timeline(
         .min_h_0()
         .w_full()
         .overflow_y_scroll()
-        .pl(px(24.0))
-        .pr(px(pad_right))
+        .px(px(28.0))
         .py(px(16.0))
         .child(
             div()
@@ -587,9 +601,7 @@ fn render_subagent_card(
             svg()
                 .path(driver_icon_path(driver))
                 .size(px(15.0))
-                .when(matches!(driver, DriverKind::Codex), |s| {
-                    s.text_color(if dark { rgb(0xECECEF) } else { rgb(0x222126) })
-                }),
+                .text_color(driver_icon_color(driver, dark)),
         )
         .child(
             div()
@@ -627,7 +639,7 @@ fn render_subagent_card(
 }
 
 fn render_event_block(
-    _app: &TavcodeApp,
+    app: &TavcodeApp,
     event: &ThreadEvent,
     idx: usize,
     t: &ThemeTokens,
@@ -646,6 +658,8 @@ fn render_event_block(
                 .child(
                     div()
                         .max_w(gpui::relative(0.87))
+                        .min_w_0()
+                        .overflow_hidden()
                         .px(px(18.0))
                         .py(px(12.0))
                         .rounded(px(t.radius(24.0)))
@@ -782,6 +796,186 @@ fn render_event_block(
                                     });
                                 }))
                                 .child("拒絕"),
+                        ),
+                )
+                .into_any_element()
+        }
+        "form_request" => {
+            let req_id = event
+                .payload
+                .get("requestId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let title = event
+                .payload
+                .get("title")
+                .or_else(|| event.payload.get("message"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("代理程式需要表單確認")
+                .to_string();
+            let tid_ok = event.thread_id.clone();
+            let tid_no = event.thread_id.clone();
+            let req_ok = req_id.clone();
+            div()
+                .w_full()
+                .p(px(14.0))
+                .rounded(px(t.radius(18.0)))
+                .bg(t.muted)
+                .border_1()
+                .border_color(t.accent)
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(13.5)).child(SharedString::from(title)))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("form-acc-{idx}")))
+                                .px(px(14.0))
+                                .py(px(6.0))
+                                .rounded(px(999.0))
+                                .bg(t.accent)
+                                .text_color(t.accent_foreground)
+                                .text_size(px(13.0))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, _| {
+                                    let api = this.api.clone();
+                                    let base = this.active_thread().and_then(|tr| this.base_url_for_env(&tr.environment_id));
+                                    let reply = crate::protocol::FormReply {
+                                        request_id: req_ok.clone(),
+                                        action: "accept".to_string(),
+                                        content: None,
+                                    };
+                                    let tid = tid_ok.clone();
+                                    this.rt.spawn(async move {
+                                        let _ = api.answer_form(&tid, &reply, base.as_deref()).await;
+                                    });
+                                }))
+                                .child("送出同意"),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("form-dec-{idx}")))
+                                .px(px(14.0))
+                                .py(px(6.0))
+                                .rounded(px(999.0))
+                                .bg(t.secondary)
+                                .text_size(px(13.0))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, _| {
+                                    let api = this.api.clone();
+                                    let base = this.active_thread().and_then(|tr| this.base_url_for_env(&tr.environment_id));
+                                    let reply = crate::protocol::FormReply {
+                                        request_id: req_id.clone(),
+                                        action: "decline".to_string(),
+                                        content: None,
+                                    };
+                                    let tid = tid_no.clone();
+                                    this.rt.spawn(async move {
+                                        let _ = api.answer_form(&tid, &reply, base.as_deref()).await;
+                                    });
+                                }))
+                                .child("拒絕"),
+                        ),
+                )
+                .into_any_element()
+        }
+        "secret_request" => {
+            let req_id = event
+                .payload
+                .get("requestId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let prompt = event
+                .payload
+                .get("prompt")
+                .or_else(|| event.payload.get("label"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("需要提供機密資訊（如 Token / 密碼）")
+                .to_string();
+            let tid_ok = event.thread_id.clone();
+            let tid_no = event.thread_id.clone();
+            let req_ok = req_id.clone();
+            div()
+                .w_full()
+                .p(px(14.0))
+                .rounded(px(t.radius(18.0)))
+                .bg(t.muted)
+                .border_1()
+                .border_color(t.warning)
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(13.5)).child(SharedString::from(prompt)))
+                .child(
+                    div()
+                        .h(px(34.0))
+                        .px(px(12.0))
+                        .rounded(px(999.0))
+                        .bg(t.canvas)
+                        .flex()
+                        .items_center()
+                        .child(app.secret_input.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("sec-ok-{idx}")))
+                                .px(px(14.0))
+                                .py(px(6.0))
+                                .rounded(px(999.0))
+                                .bg(t.accent)
+                                .text_color(t.accent_foreground)
+                                .text_size(px(13.0))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let val = this.secret_input.read(cx).text().to_string();
+                                    this.secret_input.update(cx, |i, cx| i.clear(cx));
+                                    let api = this.api.clone();
+                                    let base = this.active_thread().and_then(|tr| this.base_url_for_env(&tr.environment_id));
+                                    let sub = crate::protocol::SecretSubmissionInput {
+                                        request_id: req_ok.clone(),
+                                        value: Some(val),
+                                        cancelled: None,
+                                    };
+                                    let tid = tid_ok.clone();
+                                    this.rt.spawn(async move {
+                                        let _ = api.submit_secret(&tid, &sub, base.as_deref()).await;
+                                    });
+                                }))
+                                .child("送出"),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("sec-no-{idx}")))
+                                .px(px(14.0))
+                                .py(px(6.0))
+                                .rounded(px(999.0))
+                                .bg(t.secondary)
+                                .text_size(px(13.0))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, _| {
+                                    let api = this.api.clone();
+                                    let base = this.active_thread().and_then(|tr| this.base_url_for_env(&tr.environment_id));
+                                    let sub = crate::protocol::SecretSubmissionInput {
+                                        request_id: req_id.clone(),
+                                        value: None,
+                                        cancelled: Some(true),
+                                    };
+                                    let tid = tid_no.clone();
+                                    this.rt.spawn(async move {
+                                        let _ = api.submit_secret(&tid, &sub, base.as_deref()).await;
+                                    });
+                                }))
+                                .child("取消"),
                         ),
                 )
                 .into_any_element()
@@ -940,7 +1134,23 @@ fn render_inline_spans(
         .into_iter()
         .enumerate()
         .map(|(si, span)| match span {
-            InlineSpan::Text(s) => div().child(SharedString::from(s)).into_any_element(),
+            InlineSpan::Text(s) => {
+                // Split multi-word prose into wrappable chunks so flex_wrap wraps cleanly inside bubbles
+                let trimmed = s.trim_end();
+                if trimmed.contains(' ') && trimmed.len() > 28 {
+                    let words: Vec<String> = s
+                        .split_inclusive(' ')
+                        .map(|w| w.to_string())
+                        .collect();
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .children(words.into_iter().map(|w| div().child(SharedString::from(w))))
+                        .into_any_element()
+                } else {
+                    div().child(SharedString::from(s)).into_any_element()
+                }
+            }
             InlineSpan::Bold(s) => div()
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(SharedString::from(s))
@@ -1048,13 +1258,11 @@ fn render_composer_zone(
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> impl IntoElement {
-    let pad_right = if app.context_card_open { 286.0 } else { 24.0 };
     div()
         .flex_none()
         .w_full()
-        .pl(px(24.0))
-        .pr(px(pad_right))
-        .pt(px(10.0))
+        .px(px(28.0))
+        .pt(px(14.0))
         .pb(px(20.0))
         .child(
             div()
@@ -1062,6 +1270,27 @@ fn render_composer_zone(
                 .max_w(px(720.0))
                 .mx_auto()
                 .relative()
+                // Cute composer mascot peeking above top-right (matching docs/screenshots/desktop-workspace.png)
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(-22.0))
+                        .right(px(36.0))
+                        .w(px(40.0))
+                        .h(px(24.0))
+                        .rounded_tl(px(20.0))
+                        .rounded_tr(px(20.0))
+                        .rounded_bl(px(6.0))
+                        .rounded_br(px(6.0))
+                        .bg(t.accent_surface)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(9.0))
+                        .pt(px(2.0))
+                        .child(div().w(px(3.5)).h(px(3.5)).rounded(px(999.0)).bg(t.text))
+                        .child(div().w(px(3.5)).h(px(3.5)).rounded(px(999.0)).bg(t.text)),
+                )
                 .child(render_composer_box(app, thread, t, cx))
                 .when(app.model_picker_open, |el| {
                     el.child(render_model_picker_popover(app, t, cx))
@@ -1103,6 +1332,111 @@ fn render_composer_box(
         .px(px(18.0))
         .pt(px(14.0))
         .pb(px(9.0))
+        // Voice recording / transcribing / retry status bar
+        .when(!matches!(app.voice_state, crate::voice::VoiceState::Idle), |el| {
+            el.child(
+                div()
+                    .pb(px(8.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .text_size(px(12.5))
+                    .child(match &app.voice_state {
+                        crate::voice::VoiceState::Recording => div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .text_color(t.error)
+                            .child("● 錄音中… 再次點擊麥克風結束並轉寫")
+                            .into_any_element(),
+                        crate::voice::VoiceState::Transcribing => div()
+                            .text_color(t.accent)
+                            .child("語音轉寫中…")
+                            .into_any_element(),
+                        crate::voice::VoiceState::Failed(err) => div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(t.error)
+                            .child(SharedString::from(format!("轉寫失敗：{err}")))
+                            .into_any_element(),
+                        crate::voice::VoiceState::Idle => div().into_any_element(),
+                    })
+                    .when(matches!(app.voice_state, crate::voice::VoiceState::Failed(_)), |bar| {
+                        bar.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .when(app.last_voice_wav.is_some(), |b| {
+                                    b.child(
+                                        div()
+                                            .id("btn-voice-retry")
+                                            .px(px(10.0))
+                                            .py(px(3.0))
+                                            .rounded(px(999.0))
+                                            .bg(t.accent)
+                                            .text_color(t.accent_foreground)
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.retry_voice_transcription(cx);
+                                            }))
+                                            .child("重試轉寫"),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .id("btn-voice-clear")
+                                        .px(px(8.0))
+                                        .py(px(3.0))
+                                        .rounded(px(999.0))
+                                        .bg(t.secondary)
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.clear_voice_error(cx);
+                                        }))
+                                        .child("清除"),
+                                ),
+                        )
+                    }),
+            )
+        })
+        // Pending attachment chips
+        .when(!app.pending_attachments.is_empty(), |el| {
+            el.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.0))
+                    .pb(px(8.0))
+                    .children(app.pending_attachments.iter().enumerate().map(|(i, att)| {
+                        div()
+                            .h(px(26.0))
+                            .px(px(10.0))
+                            .rounded(px(9.0))
+                            .bg(t.accent_surface)
+                            .text_color(t.accent_surface_foreground)
+                            .text_size(px(12.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(SharedString::from(att.name.clone()))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("att-rm-{i}")))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if i < this.pending_attachments.len() {
+                                            this.pending_attachments.remove(i);
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child("×"),
+                            )
+                    })),
+            )
+        })
         // Input row
         .child(
             div()
@@ -1117,7 +1451,7 @@ fn render_composer_box(
                 .items_center()
                 .justify_between()
                 .gap(px(6.0))
-                // Left: attach button
+                // Left: attach button (real file picker + upload!)
                 .child(
                     div()
                         .id("btn-composer-attach")
@@ -1130,8 +1464,7 @@ fn render_composer_box(
                         .cursor_pointer()
                         .hover(|s| s.bg(t.hover_overlay()))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.toast("拖放或點選檔案即可附加至對話", false);
-                            cx.notify();
+                            this.attach_files_from_dialog(cx);
                         }))
                         .child(
                             svg()
@@ -1161,7 +1494,12 @@ fn render_composer_box(
                                     this.model_picker_open = !this.model_picker_open;
                                     cx.notify();
                                 }))
-                                .child(svg().path(driver_icon_path(driver)).size(px(15.0)))
+                                .child(
+                                    svg()
+                                        .path(driver_icon_path(driver))
+                                        .size(px(15.0))
+                                        .text_color(driver_icon_color(driver, app.dark_mode)),
+                                )
                                 .child(
                                     div()
                                         .text_size(px(13.0))
@@ -1181,6 +1519,9 @@ fn render_composer_box(
                                 .justify_center()
                                 .cursor_pointer()
                                 .hover(|s| s.bg(t.hover_overlay()))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.handle_mic_click(cx);
+                                }))
                                 .child(svg().path("icons/mic.svg").size(px(16.0)).text_color(t.text_muted)),
                         )
                         .child(

@@ -10,6 +10,7 @@ pub mod text_input;
 pub mod theme;
 pub mod timeline;
 pub mod ui;
+pub mod voice;
 pub mod ws;
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");

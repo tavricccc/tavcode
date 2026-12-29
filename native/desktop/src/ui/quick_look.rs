@@ -9,7 +9,6 @@
 //! - Remote device (`!is_local_device`): offers 「下載」 for files and NEVER opens a local path.
 //! - Never auto-executes any file or script.
 
-use crate::file_ref::{RefKind, parse_file_ref};
 use crate::ui::{QuickLookBody, TavcodeApp};
 use gpui::{ClipboardItem, Context, FontWeight, SharedString, Window, div, prelude::*, px, rgba, svg};
 
@@ -23,8 +22,8 @@ pub fn render_quick_look(
     };
     let t = app.theme.clone();
     let caps = ql.capabilities;
-    let can_go_back = !ql.history_stack.is_empty();
-    let path_for_copy = ql.current_path.clone();
+    let can_go_back = ql.parent_subpath.is_some();
+    let path_for_copy = ql.resolved_path.clone();
 
     div()
         .id("quick-look-backdrop")
@@ -109,7 +108,7 @@ pub fn render_quick_look(
                                         .text_size(px(11.5))
                                         .text_color(t.text_muted)
                                         .truncate()
-                                        .child(SharedString::from(ql.current_path.clone())),
+                                        .child(SharedString::from(ql.resolved_path.clone())),
                                 ),
                         )
                         .child(
@@ -175,14 +174,9 @@ pub fn render_quick_look(
                                         .flex_col()
                                         .gap(px(3.0))
                                         .children(entries.into_iter().enumerate().map(|(i, entry)| {
-                                            let next_path = entry.path.clone();
-                                            let next_kind = if entry.is_directory {
-                                                RefKind::Folder
-                                            } else {
-                                                parse_file_ref(&entry.path, "")
-                                                    .map(|r| r.kind)
-                                                    .unwrap_or(RefKind::File)
-                                            };
+                                            let next_sub = entry.subpath.clone();
+                                            let next_name = entry.name.clone();
+                                            let is_dir = entry.is_directory;
                                             div()
                                                 .id(SharedString::from(format!("ql-dir-{i}")))
                                                 .h(px(36.0))
@@ -194,9 +188,10 @@ pub fn render_quick_look(
                                                 .cursor_pointer()
                                                 .hover(|s| s.bg(t.hover_overlay()))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.navigate_quick_look(
-                                                        next_path.clone(),
-                                                        next_kind,
+                                                    this.navigate_quick_look_subpath(
+                                                        next_sub.clone(),
+                                                        next_name.clone(),
+                                                        is_dir,
                                                         cx,
                                                     );
                                                 }))
