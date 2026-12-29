@@ -327,7 +327,6 @@ const MobileSettingsStack: React.FC<{
 export const MobileShell: React.FC = () => {
   const {
     surfaceOpen,
-    activeSurfaceTabId,
     mobileSubagentStack,
     usageOpen,
     settingsOpen,
@@ -369,10 +368,7 @@ export const MobileShell: React.FC = () => {
     act.clearMobileSubagents();
     setChatOpen(false);
   }, []);
-  const closeSurfaceSheet = useCallback(() => {
-    if (activeSurfaceTabId === "preview") act.closeMobilePreview();
-    else act.setSurfaceOpen(false);
-  }, [activeSurfaceTabId]);
+  const closeSurfaceSheet = act.closeMobilePreview;
   const handleSubagentBack = useCallback(() => {
     act.popMobileSubagent();
   }, []);

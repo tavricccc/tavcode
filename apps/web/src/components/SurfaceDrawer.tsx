@@ -571,7 +571,7 @@ export function SurfaceDrawer({ isMobileSheet = false }: { isMobileSheet?: boole
             className="m-surface-close"
             title="關閉面板"
             aria-label="關閉面板"
-            onClick={appActions.toggleSurface}
+            onClick={appActions.closeMobilePreview}
           >
             <X className="h-4 w-4" />
           </button>

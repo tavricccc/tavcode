@@ -848,6 +848,9 @@
   .details-on .scroll {
     padding-right: var(--room);
   }
+  .details-on .history > .jump-latest {
+    left: calc((100% - var(--room)) / 2);
+  }
   .details-on .compose-zone {
     --column: min(720px, calc(100% - 54px - var(--room)));
     width: var(--column);

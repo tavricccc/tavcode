@@ -402,7 +402,7 @@ export function ChatPane({
             data-pane-control=""
             aria-label={isMobile ? "開啟工作面板" : "開啟右側面板"}
             title={isMobile ? "開啟工作面板" : "開啟右側面板"}
-            onClick={act.toggleSurface}
+            onClick={isMobile ? () => act.openSurface("files") : act.toggleSurface}
           >
             {isMobile ? <Layers /> : <PanelRight />}
           </button>
