@@ -88,9 +88,10 @@ export const EnvironmentsSection = ({ navigation }: { navigation: SettingsNaviga
   };
 
   const [pwaOrigin, setPwaOrigin] = useState(() => localStorage.getItem("pwaOrigin") || "");
+  const trimmedPwaOrigin = pwaOrigin.trim();
   const host = pairing?.urls.find((url) => url.startsWith("https://")) ||
     pairing?.urls.find((url) => !url.includes("127.0.0.1"));
-  const appOrigin = pwaOrigin.trim().replace(/\/+$/, "") || host;
+  const appOrigin = trimmedPwaOrigin.replace(/\/+$/, "") || host;
   const qrPayload = host && pairing && appOrigin
     ? appOrigin + "/#" + new URLSearchParams({ host, pair: pairing.pairingCode })
     : "";
@@ -138,7 +139,7 @@ export const EnvironmentsSection = ({ navigation }: { navigation: SettingsNaviga
 
         {pairing && (
           <div className="flex flex-col items-center gap-3 pt-1">
-            {qrPayload && (!pwaOrigin || /^https:\/\/[\w.-]+(:\d+)?\/?$/.test(pwaOrigin))
+            {qrPayload && (!trimmedPwaOrigin || /^https:\/\/[\w.-]+(:\d+)?\/?$/.test(trimmedPwaOrigin))
               ? <QrCodeSvg value={qrPayload} size={148} />
               : <span>請確認連線網址</span>}
             <button

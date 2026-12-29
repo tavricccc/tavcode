@@ -1,0 +1,710 @@
+//! Devices & Connections settings section — exact parity with `EnvironmentsSection` in `SettingsEnvironments.tsx`.
+
+use crate::theme::ThemeTokens;
+use crate::ui::modals::settings::qr::encode_qr;
+use crate::ui::modals::settings::{
+    BtnVariant, ConfirmActionKind, ModalSignal, PendingConfirm, StatusTone, render_md_btn,
+    render_md_icon_btn, render_md_status, render_pill_input,
+};
+use crate::ui::{TavcodeApp, UiSignal};
+use chrono::{DateTime, Local};
+use gpui::{
+    AnyElement, ClipboardItem, Context, FontWeight, SharedString, div, prelude::*, px, rgb, svg,
+};
+use serde_json::json;
+
+pub fn render_devices_section(
+    app: &TavcodeApp,
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+) -> AnyElement {
+    let local_env = app
+        .primary_environment
+        .as_ref()
+        .or(app.local_environment.as_ref());
+    let local_name = local_env
+        .map(|e| e.name.clone())
+        .unwrap_or_else(|| app.settings.environment_name.clone());
+    let local_version = local_env
+        .and_then(|e| e.version.as_ref())
+        .map(|v| format!("v{v}"))
+        .unwrap_or_default();
+    let local_urls: Vec<String> = local_env.map(|e| e.urls.clone()).unwrap_or_default();
+    let tunnel_running = local_env.map(|e| e.tunnel_running).unwrap_or(false);
+
+    let remote_peers: Vec<_> = app.peers.iter().filter(|p| !p.is_local).cloned().collect();
+    let pwa_origin = app.modal_state.pwa_origin_input.read(cx).text().trim().to_string();
+    let pair_code_text = app.peer_code_input.read(cx).text().trim().to_string();
+
+    let qr_payload = app.active_pair_bundle.as_ref().and_then(|bundle| {
+        let host = bundle
+            .urls
+            .iter()
+            .find(|u| u.starts_with("https://"))
+            .or_else(|| bundle.urls.iter().find(|u| !u.contains("127.0.0.1")))?;
+        let origin = if pwa_origin.is_empty() {
+            host.trim_end_matches('/').to_string()
+        } else {
+            pwa_origin.trim_end_matches('/').to_string()
+        };
+        let encoded_host: String =
+            url::form_urlencoded::byte_serialize(host.as_bytes()).collect();
+        let encoded_pair: String =
+            url::form_urlencoded::byte_serialize(bundle.pairing_code.as_bytes()).collect();
+        Some(format!("{origin}/#host={encoded_host}&pair={encoded_pair}"))
+    });
+    let pwa_valid = pwa_origin.is_empty()
+        || (pwa_origin.starts_with("https://") && !pwa_origin.contains(char::is_whitespace));
+
+    let link_open = app.modal_state.devices_link_open;
+    let tunnel_open = app.modal_state.devices_tunnel_open;
+    let pwa_open = app.modal_state.devices_pwa_open;
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        // === Local machine card ===
+        .child(
+            div()
+                .p(px(16.0))
+                .rounded(px(t.radius(22.0)))
+                .bg(t.muted)
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .text_size(px(13.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(
+                                    svg()
+                                        .path("icons/server.svg")
+                                        .size(px(16.0))
+                                        .text_color(t.text_muted),
+                                )
+                                .child(SharedString::from(local_name))
+                                .child(render_md_status(
+                                    "本機",
+                                    Some("icons/circle-check.svg"),
+                                    StatusTone::Success,
+                                    t,
+                                )),
+                        )
+                        .when(!local_version.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(t.text_muted)
+                                    .child(SharedString::from(local_version)),
+                            )
+                        }),
+                )
+                .when(!local_urls.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .text_size(px(12.0))
+                            .text_color(t.text_muted)
+                            .children(local_urls.into_iter().map(|u| div().child(SharedString::from(u)))),
+                    )
+                }),
+        )
+        // === Pairing & QR card ===
+        .child(
+            div()
+                .p(px(16.0))
+                .rounded(px(t.radius(22.0)))
+                .bg(t.muted)
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .text_size(px(13.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child("讓其他裝置連線"))
+                        .child(render_md_btn(
+                            "dev-gen-pair",
+                            if app.modal_state.devices_generating_pair {
+                                "產生中…"
+                            } else if app.active_pair_bundle.is_some() {
+                                "重新產生"
+                            } else {
+                                "產生配對碼"
+                            },
+                            None,
+                            BtnVariant::Tonal,
+                            true,
+                            app.modal_state.devices_generating_pair,
+                            t,
+                            cx.listener(|this, _, _, cx| {
+                                this.modal_state.devices_generating_pair = true;
+                                let api = this.api.clone();
+                                let tx = this.ui_tx.clone();
+                                this.rt.spawn(async move {
+                                    match api.generate_pair_code().await {
+                                        Ok(bundle) => {
+                                            let _ = tx.send(UiSignal::PairCodeGenerated(bundle));
+                                        }
+                                        Err(e) => {
+                                            let _ = tx.send(UiSignal::Toast {
+                                                text: format!("產生配對碼失敗：{e}"),
+                                                is_error: true,
+                                            });
+                                        }
+                                    }
+                                    let _ = tx.send(UiSignal::ModalSignal(
+                                        ModalSignal::DevicesBusyDone,
+                                    ));
+                                });
+                                cx.notify();
+                            }),
+                        )),
+                )
+                .when_some(app.active_pair_bundle.as_ref(), |el, bundle| {
+                    let code_copy = bundle.pairing_code.clone();
+                    let expires = DateTime::parse_from_rfc3339(&bundle.expires_at)
+                        .ok()
+                        .map(|d| d.with_timezone(&Local).format("%H:%M:%S").to_string())
+                        .unwrap_or_else(|| bundle.expires_at.clone());
+                    el.child(
+                        div()
+                            .pt(px(4.0))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(12.0))
+                            .child(match (&qr_payload, pwa_valid) {
+                                (Some(payload), true) => render_qr_widget(payload, 148.0),
+                                _ => div()
+                                    .text_size(px(12.5))
+                                    .text_color(t.text_muted)
+                                    .child("請確認連線網址")
+                                    .into_any_element(),
+                            })
+                            .child(render_md_btn(
+                                "dev-copy-pair",
+                                bundle.pairing_code.clone(),
+                                Some("icons/copy.svg"),
+                                BtnVariant::Tonal,
+                                false,
+                                false,
+                                t,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        code_copy.clone(),
+                                    ));
+                                    this.toast("已複製配對碼", false);
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(t.text_muted)
+                                    .child(SharedString::from(format!("有效期限：{expires}"))),
+                            ),
+                    )
+                }),
+        )
+        // === Collapsible: 輸入配對碼連結其他電腦 ===
+        .child(
+            div()
+                .px(px(16.0))
+                .when(link_open, |s| s.pb(px(16.0)))
+                .rounded(px(t.radius(22.0)))
+                .bg(t.muted)
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .text_size(px(13.0))
+                .child(
+                    div()
+                        .id("dev-link-disclosure")
+                        .min_h(px(50.0))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.modal_state.devices_link_open =
+                                !this.modal_state.devices_link_open;
+                            cx.notify();
+                        }))
+                        .child("輸入配對碼連結其他電腦")
+                        .child(
+                            svg()
+                                .path(if link_open {
+                                    "icons/chevron-down.svg"
+                                } else {
+                                    "icons/chevron-right.svg"
+                                })
+                                .size(px(16.0))
+                                .text_color(t.text_muted),
+                        ),
+                )
+                .when(link_open, |el| {
+                    el.child(render_pill_input(app.peer_url_input.clone(), None, t))
+                        .child(render_pill_input(app.peer_code_input.clone(), None, t))
+                        .child(render_pill_input(
+                            app.modal_state.peer_name_input.clone(),
+                            None,
+                            t,
+                        ))
+                        .child(
+                            div()
+                                .pt(px(4.0))
+                                .flex()
+                                .justify_end()
+                                .child(render_md_btn(
+                                    "dev-link-peer-btn",
+                                    if app.modal_state.devices_linking {
+                                        "連結中…"
+                                    } else {
+                                        "連結"
+                                    },
+                                    None,
+                                    BtnVariant::Filled,
+                                    false,
+                                    app.modal_state.devices_linking || pair_code_text.is_empty(),
+                                    t,
+                                    cx.listener(|this, _, _, cx| {
+                                        link_peer_from_settings(this, cx);
+                                    }),
+                                )),
+                        )
+                }),
+        )
+        // === 已配對裝置 ===
+        .when(!remote_peers.is_empty(), |el| {
+            let count = remote_peers.len();
+            let outer = px(t.radius(22.0));
+            let inner = px(6.0);
+            el.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .text_size(px(15.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.text)
+                            .child("已配對裝置"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .children(remote_peers.into_iter().enumerate().map(|(i, peer)| {
+                                let is_first = i == 0;
+                                let is_last = i + 1 == count;
+                                let pid = peer.id.clone();
+                                let pname = peer.name.clone();
+                                let (tone, st_icon, st_label) = match peer.status.as_str() {
+                                    "online" => (StatusTone::Success, Some("icons/circle-check.svg"), "線上"),
+                                    "connecting" => (StatusTone::Accent, None, "連線中"),
+                                    _ => (StatusTone::Muted, Some("icons/circle-dashed.svg"), "離線"),
+                                };
+                                let url_str = peer
+                                    .active_url
+                                    .clone()
+                                    .or_else(|| peer.urls.first().cloned())
+                                    .unwrap_or_else(|| "離線".to_string());
+
+                                div()
+                                    .px(px(16.0))
+                                    .py(px(14.0))
+                                    .bg(t.muted)
+                                    .rounded_tl(if is_first { outer } else { inner })
+                                    .rounded_tr(if is_first { outer } else { inner })
+                                    .rounded_bl(if is_last { outer } else { inner })
+                                    .rounded_br(if is_last { outer } else { inner })
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(12.0))
+                                    .text_size(px(13.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(8.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .child(
+                                                        div()
+                                                            .truncate()
+                                                            .child(SharedString::from(peer.name)),
+                                                    )
+                                                    .child(render_md_status(
+                                                        st_label, st_icon, tone, t,
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.0))
+                                                    .text_color(t.text_muted)
+                                                    .truncate()
+                                                    .child(SharedString::from(url_str)),
+                                            ),
+                                    )
+                                    .child(render_md_icon_btn(
+                                        SharedString::from(format!("dev-rm-peer-{i}")),
+                                        "icons/trash-2.svg",
+                                        BtnVariant::Danger,
+                                        true,
+                                        false,
+                                        t,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.modal_state.confirm = Some(PendingConfirm {
+                                                message: format!("移除「{pname}」？"),
+                                                confirm_label: "移除".to_string(),
+                                                action: ConfirmActionKind::DeletePeer {
+                                                    id: pid.clone(),
+                                                },
+                                            });
+                                            cx.notify();
+                                        }),
+                                    ))
+                            })),
+                    ),
+            )
+        })
+        // === Collapsible: Cloudflare Tunnel ===
+        .child(
+            div()
+                .px(px(16.0))
+                .when(tunnel_open, |s| s.pb(px(16.0)))
+                .rounded(px(t.radius(22.0)))
+                .bg(t.muted)
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .text_size(px(13.0))
+                .child(
+                    div()
+                        .id("dev-tunnel-disclosure")
+                        .min_h(px(50.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.modal_state.devices_tunnel_open =
+                                !this.modal_state.devices_tunnel_open;
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(
+                                    svg()
+                                        .path("icons/globe.svg")
+                                        .size(px(16.0))
+                                        .text_color(t.text_muted),
+                                )
+                                .child("Cloudflare Tunnel"),
+                        )
+                        .child(render_md_status(
+                            if tunnel_running { "運行中" } else { "未啟動" },
+                            Some(if tunnel_running {
+                                "icons/circle-check.svg"
+                            } else {
+                                "icons/circle-dashed.svg"
+                            }),
+                            if tunnel_running {
+                                StatusTone::Success
+                            } else {
+                                StatusTone::Muted
+                            },
+                            t,
+                        ))
+                        .child(
+                            div().ml_auto().child(
+                                svg()
+                                    .path(if tunnel_open {
+                                        "icons/chevron-down.svg"
+                                    } else {
+                                        "icons/chevron-right.svg"
+                                    })
+                                    .size(px(16.0))
+                                    .text_color(t.text_muted),
+                            ),
+                        ),
+                )
+                .when(tunnel_open, |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(t.text_muted)
+                                            .child(if app.settings.has_tunnel_token {
+                                                "Tunnel Token (已設定，留空保留)"
+                                            } else {
+                                                "Tunnel Token"
+                                            }),
+                                    )
+                                    .child(render_pill_input(
+                                        app.tunnel_token_input.clone(),
+                                        None,
+                                        t,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(t.text_muted)
+                                            .child("主機名稱"),
+                                    )
+                                    .child(render_pill_input(
+                                        app.tunnel_hostname_input.clone(),
+                                        None,
+                                        t,
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .child(render_md_btn(
+                                "dev-tunnel-restart",
+                                if app.modal_state.devices_tunnel_busy {
+                                    "啟動中…"
+                                } else if tunnel_running {
+                                    "重新啟動"
+                                } else {
+                                    "啟動"
+                                },
+                                None,
+                                BtnVariant::Tonal,
+                                false,
+                                app.modal_state.devices_tunnel_busy,
+                                t,
+                                cx.listener(|this, _, _, cx| {
+                                    restart_tunnel_from_settings(this, cx);
+                                }),
+                            )),
+                    )
+                }),
+        )
+        // === Collapsible: 自訂 PWA 網址 ===
+        .child(
+            div()
+                .px(px(16.0))
+                .when(pwa_open, |s| s.pb(px(16.0)))
+                .rounded(px(t.radius(22.0)))
+                .bg(t.muted)
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .text_size(px(13.0))
+                .child(
+                    div()
+                        .id("dev-pwa-disclosure")
+                        .min_h(px(50.0))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.modal_state.devices_pwa_open =
+                                !this.modal_state.devices_pwa_open;
+                            cx.notify();
+                        }))
+                        .child("自訂 PWA 網址")
+                        .child(
+                            svg()
+                                .path(if pwa_open {
+                                    "icons/chevron-down.svg"
+                                } else {
+                                    "icons/chevron-right.svg"
+                                })
+                                .size(px(16.0))
+                                .text_color(t.text_muted),
+                        ),
+                )
+                .when(pwa_open, |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child("僅適用於自行部署的 HTTPS 網站"),
+                            )
+                            .child(render_pill_input(
+                                app.modal_state.pwa_origin_input.clone(),
+                                None,
+                                t,
+                            )),
+                    )
+                }),
+        )
+        .into_any_element()
+}
+
+fn render_qr_widget(value: &str, size: f32) -> AnyElement {
+    let Some(qr) = encode_qr(value) else {
+        return div().into_any_element();
+    };
+    let cell = (size / qr.size as f32).floor().max(2.0);
+    let inner_size = cell * qr.size as f32;
+    div()
+        .p(px(8.0))
+        .rounded(px(10.0))
+        .bg(rgb(0xFFFFFF))
+        .child(
+            div()
+                .w(px(inner_size))
+                .h(px(inner_size))
+                .flex()
+                .flex_col()
+                .children((0..qr.size).map(|r| {
+                    div()
+                        .h(px(cell))
+                        .flex()
+                        .flex_row()
+                        .children((0..qr.size).map(|c| {
+                            div()
+                                .w(px(cell))
+                                .h(px(cell))
+                                .when(qr.get(r, c), |s| s.bg(rgb(0x0F172A)))
+                        }))
+                })),
+        )
+        .into_any_element()
+}
+
+fn link_peer_from_settings(app: &mut TavcodeApp, cx: &mut Context<TavcodeApp>) {
+    let url = app.peer_url_input.read(cx).text().trim().to_string();
+    let code = app.peer_code_input.read(cx).text().trim().to_string();
+    let name = app
+        .modal_state
+        .peer_name_input
+        .read(cx)
+        .text()
+        .trim()
+        .to_string();
+    if code.is_empty() {
+        app.toast("請輸入配對碼", true);
+        cx.notify();
+        return;
+    }
+    app.modal_state.devices_linking = true;
+    app.peer_url_input.update(cx, |i, cx| i.clear(cx));
+    app.peer_code_input.update(cx, |i, cx| i.clear(cx));
+    app.modal_state.peer_name_input.update(cx, |i, cx| i.clear(cx));
+    let api = app.api.clone();
+    let tx = app.ui_tx.clone();
+    app.rt.spawn(async move {
+        let u = (!url.is_empty()).then_some(url.as_str());
+        let n = (!name.is_empty()).then_some(name.as_str());
+        match api.link_peer(u, &code, n).await {
+            Ok(peer) => {
+                let _ = tx.send(UiSignal::PeerLinked(Box::new(peer)));
+            }
+            Err(e) => {
+                let _ = tx.send(UiSignal::Toast {
+                    text: format!("連結失敗：{e}"),
+                    is_error: true,
+                });
+            }
+        }
+        let _ = tx.send(UiSignal::ModalSignal(ModalSignal::DevicesBusyDone));
+    });
+    cx.notify();
+}
+
+fn restart_tunnel_from_settings(app: &mut TavcodeApp, cx: &mut Context<TavcodeApp>) {
+    let hostname = app.tunnel_hostname_input.read(cx).text().trim().to_string();
+    let token = app.tunnel_token_input.read(cx).text().trim().to_string();
+    let mut patch = json!({
+        "tunnelEnabled": true,
+        "tunnelHostname": hostname,
+    });
+    if !token.is_empty() {
+        patch["tunnelToken"] = json!(token);
+    }
+    app.settings.tunnel_enabled = true;
+    app.settings.tunnel_hostname = hostname;
+    app.tunnel_token_input.update(cx, |i, cx| i.clear(cx));
+    app.modal_state.devices_tunnel_busy = true;
+    let api = app.api.clone();
+    let tx = app.ui_tx.clone();
+    app.rt.spawn(async move {
+        if let Err(e) = api.patch_settings(&patch, None).await {
+            let _ = tx.send(UiSignal::Toast {
+                text: format!("啟動 Tunnel 失敗：{e}"),
+                is_error: true,
+            });
+            let _ = tx.send(UiSignal::ModalSignal(ModalSignal::DevicesBusyDone));
+            return;
+        }
+        match api.restart_tunnel().await {
+            Ok(_) => {
+                let _ = tx.send(UiSignal::Toast {
+                    text: "已重啟 Cloudflare Tunnel".to_string(),
+                    is_error: false,
+                });
+            }
+            Err(e) => {
+                let _ = tx.send(UiSignal::Toast {
+                    text: format!("啟動 Tunnel 失敗：{e}"),
+                    is_error: true,
+                });
+            }
+        }
+        let _ = tx.send(UiSignal::ModalSignal(ModalSignal::DevicesBusyDone));
+    });
+    cx.notify();
+}

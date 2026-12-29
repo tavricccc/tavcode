@@ -9,6 +9,7 @@ use tempfile::TempDir;
 fn isolated_options(dir: &TempDir) -> DaemonServerOptions {
     DaemonServerOptions {
         app_data_dir: Some(dir.path().to_path_buf()),
+        host_home: dir.path().join("host-home"),
         host: "127.0.0.1".to_string(),
         port: 0,
         web_dist_dir: None,

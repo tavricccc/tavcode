@@ -28,6 +28,7 @@ export function remainingPercent(used: number) {
 export function windowLabel(label: string) {
   return label
     .replace(/Claude and GPT models/i, "其他模型")
+    .replace(/5h\s*session/i, "5 小時")
     .replace(/session/i, "5 小時")
     .replace(/weekly/i, "每週")
     .replace(/5h/i, "5 小時");

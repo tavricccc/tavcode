@@ -391,26 +391,79 @@ pub struct ThreadSearchMatch {
 #[serde(rename_all = "camelCase")]
 pub struct MaintenanceStats {
     #[serde(default)]
-    pub idle_agents: u64,
+    pub db_bytes: u64,
     #[serde(default)]
-    pub active_agents: u64,
+    pub wal_bytes: u64,
     #[serde(default)]
-    pub temp_upload_files: u64,
+    pub event_count: i64,
     #[serde(default)]
-    pub temp_upload_bytes: u64,
+    pub temp_uploads_bytes: u64,
     #[serde(default)]
-    pub worktree_count: u64,
+    pub temp_uploads_count: u64,
+    #[serde(default)]
+    pub worktrees_count: u64,
+    #[serde(default)]
+    pub active_agent_sessions: u64,
+    #[serde(default)]
+    pub idle_agent_sessions: u64,
+    #[serde(default)]
+    pub daemon_memory_mb: f64,
+    #[serde(default)]
+    pub last_compacted_at: Option<String>,
+    #[serde(default)]
+    pub db_compaction_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MaintenanceCleanupResult {
     #[serde(default)]
-    pub closed_idle_agents: u64,
+    pub before_db_bytes: u64,
     #[serde(default)]
-    pub removed_temp_files: u64,
+    pub after_db_bytes: u64,
     #[serde(default)]
-    pub freed_bytes: u64,
+    pub reclaimed_bytes: i64,
+    #[serde(default)]
+    pub events_removed: u64,
+    #[serde(default)]
+    pub events_compacted: u64,
+    #[serde(default)]
+    pub images_stripped: u64,
+    #[serde(default)]
+    pub temp_files_removed: u64,
+    #[serde(default)]
+    pub temp_bytes_reclaimed: u64,
+    #[serde(default)]
+    pub idle_sessions_closed: u64,
+    #[serde(default)]
+    pub stats: MaintenanceStats,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolInfo {
+    pub id: String,
+    pub label: String,
+    pub status: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub managed: bool,
+    #[serde(default)]
+    pub percent: Option<u8>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageLocation {
+    pub kind: String,
+    pub path: String,
+    #[serde(default)]
+    pub exists: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -737,7 +790,7 @@ pub struct CreateThreadInput {
     pub attachments: Option<Vec<AttachmentInput>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateInstanceInput {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -752,6 +805,14 @@ pub struct UpdateInstanceInput {
     pub show_in_usage: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config_mode: Option<ConfigMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub share_host_config: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launch_args: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env: Option<HashMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_model: Option<String>,
 }
@@ -806,6 +867,18 @@ pub struct CreateInstanceInput {
     pub badge: Option<String>,
     pub driver: DriverKind,
     pub config_mode: ConfigMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub share_host_config: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config_dir: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_dir: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launch_args: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env: Option<HashMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
