@@ -496,6 +496,8 @@ pub struct AppSettings {
     pub voice_model: String,
     pub voice_thinking_level: String, // "off" | "minimal" | "low" | "medium" | "high"
     pub voice_prompt: String,
+    pub voice_record_mode: String, // "unlimited" | "chunked" | "limit"
+    pub voice_segment_seconds: u64,
     pub has_voice_api_key: bool,
     pub tunnel_enabled: bool,
     pub tunnel_hostname: String,

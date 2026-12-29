@@ -433,6 +433,8 @@ export class DaemonStore {
       voiceThinkingLevel: "off",
       voicePrompt:
         "請將這段語音精準轉錄為繁體中文（保留原本的英文專有名詞、技術術語、程式碼與路徑）。去除明顯贅字與口吃，直接輸出整理後的純文字，不要加任何說明或引號。",
+      voiceRecordMode: "unlimited",
+      voiceSegmentSeconds: 60,
       hasVoiceApiKey: false,
       tunnelEnabled: false,
       tunnelHostname: "",
@@ -454,6 +456,11 @@ export class DaemonStore {
     } else if (typeof saved.autoCleanWorktreeDays === "number") {
       merged.autoCleanMergedWorktrees = saved.autoCleanWorktreeDays > 0;
     }
+    if (merged.voiceRecordMode !== "chunked" && merged.voiceRecordMode !== "limit") {
+      merged.voiceRecordMode = "unlimited";
+    }
+    const rawSeg = Number(merged.voiceSegmentSeconds);
+    merged.voiceSegmentSeconds = Number.isFinite(rawSeg) ? Math.min(600, Math.max(5, Math.round(rawSeg))) : 60;
     return merged;
   }
 
@@ -484,6 +491,15 @@ export class DaemonStore {
     } else if (typeof rest.autoCleanMergedWorktrees === "boolean") {
       const currentDays = typeof current.autoCleanWorktreeDays === "number" ? current.autoCleanWorktreeDays : 7;
       synced.autoCleanWorktreeDays = rest.autoCleanMergedWorktrees ? (currentDays > 0 ? currentDays : 7) : 0;
+    }
+    if (typeof rest.voiceRecordMode === "string") {
+      synced.voiceRecordMode =
+        rest.voiceRecordMode === "chunked" || rest.voiceRecordMode === "limit"
+          ? rest.voiceRecordMode
+          : "unlimited";
+    }
+    if (typeof rest.voiceSegmentSeconds === "number" && Number.isFinite(rest.voiceSegmentSeconds)) {
+      synced.voiceSegmentSeconds = Math.min(600, Math.max(5, Math.round(rest.voiceSegmentSeconds)));
     }
     this.setKv("appSettings", { ...current, ...synced });
     return this.getAppSettings();

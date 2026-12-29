@@ -22,6 +22,14 @@ import { ArrowUp, Clock3, CornerUpRight, ListPlus, Mic, Paperclip, RotateCw, Squ
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { matchCommands, slashCommands, type SlashCommand } from "../lib/slashCommands";
 import { useQuotaStandby } from "../lib/useQuotaStandby";
+import {
+  VoiceRecorderController,
+  VoiceTranscriptionQueue,
+  appendTranscriptText,
+  clampVoiceSegmentSeconds,
+  formatVoiceDuration,
+  normalizeVoiceRecordMode,
+} from "../lib/voiceRecorder";
 import { appActions, useAppStore } from "../store/useAppStore";
 import { Md3eLoader } from "./Md3eLoader";
 import { ModelPicker } from "./ModelPicker";
@@ -178,7 +186,8 @@ export const Composer: React.FC<ComposerProps> = ({
   disabled = false,
 }) => {
   const mobile = useIsMobile();
-  const { threads, eventsByThread, newThreadCwd, draftEnvironment, localEnvironment, composerSeed } = useAppStore();
+  const { threads, eventsByThread, newThreadCwd, draftEnvironment, localEnvironment, composerSeed, settings } =
+    useAppStore();
   const targetEnvId = environmentId || draftEnvironment || localEnvironment?.id;
   const { resetAt: quotaResetAt, active: quotaStandbyActive, defaultEnabled: defaultAutoResume } =
     useQuotaStandby(draftId, schedule ? undefined : providerInstanceId, targetEnvId);
@@ -228,14 +237,31 @@ export const Composer: React.FC<ComposerProps> = ({
   const lastDomTextRef = useRef<string | null>(null);
 
   // Voice input state (records audio and transcribes on target computer's daemon via Gemini REST)
+  const voiceMode = normalizeVoiceRecordMode(settings.voiceRecordMode);
+  const voiceSegmentSeconds = clampVoiceSegmentSeconds(settings.voiceSegmentSeconds);
   const [voiceState, setVoiceState] = useState<"idle" | "recording" | "transcribing" | "failed">("idle");
   const [voiceSeconds, setVoiceSeconds] = useState(0);
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const recordingRef = useRef<{ audio: Blob; environmentId?: string } | null>(null);
-  const requestRef = useRef<AbortController | null>(null);
+  const [voiceLimitSeconds, setVoiceLimitSeconds] = useState<number | null>(null);
+  const [voiceQueueBusy, setVoiceQueueBusy] = useState(false);
+  const recorderRef = useRef<VoiceRecorderController | null>(null);
+  const queueRef = useRef<VoiceTranscriptionQueue<Blob> | null>(null);
+  const voiceRecordingActiveRef = useRef(false);
   const voiceCancelledRef = useRef(false);
   const requestingMic = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      voiceCancelledRef.current = true;
+      voiceRecordingActiveRef.current = false;
+      recorderRef.current?.cancel();
+      recorderRef.current = null;
+      queueRef.current?.cancel();
+      queueRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (voiceState !== "recording") {
@@ -246,69 +272,68 @@ export const Composer: React.FC<ComposerProps> = ({
     return () => window.clearInterval(timer);
   }, [voiceState]);
 
-  useEffect(() => {
-    return () => {
-      voiceCancelledRef.current = true;
-      requestRef.current?.abort();
-      recordingRef.current = null;
-      try {
-        recorderRef.current?.stop();
-      } catch {
-        // ignore
+  const readBlobBase64 = (blob: Blob, signal: AbortSignal): Promise<string> =>
+    new Promise((resolve, reject) => {
+      if (signal.aborted) {
+        reject(new DOMException("Aborted", "AbortError"));
+        return;
       }
-      streamRef.current?.getTracks().forEach((t) => t.stop());
-    };
-  }, []);
+      const reader = new FileReader();
+      const onAbort = () => {
+        try {
+          reader.abort();
+        } catch {
+          // ignore
+        }
+        reject(new DOMException("Aborted", "AbortError"));
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      reader.onload = () => {
+        signal.removeEventListener("abort", onAbort);
+        const raw = String(reader.result ?? "");
+        resolve(raw.slice(raw.indexOf(",") + 1));
+      };
+      reader.onerror = () => {
+        signal.removeEventListener("abort", onAbort);
+        reject(new Error("讀取音訊失敗"));
+      };
+      reader.readAsDataURL(blob);
+    });
 
-  const stopRecording = (cancel = false) => {
-    voiceCancelledRef.current = cancel;
-    const rec = recorderRef.current;
-    if (rec && rec.state !== "inactive") {
-      rec.stop();
-    } else {
-      streamRef.current?.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
+  const cancelVoiceSession = () => {
+    voiceCancelledRef.current = true;
+    voiceRecordingActiveRef.current = false;
+    recorderRef.current?.cancel();
+    recorderRef.current = null;
+    queueRef.current?.cancel();
+    queueRef.current = null;
+    if (mountedRef.current) {
+      setVoiceQueueBusy(false);
+      setVoiceLimitSeconds(null);
       setVoiceState("idle");
     }
   };
 
-  const transcribeRecording = async () => {
-    const recording = recordingRef.current;
-    if (!recording || requestRef.current) return;
-    const request = new AbortController();
-    requestRef.current = request;
-    setVoiceState("transcribing");
-    try {
-      const { audio, environmentId } = recording;
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(new Error("讀取音訊失敗"));
-        reader.readAsDataURL(audio);
-      });
-      if (request.signal.aborted) return;
-      const transcript = await appActions.transcribeVoice(
-        dataUrl.slice(dataUrl.indexOf(",") + 1), audio.type, environmentId, request.signal,
-      );
-      if (request.signal.aborted) return;
-      if (!transcript.trim()) throw new Error("未辨識到語音內容");
-      recordingRef.current = null;
-      setText(prev => !prev.trimEnd() ? transcript : prev + (/\s$/.test(prev) ? "" : " ") + transcript);
-      setVoiceState("idle");
-      window.requestAnimationFrame(() => {
-        const el = editorRef.current;
-        if (el) {
-          el.focus();
-          setCaretAtEnd(el);
-        }
-      });
-    } catch (err) {
-      if (request.signal.aborted) return;
-      setVoiceState("failed");
-      appActions.toast(err instanceof Error ? err.message : "語音轉寫失敗", "error");
-    } finally {
-      requestRef.current = null;
+  const stopRecording = (cancel = false) => {
+    if (cancel) {
+      cancelVoiceSession();
+      return;
     }
+    const rec = recorderRef.current;
+    if (rec) {
+      rec.stop();
+    } else {
+      voiceRecordingActiveRef.current = false;
+      setVoiceLimitSeconds(null);
+      setVoiceState("idle");
+    }
+  };
+
+  const retryVoiceQueue = () => {
+    const queue = queueRef.current;
+    if (!queue) return;
+    setVoiceState("transcribing");
+    queue.retry();
   };
 
   const startRecording = async () => {
@@ -319,42 +344,140 @@ export const Composer: React.FC<ComposerProps> = ({
     }
     requestingMic.current = true;
     voiceCancelledRef.current = false;
+    const sessionMode = voiceMode;
+    const sessionSeconds = voiceSegmentSeconds;
+    const sessionEnvId = targetEnvId;
+
+    let stream: MediaStream | null = null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (voiceCancelledRef.current) {
-        stream.getTracks().forEach(track => track.stop());
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (voiceCancelledRef.current || !mountedRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
         return;
       }
-      streamRef.current = stream;
-      const preferredTypes = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"];
-      const chosenType = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t));
-      const recorder = chosenType ? new MediaRecorder(stream, { mimeType: chosenType }) : new MediaRecorder(stream);
-      recorderRef.current = recorder;
-      const chunks: Blob[] = [];
-      recorder.ondataavailable = (ev) => {
-        if (ev.data?.size) chunks.push(ev.data);
-      };
-      recorder.onstop = () => {
-        stream.getTracks().forEach((t) => t.stop());
-        streamRef.current = null;
-        recorderRef.current = null;
-        if (voiceCancelledRef.current || !chunks.length) {
-          if (!voiceCancelledRef.current) appActions.toast("未錄到音訊，請重新錄音", "error");
-          setVoiceState("idle");
-          return;
-        }
-        const type = recorder.mimeType || chosenType || "audio/webm";
-        recordingRef.current = { audio: new Blob(chunks, { type }), environmentId: targetEnvId };
-        void transcribeRecording();
-      };
 
-      recorder.start();
+      const queue = new VoiceTranscriptionQueue<Blob>({
+        allowEmpty: sessionMode === "chunked",
+        transcribe: async (segment, signal) => {
+          const base64 = await readBlobBase64(segment.audio, signal);
+          if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+          return appActions.transcribeVoice(
+            base64,
+            segment.mimeType || segment.audio.type || "audio/webm",
+            sessionEnvId,
+            signal,
+            sessionMode === "chunked",
+          );
+        },
+        onTranscript: (transcript) => {
+          if (!mountedRef.current || voiceCancelledRef.current) return;
+          setText((prev) => appendTranscriptText(prev, transcript));
+        },
+        onStateChange: (snap) => {
+          if (!mountedRef.current || voiceCancelledRef.current) return;
+          setVoiceQueueBusy(snap.processing || snap.pendingCount > 0);
+          if (!voiceRecordingActiveRef.current) {
+            if (snap.failed) setVoiceState("failed");
+            else if (snap.processing || snap.pendingCount > 0) setVoiceState("transcribing");
+          }
+        },
+        onError: (err, segment) => {
+          if (!mountedRef.current || voiceCancelledRef.current) return;
+          const prefix = sessionMode === "chunked" ? `第 ${segment.index + 1} 段` : "";
+          const suffix = voiceRecordingActiveRef.current ? "（停止錄音後可重試）" : "";
+          appActions.toast(`${prefix}${err.message || "語音轉寫失敗"}${suffix}`, "error");
+          if (!voiceRecordingActiveRef.current) {
+            setVoiceState("failed");
+          }
+        },
+        onComplete: ({ transcribedCount, emptyCount }) => {
+          if (!mountedRef.current || voiceCancelledRef.current) return;
+          queueRef.current = null;
+          setVoiceQueueBusy(false);
+          setVoiceLimitSeconds(null);
+          setVoiceState("idle");
+          if (transcribedCount === 0 && emptyCount > 0) {
+            appActions.toast("未辨識到語音內容", "error");
+            return;
+          }
+          if (transcribedCount > 0) {
+            window.requestAnimationFrame(() => {
+              const el = editorRef.current;
+              if (el) {
+                el.focus();
+                setCaretAtEnd(el);
+              }
+            });
+          }
+        },
+      });
+      queueRef.current = queue;
+
+      const controller = new VoiceRecorderController({
+        mode: sessionMode,
+        segmentSeconds: sessionSeconds,
+        stream,
+        onSegment: (segment) => {
+          if (voiceCancelledRef.current) return;
+          queue.enqueue(segment);
+        },
+        onLimitReached: () => {
+          if (!mountedRef.current || voiceCancelledRef.current) return;
+          appActions.toast(`已達 ${sessionSeconds} 秒錄音上限，自動停止並轉錄`, "info");
+        },
+        onStopped: ({ cancelled, emittedSegments }) => {
+          recorderRef.current = null;
+          voiceRecordingActiveRef.current = false;
+          if (cancelled || !mountedRef.current) return;
+          setVoiceLimitSeconds(null);
+          if (emittedSegments === 0) {
+            queue.cancel();
+            queueRef.current = null;
+            setVoiceQueueBusy(false);
+            setVoiceState("idle");
+            appActions.toast("未錄到音訊，請重新錄音", "error");
+            return;
+          }
+          const snap = queue.getSnapshot();
+          if (snap.failed) setVoiceState("failed");
+          else if (snap.processing || snap.pendingCount > 0) setVoiceState("transcribing");
+          queue.markRecordingFinished();
+        },
+        onError: (err) => {
+          recorderRef.current = null;
+          voiceRecordingActiveRef.current = false;
+          if (!mountedRef.current || voiceCancelledRef.current) return;
+          appActions.toast(err.message || "麥克風錄音發生錯誤", "error");
+          const snap = queue.getSnapshot();
+          if (snap.failed) {
+            setVoiceState("failed");
+          } else if (snap.processing || snap.pendingCount > 0) {
+            setVoiceState("transcribing");
+            queue.markRecordingFinished();
+          } else {
+            queue.cancel();
+            queueRef.current = null;
+            setVoiceQueueBusy(false);
+            setVoiceLimitSeconds(null);
+            setVoiceState("idle");
+          }
+        },
+      });
+
+      recorderRef.current = controller;
+      voiceRecordingActiveRef.current = true;
+      setVoiceLimitSeconds(sessionMode === "limit" ? sessionSeconds : null);
+      controller.start();
       setVoiceState("recording");
     } catch (err) {
-      streamRef.current?.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
+      stream?.getTracks().forEach((t) => t.stop());
       recorderRef.current = null;
-      if (voiceCancelledRef.current) return;
+      queueRef.current?.cancel();
+      queueRef.current = null;
+      voiceRecordingActiveRef.current = false;
+      setVoiceQueueBusy(false);
+      setVoiceLimitSeconds(null);
+      if (voiceCancelledRef.current || !mountedRef.current) return;
       appActions.toast(
         err instanceof Error && err.name === "NotAllowedError"
           ? "未授與麥克風權限"
@@ -1017,10 +1140,7 @@ export const Composer: React.FC<ComposerProps> = ({
                       className="voice-cancel-btn"
                       title="捨棄錄音"
                       aria-label="捨棄錄音"
-                      onClick={() => {
-                        recordingRef.current = null;
-                        setVoiceState("idle");
-                      }}
+                      onClick={() => cancelVoiceSession()}
                     >
                       <X size={13} />
                     </button>
@@ -1030,7 +1150,7 @@ export const Composer: React.FC<ComposerProps> = ({
                       disabled={disabled}
                       title="使用原錄音重試轉寫"
                       aria-label="重試語音轉寫"
-                      onClick={() => void transcribeRecording()}
+                      onClick={() => retryVoiceQueue()}
                     >
                       <RotateCw size={14} />重試
                     </button>
@@ -1055,8 +1175,11 @@ export const Composer: React.FC<ComposerProps> = ({
                     >
                       <span className="voice-rec-dot" aria-hidden="true" />
                       <span className={mobile ? "sr-only" : "voice-rec-time"}>
-                        {Math.floor(voiceSeconds / 60)}:{String(voiceSeconds % 60).padStart(2, "0")}
+                        {voiceLimitSeconds !== null
+                          ? `${formatVoiceDuration(Math.min(voiceSeconds, voiceLimitSeconds))} / ${formatVoiceDuration(voiceLimitSeconds)}`
+                          : formatVoiceDuration(voiceSeconds)}
                       </span>
+                      {voiceQueueBusy && <Md3eLoader size={12} />}
                     </button>
                   </div>
                 ) : (

@@ -693,6 +693,12 @@ impl DaemonStore {
                 "voicePrompt",
                 "請將這段語音精準轉錄為繁體中文（保留原本的英文專有名詞、技術術語、程式碼與路徑）。去除明顯贅字與口吃，直接輸出整理後的純文字，不要加任何說明或引號。",
             ),
+            voice_record_mode: match get_str("voiceRecordMode", "unlimited").as_str() {
+                "chunked" => "chunked".to_string(),
+                "limit" => "limit".to_string(),
+                _ => "unlimited".to_string(),
+            },
+            voice_segment_seconds: get_u64("voiceSegmentSeconds", 60).clamp(5, 600),
             has_voice_api_key: !self.get_voice_api_key().is_empty(),
             tunnel_enabled: get_bool("tunnelEnabled", false),
             tunnel_hostname: get_str("tunnelHostname", ""),
@@ -753,6 +759,24 @@ impl DaemonStore {
                 current.insert(
                     "autoCleanWorktreeDays".to_string(),
                     Value::Number(next_days.into()),
+                );
+            }
+
+            if let Some(mode) = obj.get("voiceRecordMode").and_then(|v| v.as_str()) {
+                let normalized = match mode {
+                    "chunked" => "chunked",
+                    "limit" => "limit",
+                    _ => "unlimited",
+                };
+                current.insert(
+                    "voiceRecordMode".to_string(),
+                    Value::String(normalized.to_string()),
+                );
+            }
+            if let Some(secs) = obj.get("voiceSegmentSeconds").and_then(|v| v.as_u64()) {
+                current.insert(
+                    "voiceSegmentSeconds".to_string(),
+                    Value::Number(secs.clamp(5, 600).into()),
                 );
             }
 

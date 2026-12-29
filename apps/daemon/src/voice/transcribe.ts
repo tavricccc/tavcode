@@ -80,6 +80,7 @@ export async function transcribeAudioWithGemini(params: {
   prompt: string;
   audioBase64: string;
   mimeType: string;
+  allowEmpty?: boolean;
 }): Promise<string> {
   const apiKey = params.apiKey.trim();
   const url = buildGeminiGenerateContentUrl(params.baseUrl, params.model);
@@ -140,7 +141,7 @@ export async function transcribeAudioWithGemini(params: {
   }
 
   const transcript = extractGeminiTranscriptText(json);
-  if (!transcript) {
+  if (!transcript && !params.allowEmpty) {
     throw new Error("未辨識到語音內容");
   }
   return transcript;

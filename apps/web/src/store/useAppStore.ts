@@ -163,6 +163,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   voiceThinkingLevel: "off",
   voicePrompt:
     "請將這段語音精準轉錄為繁體中文（保留原本的英文專有名詞、技術術語、程式碼與路徑）。去除明顯贅字與口吃，直接輸出整理後的純文字，不要加任何說明或引號。",
+  voiceRecordMode: "unlimited",
+  voiceSegmentSeconds: 60,
   hasVoiceApiKey: false,
   tunnelEnabled: false,
   tunnelHostname: "",
@@ -2042,10 +2044,16 @@ export const appActions = {
     }
   },
 
-  async transcribeVoice(audioBase64: string, mimeType: string, environmentId: string | undefined, signal: AbortSignal) {
+  async transcribeVoice(
+    audioBase64: string,
+    mimeType: string,
+    environmentId: string | undefined,
+    signal: AbortSignal,
+    allowEmpty?: boolean,
+  ) {
     const baseUrl = getPeerBaseUrl(environmentId);
     if (baseUrl === "offline://device") throw new Error("該對話所屬電腦目前離線，無法進行語音轉寫");
-    const res = await api.transcribeVoice({ audioBase64, mimeType }, baseUrl, signal);
+    const res = await api.transcribeVoice({ audioBase64, mimeType, allowEmpty }, baseUrl, signal);
     return res.text;
   },
 
