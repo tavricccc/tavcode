@@ -291,6 +291,7 @@ pub struct TavcodeApp {
     pub toasts: Vec<ToastMessage>,
     pub boot_started_at: Instant,
     pub first_interactive_ms: Option<f64>,
+    pub bench_frame_scheduled: bool,
 
     // Inputs & scroll handles
     pub search_input: Entity<TextInput>,
@@ -532,6 +533,7 @@ impl TavcodeApp {
             toasts: Vec::new(),
             boot_started_at,
             first_interactive_ms: None,
+            bench_frame_scheduled: false,
             search_input,
             composer_input,
             peer_url_input,
@@ -907,17 +909,6 @@ impl TavcodeApp {
                     {
                         let id = first.id.clone();
                         self.select_thread(id, cx);
-                    }
-                }
-
-                if self.first_interactive_ms.is_none() {
-                    let ms = self.boot_started_at.elapsed().as_secs_f64() * 1000.0;
-                    self.first_interactive_ms = Some(ms);
-                    if let Ok(path) = std::env::var("TAVCODE_BENCH_OUT") {
-                        let _ = std::fs::write(
-                            path,
-                            format!("{{\"interactive_ms\":{ms:.2},\"threads\":{}}}\n", self.threads.len()),
-                        );
                     }
                 }
             }
@@ -2454,6 +2445,25 @@ impl TavcodeApp {
 
 impl Render for TavcodeApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Record first-interactive ONLY after threads are actually rendered and presented on GPU
+        if !self.bench_frame_scheduled && !self.threads.is_empty() {
+            self.bench_frame_scheduled = true;
+            let boot = self.boot_started_at;
+            let n_threads = self.threads.len();
+            let entity = cx.entity().clone();
+            window.on_next_frame(move |_window, cx| {
+                let ms = boot.elapsed().as_secs_f64() * 1000.0;
+                entity.update(cx, |this, _| {
+                    this.first_interactive_ms = Some(ms);
+                });
+                if let Ok(path) = std::env::var("TAVCODE_BENCH_OUT") {
+                    let _ = std::fs::write(
+                        path,
+                        format!("{{\"interactive_ms\":{ms:.2},\"threads\":{n_threads}}}\n"),
+                    );
+                }
+            });
+        }
         let t = self.theme.clone();
         let with_side = self.sidebar_open;
 
