@@ -390,6 +390,20 @@ async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate()
         .unwrap();
     assert_eq!(still_stopped["status"], "stopped");
 
+    // A follow-up delegated by the child must be a sibling. Keep the root
+    // stopped so its automatic completion notification cannot launch a turn.
+    let child = evs_mcp.iter().find(|e| e["kind"] == "subagent_completed").unwrap();
+    let child_id = child["payload"]["childThreadId"].as_str().unwrap();
+    client.post(format!("{}/api/threads/{child_id}/messages", daemon.url))
+        .json(&json!({ "content": "delegate_via_mcp" }))
+        .send().await.unwrap().error_for_status().unwrap();
+    let child_after = wait_thread_status(&client, &daemon.url, child_id, &["idle"]).await;
+    assert_eq!(child_after["totalSubagents"], 0);
+    let root_after: Value = client.get(format!("{}/api/threads/{thread_id}", daemon.url))
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(root_after["totalSubagents"], 2);
+    assert_eq!(root_after["status"], "stopped");
+
     daemon.close().await;
 }
 
