@@ -3,8 +3,11 @@ pub mod composer;
 pub mod context_card;
 pub mod drawer;
 pub mod header;
+pub mod loader_shapes;
 pub mod messages;
 pub mod modals;
+pub mod panes;
+pub mod parts;
 pub mod quick_look;
 pub mod sidebar;
 
@@ -13,20 +16,20 @@ use crate::daemon::{DaemonConfig, ensure_daemon_started, stop_local_daemon, writ
 use crate::file_ref::{ParsedFileRef, PreviewCapabilities, RefKind, resolve_within_workspace};
 use crate::protocol::*;
 use crate::system::{
-    TrayAction, TrayController, WindowState, desktop_data_dir, get_auto_start,
-    open_local_file_with_os, open_local_folder_in_explorer, open_web_url, pick_attachment_files,
-    pick_directory, reveal_local_file_in_explorer, save_remote_download, save_window_state,
-    set_auto_start,
+    TrayAction, TrayController, WindowState, desktop_data_dir, get_auto_start, hide_window,
+    open_local_file_with_os, open_local_folder_in_explorer, open_local_in_editor, open_web_url,
+    pick_attachment_files, pick_directory, reveal_local_file_in_explorer, save_remote_download,
+    save_window_state, set_auto_start, show_window,
 };
 use crate::text_input::{TextInput, TextInputEvent};
-use crate::theme::{FONT_SANS, ThemeTokens};
+use crate::theme::{ThemeTokens, font_sans};
 use crate::timeline::{TimelineBlock, build_timeline_blocks, merge_thread_event};
 use crate::voice::{NativeVoiceRecorder, VoiceState, encode_base64};
 use crate::ws::{WsCommand, WsConnectionState, WsEvent, spawn_daemon_socket};
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, KeyBinding, MouseButton, MouseMoveEvent,
-    MouseUpEvent, Render, ScrollHandle, SharedString, UniformListScrollHandle, Window, actions,
-    div, point, prelude::*, px,
+    App, Context, Entity, FocusHandle, Focusable, FontWeight, KeyBinding, MouseButton,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollHandle, SharedString,
+    UniformListScrollHandle, Window, actions, div, point, prelude::*, px, rgba,
 };
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
@@ -43,6 +46,11 @@ actions!(
         ToggleSidebar,
         ToggleContextCard,
         ToggleDrawer,
+        ToggleFind,
+        SplitPane,
+        ClosePane,
+        FocusPrevPane,
+        FocusNextPane,
         DrawerFiles,
         DrawerDiff,
         DrawerSubagents,
@@ -55,7 +63,23 @@ pub fn register_app_keybindings(cx: &mut App) {
         KeyBinding::new("ctrl-,", OpenSettings, None),
         KeyBinding::new("escape", CloseOverlay, None),
         KeyBinding::new("ctrl-b", ToggleSidebar, None),
+        KeyBinding::new("ctrl-f", ToggleFind, None),
+        KeyBinding::new("ctrl-\\", SplitPane, None),
+        KeyBinding::new("ctrl-shift-\\", ClosePane, None),
+        KeyBinding::new("ctrl-alt-left", FocusPrevPane, None),
+        KeyBinding::new("ctrl-alt-right", FocusNextPane, None),
     ]);
+}
+
+#[derive(Debug, Clone)]
+pub struct FindState {
+    pub thread_id: String,
+    pub query: String,
+    pub match_index: usize,
+}
+
+pub fn composer_key(target: Option<&str>) -> String {
+    target.unwrap_or("new").to_string()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,6 +162,10 @@ pub struct ToastMessage {
 }
 
 pub enum UiSignal {
+    Tray(TrayAction),
+    DaemonStopped(Result<(), String>),
+    /// Drops expired toasts and refreshes relative times.
+    Tick,
     BootstrapLoaded(Box<BootstrapSnapshot>),
     BootstrapError(String),
     WsEvent(WsEvent),
@@ -171,7 +199,9 @@ pub enum UiSignal {
     },
     ThreadCreated(Box<Thread>),
     ThreadUpdated(Box<Thread>),
+    ThreadDeleted(String),
     MessageSent {
+        target_key: String,
         sent_text: String,
         sent_attachment_ids: Vec<u64>,
     },
@@ -182,7 +212,10 @@ pub enum UiSignal {
     MaintenanceStatsLoaded(MaintenanceStats),
     InstanceUpdated(Box<ProviderInstance>),
     UsageRefreshed(Vec<ProviderUsageSnapshot>),
-    AttachmentsUploaded(Vec<AttachmentInput>),
+    AttachmentsUploaded {
+        target_key: String,
+        files: Vec<AttachmentInput>,
+    },
     PairCodeGenerated(PairingBundle),
     PeerLinked(Box<EnvironmentPeer>),
     PeerRemoved(String),
@@ -201,7 +234,10 @@ pub enum UiSignal {
     RuntimeUpdated(AcpRuntimeInfo),
     ThemesLoaded(Vec<(String, ThemeJsonV1)>),
     UpdateChecked(UpdateState),
-    VoiceTranscribed(String),
+    VoiceTranscribed {
+        target_key: String,
+        text: String,
+    },
     VoiceFailed(String),
     Toast {
         text: String,
@@ -217,6 +253,7 @@ pub struct TavcodeApp {
     pub peer_ws_txs: HashMap<String, mpsc::UnboundedSender<WsCommand>>,
     pub ui_tx: mpsc::UnboundedSender<UiSignal>,
     pub tray: Option<TrayController>,
+    pub window: gpui::AnyWindowHandle,
 
     pub focus_handle: FocusHandle,
     pub theme: ThemeTokens,
@@ -233,6 +270,7 @@ pub struct TavcodeApp {
     pub settings: AppSettings,
     pub instances: Vec<ProviderInstance>,
     pub runtimes: Vec<AcpRuntimeInfo>,
+    pub projects: Vec<Project>,
     pub threads: Vec<Thread>,
     pub usage: Vec<ProviderUsageSnapshot>,
     pub processes: Vec<TrackedProcess>,
@@ -244,22 +282,37 @@ pub struct TavcodeApp {
 
     // Navigation & layout state
     pub active_thread_id: Option<String>,
+    pub layout: panes::PaneLayout,
+    pub first_pane: usize,
+    pub pane_drop: Option<(panes::PaneId, bool)>,
+    pub resizing_pane: Option<usize>,
     pub sidebar_open: bool,
     pub sidebar_width: f32,
     pub context_card_open: bool,
+    pub floating_card: Option<String>,
     pub subagents_expanded: bool,
+    pub context_limits_open: bool,
     pub drawer_open: bool,
     pub drawer_tab: SurfaceTab,
     pub drawer_width: f32,
     pub active_modal: ActiveModal,
     pub model_picker_open: bool,
+    pub model_picker_target: Option<String>,
+    pub model_picker_rail: Option<String>,
+    pub favorite_models: HashSet<String>,
     pub filter_open: bool,
+    pub project_menu_open: bool,
+    pub row_menu: Option<(Point<Pixels>, String)>,
+    pub confirm_delete: Option<(String, String)>,
+    pub find: Option<FindState>,
     pub quick_look: Option<QuickLookState>,
     pub next_quick_look_req_id: u64,
 
     // Filter state
     pub filter_query: String,
+    pub filter_env: Option<String>,
     pub search_seq: u64,
+    pub search_loading: bool,
     pub search_matches: HashMap<String, ThreadSearchMatch>,
     pub filter_status: String,
     pub filter_include_subagents: bool,
@@ -285,6 +338,7 @@ pub struct TavcodeApp {
     pub update_state: UpdateState,
 
     // New thread / composer state
+    pub draft_env_id: Option<String>,
     pub new_thread_cwd: String,
     pub new_thread_worktree: bool,
     pub selected_provider_instance_id: Option<String>,
@@ -294,12 +348,16 @@ pub struct TavcodeApp {
     /// `"steer"` (即時引導) or `"queue"` (排隊) when sending while a thread is running.
     pub send_mode: String,
     pub next_attachment_id: u64,
-    pub pending_attachments: Vec<(u64, AttachmentInput)>,
+    pub pending_attachments_by_key: HashMap<String, Vec<(u64, AttachmentInput)>>,
+    pub autocomplete_index: usize,
+    pub autocomplete_dismissed: bool,
     pub maintenance_stats: Option<MaintenanceStats>,
     pub active_pair_bundle: Option<PairingBundle>,
     pub voice_state: VoiceState,
+    pub voice_target_key: Option<String>,
     pub voice_recorder: Option<NativeVoiceRecorder>,
     pub last_voice_wav: Option<Arc<Vec<u8>>>,
+    pub quitting: bool,
 
     // Connection & diagnostics
     pub ws_state: WsConnectionState,
@@ -314,7 +372,10 @@ pub struct TavcodeApp {
 
     // Inputs & scroll handles
     pub search_input: Entity<TextInput>,
+    pub find_input: Entity<TextInput>,
+    pub model_search_input: Entity<TextInput>,
     pub composer_input: Entity<TextInput>,
+    pub composer_inputs: HashMap<String, Entity<TextInput>>,
     pub peer_url_input: Entity<TextInput>,
     pub peer_code_input: Entity<TextInput>,
     pub secret_input: Entity<TextInput>,
@@ -330,6 +391,22 @@ pub struct TavcodeApp {
     pub ql_scroll: ScrollHandle,
 }
 
+const TOAST_LIFETIME: Duration = Duration::from_secs(4);
+
+fn remember_window(window: &Window) {
+    let bounds = window.window_bounds().get_bounds();
+    save_window_state(
+        &desktop_data_dir(),
+        &WindowState {
+            x: Some(f32::from(bounds.origin.x)),
+            y: Some(f32::from(bounds.origin.y)),
+            width: f32::from(bounds.size.width),
+            height: f32::from(bounds.size.height),
+            is_maximized: window.is_maximized(),
+        },
+    );
+}
+
 impl Focusable for TavcodeApp {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -343,7 +420,7 @@ impl TavcodeApp {
         rt: Arc<tokio::runtime::Runtime>,
         daemon_cfg: DaemonConfig,
         api: ApiClient,
-        tray: Option<TrayController>,
+        with_tray: bool,
         boot_started_at: Instant,
         t_rt_ms: f64,
         mut prefetched_bootstrap: Option<tokio::sync::oneshot::Receiver<Result<BootstrapSnapshot, String>>>,
@@ -352,6 +429,8 @@ impl TavcodeApp {
         let (ui_tx, mut ui_rx) = mpsc::unbounded_channel::<UiSignal>();
 
         let search_input = cx.new(|cx| TextInput::new(cx, "搜尋標題或內容", false));
+        let find_input = cx.new(|cx| TextInput::new(cx, "在對話中搜尋…", false));
+        let model_search_input = cx.new(|cx| TextInput::new(cx, "搜尋模型", false));
         let composer_input =
             cx.new(|cx| TextInput::new(cx, "輸入訊息，/ 開啟指令，@ 引用對話", true));
         let peer_url_input = cx.new(|cx| TextInput::new(cx, "https://your-peer.example 或 http://192.168.1.10:4380", false));
@@ -366,13 +445,6 @@ impl TavcodeApp {
         let tunnel_hostname_input = cx.new(|cx| TextInput::new(cx, "例如 tavcode.example.com", false));
         let tunnel_token_input = cx.new(|cx| TextInput::new(cx, "輸入新的 Cloudflare Tunnel Token（留空不變更）", false));
 
-        cx.subscribe(&composer_input, |_this, _, ev: &TextInputEvent, cx| {
-            if let TextInputEvent::Changed(_) = ev {
-                cx.notify();
-            }
-        })
-        .detach();
-
         cx.subscribe(&search_input, |this, _, ev: &TextInputEvent, cx| {
             if let TextInputEvent::Changed(q) = ev {
                 this.filter_query = q.clone();
@@ -382,15 +454,32 @@ impl TavcodeApp {
         })
         .detach();
 
-        cx.subscribe(&composer_input, |this, _, ev: &TextInputEvent, cx| {
-            if let TextInputEvent::Submitted(text) = ev {
-                let trimmed = text.trim().to_string();
-                if !trimmed.is_empty() {
-                    this.send_composer_message(trimmed, cx);
+        cx.subscribe(&find_input, |this, _, ev: &TextInputEvent, cx| {
+            match ev {
+                TextInputEvent::Changed(q) => {
+                    if let Some(f) = &mut this.find {
+                        f.query = q.clone();
+                        f.match_index = 0;
+                    }
+                    cx.notify();
                 }
+                TextInputEvent::Submitted(_) => {
+                    this.step_find_match(1);
+                    cx.notify();
+                }
+                _ => {}
             }
         })
         .detach();
+
+        cx.subscribe(&model_search_input, |_this, _, ev: &TextInputEvent, cx| {
+            if let TextInputEvent::Changed(_) = ev {
+                cx.notify();
+            }
+        })
+        .detach();
+
+        Self::wire_composer_input(&composer_input, None, cx);
 
         // Spawn daemon WebSocket on Tokio
         let rt_handle = rt.handle().clone();
@@ -457,44 +546,40 @@ impl TavcodeApp {
             });
         }
 
-        // Pump UI signals & tray events cleanly on GPUI foreground loop (2ms ramp during first 400ms for low-latency boot)
-        let loop_boot = boot_started_at;
-        cx.spawn(async move |this, cx| {
+        let tray_tx = ui_tx.clone();
+        let tray = with_tray
+            .then(|| TrayController::new(&daemon_cfg.base_url, move |action| {
+                let _ = tray_tx.send(UiSignal::Tray(action));
+            }))
+            .and_then(|tray| tray.inspect_err(|e| eprintln!("tray unavailable: {e}")).ok());
+
+        let tick_tx = ui_tx.downgrade();
+        rt.spawn(async move {
             loop {
-                let delay = if loop_boot.elapsed() < Duration::from_millis(400) {
-                    Duration::from_millis(2)
-                } else {
-                    Duration::from_millis(16)
-                };
-                cx.background_executor().timer(delay).await;
-                let mut batch = Vec::new();
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                let Some(tx) = tick_tx.upgrade() else { break };
+                let _ = tx.send(UiSignal::Tick);
+            }
+        });
+
+        // Apply UI signals as they arrive. Streams send many small events, so each pass takes
+        // everything queued and then leaves a frame's worth of time for more to collect.
+        cx.spawn(async move |this, cx| {
+            while let Some(first) = ui_rx.recv().await {
+                let mut batch = vec![first];
                 while let Ok(sig) = ui_rx.try_recv() {
                     batch.push(sig);
                 }
-                let stop = this
-                    .update(cx, |app, cx| {
-                        let mut changed = false;
-                        for sig in batch {
-                            app.handle_signal(sig, cx);
-                            changed = true;
-                        }
-                        if app.poll_tray(cx) {
-                            changed = true;
-                        }
-                        // Prune expired toasts (> 4s)
-                        let before = app.toasts.len();
-                        app.toasts.retain(|t| t.created.elapsed() < Duration::from_secs(4));
-                        if app.toasts.len() != before {
-                            changed = true;
-                        }
-                        if changed {
-                            cx.notify();
-                        }
-                    })
-                    .is_err();
-                if stop {
+                let applied = this.update(cx, |app, cx| {
+                    for sig in batch {
+                        app.handle_signal(sig, cx);
+                    }
+                    cx.notify();
+                });
+                if applied.is_err() {
                     break;
                 }
+                cx.background_executor().timer(Duration::from_millis(8)).await;
             }
         })
         .detach();
@@ -520,6 +605,7 @@ impl TavcodeApp {
             peer_ws_txs: HashMap::new(),
             ui_tx,
             tray,
+            window: window.window_handle(),
             focus_handle: cx.focus_handle(),
             theme,
             dark_mode: false,
@@ -530,6 +616,7 @@ impl TavcodeApp {
             settings: AppSettings::default(),
             instances: Vec::new(),
             runtimes: Vec::new(),
+            projects: Vec::new(),
             threads: Vec::new(),
             usage: Vec::new(),
             processes: Vec::new(),
@@ -537,20 +624,35 @@ impl TavcodeApp {
             blocks_cache: HashMap::new(),
             expanded_work_ids: HashSet::new(),
             active_thread_id: None,
+            layout: panes::PaneLayout::default(),
+            first_pane: 0,
+            pane_drop: None,
+            resizing_pane: None,
             sidebar_open: true,
             sidebar_width: 281.0,
             context_card_open: true,
+            floating_card: None,
             subagents_expanded: true,
+            context_limits_open: true,
             drawer_open: false,
             drawer_tab: SurfaceTab::Diff,
             drawer_width: 420.0,
             active_modal: initial_modal,
             model_picker_open: false,
+            model_picker_target: None,
+            model_picker_rail: None,
+            favorite_models: HashSet::new(),
             filter_open: false,
+            project_menu_open: false,
+            row_menu: None,
+            confirm_delete: None,
+            find: None,
             quick_look: None,
             next_quick_look_req_id: 1,
             filter_query: String::new(),
+            filter_env: None,
             search_seq: 0,
+            search_loading: false,
             search_matches: HashMap::new(),
             filter_status: "all".to_string(),
             filter_include_subagents: false,
@@ -577,6 +679,7 @@ impl TavcodeApp {
                 percent: None,
                 message: None,
             },
+            draft_env_id: None,
             new_thread_cwd: cwd,
             new_thread_worktree: false,
             selected_provider_instance_id: None,
@@ -585,12 +688,16 @@ impl TavcodeApp {
             selected_runtime_mode: RuntimeMode::AutoAcceptEdits,
             send_mode: "steer".to_string(),
             next_attachment_id: 1,
-            pending_attachments: Vec::new(),
+            pending_attachments_by_key: HashMap::new(),
+            autocomplete_index: 0,
+            autocomplete_dismissed: false,
             maintenance_stats: None,
             active_pair_bundle: None,
             voice_state: VoiceState::Idle,
+            voice_target_key: None,
             voice_recorder: None,
             last_voice_wav: None,
+            quitting: false,
             ws_state: WsConnectionState::Connecting,
             daemon_error: None,
             toasts: Vec::new(),
@@ -601,7 +708,10 @@ impl TavcodeApp {
             first_interactive_ms: None,
             bench_frame_scheduled: false,
             search_input,
+            find_input,
+            model_search_input,
             composer_input,
+            composer_inputs: HashMap::new(),
             peer_url_input,
             peer_code_input,
             secret_input,
@@ -617,21 +727,18 @@ impl TavcodeApp {
             ql_scroll: ScrollHandle::new(),
         };
 
-        // Persist window bounds on close
-        let data_dir = desktop_data_dir();
-        window.on_window_should_close(cx, move |window, _cx| {
-            let bounds = window.bounds();
-            save_window_state(
-                &data_dir,
-                &WindowState {
-                    x: Some(f32::from(bounds.origin.x)),
-                    y: Some(f32::from(bounds.origin.y)),
-                    width: f32::from(bounds.size.width),
-                    height: f32::from(bounds.size.height),
-                    is_maximized: window.is_maximized(),
-                },
-            );
-            true
+        let weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            remember_window(window);
+            let to_tray = weak
+                .read_with(cx, |app, _| app.tray.is_some() && app.settings.close_to_tray)
+                .unwrap_or(false);
+            if to_tray {
+                hide_window(window);
+            } else {
+                cx.quit();
+            }
+            !to_tray
         });
 
         let mut app = app;
@@ -645,6 +752,77 @@ impl TavcodeApp {
         app
     }
 
+    pub fn wire_composer_input(
+        input: &Entity<TextInput>,
+        target_thread_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let tid = target_thread_id;
+        cx.subscribe(input, move |this, _, ev: &TextInputEvent, cx| match ev {
+            TextInputEvent::Changed(_) => {
+                this.autocomplete_dismissed = false;
+                this.autocomplete_index = 0;
+                cx.notify();
+            }
+            TextInputEvent::Submitted(text) => {
+                let trimmed = text.trim().to_string();
+                let key = composer_key(tid.as_deref());
+                let has_att = this
+                    .pending_attachments_by_key
+                    .get(&key)
+                    .is_some_and(|v| !v.is_empty());
+                if !trimmed.is_empty() || has_att {
+                    this.send_message_for_thread(tid.clone(), trimmed, cx);
+                }
+            }
+            TextInputEvent::Menu(key) => {
+                this.handle_composer_menu_key(tid.as_deref(), *key, cx);
+            }
+            TextInputEvent::PastedFiles(paths) => {
+                this.upload_local_paths_for_target(tid.clone(), paths.clone(), cx);
+            }
+            TextInputEvent::PastedImage(img) => {
+                this.upload_pasted_image_for_target(tid.clone(), img.clone(), cx);
+            }
+        })
+        .detach();
+    }
+
+    pub fn composer_input_for(
+        &mut self,
+        target_thread_id: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextInput> {
+        let Some(tid) = target_thread_id else {
+            return self.composer_input.clone();
+        };
+        if let Some(existing) = self.composer_inputs.get(tid) {
+            return existing.clone();
+        }
+        let inp = cx.new(|cx| TextInput::new(cx, "輸入訊息，/ 開啟指令，@ 引用對話", true));
+        let mut sel: gpui::Hsla = self.theme.accent.into();
+        sel.a = 0.25;
+        let (t, p, a) = (self.theme.text, self.theme.placeholder, self.theme.accent);
+        inp.update(cx, |i, _| i.set_colors(t, p, a, sel));
+        Self::wire_composer_input(&inp, Some(tid.to_string()), cx);
+        self.composer_inputs.insert(tid.to_string(), inp.clone());
+        inp
+    }
+
+    pub fn composer_input_existing(&self, target_thread_id: Option<&str>) -> Option<&Entity<TextInput>> {
+        match target_thread_id {
+            None => Some(&self.composer_input),
+            Some(tid) => self.composer_inputs.get(tid),
+        }
+    }
+
+    pub fn attachments_for(&self, key: &str) -> &[(u64, AttachmentInput)] {
+        self.pending_attachments_by_key
+            .get(key)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
+    }
+
     pub fn sync_input_colors(&self, cx: &mut Context<Self>) {
         let mut sel: gpui::Hsla = self.theme.accent.into();
         sel.a = 0.25;
@@ -652,7 +830,12 @@ impl TavcodeApp {
         let p = self.theme.placeholder;
         let a = self.theme.accent;
         self.search_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
+        self.find_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
+        self.model_search_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         self.composer_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
+        for inp in self.composer_inputs.values() {
+            inp.update(cx, |i, _| i.set_colors(t, p, a, sel));
+        }
         self.peer_url_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         self.peer_code_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         self.secret_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
@@ -889,52 +1072,73 @@ impl TavcodeApp {
             is_error,
             created: Instant::now(),
         });
+        let tx = self.ui_tx.clone();
+        self.rt.spawn(async move {
+            tokio::time::sleep(TOAST_LIFETIME).await;
+            let _ = tx.send(UiSignal::Tick);
+        });
     }
 
-    fn poll_tray(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(action) = self.tray.as_ref().and_then(|t| t.poll_action()) else {
-            return false;
-        };
+    fn show_main_window(&self, cx: &mut App) {
+        let _ = self.window.update(cx, |_, window, _| show_window(window));
+    }
+
+    fn quit(&mut self, cx: &mut App) {
+        let _ = self.window.update(cx, |_, window, _| remember_window(window));
+        self.tray = None;
+        if let Some(tx) = &self.ws_tx {
+            let _ = tx.send(WsCommand::Shutdown);
+        }
+        cx.quit();
+    }
+
+    fn handle_tray(&mut self, action: TrayAction, cx: &mut Context<Self>) {
         match action {
-            TrayAction::ShowWindow => {
-                cx.activate(true);
-            }
+            TrayAction::ShowWindow => self.show_main_window(cx),
             TrayAction::OpenInBrowser => {
-                let _ = open_web_url(&self.daemon_cfg.base_url);
+                if let Err(e) = open_web_url(&self.daemon_cfg.base_url) {
+                    self.show_main_window(cx);
+                    self.toast(e.to_string(), true);
+                }
             }
             TrayAction::ToggleAutoStart => {
-                let next = !self.auto_start_enabled;
-                self.auto_start_enabled = set_auto_start(next);
+                self.auto_start_enabled = set_auto_start(!self.auto_start_enabled);
                 if let Some(tray) = &self.tray {
                     tray.autostart_item.set_checked(self.auto_start_enabled);
                 }
             }
-            TrayAction::QuitUiOnly => {
-                if let Some(tx) = &self.ws_tx {
-                    let _ = tx.send(WsCommand::Shutdown);
-                }
-                cx.quit();
-            }
+            TrayAction::QuitUiOnly => self.quit(cx),
             TrayAction::QuitAndStopDaemon => {
+                if self.quitting {
+                    return;
+                }
+                self.quitting = true;
+                // Hide at once, but leave only after the daemon confirms it has stopped.
+                let _ = self.window.update(cx, |_, window, _| {
+                    remember_window(window);
+                    hide_window(window);
+                });
                 let api = self.api.clone();
                 let cfg = self.daemon_cfg.clone();
                 let ui_tx = self.ui_tx.clone();
                 self.rt.spawn(async move {
-                    if let Err(e) = stop_local_daemon(&api, &cfg, false).await {
-                        let _ = ui_tx.send(UiSignal::Toast {
-                            text: e.to_string(),
-                            is_error: true,
-                        });
-                    }
+                    let result = stop_local_daemon(&api, &cfg, false).await.map_err(|e| e.to_string());
+                    let _ = ui_tx.send(UiSignal::DaemonStopped(result));
                 });
-                cx.quit();
             }
         }
-        true
     }
 
     fn handle_signal(&mut self, signal: UiSignal, cx: &mut Context<Self>) {
         match signal {
+            UiSignal::Tray(action) => self.handle_tray(action, cx),
+            UiSignal::DaemonStopped(Ok(())) => self.quit(cx),
+            UiSignal::DaemonStopped(Err(e)) => {
+                self.quitting = false;
+                self.show_main_window(cx);
+                self.toast(format!("未能停止背景服務：{e}"), true);
+            }
+            UiSignal::Tick => self.toasts.retain(|t| t.created.elapsed() < TOAST_LIFETIME),
             UiSignal::BootstrapLoaded(snap) => {
                 if self.t_bootstrap_ms.is_none() {
                     self.t_bootstrap_ms =
@@ -954,6 +1158,7 @@ impl TavcodeApp {
                 self.settings = snap.settings;
                 self.instances = snap.instances;
                 self.runtimes = snap.runtimes;
+                self.projects = snap.projects.unwrap_or_default();
                 self.threads = snap.threads;
                 self.usage = snap.usage;
                 self.processes = snap.processes;
@@ -991,6 +1196,9 @@ impl TavcodeApp {
                         .find(|t| t.parent_thread_id.is_none() && !t.settled)
                         .or_else(|| self.threads.first())
                     {
+                        if !first.cwd.is_empty() {
+                            self.new_thread_cwd = first.cwd.clone();
+                        }
                         let id = first.id.clone();
                         self.select_thread(id, cx);
                     }
@@ -1000,7 +1208,12 @@ impl TavcodeApp {
                 self.daemon_error = Some(err);
             }
             UiSignal::WsEvent(ev) => match ev {
-                WsEvent::State(s) => self.ws_state = s,
+                WsEvent::State(s) => {
+                    if let Some(tray) = &self.tray {
+                        tray.set_daemon_online(s == WsConnectionState::Connected);
+                    }
+                    self.ws_state = s;
+                }
                 WsEvent::Message(msg) => self.handle_ws_message(msg),
             },
             UiSignal::HistoryLoaded { thread_id, events } => {
@@ -1112,27 +1325,42 @@ impl TavcodeApp {
             UiSignal::ThreadCreated(t) => {
                 let id = t.id.clone();
                 self.upsert_thread(*t);
-                self.select_thread(id, cx);
+                // Replace the unsent new-chat pane (`None`) if open, else focused pane.
+                if self.layout.index(&None).is_some() {
+                    self.layout.select(&None, &Some(id.clone()));
+                    self.focus_pane(Some(id), cx);
+                } else {
+                    self.select_thread(id, cx);
+                }
             }
             UiSignal::ThreadUpdated(t) => {
                 self.upsert_thread(*t);
             }
+            UiSignal::ThreadDeleted(tid) => {
+                self.remove_thread_local(&tid, cx);
+            }
             UiSignal::MessageSent {
+                target_key,
                 sent_text,
                 sent_attachment_ids,
             } => {
-                // Only clear composer if user has not already started typing a new draft
-                if self.composer_input.read(cx).text().trim() == sent_text.trim() {
-                    self.composer_input.update(cx, |inp, cx| inp.clear(cx));
+                // Only clear the specific composer if user has not already started typing a new draft
+                let target_opt = (target_key != "new").then_some(target_key.as_str());
+                if let Some(inp) = self.composer_input_existing(target_opt).cloned() {
+                    if inp.read(cx).text().trim() == sent_text.trim() {
+                        inp.update(cx, |i, cx| i.clear(cx));
+                    }
                 }
-                // Only remove the exact attachments included in this send (preserve newly added ones!)
+                // Only remove the exact attachments included in this send
                 if !sent_attachment_ids.is_empty() {
-                    self.pending_attachments
-                        .retain(|(id, _)| !sent_attachment_ids.contains(id));
+                    if let Some(list) = self.pending_attachments_by_key.get_mut(&target_key) {
+                        list.retain(|(id, _)| !sent_attachment_ids.contains(id));
+                    }
                 }
             }
             UiSignal::SearchResultsLoaded { seq, matches } => {
                 if seq == self.search_seq {
+                    self.search_loading = false;
                     self.search_matches = matches;
                 }
             }
@@ -1151,12 +1379,13 @@ impl TavcodeApp {
                 self.usage = u;
                 self.toast("已更新剩餘額度", false);
             }
-            UiSignal::AttachmentsUploaded(files) => {
+            UiSignal::AttachmentsUploaded { target_key, files } => {
                 let count = files.len();
+                let list = self.pending_attachments_by_key.entry(target_key).or_default();
                 for f in files {
                     let id = self.next_attachment_id;
                     self.next_attachment_id = self.next_attachment_id.wrapping_add(1);
-                    self.pending_attachments.push((id, f));
+                    list.push((id, f));
                 }
                 self.toast(format!("已附加 {count} 個檔案"), false);
             }
@@ -1268,17 +1497,20 @@ impl TavcodeApp {
             UiSignal::UpdateChecked(st) => {
                 self.update_state = st;
             }
-            UiSignal::VoiceTranscribed(text) => {
+            UiSignal::VoiceTranscribed { target_key, text } => {
                 self.voice_state = VoiceState::Idle;
+                self.voice_target_key = None;
                 self.last_voice_wav = None;
                 if !text.trim().is_empty() {
-                    let existing = self.composer_input.read(cx).text().to_string();
+                    let target_opt = (target_key != "new").then_some(target_key.as_str());
+                    let inp = self.composer_input_for(target_opt, cx);
+                    let existing = inp.read(cx).text().to_string();
                     let next = if existing.is_empty() {
                         text
                     } else {
                         format!("{existing} {text}")
                     };
-                    self.composer_input.update(cx, |i, cx| i.set_text(next, cx));
+                    inp.update(cx, |i, cx| i.set_text(next, cx));
                     self.toast("語音轉錄完成", false);
                 }
             }
@@ -1307,8 +1539,13 @@ impl TavcodeApp {
                 self.threads.retain(|t| t.id != thread_id);
                 self.events_by_thread.remove(&thread_id);
                 self.blocks_cache.remove(&thread_id);
-                if self.active_thread_id.as_deref() == Some(&thread_id) {
-                    self.active_thread_id = None;
+                self.composer_inputs.remove(&thread_id);
+                self.pending_attachments_by_key.remove(&thread_id);
+                let focus = self.active_thread_id.clone();
+                let next = self.layout.retain(&focus, |p| p.as_deref() != Some(thread_id.as_str()));
+                self.active_thread_id = next;
+                if self.floating_card.as_deref() == Some(thread_id.as_str()) {
+                    self.floating_card = None;
                 }
             }
             WsServerMessage::ThreadEvent { event } => {
@@ -1485,6 +1722,11 @@ impl TavcodeApp {
             .threads
             .iter()
             .filter(|t| {
+                if let Some(env_id) = &self.filter_env {
+                    if t.environment_id != *env_id {
+                        return false;
+                    }
+                }
                 if !self.filter_include_subagents && t.parent_thread_id.is_some() {
                     return false;
                 }
@@ -1538,40 +1780,185 @@ impl TavcodeApp {
         self.peer_ws_txs.get(env_id)
     }
 
-    pub fn select_thread(&mut self, thread_id: String, cx: &mut Context<Self>) {
-        if self.active_thread_id.as_deref() == Some(&thread_id) {
+    pub fn focus_pane(&mut self, id: panes::PaneId, cx: &mut Context<Self>) {
+        if self.active_thread_id == id {
             return;
         }
-        self.active_thread_id = Some(thread_id.clone());
+        self.active_thread_id = id.clone();
         self.model_picker_open = false;
+        self.model_picker_target = None;
         self.quick_look = None;
-        let mut target_env_id: Option<String> = None;
-        if let Some(t) = self.threads.iter().find(|t| t.id == thread_id) {
-            target_env_id = Some(t.environment_id.clone());
-            self.selected_provider_instance_id = Some(t.provider_instance_id.clone());
-            self.selected_model = t.model.clone();
-            self.selected_thinking = t.thinking_level;
-            self.selected_runtime_mode = t.runtime_mode;
-        }
-        if !self.events_by_thread.contains_key(&thread_id) {
-            self.fetch_thread_history(thread_id.clone());
-        } else {
-            let last_seq = self
-                .events_by_thread
-                .get(&thread_id)
-                .and_then(|ev| ev.iter().map(|e| e.seq).max())
-                .unwrap_or(0);
-            if let Some(tx) = target_env_id.as_deref().and_then(|eid| self.ws_tx_for_env(eid)) {
-                let _ = tx.send(WsCommand::SubscribeThread {
-                    thread_id: thread_id.clone(),
-                    after_seq: last_seq,
-                });
+        if let Some(thread_id) = id {
+            let mut target_env_id: Option<String> = None;
+            if let Some(t) = self.threads.iter_mut().find(|t| t.id == thread_id) {
+                t.unread = false;
+                target_env_id = Some(t.environment_id.clone());
+                self.selected_provider_instance_id = Some(t.provider_instance_id.clone());
+                self.selected_model = t.model.clone();
+                self.selected_thinking = t.thinking_level;
+                self.selected_runtime_mode = t.runtime_mode;
+            }
+            if !self.events_by_thread.contains_key(&thread_id) {
+                self.fetch_thread_history(thread_id.clone());
+            } else {
+                let last_seq = self
+                    .events_by_thread
+                    .get(&thread_id)
+                    .and_then(|ev| ev.iter().map(|e| e.seq).max())
+                    .unwrap_or(0);
+                if let Some(tx) = target_env_id.as_deref().and_then(|eid| self.ws_tx_for_env(eid)) {
+                    let _ = tx.send(WsCommand::SubscribeThread {
+                        thread_id: thread_id.clone(),
+                        after_seq: last_seq,
+                    });
+                }
+            }
+            if self.drawer_open {
+                self.refresh_drawer_data();
             }
         }
-        if self.drawer_open {
-            self.refresh_drawer_data();
+        cx.notify();
+    }
+
+    pub fn show_in_focused_pane(&mut self, id: panes::PaneId, cx: &mut Context<Self>) {
+        let focused = self.active_thread_id.clone();
+        self.layout.select(&focused, &id);
+        self.focus_pane(id, cx);
+    }
+
+    pub fn select_thread(&mut self, thread_id: String, cx: &mut Context<Self>) {
+        self.show_in_focused_pane(Some(thread_id), cx);
+    }
+
+    pub fn set_settled(&mut self, thread_id: &str, settled: bool) {
+        let Some(thread) = self.threads.iter().find(|t| t.id == thread_id).cloned() else {
+            return;
+        };
+        let base = match self.base_url_for_env(&thread.environment_id) {
+            Ok(b) => b,
+            Err(err) => {
+                self.toast(err, true);
+                return;
+            }
+        };
+        let api = self.api.clone();
+        let tx = self.ui_tx.clone();
+        let tid = thread_id.to_string();
+        let action = if settled { "settle" } else { "unsettle" };
+        self.rt.spawn(async move {
+            match api.organize_thread(&tid, action, None, base.as_deref()).await {
+                Ok(updated) => {
+                    let _ = tx.send(UiSignal::ThreadUpdated(Box::new(updated)));
+                }
+                Err(e) => {
+                    let _ = tx.send(UiSignal::Toast {
+                        text: format!("更新結案狀態失敗：{e}"),
+                        is_error: true,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn delete_thread_now(&mut self, thread_id: String) {
+        let Some(thread) = self.threads.iter().find(|t| t.id == thread_id).cloned() else {
+            return;
+        };
+        let base = match self.base_url_for_env(&thread.environment_id) {
+            Ok(b) => b,
+            Err(err) => {
+                self.toast(err, true);
+                return;
+            }
+        };
+        let api = self.api.clone();
+        let tx = self.ui_tx.clone();
+        self.rt.spawn(async move {
+            match api.delete_thread(&thread_id, base.as_deref()).await {
+                Ok(_) => {
+                    let _ = tx.send(UiSignal::ThreadDeleted(thread_id));
+                }
+                Err(e) => {
+                    let _ = tx.send(UiSignal::Toast {
+                        text: format!("刪除對話失敗：{e}"),
+                        is_error: true,
+                    });
+                }
+            }
+        });
+    }
+
+    fn remove_thread_local(&mut self, thread_id: &str, cx: &mut Context<Self>) {
+        self.threads.retain(|t| t.id != thread_id);
+        self.events_by_thread.remove(thread_id);
+        self.blocks_cache.remove(thread_id);
+        self.composer_inputs.remove(thread_id);
+        self.pending_attachments_by_key.remove(thread_id);
+        if self.floating_card.as_deref() == Some(thread_id) {
+            self.floating_card = None;
+        }
+        let focus = self.active_thread_id.clone();
+        let next = self.layout.retain(&focus, |p| p.as_deref() != Some(thread_id));
+        self.focus_pane(next, cx);
+    }
+
+    pub fn toggle_find(&mut self, thread_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.as_ref().is_some_and(|f| f.thread_id == thread_id) {
+            self.find = None;
+        } else {
+            self.find = Some(FindState {
+                thread_id: thread_id.to_string(),
+                query: String::new(),
+                match_index: 0,
+            });
+            self.find_input.update(cx, |i, cx| i.clear(cx));
+            let handle = self.find_input.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
         }
         cx.notify();
+    }
+
+    pub fn find_match_count(&self, thread_id: &str, query: &str) -> usize {
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return 0;
+        }
+        self.events_by_thread
+            .get(thread_id)
+            .map(|events| {
+                events
+                    .iter()
+                    .filter(|e| {
+                        let txt = crate::timeline::event_text(e);
+                        !txt.is_empty() && txt.to_lowercase().contains(&q)
+                    })
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    pub fn step_find_match(&mut self, delta: isize) {
+        let Some(f) = &self.find else { return };
+        let count = self.find_match_count(&f.thread_id, &f.query);
+        if count == 0 {
+            return;
+        }
+        if let Some(f) = &mut self.find {
+            f.match_index = (f.match_index as isize + delta).rem_euclid(count as isize) as usize;
+        }
+    }
+
+    pub fn open_folder_in_os(&mut self, path: &str) {
+        if let Err(e) = open_local_folder_in_explorer(path) {
+            self.toast(e.to_string(), true);
+        }
+    }
+
+    pub fn open_in_editor(&mut self, path: &str) {
+        let editor = self.settings.default_editor.clone();
+        if let Err(e) = open_local_in_editor(path, &editor) {
+            self.toast(e.to_string(), true);
+        }
     }
 
     fn fetch_thread_history(&self, thread_id: String) {
@@ -1610,9 +1997,11 @@ impl TavcodeApp {
         let seq = self.search_seq;
         let q = query.trim().to_string();
         if q.is_empty() {
+            self.search_loading = false;
             self.search_matches.clear();
             return;
         }
+        self.search_loading = true;
         let api = self.api.clone();
         let tx = self.ui_tx.clone();
         let peer_urls: Vec<String> = self
@@ -1729,8 +2118,8 @@ impl TavcodeApp {
         cx.notify();
     }
 
-    pub fn trigger_auto_resume_now_active(&self) {
-        let Some(thread) = self.active_thread().cloned() else {
+    pub fn trigger_auto_resume_now(&self, thread_id: &str) {
+        let Some(thread) = self.threads.iter().find(|t| t.id == thread_id).cloned() else {
             return;
         };
         let api = self.api.clone();
@@ -1761,8 +2150,14 @@ impl TavcodeApp {
         });
     }
 
-    pub fn cancel_auto_resume_active(&self) {
-        let Some(thread) = self.active_thread().cloned() else {
+    pub fn trigger_auto_resume_now_active(&self) {
+        if let Some(id) = self.active_thread_id.as_deref() {
+            self.trigger_auto_resume_now(id);
+        }
+    }
+
+    pub fn cancel_auto_resume(&self, thread_id: &str) {
+        let Some(thread) = self.threads.iter().find(|t| t.id == thread_id).cloned() else {
             return;
         };
         let api = self.api.clone();
@@ -1793,8 +2188,14 @@ impl TavcodeApp {
         });
     }
 
-    pub fn remove_auto_resume_item_active(&self, item_id: String) {
-        let Some(thread) = self.active_thread().cloned() else {
+    pub fn cancel_auto_resume_active(&self) {
+        if let Some(id) = self.active_thread_id.as_deref() {
+            self.cancel_auto_resume(id);
+        }
+    }
+
+    pub fn remove_auto_resume_item(&self, thread_id: &str, item_id: String) {
+        let Some(thread) = self.threads.iter().find(|t| t.id == thread_id).cloned() else {
             return;
         };
         let api = self.api.clone();
@@ -1824,23 +2225,129 @@ impl TavcodeApp {
         });
     }
 
-    pub fn send_composer_message(&mut self, content: String, cx: &mut Context<Self>) {
-        // Preserve draft and attachments until validation & network send actually succeed.
-        let (sent_attachment_ids, attachments) = if self.pending_attachments.is_empty() {
-            (Vec::new(), None)
+    pub fn remove_auto_resume_item_active(&self, item_id: String) {
+        if let Some(id) = self.active_thread_id.as_deref() {
+            self.remove_auto_resume_item(id, item_id);
+        }
+    }
+
+    pub fn update_thread_model(
+        &mut self,
+        target_thread_id: Option<&str>,
+        provider_instance_id: Option<String>,
+        model: Option<String>,
+        thinking_level: Option<ThinkingLevel>,
+        runtime_mode: Option<RuntimeMode>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tid) = target_thread_id {
+            let mut patch = serde_json::Map::new();
+            if let Some(ref pid) = provider_instance_id {
+                patch.insert("providerInstanceId".into(), json!(pid));
+            }
+            if let Some(ref m) = model {
+                patch.insert("model".into(), json!(m));
+            }
+            if let Some(th) = thinking_level {
+                patch.insert("thinkingLevel".into(), json!(th));
+            }
+            if let Some(rm) = runtime_mode {
+                patch.insert("runtimeMode".into(), json!(rm));
+            }
+            if let Some(thr) = self.threads.iter_mut().find(|t| t.id == tid) {
+                if let Some(ref pid) = provider_instance_id {
+                    thr.provider_instance_id = pid.clone();
+                    if let Some(inst) = self.instances.iter().find(|i| i.id == *pid) {
+                        thr.provider_driver = inst.driver;
+                        thr.provider_instance_name = inst.display_name.clone();
+                        thr.provider_badge = inst.badge.clone();
+                    }
+                }
+                if let Some(ref m) = model {
+                    thr.model = m.clone();
+                }
+                if let Some(th) = thinking_level {
+                    thr.thinking_level = th;
+                }
+                if let Some(rm) = runtime_mode {
+                    thr.runtime_mode = rm;
+                }
+                let env_id = thr.environment_id.clone();
+                if let Ok(base) = self.base_url_for_env(&env_id) {
+                    let api = self.api.clone();
+                    let tx = self.ui_tx.clone();
+                    let id_owned = tid.to_string();
+                    let body = serde_json::Value::Object(patch);
+                    self.rt.spawn(async move {
+                        if let Ok(updated) = api.update_thread(&id_owned, &body, base.as_deref()).await {
+                            let _ = tx.send(UiSignal::ThreadUpdated(Box::new(updated)));
+                        }
+                    });
+                }
+            }
+            if self.active_thread_id.as_deref() == Some(tid) {
+                if let Some(pid) = provider_instance_id {
+                    self.selected_provider_instance_id = Some(pid);
+                }
+                if let Some(m) = model {
+                    self.selected_model = m;
+                }
+                if let Some(th) = thinking_level {
+                    self.selected_thinking = th;
+                }
+                if let Some(rm) = runtime_mode {
+                    self.selected_runtime_mode = rm;
+                }
+            }
         } else {
-            let ids: Vec<u64> = self.pending_attachments.iter().map(|(id, _)| *id).collect();
-            let list: Vec<AttachmentInput> = self
-                .pending_attachments
-                .iter()
-                .map(|(_, att)| att.clone())
-                .collect();
-            (ids, Some(list))
+            if let Some(pid) = provider_instance_id {
+                self.selected_provider_instance_id = Some(pid);
+            }
+            if let Some(m) = model {
+                self.selected_model = m;
+            }
+            if let Some(th) = thinking_level {
+                self.selected_thinking = th;
+            }
+            if let Some(rm) = runtime_mode {
+                self.selected_runtime_mode = rm;
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn send_composer_message(&mut self, content: String, cx: &mut Context<Self>) {
+        let target = self.active_thread_id.clone();
+        self.send_message_for_thread(target, content, cx);
+    }
+
+    /// Sends a message strictly to `target_thread_id` (or creates a new thread when `None`),
+    /// so split panes and subagent composers never misroute into another thread.
+    pub fn send_message_for_thread(
+        &mut self,
+        target_thread_id: Option<String>,
+        content: String,
+        cx: &mut Context<Self>,
+    ) {
+        let target_key = composer_key(target_thread_id.as_deref());
+        // Preserve draft and attachments until validation & network send actually succeed.
+        let (sent_attachment_ids, attachments) = match self.pending_attachments_by_key.get(&target_key) {
+            Some(list) if !list.is_empty() => {
+                let ids: Vec<u64> = list.iter().map(|(id, _)| *id).collect();
+                let items: Vec<AttachmentInput> = list.iter().map(|(_, att)| att.clone()).collect();
+                (ids, Some(items))
+            }
+            _ => (Vec::new(), None),
         };
         let api = self.api.clone();
         let ui_tx = self.ui_tx.clone();
 
-        if let Some(thread) = self.active_thread().cloned() {
+        if let Some(tid) = target_thread_id {
+            let Some(thread) = self.threads.iter().find(|t| t.id == tid).cloned() else {
+                self.toast("找不到目標對話，已中止送出", true);
+                cx.notify();
+                return;
+            };
             let base = match self.base_url_for_env(&thread.environment_id) {
                 Ok(b) => b,
                 Err(err) => {
@@ -1868,17 +2375,17 @@ impl TavcodeApp {
                     thinking_level: thread.thinking_level,
                 }),
                 attachments,
-                model: Some(self.selected_model.clone()),
-                thinking_level: Some(self.selected_thinking),
-                runtime_mode: Some(self.selected_runtime_mode),
-                provider_instance_id: self.selected_provider_instance_id.clone(),
+                model: Some(thread.model.clone()),
+                thinking_level: Some(thread.thinking_level),
+                runtime_mode: Some(thread.runtime_mode),
+                provider_instance_id: Some(thread.provider_instance_id.clone()),
                 mode,
             };
-            let tid = thread.id.clone();
             self.rt.spawn(async move {
                 match api.send_message(&tid, &input, base.as_deref()).await {
                     Ok(_) => {
                         let _ = ui_tx.send(UiSignal::MessageSent {
+                            target_key,
                             sent_text,
                             sent_attachment_ids,
                         });
@@ -1901,9 +2408,22 @@ impl TavcodeApp {
                 cx.notify();
                 return;
             };
+            let env_id = self
+                .draft_env_id
+                .clone()
+                .or_else(|| self.primary_environment.as_ref().map(|e| e.id.clone()));
+            let base = match env_id.as_deref().map(|eid| self.base_url_for_env(eid)) {
+                Some(Ok(b)) => b,
+                Some(Err(err)) => {
+                    self.toast(err, true);
+                    cx.notify();
+                    return;
+                }
+                None => None,
+            };
             let sent_text = content.clone();
             let input = CreateThreadInput {
-                environment_id: self.primary_environment.as_ref().map(|e| e.id.clone()),
+                environment_id: env_id,
                 project_id: None,
                 parent_thread_id: None,
                 title: None,
@@ -1921,9 +2441,10 @@ impl TavcodeApp {
                 attachments,
             };
             self.rt.spawn(async move {
-                match api.create_thread(&input, None).await {
+                match api.create_thread(&input, base.as_deref()).await {
                     Ok(thread) => {
                         let _ = ui_tx.send(UiSignal::MessageSent {
+                            target_key,
                             sent_text,
                             sent_attachment_ids,
                         });
@@ -1940,22 +2461,40 @@ impl TavcodeApp {
         }
     }
 
-    pub fn attach_files_from_dialog(&mut self, cx: &mut Context<Self>) {
+    pub fn attach_files_for_target(&mut self, target_thread_id: Option<String>, cx: &mut Context<Self>) {
         let picked = pick_attachment_files();
         if picked.is_empty() {
             return;
         }
-        self.upload_local_paths_as_attachments(picked, cx);
+        self.upload_local_paths_for_target(target_thread_id, picked, cx);
+    }
+
+    pub fn attach_files_from_dialog(&mut self, cx: &mut Context<Self>) {
+        let target = self.active_thread_id.clone();
+        self.attach_files_for_target(target, cx);
     }
 
     pub fn upload_local_paths_as_attachments(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        let target = self.active_thread_id.clone();
+        self.upload_local_paths_for_target(target, paths, cx);
+    }
+
+    pub fn upload_local_paths_for_target(
+        &mut self,
+        target_thread_id: Option<String>,
+        paths: Vec<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
         if paths.is_empty() {
             return;
         }
-        let base = match self
-            .active_thread()
-            .map(|t| self.base_url_for_env(&t.environment_id))
-        {
+        let target_key = composer_key(target_thread_id.as_deref());
+        let env_id = target_thread_id
+            .as_deref()
+            .and_then(|tid| self.threads.iter().find(|t| t.id == tid))
+            .map(|t| t.environment_id.as_str())
+            .or(self.draft_env_id.as_deref());
+        let base = match env_id.map(|eid| self.base_url_for_env(eid)) {
             Some(Ok(b)) => b,
             Some(Err(err)) => {
                 self.toast(err, true);
@@ -2019,7 +2558,72 @@ impl TavcodeApp {
                 }
             }
             if !uploaded.is_empty() {
-                let _ = ui_tx.send(UiSignal::AttachmentsUploaded(uploaded));
+                let _ = ui_tx.send(UiSignal::AttachmentsUploaded {
+                    target_key,
+                    files: uploaded,
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub fn upload_pasted_image_for_target(
+        &mut self,
+        target_thread_id: Option<String>,
+        image: gpui::Image,
+        cx: &mut Context<Self>,
+    ) {
+        let target_key = composer_key(target_thread_id.as_deref());
+        let env_id = target_thread_id
+            .as_deref()
+            .and_then(|tid| self.threads.iter().find(|t| t.id == tid))
+            .map(|t| t.environment_id.as_str())
+            .or(self.draft_env_id.as_deref());
+        let base = match env_id.map(|eid| self.base_url_for_env(eid)) {
+            Some(Ok(b)) => b,
+            Some(Err(err)) => {
+                self.toast(err, true);
+                cx.notify();
+                return;
+            }
+            None => None,
+        };
+        let (ext, mime) = match image.format() {
+            gpui::ImageFormat::Jpeg => ("jpg", "image/jpeg"),
+            gpui::ImageFormat::Webp => ("webp", "image/webp"),
+            gpui::ImageFormat::Gif => ("gif", "image/gif"),
+            _ => ("png", "image/png"),
+        };
+        let bytes = image.bytes().to_vec();
+        if bytes.is_empty() {
+            return;
+        }
+        let name = format!("pasted-image.{ext}");
+        let api = self.api.clone();
+        let ui_tx = self.ui_tx.clone();
+        self.rt.spawn(async move {
+            match api.upload_temp_file(&name, mime, bytes, base.as_deref()).await {
+                Ok(res) => {
+                    let files: Vec<AttachmentInput> = res
+                        .files
+                        .into_iter()
+                        .map(|f| AttachmentInput {
+                            name: f.name,
+                            mime_type: f.mime_type,
+                            data_url: None,
+                            path: Some(f.path),
+                        })
+                        .collect();
+                    if !files.is_empty() {
+                        let _ = ui_tx.send(UiSignal::AttachmentsUploaded { target_key, files });
+                    }
+                }
+                Err(e) => {
+                    let _ = ui_tx.send(UiSignal::Toast {
+                        text: format!("上傳貼上圖片失敗：{e}"),
+                        is_error: true,
+                    });
+                }
             }
         });
         cx.notify();
@@ -2027,20 +2631,23 @@ impl TavcodeApp {
 
     /// Native one-click start / stop microphone recording with retryable transcription.
     /// Never opens a file picker and never starts recording automatically.
-    pub fn handle_mic_click(&mut self, cx: &mut Context<Self>) {
+    pub fn handle_mic_click_for_target(&mut self, target_thread_id: Option<String>, cx: &mut Context<Self>) {
         if matches!(self.voice_state, VoiceState::Transcribing) {
             return;
         }
+        let target_key = composer_key(target_thread_id.as_deref());
         if matches!(self.voice_state, VoiceState::Recording) {
             if let Some(rec) = self.voice_recorder.take() {
                 match rec.stop_and_read() {
                     Ok(wav_bytes) if !wav_bytes.is_empty() => {
                         let shared = Arc::new(wav_bytes);
                         self.last_voice_wav = Some(shared.clone());
-                        self.transcribe_voice_wav(shared, cx);
+                        let tk = self.voice_target_key.clone().unwrap_or(target_key);
+                        self.transcribe_voice_wav(tk, shared, cx);
                     }
                     Ok(_) => {
                         self.voice_state = VoiceState::Idle;
+                        self.voice_target_key = None;
                         self.toast("未錄到有效音訊", true);
                     }
                     Err(e) => {
@@ -2050,6 +2657,7 @@ impl TavcodeApp {
                 }
             } else {
                 self.voice_state = VoiceState::Idle;
+                self.voice_target_key = None;
             }
             cx.notify();
             return;
@@ -2065,6 +2673,7 @@ impl TavcodeApp {
         match NativeVoiceRecorder::start(&desktop_data_dir().join("voice-tmp")) {
             Ok(rec) => {
                 self.voice_recorder = Some(rec);
+                self.voice_target_key = Some(target_key);
                 self.voice_state = VoiceState::Recording;
             }
             Err(e) => {
@@ -2075,23 +2684,35 @@ impl TavcodeApp {
         cx.notify();
     }
 
+    pub fn handle_mic_click(&mut self, cx: &mut Context<Self>) {
+        let target = self.active_thread_id.clone();
+        self.handle_mic_click_for_target(target, cx);
+    }
+
     pub fn retry_voice_transcription(&mut self, cx: &mut Context<Self>) {
         if let Some(wav) = self.last_voice_wav.clone() {
-            self.transcribe_voice_wav(wav, cx);
+            let tk = self
+                .voice_target_key
+                .clone()
+                .unwrap_or_else(|| composer_key(self.active_thread_id.as_deref()));
+            self.transcribe_voice_wav(tk, wav, cx);
         }
     }
 
     pub fn clear_voice_error(&mut self, cx: &mut Context<Self>) {
         self.voice_state = VoiceState::Idle;
+        self.voice_target_key = None;
         self.last_voice_wav = None;
         cx.notify();
     }
 
-    fn transcribe_voice_wav(&mut self, wav: Arc<Vec<u8>>, cx: &mut Context<Self>) {
-        let base = match self
-            .active_thread()
-            .map(|t| self.base_url_for_env(&t.environment_id))
-        {
+    fn transcribe_voice_wav(&mut self, target_key: String, wav: Arc<Vec<u8>>, cx: &mut Context<Self>) {
+        let env_id = (target_key != "new")
+            .then(|| self.threads.iter().find(|t| t.id == target_key))
+            .flatten()
+            .map(|t| t.environment_id.as_str())
+            .or(self.draft_env_id.as_deref());
+        let base = match env_id.map(|eid| self.base_url_for_env(eid)) {
             Some(Ok(b)) => b,
             Some(Err(err)) => {
                 self.voice_state = VoiceState::Failed(err.clone());
@@ -2108,7 +2729,7 @@ impl TavcodeApp {
             let b64 = encode_base64(&wav);
             match api.transcribe_voice(&b64, "audio/wav", base.as_deref()).await {
                 Ok(text) => {
-                    let _ = ui_tx.send(UiSignal::VoiceTranscribed(text));
+                    let _ = ui_tx.send(UiSignal::VoiceTranscribed { target_key, text });
                 }
                 Err(e) => {
                     let _ = ui_tx.send(UiSignal::VoiceFailed(e.to_string()));
@@ -2179,8 +2800,8 @@ impl TavcodeApp {
         });
     }
 
-    pub fn stop_active_thread(&self) {
-        let Some(thread) = self.active_thread().cloned() else {
+    pub fn stop_thread(&self, thread_id: &str) {
+        let Some(thread) = self.threads.iter().find(|t| t.id == thread_id).cloned() else {
             return;
         };
         let api = self.api.clone();
@@ -2203,6 +2824,12 @@ impl TavcodeApp {
                 });
             }
         });
+    }
+
+    pub fn stop_active_thread(&self) {
+        if let Some(id) = self.active_thread_id.as_deref() {
+            self.stop_thread(id);
+        }
     }
 
     pub fn open_surface(&mut self, tab: SurfaceTab, cx: &mut Context<Self>) {
@@ -2747,10 +3374,7 @@ impl TavcodeApp {
 
     // Action handlers
     fn on_new_thread(&mut self, _: &NewThread, _w: &mut Window, cx: &mut Context<Self>) {
-        self.active_thread_id = None;
-        self.active_modal = ActiveModal::None;
-        self.quick_look = None;
-        cx.notify();
+        self.start_new_chat(cx);
     }
 
     fn on_open_settings(&mut self, _: &OpenSettings, _w: &mut Window, cx: &mut Context<Self>) {
@@ -2759,14 +3383,27 @@ impl TavcodeApp {
     }
 
     fn on_close_overlay(&mut self, _: &CloseOverlay, _w: &mut Window, cx: &mut Context<Self>) {
-        if self.quick_look.is_some() {
+        if self.confirm_delete.is_some() {
+            self.confirm_delete = None;
+        } else if self.row_menu.is_some() {
+            self.row_menu = None;
+        } else if self.quick_look.is_some() {
             self.quick_look = None;
-        } else if self.model_picker_open {
+        } else if self.model_picker_open || self.model_picker_target.is_some() {
             self.model_picker_open = false;
+            self.model_picker_target = None;
+        } else if self.project_menu_open {
+            self.project_menu_open = false;
         } else if self.filter_open {
             self.filter_open = false;
+        } else if self.floating_card.is_some() {
+            self.floating_card = None;
+        } else if self.find.is_some() {
+            self.find = None;
         } else if !matches!(self.active_modal, ActiveModal::None) {
             self.active_modal = ActiveModal::None;
+        } else {
+            self.autocomplete_dismissed = true;
         }
         cx.notify();
     }
@@ -2787,6 +3424,40 @@ impl TavcodeApp {
             self.refresh_drawer_data();
         }
         cx.notify();
+    }
+
+    fn on_toggle_find(&mut self, _: &ToggleFind, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.active_modal, ActiveModal::None) {
+            if let Some(tid) = self.active_thread_id.clone() {
+                self.toggle_find(&tid, window, cx);
+            }
+        }
+    }
+
+    fn on_split_pane(&mut self, _: &SplitPane, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.active_modal, ActiveModal::None) {
+            self.open_beside(None, window, cx);
+        }
+    }
+
+    fn on_close_pane(&mut self, _: &ClosePane, _w: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.active_modal, ActiveModal::None) && self.layout.panes.len() > 1 {
+            let active = self.active_thread_id.clone();
+            self.close_pane(&active, cx);
+            cx.notify();
+        }
+    }
+
+    fn on_focus_prev_pane(&mut self, _: &FocusPrevPane, _w: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.active_modal, ActiveModal::None) && self.layout.panes.len() > 1 {
+            self.focus_neighbour(false, cx);
+        }
+    }
+
+    fn on_focus_next_pane(&mut self, _: &FocusNextPane, _w: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.active_modal, ActiveModal::None) && self.layout.panes.len() > 1 {
+            self.focus_neighbour(true, cx);
+        }
     }
 }
 
@@ -2818,16 +3489,19 @@ impl Render for TavcodeApp {
         }
         let t = self.theme.clone();
         let with_side = self.sidebar_open;
+        let row_menu = sidebar::render_row_menu(self, window, cx);
+        let confirm_delete = self.confirm_delete.clone();
 
         div()
             .id("tavcode-root")
             .size_full()
+            .relative()
             .flex()
             .flex_row()
             .overflow_hidden()
             .bg(t.sidebar)
             .text_color(t.text)
-            .font_family(FONT_SANS)
+            .font(font_sans())
             .text_size(px(14.0))
             .track_focus(&self.focus_handle(cx))
             .on_action(cx.listener(Self::on_new_thread))
@@ -2836,41 +3510,70 @@ impl Render for TavcodeApp {
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_toggle_context))
             .on_action(cx.listener(Self::on_toggle_drawer))
+            .on_action(cx.listener(Self::on_toggle_find))
+            .on_action(cx.listener(Self::on_split_pane))
+            .on_action(cx.listener(Self::on_close_pane))
+            .on_action(cx.listener(Self::on_focus_prev_pane))
+            .on_action(cx.listener(Self::on_focus_next_pane))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 if this.resizing_sidebar {
                     let x = f32::from(ev.position.x);
-                    this.sidebar_width = x.clamp(210.0, 440.0);
+                    let max = (f32::from(window.viewport_size().width) * 0.34).min(420.0);
+                    this.sidebar_width = x.clamp(238.0, max.max(238.0));
                     cx.notify();
                 } else if this.resizing_drawer {
                     let win_w = f32::from(window.viewport_size().width);
                     let x = f32::from(ev.position.x);
-                    this.drawer_width = (win_w - x).clamp(300.0, 720.0);
+                    this.drawer_width = (win_w - x).clamp(346.0, (win_w - 404.0).max(346.0));
+                    cx.notify();
+                } else if let Some(ix) = this.resizing_pane {
+                    let left = if this.sidebar_open {
+                        this.sidebar_width_in(window)
+                    } else {
+                        0.0
+                    };
+                    let width = this.workspace_width(window);
+                    let shown = panes::capacity(width).min(this.layout.panes.len());
+                    let rel_x = f32::from(ev.position.x) - left;
+                    this.layout.resize_visible(this.first_pane, shown, ix, rel_x, width);
                     cx.notify();
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                if this.resizing_sidebar || this.resizing_drawer {
+                if this.resizing_sidebar || this.resizing_drawer || this.resizing_pane.is_some() {
                     this.resizing_sidebar = false;
                     this.resizing_drawer = false;
+                    this.resizing_pane = None;
                     cx.notify();
                 }
             }))
-            // 1. Left Sidebar + drag-resize handle
+            // 1. Left Sidebar + overlapping drag-resize grip (matches `.grip` in workspace.css)
             .when(with_side, |el| {
-                el.child(sidebar::render_sidebar(self, window, cx)).child(
+                el.child(
                     div()
-                        .id("sidebar-resize-handle")
-                        .w(px(5.0))
-                        .h_full()
+                        .relative()
                         .flex_none()
-                        .cursor_col_resize()
-                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                            this.resizing_sidebar = true;
-                            cx.notify();
-                        })),
+                        .h_full()
+                        .child(sidebar::render_sidebar(self, window, cx))
+                        .child(
+                            div()
+                                .id("sidebar-resize-handle")
+                                .occlude()
+                                .absolute()
+                                .top(px(parts::BAR_HEIGHT))
+                                .bottom_0()
+                                .right(px(-3.0))
+                                .w(px(7.0))
+                                .cursor_col_resize()
+                                .hover(|s| s.bg(parts::alpha(t.accent, 0.23)))
+                                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                                    this.resizing_sidebar = true;
+                                    cx.notify();
+                                })),
+                        ),
                 )
             })
-            // 2. Main Conversation Pane (rounded left corners 27px when sidebar is open!)
+            // 2. Main Conversation Workspace (rounded left corners 27px when sidebar is open!)
             .child(
                 div()
                     .flex_1()
@@ -2885,16 +3588,18 @@ impl Render for TavcodeApp {
                     })
                     .overflow_hidden()
                     .relative()
-                    .child(chat::render_chat_pane(self, window, cx))
+                    .child(panes::render_workspace(self, window, cx))
                     // 3. Right Surface Drawer + drag-resize handle
                     .when(self.drawer_open, |el| {
                         el.child(
                             div()
                                 .id("drawer-resize-handle")
+                                .occlude()
                                 .w(px(5.0))
                                 .h_full()
                                 .flex_none()
                                 .cursor_col_resize()
+                                .hover(|s| s.bg(parts::alpha(t.accent, 0.23)))
                                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                                     this.resizing_drawer = true;
                                     cx.notify();
@@ -2911,7 +3616,98 @@ impl Render for TavcodeApp {
             .when(self.quick_look.is_some(), |el| {
                 el.child(quick_look::render_quick_look(self, window, cx))
             })
-            // 6. Toast Notifications
+            // 6. Sidebar Right-Click Menu
+            .when_some(row_menu, |el, menu| el.child(menu))
+            // 7. Delete Confirmation Dialog
+            .when_some(confirm_delete, |el, (del_id, del_title)| {
+                el.child(
+                    div()
+                        .id("confirm-delete-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .bg(if self.dark_mode { rgba(0x00000090) } else { rgba(0x00000055) })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.confirm_delete = None;
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .id("confirm-delete-card")
+                                .w(px(380.0))
+                                .p(px(20.0))
+                                .rounded(px(t.radius(24.0)))
+                                .bg(t.surface_overlay)
+                                .border_1()
+                                .border_color(t.border)
+                                .flex()
+                                .flex_col()
+                                .gap(px(12.0))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(|_, _, cx| cx.stop_propagation())
+                                .child(
+                                    div()
+                                        .text_size(px(16.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.text)
+                                        .child("刪除對話？"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(13.5))
+                                        .text_color(t.text_muted)
+                                        .child(SharedString::from(format!("確定要永久刪除「{del_title}」？此操作無法復原。"))),
+                                )
+                                .child(
+                                    div()
+                                        .pt(px(4.0))
+                                        .flex()
+                                        .justify_end()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .id("confirm-delete-cancel")
+                                                .h(px(34.0))
+                                                .px(px(14.0))
+                                                .rounded_full()
+                                                .flex()
+                                                .items_center()
+                                                .cursor_pointer()
+                                                .text_color(t.text)
+                                                .hover(|s| s.bg(t.hover_overlay()))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.confirm_delete = None;
+                                                    cx.notify();
+                                                }))
+                                                .child("取消"),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("confirm-delete-ok")
+                                                .h(px(34.0))
+                                                .px(px(16.0))
+                                                .rounded_full()
+                                                .bg(t.error)
+                                                .text_color(gpui::rgb(0xFFFFFF))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .flex()
+                                                .items_center()
+                                                .cursor_pointer()
+                                                .hover(|s| s.opacity(0.9))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.confirm_delete = None;
+                                                    this.delete_thread_now(del_id.clone());
+                                                    cx.notify();
+                                                }))
+                                                .child("刪除"),
+                                        ),
+                                ),
+                        ),
+                )
+            })
+            // 8. Toast Notifications
             .when(!self.toasts.is_empty(), |el| {
                 el.child(
                     div()
@@ -2934,6 +3730,10 @@ impl Render for TavcodeApp {
                                 .child(SharedString::from(toast.text.clone()))
                         })),
                 )
+            })
+            // 9. Native-style Windows Caption Buttons overlaid in top-right 40px titlebar
+            .when(cfg!(windows), |el| {
+                el.child(parts::caption_buttons(window, self.dark_mode))
             })
     }
 }

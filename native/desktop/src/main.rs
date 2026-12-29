@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use gpui::{
-    App, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size,
+    App, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, point, size,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -9,10 +9,11 @@ use tavcode_desktop::api::ApiClient;
 use tavcode_desktop::daemon::{DaemonConfig, ensure_daemon_started, write_pid_file};
 use tavcode_desktop::icons::TavcodeAssets;
 use tavcode_desktop::system::{
-    SingleInstanceGuard, TrayController, desktop_data_dir, load_window_state,
+    SingleInstanceGuard, TrayAction, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH, desktop_data_dir,
+    load_window_state, set_app_user_model_id,
 };
 use tavcode_desktop::text_input::register_input_keybindings;
-use tavcode_desktop::ui::{TavcodeApp, register_app_keybindings};
+use tavcode_desktop::ui::{TavcodeApp, UiSignal, register_app_keybindings};
 
 fn main() {
     let boot_started_at = Instant::now();
@@ -20,10 +21,12 @@ fn main() {
     let start_in_background = args.iter().any(|a| a == "--background");
 
     // Enforce single-instance unless TAVCODE_ISOLATED=1
-    let _single_instance = match SingleInstanceGuard::acquire() {
+    let single_instance = match SingleInstanceGuard::acquire(!start_in_background) {
         Some(g) => g,
         None => return,
     };
+
+    set_app_user_model_id();
 
     // Lean Tokio runtime (2 workers avoids spawning 16-32 OS threads at startup)
     let rt = Arc::new(
@@ -75,12 +78,6 @@ fn main() {
     let win_state = load_window_state(&data_dir);
     let disable_tray = std::env::var("TAVCODE_NO_TRAY").ok().as_deref() == Some("1")
         || std::env::var("TAVCODE_ISOLATED").ok().as_deref() == Some("1");
-    let tray = if disable_tray {
-        None
-    } else {
-        TrayController::new(&daemon_cfg.base_url).ok()
-    };
-
     let quit_mode = if std::env::var("TAVCODE_QUIT_ON_CLOSE").ok().as_deref() == Some("1")
         || disable_tray
     {
@@ -89,7 +86,6 @@ fn main() {
         QuitMode::Explicit
     };
 
-    let mut tray_slot = Some(tray);
     gpui_platform::application()
         .with_assets(TavcodeAssets)
         .with_quit_mode(quit_mode)
@@ -100,16 +96,24 @@ fn main() {
             register_input_keybindings(cx);
             register_app_keybindings(cx);
 
-            let bounds = Bounds::centered(
-                None,
-                size(px(win_state.width), px(win_state.height)),
-                cx,
-            );
+            // Reopen where the window was, unless that screen is gone.
+            let win_size = size(px(win_state.width), px(win_state.height));
+            let bounds = win_state
+                .x
+                .zip(win_state.y)
+                .map(|(x, y)| Bounds::new(point(px(x), px(y)), win_size))
+                .filter(|b| {
+                    let title_bar = Bounds::new(b.origin, size(b.size.width, px(40.0)));
+                    cx.displays().iter().any(|d| {
+                        let seen = d.bounds().intersect(&title_bar);
+                        seen.size.width > px(100.0) && seen.size.height > px(20.0)
+                    })
+                })
+                .unwrap_or_else(|| Bounds::centered(None, win_size, cx));
 
             let rt_clone = rt.clone();
             let cfg_clone = daemon_cfg.clone();
             let api_clone = shared_api.clone();
-            let tray_owned = tray_slot.take().flatten();
             let boot_rx_owned = boot_rx_slot.take();
             let auto_exit_ms = std::env::var("TAVCODE_AUTO_EXIT_MS")
                 .ok()
@@ -127,6 +131,9 @@ fn main() {
                         appears_transparent: true,
                         traffic_light_position: None,
                     }),
+                    show: !start_in_background,
+                    window_min_size: Some(size(px(WINDOW_MIN_WIDTH), px(WINDOW_MIN_HEIGHT))),
+                    app_id: Some("dev.tav.tavcode".into()),
                     ..Default::default()
                 },
                 move |window, cx| {
@@ -137,19 +144,26 @@ fn main() {
                         })
                         .detach();
                     }
-                    cx.new(|cx| {
+                    let app = cx.new(|cx| {
                         TavcodeApp::new(
                             window,
                             cx,
                             rt_clone,
                             cfg_clone,
                             api_clone,
-                            tray_owned,
+                            !disable_tray,
                             boot_started_at,
                             t_rt_ms,
                             boot_rx_owned,
                         )
-                    })
+                    });
+                    let tx = app.read(cx).ui_tx.clone();
+                    single_instance.watch(move || {
+                        let _ = tx.send(UiSignal::Tray(TrayAction::ShowWindow));
+                    });
+                    // Hold the lock for as long as the app runs.
+                    std::mem::forget(single_instance);
+                    app
                 },
             )
             .detach();

@@ -74,40 +74,73 @@ pub fn save_window_state(data_dir: &Path, state: &WindowState) {
     }
 }
 
-// --- Windows Single Instance Mutex ---
+// --- Windows single instance ---
 
+/// Holds the per-user lock. A second launch signals `show` and exits, so the running window comes forward.
 pub struct SingleInstanceGuard {
     #[cfg(windows)]
-    handle: windows_sys::Win32::Foundation::HANDLE,
+    lock: windows_sys::Win32::Foundation::HANDLE,
+    #[cfg(windows)]
+    show: windows_sys::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
 }
 
 impl SingleInstanceGuard {
-    pub fn acquire() -> Option<Self> {
+    /// `None` when another instance already runs. `TAVCODE_INSTANCE` gives test runs their own lock.
+    pub fn acquire(show_running: bool) -> Option<Self> {
         if std::env::var("TAVCODE_ISOLATED").ok().as_deref() == Some("1") {
             return Some(Self {
                 #[cfg(windows)]
-                handle: std::ptr::null_mut(),
+                lock: std::ptr::null_mut(),
+                #[cfg(windows)]
+                show: std::ptr::null_mut(),
             });
         }
         #[cfg(windows)]
         unsafe {
-            use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
-            use windows_sys::Win32::System::Threading::CreateMutexW;
-            let name: Vec<u16> = "Local\\dev.tav.tavcode.native.single_instance\0"
-                .encode_utf16()
-                .collect();
-            let handle = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
-            if handle.is_null() {
-                return Some(Self { handle });
-            }
-            if GetLastError() == ERROR_ALREADY_EXISTS {
-                windows_sys::Win32::Foundation::CloseHandle(handle);
+            use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
+            use windows_sys::Win32::System::Threading::{CreateEventW, CreateMutexW, SetEvent};
+            let name = std::env::var("TAVCODE_INSTANCE").unwrap_or_else(|_| "dev.tav.tavcode.native".to_string());
+            let show = CreateEventW(std::ptr::null(), 0, 0, wide(&format!("Local\\{name}.show")).as_ptr());
+            let lock = CreateMutexW(std::ptr::null(), 0, wide(&format!("Local\\{name}.single_instance")).as_ptr());
+            if !lock.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
+                if show_running && !show.is_null() {
+                    windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(
+                        windows_sys::Win32::UI::WindowsAndMessaging::ASFW_ANY,
+                    );
+                    SetEvent(show);
+                }
+                CloseHandle(lock);
+                CloseHandle(show);
                 return None;
             }
-            Some(Self { handle })
+            Some(Self { lock, show })
         }
         #[cfg(not(windows))]
-        Some(Self {})
+        {
+            let _ = show_running;
+            Some(Self {})
+        }
+    }
+
+    /// Calls `on_show` whenever a second launch asks for the running window.
+    pub fn watch(&self, on_show: impl Fn() + Send + 'static) {
+        #[cfg(windows)]
+        if !self.show.is_null() {
+            let event = self.show as usize;
+            std::thread::spawn(move || unsafe {
+                use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+                while WaitForSingleObject(event as _, INFINITE) == 0 {
+                    on_show();
+                }
+            });
+        }
+        #[cfg(not(windows))]
+        let _ = on_show;
     }
 }
 
@@ -115,11 +148,58 @@ impl Drop for SingleInstanceGuard {
     fn drop(&mut self) {
         #[cfg(windows)]
         unsafe {
-            if !self.handle.is_null() {
-                windows_sys::Win32::Foundation::CloseHandle(self.handle);
+            for handle in [self.lock, self.show] {
+                if !handle.is_null() {
+                    windows_sys::Win32::Foundation::CloseHandle(handle);
+                }
             }
         }
     }
+}
+
+/// Groups taskbar buttons and notifications under the same id as the Electron build.
+pub fn set_app_user_model_id() {
+    #[cfg(windows)]
+    unsafe {
+        windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(wide("dev.tav.tavcode").as_ptr());
+    }
+}
+
+/// Hides the window without closing it, so the tray can bring it back with its state.
+pub fn hide_window(window: &gpui::Window) {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(RawWindowHandle::Win32(h)) = HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
+                    h.hwnd.get() as _,
+                    windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE,
+                );
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+}
+
+/// Undoes [`hide_window`] and brings the window to the front, restoring it when minimised.
+pub fn show_window(window: &gpui::Window) {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            IsIconic, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+        };
+        if let Ok(RawWindowHandle::Win32(h)) = HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
+            let hwnd = h.hwnd.get() as _;
+            unsafe {
+                ShowWindow(hwnd, if IsIconic(hwnd) != 0 { SW_RESTORE } else { SW_SHOW });
+                SetForegroundWindow(hwnd);
+            }
+        }
+    }
+    window.activate_window();
 }
 
 // --- Windows Auto-Start (HKCU\Software\Microsoft\Windows\CurrentVersion\Run) ---
@@ -259,6 +339,38 @@ pub fn open_local_folder_in_explorer(path: &str) -> Result<()> {
     }
     #[cfg(not(windows))]
     open::that_detached(&pb).map_err(|e| anyhow!("無法開啟資料夾：{e}"))
+}
+
+/// Explicitly open a LOCAL folder in the user's configured code editor.
+pub fn open_local_in_editor(path: &str, editor: &str) -> Result<()> {
+    let pb = validate_local_os_path(path)?;
+    let bin = match editor.to_ascii_lowercase().as_str() {
+        "code" | "vscode" => "code",
+        "cursor" => "cursor",
+        "windsurf" => "windsurf",
+        "zed" => "zed",
+        _ => "code-insiders",
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        Command::new("cmd.exe")
+            .args(["/C", bin])
+            .arg(&pb)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| anyhow!("無法以 {bin} 開啟：{e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new(bin)
+            .arg(&pb)
+            .spawn()
+            .map_err(|e| anyhow!("無法以 {bin} 開啟：{e}"))?;
+        Ok(())
+    }
 }
 
 /// Explicitly reveal & select a LOCAL file in Windows Explorer (`explorer.exe /select,"<path>"`).
@@ -525,19 +637,15 @@ pub enum TrayAction {
 }
 
 pub struct TrayController {
-    _tray: tray_icon::TrayIcon,
-    pub show_id: muda::MenuId,
-    pub browser_id: muda::MenuId,
-    pub autostart_id: muda::MenuId,
-    pub quit_ui_id: muda::MenuId,
-    pub quit_all_id: muda::MenuId,
+    tray: tray_icon::TrayIcon,
     pub autostart_item: muda::CheckMenuItem,
 }
 
 impl TrayController {
-    pub fn new(daemon_url: &str) -> Result<Self> {
+    /// `on_action` runs on the tray thread for every click and menu choice.
+    pub fn new(daemon_url: &str, on_action: impl Fn(TrayAction) + Send + Sync + Clone + 'static) -> Result<Self> {
         use muda::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
-        use tray_icon::{Icon, TrayIconBuilder};
+        use tray_icon::TrayIconBuilder;
 
         let show_item = MenuItem::new("顯示 tavcode", true, None);
         let browser_item = MenuItem::new(format!("在瀏覽器開啟 ({daemon_url})"), true, None);
@@ -554,87 +662,51 @@ impl TrayController {
         let _ = menu.append(&quit_ui_item);
         let _ = menu.append(&quit_all_item);
 
-        let icon = load_tray_icon().unwrap_or_else(|| {
-            // 16x16 dark rounded-square T icon fallback
-            let mut rgba = vec![0u8; 16 * 16 * 4];
-            for y in 0..16 {
-                for x in 0..16 {
-                    let idx = (y * 16 + x) * 4;
-                    let is_t = (y == 3 || y == 4) && (3..=12).contains(&x)
-                        || (4..=12).contains(&y) && (x == 7 || x == 8);
-                    if is_t {
-                        rgba[idx..idx + 4].copy_from_slice(&[255, 255, 255, 255]);
-                    } else {
-                        rgba[idx..idx + 4].copy_from_slice(&[28, 27, 34, 255]);
-                    }
-                }
+        let actions = [
+            (show_item.id().clone(), TrayAction::ShowWindow),
+            (browser_item.id().clone(), TrayAction::OpenInBrowser),
+            (autostart_item.id().clone(), TrayAction::ToggleAutoStart),
+            (quit_ui_item.id().clone(), TrayAction::QuitUiOnly),
+            (quit_all_item.id().clone(), TrayAction::QuitAndStopDaemon),
+        ];
+        let on_menu = on_action.clone();
+        muda::MenuEvent::set_event_handler(Some(move |ev: muda::MenuEvent| {
+            if let Some((_, action)) = actions.iter().find(|(id, _)| *id == ev.id) {
+                on_menu(*action);
             }
-            Icon::from_rgba(rgba, 16, 16).expect("fallback tray icon")
-        });
+        }));
+        tray_icon::TrayIconEvent::set_event_handler(Some(move |ev| {
+            use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
+                on_action(TrayAction::ShowWindow);
+            }
+        }));
 
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_tooltip("tavcode (背景服務執行中)")
-            .with_icon(icon)
+            .with_icon(load_tray_icon()?)
+            .with_menu_on_left_click(false)
             .build()?;
 
         Ok(Self {
-            _tray: tray,
-            show_id: show_item.id().clone(),
-            browser_id: browser_item.id().clone(),
-            autostart_id: autostart_item.id().clone(),
-            quit_ui_id: quit_ui_item.id().clone(),
-            quit_all_id: quit_all_item.id().clone(),
+            tray,
             autostart_item,
         })
     }
 
-    pub fn poll_action(&self) -> Option<TrayAction> {
-        if let Ok(ev) = muda::MenuEvent::receiver().try_recv() {
-            if ev.id == self.show_id {
-                return Some(TrayAction::ShowWindow);
-            } else if ev.id == self.browser_id {
-                return Some(TrayAction::OpenInBrowser);
-            } else if ev.id == self.autostart_id {
-                return Some(TrayAction::ToggleAutoStart);
-            } else if ev.id == self.quit_ui_id {
-                return Some(TrayAction::QuitUiOnly);
-            } else if ev.id == self.quit_all_id {
-                return Some(TrayAction::QuitAndStopDaemon);
-            }
-        }
-        if let Ok(tray_icon::TrayIconEvent::Click { .. } | tray_icon::TrayIconEvent::DoubleClick { .. }) =
-            tray_icon::TrayIconEvent::receiver().try_recv()
-        {
-            return Some(TrayAction::ShowWindow);
-        }
-        None
+    pub fn set_daemon_online(&self, online: bool) {
+        let tip = if online { "tavcode (背景服務執行中)" } else { "tavcode (背景服務離線)" };
+        let _ = self.tray.set_tooltip(Some(tip));
     }
 }
 
-fn load_tray_icon() -> Option<tray_icon::Icon> {
-    let mut candidates = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("icon.ico"));
-            candidates.push(dir.join("icon.png"));
-        }
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("apps/desktop/build/icon.png"));
-        candidates.push(cwd.join("apps/desktop/build/icon.ico"));
-    }
-    for path in candidates {
-        if path.is_file() {
-            if let Ok(img) = image::open(&path) {
-                let rgba = img.resize_exact(32, 32, image::imageops::FilterType::Triangle).to_rgba8();
-                if let Ok(icon) = tray_icon::Icon::from_rgba(rgba.into_raw(), 32, 32) {
-                    return Some(icon);
-                }
-            }
-        }
-    }
-    None
+fn load_tray_icon() -> Result<tray_icon::Icon> {
+    const ICON: &[u8] = include_bytes!("../../../apps/desktop/build/icon.png");
+    let rgba = image::load_from_memory(ICON)?
+        .resize_exact(32, 32, image::imageops::FilterType::Lanczos3)
+        .to_rgba8();
+    Ok(tray_icon::Icon::from_rgba(rgba.into_raw(), 32, 32)?)
 }
 
 #[cfg(test)]

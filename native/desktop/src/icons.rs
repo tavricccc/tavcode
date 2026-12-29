@@ -42,6 +42,31 @@ pub fn driver_icon_color(driver: DriverKind, dark: bool) -> gpui::Rgba {
     }
 }
 
+/// The original multi-colour provider logos. OpenAI's is black, so dark mode uses a white copy.
+pub fn driver_mark_image(driver: DriverKind, dark: bool) -> std::sync::Arc<gpui::Image> {
+    use std::sync::LazyLock;
+    macro_rules! mark {
+        ($file:literal) => {
+            include_bytes!(concat!("../../../apps/web/src/marks/", $file)).to_vec()
+        };
+    }
+    fn svg(bytes: Vec<u8>) -> std::sync::Arc<gpui::Image> {
+        std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Svg, bytes))
+    }
+    static CLAUDE: LazyLock<std::sync::Arc<gpui::Image>> = LazyLock::new(|| svg(mark!("claude-color.svg")));
+    static ANTIGRAVITY: LazyLock<std::sync::Arc<gpui::Image>> = LazyLock::new(|| svg(mark!("antigravity-color.svg")));
+    static OPENAI: LazyLock<std::sync::Arc<gpui::Image>> = LazyLock::new(|| svg(mark!("openai.svg")));
+    static OPENAI_DARK: LazyLock<std::sync::Arc<gpui::Image>> = LazyLock::new(|| {
+        svg(String::from_utf8_lossy(&mark!("openai.svg")).replace("currentColor", "#fff").into_bytes())
+    });
+    match (driver, dark) {
+        (DriverKind::Claude, _) => CLAUDE.clone(),
+        (DriverKind::Antigravity, _) => ANTIGRAVITY.clone(),
+        (DriverKind::Codex, false) => OPENAI.clone(),
+        (DriverKind::Codex, true) => OPENAI_DARK.clone(),
+    }
+}
+
 pub fn brand_logo_image() -> std::sync::Arc<gpui::Image> {
     use std::sync::{Arc, OnceLock};
     static IMG: OnceLock<Arc<gpui::Image>> = OnceLock::new();
@@ -52,28 +77,4 @@ pub fn brand_logo_image() -> std::sync::Arc<gpui::Image> {
         ))
     })
     .clone()
-}
-
-pub fn composer_mascot_image(dark: bool) -> std::sync::Arc<gpui::Image> {
-    use std::sync::{Arc, OnceLock};
-    static LIGHT: OnceLock<Arc<gpui::Image>> = OnceLock::new();
-    static DARK: OnceLock<Arc<gpui::Image>> = OnceLock::new();
-    if dark {
-        DARK.get_or_init(|| {
-            Arc::new(gpui::Image::from_bytes(
-                gpui::ImageFormat::Svg,
-                icon_bytes("icons/mascot-dark.svg").unwrap_or_default().to_vec(),
-            ))
-        })
-        .clone()
-    } else {
-        LIGHT
-            .get_or_init(|| {
-                Arc::new(gpui::Image::from_bytes(
-                    gpui::ImageFormat::Svg,
-                    icon_bytes("icons/mascot-light.svg").unwrap_or_default().to_vec(),
-                ))
-            })
-            .clone()
-    }
 }

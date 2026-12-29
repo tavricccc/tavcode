@@ -5311,6 +5311,7 @@ dependencies = [
  "muda",
  "open",
  "pulldown-cmark",
+ "raw-window-handle",
  "reqwest",
  "rfd",
  "serde",

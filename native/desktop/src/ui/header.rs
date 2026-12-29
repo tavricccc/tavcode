@@ -1,221 +1,266 @@
-//! 40px conversation header.
+//! 40px conversation header, which is also the window's title bar.
 
+use crate::format::format_compact_count;
 use crate::protocol::Thread;
-use crate::theme::{ThemeTokens, project_monogram_tone};
+use crate::theme::ThemeTokens;
 use crate::ui::TavcodeApp;
+use crate::ui::chat::PaneInfo;
+use crate::ui::panes::{MAX_PANES, capacity};
+use crate::ui::parts::{BAR_HEIGHT, CAPTION_SPACE, TooltipExt, alpha, icon, icon_button, project_mark, title_bar};
+use crate::ws::WsConnectionState;
 use gpui::{
-    ClipboardItem, Context, Focusable, FontWeight,
-    SharedString, Window, div, prelude::*, px, svg,
+    ClipboardItem, Context, FontWeight, PathBuilder, Rgba, Window, canvas, div, point, prelude::*, px,
 };
+
+/// Share of the context window in use, or `None` when the agent has not reported it.
+pub fn context_percent(thread: &Thread) -> Option<u32> {
+    (thread.context_used >= 0 && thread.context_max > 0)
+        .then(|| ((thread.context_used as f64 / thread.context_max as f64 * 100.0).round() as u32).min(100))
+}
+
+/// 16px progress ring.
+pub fn context_ring(percent: u32, t: &ThemeTokens) -> impl IntoElement {
+    let (track, fill) = (alpha(t.text_muted, 0.18), t.accent);
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let scale = f32::from(bounds.size.width) / 20.0;
+            let mut arc = |share: f32, color: gpui::Hsla| {
+                let steps = (48.0 * share).ceil().max(1.0) as usize;
+                let mut path = PathBuilder::stroke(px(2.6 * scale));
+                for i in 0..=steps {
+                    let a = std::f32::consts::TAU * share * i as f32 / steps as f32;
+                    let p = bounds.center() + point(px(8.0 * scale * a.sin()), px(-8.0 * scale * a.cos()));
+                    if i == 0 { path.move_to(p) } else { path.line_to(p) }
+                }
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
+            };
+            arc(1.0, track);
+            if percent > 0 {
+                arc(percent as f32 / 100.0, fill.into());
+            }
+        },
+    )
+    .size(px(16.0))
+    .flex_none()
+}
 
 pub(super) fn render_chat_header(
     app: &TavcodeApp,
+    pane: &PaneInfo,
     thread: Option<&Thread>,
+    card_visible: bool,
+    window: &Window,
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> impl IntoElement {
-    let dark = app.dark_mode;
-    let show_sidebar_btn = !app.sidebar_open;
+    let first = app.layout.panes.get(app.first_pane) == Some(&pane.id);
+    let compact = pane.width < 720.0;
+    let tight = cfg!(windows) && pane.width < 540.0 && pane.last && !app.drawer_open;
+    let caption = if pane.last && !app.drawer_open { CAPTION_SPACE } else { 0.0 };
+    let focus_bg: Rgba = crate::ui::parts::mix(t.accent, t.canvas, 0.06);
 
-    div()
-        .h(px(40.0))
-        .flex_none()
-        .pl(px(if show_sidebar_btn { 10.0 } else { 20.0 }))
-        .pr(px(14.0))
-        .flex()
-        .items_center()
-        .gap(px(8.0))
-        .when(show_sidebar_btn, |el| {
-            el.child(header_icon_btn(
-                "btn-open-sidebar",
-                "icons/panel-left.svg",
-                false,
-                t,
-                cx.listener(|this, _, _, cx| {
-                    this.sidebar_open = true;
-                    cx.notify();
-                }),
-            ))
+    title_bar()
+        .h(px(BAR_HEIGHT))
+        .relative()
+        .pl(px(if compact { 10.0 } else { 20.0 }))
+        .pr(px(if tight { caption } else { 12.0 + caption }))
+        .gap(px(if tight { 0.0 } else if compact { 2.0 } else { 7.0 }))
+        .text_size(px(14.0))
+        .font_weight(FontWeight::MEDIUM)
+        .when(pane.split, |el| {
+            el.border_b_1().border_color(t.border).when(pane.focused, |el| {
+                el.bg(focus_bg).child(div().absolute().left_0().right_0().bottom_0().h(px(2.0)).bg(t.accent))
+            })
         })
-        // Left: Project badge + Project name / Thread title
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .when_some(thread, |el, thr| {
-                    let mono = thr
-                        .project_monogram
-                        .clone()
-                        .unwrap_or_else(|| "TC".to_string());
-                    let (mono_bg, mono_fg) = project_monogram_tone(&mono, dark);
-                    let proj = thr
-                        .project_name
-                        .clone()
-                        .unwrap_or_else(|| "workspace".to_string());
-                    let tid_for_copy = thr.id.clone();
-
+        .when(!app.sidebar_open && first, |el| {
+            el.child(icon_button("sidebar-open", "panel-left", "開啟側邊欄", 28.0, false, t, cx.listener(|this, _, _, cx| {
+                this.sidebar_open = true;
+                cx.notify();
+            })))
+        })
+        .when_some(thread, |el, thread| {
+            let id = thread.id.clone();
+            let project = thread.project_name.clone().filter(|p| !p.is_empty()).unwrap_or_else(|| "無專案".into());
+            el.when(!tight, |el| el.child(project_mark(thread, t, 16.0)))
+                .when(!compact, |el| {
                     el.child(
                         div()
-                            .w(px(16.0))
-                            .h(px(16.0))
-                            .rounded(px(4.0))
-                            .bg(mono_bg)
-                            .text_color(mono_fg)
-                            .text_size(px(8.5))
-                            .font_weight(FontWeight::BOLD)
-                            .flex()
-                            .items_center()
-                            .justify_center()
+                            .max_w(gpui::relative(0.24))
                             .flex_none()
-                            .child(SharedString::from(mono)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.5))
-                            .text_color(t.text_muted)
-                            .flex_none()
-                            .child(SharedString::from(proj)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.5))
-                            .text_color(t.text_muted)
-                            .px(px(2.0))
-                            .flex_none()
-                            .child("/"),
-                    )
-                    .child(
-                        div()
-                            .id("btn-copy-thread-id")
-                            .min_w_0()
                             .truncate()
-                            .px(px(4.0))
-                            .py(px(2.0))
-                            .rounded(px(6.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_size(px(13.5))
-                            .text_color(t.text)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(t.hover_overlay()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(tid_for_copy.clone()));
-                                this.toast(format!("已複製對話 ID：{tid_for_copy}"), false);
-                                cx.notify();
-                            }))
-                            .child(SharedString::from(thr.title.clone())),
-                    )
-                })
-                .when(thread.is_none(), |el| {
-                    el.child(
-                        div()
-                            .text_size(px(13.5))
-                            .font_weight(FontWeight::MEDIUM)
                             .text_color(t.text_muted)
-                            .child("新對話"),
+                            .child(project),
                     )
-                }),
-        )
-        // Right action buttons: Search, Archive/Settle, Context Card, Surface Drawer
-        .when(thread.is_some(), |el| {
-            let tid = thread.unwrap().id.clone();
-            let settled = thread.unwrap().settled;
-            el.child(header_icon_btn(
-                "btn-chat-search",
-                "icons/search.svg",
-                false,
+                    .child(div().ml(px(5.0)).flex_none().text_color(t.text_muted).child("/"))
+                })
+                .child(
+                    div()
+                        .id("thread-title")
+                        .group("thread-title")
+                        .occlude()
+                        .min_w_0()
+                        .h(px(28.0))
+                        .px(px(5.0))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .text_color(t.text)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(t.hover_overlay()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(id.clone()));
+                            this.toast("已複製對話 ID", false);
+                            cx.notify();
+                        }))
+                        .tip(format!("複製對話 ID · {}", thread.id), t)
+                        .child(div().min_w_0().truncate().child(thread.title.clone()))
+                        .when(!compact, |el| {
+                            el.child(
+                                div()
+                                    .flex_none()
+                                    .invisible()
+                                    .group_hover("thread-title", |s| s.visible())
+                                    .child(icon("copy", 13.0, t.text)),
+                            )
+                        }),
+                )
+        })
+        .child(div().flex_1())
+        .when(app.ws_state == WsConnectionState::Disconnected, |el| {
+            el.child(
+                div()
+                    .id("offline")
+                    .size(px(28.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .tip("重新連線中…", t)
+                    .child(icon("wifi-off", 16.0, t.warning)),
+            )
+        })
+        .when_some(thread, |el, thread| {
+            let settled = thread.settled;
+            let (settle_id, find_id, card_id) = (thread.id.clone(), thread.id.clone(), thread.id.clone());
+            let room = pane.has_room();
+            let percent = context_percent(thread);
+            let toggle = cx.listener(move |this: &mut TavcodeApp, _: &gpui::ClickEvent, _, cx| {
+                if room {
+                    this.context_card_open = !this.context_card_open;
+                } else if this.floating_card.as_deref() == Some(&card_id) {
+                    this.floating_card = None;
+                } else {
+                    this.floating_card = Some(card_id.clone());
+                }
+                cx.notify();
+            });
+            el.child(icon_button(
+                "find",
+                "search",
+                "在對話中搜尋 (Ctrl+F)",
+                28.0,
+                app.find.as_ref().is_some_and(|f| f.thread_id == thread.id),
                 t,
-                cx.listener(|this, _, window, cx| {
-                    this.sidebar_open = true;
-                    let handle = this.search_input.read(cx).focus_handle(cx);
-                    window.focus(&handle, cx);
-                    cx.notify();
-                }),
+                cx.listener(move |this, _, window, cx| this.toggle_find(&find_id, window, cx)),
             ))
-            .child(header_icon_btn(
-                "btn-chat-settle",
-                "icons/archive.svg",
+            .child(icon_button(
+                "settle",
+                if settled { "archive-restore" } else { "archive" },
+                if settled { "取消結案" } else { "結案收納" },
+                28.0,
                 settled,
                 t,
-                cx.listener(move |this, _, _, cx| {
-                    let api = this.api.clone();
-                    let ui_tx = this.ui_tx.clone();
-                    let id = tid.clone();
-                    let action = if settled { "unsettle" } else { "settle" };
-                    this.rt.spawn(async move {
-                        match api.organize_thread(&id, action, None, None).await {
-                            Ok(_) => {
-                                let _ = ui_tx.send(crate::ui::UiSignal::Toast {
-                                    text: if settled { "已取消結案" } else { "已標記結案" }.to_string(),
-                                    is_error: false,
-                                });
-                            }
-                            Err(e) => {
-                                let _ = ui_tx.send(crate::ui::UiSignal::Toast {
-                                    text: e.to_string(),
-                                    is_error: true,
-                                });
-                            }
-                        }
-                    });
-                    cx.notify();
-                }),
+                cx.listener(move |this, _, _, _| this.set_settled(&settle_id, !settled)),
             ))
-            .child(header_icon_btn(
-                "btn-chat-context",
-                "icons/square-menu.svg",
-                app.context_card_open,
-                t,
-                cx.listener(|this, _, _, cx| {
-                    this.context_card_open = !this.context_card_open;
-                    cx.notify();
-                }),
-            ))
-            .child(header_icon_btn(
-                "btn-chat-drawer",
-                "icons/panel-right.svg",
-                app.drawer_open,
-                t,
-                cx.listener(|this, _, _, cx| {
-                    this.drawer_open = !this.drawer_open;
-                    if this.drawer_open {
-                        this.refresh_drawer_data();
-                    }
-                    cx.notify();
-                }),
-            ))
+            .child(match percent {
+                None => icon_button("details", "square-menu", "對話資訊", 28.0, card_visible, t, toggle),
+                Some(p) => div()
+                    .id("details")
+                    .occlude()
+                    .h(px(28.0))
+                    .px(px(7.0))
+                    .flex_none()
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .text_size(px(12.0))
+                    .cursor_pointer()
+                    .text_color(if card_visible { t.accent_surface_foreground } else { t.text_muted })
+                    .map(|s| if card_visible { s.bg(t.accent_surface) } else { s.hover(|h| h.bg(t.hover_overlay())) })
+                    .active(|s| s.opacity(0.72))
+                    .on_click(toggle)
+                    .tip(
+                        format!(
+                            "對話資訊 · 上下文已用 {p}%（{} / {}）",
+                            format_compact_count(thread.context_used),
+                            format_compact_count(thread.context_max)
+                        ),
+                        t,
+                    )
+                    .child(context_ring(p, t))
+                    .child(format!("{p}%")),
+            })
         })
-}
-
-pub(super) fn header_icon_btn(
-    id: &'static str,
-    icon: &'static str,
-    active: bool,
-    t: &ThemeTokens,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .w(px(28.0))
-        .h(px(28.0))
-        .rounded(px(999.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .when(active, |s| s.bg(t.accent_surface))
-        .when(!active, |s| s.hover(|h| h.bg(t.hover_overlay())))
-        .on_click(on_click)
-        .child(
-            svg()
-                .path(icon)
-                .size(px(15.5))
-                .text_color(if active {
-                    t.accent_surface_foreground
-                } else {
-                    t.text_muted
-                }),
-        )
+        .when(pane.last && pane.hidden > 0, |el| {
+            let total = app.layout.panes.len();
+            let active_idx = app.layout.index(&app.active_thread_id).unwrap_or(0) + 1;
+            el.child(
+                div()
+                    .id("pane-cycle")
+                    .occlude()
+                    .h(px(28.0))
+                    .px(px(6.0))
+                    .flex_none()
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .text_size(px(12.0))
+                    .text_color(t.text_muted)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.hover_overlay()))
+                    .on_click(cx.listener(|this, _, _, cx| this.focus_neighbour(true, cx)))
+                    .tip("切換對話欄 (Ctrl+Alt+← / →)", t)
+                    .child(format!("{active_idx} / {total}")),
+            )
+        })
+        .when(pane.id.is_some() && !app.layout.panes.contains(&None), |el| {
+            let fits = app.layout.panes.len() < capacity(app.workspace_width(window)).min(MAX_PANES);
+            el.when(!tight || fits, |el| {
+                el.child(
+                    icon_button(
+                        "split",
+                        "columns-2",
+                        if fits {
+                            "向右分割 (Ctrl+\\) · 也可從側欄拖入對話"
+                        } else {
+                            "視窗寬度不足，無法再分割"
+                        },
+                        28.0,
+                        false,
+                        t,
+                        cx.listener(move |this, _, window, cx| this.open_beside(None, window, cx)),
+                    )
+                    .when(!fits, |s| s.opacity(0.45)),
+                )
+            })
+        })
+        .when(pane.split, |el| {
+            let id = pane.id.clone();
+            el.child(icon_button("close-pane", "x", "關閉此窗格 (Ctrl+Shift+\\)", 28.0, false, t, cx.listener(move |this, _, _, cx| {
+                this.close_pane(&id, cx);
+                cx.notify();
+            })))
+        })
+        .when(pane.last && !app.drawer_open, |el| {
+            el.child(icon_button("open-drawer", "panel-right", "開啟右側面板", 28.0, false, t, cx.listener(|this, _, _, cx| {
+                this.drawer_open = true;
+                this.refresh_drawer_data();
+                cx.notify();
+            })))
+        })
 }

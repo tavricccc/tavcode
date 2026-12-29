@@ -2,11 +2,38 @@
 //! and `apps/web/src/lib/color.ts`, with T3 Theme JSON v1 compatibility.
 
 use crate::protocol::ThemeJsonV1;
-use gpui::{Hsla, Rgba, rgb};
+use gpui::{Font, FontFallbacks, Hsla, Rgba, rgb};
 use std::borrow::Cow;
 
 pub const FONT_SANS: &str = "SweiInter";
 pub const FONT_MONO: &str = "JetBrains Mono";
+
+/// Primary sans-serif font matching `--font-sans` with Traditional Chinese fallbacks.
+pub fn font_sans() -> Font {
+    Font {
+        family: FONT_SANS.into(),
+        fallbacks: Some(FontFallbacks::from_fonts(vec![
+            "Noto Sans TC".into(),
+            "Microsoft JhengHei".into(),
+            "Segoe UI".into(),
+        ])),
+        ..Default::default()
+    }
+}
+
+/// Monospace font matching `--font-mono` with Traditional Chinese fallbacks.
+pub fn font_mono() -> Font {
+    Font {
+        family: FONT_MONO.into(),
+        fallbacks: Some(FontFallbacks::from_fonts(vec![
+            "Cascadia Code".into(),
+            "Consolas".into(),
+            "Noto Sans TC".into(),
+            "Microsoft JhengHei".into(),
+        ])),
+        ..Default::default()
+    }
+}
 
 /// The faces the web app ships. CSS maps 500 to Medium and everything heavier to the bold face (weight 600 here).
 pub fn embedded_fonts() -> Vec<Cow<'static, [u8]>> {
@@ -309,30 +336,4 @@ pub fn with_hue_u32(hex: u32, hue_deg: f64) -> u32 {
     let g8 = (to_gamma(out[1].clamp(0.0, 1.0)) * 255.0).round() as u32;
     let b8 = (to_gamma(out[2].clamp(0.0, 1.0)) * 255.0).round() as u32;
     (r8 << 16) | (g8 << 8) | b8
-}
-
-/// Deterministic project monogram badge tint matching the web workspace.
-pub fn project_monogram_tone(monogram: &str, dark: bool) -> (Rgba, Rgba) {
-    let hash: u32 = monogram
-        .bytes()
-        .fold(0u32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u32));
-    let palette: &[(u32, u32)] = if dark {
-        &[
-            (0x3B2A3A, 0xF4B4D0),
-            (0x283546, 0xA8D1FF),
-            (0x283B33, 0x9BE7C4),
-            (0x3D3225, 0xF7C992),
-            (0x342D45, 0xCBB7FF),
-        ]
-    } else {
-        &[
-            (0xF6E4EE, 0xA8386F),
-            (0xE6F0FC, 0x2B6CB0),
-            (0xE4F5EC, 0x227A50),
-            (0xFAF0E1, 0xA6621C),
-            (0xEDE8FA, 0x6750A4),
-        ]
-    };
-    let (bg, fg) = palette[(hash as usize) % palette.len()];
-    (rgb(bg), rgb(fg))
 }

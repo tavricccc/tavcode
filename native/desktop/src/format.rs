@@ -1,21 +1,74 @@
 //! Formatting helpers for timestamps, quota countdowns, and compact counts.
 
 use chrono::{DateTime, Utc};
+use gpui::{Rgba, rgb, rgba};
 
 pub fn format_relative_time(iso: &str) -> String {
     let Ok(dt) = DateTime::parse_from_rfc3339(iso) else {
-        return "剛剛".to_string();
+        return String::new();
     };
-    let diff = Utc::now().signed_duration_since(dt.with_timezone(&Utc));
-    let secs = diff.num_seconds().max(0);
-    if secs < 60 {
-        "剛剛".to_string()
-    } else if secs < 3600 {
-        format!("{} 分鐘前", secs / 60)
-    } else if secs < 86400 {
-        format!("{} 小時前", secs / 3600)
-    } else {
-        format!("{} 天前", secs / 86400)
+    relative_label(Utc::now().signed_duration_since(dt.with_timezone(&Utc)).num_seconds())
+}
+
+fn relative_label(secs: i64) -> String {
+    match secs.max(0) {
+        s if s < 60 => "剛剛".to_string(),
+        s if s < 3_600 => format!("{}m", s / 60),
+        s if s < 86_400 => format!("{}h", s / 3_600),
+        s if s < 30 * 86_400 => format!("{}d", s / 86_400),
+        s => format!("{}mo", s / (30 * 86_400)),
+    }
+}
+
+/// Time until a scheduled message goes out, as shown on the sidebar chip.
+pub fn format_short_countdown(iso: &str, queued: bool) -> String {
+    let secs = DateTime::parse_from_rfc3339(iso)
+        .map(|dt| dt.with_timezone(&Utc).signed_duration_since(Utc::now()).num_seconds())
+        .unwrap_or(0);
+    if secs <= 60 {
+        return if queued { "即將送出" } else { "即將恢復" }.to_string();
+    }
+    let (h, m) = (secs / 3600, secs % 3600 / 60);
+    match h {
+        24.. => format!("{}d {}h", h / 24, h % 24),
+        1.. => format!("{h}h {m}m"),
+        _ => format!("{m}m"),
+    }
+}
+
+/// Time a subagent took.
+pub fn format_short_duration(ms: i64) -> String {
+    let sec = (ms / 1000).max(0);
+    match (sec / 60, sec % 60) {
+        (0, 0) => "<1s".to_string(),
+        (0, s) => format!("{s}s"),
+        (m, 0) => format!("{m}m"),
+        (m, s) => format!("{m}m {s}s"),
+    }
+}
+
+/// Badge background and text colour of a project (`monogramTone` in the web app).
+pub fn monogram_tone(monogram: &str) -> (Rgba, Rgba) {
+    const TONES: [(u32, u32); 6] = [
+        (0x6366F1, 0x4F46E5),
+        (0x10B981, 0x059669),
+        (0x0EA5E9, 0x0284C7),
+        (0xD97706, 0xB45309),
+        (0xEC4899, 0xBE185D),
+        (0x64748B, 0x475569),
+    ];
+    let hash = monogram.encode_utf16().fold(0u32, |h, c| h.wrapping_mul(31).wrapping_add(c as u32));
+    let (bg, fg) = TONES[hash as usize % TONES.len()];
+    (rgba(bg << 8 | 0x24), rgb(fg))
+}
+
+pub fn editor_display_name(editor: &str) -> &'static str {
+    match editor.to_ascii_lowercase().as_str() {
+        "code" | "vscode" => "VS Code",
+        "cursor" => "Cursor",
+        "windsurf" => "Windsurf",
+        "zed" => "Zed",
+        _ => "VS Code Insiders",
     }
 }
 
@@ -46,14 +99,30 @@ pub fn remaining_percent(used_percent: f64) -> f64 {
 }
 
 pub fn format_compact_count(n: i64) -> String {
-    if n < 0 {
-        return "—".to_string();
+    let short = |v: f64, unit: &str| {
+        let text = if v.abs() >= 10.0 {
+            format!("{}", v.round())
+        } else {
+            let rounded = (v * 10.0).round() / 10.0;
+            format!("{rounded:.1}")
+        };
+        format!("{}{unit}", text.strip_suffix(".0").unwrap_or(&text))
+    };
+    match n.abs() {
+        1_000_000.. => short(n as f64 / 1_000_000.0, "m"),
+        1_000.. => short(n as f64 / 1_000.0, "k"),
+        _ => n.to_string(),
     }
-    if n >= 1_000_000 {
-        format!("{:.1}M", n as f64 / 1_000_000.0)
-    } else if n >= 1_000 {
-        format!("{:.1}k", n as f64 / 1_000.0)
-    } else {
-        n.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_the_web_labels() {
+        assert_eq!([0, 999, 1_000, 1_250, 12_400, 2_000_000].map(format_compact_count), ["0", "999", "1k", "1.3k", "12k", "2m"]);
+        assert_eq!([5, 480, 7_200, 90_000, 5_000_000].map(relative_label), ["剛剛", "8m", "2h", "1d", "1mo"]);
+        assert_eq!([400, 42_000, 60_000, 125_000].map(format_short_duration), ["<1s", "42s", "1m", "2m 5s"]);
     }
 }
