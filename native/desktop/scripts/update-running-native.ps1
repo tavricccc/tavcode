@@ -46,36 +46,39 @@ function Test-TavcodeIdle {
       $threads = Invoke-RestMethod -Uri "$url/api/threads?status=$state&limit=1" -TimeoutSec 5
       if ($threads -and @($threads).Count -gt 0) { return $false }
     } catch {
-      return $true
+      Write-UpdateLog "Could not confirm idle state: $($_.Exception.Message)"
+      return $false
     }
   }
   return $true
 }
 
+function Get-InstalledDaemon {
+  $daemon = @(Get-Process -Name tavcode-daemon -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $daemonExe })
+  if (!$daemon.Count) { return }
+  $owners = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction Stop |
+    Select-Object -ExpandProperty OwningProcess -Unique)
+  if ($daemon.Count -ne 1 -or $owners.Count -ne 1 -or $owners[0] -ne $daemon[0].Id) {
+    throw "Unexpected service on port $port"
+  }
+  return $daemon[0]
+}
+
 function Stop-RunningNative {
-  $uiProcs = @(Get-Process -Name tavcode -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $desktopExe })
-  foreach ($p in $uiProcs) {
+  $daemon = Get-InstalledDaemon
+  if ($daemon) {
+    $health = Wait-TavcodeHealth "$url/api/health" $identity 5
+    if (!$health.supportsIdleShutdown) { throw 'Daemon does not support safe update shutdown' }
+    # Check again at the point of shutdown. A new turn can start while copying the backup.
+    $response = Invoke-RestMethod -Method Post -Uri "$url/api/shutdown?forUpdate=1" -TimeoutSec 5
+    if (!$response.ok -or !$daemon.WaitForExit(30000)) { throw 'Daemon shutdown did not complete' }
+    Write-UpdateLog "Daemon stopped after idle check"
+  }
+  foreach ($p in @(Get-Process -Name tavcode -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $desktopExe })) {
     Write-UpdateLog "Stopping desktop UI PID $($p.Id)"
-    Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+    Stop-Process -InputObject $p -Force
+    if (!$p.WaitForExit(10000)) { throw 'Desktop shutdown did not complete' }
   }
-  try {
-    $null = Invoke-RestMethod -Method Post -Uri "$url/api/shutdown" -TimeoutSec 5
-    Write-UpdateLog "Requested graceful daemon shutdown"
-  } catch {
-    Write-UpdateLog "Graceful shutdown request skipped: $($_.Exception.Message)"
-  }
-  $deadline = (Get-Date).AddSeconds(20)
-  while ((Get-Date) -lt $deadline) {
-    $aliveUi = @(Get-Process -Name tavcode -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $desktopExe })
-    $aliveDaemon = @(Get-Process -Name tavcode-daemon -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $daemonExe })
-    if ($aliveUi.Count -eq 0 -and $aliveDaemon.Count -eq 0) { break }
-    Start-Sleep -Milliseconds 300
-  }
-  foreach ($p in @(Get-Process -Name tavcode-daemon -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $daemonExe })) {
-    Write-UpdateLog "Force-stopping lingering daemon PID $($p.Id)"
-    Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-  }
-  Start-Sleep -Milliseconds 500
 }
 
 function Copy-BundleToInstall([string]$SourceDir, [string]$TargetDir) {
@@ -96,6 +99,7 @@ function Copy-BundleToInstall([string]$SourceDir, [string]$TargetDir) {
 }
 
 $backup = $null
+$keepBackup = $false
 try {
   Write-UpdateLog "Starting native update from $BundleDir -> $InstallDir"
   foreach ($req in '.tavcode-bundle', 'tavcode.exe', 'tavcode-daemon.exe', 'web-dist\index.html', 'icon.ico') {
@@ -107,15 +111,25 @@ try {
     throw "Install directory not found: $InstallDir"
   }
 
-  $identity = ''
-  try {
-    $h = Invoke-RestMethod -Uri "$url/api/health" -TimeoutSec 4 -Headers @{ 'Cache-Control' = 'no-cache' }
-    if ($h.ok -and $h.environmentId) { $identity = [string]$h.environmentId }
-  } catch {
-    Write-UpdateLog "Daemon not currently reachable; proceeding without live identity"
+  foreach ($req in 'tavcode.exe', 'tavcode-daemon.exe', 'web-dist\index.html') {
+    if (!(Test-Path -LiteralPath (Join-Path $InstallDir $req) -PathType Leaf)) {
+      throw "Cannot back up incomplete installation: $req"
+    }
+  }
+  if ($BundleDir.TrimEnd('\') -eq $InstallDir.TrimEnd('\')) { throw 'Bundle and installation must be separate' }
+  foreach ($dir in $BundleDir, $InstallDir) {
+    foreach ($path in $dir, (Join-Path $dir 'web-dist')) {
+      if ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "Refusing to replace linked directory: $path"
+      }
+    }
   }
 
-  if ($identity) {
+  $identity = ''
+  if (Get-InstalledDaemon) {
+    $h = Wait-TavcodeHealth "$url/api/health" '' 10
+    if (!$h.environmentId -or !$h.supportsIdleShutdown) { throw 'Cannot confirm safe update support' }
+    $identity = [string]$h.environmentId
     Write-UpdateLog "Waiting for all threads on $identity to become idle"
     $idleSince = $null
     $deadline = (Get-Date).AddMinutes(15)
@@ -139,6 +153,7 @@ try {
   Stop-RunningNative
 
   try {
+    $keepBackup = $true
     Copy-BundleToInstall $BundleDir $InstallDir
     Write-UpdateLog "Copied updated native binaries and web-dist into $InstallDir"
 
@@ -149,6 +164,8 @@ try {
     if ($RemoteHealth) {
       $null = Wait-TavcodeHealth $RemoteHealth $identity 60
     }
+    if ($ui.HasExited -or !(Get-InstalledDaemon)) { throw 'Updated app did not stay running' }
+    $keepBackup = $false
     Write-UpdateLog "Update verified healthy (env=$identity)"
   } catch {
     Write-UpdateLog "Update failed, rolling back: $_"
@@ -156,13 +173,16 @@ try {
     Copy-BundleToInstall $backup $InstallDir
     $null = Start-Process -FilePath $desktopExe -WorkingDirectory $InstallDir -PassThru
     $null = Wait-TavcodeHealth "$url/api/health" $identity 30
+    $keepBackup = $false
     throw "Rolled back after update failure: $_"
   }
 } catch {
   Write-UpdateLog "ERROR: $_"
   throw
 } finally {
-  if ($backup -and (Test-Path -LiteralPath $backup)) {
+  if ($keepBackup) {
+    Write-UpdateLog "Rollback incomplete. Previous installation kept at $backup"
+  } elseif ($backup -and (Test-Path -LiteralPath $backup)) {
     Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue
   }
 }
