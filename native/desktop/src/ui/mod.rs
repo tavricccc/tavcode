@@ -299,6 +299,8 @@ pub struct TavcodeApp {
     pub first_pane: usize,
     pub pane_drop: Option<(panes::PaneId, bool)>,
     pub resizing_pane: Option<usize>,
+    side_slide: Slide,
+    drawer_slide: Slide,
     pub sidebar_open: bool,
     pub sidebar_width: f32,
     pub context_card_open: bool,
@@ -687,6 +689,8 @@ impl TavcodeApp {
             first_pane: 0,
             pane_drop: None,
             resizing_pane: None,
+            side_slide: Slide::new(true),
+            drawer_slide: Slide::new(false),
             sidebar_open: true,
             sidebar_width: 281.0,
             context_card_open: true,
@@ -3863,6 +3867,48 @@ impl TavcodeApp {
     }
 }
 
+struct Slide {
+    from: f32,
+    target: f32,
+    start: Instant,
+}
+
+impl Slide {
+    fn new(open: bool) -> Self {
+        let target = if open { 1.0 } else { 0.0 };
+        Self { from: target, target, start: Instant::now() }
+    }
+
+    fn running(&self) -> bool {
+        self.from != self.target
+    }
+
+    fn sample(&mut self, open: bool, now: Instant) -> f32 {
+        let progress = (now.duration_since(self.start).as_secs_f32() / 0.34).min(1.0);
+        let value = self.target + (self.from - self.target) * (1.0 - progress).powi(3);
+        let target = if open { 1.0 } else { 0.0 };
+        if target != self.target || progress == 1.0 {
+            self.from = value;
+            self.start = now;
+            self.target = target;
+        }
+        value
+    }
+}
+
+#[test]
+fn reversing_a_sidebar_keeps_the_current_position() {
+    let mut slide = Slide::new(false);
+    let start = Instant::now();
+    assert_eq!(slide.sample(true, start), 0.0);
+    let mid = start + Duration::from_millis(100);
+    let value = slide.sample(true, mid);
+    assert!(value > 0.0 && value < 1.0);
+    assert_eq!(slide.sample(false, mid), value);
+    assert_eq!(slide.sample(false, mid + Duration::from_millis(350)), 0.0);
+    assert!(!slide.running());
+}
+
 impl Render for TavcodeApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Record first-interactive ONLY after threads are actually rendered and presented on GPU
@@ -3890,7 +3936,15 @@ impl Render for TavcodeApp {
             });
         }
         let t = self.theme.clone();
-        let with_side = self.sidebar_open;
+        let now = Instant::now();
+        let left = self.side_slide.sample(self.sidebar_open, now);
+        let right = self.drawer_slide.sample(self.drawer_open, now);
+        if self.side_slide.running() || self.drawer_slide.running() {
+            window.request_animation_frame();
+        }
+        let with_side = left > 0.0 || self.sidebar_open;
+        let left_offset = (left - 1.0) * self.sidebar_width_in(window);
+        let right_offset = (right - 1.0) * self.drawer_width_in(window);
         let row_menu = sidebar::render_row_menu(self, window, cx);
         let confirm_delete = self.confirm_delete.clone();
 
@@ -3946,6 +4000,14 @@ impl Render for TavcodeApp {
             .on_action(cx.listener(Self::on_focus_next_pane))
             .on_action(cx.listener(Self::on_copy_selection))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                if !ev.dragging() {
+                    this.resizing_sidebar = false;
+                    this.resizing_drawer = false;
+                    this.resizing_pane = None;
+                    this.drawer_state.ql_panning = false;
+                    this.drawer_state.ql_pan_anchor = None;
+                    return;
+                }
                 if this.drawer_state.ql_panning {
                     if let Some((sx, sy, px0, py0)) = this.drawer_state.ql_pan_anchor {
                         this.drawer_state.ql_pan_x = px0 + (f32::from(ev.position.x) - sx);
@@ -3961,7 +4023,8 @@ impl Render for TavcodeApp {
                     let win_w = f32::from(window.viewport_size().width);
                     let x = f32::from(ev.position.x);
                     this.drawer_state.expanded = false;
-                    this.drawer_width = (win_w - x).clamp(346.0, (win_w - 404.0).max(346.0));
+                    this.drawer_width = win_w - x;
+                    this.drawer_width = this.drawer_width_in(window);
                     cx.notify();
                 } else if let Some(ix) = this.resizing_pane {
                     let left = if this.sidebar_open {
@@ -3997,6 +4060,8 @@ impl Render for TavcodeApp {
                         .relative()
                         .flex_none()
                         .h_full()
+                        .ml(px(left_offset))
+                        .opacity(left)
                         .child(sidebar::render_sidebar(self, window, cx))
                         .child(
                             div()
@@ -4009,8 +4074,12 @@ impl Render for TavcodeApp {
                                 .w(px(7.0))
                                 .cursor_col_resize()
                                 .hover(|s| s.bg(parts::alpha(t.accent, 0.23)))
-                                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                                    this.resizing_sidebar = true;
+                                .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.resizing_sidebar = ev.click_count == 1;
+                                    if ev.click_count == 2 {
+                                        this.sidebar_width = 281.0;
+                                    }
                                     cx.notify();
                                 })),
                         ),
@@ -4033,9 +4102,11 @@ impl Render for TavcodeApp {
                     .relative()
                     .child(panes::render_workspace(self, window, cx))
                     // 3. Right Surface Drawer + overlapping drag-resize grip (matches `.drawer .grip`)
-                    .when(self.drawer_open, |el| {
+                    .when(right > 0.0 || self.drawer_open, |el| {
                         el.child(
                             div()
+                                .mr(px(right_offset))
+                                .opacity(right)
                                 .relative()
                                 .flex_none()
                                 .h_full()
@@ -4051,8 +4122,12 @@ impl Render for TavcodeApp {
                                         .w(px(7.0))
                                         .cursor_col_resize()
                                         .hover(|s| s.bg(parts::alpha(t.accent, 0.23)))
-                                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                                            this.resizing_drawer = true;
+                                        .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.resizing_drawer = ev.click_count == 1;
+                                            if ev.click_count == 2 {
+                                                this.drawer_width = 474.0;
+                                            }
                                             cx.notify();
                                         })),
                                 ),
