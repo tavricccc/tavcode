@@ -3,7 +3,7 @@
 //! #2 (Windows PowerShell 7 status & one-click install in shared environment check UI),
 //! and #3 (daemon-computed actual storage locations per instance).
 
-use crate::icons::{driver_icon_color, driver_icon_path};
+use crate::ui::parts::driver_mark;
 use crate::protocol::*;
 use crate::system::open_local_folder_in_explorer;
 use crate::text_input::TextInput;
@@ -476,7 +476,6 @@ fn render_providers_list(
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> impl IntoElement {
-    let dark = app.dark_mode;
     let warn_color = mix_color(t.warning, t.text, 0.52);
     let node_tool = tools.iter().find(|tl| tl.id == "node");
     let node_missing = node_tool.is_some_and(|tl| tl.status != "installed");
@@ -553,10 +552,7 @@ fn render_providers_list(
                                 .items_center()
                                 .gap(px(4.0))
                                 .child(
-                                    svg()
-                                        .path(driver_icon_path(inst.driver))
-                                        .size(px(19.0))
-                                        .text_color(driver_icon_color(inst.driver, dark)),
+                                    driver_mark(inst.driver, 19.0, &t),
                                 )
                                 .when(show_badge, |b| {
                                     b.child(
@@ -695,10 +691,7 @@ fn render_providers_list(
                             cx.notify();
                         }))
                         .child(
-                            svg()
-                                .path(driver_icon_path(drv))
-                                .size(px(19.0))
-                                .text_color(driver_icon_color(drv, dark)),
+                            driver_mark(drv, 19.0, &t),
                         )
                         .child(
                             div()
@@ -943,7 +936,6 @@ fn render_account_detail(
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> impl IntoElement {
-    let dark = app.dark_mode;
     let draft = &app.modal_state.provider_draft;
     let is_new = selected_id == "new";
     let saving = app.modal_state.provider_saving;
@@ -1040,10 +1032,7 @@ fn render_account_detail(
                     .items_center()
                     .gap(px(12.0))
                     .child(
-                        svg()
-                            .path(driver_icon_path(inst.driver))
-                            .size(px(20.0))
-                            .text_color(driver_icon_color(inst.driver, dark)),
+                        driver_mark(inst.driver, 20.0, &t),
                     )
                     .child(
                         div()
@@ -1639,7 +1628,6 @@ fn render_runtime_detail(
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> impl IntoElement {
-    let dark = app.dark_mode;
     let drv = rt.driver;
     let is_npm_runtime = drv != DriverKind::Antigravity;
     let busy = app.modal_state.runtime_busy.contains(&drv) || rt.status == "updating";
@@ -1700,10 +1688,7 @@ fn render_runtime_detail(
                 .items_center()
                 .gap(px(10.0))
                 .child(
-                    svg()
-                        .path(driver_icon_path(drv))
-                        .size(px(20.0))
-                        .text_color(driver_icon_color(drv, dark)),
+                    driver_mark(drv, 20.0, &t),
                 )
                 .child(
                     div()

@@ -2,7 +2,7 @@
 //! `apps/web/src/lib/usage.ts`, and `apps/web/src/dialogs.css`.
 
 use crate::format::remaining_percent;
-use crate::icons::{driver_icon_color, driver_icon_path};
+use crate::ui::parts::driver_mark;
 use crate::protocol::{DriverKind, ProviderUsageSnapshot, UsageWindow};
 use crate::theme::ThemeTokens;
 use crate::ui::modals::settings::{
@@ -26,7 +26,6 @@ pub fn render_usage_dialog(
     let vp = window.viewport_size();
     let dialog_w = (f32::from(vp.width) * 0.95).min(1250.0).max(320.0);
     let dialog_h = (f32::from(vp.height) * 0.92).min(938.0).max(320.0);
-    let dark = app.dark_mode;
     let now = Utc::now();
 
     // Collect devices in exact web order: localEnvironment, peers, usage snapshots
@@ -262,7 +261,7 @@ pub fn render_usage_dialog(
                             )
                         })
                         .children(groups.into_iter().map(|(driver, accounts)| {
-                            render_usage_group(driver, &accounts, show_env_name, now, dark, t)
+                            render_usage_group(driver, &accounts, show_env_name, now, t)
                         })),
                 ),
         )
@@ -274,7 +273,6 @@ fn render_usage_group(
     accounts: &[ProviderUsageSnapshot],
     show_env_name: bool,
     now: DateTime<Utc>,
-    dark: bool,
     t: &ThemeTokens,
 ) -> AnyElement {
     div()
@@ -291,10 +289,7 @@ fn render_usage_group(
                 .text_size(px(15.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(
-                    svg()
-                        .path(driver_icon_path(driver))
-                        .size(px(16.0))
-                        .text_color(driver_icon_color(driver, dark)),
+                    driver_mark(driver, 16.0, &t),
                 )
                 .child(driver.label()),
         )

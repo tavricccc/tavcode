@@ -3,7 +3,7 @@
 //! turn image galleries, jump-to-latest button, and turns scrubber.
 
 use crate::file_ref::{ParsedFileRef, RefKind};
-use crate::icons::{driver_icon_color, driver_icon_path};
+use crate::ui::parts::driver_mark;
 use crate::markdown::{Block, Span, SpanKind, parse_markdown, parse_user_text, stabilize_markdown};
 use crate::protocol::{
     ApprovalDecisionInput, DriverKind, FormReply, SecretSubmissionInput, Thread, ThreadEvent,
@@ -2269,7 +2269,6 @@ pub(super) fn render_subagent_row(
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> AnyElement {
-    let dark = app.dark_mode;
     let p = &ev.payload;
     let child_id = p
         .get("childThreadId")
@@ -2421,15 +2420,13 @@ pub(super) fn render_subagent_row(
             }
         }))
         .child(if let Some(d) = driver {
-            svg()
-                .path(driver_icon_path(d))
-                .size(px(15.0))
-                .text_color(driver_icon_color(d, dark))
+            driver_mark(d, 15.0, &t).into_any_element()
         } else {
             svg()
                 .path("icons/bot.svg")
                 .size(px(15.0))
                 .text_color(t.text_muted)
+                .into_any_element()
         })
         .child(
             div()

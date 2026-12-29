@@ -1,6 +1,6 @@
 //! Processes settings section — exact parity with `ProcessesSection` in `SettingsProcesses.tsx`.
 
-use crate::icons::{driver_icon_color, driver_icon_path};
+use crate::ui::parts::driver_mark;
 use crate::protocol::{DriverKind, Thread, TrackedProcess};
 use crate::theme::ThemeTokens;
 use crate::ui::modals::settings::{
@@ -178,7 +178,6 @@ pub fn render_processes_section(
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> AnyElement {
-    let dark = app.dark_mode;
     let mode = app.modal_state.process_grouping;
     let mode_str = match mode {
         ProcessGrouping::Agent => "agent",
@@ -298,12 +297,11 @@ pub fn render_processes_section(
                     let open = !app.modal_state.process_collapsed_groups.contains(&gkey);
                     let gkey_toggle = gkey.clone();
                     let row_count = group.rows.len();
-                    let (icon_path, icon_color) = if let Some(drv) = group.driver {
-                        (driver_icon_path(drv), driver_icon_color(drv, dark))
-                    } else if mode == ProcessGrouping::Project {
-                        ("icons/folder.svg", t.text_muted)
+                    let mark = if let Some(drv) = group.driver {
+                        driver_mark(drv, 16.0, t).into_any_element()
                     } else {
-                        ("icons/bot.svg", t.text_muted)
+                        let path = if mode == ProcessGrouping::Project { "icons/folder.svg" } else { "icons/bot.svg" };
+                        svg().path(path).size(px(16.0)).text_color(t.text_muted).into_any_element()
                     };
 
                     div()
@@ -345,7 +343,7 @@ pub fn render_processes_section(
                                         .size(px(14.0))
                                         .text_color(t.text_muted),
                                 )
-                                .child(svg().path(icon_path).size(px(16.0)).text_color(icon_color))
+                                .child(mark)
                                 .child(div().truncate().child(SharedString::from(group.title)))
                                 .child(
                                     div()
@@ -439,10 +437,7 @@ pub fn render_processes_section(
                                                                             thread,
                                                                             |el2, th| {
                                                                                 el2.child(
-                                                                                    svg()
-                                                                                        .path(driver_icon_path(th.provider_driver))
-                                                                                        .size(px(14.0))
-                                                                                        .text_color(driver_icon_color(th.provider_driver, dark)),
+                                                                                    driver_mark(th.provider_driver, 14.0, &t),
                                                                                 )
                                                                             },
                                                                         )

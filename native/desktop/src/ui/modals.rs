@@ -187,6 +187,8 @@ fn render_settings_dialog(
                 .w(px(235.0))
                 .flex_none()
                 .h_full()
+                .rounded_tl(px(t.radius(24.0)))
+                .rounded_bl(px(t.radius(24.0)))
                 .bg(t.sidebar)
                 .border_r_1()
                 .border_color(t.border)

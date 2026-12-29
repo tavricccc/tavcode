@@ -7,7 +7,7 @@
 
 use crate::file_ref::{ParsedFileRef, RefKind, parse_file_ref};
 use crate::format::format_compact_count;
-use crate::icons::{driver_icon_color, driver_icon_path};
+use crate::ui::parts::driver_mark;
 use crate::protocol::{DiffFileSummary, FileEntry, Thread, ThreadEvent, ThreadStatus};
 use crate::theme::{ThemeTokens, font_mono};
 use crate::timeline::{
@@ -1470,7 +1470,6 @@ fn render_subagents_list(
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> AnyElement {
-    let dark = app.dark_mode;
     let children: Vec<Thread> = app
         .threads
         .iter()
@@ -1588,13 +1587,7 @@ fn render_subagents_list(
                                         .items_center()
                                         .flex_none()
                                         .child(
-                                            svg()
-                                                .path(driver_icon_path(child.provider_driver))
-                                                .size(px(16.0))
-                                                .text_color(driver_icon_color(
-                                                    child.provider_driver,
-                                                    dark,
-                                                )),
+                                            driver_mark(child.provider_driver, 16.0, &t),
                                         )
                                         .child(
                                             div()
