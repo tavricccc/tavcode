@@ -116,6 +116,10 @@ pub fn render_general_section(
                     t,
                     cx.listener(|this, _, _, cx| {
                         this.modal_state.auto_pull = !this.modal_state.auto_pull;
+                        if let Err(err) = this.modal_state.save_preferences() {
+                            this.modal_state.auto_pull = !this.modal_state.auto_pull;
+                            this.toast(format!("設定儲存失敗：{err}"), true);
+                        }
                         cx.notify();
                     }),
                 )
@@ -488,6 +492,10 @@ pub fn render_general_section(
                 t,
                 cx.listener(|this, _, _, cx| {
                     this.modal_state.file_preview = !this.modal_state.file_preview;
+                    if let Err(err) = this.modal_state.save_preferences() {
+                        this.modal_state.file_preview = !this.modal_state.file_preview;
+                        this.toast(format!("設定儲存失敗：{err}"), true);
+                    }
                     cx.notify();
                 }),
             )

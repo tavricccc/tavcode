@@ -158,6 +158,8 @@ pub struct ModalState {
     pub voice_base_url_input: Entity<TextInput>,
     pub voice_api_key_input: Entity<TextInput>,
     pub voice_model_input: Entity<TextInput>,
+    pub voice_mode: String,
+    pub voice_seconds_input: Entity<TextInput>,
     pub voice_prompt_input: Entity<TextInput>,
     pub voice_saving: bool,
 
@@ -202,13 +204,31 @@ pub struct ModalState {
 }
 
 impl ModalState {
+    fn preferences_path() -> std::path::PathBuf {
+        crate::system::desktop_data_dir().join("workspace-preferences.json")
+    }
+
+    pub fn save_preferences(&self) -> std::io::Result<()> {
+        let path = Self::preferences_path();
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, serde_json::json!({
+            "autoPull": self.auto_pull, "filePreview": self.file_preview
+        }).to_string())?;
+        std::fs::rename(tmp, path)
+    }
+
     pub fn new(cx: &mut Context<TavcodeApp>) -> Self {
+        let prefs = std::fs::read(Self::preferences_path()).ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .unwrap_or_default();
         let settings_search_input = cx.new(|cx| TextInput::new(cx, "搜尋設定", false));
         let general_env_name_input = cx.new(|cx| TextInput::new(cx, "機器名稱", false));
         let voice_base_url_input = cx.new(|cx| TextInput::new(cx, "留空使用 Gemini 預設網址", false));
         let voice_api_key_input = cx.new(|cx| TextInput::new(cx, "AIza...", false));
         let voice_model_input = cx.new(|cx| TextInput::new(cx, "gemini-2.5-flash", false));
-        let voice_prompt_input = cx.new(|cx| TextInput::new(cx, "輸入轉錄提示詞…", true));
+        let voice_seconds_input = cx.new(|cx| TextInput::new(cx, "60", false));
+        let voice_prompt_input = cx.new(|cx| TextInput::new(cx, "輸入轉錄提示詞…", true).with_plain_enter());
         let prov_config_dir_input = cx.new(|cx| TextInput::new(cx, "留空使用預設目錄", false));
         let prov_account_dir_input = cx.new(|cx| TextInput::new(cx, "留空使用獨立隔離目錄", false));
         let prov_command_input = cx.new(|cx| TextInput::new(cx, "留空使用託管 ACP 執行環境", false));
@@ -230,6 +250,7 @@ impl ModalState {
             &voice_base_url_input,
             &voice_api_key_input,
             &voice_model_input,
+            &voice_seconds_input,
             &voice_prompt_input,
             &prov_config_dir_input,
             &prov_account_dir_input,
@@ -253,8 +274,8 @@ impl ModalState {
             confirm: None,
             usage_refreshing: false,
             general_env_name_input,
-            auto_pull: true,
-            file_preview: true,
+            auto_pull: prefs["autoPull"].as_bool().unwrap_or(true),
+            file_preview: prefs["filePreview"].as_bool().unwrap_or(true),
             maintenance_cleaning: false,
             voice_target_env_id: String::new(),
             voice_remote_settings: None,
@@ -262,6 +283,8 @@ impl ModalState {
             voice_base_url_input,
             voice_api_key_input,
             voice_model_input,
+            voice_mode: "unlimited".into(),
+            voice_seconds_input,
             voice_prompt_input,
             voice_saving: false,
             provider_device_id: String::new(),
@@ -306,6 +329,7 @@ impl ModalState {
         self.voice_base_url_input.update(cx, |i, _| i.set_colors(t, p, a, sel));
         self.voice_api_key_input.update(cx, |i, _| i.set_colors(t, p, a, sel));
         self.voice_model_input.update(cx, |i, _| i.set_colors(t, p, a, sel));
+        self.voice_seconds_input.update(cx, |i, _| i.set_colors(t, p, a, sel));
         self.voice_prompt_input.update(cx, |i, _| i.set_colors(t, p, a, sel));
         self.prov_config_dir_input.update(cx, |i, _| i.set_colors(t, p, a, sel));
         self.prov_account_dir_input.update(cx, |i, _| i.set_colors(t, p, a, sel));

@@ -655,6 +655,10 @@ pub struct AppSettings {
     #[serde(default)]
     pub voice_prompt: String,
     #[serde(default)]
+    pub voice_record_mode: String,
+    #[serde(default)]
+    pub voice_segment_seconds: u64,
+    #[serde(default)]
     pub has_voice_api_key: bool,
     #[serde(default)]
     pub tunnel_enabled: bool,
@@ -689,6 +693,8 @@ impl Default for AppSettings {
             voice_model: String::new(),
             voice_thinking_level: "off".to_string(),
             voice_prompt: String::new(),
+            voice_record_mode: "unlimited".into(),
+            voice_segment_seconds: 60,
             has_voice_api_key: false,
             tunnel_enabled: false,
             tunnel_hostname: String::new(),
@@ -766,6 +772,7 @@ pub struct SendMessageInput {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateThreadInput {
+    pub auto_pull: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub environment_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

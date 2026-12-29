@@ -7,7 +7,7 @@ use crate::ui::modals::settings::{
     target_base_url_for_device,
 };
 use crate::ui::{TavcodeApp, UiSignal};
-use gpui::{AnyElement, Context, Focusable, FontWeight, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, FontWeight, SharedString, Window, div, prelude::*, px};
 use serde_json::json;
 
 pub fn sync_voice_inputs_from_active(app: &mut TavcodeApp, cx: &mut Context<TavcodeApp>) {
@@ -25,6 +25,13 @@ pub fn sync_voice_inputs_from_active(app: &mut TavcodeApp, cx: &mut Context<Tavc
     let base_url = active.voice_base_url.clone();
     let model = active.voice_model.clone();
     let prompt = active.voice_prompt.clone();
+    let seconds = active.voice_segment_seconds;
+    app.modal_state.voice_mode = match active.voice_record_mode.as_str() {
+        "chunked" | "limit" => active.voice_record_mode.clone(),
+        _ => "unlimited".into(),
+    };
+    app.modal_state.voice_seconds_input.update(cx, |i, cx| i.set_text(
+        if seconds == 0 { 60 } else { seconds }.to_string(), cx));
     app.modal_state
         .voice_base_url_input
         .update(cx, |i, cx| i.set_text(base_url, cx));
@@ -42,7 +49,7 @@ pub fn sync_voice_inputs_from_active(app: &mut TavcodeApp, cx: &mut Context<Tavc
 pub fn render_voice_section(
     app: &TavcodeApp,
     t: &ThemeTokens,
-    window: &mut Window,
+    _window: &mut Window,
     cx: &mut Context<TavcodeApp>,
 ) -> AnyElement {
     let local_id = local_env_id(app);
@@ -86,7 +93,10 @@ pub fn render_voice_section(
     let prompt_val = app.modal_state.voice_prompt_input.read(cx).text().to_string();
     let api_key_val = app.modal_state.voice_api_key_input.read(cx).text().to_string();
 
-    let dirty_text = base_url_val.trim() != active.voice_base_url
+    let seconds = app.modal_state.voice_seconds_input.read(cx).text().trim().parse::<u64>().ok();
+    let mode = app.modal_state.voice_mode.as_str();
+    let dirty_text = mode != active.voice_record_mode || seconds != Some(if active.voice_segment_seconds == 0 { 60 } else { active.voice_segment_seconds })
+        || base_url_val.trim() != active.voice_base_url
         || model_val.trim() != active.voice_model
         || prompt_val != active.voice_prompt
         || !api_key_val.trim().is_empty();
@@ -264,6 +274,20 @@ pub fn render_voice_section(
                     false,
                     t,
                 ),
+                render_setting_row(
+                    "錄音模式", None,
+                    render_md_select(app, "voice-mode", vec![
+                        SelectOption::new("unlimited", "不限時"),
+                        SelectOption::new("chunked", "連續分段"),
+                        SelectOption::new("limit", "到時停止"),
+                    ], mode,
+                    true, t, cx, move |this, v, cx| {
+                        this.modal_state.voice_mode = v;
+                        cx.notify();
+                    }).into_any_element(), false, false, t),
+                render_setting_row("每段或上限秒數", Some("5 到 600 秒，預設 60 秒".into()),
+                    render_pill_input(app.modal_state.voice_seconds_input.clone(), Some(100.), t).into_any_element(),
+                    false, false, t),
                 // Multiline 轉錄指令 + 儲存語音設定 button
                 div()
                     .px(px(16.0))
@@ -283,47 +307,9 @@ pub fn render_voice_section(
                             .text_color(t.text)
                             .child("轉錄指令"),
                     )
-                    .child({
-                        let prompt_focused = app
-                            .modal_state
-                            .voice_prompt_input
-                            .read(cx)
-                            .focus_handle(cx)
-                            .is_focused(window);
-                        let preview_text = prompt_val.clone();
-                        div()
-                            .id("voice-prompt-box")
-                            .w_full()
-                            .min_h(px(76.0))
-                            .p(px(10.0))
-                            .rounded(px(12.0))
-                            .bg(t.canvas)
-                            .border_1()
-                            .border_color(t.border)
-                            .overflow_hidden()
-                            .text_size(px(12.5))
-                            .line_height(px(20.0))
-                            .cursor_text()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let fh = this.modal_state.voice_prompt_input.read(cx).focus_handle(cx);
-                                window.focus(&fh, cx);
-                                cx.notify();
-                            }))
-                            .child(if prompt_focused || preview_text.is_empty() {
-                                div()
-                                    .w_full()
-                                    .overflow_hidden()
-                                    .child(app.modal_state.voice_prompt_input.clone())
-                                    .into_any_element()
-                            } else {
-                                div()
-                                    .w_full()
-                                    .whitespace_normal()
-                                    .text_color(t.text)
-                                    .child(SharedString::from(preview_text))
-                                    .into_any_element()
-                            })
-                    })
+                    .child(div().w_full().min_h(px(76.)).p(px(10.)).rounded(px(12.))
+                        .bg(t.canvas).border_1().border_color(t.border)
+                        .child(app.modal_state.voice_prompt_input.clone()))
                     .child(
                         div()
                             .flex()
@@ -364,7 +350,13 @@ pub fn render_voice_section(
                                         .text()
                                         .trim()
                                         .to_string();
+                                    let Some(seconds @ 5..=600) = seconds else {
+                                        this.toast("請輸入 5 到 600 之間的整數秒數", true);
+                                        return;
+                                    };
                                     let mut patch = json!({
+                                        "voiceRecordMode": this.modal_state.voice_mode,
+                                        "voiceSegmentSeconds": seconds,
                                         "voiceBaseUrl": if b.is_empty() {
                                             "https://generativelanguage.googleapis.com/v1beta"
                                         } else { &b },

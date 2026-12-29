@@ -367,6 +367,9 @@ pub struct TavcodeApp {
     pub autocomplete_dismissed: bool,
     pub maintenance_stats: Option<MaintenanceStats>,
     pub active_pair_bundle: Option<PairingBundle>,
+    voice_timer: Option<gpui::Task<()>>,
+    voice_queue: std::collections::VecDeque<Arc<Vec<u8>>>,
+    voice_chunked: bool,
     pub voice_state: VoiceState,
     pub voice_target_key: Option<String>,
     pub voice_recorder: Option<NativeVoiceRecorder>,
@@ -749,6 +752,9 @@ impl TavcodeApp {
             autocomplete_dismissed: false,
             maintenance_stats: None,
             active_pair_bundle: None,
+            voice_timer: None,
+            voice_queue: Default::default(),
+            voice_chunked: false,
             voice_state: VoiceState::Idle,
             voice_target_key: None,
             voice_recorder: None,
@@ -1607,8 +1613,6 @@ impl TavcodeApp {
                 self.update_state = st;
             }
             UiSignal::VoiceTranscribed { target_key, text } => {
-                self.voice_state = VoiceState::Idle;
-                self.voice_target_key = None;
                 self.last_voice_wav = None;
                 if !text.trim().is_empty() {
                     let target_opt = (target_key != "new").then_some(target_key.as_str());
@@ -1620,10 +1624,18 @@ impl TavcodeApp {
                         format!("{existing} {text}")
                     };
                     inp.update(cx, |i, cx| i.set_text(next, cx));
-                    self.toast("語音轉錄完成", false);
                 }
+                self.send_next_recording(cx);
             }
             UiSignal::VoiceFailed(err) => {
+                self.voice_timer = None;
+                if let Some(rec) = self.voice_recorder.take() {
+                    match rec.stop_and_read() {
+                        Ok(bytes) if bytes.len() > 44 => self.voice_queue.push_back(Arc::new(bytes)),
+                        Ok(_) => (),
+                        Err(e) => self.toast(e.to_string(), true),
+                    }
+                }
                 self.voice_state = VoiceState::Failed(err.clone());
                 self.toast(format!("語音轉錄失敗：{err}"), true);
             }
@@ -2540,6 +2552,7 @@ impl TavcodeApp {
             };
             let sent_text = content.clone();
             let input = CreateThreadInput {
+                auto_pull: self.modal_state.auto_pull,
                 environment_id: env_id,
                 project_id: None,
                 parent_thread_id: None,
@@ -2753,30 +2766,12 @@ impl TavcodeApp {
             return;
         }
         let target_key = composer_key(target_thread_id.as_deref());
-        if matches!(self.voice_state, VoiceState::Recording) {
-            if let Some(rec) = self.voice_recorder.take() {
-                match rec.stop_and_read() {
-                    Ok(wav_bytes) if !wav_bytes.is_empty() => {
-                        let shared = Arc::new(wav_bytes);
-                        self.last_voice_wav = Some(shared.clone());
-                        let tk = self.voice_target_key.clone().unwrap_or(target_key);
-                        self.transcribe_voice_wav(tk, shared, cx);
-                    }
-                    Ok(_) => {
-                        self.voice_state = VoiceState::Idle;
-                        self.voice_target_key = None;
-                        self.toast("未錄到有效音訊", true);
-                    }
-                    Err(e) => {
-                        self.voice_state = VoiceState::Failed(e.to_string());
-                        self.toast(format!("結束錄音失敗：{e}"), true);
-                    }
-                }
-            } else {
-                self.voice_state = VoiceState::Idle;
-                self.voice_target_key = None;
-            }
-            cx.notify();
+        if matches!(self.voice_state, VoiceState::Failed(_)) {
+            self.toast("請先重試或清除上次錄音", true);
+            return;
+        }
+        if self.voice_recorder.is_some() {
+            self.finish_recording(None, cx);
             return;
         }
 
@@ -2787,18 +2782,65 @@ impl TavcodeApp {
             return;
         }
 
-        match NativeVoiceRecorder::start(&desktop_data_dir().join("voice-tmp")) {
+        self.voice_target_key = Some(target_key);
+        self.voice_chunked = self.settings.voice_record_mode == "chunked";
+        let seconds = self.settings.voice_segment_seconds;
+        let limit = (self.voice_chunked || self.settings.voice_record_mode == "limit")
+            .then_some(if seconds == 0 { 60 } else { seconds.clamp(5, 600) });
+        self.start_recording(limit, cx);
+        cx.notify();
+    }
+
+    fn start_recording(&mut self, seconds: Option<u64>, cx: &mut Context<Self>) {
+        match NativeVoiceRecorder::start(&desktop_data_dir().join("voice-tmp"), seconds) {
             Ok(rec) => {
                 self.voice_recorder = Some(rec);
-                self.voice_target_key = Some(target_key);
                 self.voice_state = VoiceState::Recording;
+                let repeat = self.voice_chunked;
+                self.voice_timer = seconds.map(|secs| cx.spawn(async move |weak, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_secs(secs)).await;
+                    let _ = weak.update(cx, |this, cx| this.finish_recording(repeat.then_some(secs), cx));
+                }));
             }
             Err(e) => {
                 self.voice_state = VoiceState::Failed(e.to_string());
                 self.toast(format!("無法啟動麥克風：{e}"), true);
             }
         }
+    }
+
+    fn finish_recording(&mut self, repeat: Option<u64>, cx: &mut Context<Self>) {
+        self.voice_timer = None;
+        let Some(rec) = self.voice_recorder.take() else { return };
+        match rec.stop_and_read() {
+            Ok(bytes) if bytes.len() > 44 => {
+                self.voice_queue.push_back(Arc::new(bytes));
+                if repeat.is_some() && self.voice_queue.len() < 12 {
+                    self.start_recording(repeat, cx);
+                } else if repeat.is_some() {
+                    self.toast("待轉錄音檔過多，已停止錄音", true);
+                }
+            }
+            Ok(_) => self.toast("未錄到有效音訊", true),
+            Err(e) => self.toast(format!("結束錄音失敗：{e}"), true),
+        }
+        self.send_next_recording(cx);
         cx.notify();
+    }
+
+    fn send_next_recording(&mut self, cx: &mut Context<Self>) {
+        if self.voice_recorder.is_none() {
+            self.voice_state = VoiceState::Transcribing;
+        }
+        if self.last_voice_wav.is_some() { return; }
+        if let Some(wav) = self.voice_queue.pop_front() {
+            let target = self.voice_target_key.clone().unwrap_or_else(|| "new".into());
+            self.last_voice_wav = Some(wav.clone());
+            self.transcribe_voice_wav(target, wav, cx);
+        } else if self.voice_recorder.is_none() {
+            self.voice_state = VoiceState::Idle;
+            self.voice_target_key = None;
+        }
     }
 
     pub fn handle_mic_click(&mut self, cx: &mut Context<Self>) {
@@ -2817,6 +2859,7 @@ impl TavcodeApp {
     }
 
     pub fn clear_voice_error(&mut self, cx: &mut Context<Self>) {
+        self.voice_queue.clear();
         self.voice_state = VoiceState::Idle;
         self.voice_target_key = None;
         self.last_voice_wav = None;
@@ -2832,19 +2875,18 @@ impl TavcodeApp {
         let base = match env_id.map(|eid| self.base_url_for_env(eid)) {
             Some(Ok(b)) => b,
             Some(Err(err)) => {
-                self.voice_state = VoiceState::Failed(err.clone());
-                self.toast(err, true);
-                cx.notify();
+                let _ = self.ui_tx.send(UiSignal::VoiceFailed(err));
                 return;
             }
             None => None,
         };
-        self.voice_state = VoiceState::Transcribing;
+        if self.voice_recorder.is_none() { self.voice_state = VoiceState::Transcribing; }
+        let allow_empty = self.voice_chunked;
         let api = self.api.clone();
         let ui_tx = self.ui_tx.clone();
         self.rt.spawn(async move {
             let b64 = encode_base64(&wav);
-            match api.transcribe_voice(&b64, "audio/wav", base.as_deref()).await {
+            match api.transcribe_voice(&b64, "audio/wav", allow_empty, base.as_deref()).await {
                 Ok(text) => {
                     let _ = ui_tx.send(UiSignal::VoiceTranscribed { target_key, text });
                 }
@@ -3047,6 +3089,11 @@ impl TavcodeApp {
         let Some(thread) = self.active_thread().cloned() else {
             return;
         };
+        if !self.modal_state.file_preview && file_ref.kind == RefKind::File {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(file_ref.path));
+            self.toast("檔案預覽已關閉，已複製路徑", false);
+            return;
+        }
         self.drawer_open = true;
         self.drawer_state.reset_quick_look_view(true);
         self.drawer_state.ql_source_mode = file_ref.line.is_some();

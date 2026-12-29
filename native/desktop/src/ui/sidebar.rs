@@ -429,7 +429,7 @@ fn render_footer(dark: bool, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> i
         .items_center()
         .gap(px(7.0))
         .child(icon_button("open-settings", "settings", "設定", 34.0, false, t, cx.listener(|this, _, _, cx| {
-            this.active_modal = ActiveModal::Settings(SettingsSection::Providers);
+            this.active_modal = ActiveModal::Settings(SettingsSection::General);
             cx.notify();
         })))
         .child(icon_button("open-processes", "activity", "處理程序", 34.0, false, t, cx.listener(|this, _, _, cx| {

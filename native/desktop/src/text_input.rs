@@ -122,6 +122,7 @@ pub struct TextInput {
     focus_handle: FocusHandle,
     content: SharedString,
     placeholder: SharedString,
+    plain_enter: bool,
     multiline: bool,
     max_height: Pixels,
     text_color: Rgba,
@@ -152,6 +153,7 @@ impl TextInput {
             focus_handle: cx.focus_handle(),
             content: "".into(),
             placeholder: placeholder.into(),
+            plain_enter: false,
             multiline,
             max_height: px(220.0),
             text_color: gpui::rgb(0x222126),
@@ -426,9 +428,18 @@ impl TextInput {
         true
     }
 
+    pub fn with_plain_enter(mut self) -> Self {
+        self.plain_enter = true;
+        self
+    }
+
     fn submit(&mut self, cx: &mut Context<Self>) {
         // Never submit while an IME composition (e.g. Zhuyin) is still active.
         if self.marked_range.is_some() {
+            return;
+        }
+        if self.plain_enter {
+            self.replace(self.selected_range.clone(), "\n", cx);
             return;
         }
         cx.emit(if self.menu_open {

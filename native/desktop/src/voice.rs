@@ -43,7 +43,7 @@ fn mci_cmd(cmd: &str) -> Result<()> {
 
 impl NativeVoiceRecorder {
     /// Start recording from the default OS microphone into a temporary WAV file.
-    pub fn start(temp_dir: &std::path::Path) -> Result<Self> {
+    pub fn start(temp_dir: &std::path::Path, limit: Option<u64>) -> Result<Self> {
         let _ = std::fs::create_dir_all(temp_dir);
         let ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -58,7 +58,8 @@ impl NativeVoiceRecorder {
             let _ = mci_cmd(&format!(
                 "set {alias} time format ms bitspersample 16 channels 1 samplespersec 16000"
             ));
-            if let Err(e) = mci_cmd(&format!("record {alias}")) {
+            let end = limit.map(|seconds| format!(" to {}", seconds * 1000)).unwrap_or_default();
+            if let Err(e) = mci_cmd(&format!("record {alias}{end}")) {
                 let _ = mci_cmd(&format!("close {alias}"));
                 return Err(e);
             }

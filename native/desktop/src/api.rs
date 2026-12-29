@@ -485,12 +485,13 @@ impl ApiClient {
         &self,
         audio_base64: &str,
         mime_type: &str,
+        allow_empty: bool,
         base: Option<&str>,
     ) -> Result<String> {
         let val: Value = self
             .post_json(
                 "/api/voice/transcribe",
-                &json!({ "audioBase64": audio_base64, "mimeType": mime_type }),
+                &json!({ "audioBase64": audio_base64, "mimeType": mime_type, "allowEmpty": allow_empty }),
                 base,
             )
             .await?;
