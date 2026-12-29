@@ -50,11 +50,6 @@ pub fn render_context_card(
                 && u.environment_id == thread.environment_id
                 && !u.windows.is_empty()
         })
-        .or_else(|| {
-            app.usage.iter().find(|u| {
-                u.provider_instance_id == thread.provider_instance_id && !u.windows.is_empty()
-            })
-        })
         .map(|u| u.windows.clone())
         .unwrap_or_default();
 

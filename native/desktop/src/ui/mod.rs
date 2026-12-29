@@ -229,6 +229,7 @@ pub enum UiSignal {
     UsageRefreshed(Vec<ProviderUsageSnapshot>),
     UsageRefreshFailed(String),
     PeerUsage(String, Vec<ProviderUsageSnapshot>),
+    PeerProcesses(String, Vec<TrackedProcess>),
     AttachmentUploaded {
         target_key: String,
         id: u64,
@@ -1525,6 +1526,12 @@ impl TavcodeApp {
                 }
                 self.toast("已儲存供應商設定", false);
             }
+            UiSignal::PeerProcesses(id, processes) => {
+                if self.peer_ws_txs.contains_key(&id) {
+                    self.processes.retain(|row| row.environment_id != id);
+                    self.processes.extend(processes.into_iter().filter(|row| row.environment_id == id));
+                }
+            }
             UiSignal::PeerUsage(id, usage) => {
                 if self.peer_ws_txs.contains_key(&id) {
                     self.usage.retain(|row| row.environment_id != id);
@@ -1630,7 +1637,17 @@ impl TavcodeApp {
                         let signal = match ev {
                             WsEvent::Message(WsServerMessage::UsageUpdated { usage }) =>
                                 UiSignal::PeerUsage(source.clone(), usage),
-                            other => UiSignal::WsEvent(other),
+                            // A paired device must never replace the primary device's
+                            // settings, account list, peer list or connection status.
+                            WsEvent::Message(msg @ (WsServerMessage::ThreadEvent { .. }
+                                | WsServerMessage::ThreadDeleted { .. }
+                                | WsServerMessage::ThreadResync { .. })) => UiSignal::WsEvent(WsEvent::Message(msg)),
+                            WsEvent::Message(WsServerMessage::ThreadUpsert { thread })
+                                if thread.environment_id == source =>
+                                UiSignal::WsEvent(WsEvent::Message(WsServerMessage::ThreadUpsert { thread })),
+                            WsEvent::Message(WsServerMessage::ProcessesUpdated { processes }) =>
+                                UiSignal::PeerProcesses(source.clone(), processes),
+                            _ => continue,
                         };
                         if fwd.send(signal).is_err() {
                             break;
@@ -1749,7 +1766,14 @@ impl TavcodeApp {
             WsServerMessage::InstancesUpdated { instances } => self.instances = instances,
             WsServerMessage::RuntimesUpdated { runtimes } => self.runtimes = runtimes,
             WsServerMessage::UsageUpdated { usage } => self.replace_primary_usage(usage),
-            WsServerMessage::ProcessesUpdated { processes } => self.processes = processes,
+            WsServerMessage::ProcessesUpdated { processes } => {
+                if let Some(env) = &self.primary_environment {
+                    self.processes.retain(|row| row.environment_id != env.id);
+                    self.processes.extend(processes);
+                } else {
+                    self.processes = processes;
+                }
+            }
             WsServerMessage::PeersUpdated { peers } => {
                 self.peers = peers;
                 self.sync_peer_connections();
@@ -2505,31 +2529,9 @@ impl TavcodeApp {
         provider_instance_id: Option<&str>,
         environment_id: Option<&str>,
     ) -> Option<String> {
-        let pid = provider_instance_id?;
-        let snap = self
-            .usage
-            .iter()
-            .find(|u| {
-                u.provider_instance_id == pid
-                    && environment_id.is_none_or(|eid| eid.is_empty() || u.environment_id == eid)
-                    && !u.windows.is_empty()
-            })
-            .or_else(|| {
-                self.usage
-                    .iter()
-                    .find(|u| u.provider_instance_id == pid && !u.windows.is_empty())
-            })?;
-        let now = chrono::Utc::now();
-        snap.windows
-            .iter()
-            .filter(|w| w.used_percent >= 99.5)
-            .filter_map(|w| {
-                let raw = w.resets_at.as_deref()?;
-                let dt = chrono::DateTime::parse_from_rfc3339(raw).ok()?.with_timezone(&chrono::Utc);
-                (dt > now).then(|| (dt, raw.to_string()))
-            })
-            .min_by_key(|(dt, _)| *dt)
-            .map(|(_, raw)| raw)
+        let env = environment_id.filter(|id| !id.is_empty())
+            .or_else(|| self.primary_environment.as_ref().map(|e| e.id.as_str()))?;
+        modals::usage::exhausted_reset_at(&self.usage, env, provider_instance_id?, chrono::Utc::now())
     }
 
     pub fn will_schedule_send(
@@ -3843,15 +3845,33 @@ impl TavcodeApp {
     pub fn refresh_usage_now(&self) {
         let api = self.api.clone();
         let ui_tx = self.ui_tx.clone();
+        let peers: Vec<_> = self.peer_ws_txs.keys().filter_map(|id| {
+            let base = self.base_url_for_env(id).ok()??;
+            Some((id.clone(), base))
+        }).collect();
         self.rt.spawn(async move {
-            match api.refresh_usage(None).await {
-                Ok(u) => {
-                    let _ = ui_tx.send(UiSignal::UsageRefreshed(u));
+            let remote = futures_util::future::join_all(peers.into_iter().map(|(id, base)| {
+                let api = api.clone();
+                let tx = ui_tx.clone();
+                async move {
+                    let rows = api.refresh_usage(Some(&base)).await?;
+                    let _ = tx.send(UiSignal::PeerUsage(id, rows));
+                    Ok::<_, anyhow::Error>(())
                 }
-                Err(e) => {
-                    let _ = ui_tx.send(UiSignal::UsageRefreshFailed(e.to_string()));
+            }));
+            let (local, results) = tokio::join!(api.refresh_usage(None), remote);
+            let signal = match local {
+                Err(e) => UiSignal::UsageRefreshFailed(e.to_string()),
+                Ok(rows) => {
+                    if let Some(error) = results.into_iter().find_map(Result::err) {
+                        let _ = ui_tx.send(UiSignal::Toast {
+                            text: format!("部分裝置額度更新失敗：{error}"), is_error: true,
+                        });
+                    }
+                    UiSignal::UsageRefreshed(rows)
                 }
-            }
+            };
+            let _ = ui_tx.send(signal);
         });
     }
 

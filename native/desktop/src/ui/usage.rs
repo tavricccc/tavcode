@@ -17,6 +17,25 @@ use gpui::{
 
 const USAGE_DRIVERS: [DriverKind; 3] = [DriverKind::Codex, DriverKind::Claude, DriverKind::Antigravity];
 
+pub(crate) fn exhausted_reset_at(
+    usage: &[ProviderUsageSnapshot],
+    environment: &str,
+    provider: &str,
+    now: DateTime<Utc>,
+) -> Option<String> {
+    let account = usage.iter().find(|u| u.available && u.environment_id == environment
+        && u.provider_instance_id == provider)?;
+    account.windows.iter()
+        .filter(|w| w.used_percent >= 99.5)
+        .filter_map(|w| {
+            let raw = w.resets_at.as_ref()?;
+            let reset = DateTime::parse_from_rfc3339(raw).ok()?;
+            (reset > now).then_some((reset, raw))
+        })
+        .max_by_key(|(reset, _)| *reset)
+        .map(|(_, raw)| raw.clone())
+}
+
 pub fn render_usage_dialog(
     app: &TavcodeApp,
     t: &ThemeTokens,
@@ -547,4 +566,21 @@ fn replace_ascii_case_insensitive(haystack: &str, needle: &str, replacement: &st
     } else {
         haystack.to_string()
     }
+}
+
+#[test]
+fn waits_for_every_exhausted_window_on_the_selected_device() {
+    let mut usage: Vec<ProviderUsageSnapshot> = serde_json::from_value(serde_json::json!([{
+        "providerInstanceId":"shared", "providerInstanceName":"demo", "environmentId":"local",
+        "environmentName":"local", "displayName":"Demo", "driver":"codex", "available":true,
+        "windows":[
+            {"id":"a","kind":"session","label":"5h","usedPercent":100,"resetsAt":"2026-12-30T12:00:00Z"},
+            {"id":"b","kind":"weekly","label":"week","usedPercent":99.8,"resetsAt":"2027-01-01T00:00:00Z"}
+        ]
+    }])).unwrap();
+    let now = "2026-12-30T00:00:00Z".parse().unwrap();
+    assert_eq!(exhausted_reset_at(&usage, "local", "shared", now).as_deref(), Some("2027-01-01T00:00:00Z"));
+    assert!(exhausted_reset_at(&usage, "peer", "shared", now).is_none());
+    usage[0].available = false;
+    assert!(exhausted_reset_at(&usage, "local", "shared", now).is_none());
 }
