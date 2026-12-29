@@ -197,6 +197,8 @@ impl RunningDaemon {
 
     pub async fn wait_for_shutdown(self) {
         let _ = self.join_handle.await;
+        self.state.sessions.shutdown_all().await;
+        self.state.tunnel.stop().await;
     }
 }
 
@@ -426,7 +428,7 @@ fn spawn_background_timers(state: Arc<AppState>) {
         }
     });
 
-    // Idle sessions check every 60s
+    // Idle sessions & auto-compact check every 60s
     let st_60 = state.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
@@ -436,6 +438,7 @@ fn spawn_background_timers(state: Arc<AppState>) {
             if st_60.stopping.load(Ordering::Relaxed) {
                 break;
             }
+            st_60.sessions.check_auto_compact().await;
             st_60.sessions.check_idle_sessions().await;
         }
     });
@@ -464,6 +467,7 @@ fn spawn_background_timers(state: Arc<AppState>) {
             if st_hr.stopping.load(Ordering::Relaxed) {
                 break;
             }
+            st_hr.sessions.clean_expired_merged_worktrees().await;
             let hours = st_hr.store.get_app_settings().auto_clean_temp_uploads_hours;
             let _ = clean_expired_temp_uploads(hours);
             if st_hr.sessions.get_active_thread_ids().await.is_empty() {
@@ -1792,6 +1796,7 @@ async fn handle_maintenance_cleanup(
     } else {
         (0, 0)
     };
+    let _ = state.sessions.clean_expired_merged_worktrees().await;
     let res = MaintenanceCleanupResult {
         before_db_bytes: report.before_db_bytes,
         after_db_bytes: report.after_db_bytes,
@@ -2003,16 +2008,21 @@ async fn handle_static_fallback(
     if !dist_dir.is_dir() {
         return (StatusCode::NOT_FOUND, "Web UI not built yet").into_response();
     }
+    let Ok(canon_dist) = std::fs::canonicalize(dist_dir) else {
+        return (StatusCode::NOT_FOUND, "Web UI not built yet").into_response();
+    };
     let rel = req_path.trim_start_matches('/');
     let candidate = if rel.is_empty() {
-        dist_dir.join("index.html")
+        canon_dist.join("index.html")
     } else {
-        dist_dir.join(rel)
+        canon_dist.join(rel)
     };
-    let target = if candidate.is_file() {
-        candidate
-    } else {
-        dist_dir.join("index.html")
+    let target = match std::fs::canonicalize(&candidate) {
+        Ok(c) if c.starts_with(&canon_dist) && c.is_file() => c,
+        _ => match std::fs::canonicalize(canon_dist.join("index.html")) {
+            Ok(idx) if idx.starts_with(&canon_dist) && idx.is_file() => idx,
+            _ => return (StatusCode::NOT_FOUND, "Web UI not built yet").into_response(),
+        },
     };
     let Ok(bytes) = tokio::fs::read(&target).await else {
         return (StatusCode::NOT_FOUND, "Web UI not built yet").into_response();

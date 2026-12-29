@@ -56,17 +56,31 @@ struct PendingSecret {
     tx: oneshot::Sender<Option<String>>,
 }
 
+#[derive(Debug, Clone, Default)]
+struct PromptCapabilities {
+    image: bool,
+    audio: bool,
+    embedded_context: bool,
+}
+
+const MAX_INLINE_TEXT_ATTACHMENT_BYTES: usize = 256 * 1024;
+
 struct LiveSession {
     client: Arc<AcpClient>,
     session_id: String,
     provider_instance_id: String,
-    #[allow(dead_code)]
     options: ParsedSessionOptions,
+    prompt_capabilities: PromptCapabilities,
+    configured_model: String,
+    configured_thinking: ThinkingLevel,
+    configured_mode: RuntimeMode,
     last_activity: std::time::Instant,
     busy: bool,
     pending_approvals: HashMap<String, PendingApproval>,
     pending_forms: HashMap<String, PendingForm>,
     live_events: Vec<ThreadEvent>,
+    assistant_buffer: String,
+    thinking_buffer: String,
 }
 
 pub struct SessionCallbacks {
@@ -88,6 +102,8 @@ pub struct SessionManager {
     pending_secrets: Arc<Mutex<HashMap<String, HashMap<String, PendingSecret>>>>,
     queued_messages: Arc<Mutex<HashMap<String, Vec<(String, SendMessageInput)>>>>,
     mcp_tokens: Arc<Mutex<HashMap<String, String>>>,
+    stopped_threads: Arc<Mutex<HashSet<String>>>,
+    active_turns: Arc<Mutex<HashSet<String>>>,
 }
 
 impl SessionManager {
@@ -112,6 +128,8 @@ impl SessionManager {
             pending_secrets: Arc::new(Mutex::new(HashMap::new())),
             queued_messages: Arc::new(Mutex::new(HashMap::new())),
             mcp_tokens: Arc::new(Mutex::new(HashMap::new())),
+            stopped_threads: Arc::new(Mutex::new(HashSet::new())),
+            active_turns: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 
@@ -279,6 +297,9 @@ impl SessionManager {
             status: Some(ThreadStatus::Idle),
         });
         self.emit_thread_upsert(thread.clone());
+        if let Some(ref pid) = thread.parent_thread_id {
+            self.refresh_parent_after_child_change(pid).await;
+        }
 
         if let Some(prompt) = input.initial_prompt.filter(|p| !p.trim().is_empty()) {
             let _ = self
@@ -352,6 +373,15 @@ impl SessionManager {
         thread_id: &str,
         input: SendMessageInput,
     ) -> Result<SendMessageResult, String> {
+        self.send_message_with_source(thread_id, input, None).await
+    }
+
+    pub async fn send_message_with_source(
+        self: &Arc<Self>,
+        thread_id: &str,
+        input: SendMessageInput,
+        source: Option<&str>,
+    ) -> Result<SendMessageResult, String> {
         let mut thread = self
             .store
             .get_thread(thread_id)
@@ -390,35 +420,47 @@ impl SessionManager {
             }
         }
 
-        // Check if session is currently busy -> queue
+        // Atomically claim turn ownership or queue if a turn is already active
         let is_busy = {
-            let map = self.sessions.lock().await;
-            map.get(thread_id).map(|s| s.busy).unwrap_or(false)
+            let mut active = self.active_turns.lock();
+            if active.contains(thread_id) {
+                true
+            } else {
+                active.insert(thread_id.to_string());
+                false
+            }
         };
 
-        let event = self.store.append_event(
-            thread_id,
-            "user_message",
-            json!({
-                "content": input.content,
-                "attachments": input.attachments,
-                "pending": is_busy,
-            }),
-            None,
-        );
+        let mut payload = json!({
+            "content": input.content,
+            "attachments": input.attachments,
+            "pending": is_busy,
+        });
+        if let Some(src) = source {
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("source".to_string(), Value::String(src.to_string()));
+            }
+        }
+
+        let event = self.store.append_event(thread_id, "user_message", payload, None);
         self.emit_thread_event(event.clone());
 
         if is_busy {
-            self.queued_messages
-                .lock()
-                .entry(thread_id.to_string())
-                .or_default()
-                .push((event.id.clone(), input));
-            return Ok(SendMessageResult {
-                thread,
-                event,
-                queued: true,
-            });
+            let mut active = self.active_turns.lock();
+            if active.contains(thread_id) {
+                self.queued_messages
+                    .lock()
+                    .entry(thread_id.to_string())
+                    .or_default()
+                    .push((event.id.clone(), input));
+                return Ok(SendMessageResult {
+                    thread,
+                    event,
+                    queued: true,
+                });
+            }
+            // Previous turn finished while we appended the event; claim ownership now.
+            active.insert(thread_id.to_string());
         }
 
         let updated = self
@@ -434,6 +476,9 @@ impl SessionManager {
             )
             .unwrap_or(thread);
         self.emit_thread_upsert(updated.clone());
+        if let Some(ref pid) = updated.parent_thread_id {
+            self.refresh_parent_after_child_change(pid).await;
+        }
 
         let mgr = self.clone();
         let tid = thread_id.to_string();
@@ -451,7 +496,25 @@ impl SessionManager {
 
     async fn run_turn_loop(self: &Arc<Self>, thread_id: String, mut user_event_id: String, mut input: SendMessageInput) {
         loop {
-            let next = self.run_single_turn(&thread_id, &user_event_id, input).await;
+            let should_continue = self.run_single_turn(&thread_id, &user_event_id, input).await;
+            let next = if should_continue {
+                let mut active = self.active_turns.lock();
+                let mut q = self.queued_messages.lock();
+                let popped = q.get_mut(&thread_id).and_then(|list| {
+                    if list.is_empty() {
+                        None
+                    } else {
+                        Some(list.remove(0))
+                    }
+                });
+                if popped.is_none() {
+                    active.remove(&thread_id);
+                }
+                popped
+            } else {
+                self.active_turns.lock().remove(&thread_id);
+                None
+            };
             let Some((next_ev_id, next_input)) = next else {
                 break;
             };
@@ -462,6 +525,15 @@ impl SessionManager {
                 None,
             );
             self.emit_thread_event(ev);
+            if let Some(u) = self.store.update_thread(
+                &thread_id,
+                ThreadPatch {
+                    status: Some(ThreadStatus::Running),
+                    ..Default::default()
+                },
+            ) {
+                self.emit_thread_upsert(u);
+            }
             user_event_id = next_ev_id;
             input = next_input;
         }
@@ -472,11 +544,13 @@ impl SessionManager {
         thread_id: &str,
         user_event_id: &str,
         input: SendMessageInput,
-    ) -> Option<(String, SendMessageInput)> {
-        let thread = self.store.get_thread(thread_id)?;
+    ) -> bool {
+        let Some(thread) = self.store.get_thread(thread_id) else {
+            return false;
+        };
         let Some(instance) = self.instances.get(&thread.provider_instance_id) else {
             self.fail_turn(thread_id, "Provider instance not found").await;
-            return None;
+            return false;
         };
 
         let work_dir = thread
@@ -484,15 +558,20 @@ impl SessionManager {
             .clone()
             .unwrap_or_else(|| thread.cwd.clone());
         let turn_start_seq = self.store.get_latest_event_seq(thread_id);
+        self.stopped_threads.lock().remove(thread_id);
 
         // Ensure live ACP session
-        let (client, session_id) = match self.ensure_live_session(&thread, &instance, &work_dir).await {
-            Ok(pair) => pair,
-            Err(e) => {
-                self.fail_turn(thread_id, &e).await;
-                return None;
-            }
-        };
+        let (client, session_id, prompt_caps) =
+            match self.ensure_live_session(&thread, &instance, &work_dir).await {
+                Ok(triple) => triple,
+                Err(e) => {
+                    self.fail_turn(thread_id, &e).await;
+                    if let Some(updated) = self.store.get_thread(thread_id) {
+                        self.notify_parent_thread(&updated, "error", &e).await;
+                    }
+                    return false;
+                }
+            };
 
         // Mark busy
         {
@@ -501,58 +580,58 @@ impl SessionManager {
                 s.busy = true;
                 s.last_activity = std::time::Instant::now();
                 s.live_events.clear();
+                s.assistant_buffer.clear();
+                s.thinking_buffer.clear();
             }
         }
 
-        // Build prompt content blocks
+        // Build prompt content blocks (text + image/audio/embedded/resource_link attachments)
         let mut blocks = vec![json!({ "type": "text", "text": input.content })];
         if let Some(ref atts) = input.attachments {
-            for att in atts {
-                if att.mime_type.starts_with("image/") {
-                    if let Some(ref data_url) = att.data_url {
-                        let b64 = data_url
-                            .split_once(',')
-                            .map(|(_, d)| d)
-                            .unwrap_or(data_url);
-                        blocks.push(json!({
-                            "type": "image",
-                            "mimeType": att.mime_type,
-                            "data": b64,
-                        }));
-                    } else if let Some(ref path) = att.path {
-                        if let Ok(bytes) = std::fs::read(path) {
-                            blocks.push(json!({
-                                "type": "image",
-                                "mimeType": att.mime_type,
-                                "data": STANDARD.encode(bytes),
-                            }));
-                        }
-                    }
-                }
-            }
+            blocks.extend(build_attachment_blocks(atts, &prompt_caps));
         }
 
         let prompt_res = client.session_prompt(&session_id, blocks).await;
 
-        // Flush & finalize turn
-        let (final_text, was_stopped) = {
+        // Flush & finalize turn buffers
+        let was_stopped = self.stopped_threads.lock().remove(thread_id);
+        let (final_text, final_thinking) = {
             let mut map = self.sessions.lock().await;
             if let Some(s) = map.get_mut(thread_id) {
                 s.busy = false;
                 s.last_activity = std::time::Instant::now();
-                let mut acc = String::new();
-                for ev in s.live_events.drain(..) {
-                    if ev.kind == "assistant_delta" {
-                        if let Some(t) = ev.payload.get("text").and_then(|v| v.as_str()) {
-                            acc.push_str(t);
-                        }
-                    }
-                }
-                (acc, false)
+                s.live_events.clear();
+                (
+                    std::mem::take(&mut s.assistant_buffer),
+                    std::mem::take(&mut s.thinking_buffer),
+                )
             } else {
-                (String::new(), true)
+                (String::new(), String::new())
             }
         };
+
+        if !final_thinking.is_empty() {
+            let _ = self.store.append_event(
+                thread_id,
+                "thinking_delta",
+                json!({ "text": final_thinking }),
+                None,
+            );
+        }
+
+        if was_stopped {
+            let cleaned = strip_agent_notices(&final_text);
+            if !cleaned.is_empty() {
+                let ev = self.store.append_event(
+                    thread_id,
+                    "assistant_message",
+                    json!({ "content": cleaned }),
+                    None,
+                );
+                self.emit_thread_event(ev);
+            }
+            return false;
+        }
 
         match prompt_res {
             Ok(res_val) => {
@@ -592,33 +671,27 @@ impl SessionManager {
                     let _ = self.store.compact_thread_turn(thread_id, turn_start_seq, true);
                 }
 
-                let next_status = if was_stopped {
-                    ThreadStatus::Stopped
-                } else {
-                    ThreadStatus::Idle
-                };
                 if let Some(updated) = self.store.update_thread(
                     thread_id,
                     ThreadPatch {
-                        status: Some(next_status),
+                        status: Some(ThreadStatus::Idle),
                         unread: Some(true),
                         diff_added,
                         diff_removed,
                         ..Default::default()
                     },
                 ) {
-                    self.emit_thread_upsert(updated);
+                    self.emit_thread_upsert(updated.clone());
+                    let summary = if !cleaned.is_empty() {
+                        cleaned.clone()
+                    } else {
+                        "Finished".to_string()
+                    };
+                    self.notify_parent_thread(&updated, "completed", &summary)
+                        .await;
                 }
 
-                // Drain next queued message if any
-                let mut q = self.queued_messages.lock();
-                q.get_mut(thread_id).and_then(|list| {
-                    if list.is_empty() {
-                        None
-                    } else {
-                        Some(list.remove(0))
-                    }
-                })
+                true
             }
             Err(err_msg) => {
                 if is_rate_limit_error(&err_msg) && self.store.get_app_settings().auto_resume_enabled
@@ -636,7 +709,10 @@ impl SessionManager {
                 }
                 let _ = user_event_id;
                 self.fail_turn(thread_id, &err_msg).await;
-                None
+                if let Some(updated) = self.store.get_thread(thread_id) {
+                    self.notify_parent_thread(&updated, "error", &err_msg).await;
+                }
+                false
             }
         }
     }
@@ -666,14 +742,45 @@ impl SessionManager {
         thread: &Thread,
         instance: &ProviderInstance,
         work_dir: &str,
-    ) -> Result<(Arc<AcpClient>, String), String> {
-        {
+    ) -> Result<(Arc<AcpClient>, String, PromptCapabilities), String> {
+        let existing_live = {
             let map = self.sessions.lock().await;
-            if let Some(s) = map.get(&thread.id) {
+            map.get(&thread.id).and_then(|s| {
                 if s.client.is_running() && s.provider_instance_id == instance.id {
-                    return Ok((s.client.clone(), s.session_id.clone()));
+                    let needs_reconfig = s.configured_model != thread.model
+                        || s.configured_thinking != thread.thinking_level
+                        || s.configured_mode != thread.runtime_mode;
+                    Some((
+                        s.client.clone(),
+                        s.session_id.clone(),
+                        s.options.clone(),
+                        s.prompt_capabilities.clone(),
+                        needs_reconfig,
+                    ))
+                } else {
+                    None
+                }
+            })
+        };
+        if let Some((client, session_id, opts, caps, needs_reconfig)) = existing_live {
+            if needs_reconfig {
+                let _ = configure_acp_session(
+                    &client,
+                    &session_id,
+                    &opts,
+                    &thread.model,
+                    thread.thinking_level,
+                    thread.runtime_mode,
+                )
+                .await;
+                let mut map = self.sessions.lock().await;
+                if let Some(s) = map.get_mut(&thread.id) {
+                    s.configured_model = thread.model.clone();
+                    s.configured_thinking = thread.thinking_level;
+                    s.configured_mode = thread.runtime_mode;
                 }
             }
+            return Ok((client, session_id, caps));
         }
 
         let (command, mut args) = self
@@ -708,6 +815,23 @@ impl SessionManager {
             .and_then(|c| c.get("loadSession"))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let prompt_caps_val = init_res
+            .get("agentCapabilities")
+            .and_then(|c| c.get("promptCapabilities"));
+        let prompt_caps = PromptCapabilities {
+            image: prompt_caps_val
+                .and_then(|p| p.get("image"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true),
+            audio: prompt_caps_val
+                .and_then(|p| p.get("audio"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            embedded_context: prompt_caps_val
+                .and_then(|p| p.get("embeddedContext"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+        };
 
         let mcp_url = self.mcp_endpoint_url.lock().clone();
         let token = self.issue_mcp_token(&thread.id);
@@ -765,11 +889,17 @@ impl SessionManager {
             session_id: session_id.clone(),
             provider_instance_id: instance.id.clone(),
             options: opts,
+            prompt_capabilities: prompt_caps.clone(),
+            configured_model: thread.model.clone(),
+            configured_thinking: thread.thinking_level,
+            configured_mode: thread.runtime_mode,
             last_activity: std::time::Instant::now(),
             busy: false,
             pending_approvals: HashMap::new(),
             pending_forms: HashMap::new(),
             live_events: Vec::new(),
+            assistant_buffer: String::new(),
+            thinking_buffer: String::new(),
         };
         self.sessions.lock().await.insert(thread.id.clone(), live);
 
@@ -782,7 +912,7 @@ impl SessionManager {
             }
         });
 
-        Ok((client, session_id))
+        Ok((client, session_id, prompt_caps))
     }
 
     async fn handle_acp_event(&self, thread_id: &str, event: AcpEvent) {
@@ -803,13 +933,16 @@ impl SessionManager {
                             .and_then(|v| v.as_str())
                             .unwrap_or("");
                         if !text.is_empty() {
-                            let ev = self.store.append_event(
-                                thread_id,
-                                "assistant_delta",
-                                json!({ "text": text }),
-                                None,
-                            );
+                            let ev = ThreadEvent {
+                                seq: 0,
+                                id: format!("evt_{}", &Uuid::new_v4().simple().to_string()[..12]),
+                                thread_id: thread_id.to_string(),
+                                kind: "assistant_delta".to_string(),
+                                payload: json!({ "text": text }),
+                                created_at: now_iso(),
+                            };
                             if let Some(s) = self.sessions.lock().await.get_mut(thread_id) {
+                                s.assistant_buffer.push_str(text);
                                 s.live_events.push(ev.clone());
                             }
                             self.emit_thread_event(ev);
@@ -822,13 +955,53 @@ impl SessionManager {
                             .and_then(|v| v.as_str())
                             .unwrap_or("");
                         if !text.is_empty() {
+                            let ev = ThreadEvent {
+                                seq: 0,
+                                id: format!("evt_{}", &Uuid::new_v4().simple().to_string()[..12]),
+                                thread_id: thread_id.to_string(),
+                                kind: "thinking_delta".to_string(),
+                                payload: json!({ "text": text }),
+                                created_at: now_iso(),
+                            };
+                            if let Some(s) = self.sessions.lock().await.get_mut(thread_id) {
+                                s.thinking_buffer.push_str(text);
+                                s.live_events.push(ev.clone());
+                            }
+                            self.emit_thread_event(ev);
+                        }
+                    }
+                    "available_commands_update" => {
+                        if let Some(cmds) = update.get("availableCommands").and_then(|v| v.as_array())
+                        {
                             let ev = self.store.append_event(
                                 thread_id,
-                                "thinking_delta",
-                                json!({ "text": text }),
+                                "status_change",
+                                json!({ "status": "commands", "commands": cmds }),
                                 None,
                             );
                             self.emit_thread_event(ev);
+                        }
+                    }
+                    "config_option_update" => {
+                        if update.get("configOptions").is_some() {
+                            let parsed = parse_session_options(update);
+                            if let Some(s) = self.sessions.lock().await.get_mut(thread_id) {
+                                if parsed.model.is_some() {
+                                    s.options.model = parsed.model;
+                                }
+                                if parsed.mode.is_some() {
+                                    s.options.mode = parsed.mode;
+                                }
+                                if parsed.effort.is_some() {
+                                    s.options.effort = parsed.effort;
+                                }
+                                if !parsed.models.is_empty() {
+                                    s.options.models = parsed.models;
+                                }
+                                if parsed.current.is_some() {
+                                    s.options.current = parsed.current;
+                                }
+                            }
                         }
                     }
                     "tool_call" => {
@@ -959,9 +1132,22 @@ impl SessionManager {
                     None,
                 );
                 self.emit_thread_event(ev);
+                if !is_async {
+                    if let Some(updated) = self.store.update_thread(
+                        thread_id,
+                        ThreadPatch {
+                            status: Some(ThreadStatus::NeedsApproval),
+                            unread: Some(true),
+                            ..Default::default()
+                        },
+                    ) {
+                        self.emit_thread_upsert(updated);
+                    }
+                }
             }
             AcpEvent::FormCancel(cancel_rpc_id) => {
                 let mut cancelled_id = None;
+                let mut still_waiting = false;
                 {
                     let mut map = self.sessions.lock().await;
                     if let Some(s) = map.get_mut(thread_id) {
@@ -975,6 +1161,8 @@ impl SessionManager {
                         if let Some(ref k) = cancelled_id {
                             s.pending_forms.remove(k);
                         }
+                        still_waiting = !s.pending_approvals.is_empty()
+                            || s.pending_forms.values().any(|f| !f.is_async);
                     }
                 }
                 if let Some(rid) = cancelled_id {
@@ -985,6 +1173,17 @@ impl SessionManager {
                         None,
                     );
                     self.emit_thread_event(ev);
+                    if !still_waiting {
+                        if let Some(updated) = self.store.update_thread(
+                            thread_id,
+                            ThreadPatch {
+                                status: Some(ThreadStatus::Running),
+                                ..Default::default()
+                            },
+                        ) {
+                            self.emit_thread_upsert(updated);
+                        }
+                    }
                 }
             }
             AcpEvent::Stderr(_) => {}
@@ -998,10 +1197,30 @@ impl SessionManager {
         }
     }
 
-    pub async fn stop_session(&self, thread_id: &str, reason: &str) -> Option<Thread> {
+    pub async fn stop_session(self: &Arc<Self>, thread_id: &str, reason: &str) -> Option<Thread> {
         self.store.get_thread(thread_id)?;
+        self.stopped_threads.lock().insert(thread_id.to_string());
+        self.active_turns.lock().remove(thread_id);
         let live_opt = self.sessions.lock().await.remove(thread_id);
         if let Some(live) = live_opt {
+            if !live.thinking_buffer.is_empty() {
+                let _ = self.store.append_event(
+                    thread_id,
+                    "thinking_delta",
+                    json!({ "text": live.thinking_buffer }),
+                    None,
+                );
+            }
+            let partial = strip_agent_notices(&live.assistant_buffer);
+            if !partial.is_empty() {
+                let ev = self.store.append_event(
+                    thread_id,
+                    "assistant_message",
+                    json!({ "content": partial }),
+                    None,
+                );
+                self.emit_thread_event(ev);
+            }
             live.client.session_cancel(&live.session_id);
             for (req_id, pending) in live.pending_approvals {
                 live.client
@@ -1058,38 +1277,42 @@ impl SessionManager {
             },
         )?;
         self.emit_thread_upsert(updated.clone());
+        self.notify_parent_thread(&updated, "stopped", reason).await;
         Some(updated)
     }
 
     pub async fn approve(&self, thread_id: &str, input: ApprovalDecisionInput) -> bool {
-        let mut map = self.sessions.lock().await;
-        let Some(live) = map.get_mut(thread_id) else {
-            return false;
-        };
-        let Some(pending) = live.pending_approvals.remove(&input.request_id) else {
-            return false;
-        };
-        let selected_id = input.option_id.or_else(|| {
-            let wanted = match input.decision.as_str() {
-                "approve_always" => "allow_always",
-                "approve" => "allow_once",
-                "deny_always" => "reject_always",
-                _ => "reject_once",
+        let still_waiting = {
+            let mut map = self.sessions.lock().await;
+            let Some(live) = map.get_mut(thread_id) else {
+                return false;
             };
-            pending
-                .options
-                .iter()
-                .find(|o| o.get("kind").and_then(|v| v.as_str()) == Some(wanted))
-                .and_then(|o| o.get("optionId").and_then(|v| v.as_str()))
-                .map(String::from)
-        });
-        let outcome = if let Some(oid) = selected_id {
-            json!({ "outcome": "selected", "optionId": oid })
-        } else {
-            json!({ "outcome": "cancelled" })
+            let Some(pending) = live.pending_approvals.remove(&input.request_id) else {
+                return false;
+            };
+            let selected_id = input.option_id.or_else(|| {
+                let wanted = match input.decision.as_str() {
+                    "approve_always" => "allow_always",
+                    "approve" => "allow_once",
+                    "deny_always" => "reject_always",
+                    _ => "reject_once",
+                };
+                pending
+                    .options
+                    .iter()
+                    .find(|o| o.get("kind").and_then(|v| v.as_str()) == Some(wanted))
+                    .and_then(|o| o.get("optionId").and_then(|v| v.as_str()))
+                    .map(String::from)
+            });
+            let outcome = if let Some(oid) = selected_id {
+                json!({ "outcome": "selected", "optionId": oid })
+            } else {
+                json!({ "outcome": "cancelled" })
+            };
+            live.client.respond_permission(pending.rpc_id, outcome);
+            !live.pending_approvals.is_empty()
+                || live.pending_forms.values().any(|f| !f.is_async)
         };
-        live.client.respond_permission(pending.rpc_id, outcome);
-        drop(map);
 
         let ev = self.store.append_event(
             thread_id,
@@ -1098,37 +1321,43 @@ impl SessionManager {
             None,
         );
         self.emit_thread_event(ev);
-        if let Some(updated) = self.store.update_thread(
-            thread_id,
-            ThreadPatch {
-                status: Some(ThreadStatus::Running),
-                ..Default::default()
-            },
-        ) {
-            self.emit_thread_upsert(updated);
+        if !still_waiting {
+            if let Some(updated) = self.store.update_thread(
+                thread_id,
+                ThreadPatch {
+                    status: Some(ThreadStatus::Running),
+                    ..Default::default()
+                },
+            ) {
+                self.emit_thread_upsert(updated);
+            }
         }
         true
     }
 
     pub async fn answer_form(&self, thread_id: &str, reply: FormReply) -> bool {
-        let mut map = self.sessions.lock().await;
-        let Some(live) = map.get_mut(thread_id) else {
-            return false;
+        let still_waiting = {
+            let mut map = self.sessions.lock().await;
+            let Some(live) = map.get_mut(thread_id) else {
+                return false;
+            };
+            let Some(form) = live.pending_forms.remove(&reply.request_id) else {
+                return false;
+            };
+            let payload = if reply.action == "accept" {
+                json!({ "action": "accept", "content": reply.content.unwrap_or_default() })
+            } else if reply.action == "decline" || reply.action == "cancel" {
+                json!({ "action": reply.action })
+            } else {
+                live.pending_forms.insert(reply.request_id, form);
+                return false;
+            };
+            let _ = form.fields;
+            let _ = form.is_async;
+            live.client.respond_form(form.rpc_id, payload);
+            !live.pending_approvals.is_empty()
+                || live.pending_forms.values().any(|f| !f.is_async)
         };
-        let Some(form) = live.pending_forms.remove(&reply.request_id) else {
-            return false;
-        };
-        let payload = if reply.action == "accept" {
-            json!({ "action": "accept", "content": reply.content.unwrap_or_default() })
-        } else if reply.action == "decline" || reply.action == "cancel" {
-            json!({ "action": reply.action })
-        } else {
-            return false;
-        };
-        let _ = form.fields;
-        let _ = form.is_async;
-        live.client.respond_form(form.rpc_id, payload);
-        drop(map);
 
         let status = match reply.action.as_str() {
             "accept" => "submitted",
@@ -1142,6 +1371,17 @@ impl SessionManager {
             None,
         );
         self.emit_thread_event(ev);
+        if !still_waiting {
+            if let Some(updated) = self.store.update_thread(
+                thread_id,
+                ThreadPatch {
+                    status: Some(ThreadStatus::Running),
+                    ..Default::default()
+                },
+            ) {
+                self.emit_thread_upsert(updated);
+            }
+        }
         true
     }
 
@@ -1203,6 +1443,25 @@ impl SessionManager {
         true
     }
 
+    pub fn cancel_secret(&self, thread_id: &str, request_id: &str, status: &str) {
+        let removed = {
+            let mut outer = self.pending_secrets.lock();
+            outer
+                .get_mut(thread_id)
+                .and_then(|m| m.remove(request_id))
+                .is_some()
+        };
+        if removed {
+            let ev = self.store.append_event(
+                thread_id,
+                "secret_resolved",
+                json!({ "requestId": request_id, "status": status }),
+                None,
+            );
+            self.emit_thread_event(ev);
+        }
+    }
+
     pub fn organize_thread(
         &self,
         thread_id: &str,
@@ -1246,17 +1505,47 @@ impl SessionManager {
         if let Some(live) = self.sessions.lock().await.remove(thread_id) {
             live.client.dispose().await;
         }
+        self.active_turns.lock().remove(thread_id);
         self.queued_messages.lock().remove(thread_id);
         self.pending_secrets.lock().remove(thread_id);
 
         if let Some(ref t) = existing {
             if let Some(ref wt) = t.worktree_path {
-                let _ = self.git.remove_worktree(Path::new(&t.cwd), Path::new(wt)).await;
+                let wt_key = std::fs::canonicalize(wt)
+                    .map(|p| crate::git::strip_win_verbatim(&p))
+                    .unwrap_or_else(|_| std::path::PathBuf::from(wt));
+                let shared_by_other = self
+                    .store
+                    .list_threads(&crate::db::ThreadListFilter::default())
+                    .into_iter()
+                    .any(|other| {
+                        other.id != t.id
+                            && other.worktree_path.as_deref().map(|ow| {
+                                std::fs::canonicalize(ow)
+                                    .map(|p| crate::git::strip_win_verbatim(&p))
+                                    .unwrap_or_else(|_| std::path::PathBuf::from(ow))
+                                    == wt_key
+                            }) == Some(true)
+                    });
+                if !shared_by_other {
+                    let _ = self
+                        .git
+                        .cleanup_managed_worktree(
+                            Path::new(&t.cwd),
+                            &self.paths.worktrees_dir,
+                            Path::new(wt),
+                            t.branch.as_deref(),
+                        )
+                        .await;
+                }
             }
         }
         let deleted = self.store.delete_thread(thread_id);
         if deleted {
             self.emit_thread_deleted(thread_id.to_string());
+            if let Some(ref pid) = existing.as_ref().and_then(|t| t.parent_thread_id.clone()) {
+                self.refresh_parent_after_child_change(pid).await;
+            }
         }
         deleted
     }
@@ -1381,15 +1670,25 @@ impl SessionManager {
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join("\n\n");
+        let combined_attachments: Vec<AttachmentInput> = ar
+            .items
+            .into_iter()
+            .filter_map(|i| i.attachments)
+            .flatten()
+            .collect();
         let _ = self.cancel_auto_resume(thread_id);
-        if !combined.is_empty() {
+        if !combined.is_empty() || !combined_attachments.is_empty() {
             let _ = self
                 .send_message(
                     thread_id,
                     SendMessageInput {
                         content: combined,
                         expected_selection: None,
-                        attachments: None,
+                        attachments: if combined_attachments.is_empty() {
+                            None
+                        } else {
+                            Some(combined_attachments)
+                        },
                         model: None,
                         thinking_level: None,
                         runtime_mode: None,
@@ -1574,6 +1873,374 @@ impl SessionManager {
             s.client.dispose().await;
         }
     }
+
+    async fn refresh_parent_after_child_change(&self, parent_id: &str) -> Option<Thread> {
+        let mut parent = self.store.recompute_subagent_counts(parent_id)?;
+        if parent.status == ThreadStatus::WaitingSubagent {
+            let has_active_child = self.store.list_child_threads(parent_id).iter().any(|c| {
+                matches!(
+                    c.status,
+                    ThreadStatus::Running
+                        | ThreadStatus::NeedsApproval
+                        | ThreadStatus::WaitingSubagent
+                )
+            });
+            let parent_busy = self
+                .sessions
+                .lock()
+                .await
+                .get(parent_id)
+                .map(|s| s.busy)
+                .unwrap_or(false);
+            if !has_active_child && !parent_busy {
+                if let Some(u) = self.store.update_thread(
+                    parent_id,
+                    ThreadPatch {
+                        status: Some(ThreadStatus::Idle),
+                        ..Default::default()
+                    },
+                ) {
+                    parent = u;
+                }
+            }
+        }
+        self.emit_thread_upsert(parent.clone());
+        Some(parent)
+    }
+
+    fn notify_parent_thread<'a>(
+        self: &'a Arc<Self>,
+        child: &'a Thread,
+        outcome: &'a str,
+        summary: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            let Some(ref parent_id) = child.parent_thread_id else {
+                return;
+            };
+            let Some(parent) = self.store.get_thread(parent_id) else {
+                return;
+            };
+            let short_summary: String = summary.chars().take(600).collect();
+            let ev = self.store.append_event(
+                parent_id,
+                "subagent_completed",
+                json!({
+                    "childThreadId": child.id,
+                    "title": child.title,
+                    "outcome": outcome,
+                    "summary": short_summary,
+                    "providerDriver": child.provider_driver,
+                    "providerBadge": child.provider_badge,
+                    "model": child.model,
+                }),
+                None,
+            );
+            self.emit_thread_event(ev);
+
+            let refreshed = self
+                .refresh_parent_after_child_change(parent_id)
+                .await
+                .unwrap_or(parent);
+
+            if refreshed.status != ThreadStatus::Stopped && !refreshed.settled {
+                let label = if outcome == "stopped" {
+                    "stopped abnormally"
+                } else {
+                    outcome
+                };
+                let note_summary: String = summary.chars().take(1000).collect();
+                let note = format!(
+                    "[Subagent {} \"{}\" {}]: {}",
+                    child.id, child.title, label, note_summary
+                );
+                let mgr = self.clone();
+                let pid_owned = parent_id.clone();
+                tokio::spawn(async move {
+                    let _ = mgr
+                        .send_message_with_source(
+                            &pid_owned,
+                            SendMessageInput {
+                                content: note,
+                                expected_selection: None,
+                                attachments: None,
+                                model: None,
+                                thinking_level: None,
+                                runtime_mode: None,
+                                provider_instance_id: None,
+                                mode: Some("queue".to_string()),
+                            },
+                            Some("subagent"),
+                        )
+                        .await;
+                });
+            }
+        })
+    }
+
+    pub async fn check_auto_compact(&self) -> u64 {
+        let settings = self.store.get_app_settings();
+        if !settings.compact_completed_turns {
+            return 0;
+        }
+        let active = self.get_active_thread_ids().await;
+        let report = self.store.compact_all(&active, false, false);
+        report.events_compacted + report.events_removed
+    }
+
+    pub async fn clean_expired_merged_worktrees(&self) -> u64 {
+        let settings = self.store.get_app_settings();
+        if !settings.auto_clean_merged_worktrees {
+            return 0;
+        }
+        let max_age_days = settings.auto_clean_worktree_days;
+        if max_age_days == 0 {
+            return 0;
+        }
+        let cutoff = Utc::now() - Duration::days(max_age_days as i64);
+        let all_threads = self
+            .store
+            .list_threads(&crate::db::ThreadListFilter::default());
+
+        // Count how many threads reference each canonicalized worktree path so we never remove a shared one
+        let mut wt_ref_counts: HashMap<std::path::PathBuf, usize> = HashMap::new();
+        for t in &all_threads {
+            if let Some(ref wt) = t.worktree_path {
+                let key = std::fs::canonicalize(wt)
+                    .map(|p| crate::git::strip_win_verbatim(&p))
+                    .unwrap_or_else(|_| std::path::PathBuf::from(wt));
+                *wt_ref_counts.entry(key).or_insert(0) += 1;
+            }
+        }
+
+        let mut cleaned = 0u64;
+        for candidate in all_threads {
+            let Some(ref wt) = candidate.worktree_path else {
+                continue;
+            };
+            if matches!(
+                candidate.status,
+                ThreadStatus::Running
+                    | ThreadStatus::WaitingSubagent
+                    | ThreadStatus::NeedsApproval
+            ) {
+                continue;
+            }
+            let ts_str = if !candidate.last_message_at.is_empty() {
+                candidate.last_message_at.as_str()
+            } else {
+                candidate.updated_at.as_str()
+            };
+            let Ok(ts) = DateTime::parse_from_rfc3339(ts_str) else {
+                continue;
+            };
+            if ts.with_timezone(&Utc) > cutoff {
+                continue;
+            }
+            let wt_key = std::fs::canonicalize(wt)
+                .map(|p| crate::git::strip_win_verbatim(&p))
+                .unwrap_or_else(|_| std::path::PathBuf::from(wt));
+            if wt_ref_counts.get(&wt_key).copied().unwrap_or(0) > 1 {
+                continue;
+            }
+            if self.active_turns.lock().contains(&candidate.id)
+                || self.sessions.lock().await.contains_key(&candidate.id)
+            {
+                continue;
+            }
+            // Re-fetch right before removal to avoid stale status
+            let Some(current) = self.store.get_thread(&candidate.id) else {
+                continue;
+            };
+            let Some(ref current_wt) = current.worktree_path else {
+                continue;
+            };
+            if matches!(
+                current.status,
+                ThreadStatus::Running
+                    | ThreadStatus::WaitingSubagent
+                    | ThreadStatus::NeedsApproval
+            ) {
+                continue;
+            }
+            let res = self
+                .git
+                .cleanup_managed_worktree(
+                    Path::new(&current.cwd),
+                    &self.paths.worktrees_dir,
+                    Path::new(current_wt),
+                    current.branch.as_deref(),
+                )
+                .await;
+            if !res.worktree_removed && !res.branch_deleted {
+                continue;
+            }
+            cleaned += 1;
+            if let Some(updated) = self.store.update_thread(
+                &current.id,
+                ThreadPatch {
+                    worktree_path: if res.worktree_removed {
+                        Some(None)
+                    } else {
+                        None
+                    },
+                    branch: if res.branch_deleted { Some(None) } else { None },
+                    ..Default::default()
+                },
+            ) {
+                self.emit_thread_upsert(updated);
+            }
+        }
+        cleaned
+    }
+}
+
+fn is_embeddable_text_mime(mime: &str) -> bool {
+    let m = mime.to_ascii_lowercase();
+    m.starts_with("text/")
+        || matches!(
+            m.as_str(),
+            "application/json"
+                | "application/xml"
+                | "application/javascript"
+                | "application/typescript"
+                | "application/x-yaml"
+                | "application/yaml"
+                | "application/toml"
+                | "application/sql"
+                | "application/x-sh"
+                | "image/svg+xml"
+        )
+}
+
+fn build_attachment_blocks(
+    attachments: &[AttachmentInput],
+    caps: &PromptCapabilities,
+) -> Vec<Value> {
+    let mut blocks = Vec::new();
+    for att in attachments {
+        let mime = if att.mime_type.is_empty() {
+            "application/octet-stream"
+        } else {
+            att.mime_type.as_str()
+        };
+
+        if mime.starts_with("image/") && caps.image {
+            let b64 = att
+                .data_url
+                .as_deref()
+                .map(|d| d.split_once(',').map(|(_, r)| r).unwrap_or(d).to_string())
+                .or_else(|| {
+                    att.path
+                        .as_deref()
+                        .and_then(|p| std::fs::read(p).ok())
+                        .map(|b| STANDARD.encode(b))
+                });
+            if let Some(data) = b64.filter(|s| !s.is_empty()) {
+                blocks.push(json!({
+                    "type": "image",
+                    "mimeType": mime,
+                    "data": data,
+                }));
+                continue;
+            }
+        }
+
+        if mime.starts_with("audio/") && caps.audio {
+            let b64 = att
+                .data_url
+                .as_deref()
+                .map(|d| d.split_once(',').map(|(_, r)| r).unwrap_or(d).to_string())
+                .or_else(|| {
+                    att.path
+                        .as_deref()
+                        .and_then(|p| std::fs::read(p).ok())
+                        .map(|b| STANDARD.encode(b))
+                });
+            if let Some(data) = b64.filter(|s| !s.is_empty()) {
+                blocks.push(json!({
+                    "type": "audio",
+                    "mimeType": mime,
+                    "data": data,
+                }));
+                continue;
+            }
+        }
+
+        let mut file_path = att
+            .path
+            .as_deref()
+            .filter(|p| Path::new(p).is_file())
+            .map(std::path::PathBuf::from);
+        let mut raw_bytes: Option<Vec<u8>> = None;
+
+        if let Some(ref fp) = file_path {
+            if caps.embedded_context {
+                if let Ok(meta) = std::fs::metadata(fp) {
+                    if meta.len() as usize <= MAX_INLINE_TEXT_ATTACHMENT_BYTES {
+                        raw_bytes = std::fs::read(fp).ok();
+                    }
+                }
+            }
+        } else if let Some(ref data_url) = att.data_url {
+            let b64 = data_url.split_once(',').map(|(_, r)| r).unwrap_or(data_url);
+            if let Ok(bytes) = STANDARD.decode(b64) {
+                let dir = std::env::temp_dir()
+                    .join("tavcode-uploads")
+                    .join(&Uuid::new_v4().simple().to_string()[..12]);
+                let _ = std::fs::create_dir_all(&dir);
+                let safe_name = Path::new(&att.name)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("attachment");
+                let fp = dir.join(safe_name);
+                if std::fs::write(&fp, &bytes).is_ok() {
+                    file_path = Some(fp);
+                    raw_bytes = Some(bytes);
+                }
+            }
+        }
+
+        let Some(fp) = file_path else { continue };
+        let uri = url::Url::from_file_path(&fp)
+            .map(|u| u.to_string())
+            .unwrap_or_else(|_| fp.to_string_lossy().into_owned());
+
+        if caps.embedded_context && is_embeddable_text_mime(mime) {
+            if let Some(ref bytes) = raw_bytes {
+                if bytes.len() <= MAX_INLINE_TEXT_ATTACHMENT_BYTES && !bytes.contains(&0) {
+                    if let Ok(text) = std::str::from_utf8(bytes) {
+                        blocks.push(json!({
+                            "type": "resource",
+                            "resource": {
+                                "uri": uri,
+                                "mimeType": mime,
+                                "text": text,
+                            }
+                        }));
+                        continue;
+                    }
+                }
+            }
+        }
+
+        let name = if !att.name.is_empty() {
+            att.name.clone()
+        } else {
+            fp.file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("attachment")
+                .to_string()
+        };
+        blocks.push(json!({
+            "type": "resource_link",
+            "uri": uri,
+            "name": name,
+            "mimeType": mime,
+        }));
+    }
+    blocks
 }
 
 async fn configure_acp_session(

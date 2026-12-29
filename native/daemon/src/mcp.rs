@@ -966,12 +966,16 @@ impl McpServer {
                     .unwrap_or(300)
                     .clamp(15, 900);
                 let (req_id, rx) = self.sessions.request_secret(tid, label, reason);
-                let val =
-                    tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), rx)
-                        .await
-                        .ok()
-                        .and_then(Result::ok)
-                        .flatten();
+                let timed =
+                    tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), rx).await;
+                let (val, timed_out) = match timed {
+                    Ok(Ok(v)) => (v, false),
+                    Ok(Err(_)) => (None, false),
+                    Err(_) => {
+                        self.sessions.cancel_secret(tid, &req_id, "timeout");
+                        (None, true)
+                    }
+                };
                 match val {
                     Some(secret) if delivery == "file" => {
                         let file = std::env::temp_dir()
@@ -994,6 +998,10 @@ impl McpServer {
                             "delivery": "value",
                             "value": secret,
                         }),
+                        false,
+                    )),
+                    None if timed_out => Ok(tool_result(
+                        json!({ "ok": false, "requestId": req_id, "status": "timeout" }),
                         false,
                     )),
                     None => Ok(tool_result(

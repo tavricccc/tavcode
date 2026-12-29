@@ -11,6 +11,9 @@ const pendingClientCalls = new Map();
 let mcpUrl = null;
 let mcpAuth = null;
 let cancelResolve = null;
+let currentModel = "mock-sonnet";
+let currentEffort = "medium";
+let currentMode = "auto";
 
 function send(obj) {
   process.stdout.write(`${JSON.stringify(obj)}\n`);
@@ -66,7 +69,10 @@ rl.on("line", async (line) => {
       id: msg.id,
       result: {
         protocolVersion: 1,
-        agentCapabilities: { loadSession: true },
+        agentCapabilities: {
+          loadSession: true,
+          promptCapabilities: { image: true, audio: false, embeddedContext: true },
+        },
         agentInfo: { name: "mock-acp", version: "1.0.0" },
       },
     });
@@ -125,13 +131,32 @@ rl.on("line", async (line) => {
   }
 
   if (msg.method === "session/set_config_option" || msg.method === "session/set_model" || msg.method === "session/set_mode") {
+    if (msg.method === "session/set_config_option") {
+      if (msg.params?.configId === "model") currentModel = msg.params?.value ?? currentModel;
+      if (msg.params?.configId === "thought_level") currentEffort = msg.params?.value ?? currentEffort;
+      if (msg.params?.configId === "mode") currentMode = msg.params?.value ?? currentMode;
+    }
     send({ jsonrpc: "2.0", id: msg.id, result: {} });
     return;
   }
 
   if (msg.method === "session/prompt") {
     const sessionId = msg.params?.sessionId ?? "sess_mock_1";
-    const text = (msg.params?.prompt ?? []).map((b) => b.text ?? "").join(" ").trim();
+    const promptBlocks = msg.params?.prompt ?? [];
+    const text = promptBlocks.map((b) => b.text ?? "").join(" ").trim();
+
+    if (text === "inspect_state") {
+      const attTypes = promptBlocks.slice(1).map((b) => b.type).join(",");
+      sessionUpdate(sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        content: {
+          type: "text",
+          text: `STATE model=${currentModel} effort=${currentEffort} mode=${currentMode} atts=${attTypes}`,
+        },
+      });
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      return;
+    }
 
     if (text === "rate_limit") {
       send({

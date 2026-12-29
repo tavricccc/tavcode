@@ -235,26 +235,55 @@ async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate()
         .send()
         .await
         .unwrap();
-    wait_thread_status(&client, &daemon.url, &thread_id, &["idle"]).await;
-    let evs_mcp: Vec<Value> = client
-        .get(format!("{}/api/threads/{thread_id}/events", daemon.url))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let mcp_msg = evs_mcp
-        .iter()
-        .rev()
-        .find(|e| e["kind"] == "assistant_message")
-        .unwrap()["payload"]["content"]
-        .as_str()
-        .unwrap();
-    assert!(mcp_msg.contains("MCP unauth=401"));
-    assert!(mcp_msg.contains("childThreadId"));
+    // Wait until subagent_completed event appears on parent and parent is idle
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let evs_mcp: Vec<Value> = loop {
+        let evs: Vec<Value> = client
+            .get(format!("{}/api/threads/{thread_id}/events", daemon.url))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let has_sub_done = evs.iter().any(|e| e["kind"] == "subagent_completed");
+        let has_wakeup_reply = evs.iter().any(|e| {
+            e["kind"] == "assistant_message"
+                && e["payload"]["content"]
+                    .as_str()
+                    .map(|s| s.contains("[Subagent "))
+                    .unwrap_or(false)
+        });
+        let parent_now: Value = client
+            .get(format!("{}/api/threads/{thread_id}", daemon.url))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if has_sub_done && has_wakeup_reply && parent_now["status"] == "idle" {
+            break evs;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "Timed out waiting for subagent_completed and parent idle"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    };
+    assert!(
+        evs_mcp.iter().any(|e| {
+            e["kind"] == "assistant_message"
+                && e["payload"]["content"]
+                    .as_str()
+                    .map(|s| s.contains("MCP unauth=401") && s.contains("childThreadId"))
+                    .unwrap_or(false)
+        }),
+        "expected assistant_message with MCP unauth=401 and childThreadId"
+    );
+    assert!(evs_mcp.iter().any(|e| e["kind"] == "subagent_completed"));
 
-    // Verify child thread was spawned and completed
+    // Verify child thread was spawned and completed, and parent counts updated
     let parent_after: Value = client
         .get(format!("{}/api/threads/{thread_id}", daemon.url))
         .send()
@@ -264,6 +293,49 @@ async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate()
         .await
         .unwrap();
     assert_eq!(parent_after["totalSubagents"], 1);
+    assert_eq!(parent_after["activeSubagents"], 0);
+
+    // 6b. Live session reconfiguration + non-image text/binary attachments
+    let txt_path = dir.path().join("notes.txt");
+    std::fs::write(&txt_path, "hello attachment text").unwrap();
+    let bin_path = dir.path().join("blob.bin");
+    std::fs::write(&bin_path, [0u8, 1, 2, 3]).unwrap();
+    let reconf_res = client
+        .post(format!("{}/api/threads/{thread_id}/messages", daemon.url))
+        .json(&json!({
+            "content": "inspect_state",
+            "model": "mock-opus",
+            "thinkingLevel": "high",
+            "runtimeMode": "approval-required",
+            "attachments": [
+                { "name": "notes.txt", "mimeType": "text/plain", "path": txt_path.to_string_lossy() },
+                { "name": "blob.bin", "mimeType": "application/octet-stream", "path": bin_path.to_string_lossy() }
+            ]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reconf_res.status().as_u16(), 200);
+    wait_thread_status(&client, &daemon.url, &thread_id, &["idle"]).await;
+    let evs_reconf: Vec<Value> = client
+        .get(format!("{}/api/threads/{thread_id}/events", daemon.url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        evs_reconf.iter().any(|e| {
+            e["kind"] == "assistant_message"
+                && e["payload"]["content"]
+                    .as_str()
+                    .map(|s| s.contains("STATE model=mock-opus effort=high mode=read-only atts=resource,resource_link"))
+                    .unwrap_or(false)
+        }),
+        "expected live reconfiguration and attachment blocks, got: {:?}",
+        evs_reconf.last()
+    );
 
     // 7. Error & rate-limit auto-resume flow
     client
@@ -287,7 +359,7 @@ async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate()
         .unwrap();
     assert!(cleared["autoResume"].is_null());
 
-    // 8. Stop running turn
+    // 8. Stop running turn -> verify it stays "stopped" (not overwritten to "error") and preserves partial text
     client
         .post(format!("{}/api/threads/{thread_id}/messages", daemon.url))
         .json(&json!({ "content": "slow_stop" }))
@@ -304,6 +376,16 @@ async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate()
         .await
         .unwrap();
     assert_eq!(stopped["status"], "stopped");
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    let still_stopped: Value = client
+        .get(format!("{}/api/threads/{thread_id}", daemon.url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(still_stopped["status"], "stopped");
 
     daemon.close().await;
 }

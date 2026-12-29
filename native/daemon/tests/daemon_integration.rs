@@ -896,3 +896,300 @@ fn test_store_compaction_and_history_paging() {
     assert_eq!(counts.events_removed, 6); // 6 duplicate assistant_delta merged
     assert_eq!(counts.events_compacted, 6);
 }
+
+fn run_git_sync(cwd: &std::path::Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .expect("git must be available for worktree test");
+    assert!(
+        out.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[tokio::test]
+async fn test_managed_worktree_cleanup_safety() {
+    let dir = TempDir::new().unwrap();
+    let repo = TempDir::new().unwrap();
+    let non_git = TempDir::new().unwrap();
+
+    run_git_sync(repo.path(), &["init"]);
+    run_git_sync(repo.path(), &["config", "user.email", "test@example.com"]);
+    run_git_sync(repo.path(), &["config", "user.name", "Test"]);
+    std::fs::write(repo.path().join("README.md"), "init\n").unwrap();
+    std::fs::write(repo.path().join("bin.dat"), [0u8, 1, 2, 3, 4]).unwrap();
+    run_git_sync(repo.path(), &["add", "."]);
+    run_git_sync(repo.path(), &["commit", "-m", "initial"]);
+
+    let daemon = start_daemon(isolated_options(&dir)).await.unwrap();
+    let git = &daemon.state.git;
+    let wt_base = &daemon.state.paths.worktrees_dir;
+
+    // 1. Dirty: untracked file -> MUST preserve
+    let (wt_untracked, br_untracked) = git
+        .create_worktree(repo.path(), wt_base, "t_untracked")
+        .await
+        .unwrap();
+    std::fs::write(wt_untracked.join("new_untracked.txt"), "precious").unwrap();
+    let r = git
+        .cleanup_managed_worktree(repo.path(), wt_base, &wt_untracked, Some(&br_untracked))
+        .await;
+    assert!(!r.worktree_removed);
+    assert_eq!(r.skipped_reason, Some("dirty"));
+    assert!(wt_untracked.exists());
+
+    // 2. Dirty: modified binary file -> MUST preserve
+    let (wt_bin, br_bin) = git
+        .create_worktree(repo.path(), wt_base, "t_bin")
+        .await
+        .unwrap();
+    std::fs::write(wt_bin.join("bin.dat"), [9u8, 8, 7, 6, 5]).unwrap();
+    let r = git
+        .cleanup_managed_worktree(repo.path(), wt_base, &wt_bin, Some(&br_bin))
+        .await;
+    assert!(!r.worktree_removed);
+    assert_eq!(r.skipped_reason, Some("dirty"));
+    assert!(wt_bin.exists());
+
+    // 3. Dirty: renamed file -> MUST preserve
+    let (wt_rename, br_rename) = git
+        .create_worktree(repo.path(), wt_base, "t_rename")
+        .await
+        .unwrap();
+    run_git_sync(&wt_rename, &["mv", "README.md", "README2.md"]);
+    let r = git
+        .cleanup_managed_worktree(repo.path(), wt_base, &wt_rename, Some(&br_rename))
+        .await;
+    assert!(!r.worktree_removed);
+    assert_eq!(r.skipped_reason, Some("dirty"));
+    assert!(wt_rename.exists());
+
+    // 4. Unmerged commit -> MUST preserve
+    let (wt_unmerged, br_unmerged) = git
+        .create_worktree(repo.path(), wt_base, "t_unmerged")
+        .await
+        .unwrap();
+    std::fs::write(wt_unmerged.join("feature.txt"), "unmerged work").unwrap();
+    run_git_sync(&wt_unmerged, &["add", "feature.txt"]);
+    run_git_sync(&wt_unmerged, &["commit", "-m", "unmerged feature"]);
+    let r = git
+        .cleanup_managed_worktree(repo.path(), wt_base, &wt_unmerged, Some(&br_unmerged))
+        .await;
+    assert!(!r.worktree_removed);
+    assert_eq!(r.skipped_reason, Some("unmerged"));
+    assert!(wt_unmerged.exists());
+
+    // 5. Detection failure (non-git repo_dir) -> MUST preserve
+    let (wt_fail, br_fail) = git
+        .create_worktree(repo.path(), wt_base, "t_fail")
+        .await
+        .unwrap();
+    let r = git
+        .cleanup_managed_worktree(non_git.path(), wt_base, &wt_fail, Some(&br_fail))
+        .await;
+    assert!(!r.worktree_removed);
+    assert_eq!(r.skipped_reason, Some("check_failed"));
+    assert!(wt_fail.exists());
+
+    // 6. Outside managed worktrees_dir -> MUST preserve
+    let outside_wt_dir = TempDir::new().unwrap();
+    let outside_wt = outside_wt_dir.path().join("ext_wt");
+    run_git_sync(
+        repo.path(),
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "tavcode/outside_test",
+            &outside_wt.to_string_lossy(),
+            "HEAD",
+        ],
+    );
+    let r = git
+        .cleanup_managed_worktree(
+            repo.path(),
+            wt_base,
+            &outside_wt,
+            Some("tavcode/outside_test"),
+        )
+        .await;
+    assert!(!r.worktree_removed);
+    assert_eq!(r.skipped_reason, Some("outside_managed_dir"));
+    assert!(outside_wt.exists());
+
+    // 7. Unmanaged branch name -> MUST preserve
+    let r = git
+        .cleanup_managed_worktree(repo.path(), wt_base, &wt_fail, Some("feature/manual"))
+        .await;
+    assert!(!r.worktree_removed);
+    assert_eq!(r.skipped_reason, Some("unmanaged_branch"));
+    assert!(wt_fail.exists());
+
+    // 7b. Same SHA but checked out on a different branch -> MUST preserve
+    let (wt_other_br, br_other_orig) = git
+        .create_worktree(repo.path(), wt_base, "t_other_br")
+        .await
+        .unwrap();
+    run_git_sync(&wt_other_br, &["checkout", "-b", "tavcode/switched_same_sha"]);
+    let r = git
+        .cleanup_managed_worktree(repo.path(), wt_base, &wt_other_br, Some(&br_other_orig))
+        .await;
+    assert!(!r.worktree_removed);
+    assert_eq!(r.skipped_reason, Some("detached_or_mismatched_branch"));
+    assert!(wt_other_br.exists());
+
+    // 7c. delete_thread on an unmerged worktree -> thread deleted, worktree MUST be preserved
+    let env_id = daemon.state.store.get_environment_id();
+    let th_del_unmerged = daemon.state.store.create_thread(CreateThreadRecordInput {
+        id: None,
+        environment_id: env_id.clone(),
+        environment_name: "test".to_string(),
+        project_id: None,
+        project_name: None,
+        project_monogram: None,
+        parent_thread_id: None,
+        title: "delete-unmerged".to_string(),
+        cwd: repo.path().to_string_lossy().into_owned(),
+        worktree_path: Some(wt_unmerged.to_string_lossy().into_owned()),
+        branch: Some(br_unmerged.clone()),
+        base_commit: None,
+        provider_instance_id: "inst_claude_shared".to_string(),
+        provider_instance_name: "claude".to_string(),
+        provider_driver: DriverKind::Claude,
+        provider_badge: "CL".to_string(),
+        model: "default".to_string(),
+        thinking_level: ThinkingLevel::Medium,
+        runtime_mode: RuntimeMode::Auto,
+        acp_session_id: None,
+        status: Some(ThreadStatus::Idle),
+    });
+    assert!(daemon.state.sessions.delete_thread(&th_del_unmerged.id).await);
+    assert!(wt_unmerged.exists(), "delete_thread must preserve unmerged worktree");
+
+    // 8. Shared worktree across 2 threads -> clean_expired_merged_worktrees MUST preserve
+    let old_ts = "2020-01-01T00:00:00.000Z".to_string();
+    let (wt_shared, br_shared) = git
+        .create_worktree(repo.path(), wt_base, "t_shared")
+        .await
+        .unwrap();
+    for title in ["shared-1", "shared-2"] {
+        let th = daemon.state.store.create_thread(CreateThreadRecordInput {
+            id: None,
+            environment_id: env_id.clone(),
+            environment_name: "test".to_string(),
+            project_id: None,
+            project_name: None,
+            project_monogram: None,
+            parent_thread_id: None,
+            title: title.to_string(),
+            cwd: repo.path().to_string_lossy().into_owned(),
+            worktree_path: Some(wt_shared.to_string_lossy().into_owned()),
+            branch: Some(br_shared.clone()),
+            base_commit: None,
+            provider_instance_id: "inst_claude_shared".to_string(),
+            provider_instance_name: "claude".to_string(),
+            provider_driver: DriverKind::Claude,
+            provider_badge: "CL".to_string(),
+            model: "default".to_string(),
+            thinking_level: ThinkingLevel::Medium,
+            runtime_mode: RuntimeMode::Auto,
+            acp_session_id: None,
+            status: Some(ThreadStatus::Idle),
+        });
+        let _ = daemon.state.store.update_thread(
+            &th.id,
+            tavcode_daemon::db::ThreadPatch {
+                last_message_at: Some(old_ts.clone()),
+                ..Default::default()
+            },
+        );
+    }
+
+    // 9. Clean, merged, managed, expired, unshared worktree -> MUST be cleaned
+    let (wt_clean, br_clean) = git
+        .create_worktree(repo.path(), wt_base, "t_clean")
+        .await
+        .unwrap();
+    let th_clean = daemon.state.store.create_thread(CreateThreadRecordInput {
+        id: None,
+        environment_id: env_id,
+        environment_name: "test".to_string(),
+        project_id: None,
+        project_name: None,
+        project_monogram: None,
+        parent_thread_id: None,
+        title: "clean-expired".to_string(),
+        cwd: repo.path().to_string_lossy().into_owned(),
+        worktree_path: Some(wt_clean.to_string_lossy().into_owned()),
+        branch: Some(br_clean.clone()),
+        base_commit: None,
+        provider_instance_id: "inst_claude_shared".to_string(),
+        provider_instance_name: "claude".to_string(),
+        provider_driver: DriverKind::Claude,
+        provider_badge: "CL".to_string(),
+        model: "default".to_string(),
+        thinking_level: ThinkingLevel::Medium,
+        runtime_mode: RuntimeMode::Auto,
+        acp_session_id: None,
+        status: Some(ThreadStatus::Idle),
+    });
+    let _ = daemon.state.store.update_thread(
+        &th_clean.id,
+        tavcode_daemon::db::ThreadPatch {
+            last_message_at: Some(old_ts),
+            ..Default::default()
+        },
+    );
+
+    let cleaned_count = daemon.state.sessions.clean_expired_merged_worktrees().await;
+    assert_eq!(cleaned_count, 1);
+    assert!(wt_shared.exists(), "shared worktree must be preserved");
+    assert!(!wt_clean.exists(), "clean merged expired worktree must be removed");
+    let updated_clean = daemon.state.store.get_thread(&th_clean.id).unwrap();
+    assert!(updated_clean.worktree_path.is_none());
+    assert!(updated_clean.branch.is_none());
+
+    daemon.close().await;
+}
+
+#[tokio::test]
+async fn test_static_fallback_path_containment() {
+    let dir = TempDir::new().unwrap();
+    let outer = TempDir::new().unwrap();
+    let dist = outer.path().join("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    std::fs::write(outer.path().join("secret.txt"), "OUTSIDE_SECRET").unwrap();
+    std::fs::write(dist.join("index.html"), "<html>INDEX_OK</html>").unwrap();
+
+    let mut opts = isolated_options(&dir);
+    opts.web_dist_dir = Some(dist.clone());
+    let daemon = start_daemon(opts).await.unwrap();
+    let client = reqwest::Client::new();
+
+    // Normal index
+    let res = client.get(format!("{}/", daemon.url)).send().await.unwrap();
+    assert_eq!(res.status().as_u16(), 200);
+    assert_eq!(res.text().await.unwrap(), "<html>INDEX_OK</html>");
+
+    // Traversal attempt must NOT leak outside file; falls back to contained index.html
+    let res = client
+        .get(format!("{}/..%2fsecret.txt", daemon.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status().as_u16(), 200);
+    let body = res.text().await.unwrap();
+    assert!(!body.contains("OUTSIDE_SECRET"));
+    assert_eq!(body, "<html>INDEX_OK</html>");
+
+    // If index.html is removed, fallback must return 404
+    std::fs::remove_file(dist.join("index.html")).unwrap();
+    let res = client.get(format!("{}/anything", daemon.url)).send().await.unwrap();
+    assert_eq!(res.status().as_u16(), 404);
+
+    daemon.close().await;
+}

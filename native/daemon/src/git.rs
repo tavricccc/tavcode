@@ -718,16 +718,156 @@ impl GitService {
         Ok((wt_path, branch))
     }
 
-    pub async fn remove_worktree(&self, repo_dir: &Path, worktree_path: &Path) -> bool {
-        if !worktree_path.exists() {
-            return false;
+    /// Safely cleans up an app-managed worktree ONLY if:
+    /// 1. `worktree_path` is strictly inside `worktrees_base_dir`
+    /// 2. `branch` is a managed `tavcode/*` branch
+    /// 3. `git status --porcelain=v1 --untracked-files=all` succeeds and is completely empty
+    /// 4. Worktree's checked-out branch name matches `branch` AND its HEAD matches the branch tip
+    /// 5. `git merge-base --is-ancestor <branch> HEAD` succeeds in `repo_dir`
+    /// 6. `git worktree remove <path>` (WITHOUT `--force`) succeeds
+    /// On any check failure or error, the worktree and branch are preserved untouched.
+    pub async fn cleanup_managed_worktree(
+        &self,
+        repo_dir: &Path,
+        worktrees_base_dir: &Path,
+        worktree_path: &Path,
+        branch: Option<&str>,
+    ) -> WorktreeCleanupResult {
+        let Some(branch_name) = branch.filter(|b| b.starts_with("tavcode/")) else {
+            return WorktreeCleanupResult {
+                worktree_removed: false,
+                branch_deleted: false,
+                skipped_reason: Some("unmanaged_branch"),
+            };
+        };
+
+        let Ok(canon_base) = fs::canonicalize(worktrees_base_dir).map(|p| strip_win_verbatim(&p))
+        else {
+            return WorktreeCleanupResult {
+                worktree_removed: false,
+                branch_deleted: false,
+                skipped_reason: Some("outside_managed_dir"),
+            };
+        };
+        let Ok(canon_wt) = fs::canonicalize(worktree_path).map(|p| strip_win_verbatim(&p)) else {
+            return WorktreeCleanupResult {
+                worktree_removed: false,
+                branch_deleted: false,
+                skipped_reason: Some("missing"),
+            };
+        };
+        if !canon_wt.starts_with(&canon_base) || canon_wt == canon_base {
+            return WorktreeCleanupResult {
+                worktree_removed: false,
+                branch_deleted: false,
+                skipped_reason: Some("outside_managed_dir"),
+            };
         }
-        let wt_str = worktree_path.to_string_lossy().into_owned();
-        let (code, _, _) = self
-            .run_git(repo_dir, &["worktree", "remove", "--force", &wt_str], 15)
+
+        // 1. Verify worktree is completely clean (catches modified, staged, untracked, binary, renamed, and errors)
+        let (st_code, st_out, _) = self
+            .run_git(
+                &canon_wt,
+                &["status", "--porcelain=v1", "--untracked-files=all"],
+                8,
+            )
             .await;
-        code == 0
+        if st_code != 0 {
+            return WorktreeCleanupResult {
+                worktree_removed: false,
+                branch_deleted: false,
+                skipped_reason: Some("status_failed"),
+            };
+        }
+        if !st_out.trim().is_empty() {
+            return WorktreeCleanupResult {
+                worktree_removed: false,
+                branch_deleted: false,
+                skipped_reason: Some("dirty"),
+            };
+        }
+
+        // 2. Verify worktree is actually checked out on `branch_name` (not detached or on another branch at the same SHA)
+        let (sym_code, sym_out, _) = self
+            .run_git(&canon_wt, &["symbolic-ref", "--quiet", "--short", "HEAD"], 5)
+            .await;
+        if sym_code != 0 || sym_out.trim() != branch_name {
+            return WorktreeCleanupResult {
+                worktree_removed: false,
+                branch_deleted: false,
+                skipped_reason: Some("detached_or_mismatched_branch"),
+            };
+        }
+
+        // 2b. Verify worktree HEAD matches the managed branch tip
+        let (wt_head_code, wt_head_out, _) = self
+            .run_git(&canon_wt, &["rev-parse", "--verify", "HEAD"], 5)
+            .await;
+        let ref_name = format!("refs/heads/{branch_name}");
+        let (br_head_code, br_head_out, _) = self
+            .run_git(repo_dir, &["rev-parse", "--verify", &ref_name], 5)
+            .await;
+        if wt_head_code != 0 || br_head_code != 0 {
+            return WorktreeCleanupResult {
+                worktree_removed: false,
+                branch_deleted: false,
+                skipped_reason: Some("check_failed"),
+            };
+        }
+        if wt_head_out.trim() != br_head_out.trim() {
+            return WorktreeCleanupResult {
+                worktree_removed: false,
+                branch_deleted: false,
+                skipped_reason: Some("detached_or_mismatched_head"),
+            };
+        }
+
+        // 3. Verify branch is strictly merged into repo_dir HEAD
+        let (merge_code, _, _) = self
+            .run_git(
+                repo_dir,
+                &["merge-base", "--is-ancestor", &ref_name, "HEAD"],
+                5,
+            )
+            .await;
+        if merge_code != 0 {
+            return WorktreeCleanupResult {
+                worktree_removed: false,
+                branch_deleted: false,
+                skipped_reason: Some("unmerged"),
+            };
+        }
+
+        // 4. Remove worktree WITHOUT --force; if git refuses, preserve it.
+        let wt_str = canon_wt.to_string_lossy().into_owned();
+        let (rm_code, _, _) = self
+            .run_git(repo_dir, &["worktree", "remove", &wt_str], 15)
+            .await;
+        if rm_code != 0 {
+            return WorktreeCleanupResult {
+                worktree_removed: false,
+                branch_deleted: false,
+                skipped_reason: Some("remove_failed"),
+            };
+        }
+
+        // 5. Safely delete merged branch with -d (never -D)
+        let (del_code, _, _) = self
+            .run_git(repo_dir, &["branch", "-d", branch_name], 5)
+            .await;
+        WorktreeCleanupResult {
+            worktree_removed: true,
+            branch_deleted: del_code == 0,
+            skipped_reason: None,
+        }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeCleanupResult {
+    pub worktree_removed: bool,
+    pub branch_deleted: bool,
+    pub skipped_reason: Option<&'static str>,
 }
 
 pub fn parse_git_numstat(output: &str) -> HashMap<String, (i64, i64)> {
