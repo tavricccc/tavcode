@@ -3078,8 +3078,17 @@ fn render_user_bubble(
                 .flex_col()
                 .gap(px(6.0))
                 .when(waiting, |el| el.child(
-                    div().text_size(px(12.0)).text_color(t.text_muted)
+                    div().flex().items_center().gap(px(8.0)).text_size(px(12.0)).text_color(t.text_muted)
                         .child(if is_pending { "排隊中" } else { "已取消，未送出" })
+                        .when(is_pending, |row| {
+                            let tid = event.thread_id.clone();
+                            let id = event.id.clone();
+                            row.child(div().id(SharedString::from(format!("withdraw-{id}")))
+                                .rounded_full().px(px(6.0)).text_color(t.accent).cursor_pointer()
+                                .hover(|s| s.bg(t.hover_overlay()))
+                                .on_click(cx.listener(move |this, _, _, _| this.withdraw_queued_message(&tid, &id)))
+                                .child("撤回編輯"))
+                        })
                 ))
                 .when(!attachments.is_empty(), |el| {
                     el.child(

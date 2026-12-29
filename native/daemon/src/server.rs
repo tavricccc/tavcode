@@ -1040,9 +1040,9 @@ async fn handle_withdraw_queued(
     AxumPath((id, event_id)): AxumPath<(String, String)>,
 ) -> Response {
     match state.sessions.withdraw_queued_message(&id, &event_id) {
-        Some((eid, content)) => {
-            Json(json!({ "ok": true, "eventId": eid, "content": content })).into_response()
-        }
+        Some(input) => Json(json!({
+            "ok": true, "eventId": event_id, "content": input.content, "attachments": input.attachments,
+        })).into_response(),
         None => err_json(StatusCode::CONFLICT, "訊息已開始處理，無法撤回"),
     }
 }

@@ -1751,7 +1751,7 @@ impl SessionManager {
         &self,
         thread_id: &str,
         event_id: &str,
-    ) -> Option<(String, String)> {
+    ) -> Option<SendMessageInput> {
         let removed = {
             let mut q = self.queued_messages.lock();
             let list = q.get_mut(thread_id)?;
@@ -1765,7 +1765,7 @@ impl SessionManager {
             None,
         );
         self.emit_thread_event(ev);
-        Some((event_id.to_string(), removed.1.content))
+        Some(removed.1)
     }
 
     fn schedule_interrupted_turn(&self, thread: &Thread, input: SendMessageInput, worked: bool, error: &str) {

@@ -495,7 +495,7 @@ fn render_composer_box(
 ) -> impl IntoElement {
     let attachments: Vec<_> = app.attachments_for(key).iter()
         .filter(|(id, file)| !file.mime_type.starts_with("image/") || text.contains(&super::image_marker(*id)))
-        .map(|(id, file)| (*id, file.name.clone(), file.path.is_none(), file.mime_type.starts_with("image/")))
+        .map(|(id, file)| (*id, file.name.clone(), file.path.is_none() && file.data_url.is_none(), file.mime_type.starts_with("image/")))
         .collect();
     let has_text = !text.trim().is_empty();
     let can_send = (has_text || !attachments.is_empty()) && !app.sending.contains(key)
@@ -1594,6 +1594,8 @@ pub fn render_auto_resume_card(
                             .children(items.into_iter().enumerate().map(|(idx, item)| {
                                 let item_id = item.id.clone();
                                 let tid_rm = tid.clone();
+                                let tid_edit = tid.clone();
+                                let edit_id = item.id.clone();
                                 div()
                                     .px(px(10.0))
                                     .py(px(5.0))
@@ -1613,6 +1615,16 @@ pub fn render_auto_resume_card(
                                             .child(SharedString::from(item.content)),
                                     )
                                     .child(
+                                        div().id(SharedString::from(format!("ar-edit-{tid_edit}-{idx}")))
+                                            .px(px(6.0)).py(px(2.0)).rounded_full()
+                                            .text_color(t.accent).cursor_pointer()
+                                            .hover(|s| s.bg(t.hover_overlay()))
+                                            .on_click(cx.listener(move |this, _, _, _| {
+                                                this.remove_auto_resume_item(&tid_edit, edit_id.clone(), true);
+                                            }))
+                                            .child("撤回編輯"),
+                                    )
+                                    .child(
                                         div()
                                             .id(SharedString::from(format!("ar-rm-{tid_rm}-{idx}")))
                                             .px(px(6.0))
@@ -1622,7 +1634,7 @@ pub fn render_auto_resume_card(
                                             .cursor_pointer()
                                             .hover(|s| s.bg(t.hover_overlay()))
                                             .on_click(cx.listener(move |this, _, _, _| {
-                                                this.remove_auto_resume_item(&tid_rm, item_id.clone());
+                                                this.remove_auto_resume_item(&tid_rm, item_id.clone(), false);
                                             }))
                                             .child("×"),
                                     )

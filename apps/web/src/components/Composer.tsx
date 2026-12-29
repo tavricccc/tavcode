@@ -210,6 +210,7 @@ export const Composer: React.FC<ComposerProps> = ({
     if (!composerSeed || composerSeed.threadId !== draftId) return;
     if (composerSeed.nonce <= lastSeedNonceRef.current) return;
     lastSeedNonceRef.current = composerSeed.nonce;
+    appActions.consumeComposerSeed(composerSeed.nonce);
     setText((prev) => {
       const existing = prev.trim();
       if (!existing) return composerSeed.content;

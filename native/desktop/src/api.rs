@@ -229,6 +229,13 @@ impl ApiClient {
         self.post_json(&path, &body, base).await
     }
 
+    pub async fn withdraw_queued_message(
+        &self, thread_id: &str, event_id: &str, base: Option<&str>,
+    ) -> Result<WithdrawnMessage> {
+        let path = format!("/api/threads/{}/queue/{}", encode_segment(thread_id), encode_segment(event_id));
+        self.delete_json(&path, base).await
+    }
+
     pub async fn remove_auto_resume_item(
         &self,
         thread_id: &str,

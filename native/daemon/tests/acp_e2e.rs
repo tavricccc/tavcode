@@ -387,6 +387,15 @@ async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate()
         .await
         .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    let draft: Value = client.post(format!("{}/api/threads/{thread_id}/messages", daemon.url))
+        .json(&json!({"content":"edit me","mode":"queue","attachments":[
+            {"path":"photo.png","mimeType":"image/png","name":"photo.png"}
+        ]})).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let withdraw = format!("{}/api/threads/{thread_id}/queue/{}", daemon.url, draft["event"]["id"].as_str().unwrap());
+    let restored: Value = client.delete(&withdraw).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(restored["content"], "edit me");
+    assert_eq!(restored["attachments"][0]["path"], "photo.png");
+    assert_eq!(client.delete(&withdraw).send().await.unwrap().status(), 409);
     client.post(format!("{}/api/threads/{thread_id}/messages", daemon.url))
         .json(&json!({"content":"cancel-me","mode":"queue"}))
         .send().await.unwrap().error_for_status().unwrap();

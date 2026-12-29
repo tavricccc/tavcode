@@ -84,6 +84,29 @@ pub fn image_marker(id: u64) -> String {
     format!("【圖片 {id}】")
 }
 
+fn restore_draft(
+    draft: WithdrawnMessage, existing: &str, files: &mut Vec<(u64, AttachmentInput)>, next_id: &mut u64,
+) -> String {
+    let mut text = draft.content;
+    for file in draft.attachments.unwrap_or_default() {
+        if file.path.is_none() && file.data_url.is_none() { continue; }
+        let id = *next_id;
+        *next_id += 1;
+        if file.mime_type.starts_with("image/") {
+            let marker = image_marker(id);
+            if let Some(path) = file.path.as_deref().filter(|p| !p.is_empty() && text.contains(p)) {
+                text = text.replacen(path, &marker, 1);
+            } else {
+                text.push_str(&marker);
+            }
+        }
+        files.push((id, file));
+    }
+    if !text.is_empty() && !existing.is_empty() { text.push_str("\n\n"); }
+    text.push_str(existing);
+    text
+}
+
 pub fn composer_key(target: Option<&str>) -> String {
     target.unwrap_or("new").to_string()
 }
@@ -215,6 +238,7 @@ pub enum UiSignal {
     ThreadUpdated(Box<Thread>),
     ThreadDeleted(String),
     SendFailed(String, String),
+    RestoreDraft(String, WithdrawnMessage),
     MessageSent {
         target_key: String,
         sent_text: String,
@@ -1489,6 +1513,12 @@ impl TavcodeApp {
                 self.sending.remove(&key);
                 self.toast(error, true);
             }
+            UiSignal::RestoreDraft(thread_id, draft) => {
+                let input = self.composer_input_for(Some(&thread_id), cx);
+                let list = self.pending_attachments_by_key.entry(thread_id).or_default();
+                let text = restore_draft(draft, input.read(cx).text(), list, &mut self.next_attachment_id);
+                input.update(cx, |i, cx| i.set_text(text, cx));
+            }
             UiSignal::MessageSent {
                 target_key,
                 sent_text,
@@ -2402,10 +2432,35 @@ impl TavcodeApp {
         }
     }
 
-    pub fn remove_auto_resume_item(&self, thread_id: &str, item_id: String) {
+    pub fn withdraw_queued_message(&self, thread_id: &str, event_id: &str) {
+        let Some(thread) = self.threads.iter().find(|t| t.id == thread_id) else { return };
+        let base = self.base_url_for_env(&thread.environment_id);
+        let id = thread_id.to_owned();
+        let event = event_id.to_owned();
+        let api = self.api.clone();
+        let tx = self.ui_tx.clone();
+        self.rt.spawn(async move {
+            let result = match base {
+                Ok(base) => api.withdraw_queued_message(&id, &event, base.as_deref()).await.map_err(|e| e.to_string()),
+                Err(error) => Err(error),
+            };
+            let signal = match result {
+                Ok(draft) => UiSignal::RestoreDraft(id, draft),
+                Err(error) => UiSignal::Toast { text: format!("撤回失敗：{error}"), is_error: true },
+            };
+            let _ = tx.send(signal);
+        });
+    }
+
+    pub fn remove_auto_resume_item(&self, thread_id: &str, item_id: String, edit: bool) {
         let Some(thread) = self.threads.iter().find(|t| t.id == thread_id).cloned() else {
             return;
         };
+        let draft = thread.auto_resume.as_ref()
+            .and_then(|schedule| schedule.items.iter().find(|item| item.id == item_id))
+            .filter(|_| edit)
+            .map(|item| WithdrawnMessage { content: item.content.clone(), attachments: item.attachments.clone() });
+        if edit && draft.is_none() { return; }
         let api = self.api.clone();
         let tx = self.ui_tx.clone();
         let base = match self.base_url_for_env(&thread.environment_id) {
@@ -2421,6 +2476,9 @@ impl TavcodeApp {
                 .await
             {
                 Ok(updated) => {
+                    if let Some(draft) = draft {
+                        let _ = tx.send(UiSignal::RestoreDraft(thread.id.clone(), draft));
+                    }
                     let _ = tx.send(UiSignal::ThreadUpdated(Box::new(updated)));
                 }
                 Err(e) => {
@@ -2435,7 +2493,7 @@ impl TavcodeApp {
 
     pub fn remove_auto_resume_item_active(&self, item_id: String) {
         if let Some(id) = self.active_thread_id.as_deref() {
-            self.remove_auto_resume_item(id, item_id);
+            self.remove_auto_resume_item(id, item_id, false);
         }
     }
 
@@ -2574,7 +2632,7 @@ impl TavcodeApp {
             return;
         }
         let has_uploading = self.attachments_for(&target_key).iter().any(|(id, file)| {
-            file.path.is_none()
+            file.path.is_none() && file.data_url.is_none()
                 && (!file.mime_type.starts_with("image/") || content.contains(&image_marker(*id)))
         });
         if has_uploading {
@@ -2599,7 +2657,7 @@ impl TavcodeApp {
                     // The data URL is only for instant preview. Send the uploaded path once.
                     items.push(AttachmentInput {
                         name: file.name.clone(), mime_type: file.mime_type.clone(),
-                        path: file.path.clone(), data_url: None,
+                        path: file.path.clone(), data_url: if file.path.is_none() { file.data_url.clone() } else { None },
                     });
                 }
                 if content.trim().is_empty() && items.is_empty() { return; }
@@ -4587,4 +4645,17 @@ pub fn decode_gpui_image(
     }
 
     (None, dimensions)
+}
+
+#[test]
+fn withdrawn_images_keep_their_position_and_current_draft() {
+    let mut files = Vec::new();
+    let mut id = 3;
+    let draft: WithdrawnMessage = serde_json::from_value(json!({
+        "content":"前 photo.png 後","attachments":[{"name":"photo.png","path":"photo.png","mimeType":"image/png"}]
+    })).unwrap();
+    let restored = restore_draft(draft, "新草稿", &mut files, &mut id);
+    assert_eq!(restored, "前 【圖片 3】 後\n\n新草稿");
+    assert_eq!(files[0].0, 3);
+    assert_eq!(id, 4);
 }

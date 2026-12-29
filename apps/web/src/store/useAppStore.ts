@@ -1497,6 +1497,10 @@ export const appActions = {
     }
   },
 
+  consumeComposerSeed(nonce: number) {
+    if (state.composerSeed?.nonce === nonce) setState({ composerSeed: null });
+  },
+
   async withdrawQueuedMessage(threadId: string, eventId: string) {
     const thread = state.threads.find((t) => t.id === threadId);
     const baseUrl = getPeerBaseUrl(thread?.environmentId);

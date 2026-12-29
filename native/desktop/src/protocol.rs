@@ -196,6 +196,13 @@ pub struct AttachmentInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct WithdrawnMessage {
+    pub content: String,
+    pub attachments: Option<Vec<AttachmentInput>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AutoResumeItem {
     pub id: String,
     #[serde(default)]
