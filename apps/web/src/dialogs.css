@@ -310,52 +310,74 @@
 }
 .veil.lightbox-veil {
   z-index: 10020;
-  background: rgba(10, 10, 14, 0.84);
-  backdrop-filter: blur(6px);
+  padding: 0;
+  overscroll-behavior: contain;
+  background: #0a0a0e;
 }
 .lightbox {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
+  width: 100%;
+  height: 100dvh;
+  padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+    max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  justify-items: center;
   gap: 10px;
   color: #f4f4f6;
-  animation: md-dialog calc(0.32s * var(--motion)) var(--md-default) both;
+  animation: md-dialog calc(.22s * var(--motion)) var(--md-default) both;
 }
 .lightbox-image {
-  width: 94vw;
-  height: calc(94dvh - 100px);
+  grid-row: 2;
+  width: 100%;
+  min-width: 0;
+  display: grid;
+  place-items: center;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   overflow: hidden;
   overscroll-behavior: contain;
 }
+.lightbox-image [role=alert] button { text-decoration: underline; padding: 12px; }
 .zoom-viewport { cursor: grab; user-select: none; }
 .zoom-viewport:active { cursor: grabbing; }
-[data-state="exiting"] > .lightbox { animation: md-dialog-out calc(0.18s * var(--motion)) var(--md-effects) forwards; }
+[data-state="exiting"] > .lightbox { animation: md-dialog-out calc(.18s * var(--motion)) var(--md-effects) forwards; }
 .lightbox nav, .lightbox figcaption {
   display: flex;
   align-items: center;
-  gap: 8px;
-  max-width: 90vw;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
   font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
+.lightbox figcaption { grid-row: 3; color: #d3d3db; }
 .lightbox nav {
-  background: #18181ee6;
+  grid-row: 1;
+  background: #26262c;
+  white-space: nowrap;
+  overflow-x: auto;
   padding: 3px;
-  border-radius: calc(24px * var(--round));
+  border-radius: var(--pill);
 }
-.lightbox nav button,
-.lightbox nav a.lightbox-nav-btn {
+.lightbox nav button, .lightbox nav a.lightbox-nav-btn {
   display: grid;
   place-items: center;
   width: 40px;
   height: 40px;
+  flex: none;
   border-radius: var(--pill);
   color: inherit;
   text-decoration: none;
 }
-.lightbox nav button:hover,
-.lightbox nav a.lightbox-nav-btn:hover { background: #ffffff20 }
+.lightbox nav :is(button,a):hover { background: #ffffff20 }
+.lightbox nav :is(button,a):active { background: #ffffff35 }
+.lightbox nav :is(button,a):focus-visible { outline: 2px solid white; outline-offset: -3px; }
 .lightbox nav svg { width: 19px; height: 19px }
+@media (max-width: 700px), (pointer: coarse) {
+  .lightbox { padding-inline: max(6px, env(safe-area-inset-left), env(safe-area-inset-right)); }
+  .lightbox nav { grid-row: 3; gap: 2px; }
+  .lightbox figcaption { grid-row: 1; padding-inline: 10px; }
+  .lightbox nav button, .lightbox nav a.lightbox-nav-btn { width: 44px; height: 44px; }
+}
 .bubble img {
   max-width: 168px;
   max-height: 140px;

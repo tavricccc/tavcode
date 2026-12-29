@@ -22,6 +22,28 @@ use gpui::{
 };
 use std::collections::HashSet;
 
+// Keep short axes centred and never let a drag lose the picture off-screen.
+fn image_layout(
+    dimensions: Option<(u32, u32)>, width: f32, height: f32,
+    zoom: f32, pan_x: f32, pan_y: f32,
+) -> (f32, f32, f32, f32) {
+    let (w, h) = match dimensions {
+        Some((w, h)) if w > 0 && h > 0 => (w as f32, h as f32),
+        _ => (width, height),
+    };
+    let scale = (width / w).min(height / h).min(1.0) * zoom;
+    let (w, h) = (w * scale, h * scale);
+    let dx = ((w - width) / 2.0).max(0.0);
+    let dy = ((h - height) / 2.0).max(0.0);
+    (w, h, pan_x.clamp(-dx, dx), pan_y.clamp(-dy, dy))
+}
+
+#[test]
+fn fit_and_pan_preserve_aspect_and_keep_short_axis_centered() {
+    assert_eq!(image_layout(Some((1600, 400)), 800., 600., 2., 999., 80.), (1600., 400., 400., 0.));
+    assert_eq!(image_layout(Some((100, 200)), 800., 600., 1., 60., 60.), (100., 200., 0., 0.));
+}
+
 fn format_file_size(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
@@ -124,16 +146,25 @@ pub fn render_quick_look_lightbox(
     let Some(ql) = app.quick_look.clone() else {
         return div().into_any_element();
     };
-    let QuickLookBody::Image {
-        gpui_image,
-        dimensions,
-        ..
-    } = ql.body
-    else {
-        return div().into_any_element();
-    };
-    let Some(arc_img) = gpui_image else {
-        return div().into_any_element();
+    let (arc_img, dimensions) = match ql.body {
+        QuickLookBody::Image { gpui_image: Some(image), dimensions, .. } => (image, dimensions),
+        other => {
+            let message = match other {
+                QuickLookBody::Loading => "讀取中…".to_string(),
+                QuickLookBody::Error(err) => err,
+                _ => "無法顯示圖片".to_string(),
+            };
+            return div().id("lightbox-status").absolute().inset_0()
+                .bg(rgba(0x0B0B0EF5)).text_color(rgb(0xF4F4F6))
+                .flex().items_center().justify_center().gap(px(16.0))
+                .child(SharedString::from(message))
+                .child(icon_button("close-lightbox-status", "x", "關閉", 36.0, false, &t,
+                    cx.listener(|this, _, _, cx| {
+                        this.drawer_state.ql_lightbox_open = false;
+                        this.ql_reset_zoom();
+                        cx.notify();
+                    }))).into_any_element();
+        }
     };
 
     let (gallery, gallery_index) = app
@@ -148,22 +179,12 @@ pub fn render_quick_look_lightbox(
     let has_gallery = gallery.len() > 1;
     let zoom = app.drawer_state.effective_ql_zoom();
     let zoom_pct = (zoom * 100.0).round() as u32;
-    let pan_x = app.drawer_state.ql_pan_x;
-    let pan_y = app.drawer_state.ql_pan_y;
     let panning = app.drawer_state.ql_panning;
-
     let vp = window.viewport_size();
-    let stage_w = (f32::from(vp.width) - 80.0).max(320.0);
-    let stage_h = (f32::from(vp.height) - 120.0).max(240.0);
-    let (base_w, base_h) = match dimensions {
-        Some((dw, dh)) if dw > 0 && dh > 0 => {
-            let scale = (stage_w / dw as f32).min(stage_h / dh as f32).min(1.0);
-            (dw as f32 * scale, dh as f32 * scale)
-        }
-        _ => (stage_w * 0.82, stage_h * 0.82),
-    };
-    let draw_w = base_w * zoom;
-    let draw_h = base_h * zoom;
+    let (draw_w, draw_h, pan_x, pan_y) = image_layout(
+        dimensions, f32::from(vp.width) - 32.0, f32::from(vp.height) - 100.0,
+        zoom, app.drawer_state.ql_pan_x, app.drawer_state.ql_pan_y,
+    );
 
     let dims_label = dimensions
         .map(|(w, h)| format!("{w} × {h}"))
@@ -203,13 +224,12 @@ pub fn render_quick_look_lightbox(
         .id("ql-lightbox-backdrop")
         .absolute()
         .inset_0()
-        .bg(rgba(0x0B0B0ED8))
+        .bg(rgba(0x0B0B0EF5))
         .flex()
         .flex_col()
         .on_click(cx.listener(|this, _, _, cx| {
             this.drawer_state.ql_lightbox_open = false;
-            this.drawer_state.ql_panning = false;
-            this.drawer_state.ql_pan_anchor = None;
+            this.ql_reset_zoom();
             cx.notify();
         }))
         // Floating top toolbar (respects Windows top-right caption space)
@@ -387,6 +407,7 @@ pub fn render_quick_look_lightbox(
                     "關閉燈箱 (Esc)",
                     Box::new(cx.listener(|this, _, _, cx| {
                         this.drawer_state.ql_lightbox_open = false;
+                        this.ql_reset_zoom();
                         this.drawer_state.ql_panning = false;
                         this.drawer_state.ql_pan_anchor = None;
                         cx.notify();
@@ -423,7 +444,7 @@ pub fn render_quick_look_lightbox(
                 }))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
                         if ev.click_count >= 2 {
                             if this.drawer_state.effective_ql_zoom() > 1.15 {
@@ -435,13 +456,12 @@ pub fn render_quick_look_lightbox(
                                 this.drawer_state.ql_pan_y = 0.0;
                             }
                             cx.notify();
-                        } else {
+                        } else if this.drawer_state.effective_ql_zoom() > 1.02 {
                             this.drawer_state.ql_panning = true;
                             this.drawer_state.ql_pan_anchor = Some((
                                 f32::from(ev.position.x),
                                 f32::from(ev.position.y),
-                                this.drawer_state.ql_pan_x,
-                                this.drawer_state.ql_pan_y,
+                                pan_x, pan_y,
                             ));
                             cx.notify();
                         }
@@ -459,7 +479,6 @@ pub fn render_quick_look_lightbox(
                         .child(
                             img(arc_img)
                                 .size_full()
-                                .rounded(px(t.radius(10.0)))
                                 .object_fit(ObjectFit::Contain),
                         ),
                 ),
@@ -474,7 +493,7 @@ pub fn render_quick_look_lightbox(
                 .justify_center()
                 .text_size(px(11.5))
                 .text_color(alpha(rgb(0xFFFFFF), 0.55))
-                .child("滾輪縮放 · 拖曳平移 · 雙擊切換 200% · Esc 關閉"),
+                .child(if has_gallery { "← → 切換圖片　·　雙擊放大或還原　·　Esc 關閉" } else { "滾輪縮放　·　雙擊放大或還原　·　Esc 關閉" }),
         )
         .into_any_element()
 }
@@ -551,7 +570,7 @@ pub(crate) fn render_quick_look_in_drawer(
         .flex_col()
         .text_color(t.text)
         .text_size(px(13.0))
-        // .file-preview > header
+        // Keep the filename visible above image actions on narrow drawers.
         .child(
             div()
                 .flex_none()
@@ -562,6 +581,7 @@ pub(crate) fn render_quick_look_in_drawer(
                 .flex()
                 .items_center()
                 .gap(px(4.0))
+                .when(is_image && app.drawer_width_in(window) < 540.0, |el| el.flex_col().items_start())
                 .when(can_go_back, |el| {
                     el.child(icon_button(
                         "ql-back",
@@ -579,6 +599,7 @@ pub(crate) fn render_quick_look_in_drawer(
                     div()
                         .flex_1()
                         .min_w_0()
+                        .when(is_image && app.drawer_width_in(window) < 540.0, |el| el.flex_none().w_full())
                         .font_weight(FontWeight::MEDIUM)
                         .text_size(px(13.0))
                         .truncate()
@@ -590,6 +611,7 @@ pub(crate) fn render_quick_look_in_drawer(
                         .flex()
                         .items_center()
                         .gap(px(2.0))
+                        .when(is_image, |el| el.max_w(gpui::relative(1.0)).flex_wrap())
                         // Gallery navigation
                         .when(has_gallery, |el| {
                             let prev_i = gallery_index as isize - 1;
@@ -1154,17 +1176,10 @@ pub(crate) fn render_quick_look_in_drawer(
                 if let Some(arc_img) = gpui_image {
                     let drawer_w = (app.drawer_width_in(window) - 24.0).max(260.0);
                     let drawer_h = (f32::from(window.viewport_size().height) - 140.0).max(240.0);
-                    let (base_w, base_h) = match dimensions {
-                        Some((dw, dh)) if dw > 0 && dh > 0 => {
-                            let scale = (drawer_w / dw as f32).min(drawer_h / dh as f32).min(1.0);
-                            (dw as f32 * scale, dh as f32 * scale)
-                        }
-                        _ => (drawer_w * 0.92, drawer_h * 0.80),
-                    };
-                    let draw_w = base_w * zoom;
-                    let draw_h = base_h * zoom;
-                    let pan_x = app.drawer_state.ql_pan_x;
-                    let pan_y = app.drawer_state.ql_pan_y;
+                    let (draw_w, draw_h, pan_x, pan_y) = image_layout(
+                        dimensions, drawer_w, drawer_h, zoom,
+                        app.drawer_state.ql_pan_x, app.drawer_state.ql_pan_y,
+                    );
                     let panning = app.drawer_state.ql_panning;
 
                     div()
@@ -1196,7 +1211,7 @@ pub(crate) fn render_quick_look_in_drawer(
                         }))
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                 if ev.click_count >= 2 {
                                     // Double-click opens full-window Lightbox for comfortable zoom & pan
                                     this.drawer_state.ql_lightbox_open = true;
@@ -1208,8 +1223,7 @@ pub(crate) fn render_quick_look_in_drawer(
                                     this.drawer_state.ql_pan_anchor = Some((
                                         f32::from(ev.position.x),
                                         f32::from(ev.position.y),
-                                        this.drawer_state.ql_pan_x,
-                                        this.drawer_state.ql_pan_y,
+                                        pan_x, pan_y,
                                     ));
                                     cx.notify();
                                 }
@@ -1226,7 +1240,6 @@ pub(crate) fn render_quick_look_in_drawer(
                                 .child(
                                     img(arc_img)
                                         .size_full()
-                                        .rounded(px(t.radius(8.0)))
                                         .object_fit(ObjectFit::Contain),
                                 ),
                         )

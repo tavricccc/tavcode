@@ -1,3 +1,5 @@
+import { useImagePreview } from "./useImagePreview";
+import { readFile } from "../lib/readFile";
 import { Source } from "./Source";
 import { ZoomImage, type ImageControls } from "./ZoomImage";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -13,6 +15,7 @@ import {
   FolderOpen,
   Image as ImageIcon,
   X,
+  Maximize2,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
@@ -267,6 +270,10 @@ export function FilePreview({
   );
   const hasGallery = !isDirectory && activeSubpath === (file.subpath ?? "") && Boolean(gallery && gallery.length > 1 && index !== undefined);
 
+  const { openGallery, preview } = useImagePreview(selected => {
+    if (hasGallery && selected !== index) appActions.setPreviewIndex(selected);
+  });
+
   const move = useCallback((step: number) => {
     if (!gallery || gallery.length < 2 || index === undefined) return;
     setZoomed(false);
@@ -297,7 +304,7 @@ export function FilePreview({
       return;
     }
     let active = true;
-    const fail = () => setBody(`無法播放或解碼，${unsupportedHint}`);
+    const fail = () => { if (active) setBody(`無法播放或解碼，${unsupportedHint}`); };
     if (blob.type.startsWith("image/")) {
       setBody(<ZoomImage key={url} src={url} alt={name} controls={controls} onZoom={setZoomed} onError={fail} />);
     } else if (ext === "pdf") setBody(<Pdf key={url} blob={blob} hint={unsupportedHint} />);
@@ -317,7 +324,8 @@ export function FilePreview({
   const error = inspectError || blobError;
 
   return (
-    <div className="file-preview" data-preview-kind={isDirectory ? "directory" : "file"}>
+    <div className="file-preview" data-preview-kind={isDirectory ? "directory" : isImage ? "image" : "file"}>
+      {preview}
       <header>
         {headerBack && (
           <button
@@ -354,6 +362,26 @@ export function FilePreview({
               onClick={() => controls.current?.centerView(zoomed ? 1 : 2.5)}
             >
               {zoomed ? <ZoomOut /> : <ZoomIn />}
+            </button>
+          )}
+          {isImage && blob && !error && (
+            <button type="button" className="file-preview-btn" title="全螢幕檢視" aria-label="全螢幕檢視"
+              onClick={() => {
+                const images = hasGallery && gallery ? gallery : [resolvedFile];
+                const current = hasGallery ? index! : 0;
+                openGallery(images.map((item, i) => {
+                  const device = resolveFileDevice(item, false);
+                  return {
+                    alt: fileName(item),
+                    src: (signal: AbortSignal) => i === current ? Promise.resolve(blob)
+                      : readFile(item, device.base || undefined, signal, 64 * 1024 * 1024),
+                    environmentId: appActions.getState().threads.find(t => t.id === item.threadId)?.environmentId,
+                    localPath: device.openInOs ? item.path : undefined,
+                    cwd: device.cwd,
+                  };
+                }), current);
+              }}>
+              <Maximize2 />
             </button>
           )}
           {toggle && (

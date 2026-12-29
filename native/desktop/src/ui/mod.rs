@@ -3161,7 +3161,7 @@ impl TavcodeApp {
             .unwrap_or(false);
         let req_id = self.next_quick_look_req_id;
         self.next_quick_look_req_id = self.next_quick_look_req_id.wrapping_add(1);
-        let gpui_image = messages::decode_data_url_image(&data_url);
+        let (gpui_image, dimensions) = messages::decode_data_url_image_with_dims(&data_url);
         let mime = data_url
             .strip_prefix("data:")
             .and_then(|s| s.split(';').next())
@@ -3186,7 +3186,7 @@ impl TavcodeApp {
                 bytes_len: 0,
                 raw_bytes: Arc::new(Vec::new()),
                 gpui_image,
-                dimensions: None,
+                dimensions,
             },
         });
         cx.notify();
@@ -3739,6 +3739,8 @@ impl TavcodeApp {
     }
 
     pub fn ql_reset_zoom(&mut self) {
+        self.drawer_state.ql_panning = false;
+        self.drawer_state.ql_pan_anchor = None;
         self.drawer_state.ql_zoom = 1.0;
         self.drawer_state.ql_zoomed = false;
         self.drawer_state.ql_pan_x = 0.0;
@@ -3767,8 +3769,7 @@ impl TavcodeApp {
     fn on_close_overlay(&mut self, _: &CloseOverlay, _w: &mut Window, cx: &mut Context<Self>) {
         if self.drawer_state.ql_lightbox_open {
             self.drawer_state.ql_lightbox_open = false;
-            self.drawer_state.ql_panning = false;
-            self.drawer_state.ql_pan_anchor = None;
+            self.ql_reset_zoom();
         } else if self.confirm_delete.is_some() {
             self.confirm_delete = None;
         } else if self.row_menu.is_some() {
@@ -3905,6 +3906,33 @@ impl Render for TavcodeApp {
             .font(font_sans())
             .text_size(px(14.0))
             .track_focus(&self.focus_handle(cx))
+            .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+                if !this.drawer_state.ql_lightbox_open || ev.keystroke.modifiers.control
+                    || ev.keystroke.modifiers.alt || ev.keystroke.modifiers.platform {
+                    return;
+                }
+                match ev.keystroke.key.as_str() {
+                    "left" | "right" => {
+                        let step = if ev.keystroke.key == "left" { -1 } else { 1 };
+                        if let Some(index) = this.drawer_state.tabs.iter().find_map(|tab| match &tab.kind {
+                            drawer::DrawerTabKind::Preview { index, .. } => Some(*index),
+                            _ => None,
+                        }) {
+                            this.set_preview_gallery_index(index as isize + step, cx);
+                        }
+                    }
+                    "=" | "+" => this.ql_zoom_by(1.25),
+                    "-" => this.ql_zoom_by(0.8),
+                    "0" => this.ql_reset_zoom(),
+                    "escape" => {
+                        this.drawer_state.ql_lightbox_open = false;
+                        this.ql_reset_zoom();
+                    }
+                    _ => return,
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }))
             .on_action(cx.listener(Self::on_new_thread))
             .on_action(cx.listener(Self::on_open_settings))
             .on_action(cx.listener(Self::on_close_overlay))

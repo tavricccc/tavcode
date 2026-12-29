@@ -1,3 +1,4 @@
+import { eventImages } from "../lib/conversationFiles";
 import { useImagePreview } from "./useImagePreview";
 import { timelineBlocks } from "../lib/timelineBlocks";
 import type { ThreadEvent } from "@tavcode/shared";
@@ -1004,7 +1005,7 @@ const Message = React.memo(function Message({
           <div
             onClick={(ev) => {
               const target = ev.target as HTMLElement;
-              const id = target.dataset.threadRef;
+              const id = target.closest<HTMLElement>("[data-thread-ref]")?.dataset.threadRef;
               if (id) appActions.selectThread(id);
             }}
             dangerouslySetInnerHTML={{ __html: renderTextWithThreadRefs(text) }}
@@ -1232,7 +1233,12 @@ export function TimelineView({
       event={event}
       streaming={event.id === liveId}
       skipReveal={streamIdOf(event) === openedWith.current.id}
-      onZoomImage={(src, alt) => appActions.openPreview({ threadId, path: alt || "image.png", src })}
+      onZoomImage={(src, alt) => {
+        const images = eventImages(event);
+        const index = images.findIndex(image => image.src === src);
+        if (index >= 0) appActions.openPreview(images[index], images, index);
+        else appActions.openPreview({ threadId, path: alt || "image.png", src });
+      }}
       secretStatus={secretStatusById.get(String(event.payload.requestId ?? event.id))}
       latestSubagentOutcome={latestSubagentOutcomeById.get(String(event.payload.childThreadId ?? ""))}
       inWorkGroup={inWorkGroup}
