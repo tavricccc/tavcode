@@ -393,11 +393,11 @@ async fn voice_transcribe_with_synthetic_wav_and_retry_flow() {
     let client = ApiClient::new(format!("http://{addr}"), None);
 
     // First attempt fails
-    let first = client.transcribe_voice(&b64, "audio/wav", None).await;
+    let first = client.transcribe_voice(&b64, "audio/wav", false, None).await;
     assert!(first.is_err());
 
     // Retry with same captured WAV buffer succeeds
-    let second = client.transcribe_voice(&b64, "audio/wav", None).await.unwrap();
+    let second = client.transcribe_voice(&b64, "audio/wav", false, None).await.unwrap();
     assert_eq!(second, "測試合成語音轉寫成功");
     server.await.unwrap();
 }
@@ -693,18 +693,18 @@ async fn search_auto_resume_maintenance_and_tunnel_api_roundtrip() {
                 .to_string()
             } else if first.starts_with("GET /api/maintenance/stats") {
                 json!({
-                    "idleAgents": 2,
-                    "activeAgents": 1,
-                    "tempUploadFiles": 5,
-                    "tempUploadBytes": 4096,
-                    "worktreeCount": 3
+                    "idleAgentSessions": 2,
+                    "activeAgentSessions": 1,
+                    "tempUploadsCount": 5,
+                    "tempUploadsBytes": 4096,
+                    "worktreesCount": 3
                 })
                 .to_string()
             } else if first.starts_with("POST /api/maintenance/cleanup") {
                 json!({
-                    "closedIdleAgents": 2,
-                    "removedTempFiles": 5,
-                    "freedBytes": 4096
+                    "idleSessionsClosed": 2,
+                    "tempFilesRemoved": 5,
+                    "tempBytesReclaimed": 4096
                 })
                 .to_string()
             } else if first.starts_with("POST /api/tunnel/restart") {
@@ -731,11 +731,11 @@ async fn search_auto_resume_maintenance_and_tunnel_api_roundtrip() {
     assert_eq!(t2.id, "thr_1");
 
     let stats = api.get_maintenance_stats(None).await.unwrap();
-    assert_eq!(stats.idle_agents, 2);
-    assert_eq!(stats.temp_upload_files, 5);
+    assert_eq!(stats.idle_agent_sessions, 2);
+    assert_eq!(stats.temp_uploads_count, 5);
 
     let cleaned = api.run_maintenance_cleanup(true, true, None).await.unwrap();
-    assert_eq!(cleaned.closed_idle_agents, 2);
+    assert_eq!(cleaned.closed_idle_agent_sessions, 2);
 
     let tun = api.restart_tunnel().await.unwrap();
     assert!(tun.ok);
