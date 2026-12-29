@@ -1437,9 +1437,8 @@ fn render_timeline_inner(
     let blocks = &content.blocks;
     let galleries = &content.galleries;
 
-    // Maps for resolved secret requests & latest subagent outcomes
+    // Resolved secret requests
     let mut secret_status: HashMap<String, String> = HashMap::new();
-    let mut latest_subagent_outcome: HashMap<String, ThreadEvent> = HashMap::new();
     for e in events.iter() {
         if e.kind == "secret_resolved" {
             if let Some(rid) = e.payload.get("requestId").and_then(|v| v.as_str()) {
@@ -1449,10 +1448,6 @@ fn render_timeline_inner(
                     .and_then(|v| v.as_str())
                     .unwrap_or("submitted");
                 secret_status.insert(rid.to_string(), st.to_string());
-            }
-        } else if e.kind == "subagent_completed" {
-            if let Some(cid) = e.payload.get("childThreadId").and_then(|v| v.as_str()) {
-                latest_subagent_outcome.insert(cid.to_string(), e.clone());
             }
         }
     }
@@ -1607,7 +1602,6 @@ fn render_timeline_inner(
                     live_id.as_deref() == Some(event.id.as_str()),
                     bi,
                     &secret_status,
-                    &latest_subagent_outcome,
                     &selection,
                     &click_cb,
                     t,
@@ -1639,7 +1633,6 @@ fn render_timeline_inner(
                     bi,
                     live_id.as_deref(),
                     &secret_status,
-                    &latest_subagent_outcome,
                     &selection,
                     &click_cb,
                     t,
@@ -2043,7 +2036,6 @@ fn render_work_block(
     idx: usize,
     live_id: Option<&str>,
     secret_status: &HashMap<String, String>,
-    latest_subagent_outcome: &HashMap<String, ThreadEvent>,
     selection: &Rc<RefCell<TextSelectionState>>,
     click_cb: &ClickCallback,
     t: &ThemeTokens,
@@ -2065,16 +2057,6 @@ fn render_work_block(
                     cx,
                 )),
                 WorkItem::Event(ev) => {
-                    if !timing && ev.kind == "subagent_spawned" {
-                        let cid = ev
-                            .payload
-                            .get("childThreadId")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        if latest_subagent_outcome.contains_key(cid) {
-                            return None;
-                        }
-                    }
                     render_event_block(
                         app,
                         ev,
@@ -2083,7 +2065,6 @@ fn render_work_block(
                         live_id == Some(ev.id.as_str()),
                         idx * 100 + ii,
                         secret_status,
-                        latest_subagent_outcome,
                         selection,
                         click_cb,
                         t,
@@ -2637,7 +2618,6 @@ fn render_work_step(
 pub(super) fn render_subagent_row(
     app: &TavcodeApp,
     ev: &ThreadEvent,
-    latest_outcome: Option<&ThreadEvent>,
     in_work_group: bool,
     uid: usize,
     t: &ThemeTokens,
@@ -2651,48 +2631,21 @@ pub(super) fn render_subagent_row(
         .unwrap_or("")
         .to_string();
     let child = app.threads.iter().find(|x| x.id == child_id);
-    let effective = if ev.kind == "subagent_spawned" {
-        latest_outcome.unwrap_or(ev)
-    } else {
-        ev
-    };
-    let ep = &effective.payload;
-
-    let is_spawn_live = ev.kind == "subagent_spawned" && latest_outcome.is_none();
     let outcome = if ev.kind == "subagent_completed" {
-        p.get("outcome")
-            .and_then(|v| v.as_str())
-            .unwrap_or("completed")
-    } else if let Some(lo) = latest_outcome {
-        lo.payload
-            .get("outcome")
-            .and_then(|v| v.as_str())
-            .unwrap_or("completed")
-    } else if let Some(c) = child {
-        match c.status {
-            ThreadStatus::Error => "error",
-            ThreadStatus::Stopped => "stopped",
-            ThreadStatus::NeedsApproval => "needs_approval",
-            ThreadStatus::Running | ThreadStatus::WaitingSubagent => "running",
-            ThreadStatus::Idle => {
-                if is_spawn_live {
-                    "running"
-                } else {
-                    "completed"
-                }
-            }
-        }
-    } else if is_spawn_live {
-        "running"
+        p.get("outcome").and_then(Value::as_str).unwrap_or("completed")
     } else {
-        "completed"
+        match child.map(|c| c.status) {
+            Some(ThreadStatus::Error) => "error",
+            Some(ThreadStatus::Stopped) => "stopped",
+            Some(ThreadStatus::NeedsApproval) => "needs_approval",
+            _ => "running",
+        }
     };
 
     let driver = child
         .map(|c| c.provider_driver)
         .or_else(|| {
-            ep.get("providerDriver")
-                .or_else(|| p.get("providerDriver"))
+            p.get("providerDriver")
                 .or_else(|| p.get("driver"))
                 .and_then(|v| v.as_str())
                 .map(|s| match s {
@@ -2704,15 +2657,14 @@ pub(super) fn render_subagent_row(
     let title = child
         .map(|c| c.title.clone())
         .or_else(|| {
-            ep.get("title")
-                .or_else(|| p.get("title"))
+            p.get("title")
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string())
         })
         .unwrap_or_else(|| "子代理".to_string());
 
     let raw_summary = clean_single_line(
-        ep.get("summary")
+        p.get("summary")
             .and_then(|v| v.as_str())
             .unwrap_or(""),
     );
@@ -2748,7 +2700,7 @@ pub(super) fn render_subagent_row(
         }
     };
 
-    let duration_ms = ep.get("durationMs").and_then(|v| v.as_u64());
+    let duration_ms = p.get("durationMs").and_then(|v| v.as_u64());
     let (summary_color, meta_color) = match outcome {
         "error" => (t.error, t.error),
         "needs_approval" | "stopped" => (t.warning, t.warning),
@@ -2951,7 +2903,6 @@ fn render_event_block(
     streaming: bool,
     idx: usize,
     secret_status: &HashMap<String, String>,
-    latest_subagent_outcome: &HashMap<String, ThreadEvent>,
     selection: &Rc<RefCell<TextSelectionState>>,
     click_cb: &ClickCallback,
     t: &ThemeTokens,
@@ -3067,26 +3018,9 @@ fn render_event_block(
                 None
             }
         }
-        "subagent_spawned" => {
-            let cid = event
-                .payload
-                .get("childThreadId")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            Some(render_subagent_row(
-                app,
-                event,
-                latest_subagent_outcome.get(cid),
-                in_work_group,
-                idx,
-                t,
-                cx,
-            ))
-        }
-        "subagent_completed" => Some(render_subagent_row(
+        "subagent_spawned" | "subagent_completed" => Some(render_subagent_row(
             app,
             event,
-            None,
             in_work_group,
             idx,
             t,

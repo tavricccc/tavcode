@@ -16,6 +16,37 @@ function withoutAgentNotices(event: ThreadEvent): ThreadEvent {
   return after === before ? event : { ...event, payload: { ...event.payload, [key]: after } };
 }
 
+// Pair individual runs, since a follow-up may reuse the same child thread.
+function subagentPairs(events: ThreadEvent[]) {
+  const pending = new Map<string, ThreadEvent>();
+  const pairs = new Map<ThreadEvent, ThreadEvent>();
+  for (const event of events) {
+    if (event.kind !== "subagent_spawned" && event.kind !== "subagent_completed") continue;
+    const child = String(event.payload.childThreadId ?? "");
+    if (!child) continue;
+    if (event.kind === "subagent_spawned") {
+      pending.set(child, event);
+    } else {
+      const start = pending.get(child);
+      if (!start) continue;
+      pending.delete(child);
+      pairs.set(start, event);
+      pairs.set(event, start);
+    }
+  }
+  return pairs;
+}
+
+function subagentResult(start: ThreadEvent, end: ThreadEvent): ThreadEvent {
+  const payload = { ...end.payload };
+  for (const key of ["title", "providerDriver", "providerBadge", "model"]) {
+    if (start.payload[key] != null) payload[key] ??= start.payload[key];
+  }
+  const elapsed = Date.parse(end.createdAt) - Date.parse(start.createdAt);
+  if (Number.isFinite(elapsed)) payload.durationMs ??= Math.max(0, elapsed);
+  return { ...end, payload };
+}
+
 export function timelineBlocks(events: ThreadEvent[], running: boolean) {
   const blocks: TimelineBlock[] = [];
   let report: MessageBlock | undefined;
@@ -23,6 +54,7 @@ export function timelineBlocks(events: ThreadEvent[], running: boolean) {
   let firstBatch = true;
   let groupIndex = -1;
   let outputStarted = false;
+  const pairs = subagentPairs(events);
   for (const original of events) {
     const event = withoutAgentNotices(original);
     const { kind, createdAt, payload } = event;
@@ -53,6 +85,7 @@ export function timelineBlocks(events: ThreadEvent[], running: boolean) {
       kind === "subagent_spawned";
     if (isWork || kind === "error" || payload.status === "stopped") report = undefined;
     if (isWork) outputStarted = false;
+    if (kind === "subagent_spawned" && pairs.has(event)) continue;
     const isText = kind === "assistant_delta" || kind === "assistant_message";
     if (isText) {
       if (!outputStarted) turn.end = String(payload._streamStartedAt ?? createdAt);
@@ -93,7 +126,8 @@ export function timelineBlocks(events: ThreadEvent[], running: boolean) {
       }
     } else {
       if (!isText) groupIndex = -1;
-      const block: MessageBlock = { type: "event", event };
+      const start = pairs.get(event);
+      const block: MessageBlock = { type: "event", event: start ? subagentResult(start, event) : event };
       // Older native replies have no stop reason. Only the last candidate
       // survives subsequent tools, interruption and the running-turn check.
       if (isText) report = kind === "assistant_message" && (payload.stopReason ?? "end_turn") === "end_turn"

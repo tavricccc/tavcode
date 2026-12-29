@@ -70,6 +70,20 @@ test("only a finished turn's final report gets actions", () => {
   assert.equal(timelineBlocks([...events, ...start], true)[2].final, true);
 });
 
+test("show each child result once, retaining metadata and later runs", () => {
+  const spawn = event("subagent_spawned", "2026-12-29T13:55:00Z", { childThreadId: "c", title: "check" });
+  const done = event("subagent_completed", "2026-12-29T13:55:02Z", { childThreadId: "c", outcome: "error" });
+  const next = event("subagent_spawned", "2026-12-29T13:55:03Z", { childThreadId: "c" });
+  const blocks = timelineBlocks([...start, spawn, done, next], true);
+  assert.equal(blocks.length, 4);
+  assert.deepEqual(blocks[1].items, [{ type: "batch", events: start.slice(1) }]);
+  assert.deepEqual(blocks[2].event.payload, { ...done.payload, title: "check", durationMs: 2000 });
+  assert.equal(blocks[3].items[0].event, next);
+  assert.equal(timelineBlocks([spawn, done], false).length, 1);
+  assert.equal(timelineBlocks([done], false)[0].event, done);
+  assert.equal(done.payload.title, undefined);
+});
+
 test("legacy replies have actions only after uninterrupted completion", () => {
   const reply = event("assistant_message", "2", { content: "old reply" });
   const events = [...start, reply];

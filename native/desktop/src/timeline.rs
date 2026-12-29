@@ -569,6 +569,47 @@ pub fn merge_thread_event(events: &mut Vec<ThreadEvent>, incoming: ThreadEvent) 
     events.extend(waiting);
 }
 
+// Match each run separately. A follow-up on the same child can be running
+// while an earlier completion is still visible in history.
+fn subagent_pairs(events: &[ThreadEvent]) -> HashMap<usize, usize> {
+    let mut pending = HashMap::new();
+    let mut pairs = HashMap::new();
+    for (index, event) in events.iter().enumerate() {
+        let kind = event.kind.as_str();
+        if !matches!(kind, "subagent_spawned" | "subagent_completed") {
+            continue;
+        }
+        let Some(child) = event.payload.get("childThreadId").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if kind == "subagent_spawned" {
+            pending.insert(child, index);
+        } else if let Some(start) = pending.remove(child) {
+            pairs.insert(index, start);
+            pairs.insert(start, index);
+        }
+    }
+    pairs
+}
+
+fn subagent_result(start: &ThreadEvent, end: &ThreadEvent) -> ThreadEvent {
+    let mut result = end.clone();
+    for key in ["title", "providerDriver", "providerBadge", "model"] {
+        if let Some(value) = start.payload.get(key) {
+            result.payload.entry(key.into()).or_insert_with(|| value.clone());
+        }
+    }
+    if !result.payload.contains_key("durationMs")
+        && let (Ok(from), Ok(to)) = (
+            DateTime::parse_from_rfc3339(&start.created_at),
+            DateTime::parse_from_rfc3339(&end.created_at),
+        )
+    {
+        result.payload.insert("durationMs".into(), Value::from((to - from).num_milliseconds().max(0)));
+    }
+    result
+}
+
 pub fn build_timeline_blocks(events: &[ThreadEvent], running: bool) -> Vec<TimelineBlock> {
     let mut blocks: Vec<TimelineBlock> = Vec::with_capacity(events.len().min(64));
     let mut report_idx: Option<usize> = None;
@@ -578,7 +619,8 @@ pub fn build_timeline_blocks(events: &[ThreadEvent], running: bool) -> Vec<Timel
     let mut output_started = false;
     let mut active_turn_work_idx: Option<usize> = None;
 
-    for event in events {
+    let pairs = subagent_pairs(events);
+    for (index, event) in events.iter().enumerate() {
         let kind = event.kind.as_str();
         if kind == "form_resolved" {
             continue;
@@ -643,6 +685,10 @@ pub fn build_timeline_blocks(events: &[ThreadEvent], running: bool) -> Vec<Timel
         }
         if is_work {
             output_started = false;
+        }
+        // A completed run has one standalone result, even with work expanded.
+        if kind == "subagent_spawned" && pairs.contains_key(&index) {
+            continue;
         }
 
         let is_text = matches!(kind, "assistant_delta" | "assistant_message");
@@ -713,10 +759,11 @@ pub fn build_timeline_blocks(events: &[ThreadEvent], running: bool) -> Vec<Timel
                 report_idx = (kind == "assistant_message" && matches!(reason, None | Some("end_turn")))
                     .then_some(new_idx);
             }
-            blocks.push(TimelineBlock::Event {
-                event: event.clone(),
-                is_final: false,
-            });
+            let event = match pairs.get(&index) {
+                Some(&start) => subagent_result(&events[start], event),
+                None => event.clone(),
+            };
+            blocks.push(TimelineBlock::Event { event, is_final: false });
         }
     }
 
@@ -1516,6 +1563,28 @@ mod tests {
                 .unwrap_or_default(),
             created_at: "2026-12-29T13:55:00Z".into(),
         }
+    }
+
+    #[test]
+    fn subagent_runs_keep_one_result_and_do_not_hide_followups() {
+        let start = ev("s", "subagent_spawned", json!({"childThreadId":"c", "title":"check"}));
+        let mut done = ev("d", "subagent_completed", json!({"childThreadId":"c", "outcome":"error"}));
+        done.created_at = "2026-12-29T13:55:02Z".into();
+        let blocks = build_timeline_blocks(&[
+            ev("t", "tool_call", json!({})), start.clone(), done.clone(),
+            ev("s2", "subagent_spawned", json!({"childThreadId":"c"})),
+        ], true);
+        assert_eq!(blocks.len(), 3);
+        assert!(matches!(&blocks[0], TimelineBlock::Work {items, ..} if items.len() == 1));
+        let TimelineBlock::Event {event, ..} = &blocks[1] else { panic!("missing result") };
+        assert_eq!(event.id, "d");
+        assert_eq!(event.payload["title"], "check");
+        assert_eq!(event.payload["outcome"], "error");
+        assert_eq!(event.payload["durationMs"], 2000);
+        assert!(matches!(&blocks[2], TimelineBlock::Work {items, ..}
+            if matches!(&items[..], [WorkItem::Event(e)] if e.id == "s2")));
+        assert_eq!(build_timeline_blocks(&[start, done.clone()], false).len(), 1);
+        assert_eq!(build_timeline_blocks(&[done], false).len(), 1);
     }
 
     #[test]

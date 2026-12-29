@@ -820,37 +820,21 @@ function cleanSingleLine(raw: string): string {
 
 function SubagentRow({
   event,
-  latestOutcome,
   inWorkGroup = false,
 }: {
   event: ThreadEvent;
-  latestOutcome?: ThreadEvent;
   inWorkGroup?: boolean;
 }) {
   const { threads } = useAppStore();
   const p = event.payload;
   const childId = String(p.childThreadId ?? "");
   const child = threads.find((t) => t.id === childId);
-  const effective = event.kind === "subagent_spawned" && latestOutcome ? latestOutcome : event;
-  const ep = effective.payload;
-
-  const isSpawnLive = event.kind === "subagent_spawned" && !latestOutcome;
   const outcome =
     event.kind === "subagent_completed"
       ? String(p.outcome ?? "completed")
-      : latestOutcome
-        ? String(latestOutcome.payload.outcome ?? "completed")
-        : child?.status === "error"
-          ? "error"
-          : child?.status === "stopped"
-            ? "stopped"
-            : child?.status === "needs_approval"
-              ? "needs_approval"
-              : child?.status === "running" || child?.status === "waiting_subagent"
-                ? "running"
-                : isSpawnLive
-                  ? "running"
-                  : "completed";
+      : child?.status === "error" || child?.status === "stopped" || child?.status === "needs_approval"
+        ? child.status
+        : "running";
 
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -859,15 +843,15 @@ function SubagentRow({
     return () => window.clearInterval(timer);
   }, [outcome]);
 
-  const driver = (child?.providerDriver ?? ep.providerDriver ?? p.providerDriver) as
+  const driver = (child?.providerDriver ?? p.providerDriver) as
     | "claude"
     | "codex"
     | "antigravity"
     | undefined;
-  const badge = String(child?.providerBadge ?? ep.providerBadge ?? p.providerBadge ?? "");
-  const title = String(child?.title ?? ep.title ?? p.title ?? "子代理");
+  const badge = String(child?.providerBadge ?? p.providerBadge ?? "");
+  const title = String(child?.title ?? p.title ?? "子代理");
 
-  const rawSummary = cleanSingleLine(String(ep.summary ?? ""));
+  const rawSummary = cleanSingleLine(String(p.summary ?? ""));
   const summary =
     outcome === "running"
       ? "執行中…"
@@ -880,13 +864,11 @@ function SubagentRow({
             : rawSummary || "已完成";
 
   const durationMs =
-    typeof ep.durationMs === "number"
-      ? ep.durationMs
+    typeof p.durationMs === "number"
+      ? p.durationMs
       : outcome === "running"
         ? Math.max(0, now - Date.parse(event.createdAt))
-        : latestOutcome
-          ? Math.max(0, Date.parse(latestOutcome.createdAt) - Date.parse(event.createdAt))
-          : undefined;
+        : undefined;
 
   const tone =
     outcome === "error"
@@ -982,7 +964,6 @@ const Message = React.memo(function Message({
   final,
   onZoomImage,
   secretStatus,
-  latestSubagentOutcome,
   inWorkGroup,
   streaming,
   skipReveal,
@@ -993,7 +974,6 @@ const Message = React.memo(function Message({
   skipReveal?: boolean;
   onZoomImage: (src: string, alt: string) => void;
   secretStatus?: string;
-  latestSubagentOutcome?: ThreadEvent;
   inWorkGroup?: boolean;
 }) {
   const p = e.payload,
@@ -1119,13 +1099,6 @@ const Message = React.memo(function Message({
     case "status_change":
       return p.status === "stopped" ? <div className="turn-notice"><CircleStop size={14} />{String(p.reason || "已停止")}</div> : null;
     case "subagent_spawned":
-      return (
-        <SubagentRow
-          event={e}
-          latestOutcome={latestSubagentOutcome}
-          inWorkGroup={inWorkGroup}
-        />
-      );
     case "subagent_completed":
       return <SubagentRow event={e} inWorkGroup={inWorkGroup} />;
     default:
@@ -1263,15 +1236,6 @@ export function TimelineView({
     }
     return map;
   }, [events]);
-  const latestSubagentOutcomeById = useMemo(() => {
-    const map = new Map<string, ThreadEvent>();
-    for (const e of events) {
-      if (e.kind === "subagent_completed" && e.payload.childThreadId) {
-        map.set(String(e.payload.childThreadId), e);
-      }
-    }
-    return map;
-  }, [events]);
   const renderMessage = (event: ThreadEvent, final = false, inWorkGroup = false) => (
     <Message
       final={final}
@@ -1286,7 +1250,6 @@ export function TimelineView({
         else appActions.openPreview({ threadId, path: alt || "image.png", src });
       }}
       secretStatus={secretStatusById.get(String(event.payload.requestId ?? event.id))}
-      latestSubagentOutcome={latestSubagentOutcomeById.get(String(event.payload.childThreadId ?? ""))}
       inWorkGroup={inWorkGroup}
     />
   );
@@ -1475,17 +1438,9 @@ export function TimelineView({
               {renderGallery(block.event.id)}
               {renderMessage(block.event, block.final, false)}
             </React.Fragment>;
-            const items = block.items
-              .filter(
-                (item) =>
-                  block.timing ||
-                  item.type !== "event" ||
-                  item.event.kind !== "subagent_spawned" ||
-                  !latestSubagentOutcomeById.has(String(item.event.payload.childThreadId ?? "")),
-              )
-              .map((item) => item.type === "batch"
-                ? <WorkBatch key={item.events[0].id} events={item.events} liveId={liveId} />
-                : renderMessage(item.event, false, true));
+            const items = block.items.map((item) => item.type === "batch"
+              ? <WorkBatch key={item.events[0].id} events={item.events} liveId={liveId} />
+              : renderMessage(item.event, false, true));
             return block.timing
               ? <WorkGroup key={block.id} active={Boolean(block.active)}>{items}</WorkGroup>
               : <React.Fragment key={block.id}>{items}</React.Fragment>;
