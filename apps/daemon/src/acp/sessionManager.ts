@@ -61,7 +61,7 @@ Rules:
 - prepare_bash (deferred): before running long (>6000 bytes) or double-backslash Git Bash scripts on Windows, pass the original script as command and run the returned command in Bash through normal approvals. Never include secrets.
 - delegate_task: use when user asks; only poll delegate_status when user asks (default returns final report only; pass includeProcess=true for text-only process, or includeTools=true for tool calls/thinking).
 - thread_create: only when user asks to open/hand off to a new independent thread; after handing off the whole task, you may settle this thread via thread_organize(settle).
-- thread_read: read thr_... refs before answering (text-only by default; pass includeTools/includeThinking only if needed).
+- thread_read: read thr_... refs before answering (mode="status" for progress; "overview" omits git diff unless includeDiff=true; "range" paginates via afterSeq/nextSeq and compacts text/tools unless full=true).
 - html_preview→html_render: for charts, comparisons, visuals, or visual/UI demos (never start a server for it).
 - request_secret: for any login, token, PIN, pairing code, or sudo password only the user can give (never ask in chat; use delivery="file" for sudo -S).
 - schedule_task: when only asked to schedule, set the schedule without running the prompt immediately.

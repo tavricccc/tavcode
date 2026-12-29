@@ -1388,6 +1388,89 @@ export class DaemonStore {
     return rows.reverse().map((r) => this.mapEvent(r));
   }
 
+  getFilteredThreadEvents(
+    threadId: string,
+    options: {
+      afterSeq?: number;
+      limit?: number;
+      offset?: number;
+      includeTools?: boolean;
+      includeThinking?: boolean;
+      includeCommands?: boolean;
+    } = {},
+  ): ThreadEvent[] {
+    const afterSeq = options.afterSeq ?? 0;
+    const limit = Math.max(1, Math.min(500, Math.floor(options.limit ?? 30)));
+    const offset = Math.max(0, Math.floor(options.offset ?? 0));
+    const clauses = ["thread_id = ?", "seq > ?", "kind != 'assistant_delta'"];
+    if (!options.includeTools) {
+      clauses.push("kind NOT IN ('tool_call', 'tool_update', 'plan')");
+    }
+    if (!options.includeThinking) {
+      clauses.push("kind != 'thinking_delta'");
+    }
+    if (!options.includeCommands) {
+      clauses.push("NOT (kind = 'status_change' AND json_extract(payload_json, '$.status') = 'commands')");
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT seq, id, thread_id, kind, payload_json, created_at
+         FROM events
+         WHERE ${clauses.join(" AND ")}
+         ORDER BY seq ASC
+         LIMIT ? OFFSET ?`,
+      )
+      .all(threadId, afterSeq, limit, offset) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapEvent(r));
+  }
+
+  getRecentFilteredThreadEvents(
+    threadId: string,
+    options: {
+      limit?: number;
+      includeTools?: boolean;
+      includeThinking?: boolean;
+      includeCommands?: boolean;
+    } = {},
+  ): ThreadEvent[] {
+    const limit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 20)));
+    const clauses = ["thread_id = ?", "kind != 'assistant_delta'"];
+    if (!options.includeTools) {
+      clauses.push("kind NOT IN ('tool_call', 'tool_update', 'plan')");
+    }
+    if (!options.includeThinking) {
+      clauses.push("kind != 'thinking_delta'");
+    }
+    if (!options.includeCommands) {
+      clauses.push("NOT (kind = 'status_change' AND json_extract(payload_json, '$.status') = 'commands')");
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT seq, id, thread_id, kind, payload_json, created_at
+         FROM events
+         WHERE ${clauses.join(" AND ")}
+         ORDER BY seq DESC
+         LIMIT ?`,
+      )
+      .all(threadId, limit) as Array<Record<string, unknown>>;
+    return rows.reverse().map((r) => this.mapEvent(r));
+  }
+
+  getLatestThreadEventByKinds(threadId: string, kinds: string[]): ThreadEvent | null {
+    if (!kinds.length) return null;
+    const placeholders = kinds.map(() => "?").join(",");
+    const row = this.db
+      .prepare(
+        `SELECT seq, id, thread_id, kind, payload_json, created_at
+         FROM events
+         WHERE thread_id = ? AND kind IN (${placeholders})
+         ORDER BY seq DESC
+         LIMIT 1`,
+      )
+      .get(threadId, ...kinds) as Record<string, unknown> | undefined;
+    return row ? this.mapEvent(row) : null;
+  }
+
   getMessageFileEvent(threadId: string, id: string) {
     const row = this.db.prepare("SELECT * FROM events WHERE thread_id = ? AND id = ? AND kind IN ('assistant_message','user_message','tool_call','tool_update')")
       .get(threadId, id) as Record<string, unknown> | undefined;

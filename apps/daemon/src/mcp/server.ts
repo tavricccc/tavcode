@@ -1,7 +1,7 @@
 import { acceptsToken } from "../auth/middleware.js";
 import bashScript from "../bashScript.cjs";
 import type { Request, Response } from "express";
-import { APP_VERSION, type CustomMcpServerConfig, type RuntimeMode, type ThinkingLevel, type ThreadStatus } from "@tavcode/shared";
+import { APP_VERSION, type CustomMcpServerConfig, type RuntimeMode, type ThinkingLevel, type ThreadEvent, type ThreadStatus } from "@tavcode/shared";
 import type { SessionManager } from "../acp/sessionManager.js";
 import type { DaemonStore } from "../db/store.js";
 import { resolvePersistedDiffCounts, type GitService } from "../git/service.js";
@@ -87,7 +87,7 @@ const EAGER_MCP_TOOLS: McpToolDef[] = [
   {
     name: "tool_search",
     description:
-      "Find deferred tavcode tools by name/purpose: thread_* (create/read/list/search/send/organize/settle), html_preview, html_render, prepare_bash, request_secret, schedule_* (task/list/cancel), mcp_server_update, register_background_process.",
+      "Find deferred tavcode tools (thread_*, html_preview/render, prepare_bash, request_secret, schedule_*, mcp_server_update, register_background_process). Exact tool name returns full schema; broad query returns compact candidates.",
     inputSchema: {
       type: "object",
       required: ["query"],
@@ -165,20 +165,23 @@ const DEFERRED_MCP_TOOLS: McpToolDef[] = [
   {
     name: "thread_read",
     description:
-      "Read a thread by ID (thr_...). Text messages only by default (omits tool calls & thinking unless includeTools/includeThinking is true). mode: 'overview' or 'range'.",
-    keywords: ["thread", "read", "context", "history"],
+      "Read a thread by ID (thr_...). Modes: 'status' (lightweight progress, no git/history), 'overview' (default; omits git changedFiles unless includeDiff=true), 'range' (paginated via afterSeq/nextSeq/hasMore). Default compacts text/tools; set full=true (e.g. afterSeq=seq-1, limit=1) for raw event.",
+    keywords: ["thread", "read", "context", "history", "status", "progress"],
     inputSchema: {
       type: "object",
       required: ["threadId"],
       properties: {
         threadId: { type: "string" },
         environmentId: { type: "string" },
-        mode: { type: "string", enum: ["overview", "range"] },
-        afterSeq: { type: "number" },
+        mode: { type: "string", enum: ["status", "overview", "range"] },
+        afterSeq: { type: "number", description: "Exclusive cursor for mode='range' (returns seq > afterSeq)." },
         offset: { type: "number" },
         limit: { type: "number" },
-        includeTools: { type: "boolean", description: "Include tool_call/tool_update events (default false)." },
+        maxBytes: { type: "number", description: "Optional UTF-8 byte budget for returned events." },
+        includeTools: { type: "boolean", description: "Include summarized tool_call/tool_update/plan events (default false)." },
         includeThinking: { type: "boolean", description: "Include thinking events (default false)." },
+        includeDiff: { type: "boolean", description: "For mode='overview', run git diff and include changedFiles (default false)." },
+        full: { type: "boolean", description: "Return raw uncompacted event payloads instead of compact summaries (default false)." },
       },
       additionalProperties: false,
     },
@@ -375,12 +378,245 @@ const DEFERRED_MCP_TOOLS: McpToolDef[] = [
   },
 ];
 
+const DEFAULT_RANGE_LIMIT = 30;
+const DEFAULT_OVERVIEW_LIMIT = 6;
+const DEFAULT_RANGE_MAX_BYTES = 12_000;
+const DEFAULT_FULL_RANGE_MAX_BYTES = 65_536;
+const DEFAULT_OVERVIEW_MAX_BYTES = 8_000;
+const DEFAULT_DELEGATE_PROCESS_LIMIT = 20;
+const DEFAULT_DELEGATE_PROCESS_MAX_BYTES = 12_000;
+const STATUS_LAST_MSG_CHARS = 400;
+const OVERVIEW_TEXT_CHARS = 600;
+const RANGE_TEXT_CHARS = 1200;
+const DELEGATE_TEXT_CHARS = 800;
+const THINKING_CHARS = 400;
+const TOOL_TITLE_CHARS = 140;
+const SCALAR_TEXT_CHARS = 400;
+
+const BULKY_TOOL_KEYS = [
+  "rawInput",
+  "args",
+  "input",
+  "rawOutput",
+  "output",
+  "content",
+  "_meta",
+  "diff",
+  "patch",
+  "changes",
+];
+
+function truncateUnicode(str: string, maxCodePoints: number): { text: string; truncated: boolean } {
+  if (maxCodePoints <= 0) return { text: str.length ? "…" : "", truncated: str.length > 0 };
+  if (str.length <= maxCodePoints) return { text: str, truncated: false };
+  let count = 0;
+  let idx = 0;
+  while (idx < str.length && count < maxCodePoints) {
+    const cp = str.codePointAt(idx)!;
+    idx += cp > 0xffff ? 2 : 1;
+    count += 1;
+  }
+  if (idx >= str.length) return { text: str, truncated: false };
+  return { text: `${str.slice(0, idx)}…`, truncated: true };
+}
+
+function jsonByteLength(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value), "utf8");
+}
+
+function firstNonEmptyString(...values: unknown[]): string | undefined {
+  for (const v of values) {
+    if (typeof v === "string" && v.trim()) return v.trim();
+  }
+  return undefined;
+}
+
+function compactToolPayload(payload: Record<string, unknown>): {
+  payload: Record<string, unknown>;
+  truncated: boolean;
+} {
+  const out: Record<string, unknown> = {};
+  let truncated = false;
+
+  const toolCallId = firstNonEmptyString(payload.toolCallId, payload.callId, payload.id);
+  if (toolCallId) out.toolCallId = toolCallId;
+
+  const name = firstNonEmptyString(payload.name, payload.toolName, payload.tool, payload.kind);
+  if (name) out.name = name;
+
+  if (typeof payload.status === "string" && payload.status) {
+    out.status = payload.status;
+  }
+
+  if (typeof payload.title === "string" && payload.title) {
+    const t = truncateUnicode(payload.title, TOOL_TITLE_CHARS);
+    out.title = t.text;
+    if (t.truncated) truncated = true;
+  }
+
+  if (Array.isArray(payload.locations) && payload.locations.length > 0) {
+    const paths: string[] = [];
+    for (const loc of payload.locations) {
+      if (paths.length >= 3) break;
+      const p =
+        typeof loc === "string"
+          ? loc
+          : loc && typeof loc === "object" && typeof (loc as { path?: unknown }).path === "string"
+            ? (loc as { path: string }).path
+            : "";
+      if (p) {
+        const tp = truncateUnicode(p, 160);
+        paths.push(tp.text);
+        if (tp.truncated) truncated = true;
+      }
+    }
+    if (paths.length > 0) out.locations = paths;
+    if (payload.locations.length > 3) truncated = true;
+  }
+
+  if (!truncated) {
+    for (const key of BULKY_TOOL_KEYS) {
+      if (payload[key] !== undefined && payload[key] !== null) {
+        truncated = true;
+        break;
+      }
+    }
+  }
+
+  return { payload: out, truncated };
+}
+
+function compactGenericPayload(payload: Record<string, unknown>): {
+  payload: Record<string, unknown>;
+  truncated: boolean;
+} {
+  const out: Record<string, unknown> = {};
+  let truncated = false;
+  for (const [k, v] of Object.entries(payload)) {
+    if (v === null || v === undefined) continue;
+    if (typeof v === "string") {
+      const t = truncateUnicode(v, SCALAR_TEXT_CHARS);
+      out[k] = t.text;
+      if (t.truncated) truncated = true;
+    } else if (typeof v === "number" || typeof v === "boolean") {
+      out[k] = v;
+    } else {
+      truncated = true;
+    }
+  }
+  return { payload: out, truncated };
+}
+
+function compactEvent(
+  e: ThreadEvent,
+  textMaxChars: number,
+): { event: Record<string, unknown>; truncated: boolean } {
+  let payload: Record<string, unknown>;
+  let truncated = false;
+
+  if (e.kind === "user_message" || e.kind === "assistant_message") {
+    payload = {};
+    if (typeof e.payload.content === "string") {
+      const t = truncateUnicode(e.payload.content, textMaxChars);
+      payload.content = t.text;
+      truncated = t.truncated;
+    } else if (e.payload.content !== undefined) {
+      payload.content = e.payload.content;
+    }
+    if (Array.isArray(e.payload.attachments) && e.payload.attachments.length > 0) {
+      payload.attachmentsCount = e.payload.attachments.length;
+      truncated = true;
+    }
+  } else if (e.kind === "thinking_delta") {
+    payload = {};
+    if (typeof e.payload.text === "string") {
+      const t = truncateUnicode(e.payload.text, THINKING_CHARS);
+      payload.text = t.text;
+      truncated = t.truncated;
+    }
+  } else if (e.kind === "tool_call" || e.kind === "tool_update") {
+    const res = compactToolPayload(e.payload);
+    payload = res.payload;
+    truncated = res.truncated;
+  } else if (e.kind === "plan") {
+    payload = {};
+    if (Array.isArray(e.payload.entries)) {
+      const entries = e.payload.entries.slice(0, 8).map((entry) => {
+        if (!entry || typeof entry !== "object") return entry;
+        const obj = entry as Record<string, unknown>;
+        const item: Record<string, unknown> = {};
+        if (typeof obj.content === "string") {
+          const t = truncateUnicode(obj.content, 100);
+          item.content = t.text;
+          if (t.truncated) truncated = true;
+        }
+        if (typeof obj.status === "string") item.status = obj.status;
+        return item;
+      });
+      payload.entries = entries;
+      if (e.payload.entries.length > 8) {
+        payload.totalEntries = e.payload.entries.length;
+        truncated = true;
+      }
+    }
+  } else if (e.kind === "status_change") {
+    payload = {};
+    if (typeof e.payload.status === "string") payload.status = e.payload.status;
+    if (typeof e.payload.reason === "string") {
+      const t = truncateUnicode(e.payload.reason, 200);
+      payload.reason = t.text;
+      if (t.truncated) truncated = true;
+    }
+    if (typeof e.payload.messageId === "string") payload.messageId = e.payload.messageId;
+    if (e.payload.commands !== undefined) truncated = true;
+  } else if (e.kind === "html_render") {
+    payload = {};
+    if (typeof e.payload.title === "string") {
+      const t = truncateUnicode(e.payload.title, TOOL_TITLE_CHARS);
+      payload.title = t.text;
+    }
+    if (typeof e.payload.height === "number") payload.height = e.payload.height;
+    if (e.payload.html !== undefined) truncated = true;
+  } else {
+    const res = compactGenericPayload(e.payload);
+    payload = res.payload;
+    truncated = res.truncated;
+  }
+
+  const event: Record<string, unknown> = {
+    seq: e.seq,
+    kind: e.kind,
+    payload,
+    createdAt: e.createdAt,
+  };
+  if (truncated) event.truncated = true;
+  return { event, truncated };
+}
+
+function takeNewestWithinBytes(
+  items: Array<Record<string, unknown>>,
+  maxBytes: number,
+): { items: Array<Record<string, unknown>>; dropped: boolean } {
+  if (items.length === 0) return { items: [], dropped: false };
+  const selected: Array<Record<string, unknown>> = [];
+  let usedBytes = 2; // []
+  for (let i = items.length - 1; i >= 0; i--) {
+    const itemBytes = jsonByteLength(items[i]) + (selected.length > 0 ? 1 : 0);
+    if (selected.length > 0 && usedBytes + itemBytes > maxBytes) {
+      return { items: selected.reverse(), dropped: true };
+    }
+    selected.push(items[i]);
+    usedBytes += itemBytes;
+  }
+  return { items: selected.reverse(), dropped: false };
+}
+
 function toolResult(data: unknown, isError = false) {
   return {
     content: [
       {
         type: "text",
-        text: typeof data === "string" ? data : JSON.stringify(data, null, 2),
+        text: typeof data === "string" ? data : JSON.stringify(data),
       },
     ],
     ...(isError ? { isError: true } : {}),
@@ -566,31 +802,90 @@ export class McpServer {
 
   private handleToolSearch(args: Record<string, unknown>) {
     const q = String(args.query ?? "").trim().toLowerCase();
+    const byName = new Map(DEFERRED_MCP_TOOLS.map((t) => [t.name.toLowerCase(), t]));
+    const exactSingle = byName.get(q);
+    if (exactSingle) {
+      return toolResult({
+        tools: [
+          {
+            name: exactSingle.name,
+            description: exactSingle.description,
+            inputSchema: exactSingle.inputSchema,
+          },
+        ],
+      });
+    }
+
     const terms = q.split(/\s+/).filter(Boolean);
+    if (terms.length > 0 && terms.length <= 3 && terms.every((t) => byName.has(t))) {
+      const seen = new Set<string>();
+      const exactTools: Array<{ name: string; description: string; inputSchema: Record<string, unknown> }> = [];
+      for (const term of terms) {
+        if (seen.has(term)) continue;
+        seen.add(term);
+        const t = byName.get(term)!;
+        exactTools.push({ name: t.name, description: t.description, inputSchema: t.inputSchema });
+      }
+      return toolResult({ tools: exactTools });
+    }
+
     const matches = DEFERRED_MCP_TOOLS.filter((tool) => {
       if (!terms.length) return true;
       const hay = `${tool.name} ${tool.description} ${(tool.keywords ?? []).join(" ")}`.toLowerCase();
       return terms.some((t) => hay.includes(t));
     });
+
+    if (matches.length === 1) {
+      const t = matches[0];
+      return toolResult({
+        tools: [{ name: t.name, description: t.description, inputSchema: t.inputSchema }],
+      });
+    }
+
     return toolResult({
-      tools: matches.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
+      tools: matches.map(({ name, description }) => ({ name, description })),
+      ...(matches.length > 1
+        ? { hint: "Call tool_search with an exact tool name to get its inputSchema." }
+        : {}),
     });
   }
 
   private handleListInstances() {
     const usageById = new Map(this.usage.listCached().map((u) => [u.providerInstanceId, u]));
-    const data = this.instances.list().map((inst) => ({
-      id: inst.id,
-      name: inst.name,
-      displayName: inst.displayName,
-      badge: inst.badge,
-      driver: inst.driver,
-      enabled: inst.enabled,
-      configMode: inst.configMode,
-      defaultModel: inst.defaultModel,
-      models: inst.models ?? [],
-      usage: usageById.get(inst.id) ?? null,
-    }));
+    const data = this.instances.list().map((inst) => {
+      const cached = usageById.get(inst.id);
+      const compactUsage = cached
+        ? {
+            available: cached.available,
+            ...(cached.reason ? { reason: cached.reason } : {}),
+            ...(cached.message ? { message: cached.message } : {}),
+            windows: cached.windows.map((w) => ({
+              kind: w.kind,
+              label: w.label,
+              usedPercent: w.usedPercent,
+              ...(w.resetsAt ? { resetsAt: w.resetsAt } : {}),
+            })),
+            checkedAt: cached.checkedAt,
+          }
+        : null;
+      const compactModels = (inst.models ?? []).map((m) => ({
+        id: m.id,
+        ...(m.label && m.label !== m.id ? { label: m.label } : {}),
+        ...(m.thinkingLevels?.length ? { thinkingLevels: m.thinkingLevels } : {}),
+        ...(m.defaultThinkingLevel ? { defaultThinkingLevel: m.defaultThinkingLevel } : {}),
+        ...(m.favorite ? { favorite: true } : {}),
+      }));
+      return {
+        id: inst.id,
+        name: inst.name,
+        displayName: inst.displayName,
+        driver: inst.driver,
+        enabled: inst.enabled,
+        ...(inst.defaultModel ? { defaultModel: inst.defaultModel } : {}),
+        models: compactModels,
+        usage: compactUsage,
+      };
+    });
     return toolResult({ instances: data });
   }
 
@@ -627,18 +922,6 @@ export class McpServer {
     });
   }
 
-  private filterReadableEvents<T extends { kind: string }>(
-    events: T[],
-    opts: { includeTools: boolean; includeThinking: boolean },
-  ): T[] {
-    return events.filter((e) => {
-      if (e.kind === "assistant_delta") return false;
-      if (!opts.includeTools && (e.kind === "tool_call" || e.kind === "tool_update" || e.kind === "plan")) return false;
-      if (!opts.includeThinking && e.kind === "thinking_delta") return false;
-      return true;
-    });
-  }
-
   private async handleThreadRead(args: Record<string, unknown>) {
     const threadId = String(args.threadId ?? "").trim();
     if (!threadId) throw new Error("threadId is required");
@@ -657,10 +940,152 @@ export class McpServer {
       return toolResult({ error: `Thread "${threadId}" not found` }, true);
     }
 
-    const mode = args.mode === "range" ? "range" : "overview";
+    const rawMode = typeof args.mode === "string" ? args.mode.trim().toLowerCase() : "overview";
+    const mode =
+      rawMode === "status" || rawMode === "progress"
+        ? "status"
+        : rawMode === "range"
+          ? "range"
+          : "overview";
     const includeTools = Boolean(args.includeTools);
     const includeThinking = Boolean(args.includeThinking);
+    const full = Boolean(args.full);
     const stats = this.store.getThreadSummaryStats(thread.id);
+
+    if (mode === "status") {
+      const latest = this.store.getLatestThreadEventByKinds(thread.id, [
+        "assistant_message",
+        "user_message",
+        "error",
+      ]);
+      let lastMessage: Record<string, unknown> | null = null;
+      if (latest) {
+        const rawText =
+          typeof latest.payload.content === "string"
+            ? latest.payload.content
+            : typeof latest.payload.message === "string"
+              ? latest.payload.message
+              : "";
+        const t = truncateUnicode(rawText, STATUS_LAST_MSG_CHARS);
+        lastMessage = {
+          seq: latest.seq,
+          kind: latest.kind,
+          content: t.text,
+          createdAt: latest.createdAt,
+          ...(t.truncated ? { truncated: true } : {}),
+        };
+      }
+      return toolResult({
+        mode: "status",
+        threadId: thread.id,
+        title: thread.title,
+        status: thread.status,
+        updatedAt: thread.updatedAt,
+        lastSeq: stats.lastSeq,
+        totalEvents: stats.totalEvents,
+        userMessages: stats.userMessages,
+        assistantMessages: stats.assistantMessages,
+        toolCalls: stats.toolCalls,
+        diffAdded: thread.diffAdded,
+        diffRemoved: thread.diffRemoved,
+        activeSubagents: thread.activeSubagents,
+        lastMessage,
+      });
+    }
+
+    if (mode === "range") {
+      const afterSeq =
+        typeof args.afterSeq === "number" && Number.isFinite(args.afterSeq)
+          ? Math.floor(args.afterSeq)
+          : 0;
+      const offset =
+        typeof args.offset === "number" && Number.isFinite(args.offset) && args.offset > 0
+          ? Math.floor(args.offset)
+          : 0;
+      const limit =
+        typeof args.limit === "number" && Number.isFinite(args.limit)
+          ? Math.max(1, Math.min(200, Math.floor(args.limit)))
+          : DEFAULT_RANGE_LIMIT;
+      const defaultBudget = full ? DEFAULT_FULL_RANGE_MAX_BYTES : DEFAULT_RANGE_MAX_BYTES;
+      const maxBytes =
+        typeof args.maxBytes === "number" && Number.isFinite(args.maxBytes)
+          ? Math.max(512, Math.min(256_000, Math.floor(args.maxBytes)))
+          : defaultBudget;
+
+      const fetched = this.store.getFilteredThreadEvents(thread.id, {
+        afterSeq,
+        offset,
+        limit: limit + 1,
+        includeTools,
+        includeThinking,
+        includeCommands: full,
+      });
+      const dbHasMore = fetched.length > limit;
+      const candidates = fetched.slice(0, limit);
+
+      const outEvents: Array<Record<string, unknown>> = [];
+      let usedBytes = 2; // []
+      let stoppedByBytes = false;
+      let anyEventTruncated = false;
+
+      for (const ev of candidates) {
+        let formatted: Record<string, unknown>;
+        let evTruncated = false;
+        if (full) {
+          formatted = ev as unknown as Record<string, unknown>;
+        } else {
+          const c = compactEvent(ev, RANGE_TEXT_CHARS);
+          formatted = c.event;
+          evTruncated = c.truncated;
+        }
+        const evBytes = jsonByteLength(formatted) + (outEvents.length > 0 ? 1 : 0);
+        if (outEvents.length > 0 && usedBytes + evBytes > maxBytes) {
+          stoppedByBytes = true;
+          break;
+        }
+        outEvents.push(formatted);
+        usedBytes += evBytes;
+        if (evTruncated) anyEventTruncated = true;
+      }
+
+      const hasMore = dbHasMore || stoppedByBytes;
+      const lastReturnedSeq =
+        outEvents.length > 0 ? Number(outEvents[outEvents.length - 1].seq) : afterSeq;
+      const nextSeq = hasMore
+        ? lastReturnedSeq
+        : Math.max(lastReturnedSeq, stats.lastSeq, afterSeq);
+      const truncated = stoppedByBytes || anyEventTruncated;
+
+      return toolResult({
+        mode: "range",
+        threadId: thread.id,
+        title: thread.title,
+        totalEvents: stats.totalEvents,
+        lastSeq: stats.lastSeq,
+        afterSeq,
+        nextSeq,
+        hasMore,
+        includeTools,
+        includeThinking,
+        full,
+        ...(truncated ? { truncated: true } : {}),
+        ...(stoppedByBytes ? { truncatedByBytes: true } : {}),
+        events: outEvents,
+      });
+    }
+
+    const includeDiff = Boolean(args.includeDiff);
+    const overviewLimit =
+      typeof args.limit === "number" && Number.isFinite(args.limit)
+        ? Math.max(1, Math.min(50, Math.floor(args.limit)))
+        : DEFAULT_OVERVIEW_LIMIT;
+    const overviewMaxBytes =
+      typeof args.maxBytes === "number" && Number.isFinite(args.maxBytes)
+        ? Math.max(512, Math.min(256_000, Math.floor(args.maxBytes)))
+        : full
+          ? DEFAULT_FULL_RANGE_MAX_BYTES
+          : DEFAULT_OVERVIEW_MAX_BYTES;
+
     const children = this.store.listChildThreads(thread.id).map((c) => ({
       id: c.id,
       title: c.title,
@@ -670,46 +1095,44 @@ export class McpServer {
       updatedAt: c.updatedAt,
     }));
 
-    if (mode === "range") {
-      const limit = typeof args.limit === "number" ? Math.min(200, args.limit) : 50;
-      const rawLimit = includeTools && includeThinking ? limit : Math.min(500, limit * 4);
-      const rawEvents = this.store.getThreadEvents(thread.id, {
-        afterSeq: typeof args.afterSeq === "number" ? args.afterSeq : 0,
-        offset: typeof args.offset === "number" ? args.offset : 0,
-        limit: rawLimit,
-      });
-      const events = this.filterReadableEvents(rawEvents, { includeTools, includeThinking }).slice(0, limit);
-      return toolResult({
-        mode: "range",
-        threadId: thread.id,
-        title: thread.title,
-        totalEvents: stats.totalEvents,
-        includeTools,
-        includeThinking,
-        events,
-      });
+    let branch = thread.branch;
+    let diffSummary: Record<string, unknown> = {
+      added: thread.diffAdded,
+      removed: thread.diffRemoved,
+    };
+    if (includeDiff) {
+      const effectiveCwd = thread.worktreePath || thread.cwd;
+      const diff = await this.git.getDiffSummary(effectiveCwd, thread.baseCommit).catch(() => null);
+      const persistedDiff = resolvePersistedDiffCounts(thread, diff);
+      branch = diff?.branch ?? thread.branch;
+      diffSummary = {
+        added: persistedDiff.diffAdded,
+        removed: persistedDiff.diffRemoved,
+        changedFiles: (diff?.files ?? []).map((f) => ({
+          path: f.path,
+          status: f.status,
+          added: f.added,
+          removed: f.removed,
+        })),
+      };
     }
 
-    const effectiveCwd = thread.worktreePath || thread.cwd;
-    const diff = await this.git.getDiffSummary(effectiveCwd, thread.baseCommit).catch(() => null);
-    const persistedDiff = resolvePersistedDiffCounts(thread, diff);
-    const rawRecent = this.store.getRecentThreadEvents(thread.id, includeTools ? 24 : 80);
-    const recentEvents = this.filterReadableEvents(rawRecent, { includeTools, includeThinking })
-      .slice(-12)
-      .map((e) => ({
-        seq: e.seq,
-        kind: e.kind,
-        payload:
-          e.kind === "assistant_message" || e.kind === "user_message"
-            ? {
-                content:
-                  typeof e.payload.content === "string"
-                    ? e.payload.content.slice(0, 800)
-                    : e.payload.content,
-              }
-            : e.payload,
-        createdAt: e.createdAt,
-      }));
+    const rawRecent = this.store.getRecentFilteredThreadEvents(thread.id, {
+      limit: overviewLimit,
+      includeTools,
+      includeThinking,
+      includeCommands: full,
+    });
+
+    let anyTruncated = false;
+    const formattedRecent = rawRecent.map((e) => {
+      if (full) return e as unknown as Record<string, unknown>;
+      const c = compactEvent(e, OVERVIEW_TEXT_CHARS);
+      if (c.truncated) anyTruncated = true;
+      return c.event;
+    });
+    const bounded = takeNewestWithinBytes(formattedRecent, overviewMaxBytes);
+    if (bounded.dropped) anyTruncated = true;
 
     return toolResult({
       mode: "overview",
@@ -719,7 +1142,7 @@ export class McpServer {
         status: thread.status,
         cwd: thread.cwd,
         worktreePath: thread.worktreePath,
-        branch: diff?.branch ?? thread.branch,
+        branch,
         parentThreadId: thread.parentThreadId,
         providerInstanceName: thread.providerInstanceName,
         providerDriver: thread.providerDriver,
@@ -727,19 +1150,11 @@ export class McpServer {
         thinkingLevel: thread.thinkingLevel,
         runtimeMode: thread.runtimeMode,
       },
-      diffSummary: {
-        added: persistedDiff.diffAdded,
-        removed: persistedDiff.diffRemoved,
-        changedFiles: (diff?.files ?? []).map((f) => ({
-          path: f.path,
-          status: f.status,
-          added: f.added,
-          removed: f.removed,
-        })),
-      },
+      diffSummary,
       stats,
       subagents: children,
-      recentEvents,
+      ...(anyTruncated ? { truncated: true } : {}),
+      recentEvents: bounded.items,
     });
   }
 
@@ -901,8 +1316,8 @@ export class McpServer {
 
     const includeProcess = Boolean(args.includeProcess);
     const includeTools = Boolean(args.includeTools);
-    const recent = this.store.getRecentThreadEvents(threadId, 80);
-    const lastAssistant = [...recent].reverse().find((e) => e.kind === "assistant_message");
+    const stats = this.store.getThreadSummaryStats(threadId);
+    const lastAssistant = this.store.getLatestThreadEventByKinds(threadId, ["assistant_message"]);
 
     const base: Record<string, unknown> = {
       threadId: thread.id,
@@ -912,29 +1327,41 @@ export class McpServer {
       model: thread.model,
       diffAdded: thread.diffAdded,
       diffRemoved: thread.diffRemoved,
-      lastMessage: lastAssistant ? lastAssistant.payload.content : null,
+      lastSeq: stats.lastSeq,
+      toolCalls: stats.toolCalls,
+      lastMessage: lastAssistant ? (lastAssistant.payload.content ?? null) : null,
       updatedAt: thread.updatedAt,
     };
 
     if (includeProcess || includeTools) {
-      const filtered = this.filterReadableEvents(recent, {
+      const recent = this.store.getRecentFilteredThreadEvents(threadId, {
+        limit: DEFAULT_DELEGATE_PROCESS_LIMIT,
         includeTools,
         includeThinking: includeTools,
+        includeCommands: false,
       });
-      base.process = filtered.slice(-30).map((e) => ({
-        seq: e.seq,
-        kind: e.kind,
-        payload:
-          e.kind === "assistant_message" || e.kind === "user_message"
-            ? {
-                content:
-                  typeof e.payload.content === "string"
-                    ? e.payload.content.slice(0, 1200)
-                    : e.payload.content,
-              }
-            : e.payload,
-        createdAt: e.createdAt,
-      }));
+      const lastAssistantContent =
+        lastAssistant && typeof lastAssistant.payload.content === "string"
+          ? lastAssistant.payload.content
+          : "";
+      let processTruncated = false;
+      const formatted = recent.map((e) => {
+        if (lastAssistant && e.seq === lastAssistant.seq && lastAssistantContent.length > 120) {
+          return {
+            seq: e.seq,
+            kind: e.kind,
+            payload: { sameAsLastMessage: true },
+            createdAt: e.createdAt,
+          };
+        }
+        const c = compactEvent(e, DELEGATE_TEXT_CHARS);
+        if (c.truncated) processTruncated = true;
+        return c.event;
+      });
+      const bounded = takeNewestWithinBytes(formatted, DEFAULT_DELEGATE_PROCESS_MAX_BYTES);
+      if (bounded.dropped) processTruncated = true;
+      base.process = bounded.items;
+      if (processTruncated) base.processTruncated = true;
     }
 
     return toolResult(base);
@@ -979,17 +1406,13 @@ export class McpServer {
     const content: Array<Record<string, unknown>> = [
       {
         type: "text",
-        text: JSON.stringify(
-          {
-            ok: true,
-            contentHeight: result.contentHeight,
-            width: result.width,
-            console: result.console,
-            ...(result.note ? { note: result.note } : {}),
-          },
-          null,
-          2,
-        ),
+        text: JSON.stringify({
+          ok: true,
+          contentHeight: result.contentHeight,
+          width: result.width,
+          console: result.console,
+          ...(result.note ? { note: result.note } : {}),
+        }),
       },
     ];
     if (result.pngBase64) {
