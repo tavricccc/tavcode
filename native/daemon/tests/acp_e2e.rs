@@ -370,6 +370,9 @@ async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate()
         .await
         .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    client.post(format!("{}/api/threads/{thread_id}/messages", daemon.url))
+        .json(&json!({"content":"cancel-me","mode":"queue"}))
+        .send().await.unwrap().error_for_status().unwrap();
     let stopped: Value = client
         .post(format!("{}/api/threads/{thread_id}/stop", daemon.url))
         .send()
@@ -403,6 +406,31 @@ async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate()
         .send().await.unwrap().json().await.unwrap();
     assert_eq!(root_after["totalSubagents"], 2);
     assert_eq!(root_after["status"], "stopped");
+
+    // Resume, enqueue, then steer. The resumed history must never be emitted as a new answer.
+    for (text, mode) in [("slow_stop","queue"), ("after-steer","queue"), ("now-first","steer")] {
+        client.post(format!("{}/api/threads/{thread_id}/messages", daemon.url))
+            .json(&json!({"content":text,"mode":mode}))
+            .send().await.unwrap().error_for_status().unwrap();
+        if text == "slow_stop" {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+            while daemon.state.sessions.get_live_turn_events(&thread_id).await.is_empty() {
+                assert!(tokio::time::Instant::now() < deadline);
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }
+    }
+    wait_thread_status(&client, &daemon.url, &thread_id, &["idle"]).await;
+    let rows = daemon.state.store.get_thread_events(&thread_id, 0, 2000, 0);
+    let answers: Vec<_> = rows.iter().filter(|e| e.kind == "assistant_message")
+        .filter_map(|e| e.payload["content"].as_str()).collect();
+    assert!(!answers.iter().any(|s| s.contains("history-replay-only") || s.contains("cancel-me")));
+    assert!(answers[answers.len()-2].contains("now-first"));
+    assert!(answers.last().unwrap().contains("after-steer"));
+    for (text,status) in [("cancel-me","cancelled"),("now-first","delivered"),("after-steer","delivered")] {
+        let user = rows.iter().find(|e| e.kind == "user_message" && e.payload["content"] == text).unwrap();
+        assert_eq!(rows.iter().filter(|e| e.payload["messageId"] == user.id && e.payload["status"] == status).count(), 1);
+    }
 
     daemon.close().await;
 }

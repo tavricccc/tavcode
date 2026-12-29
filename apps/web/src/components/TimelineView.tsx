@@ -1010,8 +1010,10 @@ const Message = React.memo(function Message({
             }}
             dangerouslySetInnerHTML={{ __html: renderTextWithThreadRefs(text) }}
           />
+          {Boolean(p.cancelled) && <div className="bubble-pending-bar">已取消，未送出</div>}
           {Boolean(p.pending) && (
             <div className="bubble-pending-bar">
+              <span>排隊中</span>
               <button
                 type="button"
                 className="bubble-withdraw-btn"

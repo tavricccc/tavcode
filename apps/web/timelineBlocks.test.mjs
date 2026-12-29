@@ -130,3 +130,24 @@ test("editPaths prioritizes ACP diff content and mutating ToolCallKind locations
     ["/repo/diff.ts"],
   );
 });
+
+test("live chunks, replay, final snapshot and queued delivery converge", async () => {
+  const { mergeEvent } = await import("./src/lib/mergeEvent.ts");
+  const rows = [];
+  const add = (id, kind, payload, seq = 0) => mergeEvent(rows, { id, kind, payload, seq });
+  const chunk = { _streamKey: "a", _chunk: 1, text: "好" };
+  add("a", "assistant_delta", chunk);
+  add("a", "assistant_delta", chunk);
+  assert.equal(rows[0].payload.text, "好");
+  add("q", "user_message", { pending: true }, 1);
+  add("a", "assistant_delta", { ...chunk, _chunk: 2 });
+  assert.equal(rows[0].payload.text, "好好");
+  add("t", "tool_call", {}, 2);
+  add("a", "assistant_delta", { ...chunk, _snapshot: true });
+  add("a", "assistant_message", { _streamKey: "a", content: "好好" }, 3);
+  add("a", "assistant_delta", chunk);
+  add("d", "status_change", { messageId: "q", status: "delivered" }, 4);
+  assert.deepEqual(rows.map(e => e.id), ["a", "t", "q"]);
+  assert.equal(rows[0].payload.content, "好好");
+  assert.equal(rows[2].payload.pending, false);
+});

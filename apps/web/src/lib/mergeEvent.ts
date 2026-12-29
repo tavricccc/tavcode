@@ -33,6 +33,25 @@ function isGenericToolTitle(title: unknown): boolean {
 
 // The caller owns the working array. Shared event objects are immutable.
 export function mergeEvent(nextList: ThreadEvent[], event: ThreadEvent): void {
+  // The native daemon gives each contiguous stream one stable event id.
+  // HTTP history and WS catch-up can overlap, including after the final row.
+  if (event.payload._streamKey === event.id && event.id) {
+    const index = nextList.findLastIndex(item => item.id === event.id);
+    if (index >= 0) {
+      const old = nextList[index];
+      if (old.seq > 0) return;
+      if (event.seq > 0) {
+        nextList[index] = { ...event, payload: { ...event.payload, _streamStartedAt: old.createdAt, _streamId: old.id } };
+      } else {
+        const before = Number(old.payload._chunk);
+        const chunk = Number(event.payload._chunk);
+        if (chunk < before || (chunk === before && !event.payload._snapshot)) return;
+        const text = (event.payload._snapshot ? "" : String(old.payload.text ?? "")) + String(event.payload.text ?? "");
+        nextList[index] = { ...event, payload: { ...event.payload, text } };
+      }
+      return;
+    }
+  }
   // Keep waiting bubbles below live output until the corresponding prompt starts.
   let split = nextList.length;
   while (split && nextList[split - 1].kind === "user_message" && nextList[split - 1].payload.pending) split--;
@@ -153,7 +172,7 @@ export function mergeEvent(nextList: ThreadEvent[], event: ThreadEvent): void {
         nextList.push({ ...item, payload: { ...item.payload, pending: false, cancelled: true } });
       }
     }
-    if (event.kind === "assistant_message" && last?.kind === "assistant_delta") {
+    if (event.kind === "assistant_message" && !event.payload._streamKey && last?.kind === "assistant_delta") {
       nextList[nextList.length - 1] = {
         ...event,
         payload: { ...event.payload, _streamStartedAt: last.createdAt, _streamId: last.id },

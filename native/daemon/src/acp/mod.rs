@@ -15,6 +15,7 @@ use tokio::sync::{mpsc, oneshot};
 
 #[derive(Debug, Clone)]
 pub enum AcpEvent {
+    Barrier(Arc<tokio::sync::Notify>),
     Update(Value),
     PermissionRequest {
         request_id: String,
@@ -32,6 +33,7 @@ pub enum AcpEvent {
 
 pub struct AcpClient {
     pid: Option<u32>,
+    events: mpsc::WeakUnboundedSender<AcpEvent>,
     stdin_tx: mpsc::UnboundedSender<String>,
     pending: Arc<Mutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>>,
     next_id: AtomicU64,
@@ -237,6 +239,7 @@ impl AcpClient {
 
         let client = Arc::new(Self {
             pid,
+            events: event_tx.downgrade(),
             stdin_tx,
             pending,
             next_id: AtomicU64::new(1),
@@ -245,6 +248,17 @@ impl AcpClient {
             session_meta,
         });
         Ok((client, event_rx))
+    }
+
+    // Prompt responses and updates travel on separate channels. Wait for all earlier
+    // updates before persisting the final text or starting the next queued turn.
+    pub async fn drain_updates(&self) {
+        if let Some(tx) = self.events.upgrade() {
+            let done = Arc::new(tokio::sync::Notify::new());
+            if tx.send(AcpEvent::Barrier(done.clone())).is_ok() {
+                tokio::select! { _ = done.notified() => {}, _ = tx.closed() => {} }
+            }
+        }
     }
 
     pub fn pid(&self) -> Option<u32> {

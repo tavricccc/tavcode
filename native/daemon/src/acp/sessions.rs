@@ -79,9 +79,10 @@ struct LiveSession {
     first_prompt_sent: bool,
     pending_approvals: HashMap<String, PendingApproval>,
     pending_forms: HashMap<String, PendingForm>,
-    live_events: Vec<ThreadEvent>,
+    stream: Option<ThreadEvent>,
+    stream_text: String,
     assistant_buffer: String,
-    thinking_buffer: String,
+
 }
 
 fn build_first_turn_intro(thread: &Thread) -> String {
@@ -258,7 +259,12 @@ impl SessionManager {
         }
         let map = self.sessions.lock().await;
         map.get(thread_id)
-            .map(|s| s.live_events.clone())
+            .and_then(|s| {
+                let mut ev = s.stream.clone()?;
+                ev.payload["text"] = json!(s.stream_text);
+                ev.payload["_snapshot"] = json!(true);
+                Some(vec![ev])
+            })
             .unwrap_or_default()
     }
 
@@ -496,48 +502,34 @@ impl SessionManager {
             }
         }
 
-        // Atomically claim turn ownership or queue if a turn is already active
-        let is_busy = {
+        // Serialize claiming, publishing and enqueueing with the turn loop's dequeue.
+        let event = {
+            let steer = input.mode.as_deref() == Some("steer");
+            let sessions = if steer { Some(self.sessions.lock().await) } else { None };
             let mut active = self.active_turns.lock();
-            if active.contains(thread_id) {
-                true
-            } else {
-                active.insert(thread_id.to_string());
-                false
+            let busy = !active.insert(thread_id.to_string());
+            let mut payload = json!({
+                "content": input.content, "attachments": input.attachments, "pending": busy, "mode": input.mode,
+            });
+            if let Some(src) = source {
+                payload["source"] = json!(src);
             }
+            let event = self.store.append_event(thread_id, "user_message", payload, None);
+            self.emit_thread_event(event.clone());
+            if busy {
+                let mut queues = self.queued_messages.lock();
+                let queue = queues.entry(thread_id.to_string()).or_default();
+                if let Some(live) = sessions.as_ref().and_then(|map| map.get(thread_id)).filter(|s| s.busy) {
+                    queue.insert(0, (event.id.clone(), input));
+                    live.client.session_cancel(&live.session_id);
+                } else {
+                    queue.push((event.id.clone(), input));
+                }
+                return Ok(SendMessageResult { thread, event, queued: true });
+            }
+            self.stopped_threads.lock().remove(thread_id);
+            event
         };
-
-        let mut payload = json!({
-            "content": input.content,
-            "attachments": input.attachments,
-            "pending": is_busy,
-        });
-        if let Some(src) = source {
-            if let Some(obj) = payload.as_object_mut() {
-                obj.insert("source".to_string(), Value::String(src.to_string()));
-            }
-        }
-
-        let event = self.store.append_event(thread_id, "user_message", payload, None);
-        self.emit_thread_event(event.clone());
-
-        if is_busy {
-            let mut active = self.active_turns.lock();
-            if active.contains(thread_id) {
-                self.queued_messages
-                    .lock()
-                    .entry(thread_id.to_string())
-                    .or_default()
-                    .push((event.id.clone(), input));
-                return Ok(SendMessageResult {
-                    thread,
-                    event,
-                    queued: true,
-                });
-            }
-            // Previous turn finished while we appended the event; claim ownership now.
-            active.insert(thread_id.to_string());
-        }
 
         let updated = self
             .store
@@ -588,7 +580,9 @@ impl SessionManager {
                 }
                 popped
             } else {
-                self.active_turns.lock().remove(&thread_id);
+                let mut active = self.active_turns.lock();
+                self.cancel_waiting(&thread_id);
+                active.remove(&thread_id);
                 None
             };
             let Some((next_ev_id, next_input)) = next else {
@@ -676,7 +670,7 @@ impl SessionManager {
             .clone()
             .unwrap_or_else(|| thread.cwd.clone());
         let turn_start_seq = self.store.get_latest_event_seq(thread_id);
-        self.stopped_threads.lock().remove(thread_id);
+        if self.stopped_threads.lock().contains(thread_id) { return false; }
 
         // Ensure live ACP session
         let (client, session_id, prompt_caps) =
@@ -691,6 +685,7 @@ impl SessionManager {
                 }
             };
 
+        if self.stopped_threads.lock().contains(thread_id) { return false; }
         // Mark busy & determine first-turn intro injection
         let is_command = is_slash_command(&input.content);
         let needs_intro = {
@@ -698,9 +693,7 @@ impl SessionManager {
             if let Some(s) = map.get_mut(thread_id) {
                 s.busy = true;
                 s.last_activity = std::time::Instant::now();
-                s.live_events.clear();
                 s.assistant_buffer.clear();
-                s.thinking_buffer.clear();
                 if !is_command && !s.first_prompt_sent {
                     s.first_prompt_sent = true;
                     true
@@ -729,46 +722,29 @@ impl SessionManager {
             blocks.extend(build_attachment_blocks(atts, &prompt_caps));
         }
 
-        let prompt_res = client.session_prompt(&session_id, blocks).await;
+        let mut prompt_res = client.session_prompt(&session_id, blocks).await;
+        client.drain_updates().await;
 
         // Flush & finalize turn buffers
         let was_stopped = self.stopped_threads.lock().remove(thread_id);
-        let (final_text, final_thinking) = {
+        let cleaned = {
             let mut map = self.sessions.lock().await;
             if let Some(s) = map.get_mut(thread_id) {
                 s.busy = false;
                 s.last_activity = std::time::Instant::now();
-                s.live_events.clear();
-                (
-                    std::mem::take(&mut s.assistant_buffer),
-                    std::mem::take(&mut s.thinking_buffer),
-                )
+                self.flush_stream(thread_id, s);
+                strip_agent_notices(&std::mem::take(&mut s.assistant_buffer))
             } else {
-                (String::new(), String::new())
+                String::new()
             }
         };
-
-        if !final_thinking.is_empty() {
-            let _ = self.store.append_event(
-                thread_id,
-                "thinking_delta",
-                json!({ "text": final_thinking }),
-                None,
-            );
-        }
-
-        if was_stopped {
-            let cleaned = strip_agent_notices(&final_text);
-            if !cleaned.is_empty() {
-                let ev = self.store.append_event(
-                    thread_id,
-                    "assistant_message",
-                    json!({ "content": cleaned }),
-                    None,
-                );
-                self.emit_thread_event(ev);
-            }
-            return false;
+        if was_stopped { return false; }
+        // Some adapters acknowledge session/cancel with an RPC cancellation error.
+        if prompt_res.as_ref().is_err_and(|e| e.to_lowercase().contains("cancel"))
+            && self.queued_messages.lock().get(thread_id).and_then(|q| q.first())
+                .is_some_and(|(_, next)| next.mode.as_deref() == Some("steer"))
+        {
+            prompt_res = Ok(json!({"stopReason":"cancelled"}));
         }
 
         match prompt_res {
@@ -783,17 +759,6 @@ impl SessionManager {
                         },
                     );
                 }
-                let cleaned = strip_agent_notices(&final_text);
-                if !cleaned.is_empty() {
-                    let ev = self.store.append_event(
-                        thread_id,
-                        "assistant_message",
-                        json!({ "content": cleaned }),
-                        None,
-                    );
-                    self.emit_thread_event(ev);
-                }
-
                 // Update diff summary
                 let diff = self
                     .git
@@ -809,17 +774,19 @@ impl SessionManager {
                     let _ = self.store.compact_thread_turn(thread_id, turn_start_seq, true);
                 }
 
+                let queued = self.queued_messages.lock().get(thread_id).is_some_and(|q| !q.is_empty());
                 if let Some(updated) = self.store.update_thread(
                     thread_id,
                     ThreadPatch {
-                        status: Some(ThreadStatus::Idle),
-                        unread: Some(true),
+                        status: Some(if queued { ThreadStatus::Running } else { ThreadStatus::Idle }),
+                        unread: Some(!queued),
                         diff_added,
                         diff_removed,
                         ..Default::default()
                     },
                 ) {
                     self.emit_thread_upsert(updated.clone());
+                    if queued { return true; }
                     let summary = if !cleaned.is_empty() {
                         cleaned.clone()
                     } else {
@@ -997,6 +964,13 @@ impl SessionManager {
             client.session_new(work_dir, mcp_servers).await?
         };
 
+        // session/load replays the transcript before its response. It is already in
+        // our database. Only carry the current command menu into the new session.
+        while let Ok(event) = event_rx.try_recv() {
+            if matches!(&event, AcpEvent::Update(p) if p.pointer("/update/sessionUpdate").and_then(Value::as_str) == Some("available_commands_update")) {
+                self.handle_acp_event(&thread.id, event).await;
+            }
+        }
         let opts = parse_session_options(&raw_session);
         if !opts.models.is_empty() {
             self.instances
@@ -1036,20 +1010,29 @@ impl SessionManager {
             first_prompt_sent: false,
             pending_approvals: HashMap::new(),
             pending_forms: HashMap::new(),
-            live_events: Vec::new(),
+            stream: None,
+            stream_text: String::new(),
             assistant_buffer: String::new(),
-            thinking_buffer: String::new(),
+
         };
         self.sessions.lock().await.insert(thread.id.clone(), live);
 
         // ACP draft subagents share the transport. Never merge their output
         // (including tool calls and thought chunks) into the root transcript.
+        let owner = Arc::downgrade(&client);
         let root_session = session_id.clone();
         let mgr = self.clone();
         let tid = thread.id.clone();
         tokio::spawn(async move {
             let mut announced = std::collections::HashSet::new();
             while let Some(ev) = event_rx.recv().await {
+                if let AcpEvent::Barrier(done) = &ev {
+                    done.notify_one();
+                    continue;
+                }
+                if !mgr.sessions.lock().await.get(&tid).is_some_and(|s| owner.ptr_eq(&Arc::downgrade(&s.client))) {
+                    break;
+                }
                 if let AcpEvent::Update(params) = &ev {
                     if params.pointer("/update/sessionUpdate").and_then(Value::as_str) == Some("subagent_update") {
                         if let Some(id) = params.pointer("/update/sessionId").and_then(Value::as_str) {
@@ -1075,6 +1058,20 @@ impl SessionManager {
         Ok((client, session_id, prompt_caps))
     }
 
+    // Commit each uninterrupted run in place. Reusing its id lets both clients
+    // replace the live text even when a tool or queued message arrived meanwhile.
+    fn flush_stream(&self, thread_id: &str, live: &mut LiveSession) {
+        let Some(stream) = live.stream.take() else { return };
+        let text = std::mem::take(&mut live.stream_text);
+        let (kind, payload) = if stream.kind == "assistant_delta" {
+            ("assistant_message", json!({"content":strip_agent_notices(&text), "_streamKey":stream.id}))
+        } else {
+            ("thinking_delta", json!({"text":text, "_streamKey":stream.id}))
+        };
+        let event = self.store.append_event(thread_id, kind, payload, Some(stream.id));
+        self.emit_thread_event(event);
+    }
+
     async fn handle_acp_event(&self, thread_id: &str, event: AcpEvent) {
         match event {
             AcpEvent::Update(params) => {
@@ -1085,51 +1082,37 @@ impl SessionManager {
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
 
+                let kind = match kind_str {
+                    "agent_message_chunk" => Some("assistant_delta"),
+                    "agent_thought_chunk" => Some("thinking_delta"),
+                    _ => None,
+                };
+                if kind.is_some() || matches!(kind_str, "tool_call" | "tool_call_update" | "plan" | "available_commands_update") {
+                    let mut map = self.sessions.lock().await;
+                    let Some(s) = map.get_mut(thread_id) else { return };
+                    if s.stream.as_ref().is_some_and(|ev| Some(ev.kind.as_str()) != kind) {
+                        self.flush_stream(thread_id, s);
+                    }
+                    if let Some(kind) = kind {
+                        let text = update.pointer("/content/text").and_then(Value::as_str).unwrap_or("");
+                        if !s.busy || text.is_empty() { return; }
+                        let stream = s.stream.get_or_insert_with(|| {
+                            let id = format!("evt_{}", &Uuid::new_v4().simple().to_string()[..12]);
+                            ThreadEvent {
+                                seq: 0, thread_id: thread_id.to_owned(), kind: kind.to_owned(),
+                                payload: json!({"_streamKey":id, "_chunk":0}), id, created_at: now_iso(),
+                            }
+                        });
+                        stream.payload["_chunk"] = json!(stream.payload["_chunk"].as_u64().unwrap_or(0) + 1);
+                        s.stream_text.push_str(text);
+                        if kind == "assistant_delta" { s.assistant_buffer.push_str(text); }
+                        let mut ev = stream.clone();
+                        ev.payload["text"] = json!(text);
+                        self.emit_thread_event(ev);
+                        return;
+                    }
+                }
                 match kind_str {
-                    "agent_message_chunk" => {
-                        let text = update
-                            .get("content")
-                            .and_then(|c| c.get("text"))
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        if !text.is_empty() {
-                            let ev = ThreadEvent {
-                                seq: 0,
-                                id: format!("evt_{}", &Uuid::new_v4().simple().to_string()[..12]),
-                                thread_id: thread_id.to_string(),
-                                kind: "assistant_delta".to_string(),
-                                payload: json!({ "text": text }),
-                                created_at: now_iso(),
-                            };
-                            if let Some(s) = self.sessions.lock().await.get_mut(thread_id) {
-                                s.assistant_buffer.push_str(text);
-                                s.live_events.push(ev.clone());
-                            }
-                            self.emit_thread_event(ev);
-                        }
-                    }
-                    "agent_thought_chunk" => {
-                        let text = update
-                            .get("content")
-                            .and_then(|c| c.get("text"))
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        if !text.is_empty() {
-                            let ev = ThreadEvent {
-                                seq: 0,
-                                id: format!("evt_{}", &Uuid::new_v4().simple().to_string()[..12]),
-                                thread_id: thread_id.to_string(),
-                                kind: "thinking_delta".to_string(),
-                                payload: json!({ "text": text }),
-                                created_at: now_iso(),
-                            };
-                            if let Some(s) = self.sessions.lock().await.get_mut(thread_id) {
-                                s.thinking_buffer.push_str(text);
-                                s.live_events.push(ev.clone());
-                            }
-                            self.emit_thread_event(ev);
-                        }
-                    }
                     "available_commands_update" => {
                         if let Some(cmds) = update.get("availableCommands").and_then(|v| v.as_array())
                         {
@@ -1346,9 +1329,11 @@ impl SessionManager {
                     }
                 }
             }
+            AcpEvent::Barrier(done) => done.notify_one(),
             AcpEvent::Stderr(_) => {}
             AcpEvent::Exit(_) => {
-                if let Some(live) = self.sessions.lock().await.remove(thread_id) {
+                if let Some(mut live) = self.sessions.lock().await.remove(thread_id) {
+                    self.flush_stream(thread_id, &mut live);
                     if let Some(pid) = live.client.pid() {
                         self.tracker.unregister_session_root(pid);
                     }
@@ -1360,27 +1345,10 @@ impl SessionManager {
     pub async fn stop_session(self: &Arc<Self>, thread_id: &str, reason: &str) -> Option<Thread> {
         self.store.get_thread(thread_id)?;
         self.stopped_threads.lock().insert(thread_id.to_string());
-        self.active_turns.lock().remove(thread_id);
+        self.cancel_waiting(thread_id);
         let live_opt = self.sessions.lock().await.remove(thread_id);
-        if let Some(live) = live_opt {
-            if !live.thinking_buffer.is_empty() {
-                let _ = self.store.append_event(
-                    thread_id,
-                    "thinking_delta",
-                    json!({ "text": live.thinking_buffer }),
-                    None,
-                );
-            }
-            let partial = strip_agent_notices(&live.assistant_buffer);
-            if !partial.is_empty() {
-                let ev = self.store.append_event(
-                    thread_id,
-                    "assistant_message",
-                    json!({ "content": partial }),
-                    None,
-                );
-                self.emit_thread_event(ev);
-            }
+        if let Some(mut live) = live_opt {
+            self.flush_stream(thread_id, &mut live);
             live.client.session_cancel(&live.session_id);
             for (req_id, pending) in live.pending_approvals {
                 live.client
@@ -1708,6 +1676,15 @@ impl SessionManager {
             }
         }
         deleted
+    }
+
+    fn cancel_waiting(&self, thread_id: &str) {
+        let queued = self.queued_messages.lock().remove(thread_id).unwrap_or_default();
+        for (id, _) in queued {
+            let event = self.store.append_event(thread_id, "status_change",
+                json!({"messageId":id,"status":"cancelled"}), None);
+            self.emit_thread_event(event);
+        }
     }
 
     pub fn withdraw_queued_message(

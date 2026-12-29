@@ -2775,6 +2775,10 @@ fn render_user_bubble(
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
+                .when(waiting, |el| el.child(
+                    div().text_size(px(12.0)).text_color(t.text_muted)
+                        .child(if is_pending { "排隊中" } else { "已取消，未送出" })
+                ))
                 .when(!attachments.is_empty(), |el| {
                     el.child(
                         div()

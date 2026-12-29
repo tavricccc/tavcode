@@ -212,6 +212,29 @@ pub fn replay_thread_events(raw: Vec<ThreadEvent>) -> Vec<ThreadEvent> {
 /// Merge an incoming streaming or persisted `ThreadEvent` into an existing event list.
 /// Faithfully mirrors `apps/web/src/lib/mergeEvent.ts`.
 pub fn merge_thread_event(events: &mut Vec<ThreadEvent>, incoming: ThreadEvent) {
+    // HTTP history and WS catch-up can overlap. Only a newer chunk or the
+    // authoritative snapshot may update an existing native stream.
+    if incoming.payload.get("_streamKey").and_then(Value::as_str) == Some(incoming.id.as_str()) {
+        if let Some(old) = events.iter_mut().rev().find(|e| e.id == incoming.id) {
+            if old.seq > 0 { return; }
+            if incoming.seq > 0 {
+                *old = incoming;
+            } else {
+                let chunk = |e: &ThreadEvent| e.payload.get("_chunk").and_then(Value::as_u64).unwrap_or(0);
+                let snapshot = incoming.payload.get("_snapshot") == Some(&Value::Bool(true));
+                if chunk(&incoming) < chunk(old) || (!snapshot && chunk(&incoming) == chunk(old)) {
+                    return;
+                }
+                let mut next = incoming;
+                if !snapshot {
+                    let text = event_text(old) + &event_text(&next);
+                    next.payload.insert("text".into(), Value::String(text));
+                }
+                *old = next;
+            }
+            return;
+        }
+    }
     // Deduplicate identical positive seq (except tool_update/approval_resolved which merge in place)
     if incoming.seq > 0
         && !matches!(
@@ -512,6 +535,7 @@ pub fn merge_thread_event(events: &mut Vec<ThreadEvent>, incoming: ThreadEvent) 
             }
         }
         if incoming.kind == "assistant_message"
+            && !incoming.payload.contains_key("_streamKey")
             && events
                 .last()
                 .is_some_and(|e| e.kind == "assistant_delta")
@@ -1481,6 +1505,22 @@ mod tests {
                 .unwrap_or_default(),
             created_at: "2026-12-29T13:55:00Z".into(),
         }
+    }
+
+    #[test]
+    fn overlapping_stream_and_queued_delivery() {
+        let chunk = ev("a", "assistant_delta", json!({"_streamKey":"a","_chunk":1,"text":"好"}));
+        let snapshot = ev("a", "assistant_delta", json!({"_streamKey":"a","_chunk":2,"_snapshot":true,"text":"好好"}));
+        let mut final_row = ev("a", "assistant_message", json!({"_streamKey":"a","content":"好好"}));
+        final_row.seq = 3;
+        let rows = replay_thread_events(vec![
+            chunk.clone(), chunk, ev("q","user_message",json!({"pending":true})),
+            snapshot.clone(), ev("t","tool_call",json!({})), final_row, snapshot,
+            ev("d","status_change",json!({"messageId":"q","status":"delivered"})),
+        ]);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(event_text(&rows[0]), "好好");
+        assert_eq!(rows[2].payload["pending"], false);
     }
 
     #[test]

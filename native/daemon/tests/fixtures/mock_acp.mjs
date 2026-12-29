@@ -127,6 +127,7 @@ rl.on("line", async (line) => {
   }
 
   if (msg.method === "session/load") {
+    sessionUpdate(msg.params.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "history-replay-only" } });
     send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: msg.params?.sessionId ?? "sess_mock_1" } });
     return;
   }
