@@ -2,7 +2,8 @@ use crate::acp::sessions::SessionManager;
 use crate::auth::accepts_token;
 use crate::bash_script::prepare_bash;
 use crate::db::{DaemonStore, ThreadListFilter};
-use crate::git::{get_image_mime_type, normalize_local_file_path, GitService};
+use crate::git::GitService;
+use crate::html_preview::{load_and_prepare_html, preview_html};
 use crate::instances::InstanceManager;
 use crate::peers::PeerManager;
 use crate::processes::ProcessTracker;
@@ -10,14 +11,10 @@ use crate::protocol::{CreateThreadInput, SendMessageInput, APP_VERSION};
 use crate::scheduler::compute_next_cron_run;
 use crate::types::{CustomMcpServerConfig, RuntimeMode, ThinkingLevel, ThreadEvent, ThreadStatus};
 use crate::usage::UsageProbeService;
-use base64::engine::general_purpose::STANDARD;
-use base64::Engine;
 use chrono::{Duration, Local, Utc};
-use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use uuid::Uuid;
 
 pub struct McpServer {
@@ -880,26 +877,36 @@ impl McpServer {
                 Ok(tool_result(json!({ "ok": true, "process": proc }), false))
             }
             "html_preview" => {
-                let width = args
-                    .get("width")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(728)
-                    .clamp(240, 1600);
-                let html = load_and_prepare_html(
+                let result = preview_html(
                     args.get("path").and_then(|v| v.as_str()),
                     args.get("html").and_then(|v| v.as_str()),
-                )?;
-                let approx_height = (html.lines().count() as u64 * 18).clamp(240, 1200);
-                Ok(tool_result(
-                    json!({
-                        "ok": true,
-                        "contentHeight": approx_height,
-                        "width": width,
-                        "console": [],
-                        "note": "HTML prepared and validated with inline local images."
-                    }),
-                    false,
-                ))
+                    args.get("width").and_then(|v| v.as_u64()),
+                    args.get("appearance").and_then(|v| v.as_str()),
+                )
+                .await?;
+                let mut meta = json!({
+                    "ok": true,
+                    "contentHeight": result.content_height,
+                    "width": result.width,
+                    "console": result.console,
+                });
+                if let Some(note) = result.note {
+                    meta.as_object_mut()
+                        .unwrap()
+                        .insert("note".to_string(), Value::String(note));
+                }
+                let mut content = vec![json!({
+                    "type": "text",
+                    "text": serde_json::to_string_pretty(&meta).unwrap_or_else(|_| meta.to_string()),
+                })];
+                if let Some(png) = result.png_base64 {
+                    content.push(json!({
+                        "type": "image",
+                        "data": png,
+                        "mimeType": "image/png",
+                    }));
+                }
+                Ok(json!({ "content": content }))
             }
             "html_render" => {
                 let title = args
@@ -1165,48 +1172,6 @@ fn filter_readable(
             true
         })
         .collect()
-}
-
-pub fn load_and_prepare_html(path: Option<&str>, html: Option<&str>) -> Result<String, String> {
-    let raw = if let Some(p) = path.map(str::trim).filter(|s| !s.is_empty()) {
-        std::fs::read_to_string(p).map_err(|e| format!("Failed to read HTML file \"{p}\": {e}"))?
-    } else if let Some(h) = html.filter(|s| !s.trim().is_empty()) {
-        h.to_string()
-    } else {
-        return Err("Either path or html is required".to_string());
-    };
-    Ok(inline_local_images(&raw))
-}
-
-fn inline_local_images(html: &str) -> String {
-    static IMG_RE: OnceLock<Regex> = OnceLock::new();
-    let re = IMG_RE.get_or_init(|| {
-        Regex::new(r#"(?i)(<img\b[^>]*\bsrc\s*=\s*["'])([^"']+)(["'])"#).unwrap()
-    });
-    re.replace_all(html, |caps: &regex::Captures| {
-        let prefix = &caps[1];
-        let src = &caps[2];
-        let suffix = &caps[3];
-        if src.starts_with("http://") || src.starts_with("https://") || src.starts_with("data:") {
-            return caps[0].to_string();
-        }
-        if let Some(local) = normalize_local_file_path(src) {
-            if let Some(mime) = get_image_mime_type(&local) {
-                if let Ok(meta) = std::fs::metadata(&local) {
-                    if meta.len() <= 5 * 1024 * 1024 {
-                        if let Ok(bytes) = std::fs::read(Path::new(&local)) {
-                            return format!(
-                                "{prefix}data:{mime};base64,{}{suffix}",
-                                STANDARD.encode(bytes)
-                            );
-                        }
-                    }
-                }
-            }
-        }
-        caps[0].to_string()
-    })
-    .into_owned()
 }
 
 fn eager_tool_schemas() -> Vec<Value> {

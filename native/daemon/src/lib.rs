@@ -4,6 +4,7 @@ pub mod bash_script;
 pub mod clipboard;
 pub mod db;
 pub mod git;
+pub mod html_preview;
 pub mod instances;
 pub mod maintenance;
 pub mod mcp;

@@ -1,0 +1,367 @@
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use tavcode_daemon::html_preview::{preview_html, validate_html_layout};
+use tavcode_daemon::server::{start_daemon, DaemonServerOptions};
+use tempfile::TempDir;
+
+fn isolated_options(dir: &TempDir) -> DaemonServerOptions {
+    DaemonServerOptions {
+        app_data_dir: Some(dir.path().to_path_buf()),
+        host: "127.0.0.1".to_string(),
+        port: 0,
+        web_dist_dir: None,
+        extra_theme_dirs: vec![],
+        enable_background_timers: false,
+    }
+}
+
+fn mock_acp_fixture_path() -> String {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    manifest_dir
+        .join("tests")
+        .join("fixtures")
+        .join("mock_acp.mjs")
+        .to_string_lossy()
+        .into_owned()
+}
+
+async fn wait_thread_status(
+    client: &reqwest::Client,
+    base_url: &str,
+    thread_id: &str,
+    wanted: &[&str],
+) -> Value {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let t: Value = client
+            .get(format!("{base_url}/api/threads/{thread_id}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let st = t["status"].as_str().unwrap_or("");
+        if wanted.contains(&st) {
+            return t;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "Timed out waiting for thread {thread_id} status in {wanted:?}, got {st}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    }
+}
+
+#[tokio::test]
+async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate() {
+    let dir = TempDir::new().unwrap();
+    let daemon = start_daemon(isolated_options(&dir)).await.unwrap();
+    let client = reqwest::Client::new();
+    let node_bin = which::which("node").expect("node binary required for mock ACP fixture");
+
+    // 1. Create a provider instance backed by our isolated local mock ACP script
+    let inst_resp = client
+        .post(format!("{}/api/instances", daemon.url))
+        .json(&json!({
+            "name": "mock-acp",
+            "displayName": "Mock ACP",
+            "driver": "claude",
+            "configMode": "isolated",
+            "command": node_bin.to_string_lossy(),
+            "launchArgs": [mock_acp_fixture_path()],
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(inst_resp.status().as_u16(), 201);
+    let inst: Value = inst_resp.json().await.unwrap();
+    let inst_id = inst["id"].as_str().unwrap().to_string();
+
+    // 2. Discover models via short-lived ACP session
+    let disc: Value = client
+        .post(format!("{}/api/instances/{inst_id}/models", daemon.url))
+        .json(&json!({ "cwd": dir.path().to_string_lossy() }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(disc["models"].as_array().unwrap().len(), 2);
+    assert_eq!(disc["current"], "mock-sonnet");
+
+    // 3. Create thread with initialPrompt="hello" -> verify streaming, tool_call, usage_update, assistant_message
+    let created: Value = client
+        .post(format!("{}/api/threads", daemon.url))
+        .json(&json!({
+            "cwd": dir.path().to_string_lossy(),
+            "providerInstanceId": inst_id,
+            "initialPrompt": "hello",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let thread_id = created["id"].as_str().unwrap().to_string();
+
+    let settled = wait_thread_status(&client, &daemon.url, &thread_id, &["idle"]).await;
+    assert_eq!(settled["contextUsed"], 1234);
+    assert_eq!(settled["contextMax"], 200000);
+
+    let events: Vec<Value> = client
+        .get(format!("{}/api/threads/{thread_id}/events", daemon.url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(events.iter().any(|e| e["kind"] == "tool_call"));
+    assert!(events.iter().any(|e| e["kind"] == "thinking_delta"));
+    assert!(events.iter().any(|e| {
+        e["kind"] == "assistant_message"
+            && e["payload"]["content"]
+                .as_str()
+                .map(|s| s.contains("Hello from mock ACP (hello)!"))
+                .unwrap_or(false)
+    }));
+
+    // 4. Approval flow: send "need_approval" -> wait for needs_approval -> POST /approve -> idle
+    client
+        .post(format!("{}/api/threads/{thread_id}/messages", daemon.url))
+        .json(&json!({ "content": "need_approval" }))
+        .send()
+        .await
+        .unwrap();
+    wait_thread_status(&client, &daemon.url, &thread_id, &["needs_approval"]).await;
+    let evs_perm: Vec<Value> = client
+        .get(format!("{}/api/threads/{thread_id}/events", daemon.url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let req_id = evs_perm
+        .iter()
+        .rev()
+        .find(|e| e["kind"] == "approval_request")
+        .unwrap()["payload"]["requestId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let app_res = client
+        .post(format!("{}/api/threads/{thread_id}/approve", daemon.url))
+        .json(&json!({ "requestId": req_id, "decision": "approve" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(app_res.status().as_u16(), 200);
+    wait_thread_status(&client, &daemon.url, &thread_id, &["idle"]).await;
+    let evs_after_app: Vec<Value> = client
+        .get(format!("{}/api/threads/{thread_id}/events", daemon.url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(evs_after_app.iter().any(|e| {
+        e["kind"] == "assistant_message"
+            && e["payload"]["content"]
+                .as_str()
+                .map(|s| s.contains("Approval result: allow_once"))
+                .unwrap_or(false)
+    }));
+
+    // 5. Form elicitation flow: send "need_form" -> POST /form -> idle
+    client
+        .post(format!("{}/api/threads/{thread_id}/messages", daemon.url))
+        .json(&json!({ "content": "need_form" }))
+        .send()
+        .await
+        .unwrap();
+    let form_req_id = loop {
+        let evs: Vec<Value> = client
+            .get(format!("{}/api/threads/{thread_id}/events", daemon.url))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if let Some(ev) = evs.iter().rev().find(|e| e["kind"] == "form_request") {
+            break ev["payload"]["requestId"].as_str().unwrap().to_string();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    };
+    let form_res = client
+        .post(format!("{}/api/threads/{thread_id}/form", daemon.url))
+        .json(&json!({
+            "requestId": form_req_id,
+            "action": "accept",
+            "content": { "color": "blue" }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(form_res.status().as_u16(), 200);
+    wait_thread_status(&client, &daemon.url, &thread_id, &["idle"]).await;
+    let evs_form: Vec<Value> = client
+        .get(format!("{}/api/threads/{thread_id}/events", daemon.url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(evs_form.iter().any(|e| {
+        e["kind"] == "assistant_message"
+            && e["payload"]["content"]
+                .as_str()
+                .map(|s| s.contains("Form answer: accept:blue"))
+                .unwrap_or(false)
+    }));
+
+    // 6. MCP delegation & auth verification from inside the live ACP agent
+    client
+        .post(format!("{}/api/threads/{thread_id}/messages", daemon.url))
+        .json(&json!({ "content": "delegate_via_mcp" }))
+        .send()
+        .await
+        .unwrap();
+    wait_thread_status(&client, &daemon.url, &thread_id, &["idle"]).await;
+    let evs_mcp: Vec<Value> = client
+        .get(format!("{}/api/threads/{thread_id}/events", daemon.url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let mcp_msg = evs_mcp
+        .iter()
+        .rev()
+        .find(|e| e["kind"] == "assistant_message")
+        .unwrap()["payload"]["content"]
+        .as_str()
+        .unwrap();
+    assert!(mcp_msg.contains("MCP unauth=401"));
+    assert!(mcp_msg.contains("childThreadId"));
+
+    // Verify child thread was spawned and completed
+    let parent_after: Value = client
+        .get(format!("{}/api/threads/{thread_id}", daemon.url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(parent_after["totalSubagents"], 1);
+
+    // 7. Error & rate-limit auto-resume flow
+    client
+        .post(format!("{}/api/threads/{thread_id}/messages", daemon.url))
+        .json(&json!({ "content": "rate_limit" }))
+        .send()
+        .await
+        .unwrap();
+    let err_thread = wait_thread_status(&client, &daemon.url, &thread_id, &["error"]).await;
+    assert!(err_thread["autoResume"].is_object());
+    assert_eq!(err_thread["autoResume"]["reason"], "limit_reached");
+
+    // Trigger manual cancel of auto-resume
+    let cleared: Value = client
+        .delete(format!("{}/api/threads/{thread_id}/auto-resume", daemon.url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(cleared["autoResume"].is_null());
+
+    // 8. Stop running turn
+    client
+        .post(format!("{}/api/threads/{thread_id}/messages", daemon.url))
+        .json(&json!({ "content": "slow_stop" }))
+        .send()
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    let stopped: Value = client
+        .post(format!("{}/api/threads/{thread_id}/stop", daemon.url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(stopped["status"], "stopped");
+
+    daemon.close().await;
+}
+
+#[tokio::test]
+async fn test_html_preview_real_screenshot_and_console_pipeline() {
+    // Reject viewport-height units
+    assert!(validate_html_layout("<style>.box { height: 50vh; }</style>").is_err());
+
+    // Use isolated local mock Chromium fixture so we verify the full headless
+    // --dump-dom + --screenshot + meta/console/PNG pipeline without launching any system browser.
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mock_browser = manifest_dir
+        .join("tests")
+        .join("fixtures")
+        .join(if cfg!(windows) {
+            "mock_chromium.cmd"
+        } else {
+            "mock_chromium.mjs"
+        });
+    std::env::set_var("TAVCODE_PREVIEW_BROWSER", &mock_browser);
+
+    // Also verify local image inlining
+    let tmp = TempDir::new().unwrap();
+    let img_path = tmp.path().join("dot.png");
+    let png_1x1 = STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+        .unwrap();
+    std::fs::write(&img_path, &png_1x1).unwrap();
+
+    let html = format!(
+        r#"<!doctype html>
+<html>
+<head><style>.card {{ height: 260px; background: var(--card); border: 1px solid var(--border); padding: 16px; }}</style></head>
+<body>
+  <div class="card"><img src="{}" />Hello Real Preview</div>
+  <script>console.log("preview-probe-ok"); console.warn("preview-warn");</script>
+</body>
+</html>"#,
+        img_path.to_string_lossy().replace('\\', "/")
+    );
+
+    let res = preview_html(None, Some(&html), Some(640), Some("dark"))
+        .await
+        .unwrap();
+    assert_eq!(res.width, 640);
+    assert_eq!(res.content_height, 276);
+    assert!(
+        res.console.iter().any(|l| l.contains("preview-probe-ok")),
+        "expected console log capture, got: {:?}",
+        res.console
+    );
+    assert!(
+        res.console.iter().any(|l| l.contains("preview-warn")),
+        "expected console warn capture, got: {:?}",
+        res.console
+    );
+    let png_b64 = res.png_base64.expect("expected PNG screenshot");
+    let png_bytes = STANDARD.decode(&png_b64).unwrap();
+    assert_eq!(&png_bytes[0..8], b"\x89PNG\r\n\x1a\n");
+}

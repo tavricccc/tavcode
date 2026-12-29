@@ -1,0 +1,260 @@
+#!/usr/bin/env node
+/**
+ * Deterministic local ACP JSON-RPC 2.0 mock adapter for E2E testing tavcode-daemon.
+ * Zero network calls (except optional localhost MCP callback to the test daemon itself).
+ */
+import readline from "node:readline";
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+let nextRpcId = 100;
+const pendingClientCalls = new Map();
+let mcpUrl = null;
+let mcpAuth = null;
+let cancelResolve = null;
+
+function send(obj) {
+  process.stdout.write(`${JSON.stringify(obj)}\n`);
+}
+
+function requestClient(method, params) {
+  const id = nextRpcId++;
+  return new Promise((resolve) => {
+    pendingClientCalls.set(id, resolve);
+    send({ jsonrpc: "2.0", id, method, params });
+  });
+}
+
+function sessionUpdate(sessionId, update) {
+  send({
+    jsonrpc: "2.0",
+    method: "session/update",
+    params: { sessionId, update },
+  });
+}
+
+rl.on("line", async (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let msg;
+  try {
+    msg = JSON.parse(trimmed);
+  } catch {
+    return;
+  }
+
+  // Response from daemon to our server->client request
+  if (msg.id !== undefined && !msg.method) {
+    const resolve = pendingClientCalls.get(msg.id);
+    if (resolve) {
+      pendingClientCalls.delete(msg.id);
+      resolve(msg.result);
+    }
+    return;
+  }
+
+  if (msg.method === "session/cancel") {
+    if (cancelResolve) {
+      cancelResolve();
+      cancelResolve = null;
+    }
+    return;
+  }
+
+  if (msg.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true },
+        agentInfo: { name: "mock-acp", version: "1.0.0" },
+      },
+    });
+    return;
+  }
+
+  if (msg.method === "session/new") {
+    const servers = msg.params?.mcpServers ?? [];
+    if (servers[0]?.url) {
+      mcpUrl = servers[0].url;
+      mcpAuth = servers[0].headers?.find((h) => h.name.toLowerCase() === "authorization")?.value ?? null;
+    }
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        sessionId: "sess_mock_1",
+        configOptions: [
+          {
+            id: "model",
+            category: "model",
+            currentValue: "mock-sonnet",
+            options: [
+              { value: "mock-sonnet", name: "Mock Sonnet" },
+              { value: "mock-opus", name: "Mock Opus" },
+            ],
+          },
+          {
+            id: "thought_level",
+            category: "thought_level",
+            currentValue: "medium",
+            options: [
+              { value: "low", name: "Low" },
+              { value: "medium", name: "Medium" },
+              { value: "high", name: "High" },
+            ],
+          },
+          {
+            id: "mode",
+            category: "mode",
+            currentValue: "auto",
+            options: [
+              { value: "read-only", name: "Read Only" },
+              { value: "auto", name: "Auto" },
+            ],
+          },
+        ],
+      },
+    });
+    return;
+  }
+
+  if (msg.method === "session/load") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: msg.params?.sessionId ?? "sess_mock_1" } });
+    return;
+  }
+
+  if (msg.method === "session/set_config_option" || msg.method === "session/set_model" || msg.method === "session/set_mode") {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+    return;
+  }
+
+  if (msg.method === "session/prompt") {
+    const sessionId = msg.params?.sessionId ?? "sess_mock_1";
+    const text = (msg.params?.prompt ?? []).map((b) => b.text ?? "").join(" ").trim();
+
+    if (text === "rate_limit") {
+      send({
+        jsonrpc: "2.0",
+        id: msg.id,
+        error: { code: -32000, message: "429 rate limit exceeded, retry later" },
+      });
+      return;
+    }
+
+    if (text === "need_approval") {
+      const resp = await requestClient("session/request_permission", {
+        sessionId,
+        toolCall: { toolCallId: "tc_perm_1", title: "Run dangerous command" },
+        options: [
+          { optionId: "allow_once", kind: "allow_once", name: "Allow once" },
+          { optionId: "reject_once", kind: "reject_once", name: "Deny" },
+        ],
+      });
+      const outcome = resp?.outcome?.optionId ?? resp?.outcome?.outcome ?? "unknown";
+      sessionUpdate(sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: `Approval result: ${outcome}` },
+      });
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      return;
+    }
+
+    if (text === "need_form") {
+      const resp = await requestClient("elicitation/create", {
+        sessionId,
+        mode: "form",
+        message: "Pick a color",
+        requestedSchema: {
+          type: "object",
+          required: ["color"],
+          properties: {
+            color: { type: "string", title: "Color", enum: ["blue", "green"] },
+          },
+        },
+      });
+      sessionUpdate(sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: `Form answer: ${resp?.action}:${resp?.content?.color ?? ""}` },
+      });
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      return;
+    }
+
+    if (text === "slow_stop") {
+      sessionUpdate(sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Working slowly..." },
+      });
+      await new Promise((res) => {
+        cancelResolve = res;
+        setTimeout(res, 10_000);
+      });
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "cancelled" } });
+      return;
+    }
+
+    if (text === "delegate_via_mcp") {
+      // 1. Verify unauthorized MCP request fails with 401
+      const badRes = await fetch(mcpUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      });
+      // 2. Call delegate_task using our injected per-thread Bearer token
+      const delRes = await fetch(mcpUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: mcpAuth },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: {
+            name: "delegate_task",
+            arguments: { instance: "mock-acp", task: "hello", title: "Child Task" },
+          },
+        }),
+      });
+      const delJson = await delRes.json();
+      const childText = delJson?.result?.content?.[0]?.text ?? "";
+      sessionUpdate(sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: `MCP unauth=${badRes.status} delegated=${childText}` },
+      });
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      return;
+    }
+
+    // Default "hello" streaming turn
+    sessionUpdate(sessionId, {
+      sessionUpdate: "agent_thought_chunk",
+      content: { type: "text", text: "Thinking carefully..." },
+    });
+    sessionUpdate(sessionId, {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc_1",
+      title: "Read Cargo.toml",
+      status: "in_progress",
+    });
+    sessionUpdate(sessionId, {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc_1",
+      status: "completed",
+      output: "ok",
+    });
+    sessionUpdate(sessionId, {
+      sessionUpdate: "usage_update",
+      used: 1234,
+      size: 200000,
+    });
+    sessionUpdate(sessionId, {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "Hello " },
+    });
+    sessionUpdate(sessionId, {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: `from mock ACP (${text})!` },
+    });
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
