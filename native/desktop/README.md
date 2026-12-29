@@ -86,4 +86,4 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./native/desktop/scripts
 ## 已知限制與邊界說明
 
 1. **自訂 T3 Theme CSS**：原生 GPUI 非 DOM 環境，已支援從 daemon 載入與匯入 T3 Theme JSON v1、顏色 token、深淺色與 `--round` 圓角倍數，但不執行任意 DOM/CSS 選擇器規則。
-2. **自動更新套用**：已實作原生版本比對與平台／架構檢查（嚴格排除 Electron 安裝包），並支援 `/api/health` `supportsIdleShutdown` 檢查；待正式發布原生桌面安裝資產後再啟用自動下載套用。
+2. 「設定 → 一般 → 檢查更新」會查詢 GitHub 上的最新正式版，僅比對符合系統與處理器架構的原生安裝檔。找到新版後，按「前往下載」開啟發布頁。原生版需要手動安裝。

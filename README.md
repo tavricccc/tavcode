@@ -6,6 +6,8 @@ One clean workspace for **Claude Code**, **Codex**, and **Antigravity** — acro
 
 Close the window whenever you want: `tavcode` runs a lightweight background service so your agents keep working, automatically resume after rate limits, and ping your phone only when they actually need you.
 
+[Download for Windows x64](https://github.com/tavricccc/tavcode/releases/latest). Choose `tavcode-native-win-x64-…exe` for the native desktop or `tavcode-Setup-…exe` to keep using Electron. Both use the same installation directory and conversation database. Finish active tasks and quit the app and background service from the tray before switching.
+
 ![tavcode desktop workspace](./docs/screenshots/desktop-workspace.png)
 
 ## Why People Like Using It
@@ -91,13 +93,17 @@ npm test
 
 ### Build the Windows Installer
 
+Run `./native/desktop/scripts/installer.ps1` in PowerShell to build the [native desktop](./native/desktop/README.md). The installer is written to `release/native/`. Settings → General checks GitHub for native releases and links to the download page.
+
+To build the Electron installer, run the following command.
+
 ```bash
 npm run package:win
 ```
 
 The installer is saved to `release/tavcode Setup <version>.exe`. Packaging does not publish. For a stable GitHub release, increase the desktop version and upload the installer, its `.blockmap` and `latest.yml` from the same build.
 
-The installed Windows app checks for updates at startup and every six hours by default. It downloads updates in the background and installs on full exit when no threads are active. Settings → General offers manual checks, restart and install, and an automatic update switch.
+The Electron app checks for updates at startup and every six hours by default. It downloads updates in the background and installs on full exit when no threads are active. Settings → General offers manual checks, restart and install, and an automatic update switch.
 
 ### Conversation files
 

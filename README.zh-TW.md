@@ -6,6 +6,8 @@
 
 視窗關掉也沒關係：`tavcode` 會在背景繼續幫你跑任務、遇到額度上限自動排隊續跑，真的需要你確認或回覆時才推播通知手機。
 
+[下載 Windows x64 安裝檔](https://github.com/tavricccc/tavcode/releases/latest)。原生版請選 `tavcode-native-win-x64-…exe`，沿用 Electron 版請選 `tavcode-Setup-…exe`。兩版共用安裝位置和對話資料庫。切換版本前，請等工作完成，再從系統匣選「結束並停止背景服務」。
+
 ![tavcode 桌面版工作區](./docs/screenshots/desktop-workspace.png)
 
 ## 為什麼好用
@@ -91,13 +93,17 @@ npm test
 
 ### 打包 Windows 安裝檔
 
+在 PowerShell 執行 `./native/desktop/scripts/installer.ps1` 可建置[原生桌面版](./native/desktop/README.md)，安裝檔會輸出到 `release/native/`。可在「設定 → 一般」檢查 GitHub 上的原生版本，找到新版後前往下載。
+
+如需建置 Electron 版，請執行下列指令。
+
 ```bash
 npm run package:win
 ```
 
 安裝檔會輸出在 `release/tavcode Setup <version>.exe`。打包不會自動發布。發布新版時，請提高桌面版版本號，並將同一次建置的安裝檔、`.blockmap` 與 `latest.yml` 一起放到 GitHub 的正式 Release。
 
-Windows 安裝版可在「設定 → 一般」檢查更新。自動更新預設開啟，啟動後和每六小時檢查並下載新版，完整結束程式與背景服務時安裝。也可以選「重新啟動並安裝」。仍有對話執行或等待核准時會延後安裝。
+Electron 版可在「設定 → 一般」檢查更新。自動更新預設開啟，啟動後和每六小時檢查並下載新版，完整結束程式與背景服務時安裝。也可以選「重新啟動並安裝」。仍有對話執行或等待核准時會延後安裝。
 
 ### 對話檔案
 

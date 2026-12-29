@@ -554,7 +554,7 @@ pub fn render_general_section(
             )
             .into_any_element(),
             true,
-            false,
+            true,
             t,
         )]))
         // === 啟動與關閉 ===
