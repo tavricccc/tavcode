@@ -249,7 +249,7 @@ pub fn render_composer_box_with_pet(
     div()
         .w_full()
         .relative()
-        .child(render_mochi_pet(SharedString::from(format!("mochi-{key}")), is_running, t))
+        .child(render_mochi_pet(SharedString::from(format!("mochi-{key}")), is_running, app))
         .child(render_composer_box(app, thread, &key, input, &text, is_running, t, cx))
         .when_some(ac, |el, kind| {
             el.child(
@@ -278,17 +278,15 @@ pub fn render_composer_box_with_pet(
 }
 
 /// Pure vector Mochi pet matching `apps/web/src/workspace.css` `[data-chat-composer-form]::before/::after`.
-/// Automatically adapts to every color theme (purple/blue/green/orange/rose) and dark/light mode.
-fn render_mochi_pet(id: SharedString, running: bool, t: &ThemeTokens) -> impl IntoElement {
+fn render_mochi_pet(id: SharedString, running: bool, app: &TavcodeApp) -> impl IntoElement + use<> {
+    let t = app.custom_themes.iter().find(|(id, _)| id == &app.theme_id)
+        .map(|(id, theme)| ThemeTokens::from_theme_json(id, theme, false))
+        .unwrap_or_else(|| ThemeTokens::builtin(&app.theme_id, false));
     let body_mid = t.accent_surface;
-    let body_hi = mix(t.accent_surface, rgb(0xFFFFFF), if t.dark { 0.82 } else { 0.78 });
-    let body_edge = if t.dark {
-        mix(t.accent_surface, t.canvas, 0.75)
-    } else {
-        mix(t.accent_surface, t.accent, 0.66)
-    };
+    let body_hi = mix(body_mid, rgb(0xFFFFFF), 0.78);
+    let body_edge = mix(body_mid, t.accent, 0.66);
     let eye_color = t.accent_surface_foreground;
-    let shadow_color = alpha(rgb(0x432064), if t.dark { 0.22 } else { 0.12 });
+    let shadow_color = alpha(rgb(0x432064), 0.12);
     let period = Duration::from_millis(if running { 1600 } else { 2800 });
 
     div()
@@ -475,6 +473,7 @@ fn render_composer_box(
 
     let voice_for_here = app.voice_target_key.as_deref() == Some(key)
         || (app.voice_target_key.is_none() && app.active_thread_id == target_id_opt);
+    let recording = voice_for_here && matches!(app.voice_state, crate::voice::VoiceState::Recording);
     let voice_active = voice_for_here && !matches!(app.voice_state, crate::voice::VoiceState::Idle);
 
     let key_owned = key.to_string();
@@ -759,8 +758,12 @@ fn render_composer_box(
                                         .child(SharedString::from(model_label)),
                                 ),
                         )
-                        // Stop button when running
-                        .when(is_running, |el| {
+                        .when(recording, |el| el.child(icon_button(
+                            SharedString::from(format!("cancel-recording-{key}")),
+                            "x", "取消錄音", 36.0, false, t,
+                            cx.listener(|this, _, _, cx| this.cancel_recording(cx)),
+                        )))
+                        .when(is_running && !recording, |el| {
                             let stop_id = stop_tid.clone();
                             let compact_stop = can_send;
                             let bg: Rgba = if compact_stop { t.text_muted } else { t.accent };
@@ -815,7 +818,7 @@ fn render_composer_box(
                             "mic",
                             if voice_active { "結束錄音並轉寫" } else { "語音輸入（Gemini）" },
                             32.0,
-                            voice_active && matches!(app.voice_state, crate::voice::VoiceState::Recording),
+                            recording,
                             t,
                             cx.listener(move |this, _, _, cx| {
                                 this.handle_mic_click_for_target(mic_target.clone(), cx);

@@ -244,10 +244,11 @@ pub enum UiSignal {
     ThemesLoaded(Vec<(String, ThemeJsonV1)>),
     UpdateChecked(UpdateState),
     VoiceTranscribed {
+        generation: u64,
         target_key: String,
         text: String,
     },
-    VoiceFailed(String),
+    VoiceFailed(u64, String),
     ModalSignal(modals::ModalSignal),
     Toast {
         text: String,
@@ -370,6 +371,7 @@ pub struct TavcodeApp {
     voice_timer: Option<gpui::Task<()>>,
     voice_queue: std::collections::VecDeque<Arc<Vec<u8>>>,
     voice_chunked: bool,
+    voice_generation: u64,
     pub voice_state: VoiceState,
     pub voice_target_key: Option<String>,
     pub voice_recorder: Option<NativeVoiceRecorder>,
@@ -755,6 +757,7 @@ impl TavcodeApp {
             voice_timer: None,
             voice_queue: Default::default(),
             voice_chunked: false,
+            voice_generation: 0,
             voice_state: VoiceState::Idle,
             voice_target_key: None,
             voice_recorder: None,
@@ -1612,7 +1615,8 @@ impl TavcodeApp {
             UiSignal::UpdateChecked(st) => {
                 self.update_state = st;
             }
-            UiSignal::VoiceTranscribed { target_key, text } => {
+            UiSignal::VoiceTranscribed { generation, target_key, text } => {
+                if generation != self.voice_generation { return; }
                 self.last_voice_wav = None;
                 if !text.trim().is_empty() {
                     let target_opt = (target_key != "new").then_some(target_key.as_str());
@@ -1627,7 +1631,8 @@ impl TavcodeApp {
                 }
                 self.send_next_recording(cx);
             }
-            UiSignal::VoiceFailed(err) => {
+            UiSignal::VoiceFailed(generation, err) => {
+                if generation != self.voice_generation { return; }
                 self.voice_timer = None;
                 if let Some(rec) = self.voice_recorder.take() {
                     match rec.stop_and_read() {
@@ -2858,6 +2863,16 @@ impl TavcodeApp {
         }
     }
 
+    fn cancel_recording(&mut self, cx: &mut Context<Self>) {
+        self.voice_timer = None;
+        if let Some(recorder) = self.voice_recorder.take() {
+            recorder.cancel();
+        }
+        // Discard late results from segments already sent for transcription.
+        self.voice_generation = self.voice_generation.wrapping_add(1);
+        self.clear_voice_error(cx);
+    }
+
     pub fn clear_voice_error(&mut self, cx: &mut Context<Self>) {
         self.voice_queue.clear();
         self.voice_state = VoiceState::Idle;
@@ -2867,6 +2882,7 @@ impl TavcodeApp {
     }
 
     fn transcribe_voice_wav(&mut self, target_key: String, wav: Arc<Vec<u8>>, cx: &mut Context<Self>) {
+        let generation = self.voice_generation;
         let env_id = (target_key != "new")
             .then(|| self.threads.iter().find(|t| t.id == target_key))
             .flatten()
@@ -2875,7 +2891,7 @@ impl TavcodeApp {
         let base = match env_id.map(|eid| self.base_url_for_env(eid)) {
             Some(Ok(b)) => b,
             Some(Err(err)) => {
-                let _ = self.ui_tx.send(UiSignal::VoiceFailed(err));
+                let _ = self.ui_tx.send(UiSignal::VoiceFailed(generation, err));
                 return;
             }
             None => None,
@@ -2888,10 +2904,10 @@ impl TavcodeApp {
             let b64 = encode_base64(&wav);
             match api.transcribe_voice(&b64, "audio/wav", allow_empty, base.as_deref()).await {
                 Ok(text) => {
-                    let _ = ui_tx.send(UiSignal::VoiceTranscribed { target_key, text });
+                    let _ = ui_tx.send(UiSignal::VoiceTranscribed { generation, target_key, text });
                 }
                 Err(e) => {
-                    let _ = ui_tx.send(UiSignal::VoiceFailed(e.to_string()));
+                    let _ = ui_tx.send(UiSignal::VoiceFailed(generation, e.to_string()));
                 }
             }
         });

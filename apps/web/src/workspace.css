@@ -2600,9 +2600,9 @@ kbd {
 [data-chat-composer-form]::before {
   background: radial-gradient(
     ellipse at 44% 20%,
-    color-mix(in srgb, var(--accent-surface) 78%, white),
-    var(--accent-surface) 62%,
-    color-mix(in srgb, var(--accent-surface) 66%, var(--accent))
+    color-mix(in srgb, var(--mochi-body) 78%, white),
+    var(--mochi-body) 62%,
+    color-mix(in srgb, var(--mochi-body) 66%, var(--mochi-edge))
   );
   border-radius: 50% 50% 32% 32% / 73% 73% 27% 27%;
   box-shadow:
@@ -2612,7 +2612,7 @@ kbd {
   animation: var(--mochi-motion, md-mochi-breathe 2.8s ease-in-out infinite);
 }
 [data-chat-composer-form]::after {
-  color: var(--accent-surface-foreground);
+  color: var(--mochi-eyes);
   transform-origin: 50% 59%;
   background:
     radial-gradient(ellipse 2.15px 2.65px at 36% 59%, currentColor 84%, transparent),

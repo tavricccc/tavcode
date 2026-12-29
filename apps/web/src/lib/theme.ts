@@ -112,6 +112,10 @@ export function applyTheme(theme: ThemeJsonV1, mode: "light" | "dark" | "system"
       ? { ...theme.colors, ...theme.variants.light }
       : { ...theme.colors };
 
+  root.style.setProperty("--mochi-body", lightTokens.accentSurface ?? "#e6eefc");
+  root.style.setProperty("--mochi-edge", lightTokens.accent ?? "#2563eb");
+  root.style.setProperty("--mochi-eyes", lightTokens.accentSurfaceForeground ?? "#13213a");
+
   const darkTokens =
     theme.appearance === "dark"
       ? { ...theme.colors, ...(theme.variants?.dark ?? {}) }

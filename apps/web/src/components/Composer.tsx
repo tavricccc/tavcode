@@ -1120,7 +1120,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   />
                 )}
 
-                {isRunning && onStop && (
+                {isRunning && voiceState !== "recording" && onStop && (
                   <button
                     type="button"
                     className="send"
