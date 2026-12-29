@@ -96,6 +96,11 @@ pub fn spawn_daemon_socket(
                     cmd = cmd_rx.recv() => {
                         match cmd {
                             Some(WsCommand::SubscribeThread { thread_id, after_seq }) => {
+                                // Merged histories can have a lower max seq (e.g. a delivery
+                                // event consumed in place). Refocusing must not rewind the socket.
+                                if cursors.get(&thread_id).is_some_and(|seq| *seq >= after_seq) {
+                                    continue;
+                                }
                                 cursors.insert(thread_id.clone(), after_seq);
                                 if hello_received {
                                     let msg = WsClientMessage::SubscribeThread {
@@ -205,7 +210,7 @@ pub fn spawn_daemon_socket(
 fn handle_offline_cmd(cmd: Option<WsCommand>, cursors: &mut HashMap<String, i64>) -> bool {
     match cmd {
         Some(WsCommand::SubscribeThread { thread_id, after_seq }) => {
-            cursors.insert(thread_id, after_seq);
+            cursors.entry(thread_id).and_modify(|seq| *seq = (*seq).max(after_seq)).or_insert(after_seq);
             false
         }
         Some(WsCommand::UnsubscribeThread { thread_id }) => {
@@ -214,4 +219,13 @@ fn handle_offline_cmd(cmd: Option<WsCommand>, cursors: &mut HashMap<String, i64>
         }
         Some(WsCommand::Shutdown) | None => true,
     }
+}
+
+#[test]
+fn offline_refocus_never_rewinds_consumed_events() {
+    let mut cursors = HashMap::new();
+    for after_seq in [12, 8, 16, 14] {
+        handle_offline_cmd(Some(WsCommand::SubscribeThread { thread_id: "a".into(), after_seq }), &mut cursors);
+    }
+    assert_eq!(cursors["a"], 16);
 }

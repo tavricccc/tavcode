@@ -178,7 +178,8 @@ pub enum UiSignal {
     WsEvent(WsEvent),
     HistoryLoaded {
         thread_id: String,
-        events: Vec<ThreadEvent>,
+        requested_before: Option<i64>,
+        result: Result<HistoryPageResponse, String>,
     },
     DiffLoaded {
         thread_id: String,
@@ -297,6 +298,8 @@ pub struct TavcodeApp {
     // Events & cached timeline blocks
     pub events_by_thread: HashMap<String, Arc<Vec<ThreadEvent>>>,
     blocks_cache: HashMap<String, Arc<messages::TimelineContent>>,
+    history_before: HashMap<String, i64>,
+    loading_history: HashMap<String, Option<i64>>,
     pub expanded_work_ids: HashSet<String>,
     pub timeline_state: messages::TimelineState,
     pub drawer_state: drawer::DrawerState,
@@ -691,6 +694,8 @@ impl TavcodeApp {
             processes: Vec::new(),
             events_by_thread: HashMap::new(),
             blocks_cache: HashMap::new(),
+            history_before: HashMap::new(),
+            loading_history: HashMap::new(),
             expanded_work_ids: HashSet::new(),
             timeline_state: messages::TimelineState::default(),
             drawer_state: drawer::DrawerState::default(),
@@ -1318,9 +1323,27 @@ impl TavcodeApp {
                 }
                 WsEvent::Message(msg) => self.handle_ws_message(msg),
             },
-            UiSignal::HistoryLoaded { thread_id, events } => {
-                let last_seq = events.iter().map(|e| e.seq).max().unwrap_or(0);
+            UiSignal::HistoryLoaded { thread_id, requested_before, result } => {
+                // A resync or thread deletion supersedes an outstanding older page.
+                if self.loading_history.get(&thread_id) != Some(&requested_before) { return; }
+                self.loading_history.remove(&thread_id);
+                let page = match result {
+                    Ok(page) => page,
+                    Err(error) => {
+                        self.toast(format!("載入對話失敗：{error}"), true);
+                        return;
+                    }
+                };
+                let last_seq = page.events.iter().map(|e| e.seq).max().unwrap_or(0);
                 self.blocks_cache.remove(&thread_id);
+                self.history_before.insert(thread_id.clone(), page.before);
+                if requested_before.is_some() {
+                    if let Some(existing) = self.events_by_thread.get_mut(&thread_id) {
+                        crate::timeline::prepend_history(Arc::make_mut(existing), page.events);
+                    }
+                    return;
+                }
+                let events = page.commands.into_iter().chain(page.events).collect();
                 self.events_by_thread.insert(thread_id.clone(), Arc::new(replay_thread_events(events)));
                 self.timeline_state.set_following(&thread_id, true);
                 let env_id = self
@@ -1702,6 +1725,8 @@ impl TavcodeApp {
             WsServerMessage::ThreadDeleted { thread_id } => {
                 self.threads.retain(|t| t.id != thread_id);
                 self.events_by_thread.remove(&thread_id);
+                self.history_before.remove(&thread_id);
+                self.loading_history.remove(&thread_id);
                 self.blocks_cache.remove(&thread_id);
                 self.drawer_state.forget(&thread_id);
                 self.composer_inputs.remove(&thread_id);
@@ -2057,6 +2082,8 @@ impl TavcodeApp {
     fn remove_thread_local(&mut self, thread_id: &str, cx: &mut Context<Self>) {
         self.threads.retain(|t| t.id != thread_id);
         self.events_by_thread.remove(thread_id);
+        self.history_before.remove(thread_id);
+        self.loading_history.remove(thread_id);
         self.blocks_cache.remove(thread_id);
         self.composer_inputs.remove(thread_id);
         self.pending_attachments_by_key.remove(thread_id);
@@ -2111,11 +2138,12 @@ impl TavcodeApp {
             self.toast(e.to_string(), true);
         }
     }
-    pub(crate) fn fetch_thread_history_public(&self, thread_id: String) {
-        self.fetch_thread_history(thread_id);
+    fn fetch_thread_history(&mut self, thread_id: String) {
+        self.request_history(thread_id, None);
     }
 
-    fn fetch_thread_history(&self, thread_id: String) {
+    fn request_history(&mut self, thread_id: String, before: Option<i64>) {
+        if self.loading_history.get(&thread_id) == Some(&before) { return; }
         let api = self.api.clone();
         let ui_tx = self.ui_tx.clone();
         let base = match self
@@ -2132,17 +2160,19 @@ impl TavcodeApp {
                 });
                 return;
             }
-            None => None,
+            None => return,
         };
+        self.loading_history.insert(thread_id.clone(), before);
         self.rt.spawn(async move {
-            let events = match api.history_page(&thread_id, None, base.as_deref()).await {
-                Ok(page) => page.commands.into_iter().chain(page.events).collect(),
-                Err(_) => api
-                    .get_thread_events(&thread_id, None, base.as_deref())
-                    .await
-                    .unwrap_or_default(),
-            };
-            let _ = ui_tx.send(UiSignal::HistoryLoaded { thread_id, events });
+            let result = match api.history_page(&thread_id, before, base.as_deref()).await {
+                Ok(page) => Ok(page),
+                Err(_) if before.is_none() => api.get_thread_events(&thread_id, None, base.as_deref())
+                    .await.map(|events| HistoryPageResponse {
+                        events, commands: None, turns: Vec::new(), before: 0,
+                    }),
+                Err(error) => Err(error),
+            }.map_err(|e| e.to_string());
+            let _ = ui_tx.send(UiSignal::HistoryLoaded { thread_id, requested_before: before, result });
         });
     }
 

@@ -1504,6 +1504,24 @@ fn render_timeline_inner(
     // Top stream padding (16px)
     rows.push(div().h(px(16.0)).w_full().flex_none().into_any_element());
 
+    if let Some(&before) = app.history_before.get(&tid).filter(|&&seq| seq > 0) {
+        let loading = app.loading_history.contains_key(&tid);
+        let target = tid.clone();
+        let target_scope = scope.clone();
+        rows.push(div().w_full().flex().justify_center().flex_none().pb(px(8.0))
+            .child(div().id(SharedString::from(format!("older-history-{scope}")))
+                .px(px(12.0)).py(px(6.0)).rounded_full()
+                .text_size(px(13.0)).text_color(t.text_muted)
+                .when(!loading, |el| el.cursor_pointer().hover(|s| s.bg(t.muted))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.timeline_state.cancel_follow_and_glide(&target_scope);
+                        this.request_history(target.clone(), Some(before));
+                        cx.notify();
+                    })))
+                .child(if loading { "載入中…" } else { "載入更早的訊息" }))
+            .into_any_element());
+    }
+
     let click_cb = make_rich_click_cb(cx);
     let selection = app.timeline_state.selection.clone();
     selection.borrow_mut().focus_handle = Some(app.focus_handle.clone());

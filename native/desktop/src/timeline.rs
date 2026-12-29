@@ -209,6 +209,23 @@ pub fn replay_thread_events(raw: Vec<ThreadEvent>) -> Vec<ThreadEvent> {
     merged
 }
 
+/// Pages end at complete turn boundaries. Replay only the older page, leaving
+/// pending messages and live streams in the current page untouched.
+pub fn prepend_history(current: &mut Vec<ThreadEvent>, older: Vec<ThreadEvent>) {
+    let mut prefix = replay_thread_events(older);
+    // Initial history may include the latest command announcement outside the page.
+    // Prefer that copy, even when its original page is loaded later.
+    if current.iter().any(is_command_menu) {
+        prefix.retain(|event| !is_command_menu(event));
+    }
+    prefix.append(current);
+    *current = prefix;
+}
+
+fn is_command_menu(event: &ThreadEvent) -> bool {
+    event.kind == "status_change" && event.payload.get("status").and_then(Value::as_str) == Some("commands")
+}
+
 /// Merge an incoming streaming or persisted `ThreadEvent` into an existing event list.
 /// Faithfully mirrors `apps/web/src/lib/mergeEvent.ts`.
 pub fn merge_thread_event(events: &mut Vec<ThreadEvent>, incoming: ThreadEvent) {
@@ -1570,6 +1587,18 @@ mod tests {
         assert_eq!(cjk_hits.len(), 2);
         assert_eq!(&cjk[cjk_hits[0].clone()], "測試");
         assert_eq!(&cjk[cjk_hits[1].clone()], "測試");
+    }
+
+    #[test]
+    fn prepending_history_keeps_a_single_menu_and_live_queue() {
+        let menu = ev("menu", "status_change", json!({"status":"commands"}));
+        let mut current = vec![menu.clone(), ev("live","assistant_delta",json!({"text":"now"})),
+            ev("waiting","user_message", json!({"pending":true}))];
+        prepend_history(&mut current, vec![ev("old","user_message",json!({})), menu,
+            ev("a","assistant_message",json!({"content":"earlier"}))]);
+        assert_eq!(current.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["old","a","menu","live","waiting"]);
+        assert_eq!(current.last().unwrap().payload["pending"], true);
     }
 
     #[test]

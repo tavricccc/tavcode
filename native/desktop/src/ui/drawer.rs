@@ -283,7 +283,7 @@ impl TavcodeApp {
             title,
         });
         if !self.events_by_thread.contains_key(&child_id) {
-            self.fetch_thread_history_public(child_id);
+            self.fetch_thread_history(child_id);
         }
         cx.notify();
     }
