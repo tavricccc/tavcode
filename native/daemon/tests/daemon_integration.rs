@@ -1284,3 +1284,384 @@ fn test_search_index_coherence_and_oversized_fallback() {
     assert_eq!(over_hits[0].thread_id, t3.id);
     assert!(over_hits[0].snippet.contains("OversizeNeedle_79"));
 }
+
+#[tokio::test]
+async fn test_mcp_compaction_pagination_and_utf8_sizes() {
+    let dir = TempDir::new().unwrap();
+    let repo_dir = TempDir::new().unwrap();
+
+    // Initialize isolated git repo with 25 dirty files (identical fixture to TS test)
+    let run_git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo_dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?} failed");
+    };
+    run_git(&["init", "-q"]);
+    run_git(&["config", "user.email", "test@example.com"]);
+    run_git(&["config", "user.name", "Test User"]);
+    std::fs::write(repo_dir.path().join("README.md"), "# Fixture\n").unwrap();
+    run_git(&["add", "README.md"]);
+    run_git(&["commit", "-q", "-m", "init"]);
+    for i in 0..25 {
+        std::fs::write(
+            repo_dir
+                .path()
+                .join(format!("changed_module_file_{i:02}.ts")),
+            format!("export const value{i} = {i};\n"),
+        )
+        .unwrap();
+    }
+
+    let daemon = start_daemon(isolated_options(&dir)).await.unwrap();
+    let client = reqwest::Client::new();
+
+    // Seed cached usage snapshot
+    daemon.state.store.upsert_usage_snapshot(&tavcode_daemon::types::ProviderUsageSnapshot {
+        environment_id: daemon.state.store.get_environment_id(),
+        environment_name: "local".to_string(),
+        provider_instance_id: "inst_claude_shared".to_string(),
+        provider_instance_name: "claude".to_string(),
+        driver: DriverKind::Claude,
+        display_name: "Claude".to_string(),
+        badge: "CL".to_string(),
+        available: true,
+        reason: None,
+        message: None,
+        windows: vec![tavcode_daemon::types::UsageWindow {
+            id: "win_5h".to_string(),
+            kind: "session".to_string(),
+            label: "5h".to_string(),
+            used_percent: 22.0,
+            resets_at: Some("2026-12-29T12:00:00Z".to_string()),
+        }],
+        checked_at: "2026-12-29T09:00:00Z".to_string(),
+    });
+
+    let thread = daemon.state.store.create_thread(CreateThreadRecordInput {
+        id: None,
+        environment_id: daemon.state.store.get_environment_id(),
+        environment_name: "local".to_string(),
+        project_id: None,
+        project_name: None,
+        project_monogram: None,
+        parent_thread_id: None,
+        title: "Heavy MCP Fixture".to_string(),
+        cwd: repo_dir.path().to_string_lossy().into_owned(),
+        worktree_path: None,
+        branch: None,
+        base_commit: None,
+        provider_instance_id: "inst_claude_shared".to_string(),
+        provider_instance_name: "claude".to_string(),
+        provider_driver: DriverKind::Claude,
+        provider_badge: "CL".to_string(),
+        model: "default".to_string(),
+        thinking_level: ThinkingLevel::Medium,
+        runtime_mode: RuntimeMode::Auto,
+        acp_session_id: None,
+        status: Some(ThreadStatus::Idle),
+    });
+    let tid = thread.id.clone();
+    let mcp_token = daemon.state.sessions.issue_mcp_token(&tid);
+
+    // 1. status_change.commands (~4KB noise)
+    let commands: Vec<Value> = (0..40)
+        .map(|i| {
+            json!({
+                "name": format!("cmd_{i}"),
+                "description": format!("Slash command description number {i} with extra metadata text"),
+            })
+        })
+        .collect();
+    daemon.state.store.append_event(
+        &tid,
+        "status_change",
+        json!({ "status": "commands", "commands": commands }),
+        None,
+    );
+
+    // 2. Unicode user message
+    let unicode_chunk = "測試中文與表情符號🚀🎉🔥";
+    let user_ev = daemon.state.store.append_event(
+        &tid,
+        "user_message",
+        json!({ "content": unicode_chunk.repeat(200) }),
+        None,
+    );
+
+    // 3. Giant 72KB write_file tool_call
+    let big_file_content = "const line = 'payload_data_0123456789';\n".repeat(600);
+    let write_tool_ev = daemon.state.store.append_event(
+        &tid,
+        "tool_call",
+        json!({
+            "toolCallId": "tc_write_huge",
+            "name": "write_file",
+            "title": "Write src/generated/big.ts",
+            "status": "completed",
+            "locations": [{ "path": "src/generated/big.ts" }],
+            "args": { "path": "src/generated/big.ts", "content": big_file_content },
+            "rawInput": { "path": "src/generated/big.ts", "content": big_file_content },
+            "content": big_file_content,
+        }),
+        None,
+    );
+
+    // 4. 15 consecutive tool_call events
+    for i in 0..15 {
+        daemon.state.store.append_event(
+            &tid,
+            "tool_call",
+            json!({
+                "toolCallId": format!("tc_mid_{i}"),
+                "name": "read_file",
+                "title": format!("Read file {i}"),
+                "status": "completed",
+                "rawOutput": "x".repeat(2000),
+            }),
+            None,
+        );
+    }
+
+    // 5. Thinking + 3 assistant messages
+    daemon.state.store.append_event(
+        &tid,
+        "thinking_delta",
+        json!({ "text": "思考過程🧠".repeat(200) }),
+        None,
+    );
+    let msg1 = daemon.state.store.append_event(
+        &tid,
+        "assistant_message",
+        json!({ "content": format!("階段一完成：{}", unicode_chunk.repeat(120)) }),
+        None,
+    );
+    let msg2 = daemon.state.store.append_event(
+        &tid,
+        "assistant_message",
+        json!({ "content": format!("階段二完成：{}", unicode_chunk.repeat(120)) }),
+        None,
+    );
+    let final_report = format!("最終報告：{}", unicode_chunk.repeat(180));
+    let msg3 = daemon.state.store.append_event(
+        &tid,
+        "assistant_message",
+        json!({ "content": final_report }),
+        None,
+    );
+
+    // 6. Trailing tool_call only
+    let trailing_tool = daemon.state.store.append_event(
+        &tid,
+        "tool_call",
+        json!({
+            "toolCallId": "tc_tail",
+            "name": "run_command",
+            "title": "Final cleanup",
+            "status": "completed",
+            "output": "done",
+        }),
+        None,
+    );
+
+    let call_tool = |name: &'static str, arguments: Value| {
+        let client = client.clone();
+        let url = format!("{}/mcp", daemon.url);
+        let token = mcp_token.clone();
+        async move {
+            let res: Value = client
+                .post(url)
+                .bearer_auth(token)
+                .json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": { "name": name, "arguments": arguments }
+                }))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let text = res["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let parsed: Value = serde_json::from_str(&text).unwrap();
+            (text, parsed)
+        }
+    };
+
+    // A. Compact wire JSON & mode=status
+    let (status_text, status_val) = call_tool(
+        "thread_read",
+        json!({ "threadId": tid, "mode": "status" }),
+    )
+    .await;
+    assert!(!status_text.contains("\n  "), "wire JSON must be compact");
+    assert_eq!(status_val["mode"], "status");
+    assert_eq!(status_val["lastSeq"], trailing_tool.seq);
+    assert_eq!(status_val["toolCalls"], 17);
+    assert_eq!(status_val["lastMessage"]["seq"], msg3.seq);
+    assert_eq!(status_val["lastMessage"]["truncated"], true);
+    assert!(status_val["lastMessage"]["content"]
+        .as_str()
+        .unwrap()
+        .ends_with('…'));
+    assert!(status_text.len() < 2000);
+
+    // B. Overview omits git changedFiles by default; includeDiff=true returns them
+    let (ov_compact_text, ov_compact) = call_tool(
+        "thread_read",
+        json!({ "threadId": tid, "mode": "overview" }),
+    )
+    .await;
+    assert!(ov_compact["diffSummary"].get("changedFiles").is_none());
+    let (ov_diff_text, ov_diff) = call_tool(
+        "thread_read",
+        json!({ "threadId": tid, "mode": "overview", "includeDiff": true }),
+    )
+    .await;
+    assert!(ov_diff["diffSummary"]["changedFiles"].as_array().unwrap().len() >= 25);
+    assert!(ov_compact_text.len() < ov_diff_text.len());
+
+    // C. Range pagination under tight maxBytes spans 15 tools with zero skips/duplicates
+    let mut seen_seqs: Vec<i64> = Vec::new();
+    let mut cursor: i64 = 0;
+    for _ in 0..20 {
+        let (_text, page) = call_tool(
+            "thread_read",
+            json!({ "threadId": tid, "mode": "range", "afterSeq": cursor, "limit": 10, "maxBytes": 2200 }),
+        )
+        .await;
+        for ev in page["events"].as_array().unwrap() {
+            let seq = ev["seq"].as_i64().unwrap();
+            assert!(seq > cursor);
+            assert_ne!(ev["kind"], "status_change");
+            assert_ne!(ev["kind"], "tool_call");
+            seen_seqs.push(seq);
+        }
+        cursor = page["nextSeq"].as_i64().unwrap();
+        if !page["hasMore"].as_bool().unwrap() {
+            break;
+        }
+    }
+    assert_eq!(seen_seqs, vec![user_ev.seq, msg1.seq, msg2.seq, msg3.seq]);
+    assert_eq!(cursor, trailing_tool.seq);
+
+    // Filtered empty page after last text message
+    let (_empty_text, empty_page) = call_tool(
+        "thread_read",
+        json!({ "threadId": tid, "mode": "range", "afterSeq": msg3.seq, "includeTools": false }),
+    )
+    .await;
+    assert!(empty_page["events"].as_array().unwrap().is_empty());
+    assert_eq!(empty_page["hasMore"], false);
+    assert_eq!(empty_page["nextSeq"], trailing_tool.seq);
+
+    // D. Range includeTools compact vs full raw 72KB write_file
+    let (range_tools_text, range_tools) = call_tool(
+        "thread_read",
+        json!({ "threadId": tid, "mode": "range", "afterSeq": 0, "limit": 12, "includeTools": true }),
+    )
+    .await;
+    let write_compact = range_tools["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["seq"] == write_tool_ev.seq)
+        .unwrap();
+    assert_eq!(write_compact["payload"]["name"], "write_file");
+    assert_eq!(write_compact["payload"]["status"], "completed");
+    assert_eq!(write_compact["payload"]["toolCallId"], "tc_write_huge");
+    assert!(write_compact["payload"].get("args").is_none());
+    assert!(write_compact["payload"].get("rawInput").is_none());
+    assert!(write_compact["payload"].get("content").is_none());
+    assert_eq!(write_compact["truncated"], true);
+
+    let (range_full_text, range_full) = call_tool(
+        "thread_read",
+        json!({
+            "threadId": tid,
+            "mode": "range",
+            "afterSeq": write_tool_ev.seq - 1,
+            "limit": 1,
+            "includeTools": true,
+            "full": true
+        }),
+    )
+    .await;
+    assert_eq!(range_full["events"].as_array().unwrap().len(), 1);
+    assert_eq!(range_full["events"][0]["seq"], write_tool_ev.seq);
+    assert_eq!(range_full["events"][0]["payload"]["content"], big_file_content);
+    assert!(range_tools_text.len() < 7500);
+    assert!(range_full_text.len() > 70_000);
+
+    // E. delegate_status preserves full final report, compacts tools, avoids duplication
+    let (del_default_text, del_default) =
+        call_tool("delegate_status", json!({ "threadId": tid })).await;
+    assert_eq!(del_default["lastMessage"], final_report);
+    assert_eq!(del_default["lastSeq"], trailing_tool.seq);
+    assert_eq!(del_default["toolCalls"], 17);
+
+    let (del_tools_text, del_tools) = call_tool(
+        "delegate_status",
+        json!({ "threadId": tid, "includeTools": true }),
+    )
+    .await;
+    let dup_last = del_tools["process"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["seq"] == msg3.seq)
+        .unwrap();
+    assert_eq!(dup_last["payload"]["sameAsLastMessage"], true);
+    assert!(del_tools_text.len() < 20_000);
+
+    // F. tool_search broad vs exact
+    let (broad_text, broad) = call_tool("tool_search", json!({ "query": "thread" })).await;
+    assert!(broad["tools"].as_array().unwrap().len() >= 5);
+    assert!(broad["tools"][0].get("inputSchema").is_none());
+    assert!(broad.get("hint").and_then(|v| v.as_str()).is_some());
+
+    let (exact_text, exact) = call_tool("tool_search", json!({ "query": "thread_read" })).await;
+    assert_eq!(exact["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(exact["tools"][0]["name"], "thread_read");
+    assert!(exact["tools"][0]["inputSchema"]["properties"]["full"].is_object());
+    assert!(exact["tools"][0]["inputSchema"]["properties"]["includeDiff"].is_object());
+
+    // G. list_instances compact yet preserves models & usage
+    let (inst_text, inst_val) = call_tool("list_instances", json!({})).await;
+    let claude = inst_val["instances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == "inst_claude_shared")
+        .unwrap();
+    assert!(claude.get("badge").is_none());
+    assert!(claude.get("configMode").is_none());
+    assert_eq!(claude["usage"]["available"], true);
+    assert!(claude["usage"].get("providerInstanceId").is_none());
+    assert_eq!(claude["usage"]["windows"][0]["usedPercent"], 22.0);
+
+    println!(
+        "{}",
+        json!({
+            "rustFixtureUtf8Bytes": {
+                "threadReadStatus": status_text.len(),
+                "threadReadOverviewCompact": ov_compact_text.len(),
+                "threadReadOverviewWithDiff": ov_diff_text.len(),
+                "threadReadRangeToolsCompact12": range_tools_text.len(),
+                "threadReadRangeWriteFull1": range_full_text.len(),
+                "delegateStatusDefault": del_default_text.len(),
+                "delegateStatusIncludeTools": del_tools_text.len(),
+                "toolSearchBroadThread": broad_text.len(),
+                "toolSearchExactThreadRead": exact_text.len(),
+                "listInstances": inst_text.len(),
+            }
+        })
+    );
+}
