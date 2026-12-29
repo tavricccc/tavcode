@@ -1,3 +1,4 @@
+import { Source } from "./Source";
 import { ZoomImage, type ImageControls } from "./ZoomImage";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -77,23 +78,6 @@ function Pdf({ blob, hint }: { blob: Blob; hint: string }) {
     {page} / {doc.numPages}
     <button title="下一頁" disabled={page >= doc.numPages} onClick={() => setPage(page + 1)}><ChevronRight /></button>
   </nav><canvas ref={canvas} /></>;
-}
-
-function Source({ text, line, endLine }: { text: string; line?: number; endLine?: number }) {
-  const focus = useRef<HTMLElement>(null);
-  useEffect(() => {
-    const target = focus.current;
-    const panel = target?.closest("article");
-    if (target && panel) panel.scrollTop += target.getBoundingClientRect().top -
-      panel.getBoundingClientRect().top - panel.clientHeight / 3;
-  }, [line, endLine, text]);
-  if (!line) return <pre>{text}</pre>;
-  const lines = text.split(/\r?\n/);
-  if (line > lines.length) return <><p>預覽範圍內沒有第 {line} 行</p><pre>{text}</pre></>;
-  const last = Math.max(line, endLine || line);
-  return <pre>{line > 1 && lines.slice(0, line - 1).join("\n") + "\n"}
-    <mark ref={focus}>{lines.slice(line - 1, last).join("\n") || " "}</mark>
-    {last < lines.length && "\n" + lines.slice(last).join("\n")}</pre>;
 }
 
 function staticHtml(text: string) {
@@ -440,6 +424,7 @@ export function FilePreview({
         </div>
       </header>
       <article
+        key={url || displayPath}
         className={isImage ? "is-image" : isDirectory ? "is-folder" : undefined}
         onTouchStart={e => {
           const point = e.touches[0];
