@@ -106,6 +106,7 @@ export function ProvidersSection({ navigation }: { navigation: SettingsNavigatio
     <ProviderDevice
       key={selectedEnvId}
       navigation={navigation}
+      environmentId={selectedEnvId}
       targetBaseUrl={url}
       localInstances={localInstances}
       localRuntimes={localRuntimes}
@@ -116,8 +117,9 @@ export function ProvidersSection({ navigation }: { navigation: SettingsNavigatio
   );
 }
 
-function ProviderDevice({ navigation, targetBaseUrl, localInstances, localRuntimes, devicePicker }: {
+function ProviderDevice({ navigation, environmentId, targetBaseUrl, localInstances, localRuntimes, devicePicker }: {
   navigation: SettingsNavigation;
+  environmentId: string;
   targetBaseUrl?: string;
   localInstances: ProviderInstance[];
   localRuntimes: AcpRuntimeInfo[];
@@ -481,7 +483,7 @@ function ProviderDevice({ navigation, targetBaseUrl, localInstances, localRuntim
           <div className="provider-list">
             {instances.map((inst) => (
               <button key={inst.id} data-entry={inst.id} onClick={() => openAccount(inst)}>
-                <ProviderBadgeIcon driver={inst.driver} badge={inst.badge} size={19} />
+                <ProviderBadgeIcon driver={inst.driver} badge={inst.badge} environmentId={environmentId} size={19} />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate font-medium">{inst.displayName}</span>
                   <small>{inst.accountEmail || inst.planLabel || inst.name}</small>
