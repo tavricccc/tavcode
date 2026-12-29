@@ -24,10 +24,6 @@
   --cap: 0px;
   --side: clamp(238px, var(--left, 281px), min(34vw, 420px));
 }
-.desk,
-.desk * {
-  touch-action: manipulation;
-}
 .desk :is(img, svg, a) {
   -webkit-user-drag: none;
 }

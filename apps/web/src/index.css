@@ -123,6 +123,8 @@
 * {
   box-sizing: border-box;
   border-color: var(--border);
+  /* Scrolling only: no page pinch zoom or double-tap zoom, like a native app. */
+  touch-action: pan-x pan-y;
 }
 
 ::selection {
