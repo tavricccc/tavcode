@@ -558,6 +558,16 @@ impl SessionManager {
             .unwrap_or(thread);
         self.emit_thread_upsert(updated.clone());
         if let Some(ref pid) = updated.parent_thread_id {
+            // Only the owner of the turn loop announces a run. Queued messages
+            // share that run and produce a single completion notification.
+            self.emit_custom_event(pid, "subagent_spawned", json!({
+                "childThreadId": updated.id,
+                "title": updated.title,
+                "providerInstanceName": updated.provider_instance_name,
+                "providerDriver": updated.provider_driver,
+                "providerBadge": updated.provider_badge,
+                "model": updated.model,
+            }));
             self.refresh_parent_after_child_change(pid).await;
         }
 

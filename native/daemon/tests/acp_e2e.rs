@@ -290,7 +290,13 @@ async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate()
         }),
         "expected assistant_message with MCP unauth=401 and childThreadId"
     );
-    assert!(evs_mcp.iter().any(|e| e["kind"] == "subagent_completed"));
+    let lifecycle: Vec<_> = evs_mcp.iter()
+        .filter(|e| e["kind"] == "subagent_spawned" || e["kind"] == "subagent_completed")
+        .collect();
+    assert_eq!(lifecycle.len(), 2);
+    assert_eq!(lifecycle[0]["kind"], "subagent_spawned");
+    assert_eq!(lifecycle[1]["kind"], "subagent_completed");
+    assert_eq!(lifecycle[0]["payload"]["childThreadId"], lifecycle[1]["payload"]["childThreadId"]);
 
     // Verify child thread was spawned and completed, and parent counts updated
     let parent_after: Value = client
