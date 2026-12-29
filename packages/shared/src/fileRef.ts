@@ -87,7 +87,7 @@ export function parseFileRef(raw: string, label = ""): ParsedFileRef | undefined
     : "";
   const ext = /^[a-z0-9]{1,12}$/.test(rawExt) ? rawExt : "";
 
-  if (!hasSlash && !ext && !isKnownExtensionless) return;
+  if (!hasSlash && !hadTrailingSlash && !ext && !isKnownExtensionless) return;
 
   const image = Boolean(ext && IMAGE_EXT.test(ext));
   const lineNum = Number(line?.[1]) || undefined;

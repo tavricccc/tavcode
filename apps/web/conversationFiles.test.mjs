@@ -84,6 +84,10 @@ test("folders, extensionless files, Win/POSIX/relative/file URI, and CJK spaces 
   assert.equal(relFolder?.path, "apps/web/src");
   assert.equal(relFolder?.kind, "folder");
 
+  const singleRelFolder = parseFileRef("sub%20dir/");
+  assert.equal(singleRelFolder?.path, "sub dir");
+  assert.equal(singleRelFolder?.kind, "folder");
+
   // Extensionless files
   for (const name of ["Makefile", "Dockerfile", "LICENSE", "apps/daemon/Dockerfile"]) {
     const ref = parseFileRef(name);
