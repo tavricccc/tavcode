@@ -50,6 +50,14 @@ thread("thr_seedopt01", "Optimize mobile turn scrubber gestures", "tavcode-web",
 thread("thr_seeddocs1", "整理設定頁文件與螢幕截圖", "docs-site", "DS", "claude", 260000);
 thread("thr_sub41c0", "Verify edge cases on minute boundary", "acme-api", "AA", "codex", 60, { parent_thread_id: main });
 
+event(main, "status_change", {
+  status: "commands", providerInstanceId: accounts.claude[0],
+  commands: [
+    { name: "review", description: "審查變更", input: { hint: "branch" } },
+    { name: "compact", description: "摘要對話紀錄" },
+    ...Array.from({ length: 18 }, (_, i) => ({ name: "task-" + (i + 1), description: "測試長指令清單" })),
+  ],
+}, 301);
 event(main, "user_message", { content: "Update `src/rateLimit.ts` and `src/server.ts` so 429 responses align fallback retries to the next whole minute, and delegate a quick unit-test check to Codex." }, 300);
 event(main, "thinking_delta", { text: "Read the limiter first, then align the fallback." }, 295);
 event(main, "tool_call", { toolCallId: "t1", title: "Read", kind: "read", status: "completed", rawInput: { path: "src/rateLimit.ts" } }, 290);

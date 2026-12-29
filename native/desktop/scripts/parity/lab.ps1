@@ -12,6 +12,7 @@ Everything lives in -Root; the installed app, its daemon and real data are never
 #>
 param(
     [Parameter(Mandatory)][ValidateSet("start", "native", "shot", "click", "wheel", "js", "stop", "state", "size")][string]$Action,
+    [switch]$NativeOnly,
     [string]$Root = (Join-Path $env:TEMP "tavcode-parity\lab"),
     [string]$NativeExe = "", [string]$ElectronExe = "", [string]$Name = "shot", [string]$App = "native",
     [double]$X, [double]$Y, [int]$Notches = -3, [int]$Count = 1, [string]$Code = "",
@@ -29,7 +30,7 @@ function Find-Built([string[]]$Paths) {
     throw "Build $($Paths -join ' or ') first"
 }
 if (-not $NativeExe) { $NativeExe = Find-Built "native\desktop\target\lab\tavcode.exe", "native\desktop\target\release\tavcode.exe" }
-if (-not $ElectronExe) { $ElectronExe = Find-Built "release\win-unpacked\tavcode.exe" }
+if (-not $NativeOnly -and $Action -eq "start" -and -not $ElectronExe) { $ElectronExe = Find-Built "release\win-unpacked\tavcode.exe" }
 # "start" clears data folders, so -Root may only be a plain folder below %TEMP%\tavcode-parity.
 $Allowed = [IO.Path]::GetFullPath((Join-Path $env:TEMP "tavcode-parity")).TrimEnd("\") + "\"
 $Root = [IO.Path]::GetFullPath($Root).TrimEnd("\")
@@ -118,10 +119,13 @@ if ($Action -eq "start") {
     & node --no-warnings (Join-Path $PSScriptRoot "seed.mjs") (Join-Path $Root "data") (Join-Path $Root "workspace") $(if ($Dark) { "dark" } else { "light" })
     if ($LASTEXITCODE) { throw "Seeding failed" }
     $p = & $start; $S.daemon = $p.Id; $S.daemonPath = $daemon
-    $p = Start-Isolated $ElectronExe @("--user-data-dir=$(Join-Path $Root 'electron-data')", "--remote-debugging-port=$($S.debug)", "--disable-backgrounding-occluded-windows", "--disable-features=CalculateNativeWinOcclusion") @{ TAVCODE_DAEMON_URL = $S.url }
-    $S.electron = $p.Id; $S.electronPath = $ElectronExe
+    if (-not $NativeOnly) {
+        $p = Start-Isolated $ElectronExe @("--user-data-dir=$(Join-Path $Root 'electron-data')", "--remote-debugging-port=$($S.debug)", "--disable-backgrounding-occluded-windows", "--disable-features=CalculateNativeWinOcclusion") @{ TAVCODE_DAEMON_URL = $S.url }
+        $S.electron = $p.Id; $S.electronPath = $ElectronExe
+        $S | ConvertTo-Json | Set-Content $StateFile
+        Set-Size (Get-Window $p.Id)
+    }
     $S | ConvertTo-Json | Set-Content $StateFile
-    Set-Size (Get-Window $p.Id)
     Start-Native $S
     $S | ConvertTo-Json | Set-Content $StateFile
     "daemon $($S.url), electron $($S.electron), native $($S.native)"
@@ -134,10 +138,10 @@ switch ($Action) {
         foreach ($k in "native", "electron", "daemon") { if ($S[$k]) { Stop-Owned $S[$k] $S["${k}Path"] } }
         Remove-Item $StateFile
     }
-    "shot" { foreach ($k in "electron", "native") { if ($App -eq "native" -and $PSBoundParameters.ContainsKey("App") -and $k -ne "native") { continue }; [ParityWindow]::Save((Get-Window $S[$k]), (Join-Path $Shots "$Name-$k.png")) }; $Shots }
+    "shot" { foreach ($k in "electron", "native") { if (-not $S[$k]) { continue }; if ($App -eq "native" -and $PSBoundParameters.ContainsKey("App") -and $k -ne "native") { continue }; [ParityWindow]::Save((Get-Window $S[$k]), (Join-Path $Shots "$Name-$k.png")) }; $Shots }
     "click" { [ParityWindow]::Click((Get-Window $S[$App]), $X, $Y, $Hover, $Count) }
     "wheel" { [ParityWindow]::Wheel((Get-Window $S[$App]), $X, $Y, $Notches) }
-    "size" { foreach ($k in "electron", "native") { Set-Size (Get-Window $S[$k]) } }
-    "state" { foreach ($k in "electron", "native") { $h = Get-Window $S[$k]; "$k bounds=$([ParityWindow]::Bounds($h) -join ',') dpi=$([ParityWindow]::GetDpiForWindow($h)) max=$([ParityWindow]::IsZoomed($h)) min=$([ParityWindow]::IsIconic($h))" } }
+    "size" { foreach ($k in "electron", "native") { if (-not $S[$k]) { continue }; Set-Size (Get-Window $S[$k]) } }
+    "state" { foreach ($k in "electron", "native") { if (-not $S[$k]) { continue }; $h = Get-Window $S[$k]; "$k bounds=$([ParityWindow]::Bounds($h) -join ',') dpi=$([ParityWindow]::GetDpiForWindow($h)) max=$([ParityWindow]::IsZoomed($h)) min=$([ParityWindow]::IsIconic($h))" } }
     "js" { $Code | & node (Join-Path $PSScriptRoot "page.mjs") $S.debug }
 }

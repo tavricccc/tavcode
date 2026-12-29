@@ -270,7 +270,7 @@ pub fn render_composer_zone(
         .flex_none()
         .w_full()
         .px(px(pad_x))
-        .pt(px(28.0))
+        .pt(px(4.0))
         .pb(px(20.0))
         .child(
             div()

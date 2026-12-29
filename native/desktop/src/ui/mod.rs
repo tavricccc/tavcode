@@ -23,7 +23,7 @@ use crate::system::{
 };
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::{ThemeTokens, font_sans};
-use crate::timeline::{TimelineBlock, build_timeline_blocks, merge_thread_event, replay_thread_events};
+use crate::timeline::{merge_thread_event, replay_thread_events};
 use crate::voice::{NativeVoiceRecorder, VoiceState, encode_base64};
 use crate::ws::{WsCommand, WsConnectionState, WsEvent, spawn_daemon_socket};
 use gpui::{
@@ -295,8 +295,8 @@ pub struct TavcodeApp {
     pub processes: Vec<TrackedProcess>,
 
     // Events & cached timeline blocks
-    pub events_by_thread: HashMap<String, Vec<ThreadEvent>>,
-    pub blocks_cache: HashMap<String, Vec<TimelineBlock>>,
+    pub events_by_thread: HashMap<String, Arc<Vec<ThreadEvent>>>,
+    blocks_cache: HashMap<String, Arc<messages::TimelineContent>>,
     pub expanded_work_ids: HashSet<String>,
     pub timeline_state: messages::TimelineState,
     pub drawer_state: drawer::DrawerState,
@@ -1319,24 +1319,9 @@ impl TavcodeApp {
                 WsEvent::Message(msg) => self.handle_ws_message(msg),
             },
             UiSignal::HistoryLoaded { thread_id, events } => {
-                let running = self
-                    .threads
-                    .iter()
-                    .find(|t| t.id == thread_id)
-                    .map(|t| {
-                        matches!(
-                            t.status,
-                            ThreadStatus::Running
-                                | ThreadStatus::WaitingSubagent
-                                | ThreadStatus::NeedsApproval
-                        )
-                    })
-                    .unwrap_or(false);
                 let last_seq = events.iter().map(|e| e.seq).max().unwrap_or(0);
-                let events = replay_thread_events(events);
-                let blocks = build_timeline_blocks(&events, running);
-                self.events_by_thread.insert(thread_id.clone(), events);
-                self.blocks_cache.insert(thread_id.clone(), blocks);
+                self.blocks_cache.remove(&thread_id);
+                self.events_by_thread.insert(thread_id.clone(), Arc::new(replay_thread_events(events)));
                 self.timeline_state.set_following(&thread_id, true);
                 let env_id = self
                     .threads
@@ -1712,13 +1697,7 @@ impl TavcodeApp {
     fn handle_ws_message(&mut self, msg: WsServerMessage) {
         match msg {
             WsServerMessage::ThreadUpsert { thread } => {
-                let tid = thread.id.clone();
-                let running = thread.status == ThreadStatus::Running;
                 self.upsert_thread(thread);
-                if let Some(events) = self.events_by_thread.get(&tid) {
-                    let blocks = build_timeline_blocks(events, running);
-                    self.blocks_cache.insert(tid, blocks);
-                }
             }
             WsServerMessage::ThreadDeleted { thread_id } => {
                 self.threads.retain(|t| t.id != thread_id);
@@ -1735,24 +1714,9 @@ impl TavcodeApp {
                 }
             }
             WsServerMessage::ThreadEvent { event } => {
-                let tid = event.thread_id.clone();
-                let running = self
-                    .threads
-                    .iter()
-                    .find(|t| t.id == tid)
-                    .map(|t| {
-                        matches!(
-                            t.status,
-                            ThreadStatus::Running
-                                | ThreadStatus::WaitingSubagent
-                                | ThreadStatus::NeedsApproval
-                        )
-                    })
-                    .unwrap_or(false);
-                let entry = self.events_by_thread.entry(tid.clone()).or_default();
-                merge_thread_event(entry, event);
-                let blocks = build_timeline_blocks(entry, running);
-                self.blocks_cache.insert(tid, blocks);
+                self.blocks_cache.remove(&event.thread_id);
+                let entry = self.events_by_thread.entry(event.thread_id.clone()).or_default();
+                merge_thread_event(Arc::make_mut(entry), event);
             }
             WsServerMessage::ThreadResync { thread_id } => {
                 self.fetch_thread_history(thread_id);

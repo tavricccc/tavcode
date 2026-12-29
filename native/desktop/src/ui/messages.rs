@@ -12,7 +12,7 @@ use crate::protocol::{
 use crate::system::open_web_url;
 use crate::theme::{FONT_MONO, FONT_SANS, ThemeTokens};
 use crate::timeline::{
-    TimelineBlock, ToolCategory, TurnImage, WorkItem, background_tasks, clean_single_line,
+    TimelineBlock, ToolCategory, TurnImage, WorkItem, background_tasks, build_timeline_blocks, clean_single_line,
     event_text, extract_tool_meta, find_text_matches, format_clock_time, format_elapsed_ms,
     join_selected_segments, summarize_work_group, turn_images,
 };
@@ -1292,6 +1292,13 @@ pub(crate) fn render_compact_timeline(
     render_timeline_inner(app, thread, true, t, cx)
 }
 
+/// Rebuild at most once per rendered frame, even during a burst of stream events.
+pub(super) struct TimelineContent {
+    running: bool,
+    blocks: Vec<TimelineBlock>,
+    galleries: HashMap<String, Vec<TurnImage>>,
+}
+
 fn render_timeline_inner(
     app: &mut TavcodeApp,
     thread: &Thread,
@@ -1366,21 +1373,26 @@ fn render_timeline_inner(
         .get(&tid)
         .cloned()
         .unwrap_or_default();
-    let blocks = app
-        .blocks_cache
-        .get(&tid)
-        .cloned()
-        .unwrap_or_default();
-
     let is_running = matches!(
         thread.status,
         ThreadStatus::Running | ThreadStatus::WaitingSubagent | ThreadStatus::NeedsApproval
     );
 
+    if app.blocks_cache.get(&tid).is_some_and(|cached| cached.running != is_running) {
+        app.blocks_cache.remove(&tid);
+    }
+    let content = app.blocks_cache.entry(tid.clone()).or_insert_with(|| Arc::new(TimelineContent {
+        running: is_running,
+        blocks: build_timeline_blocks(&events, is_running),
+        galleries: turn_images(&events),
+    })).clone();
+    let blocks = &content.blocks;
+    let galleries = &content.galleries;
+
     // Maps for resolved secret requests & latest subagent outcomes
     let mut secret_status: HashMap<String, String> = HashMap::new();
     let mut latest_subagent_outcome: HashMap<String, ThreadEvent> = HashMap::new();
-    for e in &events {
+    for e in events.iter() {
         if e.kind == "secret_resolved" {
             if let Some(rid) = e.payload.get("requestId").and_then(|v| v.as_str()) {
                 let st = e
@@ -1400,7 +1412,7 @@ fn render_timeline_inner(
     // Pending forms (unresolved form_request events)
     let mut pending_form_order: Vec<String> = Vec::new();
     let mut pending_form_map: HashMap<String, ThreadEvent> = HashMap::new();
-    for e in &events {
+    for e in events.iter() {
         if e.kind == "form_request" {
             if let Some(rid) = e.payload.get("requestId").and_then(|v| v.as_str()) {
                 if !pending_form_map.contains_key(rid) {
@@ -1419,8 +1431,6 @@ fn render_timeline_inner(
         .filter_map(|id| pending_form_map.remove(&id))
         .collect();
 
-    // Per-turn image galleries
-    let galleries = turn_images(&events);
     // Ensure any needed remote/local file gallery images & user-bubble image attachments are fetched asynchronously
     for imgs in galleries.values() {
         for gi in imgs {
@@ -1434,7 +1444,7 @@ fn render_timeline_inner(
             }
         }
     }
-    for ev in &events {
+    for ev in events.iter() {
         if ev.kind == "user_message" {
             if let Some(atts) = ev.payload.get("attachments").and_then(|v| v.as_array()) {
                 for att in atts {
@@ -1712,6 +1722,13 @@ fn render_timeline_inner(
                 }))
                 .children(rows),
         )
+        // Fade only the scroll edge. The last line stays above this overlay at rest.
+        .child(div().absolute().bottom_0().left_0().w_full().h(px(32.0))
+            .bg(gpui::linear_gradient(
+                180.0,
+                gpui::linear_color_stop(Rgba { a: 0.0, ..t.canvas }, 0.0),
+                gpui::linear_color_stop(t.canvas, 1.0),
+            )))
         // Floating Jump-to-Latest circular button (.jump-latest)
         .when(show_jump, |el| {
             el.child(
