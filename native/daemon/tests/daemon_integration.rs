@@ -657,6 +657,53 @@ async fn test_files_security_paths_and_message_refs() {
         403
     );
 
+    // 7. Block UNC network paths, Windows device names, and disk root directory
+    assert_eq!(
+        client
+            .get(format!(
+                "{}/api/threads/{}/entry?path=%5C%5Cserver%5Cshare",
+                daemon.url, thread.id
+            ))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16(),
+        403
+    );
+    assert_eq!(
+        client
+            .get(format!(
+                "{}/api/threads/{}/entry?path=CON",
+                daemon.url, thread.id
+            ))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16(),
+        403
+    );
+    let ev_root = daemon.state.store.append_event(
+        &thread.id,
+        "assistant_message",
+        json!({ "content": "Drive root `C:/` should be blocked" }),
+        None,
+    );
+    assert_eq!(
+        client
+            .get(format!(
+                "{}/api/threads/{}/messages/{}/entry?path=C%3A%2F",
+                daemon.url, thread.id, ev_root.id
+            ))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16(),
+        403
+    );
+
     daemon.close().await;
 }
 

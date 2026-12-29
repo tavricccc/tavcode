@@ -10,7 +10,7 @@ use compaction::{
     get_database_freelist_bytes, CompactionCounts, DatabaseCompactionReport,
     DB_COMPACTION_TARGET_VERSION,
 };
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use rand::RngCore;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
 use serde::de::DeserializeOwned;
@@ -18,7 +18,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 pub fn now_iso() -> String {
     Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
@@ -138,6 +138,9 @@ pub struct DaemonStore {
     writer: Mutex<Connection>,
     readers: Vec<Mutex<Connection>>,
     next_reader: AtomicUsize,
+    env_id_cache: RwLock<Option<String>>,
+    settings_gen: AtomicU64,
+    settings_cache: RwLock<Option<AppSettings>>,
 }
 
 impl DaemonStore {
@@ -168,6 +171,9 @@ impl DaemonStore {
             writer: Mutex::new(writer),
             readers,
             next_reader: AtomicUsize::new(0),
+            env_id_cache: RwLock::new(None),
+            settings_gen: AtomicU64::new(0),
+            settings_cache: RwLock::new(None),
         };
         store.ensure_defaults();
         Ok(store)
@@ -275,13 +281,29 @@ impl DaemonStore {
         ) {
             let _ = stmt.execute(params![key, json, now_iso()]);
         };
+        drop(conn);
+        match key {
+            "environmentId" => *self.env_id_cache.write() = None,
+            "appSettings" | "tunnelToken" | "voiceApiKey" => {
+                let mut guard = self.settings_cache.write();
+                self.settings_gen.fetch_add(1, Ordering::SeqCst);
+                *guard = None;
+            }
+            _ => {}
+        }
     }
 
     pub fn get_environment_id(&self) -> String {
-        self.get_kv("environmentId", "env_local".to_string())
+        if let Some(ref cached) = *self.env_id_cache.read() {
+            return cached.clone();
+        }
+        let val = self.get_kv("environmentId", "env_local".to_string());
+        *self.env_id_cache.write() = Some(val.clone());
+        val
     }
 
     pub fn get_remote_auth_token(&self) -> String {
+        // Never cache credentials to avoid stale-token races across rotations.
         self.get_kv("remoteAuthToken", String::new())
     }
 
@@ -316,6 +338,10 @@ impl DaemonStore {
     }
 
     pub fn get_app_settings(&self) -> AppSettings {
+        if let Some(ref cached) = *self.settings_cache.read() {
+            return cached.clone();
+        }
+        let gen = self.settings_gen.load(Ordering::SeqCst);
         let default_host = hostname::get()
             .ok()
             .and_then(|s| s.into_string().ok())
@@ -351,7 +377,7 @@ impl DaemonStore {
             auto_clean_merged = auto_clean_days > 0;
         }
 
-        AppSettings {
+        let res = AppSettings {
             environment_name: get_str("environmentName", &default_host),
             appearance: get_str("appearance", "light"),
             active_theme_id: get_str("activeThemeId", "default"),
@@ -380,7 +406,12 @@ impl DaemonStore {
             tunnel_hostname: get_str("tunnelHostname", ""),
             has_tunnel_token: !self.get_tunnel_token().is_empty(),
             remote_auth_enabled: get_bool("remoteAuthEnabled", true),
+        };
+        let mut guard = self.settings_cache.write();
+        if self.settings_gen.load(Ordering::SeqCst) == gen {
+            *guard = Some(res.clone());
         }
+        res
     }
 
     pub fn update_app_settings(&self, patch: &Value) -> AppSettings {

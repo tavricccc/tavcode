@@ -3,7 +3,7 @@ use crate::git::{
     get_image_mime_type, is_sensitive_relative_path, relative_slash, resolve_safe_path,
     strip_win_verbatim,
 };
-use crate::shared::mentions_file;
+use crate::shared::{mentions_file, normalize_requested_ref};
 use crate::types::{Thread, ThreadEntryItem, ThreadEntryResponse, ThreadEvent};
 use axum::http::StatusCode;
 use std::fs;
@@ -16,6 +16,65 @@ pub struct ResolvedThreadTarget {
     pub target: PathBuf,
     pub root_path: PathBuf,
     pub subpath: String,
+}
+
+fn is_windows_device_segment(seg: &str) -> bool {
+    let base = seg.split('.').next().unwrap_or(seg).to_ascii_lowercase();
+    matches!(
+        base.as_str(),
+        "con"
+            | "prn"
+            | "aux"
+            | "nul"
+            | "com1"
+            | "com2"
+            | "com3"
+            | "com4"
+            | "com5"
+            | "com6"
+            | "com7"
+            | "com8"
+            | "com9"
+            | "lpt1"
+            | "lpt2"
+            | "lpt3"
+            | "lpt4"
+            | "lpt5"
+            | "lpt6"
+            | "lpt7"
+            | "lpt8"
+            | "lpt9"
+    )
+}
+
+pub fn is_network_or_device_path(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.starts_with(r"\\") || trimmed.starts_with("//") {
+        return true;
+    }
+    trimmed
+        .replace('\\', "/")
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .any(is_windows_device_segment)
+}
+
+fn is_root_directory(p: &Path) -> bool {
+    p.parent().is_none()
+}
+
+fn is_absolute_input_path(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    Path::new(trimmed).is_absolute()
+        || trimmed.starts_with('/')
+        || trimmed.starts_with('\\')
+        || (trimmed.len() >= 3
+            && trimmed.as_bytes()[0].is_ascii_alphabetic()
+            && trimmed.as_bytes()[1] == b':'
+            && matches!(trimmed.as_bytes()[2], b'/' | b'\\'))
 }
 
 fn is_absolute_subpath(subpath: &str) -> bool {
@@ -50,55 +109,86 @@ pub fn resolve_thread_target(
     if requested.is_empty() || requested.contains('\0') || raw_subpath.contains('\0') {
         return Err((StatusCode::BAD_REQUEST, "無效的路徑格式"));
     }
+    if is_network_or_device_path(requested) || is_network_or_device_path(raw_subpath) {
+        return Err((StatusCode::FORBIDDEN, "基於安全考量，不支援網路或裝置路徑"));
+    }
+
+    let normalized_requested = normalize_requested_ref(requested);
+    if normalized_requested.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "無效的路徑格式"));
+    }
     if has_event_id {
         match event {
-            Some(ev) if mentions_file(ev, requested) => {}
+            Some(ev) if mentions_file(ev, &normalized_requested) => {}
             _ => return Err((StatusCode::FORBIDDEN, "沒有存取權限，此訊息未引用該路徑")),
         }
     }
 
     let workspace_root = PathBuf::from(thread.worktree_path.as_deref().unwrap_or(&thread.cwd));
-    let req_path = Path::new(requested);
-    let initial_anchor = if req_path.is_absolute() {
-        req_path.to_path_buf()
+    let requested_is_absolute = is_absolute_input_path(&normalized_requested);
+    let initial_anchor = if requested_is_absolute {
+        PathBuf::from(&normalized_requested)
     } else {
-        workspace_root.join(req_path)
+        workspace_root.join(&normalized_requested)
     };
 
+    // Composer uploads live outside the worktree. User text, unanchored requests, or
+    // relative paths must stay strictly inside workspaceRoot (or temp uploads for user_message).
     let anchor: PathBuf = if event.is_none()
         || event.map(|e| e.kind.as_str()) == Some("user_message")
+        || !requested_is_absolute
     {
         let uploads = std::env::temp_dir().join("tavcode-uploads");
-        let uploaded = event.is_some() && is_inside_uploads(&uploads, &initial_anchor);
+        let uploaded = event.map(|e| e.kind.as_str()) == Some("user_message")
+            && is_inside_uploads(&uploads, &initial_anchor);
         let allowed = if uploaded { &uploads } else { &workspace_root };
 
         let safe_anchor = resolve_safe_path(allowed, &initial_anchor.to_string_lossy())
             .map_err(|_| (StatusCode::FORBIDDEN, "沒有存取權限，不可存取工作區外或敏感路徑"))?;
+        if is_sensitive_relative_path(&normalized_requested)
+            || is_sensitive_relative_path(&safe_anchor.to_string_lossy())
+        {
+            return Err((StatusCode::FORBIDDEN, "基於安全考量，無法存取敏感檔案或資料夾"));
+        }
 
         let real_allowed = fs::canonicalize(allowed).map(|p| strip_win_verbatim(&p)).ok();
         let real_anchor = fs::canonicalize(&safe_anchor)
             .map(|p| strip_win_verbatim(&p))
             .ok();
         let (Some(ra), Some(rt)) = (real_allowed, real_anchor) else {
-            return if event.is_some() {
+            return if event.map(|e| e.kind.as_str()) == Some("user_message") {
                 Err((StatusCode::FORBIDDEN, "沒有存取權限或找不到路徑"))
             } else {
                 Err((StatusCode::NOT_FOUND, "找不到檔案或資料夾"))
             };
         };
+        if is_network_or_device_path(&rt.to_string_lossy())
+            || is_sensitive_relative_path(&rt.to_string_lossy())
+        {
+            return Err((StatusCode::FORBIDDEN, "基於安全考量，無法存取敏感或受限路徑"));
+        }
         resolve_safe_path(&ra, &rt.to_string_lossy())
             .map_err(|_| (StatusCode::FORBIDDEN, "沒有存取權限，禁止透過符號連結離開允許目錄"))?
     } else {
-        // Assistant message or tool output: may reference a folder/file outside workspaceRoot,
-        // still blocked if sensitive, and any drill-down subpath is strictly confined to this anchor.
-        if is_sensitive_relative_path(requested) {
+        // Assistant/tool explicitly mentioned an absolute path outside (or inside) workspace.
+        if is_root_directory(&initial_anchor) {
+            return Err((StatusCode::FORBIDDEN, "基於安全考量，不可直接存取磁碟根目錄"));
+        }
+        if is_sensitive_relative_path(&normalized_requested)
+            || is_sensitive_relative_path(&initial_anchor.to_string_lossy())
+        {
             return Err((StatusCode::FORBIDDEN, "基於安全考量，無法存取敏感檔案或資料夾"));
         }
         let real_anchor = fs::canonicalize(&initial_anchor)
             .map(|p| strip_win_verbatim(&p))
             .map_err(|_| (StatusCode::NOT_FOUND, "找不到檔案或資料夾"))?;
-        if is_sensitive_relative_path(&real_anchor.to_string_lossy()) {
-            return Err((StatusCode::FORBIDDEN, "基於安全考量，無法存取敏感檔案或資料夾"));
+        if is_root_directory(&real_anchor) {
+            return Err((StatusCode::FORBIDDEN, "基於安全考量，不可直接存取磁碟根目錄"));
+        }
+        if is_network_or_device_path(&real_anchor.to_string_lossy())
+            || is_sensitive_relative_path(&real_anchor.to_string_lossy())
+        {
+            return Err((StatusCode::FORBIDDEN, "基於安全考量，無法存取敏感或受限路徑"));
         }
         real_anchor
     };
@@ -122,14 +212,21 @@ pub fn resolve_thread_target(
 
     let candidate = resolve_safe_path(&anchor, trimmed_subpath)
         .map_err(|_| (StatusCode::FORBIDDEN, "沒有存取權限，禁止跨目錄存取或敏感路徑"))?;
+    if is_sensitive_relative_path(trimmed_subpath)
+        || is_sensitive_relative_path(&candidate.to_string_lossy())
+    {
+        return Err((StatusCode::FORBIDDEN, "基於安全考量，無法存取敏感檔案或資料夾"));
+    }
     let real_target = fs::canonicalize(&candidate)
         .map(|p| strip_win_verbatim(&p))
         .map_err(|_| (StatusCode::NOT_FOUND, "找不到檔案或資料夾"))?;
+    if is_network_or_device_path(&real_target.to_string_lossy())
+        || is_sensitive_relative_path(&real_target.to_string_lossy())
+    {
+        return Err((StatusCode::FORBIDDEN, "基於安全考量，無法存取敏感或受限路徑"));
+    }
     resolve_safe_path(&anchor, &real_target.to_string_lossy())
         .map_err(|_| (StatusCode::FORBIDDEN, "沒有存取權限，禁止透過符號連結離開允許目錄"))?;
-    if is_sensitive_relative_path(&real_target.to_string_lossy()) {
-        return Err((StatusCode::FORBIDDEN, "基於安全考量，無法存取敏感檔案或資料夾"));
-    }
 
     let rel_subpath = relative_slash(&anchor, &candidate);
     let clean_sub = if rel_subpath == "." {
@@ -179,7 +276,7 @@ pub fn inspect_thread_entry(
         let mut items: Vec<ThreadEntryItem> = Vec::new();
         for entry in rd.flatten() {
             let dname = entry.file_name().to_string_lossy().into_owned();
-            if dname == "." || dname == ".." {
+            if dname == "." || dname == ".." || is_windows_device_segment(&dname) {
                 continue;
             }
             let item_subpath = if subpath.is_empty() {
@@ -199,10 +296,12 @@ pub fn inspect_thread_entry(
                 let Ok(real) = fs::canonicalize(&full).map(|p| strip_win_verbatim(&p)) else {
                     continue;
                 };
-                if resolve_safe_path(root_path, &real.to_string_lossy()).is_err() {
+                if is_network_or_device_path(&real.to_string_lossy())
+                    || is_sensitive_relative_path(&real.to_string_lossy())
+                {
                     continue;
                 }
-                if is_sensitive_relative_path(&real.to_string_lossy()) {
+                if resolve_safe_path(root_path, &real.to_string_lossy()).is_err() {
                     continue;
                 }
                 let Ok(lmeta) = fs::metadata(&real) else { continue };
