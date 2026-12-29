@@ -6,6 +6,13 @@ import { mergeEvent } from "../lib/mergeEvent";
 import { alternative, entry, resolvePeers, selectEntry } from "../lib/connections";
 import { withoutHistoryReplay } from "../lib/historyReplay";
 import {
+  popMobileSubagent as popMobileSubagentNav,
+  pruneMobileSubagentStack,
+  pushMobileSubagent as pushMobileSubagentNav,
+  type MobileSubagentEntry,
+  type MobileSubagentListRestore,
+} from "../lib/mobileSubagentNav";
+import {
   localNotificationDeduper,
   recoverWebPushSubscription,
   resolveThreadNotification,
@@ -106,6 +113,9 @@ interface StoreState {
   surfaceExpanded: boolean;
   surfaceTabs: SurfaceTab[];
   activeSurfaceTabId: string | null;
+  previewOpenedFromSurface: boolean;
+  mobileSubagentStack: MobileSubagentEntry[];
+  pendingSubagentListScroll: MobileSubagentListRestore | null;
   autoResumeOverride: Record<string, { key: string; enabled: boolean }>;
 
   contextCardOpen: boolean;
@@ -264,6 +274,9 @@ let state: StoreState = {
   surfaceExpanded: false,
   surfaceTabs: [],
   activeSurfaceTabId: null,
+  previewOpenedFromSurface: false,
+  mobileSubagentStack: [],
+  pendingSubagentListScroll: null,
   autoResumeOverride: {},
 
   contextCardOpen: true,
@@ -342,6 +355,9 @@ function touchThreadCache(threadId: string) {
   for (const tab of state.surfaceTabs) {
     if (tab.kind === "subagent") pinned.add(tab.threadId);
   }
+  for (const entry of state.mobileSubagentStack) {
+    pinned.add(entry.threadId);
+  }
   for (const t of state.threads) {
     if (t.status === "running" || t.status === "needs_approval" || t.status === "waiting_subagent") {
       pinned.add(t.id);
@@ -415,12 +431,14 @@ function reconcileOpenThreads(threads: Thread[]) {
     threads,
     activeThreadId: state.activeThreadId && ids.has(state.activeThreadId) ? state.activeThreadId : null,
     surfaceTabs: state.surfaceTabs.filter(tab => tab.kind !== "subagent" || ids.has(tab.threadId)),
+    mobileSubagentStack: pruneMobileSubagentStack(state.mobileSubagentStack, ids),
   };
 }
 
 function watchOpenThreads(environmentId: string) {
   const open = new Set([state.activeThreadId]);
   for (const tab of state.surfaceTabs) if (tab.kind === "subagent") open.add(tab.threadId);
+  for (const entry of state.mobileSubagentStack) open.add(entry.threadId);
   for (const thread of state.threads) {
     if (open.has(thread.id) && thread.environmentId === environmentId) void appActions.loadThreadEvents(thread.id);
   }
@@ -577,6 +595,7 @@ function handleWsMessage(msg: WsServerMessage, sourceEnvId?: string) {
         surfaceTabs: state.surfaceTabs.filter(
           (tab) => !(tab.kind === "subagent" && tab.threadId === msg.threadId),
         ),
+        mobileSubagentStack: state.mobileSubagentStack.filter((entry) => entry.threadId !== msg.threadId),
       });
       break;
     case "thread_resync":
@@ -1187,6 +1206,14 @@ export const appActions = {
     const prev = state.activeThreadId;
     if (prev && prev !== threadId) {
       appActions.closeSurfaceTab("preview");
+      for (const entry of state.mobileSubagentStack) {
+        const stillInDrawer = state.surfaceTabs.some(
+          (tab) => tab.kind === "subagent" && tab.threadId === entry.threadId,
+        );
+        if (entry.threadId !== threadId && !stillInDrawer) {
+          stopWatching(entry.threadId);
+        }
+      }
       const stillOpenInDrawer = state.surfaceTabs.some(
         (tab) => tab.kind === "subagent" && tab.threadId === prev,
       );
@@ -1196,7 +1223,10 @@ export const appActions = {
     }
 
     localStorage.setItem("lastThread", threadId ?? "");
-    setState({ activeThreadId: threadId });
+    setState({
+      activeThreadId: threadId,
+      ...(prev !== threadId ? { mobileSubagentStack: [], pendingSubagentListScroll: null } : {}),
+    });
     if (threadId) {
       void appActions.loadThreadEvents(threadId);
       const t = state.threads.find((item) => item.id === threadId);
@@ -1651,9 +1681,24 @@ export const appActions = {
     const idx = list ? Math.max(0, Math.min(index ?? list.indexOf(file), list.length - 1)) : undefined;
     const current = list && idx !== undefined ? list[idx] : file;
     const tab: SurfaceTab = { id: "preview", kind: "preview", title: fileName(current), file: current, gallery: list, index: idx };
+    const openedFromSurface = state.surfaceOpen && state.activeSurfaceTabId !== "preview";
     setState({
       surfaceOpen: true, activeSurfaceTabId: tab.id,
+      previewOpenedFromSurface: openedFromSurface,
       surfaceTabs: [...state.surfaceTabs.filter(item => item.kind !== "preview"), tab],
+    });
+  },
+
+  closeMobilePreview() {
+    const nextTabs = state.surfaceTabs.filter((t) => t.id !== "preview");
+    const nextActive = state.activeSurfaceTabId === "preview"
+      ? (nextTabs[nextTabs.length - 1]?.id ?? null)
+      : state.activeSurfaceTabId;
+    setState({
+      surfaceOpen: false,
+      previewOpenedFromSurface: false,
+      surfaceTabs: nextTabs,
+      activeSurfaceTabId: nextActive,
     });
   },
 
@@ -1682,7 +1727,32 @@ export const appActions = {
     });
   },
 
-  openSubagentTab(thread: Thread) {
+  openSubagentTab(thread: Thread, options?: { fromList?: boolean; listScrollTop?: number }) {
+    const isMobile = typeof window !== "undefined" && window.innerWidth < 900;
+    if (isMobile) {
+      const next = pushMobileSubagentNav(
+        {
+          stack: state.mobileSubagentStack,
+          surfaceOpen: state.surfaceOpen,
+          activeSurfaceTabId: state.activeSurfaceTabId,
+          pendingListScroll: state.pendingSubagentListScroll,
+        },
+        {
+          threadId: thread.id,
+          fromList: options?.fromList,
+          listParentThreadId: thread.parentThreadId || state.activeThreadId || undefined,
+          listScrollTop: options?.listScrollTop,
+        },
+      );
+      setState({
+        mobileSubagentStack: next.stack,
+        surfaceOpen: next.surfaceOpen,
+        pendingSubagentListScroll: next.pendingListScroll,
+      });
+      void appActions.loadThreadEvents(thread.id);
+      return;
+    }
+
     const tabId = `sub_${thread.id}`;
     const existing = state.surfaceTabs.find((t) => t.id === tabId);
     const nextTabs = existing
@@ -1702,6 +1772,85 @@ export const appActions = {
       activeSurfaceTabId: tabId,
     });
     void appActions.loadThreadEvents(thread.id);
+  },
+
+  popMobileSubagent() {
+    const { next, popped, reopenSubagentList } = popMobileSubagentNav({
+      stack: state.mobileSubagentStack,
+      surfaceOpen: state.surfaceOpen,
+      activeSurfaceTabId: state.activeSurfaceTabId,
+      pendingListScroll: state.pendingSubagentListScroll,
+    });
+    if (!popped) return;
+    const stillOpen =
+      popped.threadId === state.activeThreadId ||
+      next.stack.some((entry) => entry.threadId === popped.threadId) ||
+      state.surfaceTabs.some((tab) => tab.kind === "subagent" && tab.threadId === popped.threadId);
+    if (!stillOpen) {
+      stopWatching(popped.threadId);
+    }
+    if (reopenSubagentList) {
+      const hasSubagentsTab = state.surfaceTabs.some((t) => t.id === "subagents");
+      const nextTabs = hasSubagentsTab
+        ? state.surfaceTabs
+        : [...state.surfaceTabs, { id: "subagents", kind: "subagents", title: "子代理" } as SurfaceTab];
+      setState({
+        mobileSubagentStack: next.stack,
+        surfaceOpen: true,
+        surfaceTabs: nextTabs,
+        activeSurfaceTabId: "subagents",
+        pendingSubagentListScroll: next.pendingListScroll,
+      });
+    } else {
+      setState({
+        mobileSubagentStack: next.stack,
+        surfaceOpen: next.surfaceOpen,
+        pendingSubagentListScroll: null,
+      });
+    }
+  },
+
+  popMobileOverlay() {
+    if (state.mobileSubagentStack.length > 0 && state.surfaceOpen) {
+      if (state.activeSurfaceTabId === "preview") {
+        appActions.closeMobilePreview();
+      } else {
+        setState({ surfaceOpen: false });
+      }
+      return;
+    }
+    if (state.mobileSubagentStack.length > 0) {
+      appActions.popMobileSubagent();
+      return;
+    }
+    if (state.surfaceOpen) {
+      if (state.activeSurfaceTabId === "preview") {
+        appActions.closeMobilePreview();
+      } else {
+        setState({ surfaceOpen: false });
+      }
+    }
+  },
+
+  clearMobileSubagents() {
+    for (const entry of state.mobileSubagentStack) {
+      const stillOpen =
+        entry.threadId === state.activeThreadId ||
+        state.surfaceTabs.some((tab) => tab.kind === "subagent" && tab.threadId === entry.threadId);
+      if (!stillOpen) {
+        stopWatching(entry.threadId);
+      }
+    }
+    if (state.mobileSubagentStack.length > 0 || state.pendingSubagentListScroll) {
+      setState({ mobileSubagentStack: [], pendingSubagentListScroll: null });
+    }
+  },
+
+  consumePendingSubagentListScroll(parentThreadId: string): number | null {
+    const pending = state.pendingSubagentListScroll;
+    if (!pending || pending.parentThreadId !== parentThreadId) return null;
+    state = { ...state, pendingSubagentListScroll: null };
+    return pending.scrollTop;
   },
 
   closeSurfaceTab(tabId: string) {

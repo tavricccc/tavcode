@@ -1947,6 +1947,14 @@ kbd {
   animation: ios-pop-out calc(0.24s * var(--motion)) var(--ios-spring) forwards;
   pointer-events: none;
 }
+.desk .mobile-chat[data-pushed="true"] {
+  transform: translate3d(-18%, 0, 0);
+  opacity: 0.72;
+  pointer-events: none;
+}
+.desk .mobile-subagent-page {
+  z-index: 30;
+}
 .sheet-handle {
   display: grid;
   place-items: center;

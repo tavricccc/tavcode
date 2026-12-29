@@ -34,7 +34,9 @@ import { Disclosure } from "./Disclosure";
 import { FolderBrowserModal } from "./FolderBrowserModal";
 import { MdSelect } from "./MdSelect";
 import { Md3eLoader } from "./Md3eLoader";
+import { ProviderBadgeIcon } from "./ProviderIcons";
 import { ProjectMark } from "./ThreadRows";
+import { ThreadState } from "./ThreadState";
 import { TimelineView } from "./TimelineView";
 const BackgroundTaskStrip: React.FC<{ thread: Thread; child?: Thread }> = (props) => {
   const { events } = useThreadEvents(props.thread.id);
@@ -155,9 +157,17 @@ export function Reply({ thread: t, compact = false }: { thread: Thread; compact?
 export function ChatPane({
   onOpenMobileSidebar,
   onBackMobile,
+  backAriaLabel,
+  threadIdOverride,
+  isSubagentPage = false,
+  active = true,
 }: {
   onOpenMobileSidebar?: () => void;
   onBackMobile?: () => void;
+  backAriaLabel?: string;
+  threadIdOverride?: string;
+  isSubagentPage?: boolean;
+  active?: boolean;
 }) {
   const {
     activeThreadId,
@@ -192,13 +202,14 @@ export function ChatPane({
     return () => observer.disconnect();
   }, []);
   const visible = room ? contextCardOpen : floating;
-  const t = threads.find((x) => x.id === activeThreadId);
+  const resolvedThreadId = threadIdOverride ?? activeThreadId;
+  const t = threads.find((x) => x.id === resolvedThreadId);
   const percent = t ? contextPercent(t.contextUsed, t.contextMax) : null;
 
   useEffect(() => {
     setFindOpen(false);
     setFindSeedQuery("");
-  }, [activeThreadId]);
+  }, [resolvedThreadId]);
 
   useEffect(() => {
     if (!t || !inThreadFindRequest || inThreadFindRequest.threadId !== t.id) return;
@@ -208,7 +219,7 @@ export function ChatPane({
   }, [inThreadFindRequest, t?.id]);
 
   useEffect(() => {
-    if (!t || settingsOpen || usageOpen) return;
+    if (!active || !t || settingsOpen || usageOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "f") {
         e.preventDefault();
@@ -218,7 +229,7 @@ export function ChatPane({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [t?.id, settingsOpen, usageOpen]);
+  }, [active, t?.id, settingsOpen, usageOpen]);
   const child =
     t &&
     threads.find(
@@ -285,7 +296,7 @@ export function ChatPane({
     >
       <header data-chat-header="" className="bar">
         {onBackMobile ? (
-          <button aria-label="返回對話清單" onClick={onBackMobile}>
+          <button aria-label={backAriaLabel ?? "返回對話清單"} onClick={onBackMobile}>
             <ArrowLeft />
           </button>
         ) : (
@@ -296,21 +307,37 @@ export function ChatPane({
           )
         )}
         {t ? (
-          <>
-            <ProjectMark thread={t} />
-            <span className="truncate project">{t.projectName || "無專案"}</span>
-            <span className="slash">/</span>
-            <button
-              className="thread-title"
-              title={"複製對話 ID · " + t.id}
-              onClick={async () => {
-                if (await copyText(t.id)) act.toast("已複製對話 ID");
-              }}
-            >
-              <span className="truncate">{t.title}</span>
-              {!isMobile && <Copy />}
-            </button>
-          </>
+          isSubagentPage ? (
+            <>
+              <ProviderBadgeIcon driver={t.providerDriver} badge={t.providerBadge} />
+              <button
+                className="thread-title"
+                title={"複製對話 ID · " + t.id}
+                onClick={async () => {
+                  if (await copyText(t.id)) act.toast("已複製對話 ID");
+                }}
+              >
+                <span className="truncate">{t.title}</span>
+              </button>
+              <ThreadState thread={t} showIdle />
+            </>
+          ) : (
+            <>
+              <ProjectMark thread={t} />
+              <span className="truncate project">{t.projectName || "無專案"}</span>
+              <span className="slash">/</span>
+              <button
+                className="thread-title"
+                title={"複製對話 ID · " + t.id}
+                onClick={async () => {
+                  if (await copyText(t.id)) act.toast("已複製對話 ID");
+                }}
+              >
+                <span className="truncate">{t.title}</span>
+                {!isMobile && <Copy />}
+              </button>
+            </>
+          )
         ) : (
           isMobile && <span>新對話</span>
         )}
@@ -363,7 +390,7 @@ export function ChatPane({
             )}
           </button>
         )}
-        {!surfaceOpen && (!isMobile || Boolean(t)) && (
+        {!isSubagentPage && !surfaceOpen && (!isMobile || Boolean(t)) && (
           <button
             aria-label={isMobile ? "開啟工作面板" : "開啟右側面板"}
             title={isMobile ? "開啟工作面板" : "開啟右側面板"}

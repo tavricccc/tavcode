@@ -19,7 +19,12 @@ import {
   Sun,
   X,
 } from "lucide-react";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import {
+  computeMobileOverlayDepth,
+  createMobileHistorySync,
+  type MobileSubagentEntry,
+} from "../lib/mobileSubagentNav";
 import { usePresence } from "../lib/usePresence";
 import { appActions as act, useAppStore } from "../store/useAppStore";
 import { BottomSheet } from "./BottomSheet";
@@ -320,7 +325,14 @@ const MobileSettingsStack: React.FC<{
 };
 
 export const MobileShell: React.FC = () => {
-  const { surfaceOpen, usageOpen, settingsOpen, settingsSection } = useAppStore();
+  const {
+    surfaceOpen,
+    activeSurfaceTabId,
+    mobileSubagentStack,
+    usageOpen,
+    settingsOpen,
+    settingsSection,
+  } = useAppStore();
   const shortcut = usePresence(settingsOpen || usageOpen, 260);
   const [shortcutPage, setShortcutPage] = useState<SettingsPageId | "usage">("usage");
   useEffect(() => {
@@ -337,25 +349,76 @@ export const MobileShell: React.FC = () => {
   }, []);
   const [settingsPage, setSettingsPage] = useState<SettingsPageId | null>(null);
   const chatPresence = usePresence(chatOpen, 260);
-  const openChat = React.useCallback(() => {
+  const subagentOpen = chatOpen && mobileSubagentStack.length > 0;
+  const subagentPresence = usePresence(subagentOpen, 260);
+  const [renderedSubagentStack, setRenderedSubagentStack] = useState<MobileSubagentEntry[]>([]);
+  useEffect(() => {
+    if (mobileSubagentStack.length > 0) {
+      setRenderedSubagentStack(mobileSubagentStack);
+    } else if (!subagentPresence.mounted) {
+      setRenderedSubagentStack([]);
+    }
+  }, [mobileSubagentStack, subagentPresence.mounted]);
+
+  const openChat = useCallback(() => {
     act.setSurfaceOpen(false);
     setChatOpen(true);
   }, []);
-  const closeChat = () => {
+  const closeChat = useCallback(() => {
     act.setSurfaceOpen(false);
+    act.clearMobileSubagents();
     setChatOpen(false);
-  };
-  const chatSwipe = useEdgeSwipeBack(chatOpen && !chatPresence.exiting && !surfaceOpen, closeChat);
+  }, []);
+  const closeSurfaceSheet = useCallback(() => {
+    if (activeSurfaceTabId === "preview") act.closeMobilePreview();
+    else act.setSurfaceOpen(false);
+  }, [activeSurfaceTabId]);
+  const handleSubagentBack = useCallback(() => {
+    act.popMobileSubagent();
+  }, []);
+
+  const chatSwipe = useEdgeSwipeBack(chatOpen && !chatPresence.exiting && !surfaceOpen && !subagentOpen, closeChat);
+  const subagentSwipe = useEdgeSwipeBack(
+    subagentOpen && !subagentPresence.exiting && !surfaceOpen,
+    handleSubagentBack,
+    true,
+  );
+
+  const overlayDepth = computeMobileOverlayDepth({
+    surfaceOpen: chatOpen && surfaceOpen,
+    stack: chatOpen ? mobileSubagentStack : [],
+  });
+  const historySyncRef = useRef<ReturnType<typeof createMobileHistorySync> | null>(null);
+  if (!historySyncRef.current && typeof window !== "undefined") {
+    historySyncRef.current = createMobileHistorySync(window.history, (steps) => {
+      for (let i = 0; i < steps; i += 1) {
+        act.popMobileOverlay();
+      }
+    });
+  }
+  useEffect(() => {
+    const sync = historySyncRef.current;
+    if (!sync) return;
+    const onPopState = (event: PopStateEvent) => {
+      sync.handlePopState(event.state);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+  useEffect(() => {
+    historySyncRef.current?.syncDepth(overlayDepth);
+  }, [overlayDepth]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || settingsOpen || usageOpen) return;
-      if (surfaceOpen) act.setSurfaceOpen(false);
-      else if (chatOpen) setChatOpen(false);
+      if (surfaceOpen) closeSurfaceSheet();
+      else if (subagentOpen) handleSubagentBack();
+      else if (chatOpen) closeChat();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [surfaceOpen, chatOpen, settingsOpen, usageOpen]);
+  }, [surfaceOpen, subagentOpen, chatOpen, settingsOpen, usageOpen, closeSurfaceSheet, handleSubagentBack, closeChat]);
 
   const tabIndex = tab === "threads" ? 0 : tab === "usage" ? 1 : 2;
 
@@ -427,13 +490,51 @@ export const MobileShell: React.FC = () => {
       {chatPresence.mounted && (
         <main
           className="mobile-chat"
-          inert={shortcut.mounted}
+          ref={renderedSubagentStack.length <= 1 ? subagentSwipe.background : undefined}
+          data-pushed={subagentOpen}
+          inert={shortcut.mounted || subagentOpen}
           data-state={chatPresence.exiting ? "exiting" : "open"}
           {...chatSwipe.handlers}
         >
-          <ChatPane onBackMobile={closeChat} />
+          <ChatPane
+            onBackMobile={closeChat}
+            active={!chatPresence.exiting && !shortcut.mounted && !subagentOpen && !surfaceOpen}
+          />
         </main>
       )}
+
+      {subagentPresence.mounted && renderedSubagentStack.map((entry, idx) => {
+        const isTop = idx === renderedSubagentStack.length - 1;
+        const isSwipeBackdrop = renderedSubagentStack.length > 1 && idx === renderedSubagentStack.length - 2;
+        const backAriaLabel =
+          idx > 0
+            ? "返回上一個子代理"
+            : entry.returnTo === "list"
+              ? "返回子代理清單"
+              : "返回對話";
+        return (
+          <div
+            key={entry.threadId}
+            ref={isSwipeBackdrop ? subagentSwipe.background : undefined}
+            className="mobile-chat mobile-subagent-page"
+            data-subagent-page="true"
+            data-thread-id={entry.threadId}
+            data-pushed={!isTop}
+            inert={shortcut.mounted || !isTop}
+            data-state={isTop && subagentPresence.exiting ? "exiting" : "open"}
+            style={{ zIndex: Math.min(38, 30 + idx) }}
+            {...(isTop ? subagentSwipe.handlers : {})}
+          >
+            <ChatPane
+              threadIdOverride={entry.threadId}
+              isSubagentPage
+              backAriaLabel={backAriaLabel}
+              active={isTop && !subagentPresence.exiting && !shortcut.mounted && !surfaceOpen}
+              onBackMobile={handleSubagentBack}
+            />
+          </div>
+        );
+      })}
 
       {shortcut.mounted && (
         <div className="m-shortcut" data-state={shortcut.exiting ? "exiting" : "open"}>
@@ -450,7 +551,7 @@ export const MobileShell: React.FC = () => {
         tall
         zIndex={110}
         className="bs-surface"
-        onClose={() => act.setSurfaceOpen(false)}
+        onClose={closeSurfaceSheet}
       >
         <SurfaceDrawer isMobileSheet />
       </BottomSheet>

@@ -18,7 +18,7 @@ import {
   RefreshCw,
   X,
 } from "lucide-react";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { FilePreview } from "./FilePreview";
 import { useImagePreview } from "./useImagePreview";
 import { useFileMenu } from "./ConversationFiles";
@@ -119,13 +119,29 @@ function formatDurationCompact(ms: number): string {
 }
 
 function Subagents({ parent }: { parent: Thread }) {
-  const { threads, eventsByThread } = useAppStore();
+  const { threads, eventsByThread, pendingSubagentListScroll } = useAppStore();
+  const listRef = useRef<HTMLDivElement>(null);
   const children = threads.filter((t) => t.parentThreadId === parent.id);
   const parentEvents = eventsByThread[parent.id] ?? [];
   const running = children.filter((t) => t.status === "running" || t.status === "waiting_subagent").length;
   const waitingApproval = children.filter((t) => t.status === "needs_approval").length;
   const idle = children.filter((t) => t.status === "idle").length;
   const failed = children.filter((t) => t.status === "error" || t.status === "stopped").length;
+
+  useLayoutEffect(() => {
+    if (!pendingSubagentListScroll || pendingSubagentListScroll.parentThreadId !== parent.id) return;
+    const saved = appActions.consumePendingSubagentListScroll(parent.id);
+    if (saved === null) return;
+    const el = listRef.current;
+    if (!el) return;
+    el.scrollTop = saved;
+    const raf = window.requestAnimationFrame(() => {
+      if (listRef.current && listRef.current.scrollTop !== saved) {
+        listRef.current.scrollTop = saved;
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [parent.id, pendingSubagentListScroll, children.length]);
 
   const footerParts: string[] = [];
   if (running > 0) footerParts.push(`${running} 執行中`);
@@ -136,13 +152,21 @@ function Subagents({ parent }: { parent: Thread }) {
 
   return (
     <div className="children">
-      <div>
+      <div ref={listRef}>
         {!children.length && <p className="empty">尚無子代理</p>}
         {children.map((t) => {
           const info = subagentSnippet(t, parentEvents, eventsByThread[t.id] ?? []);
           const shortModel = t.model.replace(/^gemini-4-|^gemini-|^claude-/i, "");
           return (
-            <button key={t.id} onClick={() => appActions.openSubagentTab(t)}>
+            <button
+              key={t.id}
+              onClick={() =>
+                appActions.openSubagentTab(t, {
+                  fromList: true,
+                  listScrollTop: listRef.current?.scrollTop ?? 0,
+                })
+              }
+            >
               <span data-status={t.status}>
                 <ProviderBadgeIcon driver={t.providerDriver} badge={t.providerBadge} />
               </span>
@@ -461,8 +485,19 @@ const panels = [
   ["subagents", "子代理", "A", Bot],
 ] as const;
 export function SurfaceDrawer({ isMobileSheet = false }: { isMobileSheet?: boolean }) {
-  const { surfaceTabs, activeSurfaceTabId, activeThreadId, threads, surfaceExpanded } = useAppStore();
-  const parent = threads.find((x) => x.id === activeThreadId);
+  const {
+    surfaceTabs,
+    activeSurfaceTabId,
+    activeThreadId,
+    threads,
+    surfaceExpanded,
+    previewOpenedFromSurface,
+    mobileSubagentStack,
+  } = useAppStore();
+  const activeMobileSubagentId = isMobileSheet
+    ? mobileSubagentStack[mobileSubagentStack.length - 1]?.threadId
+    : undefined;
+  const parent = threads.find((x) => x.id === (activeMobileSubagentId ?? activeThreadId));
   const tab = surfaceTabs.find((x) => x.id === activeSurfaceTabId);
   const child = threads.find((x) => tab?.kind === "subagent" && x.id === tab.threadId);
   const [mobileKind, setMobileKind] = useState<"files" | "diff" | "tasks" | "subagents">("files");
@@ -592,8 +627,14 @@ export function SurfaceDrawer({ isMobileSheet = false }: { isMobileSheet?: boole
           file={tab.file}
           gallery={tab.gallery}
           index={tab.index}
-          onBack={isMobileSheet && parent ? () => appActions.openSurface(mobileKind) : undefined}
-          onClose={isMobileSheet ? appActions.toggleSurface : undefined}
+          onBack={
+            isMobileSheet && parent
+              ? previewOpenedFromSurface
+                ? () => appActions.openSurface(mobileKind)
+                : appActions.closeMobilePreview
+              : undefined
+          }
+          onClose={isMobileSheet ? appActions.closeMobilePreview : undefined}
         />
       ) : !parent ? (
         <p className="empty">請先選擇對話</p>
