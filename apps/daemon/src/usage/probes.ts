@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { AcpClient } from "../acp/client.js";
-import type { ProviderInstance, ProviderUsageSnapshot, UsageWindow } from "@tavcode/shared";
+import { APP_VERSION, type ProviderInstance, type ProviderUsageSnapshot, type UsageWindow } from "@tavcode/shared";
 import type { DaemonStore } from "../db/store.js";
 import type { InstanceManager } from "../instances/manager.js";
 import { resolveBinaryOnPath, runCommand } from "../util/exec.js";
@@ -571,7 +571,7 @@ export class UsageProbeService {
     });
     try {
       client.start();
-      await client.request("initialize", { clientInfo: { name: "tavcode", version: "0.2.0" } });
+      await client.request("initialize", { clientInfo: { name: "tavcode", version: APP_VERSION } });
       client.notify("initialized", {});
       const [result, accountRes] = await Promise.all([
         client.request("account/rateLimits/read", {}) as Promise<{
