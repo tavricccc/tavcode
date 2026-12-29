@@ -278,7 +278,7 @@ pub fn render_quick_look(
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .font_family("Consolas")
+                                    .font_family(crate::theme::FONT_MONO)
                                     .text_size(px(12.5))
                                     .when(truncated || windowed || target_out_of_range, |el| {
                                         let msg = if target_out_of_range {

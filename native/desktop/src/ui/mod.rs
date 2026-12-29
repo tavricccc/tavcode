@@ -1,6 +1,9 @@
 pub mod chat;
+pub mod composer;
 pub mod context_card;
 pub mod drawer;
+pub mod header;
+pub mod messages;
 pub mod modals;
 pub mod quick_look;
 pub mod sidebar;
@@ -16,7 +19,7 @@ use crate::system::{
     set_auto_start,
 };
 use crate::text_input::{TextInput, TextInputEvent};
-use crate::theme::ThemeTokens;
+use crate::theme::{FONT_SANS, ThemeTokens};
 use crate::timeline::{TimelineBlock, build_timeline_blocks, merge_thread_event};
 use crate::voice::{NativeVoiceRecorder, VoiceState, encode_base64};
 use crate::ws::{WsCommand, WsConnectionState, WsEvent, spawn_daemon_socket};
@@ -2824,7 +2827,7 @@ impl Render for TavcodeApp {
             .overflow_hidden()
             .bg(t.sidebar)
             .text_color(t.text)
-            .font_family("Microsoft JhengHei UI")
+            .font_family(FONT_SANS)
             .text_size(px(14.0))
             .track_focus(&self.focus_handle(cx))
             .on_action(cx.listener(Self::on_new_thread))

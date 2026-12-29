@@ -44,6 +44,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[build-dependencies]
+winresource = "0.1"
+
 [profile.dev]
 debug = false
 incremental = false
@@ -55,3 +58,10 @@ strip = "symbols"
 lto = "thin"
 codegen-units = 1
 opt-level = 3
+
+# Quick builds for side-by-side visual checks; ship with `release`.
+[profile.lab]
+inherits = "release"
+lto = false
+codegen-units = 16
+opt-level = 1

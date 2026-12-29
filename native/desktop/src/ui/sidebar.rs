@@ -139,7 +139,7 @@ pub fn render_sidebar(
                         }))
                         .child(
                             svg()
-                                .path("icons/filter.svg")
+                                .path("icons/list-filter.svg")
                                 .size(px(16.0))
                                 .text_color(if has_filter || app.filter_open {
                                     t.accent_surface_foreground
@@ -487,7 +487,7 @@ pub fn render_sidebar(
                 ))
                 .child(footer_icon_btn(
                     "btn-footer-usage",
-                    "icons/bar-chart.svg",
+                    "icons/chart-column.svg",
                     &t,
                     cx.listener(|this, _, _, cx| {
                         this.active_modal = ActiveModal::Usage;

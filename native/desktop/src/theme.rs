@@ -3,6 +3,21 @@
 
 use crate::protocol::ThemeJsonV1;
 use gpui::{Hsla, Rgba, rgb};
+use std::borrow::Cow;
+
+pub const FONT_SANS: &str = "SweiInter";
+pub const FONT_MONO: &str = "JetBrains Mono";
+
+/// The faces the web app ships. CSS maps 500 to Medium and everything heavier to the bold face (weight 600 here).
+pub fn embedded_fonts() -> Vec<Cow<'static, [u8]>> {
+    vec![
+        Cow::Borrowed(include_bytes!("../assets/fonts/SweiInter-400.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/SweiInter-500.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/SweiInter-600.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-400.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-700.ttf")),
+    ]
+}
 
 #[derive(Debug, Clone)]
 pub struct ThemeTokens {

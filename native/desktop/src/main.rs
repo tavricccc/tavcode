@@ -94,6 +94,9 @@ fn main() {
         .with_assets(TavcodeAssets)
         .with_quit_mode(quit_mode)
         .run(move |cx: &mut App| {
+            cx.text_system()
+                .add_fonts(tavcode_desktop::theme::embedded_fonts())
+                .expect("Failed to load the bundled fonts");
             register_input_keybindings(cx);
             register_app_keybindings(cx);
 

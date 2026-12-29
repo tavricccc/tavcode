@@ -107,7 +107,7 @@ fn render_settings_dialog(
                                 .child("/"),
                         ),
                 )
-                .child(settings_nav_btn("nav-gen", "一般", "icons/sliders.svg", section == SettingsSection::General, SettingsSection::General, t, cx))
+                .child(settings_nav_btn("nav-gen", "一般", "icons/sliders-horizontal.svg", section == SettingsSection::General, SettingsSection::General, t, cx))
                 .child(settings_nav_btn("nav-app", "外觀", "icons/palette.svg", section == SettingsSection::Appearance, SettingsSection::Appearance, t, cx))
                 .child(settings_nav_btn("nav-voice", "語音輸入", "icons/mic.svg", section == SettingsSection::Voice, SettingsSection::Voice, t, cx))
                 .child(settings_nav_group("代理程式", t))
@@ -314,7 +314,7 @@ fn render_settings_providers(
                                     this.refresh_usage_now();
                                     cx.notify();
                                 }))
-                                .child(svg().path("icons/refresh.svg").size(px(15.0)).text_color(t.text_muted)),
+                                .child(svg().path("icons/refresh-cw.svg").size(px(15.0)).text_color(t.text_muted)),
                         )
                         .child(
                             div()
@@ -859,7 +859,7 @@ fn render_settings_providers(
                                                         let _ = api.check_runtime(driver, None).await;
                                                     });
                                                 }))
-                                                .child(svg().path("icons/refresh.svg").size(px(14.0)).text_color(t.text_muted)),
+                                                .child(svg().path("icons/refresh-cw.svg").size(px(14.0)).text_color(t.text_muted)),
                                         )
                                         .child(
                                             div()
@@ -1867,7 +1867,7 @@ fn render_usage_dialog(
                                     this.refresh_usage_now();
                                     cx.notify();
                                 }))
-                                .child(svg().path("icons/refresh.svg").size(px(15.0)).text_color(t.text_muted)),
+                                .child(svg().path("icons/refresh-cw.svg").size(px(15.0)).text_color(t.text_muted)),
                         )
                         .child(
                             div()

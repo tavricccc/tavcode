@@ -199,7 +199,7 @@ pub fn render_surface_drawer(
                                             .p(px(10.0))
                                             .rounded(px(t.radius(12.0)))
                                             .bg(t.code_background)
-                                            .font_family("Consolas")
+                                            .font_family(crate::theme::FONT_MONO)
                                             .text_size(px(11.5))
                                             .flex()
                                             .flex_col()
