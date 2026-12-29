@@ -605,6 +605,19 @@ async fn native_update_checker_rejects_electron_assets_and_verifies_local_mock_f
     assert_eq!(res.stage, "disabled");
     assert!(res.message.contains("Electron"));
 
+    // A dual release must offer only the native installer to the GPUI app.
+    let mut mixed = electron_only.clone();
+    mixed.tag_name = "v0.3.0".into();
+    mixed.assets.push(ReleaseAssetInfo {
+        name: "tavcode-native-win-x64-0.3.0.exe".into(),
+        browser_download_url: "https://example.org/native.exe".into(),
+        size: 49_000_000,
+    });
+    let update = evaluate_native_release("0.2.0", &mixed, "windows", "x86_64");
+    assert_eq!(update.stage, "available");
+    assert_eq!(update.asset_name.as_deref(), Some("tavcode-native-win-x64-0.3.0.exe"));
+    assert_eq!(evaluate_native_release("0.3.0", &mixed, "windows", "x86_64").stage, "current");
+
     // 2. Local mock release server serving a matching native asset + downloadable payload
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

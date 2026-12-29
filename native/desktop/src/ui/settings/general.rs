@@ -70,31 +70,9 @@ pub fn render_general_section(
     };
 
     let update_stage = app.update_state.stage.as_str();
-    let update_label = match update_stage {
-        "disabled" => "僅支援 Windows 安裝版".to_string(),
-        "idle" => "檢查是否有新版".to_string(),
-        "checking" => "檢查中…".to_string(),
-        "current" => "已是最新版本".to_string(),
-        "downloading" => format!(
-            "正在下載 {} · {}%",
-            app.update_state.next.as_deref().unwrap_or(""),
-            app.update_state.percent.unwrap_or(0)
-        ),
-        "ready" => format!("{} 已下載", app.update_state.next.as_deref().unwrap_or("")),
-        "installing" => "正在安裝…".to_string(),
-        "error" => "更新失敗".to_string(),
-        _ => "檢查是否有新版".to_string(),
-    };
-    let update_desc = app
-        .update_state
-        .message
-        .clone()
-        .filter(|m| !m.is_empty())
-        .unwrap_or(update_label);
-    let update_disabled = matches!(
-        update_stage,
-        "disabled" | "checking" | "downloading" | "installing"
-    );
+    let update_desc = app.update_state.message.clone().unwrap_or_else(|| {
+        "檢查 GitHub 上的原生桌面版本".to_string()
+    });
 
     let auto_pull = app.modal_state.auto_pull;
     let file_preview = app.modal_state.file_preview;
@@ -550,54 +528,35 @@ pub fn render_general_section(
         ]))
         // === 應用程式更新 ===
         .child(render_section_h3("應用程式更新", false, t))
-        .child(render_setting_group({
-            let mut rows = vec![render_setting_row(
-                SharedString::from(format!("tavcode {}", app.update_state.version)),
-                Some(SharedString::from(update_desc)),
-                render_md_btn(
-                    "gen-check-update",
-                    if update_stage == "ready" {
-                        "重新啟動並安裝"
-                    } else {
-                        "檢查更新"
-                    },
-                    None,
-                    BtnVariant::Tonal,
-                    true,
-                    update_disabled,
-                    t,
-                    cx.listener(|this, _, _, cx| {
-                        this.check_for_updates_now(cx);
-                    }),
-                )
-                .into_any_element(),
+        .child(render_setting_group(vec![render_setting_row(
+            SharedString::from(format!("tavcode {}", app.update_state.version)),
+            Some(SharedString::from(update_desc)),
+            render_md_btn(
+                "gen-check-update",
+                if update_stage == "available" { "前往下載" } else { "檢查更新" },
+                None,
+                BtnVariant::Tonal,
                 true,
-                update_stage == "disabled",
+                update_stage == "checking",
                 t,
-            )];
-            if update_stage != "disabled" {
-                let automatic = app.update_state.automatic;
-                rows.push(render_setting_row(
-                    "自動更新",
-                    Some(SharedString::from("背景下載，結束程式與背景服務時自動安裝")),
-                    render_switch(
-                        "gen-auto-update",
-                        automatic,
-                        false,
-                        t,
-                        cx.listener(|this, _, _, cx| {
-                            this.update_state.automatic = !this.update_state.automatic;
+                cx.listener(|this, _, _, cx| {
+                    if this.update_state.stage == "available" {
+                        if let Err(err) = crate::system::open_web_url(
+                            "https://github.com/tavricccc/tavcode/releases/latest",
+                        ) {
+                            this.toast(err.to_string(), true);
                             cx.notify();
-                        }),
-                    )
-                    .into_any_element(),
-                    false,
-                    true,
-                    t,
-                ));
-            }
-            rows
-        }))
+                        }
+                    } else {
+                        this.check_for_updates_now(cx);
+                    }
+                }),
+            )
+            .into_any_element(),
+            true,
+            false,
+            t,
+        )]))
         // === 啟動與關閉 ===
         .child(render_section_h3("啟動與關閉", false, t))
         .child(render_setting_group(vec![

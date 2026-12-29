@@ -777,8 +777,8 @@ impl TavcodeApp {
             auto_start_enabled: get_auto_start(),
             update_state: UpdateState {
                 version: crate::APP_VERSION.to_string(),
-                automatic: true,
-                stage: "current".to_string(),
+                automatic: false,
+                stage: "idle".to_string(),
                 next: None,
                 percent: None,
                 message: None,
@@ -1151,25 +1151,12 @@ impl TavcodeApp {
         let api = self.api.clone();
         let tx = self.ui_tx.clone();
         let cur_ver = self.update_state.version.clone();
-        let auto = self.update_state.automatic;
-        let feed_url = std::env::var("TAVCODE_UPDATE_FEED_URL").ok().filter(|s| !s.trim().is_empty());
+        let url = std::env::var("TAVCODE_UPDATE_FEED_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "https://api.github.com/repos/tavricccc/tavcode/releases/latest".into());
 
         self.rt.spawn(async move {
-            let Some(url) = feed_url else {
-                let _ = tx.send(UiSignal::UpdateChecked(UpdateState {
-                    version: cur_ver,
-                    automatic: auto,
-                    stage: "disabled".to_string(),
-                    next: None,
-                    percent: None,
-                    message: Some(
-                        "尚未設定原生桌面更新來源（未發布原生安裝資產；絕不誤用 Electron 安裝包）"
-                            .to_string(),
-                    ),
-                }));
-                return;
-            };
-
             let res = crate::system::check_native_release_feed(&url, &cur_ver).await;
             let mut msg = res.message;
             if res.stage == "available" {
@@ -1185,7 +1172,7 @@ impl TavcodeApp {
             }
             let _ = tx.send(UiSignal::UpdateChecked(UpdateState {
                 version: cur_ver,
-                automatic: auto,
+                automatic: false,
                 stage: res.stage,
                 next: res.next_version,
                 percent: None,
