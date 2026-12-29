@@ -199,14 +199,29 @@ pub fn set_auto_start(enabled: bool) -> bool {
 
 // --- Safe Local File / Folder Actions (explicit user click only) ---
 
+const BLOCKED_OPEN_EXTENSIONS: &[&str] = &[
+    "exe", "msi", "msp", "bat", "cmd", "com", "scr", "pif",
+    "ps1", "psm1", "psd1", "vbs", "vbe", "js", "jse", "wsf", "wsh",
+    "hta", "cpl", "msc", "reg", "inf", "lnk", "url",
+    "sh", "bash", "zsh", "command", "app", "pkg", "dmg", "appimage",
+];
+
+pub fn is_blocked_executable_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| BLOCKED_OPEN_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
 fn validate_local_os_path(path: &str) -> Result<PathBuf> {
-    if path.is_empty() || path.bytes().any(|b| b == 0 || b == b'\r' || b == b'\n') {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed.bytes().any(|b| b == 0 || b == b'\r' || b == b'\n') {
         return Err(anyhow!("路徑無效"));
     }
-    if path.starts_with("\\\\") || path.starts_with("//") {
+    if trimmed.starts_with("\\\\") || trimmed.starts_with("//") {
         return Err(anyhow!("不支援直接開啟網路共享路徑"));
     }
-    let pb = PathBuf::from(path);
+    let pb = PathBuf::from(trimmed);
     if !pb.exists() {
         return Err(anyhow!("本機找不到此路徑：{}", pb.display()));
     }
@@ -214,14 +229,26 @@ fn validate_local_os_path(path: &str) -> Result<PathBuf> {
 }
 
 /// Explicitly open a LOCAL file with the OS default application (never for remote devices).
+/// Strictly rejects directories, UNC paths, and executable/script file types.
 pub fn open_local_file_with_os(path: &str) -> Result<()> {
     let pb = validate_local_os_path(path)?;
+    if !pb.is_file() {
+        return Err(anyhow!("此路徑不是檔案，無法以系統程式開啟。"));
+    }
+    if is_blocked_executable_path(&pb) {
+        return Err(anyhow!(
+            "基於安全考量，不支援直接執行此類型檔案，請改用「在檔案總管中顯示」。"
+        ));
+    }
     open::that_detached(&pb).map_err(|e| anyhow!("無法開啟檔案：{e}"))
 }
 
 /// Explicitly open a LOCAL folder in Explorer.
 pub fn open_local_folder_in_explorer(path: &str) -> Result<()> {
     let pb = validate_local_os_path(path)?;
+    if !pb.is_dir() {
+        return Err(anyhow!("此路徑不是資料夾。"));
+    }
     #[cfg(windows)]
     {
         Command::new("explorer.exe")
@@ -412,4 +439,36 @@ fn load_tray_icon() -> Option<tray_icon::Icon> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocks_executable_and_unsafe_paths_on_open() {
+        let tmp = std::env::temp_dir().join(format!("tavcode_sys_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+
+        for ext in ["exe", "bat", "cmd", "ps1", "vbs", "js", "sh", "msi", "lnk"] {
+            let file = tmp.join(format!("payload.{ext}"));
+            std::fs::write(&file, b"dummy").unwrap();
+            assert!(is_blocked_executable_path(&file), "should block .{ext}");
+            let err = open_local_file_with_os(file.to_str().unwrap()).unwrap_err();
+            assert!(
+                err.to_string().contains("安全考量"),
+                "expected security block for .{ext}, got: {err}"
+            );
+        }
+
+        // Directory must be rejected by open_local_file_with_os
+        let dir_err = open_local_file_with_os(tmp.to_str().unwrap()).unwrap_err();
+        assert!(dir_err.to_string().contains("不是檔案"));
+
+        // UNC path must be rejected
+        assert!(open_local_file_with_os(r"\\evil-server\share\doc.txt").is_err());
+        assert!(open_local_folder_in_explorer(r"\\evil-server\share").is_err());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

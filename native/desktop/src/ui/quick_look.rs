@@ -10,7 +10,10 @@
 //! - Never auto-executes any file or script.
 
 use crate::ui::{QuickLookBody, TavcodeApp};
-use gpui::{ClipboardItem, Context, FontWeight, SharedString, Window, div, prelude::*, px, rgba, svg};
+use gpui::{
+    ClipboardItem, Context, FontWeight, MouseButton, ObjectFit, SharedString, Window, div, img,
+    prelude::*, px, rgba, svg,
+};
 
 pub fn render_quick_look(
     app: &TavcodeApp,
@@ -22,8 +25,16 @@ pub fn render_quick_look(
     };
     let t = app.theme.clone();
     let caps = ql.capabilities;
+    let authorized = ql.authorized
+        && !ql.resolved_path.is_empty()
+        && !matches!(ql.body, QuickLookBody::Loading | QuickLookBody::Error(_));
     let can_go_back = ql.parent_subpath.is_some();
     let path_for_copy = ql.resolved_path.clone();
+    let subtitle = if ql.resolved_path.is_empty() {
+        ql.anchor_path.clone()
+    } else {
+        ql.resolved_path.clone()
+    };
 
     div()
         .id("quick-look-backdrop")
@@ -51,7 +62,8 @@ pub fn render_quick_look(
                 .flex()
                 .flex_col()
                 .overflow_hidden()
-                .on_click(|_, _, _| {}) // stop backdrop propagation
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, _, cx| cx.stop_propagation())
                 // Header
                 .child(
                     div()
@@ -108,7 +120,7 @@ pub fn render_quick_look(
                                         .text_size(px(11.5))
                                         .text_color(t.text_muted)
                                         .truncate()
-                                        .child(SharedString::from(ql.resolved_path.clone())),
+                                        .child(SharedString::from(subtitle)),
                                 ),
                         )
                         .child(
@@ -290,6 +302,7 @@ pub fn render_quick_look(
                             QuickLookBody::Image {
                                 mime_type,
                                 bytes_len,
+                                gpui_image,
                                 dimensions,
                                 ..
                             } => {
@@ -297,20 +310,42 @@ pub fn render_quick_look(
                                     .map(|(w, h)| format!("{w} × {h} px"))
                                     .unwrap_or_else(|| "向量 / 圖片".to_string());
                                 div()
-                                    .py(px(36.0))
+                                    .w_full()
+                                    .py(px(12.0))
                                     .flex()
                                     .flex_col()
                                     .items_center()
-                                    .gap(px(10.0))
+                                    .gap(px(12.0))
+                                    .when_some(gpui_image, |el, arc_img| {
+                                        el.child(
+                                            div()
+                                                .w_full()
+                                                .h(px(410.0))
+                                                .rounded(px(t.radius(14.0)))
+                                                .bg(t.muted)
+                                                .p(px(10.0))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .overflow_hidden()
+                                                .child(
+                                                    img(arc_img)
+                                                        .max_w_full()
+                                                        .max_h_full()
+                                                        .object_fit(ObjectFit::Contain),
+                                                ),
+                                        )
+                                    })
                                     .child(
                                         div()
-                                            .px(px(18.0))
-                                            .py(px(14.0))
-                                            .rounded(px(t.radius(16.0)))
+                                            .px(px(12.0))
+                                            .py(px(5.0))
+                                            .rounded(px(999.0))
                                             .bg(t.muted)
-                                            .text_color(t.text)
+                                            .text_size(px(12.0))
+                                            .text_color(t.text_muted)
                                             .child(SharedString::from(format!(
-                                                "圖片已透過所屬裝置載入 ({mime_type} · {dim_str} · {:.1} KB)",
+                                                "{mime_type} · {dim_str} · {:.1} KB",
                                                 bytes_len as f64 / 1024.0
                                             ))),
                                     )
@@ -343,31 +378,33 @@ pub fn render_quick_look(
                         .items_center()
                         .justify_end()
                         .gap(px(8.0))
-                        .child(
-                            div()
-                                .id("ql-copy-path")
-                                .h(px(34.0))
-                                .px(px(14.0))
-                                .rounded(px(999.0))
-                                .bg(t.secondary)
-                                .text_color(t.text)
-                                .text_size(px(13.0))
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        path_for_copy.clone(),
-                                    ));
-                                    this.toast("已複製路徑", false);
-                                    cx.notify();
-                                }))
-                                .child(svg().path("icons/copy.svg").size(px(14.0)).text_color(t.text_muted))
-                                .child("複製路徑"),
-                        )
+                        .when(authorized, |el| {
+                            el.child(
+                                div()
+                                    .id("ql-copy-path")
+                                    .h(px(34.0))
+                                    .px(px(14.0))
+                                    .rounded(px(999.0))
+                                    .bg(t.secondary)
+                                    .text_color(t.text)
+                                    .text_size(px(13.0))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            path_for_copy.clone(),
+                                        ));
+                                        this.toast("已複製路徑", false);
+                                        cx.notify();
+                                    }))
+                                    .child(svg().path("icons/copy.svg").size(px(14.0)).text_color(t.text_muted))
+                                    .child("複製路徑"),
+                            )
+                        })
                         // Local file: 開啟 + 在檔案總管中顯示 (NEVER Download!)
-                        .when(caps.can_reveal_in_explorer, |el| {
+                        .when(authorized && caps.can_reveal_in_explorer, |el| {
                             el.child(
                                 div()
                                     .id("ql-local-reveal")
@@ -389,7 +426,7 @@ pub fn render_quick_look(
                                     .child("在檔案總管中顯示"),
                             )
                         })
-                        .when(caps.can_open_in_os, |el| {
+                        .when(authorized && caps.can_open_in_os, |el| {
                             el.child(
                                 div()
                                     .id("ql-local-open")
@@ -417,7 +454,7 @@ pub fn render_quick_look(
                             )
                         })
                         // Local folder: 在檔案總管中開啟 (NEVER Download!)
-                        .when(caps.can_open_folder_in_explorer, |el| {
+                        .when(authorized && caps.can_open_folder_in_explorer, |el| {
                             el.child(
                                 div()
                                     .id("ql-local-open-folder")
@@ -445,7 +482,7 @@ pub fn render_quick_look(
                             )
                         })
                         // Remote file ONLY: 下載 (NEVER local OS open!)
-                        .when(caps.can_download, |el| {
+                        .when(authorized && caps.can_download, |el| {
                             el.child(
                                 div()
                                     .id("ql-remote-download")

@@ -401,3 +401,186 @@ async fn voice_transcribe_with_synthetic_wav_and_retry_flow() {
     assert_eq!(second, "測試合成語音轉寫成功");
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn two_isolated_endpoints_peer_grants_env_verification_and_remote_file_fetch() {
+    use std::sync::{Arc, Mutex};
+    let remote_auth_seen = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+
+    // Start Remote Peer endpoint (env-remote) with its own distinct token
+    let remote_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let remote_addr = remote_listener.local_addr().unwrap();
+    let remote_url = format!("http://127.0.0.1:{}", remote_addr.port());
+    let remote_seen_bg = remote_auth_seen.clone();
+
+    tokio::spawn(async move {
+        for _ in 0..4 {
+            let Ok((mut stream, _)) = remote_listener.accept().await else {
+                break;
+            };
+            let mut buf = vec![0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let first = req.lines().next().unwrap_or("");
+            let auth = req
+                .lines()
+                .find(|l| l.to_ascii_lowercase().starts_with("authorization:"))
+                .map(|l| l.split_once(':').unwrap().1.trim().to_string());
+            remote_seen_bg.lock().unwrap().push(auth.clone());
+
+            let (status, body) = if first.starts_with("GET /api/health") {
+                ("200 OK", json!({ "ok": true, "environmentId": "env-remote" }).to_string())
+            } else if auth.as_deref() != Some("Bearer remote-secret-token") {
+                ("401 Unauthorized", json!({ "error": "Unauthorized" }).to_string())
+            } else if first.starts_with("GET /api/bootstrap") {
+                (
+                    "200 OK",
+                    json!({
+                        "environment": { "id": "env-remote", "name": "Remote Mac", "isLocal": false, "urls": [], "status": "online" },
+                        "peers": [],
+                        "settings": {},
+                        "instances": [],
+                        "runtimes": [],
+                        "projects": [],
+                        "threads": [{
+                            "id": "thr_remote_1",
+                            "environmentId": "env-remote",
+                            "environmentName": "Remote Mac",
+                            "title": "Remote task",
+                            "cwd": "/Users/mac/repo",
+                            "providerInstanceId": "inst_1",
+                            "providerDriver": "claude",
+                            "model": "claude-sonnet-4-5"
+                        }],
+                        "usage": [],
+                        "processes": []
+                    })
+                    .to_string(),
+                )
+            } else if first.starts_with("GET /api/threads/thr_remote_1/messages/ev_r1/entry") {
+                (
+                    "200 OK",
+                    json!({
+                        "kind": "file",
+                        "name": "remote.txt",
+                        "path": "/Users/mac/repo/remote.txt",
+                        "rootPath": "/Users/mac/repo/remote.txt",
+                        "subpath": "",
+                        "size": 12,
+                        "isImage": false
+                    })
+                    .to_string(),
+                )
+            } else {
+                ("404 Not Found", "{}".to_string())
+            };
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    // Start Primary endpoint (env-local) serving `/api/peers/connections`
+    let primary_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let primary_addr = primary_listener.local_addr().unwrap();
+    let primary_url = format!("http://127.0.0.1:{}", primary_addr.port());
+    let remote_url_for_grant = remote_url.clone();
+
+    tokio::spawn(async move {
+        for _ in 0..2 {
+            let Ok((mut stream, _)) = primary_listener.accept().await else {
+                break;
+            };
+            let mut buf = vec![0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let first = req.lines().next().unwrap_or("");
+            let body = if first.starts_with("GET /api/peers/connections") {
+                json!([{
+                    "id": "env-remote",
+                    "urls": [remote_url_for_grant],
+                    "token": "remote-secret-token"
+                }])
+                .to_string()
+            } else {
+                "{}".to_string()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let api = ApiClient::new(primary_url, Some("local-only-token".to_string()));
+    let grants = api.get_peer_connections().await.unwrap();
+    assert_eq!(grants.len(), 1);
+    for g in &grants {
+        for u in &g.urls {
+            api.set_origin_token(u, g.token.clone());
+        }
+    }
+
+    // Mismatched environmentId must fail probe
+    assert!(api.probe_peer_url("env-wrong", &remote_url).await.is_err());
+
+    // Matching environmentId succeeds
+    let verified = api.probe_peer_url("env-remote", &remote_url).await.unwrap();
+    assert_eq!(verified, remote_url);
+
+    // Remote bootstrap & Quick Look inspect succeed using remote-secret-token (NOT local-only-token)
+    let snap = api.bootstrap(Some(&verified)).await.unwrap();
+    assert_eq!(snap.threads.len(), 1);
+    assert_eq!(snap.threads[0].id, "thr_remote_1");
+
+    let entry = api
+        .inspect_entry("thr_remote_1", Some("ev_r1"), "remote.txt", None, Some(&verified))
+        .await
+        .unwrap();
+    assert_eq!(entry.name, "remote.txt");
+
+    // Verify local-only-token NEVER reached remote peer
+    let remote_tokens = remote_auth_seen.lock().unwrap();
+    assert!(
+        remote_tokens
+            .iter()
+            .all(|t| t.as_deref() != Some("Bearer local-only-token")),
+        "Local token leaked to remote peer: {:?}",
+        *remote_tokens
+    );
+
+    // Verify PreviewCapabilities for directly connected remote daemon (`local_env_id = None`)
+    let direct_remote_caps = PreviewCapabilities::for_target("env-remote", None, false);
+    assert!(!direct_remote_caps.is_local_device);
+    assert!(direct_remote_caps.can_download);
+    assert!(!direct_remote_caps.can_open_in_os);
+
+    // Verify disabled capabilities during Loading/Error
+    let loading_caps = PreviewCapabilities::disabled(true);
+    assert!(!loading_caps.can_open_in_os);
+    assert!(!loading_caps.can_reveal_in_explorer);
+    assert!(!loading_caps.can_open_folder_in_explorer);
+    assert!(!loading_caps.can_download);
+}
+
+#[test]
+fn decodes_png_and_svg_into_gpui_image() {
+    // 1x1 transparent PNG
+    let png_bytes: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let (img, dims) = tavcode_desktop::ui::decode_gpui_image(png_bytes, "image/png");
+    assert!(img.is_some());
+    assert_eq!(dims, Some((1, 1)));
+
+    let svg_bytes = b"<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'></svg>";
+    let (svg_img, _) = tavcode_desktop::ui::decode_gpui_image(svg_bytes, "image/svg+xml");
+    assert!(svg_img.is_some());
+}

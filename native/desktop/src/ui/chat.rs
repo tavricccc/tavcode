@@ -842,9 +842,20 @@ fn render_event_block(
                                 .text_color(t.accent_foreground)
                                 .text_size(px(13.0))
                                 .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, _| {
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     let api = this.api.clone();
-                                    let base = this.active_thread().and_then(|tr| this.base_url_for_env(&tr.environment_id));
+                                    let base = match this
+                                        .active_thread()
+                                        .map(|tr| this.base_url_for_env(&tr.environment_id))
+                                    {
+                                        Some(Ok(b)) => b,
+                                        Some(Err(err)) => {
+                                            this.toast(err, true);
+                                            cx.notify();
+                                            return;
+                                        }
+                                        None => None,
+                                    };
                                     let reply = crate::protocol::FormReply {
                                         request_id: req_ok.clone(),
                                         action: "accept".to_string(),
@@ -866,9 +877,20 @@ fn render_event_block(
                                 .bg(t.secondary)
                                 .text_size(px(13.0))
                                 .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, _| {
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     let api = this.api.clone();
-                                    let base = this.active_thread().and_then(|tr| this.base_url_for_env(&tr.environment_id));
+                                    let base = match this
+                                        .active_thread()
+                                        .map(|tr| this.base_url_for_env(&tr.environment_id))
+                                    {
+                                        Some(Ok(b)) => b,
+                                        Some(Err(err)) => {
+                                            this.toast(err, true);
+                                            cx.notify();
+                                            return;
+                                        }
+                                        None => None,
+                                    };
                                     let reply = crate::protocol::FormReply {
                                         request_id: req_id.clone(),
                                         action: "decline".to_string(),
@@ -940,7 +962,18 @@ fn render_event_block(
                                     let val = this.secret_input.read(cx).text().to_string();
                                     this.secret_input.update(cx, |i, cx| i.clear(cx));
                                     let api = this.api.clone();
-                                    let base = this.active_thread().and_then(|tr| this.base_url_for_env(&tr.environment_id));
+                                    let base = match this
+                                        .active_thread()
+                                        .map(|tr| this.base_url_for_env(&tr.environment_id))
+                                    {
+                                        Some(Ok(b)) => b,
+                                        Some(Err(err)) => {
+                                            this.toast(err, true);
+                                            cx.notify();
+                                            return;
+                                        }
+                                        None => None,
+                                    };
                                     let sub = crate::protocol::SecretSubmissionInput {
                                         request_id: req_ok.clone(),
                                         value: Some(val),
@@ -962,9 +995,20 @@ fn render_event_block(
                                 .bg(t.secondary)
                                 .text_size(px(13.0))
                                 .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, _| {
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     let api = this.api.clone();
-                                    let base = this.active_thread().and_then(|tr| this.base_url_for_env(&tr.environment_id));
+                                    let base = match this
+                                        .active_thread()
+                                        .map(|tr| this.base_url_for_env(&tr.environment_id))
+                                    {
+                                        Some(Ok(b)) => b,
+                                        Some(Err(err)) => {
+                                            this.toast(err, true);
+                                            cx.notify();
+                                            return;
+                                        }
+                                        None => None,
+                                    };
                                     let sub = crate::protocol::SecretSubmissionInput {
                                         request_id: req_id.clone(),
                                         value: None,

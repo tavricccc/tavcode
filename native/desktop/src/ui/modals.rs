@@ -7,7 +7,10 @@ use crate::protocol::{ConfigMode, DriverKind, ProviderInstance, UpdateInstanceIn
 use crate::system::set_auto_start;
 use crate::theme::{BUILTIN_PALETTES, ThemeTokens};
 use crate::ui::{ActiveModal, SettingsSection, TavcodeApp, UiSignal};
-use gpui::{AnyElement, Context, FontWeight, SharedString, Window, div, prelude::*, px, rgb, rgba, svg};
+use gpui::{
+    AnyElement, Context, FontWeight, MouseButton, SharedString, Window, div, prelude::*, px, rgb,
+    rgba, svg,
+};
 use serde_json::json;
 
 pub fn render_active_modal(
@@ -66,7 +69,8 @@ fn render_settings_dialog(
         .overflow_hidden()
         .flex()
         .flex_row()
-        .on_click(|_, _, _| {})
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(|_, _, cx| cx.stop_propagation())
         // Left navigation rail (210px, bg sidebar)
         .child(
             div()
@@ -1405,7 +1409,8 @@ fn render_usage_dialog(
         .flex()
         .flex_col()
         .overflow_hidden()
-        .on_click(|_, _, _| {})
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(|_, _, cx| cx.stop_propagation())
         // Header: 用量 / 所有裝置 / 所有供應商 | refresh & close
         .child(
             div()

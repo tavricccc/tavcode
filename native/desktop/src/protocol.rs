@@ -370,6 +370,15 @@ pub struct TrackedProcess {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PeerConnectionGrant {
+    pub id: String,
+    #[serde(default)]
+    pub urls: Vec<String>,
+    pub token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EnvironmentPeer {
     pub id: String,
     pub name: String,

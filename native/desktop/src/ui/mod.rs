@@ -95,6 +95,7 @@ pub enum QuickLookBody {
         mime_type: String,
         bytes_len: usize,
         raw_bytes: Arc<Vec<u8>>,
+        gpui_image: Option<Arc<gpui::Image>>,
         dimensions: Option<(u32, u32)>,
     },
     Unsupported {
@@ -115,10 +116,12 @@ pub struct QuickLookState {
     /// Relative drill-down subpath inside `anchor_path` (`""` at root).
     pub subpath: String,
     pub parent_subpath: Option<String>,
-    /// Server-resolved canonical path (used for local OS open/reveal ONLY when `is_local_device`).
+    /// Server-resolved canonical path (populated ONLY after the current inspect succeeds).
     pub resolved_path: String,
     pub display_name: String,
     pub is_folder: bool,
+    /// True ONLY when the current inspect/authorization succeeded (never during Loading/Error).
+    pub authorized: bool,
     pub capabilities: PreviewCapabilities,
     pub body: QuickLookBody,
 }
@@ -169,6 +172,16 @@ pub enum UiSignal {
     PairCodeGenerated(PairingBundle),
     PeerLinked(Box<EnvironmentPeer>),
     PeerRemoved(String),
+    PeerSnapshotLoaded {
+        peer_id: String,
+        active_url: String,
+        threads: Vec<Thread>,
+        usage: Vec<ProviderUsageSnapshot>,
+        processes: Vec<TrackedProcess>,
+    },
+    PeerOffline {
+        peer_id: String,
+    },
     VoiceTranscribed(String),
     VoiceFailed(String),
     Toast {
@@ -191,6 +204,10 @@ pub struct TavcodeApp {
     pub theme_id: String,
 
     // Domain state
+    /// The daemon environment we are directly connected to (local OR directly connected remote).
+    pub primary_environment: Option<EnvironmentPeer>,
+    /// Populated ONLY when `primary_environment` is a verified local loopback daemon (`is_local == true`).
+    /// Used strictly for deciding local OS file/folder capabilities.
     pub local_environment: Option<EnvironmentPeer>,
     pub peers: Vec<EnvironmentPeer>,
     pub settings: AppSettings,
@@ -412,6 +429,7 @@ impl TavcodeApp {
             theme,
             dark_mode: false,
             theme_id: "default".to_string(),
+            primary_environment: None,
             local_environment: None,
             peers: Vec::new(),
             settings: AppSettings::default(),
@@ -577,6 +595,7 @@ impl TavcodeApp {
         match signal {
             UiSignal::BootstrapLoaded(snap) => {
                 self.daemon_error = None;
+                self.primary_environment = Some(snap.environment.clone());
                 // Only treat the connected daemon's environment as truly local when BOTH:
                 // 1) the daemon endpoint is a verified local loopback instance, AND
                 // 2) the daemon itself reports `environment.is_local == true`.
@@ -592,6 +611,12 @@ impl TavcodeApp {
                 self.threads = snap.threads;
                 self.usage = snap.usage;
                 self.processes = snap.processes;
+
+                // Resolve paired remote devices: fetch `/api/peers/connections`, install per-origin
+                // Bearer tokens, verify `environmentId`, and load remote peer threads/usage/processes.
+                if !self.peers.is_empty() {
+                    self.sync_peer_connections();
+                }
 
                 let want_dark = self.settings.appearance == "dark";
                 let theme_id = self.settings.active_theme_id.clone();
@@ -694,17 +719,29 @@ impl TavcodeApp {
                         && ql.anchor_path == anchor_path
                         && ql.subpath == subpath
                     {
+                        let is_local = self
+                            .local_environment
+                            .as_ref()
+                            .map(|e| !e.id.is_empty() && e.id == ql.thread_env_id)
+                            .unwrap_or(false);
+                        let ok = !matches!(body, QuickLookBody::Loading | QuickLookBody::Error(_));
+                        ql.authorized = ok;
                         ql.parent_subpath = parent_subpath;
-                        ql.resolved_path = resolved_path;
-                        if !display_name.is_empty() {
-                            ql.display_name = display_name;
+                        if ok {
+                            ql.resolved_path = resolved_path;
+                            if !display_name.is_empty() {
+                                ql.display_name = display_name;
+                            }
+                            ql.is_folder = is_folder;
+                            ql.capabilities = PreviewCapabilities::for_target(
+                                &ql.thread_env_id,
+                                self.local_environment.as_ref().map(|e| e.id.as_str()),
+                                is_folder,
+                            );
+                        } else {
+                            ql.resolved_path.clear();
+                            ql.capabilities = PreviewCapabilities::disabled(is_local);
                         }
-                        ql.is_folder = is_folder;
-                        ql.capabilities = PreviewCapabilities::for_target(
-                            &ql.thread_env_id,
-                            self.local_environment.as_ref().map(|e| e.id.as_str()),
-                            is_folder,
-                        );
                         ql.body = body;
                     }
                 }
@@ -736,14 +773,43 @@ impl TavcodeApp {
                 self.toast("已產生配對碼", false);
             }
             UiSignal::PeerLinked(peer) => {
+                self.peers.retain(|p| p.id != peer.id);
                 self.peers.push(*peer);
                 self.peer_url_input.update(cx, |i, cx| i.clear(cx));
                 self.peer_code_input.update(cx, |i, cx| i.clear(cx));
                 self.toast("已成功配對遠端裝置", false);
+                self.sync_peer_connections();
             }
             UiSignal::PeerRemoved(id) => {
                 self.peers.retain(|p| p.id != id);
+                self.threads.retain(|t| t.environment_id != id);
+                self.usage.retain(|u| u.environment_id != id);
+                self.processes.retain(|p| p.environment_id != id);
                 self.toast("已移除裝置", false);
+            }
+            UiSignal::PeerSnapshotLoaded {
+                peer_id,
+                active_url,
+                threads,
+                usage,
+                processes,
+            } => {
+                if let Some(peer) = self.peers.iter_mut().find(|p| p.id == peer_id) {
+                    peer.active_url = Some(active_url);
+                    peer.status = "online".to_string();
+                }
+                self.threads.retain(|t| t.environment_id != peer_id);
+                self.threads.extend(threads);
+                self.usage.retain(|u| u.environment_id != peer_id);
+                self.usage.extend(usage);
+                self.processes.retain(|p| p.environment_id != peer_id);
+                self.processes.extend(processes);
+            }
+            UiSignal::PeerOffline { peer_id } => {
+                if let Some(peer) = self.peers.iter_mut().find(|p| p.id == peer_id) {
+                    peer.active_url = None;
+                    peer.status = "offline".to_string();
+                }
             }
             UiSignal::VoiceTranscribed(text) => {
                 self.voice_state = VoiceState::Idle;
@@ -808,7 +874,10 @@ impl TavcodeApp {
             WsServerMessage::RuntimesUpdated { runtimes } => self.runtimes = runtimes,
             WsServerMessage::UsageUpdated { usage } => self.usage = usage,
             WsServerMessage::ProcessesUpdated { processes } => self.processes = processes,
-            WsServerMessage::PeersUpdated { peers } => self.peers = peers,
+            WsServerMessage::PeersUpdated { peers } => {
+                self.peers = peers;
+                self.sync_peer_connections();
+            }
             WsServerMessage::SettingsUpdated { settings } => self.settings = settings,
             WsServerMessage::Hello { .. } | WsServerMessage::Pong => {}
         }
@@ -827,23 +896,101 @@ impl TavcodeApp {
         self.threads.iter().find(|t| t.id == id)
     }
 
-    pub fn base_url_for_env(&self, env_id: &str) -> Option<String> {
-        if self
-            .local_environment
-            .as_ref()
-            .map(|e| e.id == env_id)
-            .unwrap_or(false)
-        {
-            return None; // Use default local daemon URL
+    /// Resolve the HTTP base URL for a thread/environment.
+    /// - Returns `Ok(None)` ONLY when `env_id` matches the directly connected `primary_environment`
+    ///   (whether local loopback or directly connected remote daemon).
+    /// - Returns `Ok(Some(url))` when `env_id` matches an online paired peer with an active URL.
+    /// - Returns `Err(reason)` when the peer is missing, removed, or offline — NEVER silently
+    ///   falls back to the local daemon!
+    pub fn base_url_for_env(&self, env_id: &str) -> Result<Option<String>, String> {
+        if let Some(primary) = &self.primary_environment {
+            if !primary.id.is_empty() && primary.id == env_id {
+                return Ok(None);
+            }
         }
-        self.peers
-            .iter()
-            .find(|p| p.id == env_id)
-            .map(|p| {
-                p.active_url
-                    .clone()
-                    .unwrap_or_else(|| "offline://device".to_string())
-            })
+        if let Some(peer) = self.peers.iter().find(|p| p.id == env_id) {
+            if !peer.is_local && peer.status == "online" {
+                if let Some(url) = &peer.active_url {
+                    let trimmed = url.trim().trim_end_matches('/');
+                    if !trimmed.is_empty() && trimmed != "offline://device" {
+                        return Ok(Some(trimmed.to_string()));
+                    }
+                }
+            }
+            return Err(format!("裝置「{}」目前已離線，無法連線", peer.name));
+        }
+        Err("無法辨認來源裝置或該裝置已被移除，已中止請求以避免誤觸本機".to_string())
+    }
+
+    /// Fetch `/api/peers/connections` from the primary daemon, register per-origin Bearer tokens
+    /// without overwriting the primary origin, probe each peer's `/api/health` verifying
+    /// `environmentId`, and load remote peer threads/usage/processes.
+    pub fn sync_peer_connections(&self) {
+        let api = self.api.clone();
+        let ui_tx = self.ui_tx.clone();
+        let peers = self.peers.clone();
+        let primary_origin = crate::api::origin_of(api.base_url());
+        let primary_env_id = self.primary_environment.as_ref().map(|e| e.id.clone());
+
+        self.rt.spawn(async move {
+            if let Ok(grants) = api.get_peer_connections().await {
+                for grant in grants {
+                    if grant.token.trim().is_empty() {
+                        continue;
+                    }
+                    for url in &grant.urls {
+                        if crate::api::origin_of(url) != primary_origin {
+                            api.set_origin_token(url, grant.token.clone());
+                        }
+                    }
+                }
+            }
+
+            for peer in peers {
+                if peer.is_local || primary_env_id.as_deref() == Some(peer.id.as_str()) {
+                    continue;
+                }
+                let mut candidates = Vec::new();
+                if let Some(active) = &peer.active_url {
+                    if !active.trim().is_empty() {
+                        candidates.push(active.clone());
+                    }
+                }
+                for u in &peer.urls {
+                    if !candidates.contains(u) {
+                        candidates.push(u.clone());
+                    }
+                }
+
+                let mut active_url: Option<String> = None;
+                for url in candidates {
+                    if let Ok(verified) = api.probe_peer_url(&peer.id, &url).await {
+                        active_url = Some(verified);
+                        break;
+                    }
+                }
+
+                let Some(base_url) = active_url else {
+                    let _ = ui_tx.send(UiSignal::PeerOffline { peer_id: peer.id });
+                    continue;
+                };
+
+                match api.bootstrap(Some(&base_url)).await {
+                    Ok(remote) if remote.environment.id == peer.id => {
+                        let _ = ui_tx.send(UiSignal::PeerSnapshotLoaded {
+                            peer_id: peer.id,
+                            active_url: base_url,
+                            threads: remote.threads,
+                            usage: remote.usage,
+                            processes: remote.processes,
+                        });
+                    }
+                    _ => {
+                        let _ = ui_tx.send(UiSignal::PeerOffline { peer_id: peer.id });
+                    }
+                }
+            }
+        });
     }
 
     pub fn filtered_threads(&self) -> Vec<Thread> {
@@ -928,11 +1075,22 @@ impl TavcodeApp {
     fn fetch_thread_history(&self, thread_id: String) {
         let api = self.api.clone();
         let ui_tx = self.ui_tx.clone();
-        let base = self
+        let base = match self
             .threads
             .iter()
             .find(|t| t.id == thread_id)
-            .and_then(|t| self.base_url_for_env(&t.environment_id));
+            .map(|t| self.base_url_for_env(&t.environment_id))
+        {
+            Some(Ok(b)) => b,
+            Some(Err(err)) => {
+                let _ = ui_tx.send(UiSignal::Toast {
+                    text: err,
+                    is_error: true,
+                });
+                return;
+            }
+            None => None,
+        };
         self.rt.spawn(async move {
             let events = match api.history_page(&thread_id, None, base.as_deref()).await {
                 Ok(page) => page.events,
@@ -956,7 +1114,14 @@ impl TavcodeApp {
         let ui_tx = self.ui_tx.clone();
 
         if let Some(thread) = self.active_thread().cloned() {
-            let base = self.base_url_for_env(&thread.environment_id);
+            let base = match self.base_url_for_env(&thread.environment_id) {
+                Ok(b) => b,
+                Err(err) => {
+                    self.toast(err, true);
+                    cx.notify();
+                    return;
+                }
+            };
             let input = SendMessageInput {
                 content,
                 expected_selection: Some(ExpectedSelection {
@@ -1029,14 +1194,33 @@ impl TavcodeApp {
         if picked.is_empty() {
             return;
         }
-        let base = self
+        self.upload_local_paths_as_attachments(picked, cx);
+    }
+
+    pub fn upload_local_paths_as_attachments(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        let base = match self
             .active_thread()
-            .and_then(|t| self.base_url_for_env(&t.environment_id));
+            .map(|t| self.base_url_for_env(&t.environment_id))
+        {
+            Some(Ok(b)) => b,
+            Some(Err(err)) => {
+                self.toast(err, true);
+                cx.notify();
+                return;
+            }
+            None => None,
+        };
         let api = self.api.clone();
         let ui_tx = self.ui_tx.clone();
         self.rt.spawn(async move {
             let mut uploaded = Vec::new();
-            for path in picked {
+            for path in paths {
+                if !path.is_file() {
+                    continue;
+                }
                 let name = path
                     .file_name()
                     .map(|s| s.to_string_lossy().to_string())
@@ -1153,10 +1337,20 @@ impl TavcodeApp {
     }
 
     fn transcribe_voice_wav(&mut self, wav: Arc<Vec<u8>>, cx: &mut Context<Self>) {
-        self.voice_state = VoiceState::Transcribing;
-        let base = self
+        let base = match self
             .active_thread()
-            .and_then(|t| self.base_url_for_env(&t.environment_id));
+            .map(|t| self.base_url_for_env(&t.environment_id))
+        {
+            Some(Ok(b)) => b,
+            Some(Err(err)) => {
+                self.voice_state = VoiceState::Failed(err.clone());
+                self.toast(err, true);
+                cx.notify();
+                return;
+            }
+            None => None,
+        };
+        self.voice_state = VoiceState::Transcribing;
         let api = self.api.clone();
         let ui_tx = self.ui_tx.clone();
         self.rt.spawn(async move {
@@ -1240,7 +1434,16 @@ impl TavcodeApp {
         };
         let api = self.api.clone();
         let ui_tx = self.ui_tx.clone();
-        let base = self.base_url_for_env(&thread.environment_id);
+        let base = match self.base_url_for_env(&thread.environment_id) {
+            Ok(b) => b,
+            Err(err) => {
+                let _ = ui_tx.send(UiSignal::Toast {
+                    text: err,
+                    is_error: true,
+                });
+                return;
+            }
+        };
         self.rt.spawn(async move {
             if let Err(e) = api.stop_thread(&thread.id, base.as_deref()).await {
                 let _ = ui_tx.send(UiSignal::Toast {
@@ -1264,7 +1467,16 @@ impl TavcodeApp {
         };
         let api = self.api.clone();
         let ui_tx = self.ui_tx.clone();
-        let base = self.base_url_for_env(&thread.environment_id);
+        let base = match self.base_url_for_env(&thread.environment_id) {
+            Ok(b) => b,
+            Err(err) => {
+                let _ = ui_tx.send(UiSignal::Toast {
+                    text: err,
+                    is_error: true,
+                });
+                return;
+            }
+        };
         match self.drawer_tab {
             SurfaceTab::Diff => {
                 let tid = thread.id.clone();
@@ -1294,11 +1506,22 @@ impl TavcodeApp {
     pub fn load_diff_file(&self, thread_id: String, path: String) {
         let api = self.api.clone();
         let ui_tx = self.ui_tx.clone();
-        let base = self
+        let base = match self
             .threads
             .iter()
             .find(|t| t.id == thread_id)
-            .and_then(|t| self.base_url_for_env(&t.environment_id));
+            .map(|t| self.base_url_for_env(&t.environment_id))
+        {
+            Some(Ok(b)) => b,
+            Some(Err(err)) => {
+                let _ = ui_tx.send(UiSignal::Toast {
+                    text: err,
+                    is_error: true,
+                });
+                return;
+            }
+            None => None,
+        };
         self.rt.spawn(async move {
             if let Ok(res) = api.get_diff_file(&thread_id, &path, base.as_deref()).await {
                 let _ = ui_tx.send(UiSignal::DiffFileLoaded {
@@ -1322,11 +1545,11 @@ impl TavcodeApp {
             return;
         };
         let is_folder = file_ref.kind == RefKind::Folder;
-        let caps = PreviewCapabilities::for_target(
-            &thread.environment_id,
-            self.local_environment.as_ref().map(|e| e.id.as_str()),
-            is_folder,
-        );
+        let is_local = self
+            .local_environment
+            .as_ref()
+            .map(|e| !e.id.is_empty() && e.id == thread.environment_id)
+            .unwrap_or(false);
         let cwd = thread.worktree_path.clone().unwrap_or_else(|| thread.cwd.clone());
         let req_id = self.next_quick_look_req_id;
         self.next_quick_look_req_id = self.next_quick_look_req_id.wrapping_add(1);
@@ -1339,10 +1562,12 @@ impl TavcodeApp {
             anchor_path: file_ref.path.clone(),
             subpath: String::new(),
             parent_subpath: None,
-            resolved_path: file_ref.path.clone(),
+            // Never populate resolved_path or enable actions until the current inspect succeeds.
+            resolved_path: String::new(),
             display_name: file_ref.name.clone(),
             is_folder,
-            capabilities: caps,
+            authorized: false,
+            capabilities: PreviewCapabilities::disabled(is_local),
             body: QuickLookBody::Loading,
         });
         self.load_quick_look_target(
@@ -1361,6 +1586,15 @@ impl TavcodeApp {
     pub fn navigate_quick_look_subpath(&mut self, next_subpath: String, next_name: String, is_folder: bool, cx: &mut Context<Self>) {
         let req_id = self.next_quick_look_req_id;
         self.next_quick_look_req_id = self.next_quick_look_req_id.wrapping_add(1);
+        let is_local = self
+            .quick_look
+            .as_ref()
+            .and_then(|ql| {
+                self.local_environment
+                    .as_ref()
+                    .map(|e| !e.id.is_empty() && e.id == ql.thread_env_id)
+            })
+            .unwrap_or(false);
         let Some(ql) = &mut self.quick_look else {
             return;
         };
@@ -1368,6 +1602,9 @@ impl TavcodeApp {
         ql.subpath = next_subpath.clone();
         ql.display_name = next_name;
         ql.is_folder = is_folder;
+        ql.authorized = false;
+        ql.resolved_path.clear();
+        ql.capabilities = PreviewCapabilities::disabled(is_local);
         ql.body = QuickLookBody::Loading;
         let tid = ql.thread_id.clone();
         let env_id = ql.thread_env_id.clone();
@@ -1380,6 +1617,15 @@ impl TavcodeApp {
     pub fn quick_look_go_back(&mut self, cx: &mut Context<Self>) {
         let req_id = self.next_quick_look_req_id;
         self.next_quick_look_req_id = self.next_quick_look_req_id.wrapping_add(1);
+        let is_local = self
+            .quick_look
+            .as_ref()
+            .and_then(|ql| {
+                self.local_environment
+                    .as_ref()
+                    .map(|e| !e.id.is_empty() && e.id == ql.thread_env_id)
+            })
+            .unwrap_or(false);
         let Some(ql) = &mut self.quick_look else {
             return;
         };
@@ -1389,6 +1635,9 @@ impl TavcodeApp {
         ql.request_id = req_id;
         ql.subpath = parent_sub.clone();
         ql.is_folder = true;
+        ql.authorized = false;
+        ql.resolved_path.clear();
+        ql.capabilities = PreviewCapabilities::disabled(is_local);
         ql.body = QuickLookBody::Loading;
         let tid = ql.thread_id.clone();
         let env_id = ql.thread_env_id.clone();
@@ -1411,7 +1660,7 @@ impl TavcodeApp {
     ) {
         let api = self.api.clone();
         let ui_tx = self.ui_tx.clone();
-        let base = self.base_url_for_env(&env_id);
+        let base_res = self.base_url_for_env(&env_id);
 
         self.rt.spawn(async move {
             let send_ql = |is_folder: bool,
@@ -1433,16 +1682,13 @@ impl TavcodeApp {
                 });
             };
 
-            if base.as_deref() == Some("offline://device") {
-                send_ql(
-                    false,
-                    None,
-                    anchor_path.clone(),
-                    String::new(),
-                    QuickLookBody::Error("所屬裝置目前已離線，無法讀取此路徑。".to_string()),
-                );
-                return;
-            }
+            let base = match base_res {
+                Ok(b) => b,
+                Err(err) => {
+                    send_ql(false, None, String::new(), String::new(), QuickLookBody::Error(err));
+                    return;
+                }
+            };
 
             let sub_opt = if subpath.is_empty() {
                 None
@@ -1479,9 +1725,8 @@ impl TavcodeApp {
                             .await
                         {
                             Ok((bytes, mime_type)) => {
-                                let dimensions = image::load_from_memory(&bytes)
-                                    .ok()
-                                    .map(|img| (img.width(), img.height()));
+                                let (gpui_image, dimensions) =
+                                    decode_gpui_image(&bytes, &mime_type);
                                 let len = bytes.len();
                                 send_ql(
                                     false,
@@ -1492,6 +1737,7 @@ impl TavcodeApp {
                                         mime_type,
                                         bytes_len: len,
                                         raw_bytes: Arc::new(bytes),
+                                        gpui_image,
                                         dimensions,
                                     },
                                 );
@@ -1611,7 +1857,14 @@ impl TavcodeApp {
 
     pub fn quick_look_local_open(&mut self) {
         let Some(ql) = &self.quick_look else { return };
-        if !ql.capabilities.can_open_in_os {
+        if !ql.authorized
+            || ql.resolved_path.is_empty()
+            || matches!(ql.body, QuickLookBody::Loading | QuickLookBody::Error(_))
+        {
+            self.toast("預覽尚未通過授權驗證，無法開啟本機檔案", true);
+            return;
+        }
+        if !ql.capabilities.is_local_device || !ql.capabilities.can_open_in_os {
             self.toast("遠端裝置檔案不可直接由本機程式開啟", true);
             return;
         }
@@ -1630,7 +1883,14 @@ impl TavcodeApp {
 
     pub fn quick_look_local_reveal(&mut self) {
         let Some(ql) = &self.quick_look else { return };
-        if !ql.capabilities.can_reveal_in_explorer {
+        if !ql.authorized
+            || ql.resolved_path.is_empty()
+            || matches!(ql.body, QuickLookBody::Loading | QuickLookBody::Error(_))
+        {
+            self.toast("預覽尚未通過授權驗證，無法於檔案總管顯示", true);
+            return;
+        }
+        if !ql.capabilities.is_local_device || !ql.capabilities.can_reveal_in_explorer {
             self.toast("遠端裝置檔案不可於本機檔案總管顯示", true);
             return;
         }
@@ -1649,7 +1909,14 @@ impl TavcodeApp {
 
     pub fn quick_look_local_open_folder(&mut self) {
         let Some(ql) = &self.quick_look else { return };
-        if !ql.capabilities.can_open_folder_in_explorer {
+        if !ql.authorized
+            || ql.resolved_path.is_empty()
+            || matches!(ql.body, QuickLookBody::Loading | QuickLookBody::Error(_))
+        {
+            self.toast("預覽尚未通過授權驗證，無法於檔案總管開啟", true);
+            return;
+        }
+        if !ql.capabilities.is_local_device || !ql.capabilities.can_open_folder_in_explorer {
             self.toast("遠端裝置資料夾不可於本機檔案總管開啟", true);
             return;
         }
@@ -1668,7 +1935,14 @@ impl TavcodeApp {
 
     pub fn quick_look_remote_download(&mut self) {
         let Some(ql) = &self.quick_look else { return };
-        if !ql.capabilities.can_download {
+        if !ql.authorized
+            || ql.resolved_path.is_empty()
+            || matches!(ql.body, QuickLookBody::Loading | QuickLookBody::Error(_))
+        {
+            self.toast("預覽尚未通過授權驗證，無法下載", true);
+            return;
+        }
+        if ql.capabilities.is_local_device || !ql.capabilities.can_download {
             return;
         }
         let tid = ql.thread_id.clone();
@@ -1680,7 +1954,13 @@ impl TavcodeApp {
             Some(ql.subpath.clone())
         };
         let name = ql.display_name.clone();
-        let base = self.base_url_for_env(&ql.thread_env_id);
+        let base = match self.base_url_for_env(&ql.thread_env_id) {
+            Ok(b) => b,
+            Err(err) => {
+                self.toast(err, true);
+                return;
+            }
+        };
         let api = self.api.clone();
         let ui_tx = self.ui_tx.clone();
         self.rt.spawn(async move {
@@ -1876,4 +2156,86 @@ impl Render for TavcodeApp {
                 )
             })
     }
+}
+
+/// Decode raw image bytes (PNG, JPEG, GIF, WebP, BMP, ICO, or SVG) into a GPUI `Image`
+/// suitable for direct GPU rendering via `gpui::img(...)`, along with pixel dimensions when available.
+pub fn decode_gpui_image(
+    bytes: &[u8],
+    mime_type: &str,
+) -> (Option<Arc<gpui::Image>>, Option<(u32, u32)>) {
+    if bytes.is_empty() {
+        return (None, None);
+    }
+    let mime_lower = mime_type.to_ascii_lowercase();
+    let trimmed = bytes
+        .iter()
+        .skip_while(|b| b.is_ascii_whitespace())
+        .take(64)
+        .copied()
+        .collect::<Vec<u8>>();
+    let looks_svg = mime_lower.contains("svg")
+        || trimmed.starts_with(b"<svg")
+        || trimmed.starts_with(b"<?xml");
+    if looks_svg {
+        return (
+            Some(Arc::new(gpui::Image::from_bytes(
+                gpui::ImageFormat::Svg,
+                bytes.to_vec(),
+            ))),
+            None,
+        );
+    }
+
+    let dimensions = image::load_from_memory(bytes)
+        .ok()
+        .map(|img| (img.width(), img.height()));
+
+    let gpui_fmt = match image::guess_format(bytes).ok() {
+        Some(image::ImageFormat::Png) => Some(gpui::ImageFormat::Png),
+        Some(image::ImageFormat::Jpeg) => Some(gpui::ImageFormat::Jpeg),
+        Some(image::ImageFormat::WebP) => Some(gpui::ImageFormat::Webp),
+        Some(image::ImageFormat::Gif) => Some(gpui::ImageFormat::Gif),
+        Some(image::ImageFormat::Bmp) => Some(gpui::ImageFormat::Bmp),
+        Some(image::ImageFormat::Ico) => Some(gpui::ImageFormat::Ico),
+        _ => {
+            if mime_lower.contains("png") {
+                Some(gpui::ImageFormat::Png)
+            } else if mime_lower.contains("jpeg") || mime_lower.contains("jpg") {
+                Some(gpui::ImageFormat::Jpeg)
+            } else if mime_lower.contains("webp") {
+                Some(gpui::ImageFormat::Webp)
+            } else if mime_lower.contains("gif") {
+                Some(gpui::ImageFormat::Gif)
+            } else if mime_lower.contains("bmp") {
+                Some(gpui::ImageFormat::Bmp)
+            } else {
+                None
+            }
+        }
+    };
+
+    if let Some(fmt) = gpui_fmt {
+        return (
+            Some(Arc::new(gpui::Image::from_bytes(fmt, bytes.to_vec()))),
+            dimensions,
+        );
+    }
+
+    // Fallback: transcode any `image`-supported format into PNG for GPUI GPU rendering
+    if let Ok(decoded) = image::load_from_memory(bytes) {
+        let dims = (decoded.width(), decoded.height());
+        let mut png_buf = std::io::Cursor::new(Vec::new());
+        if decoded.write_to(&mut png_buf, image::ImageFormat::Png).is_ok() {
+            return (
+                Some(Arc::new(gpui::Image::from_bytes(
+                    gpui::ImageFormat::Png,
+                    png_buf.into_inner(),
+                ))),
+                Some(dims),
+            );
+        }
+    }
+
+    (None, dimensions)
 }

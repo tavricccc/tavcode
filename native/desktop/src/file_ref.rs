@@ -61,6 +61,17 @@ pub struct PreviewCapabilities {
 }
 
 impl PreviewCapabilities {
+    /// Disabled capabilities used while Quick Look is Loading or in an Error state.
+    pub fn disabled(is_local_device: bool) -> Self {
+        Self {
+            is_local_device,
+            can_open_in_os: false,
+            can_reveal_in_explorer: false,
+            can_open_folder_in_explorer: false,
+            can_download: false,
+        }
+    }
+
     /// Determine exact preview actions by comparing the thread's owning environment ID
     /// against the local daemon's environment ID (never by URL string heuristics).
     pub fn for_target(

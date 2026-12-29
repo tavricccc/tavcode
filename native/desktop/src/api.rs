@@ -320,6 +320,23 @@ impl ApiClient {
         self.post_empty("/api/peers/pair-code", None).await
     }
 
+    pub async fn get_peer_connections(&self) -> Result<Vec<PeerConnectionGrant>> {
+        self.get_json("/api/peers/connections", None).await
+    }
+
+    /// Probe a peer URL via `/api/health` and verify its `environmentId` matches `expected_env_id`.
+    pub async fn probe_peer_url(&self, expected_env_id: &str, url: &str) -> Result<String> {
+        let cleaned = url.trim().trim_end_matches('/').to_string();
+        let health = self.health(Some(&cleaned)).await?;
+        let env_id = health.environment_id.as_deref().unwrap_or("");
+        if env_id != expected_env_id {
+            return Err(anyhow!(
+                "裝置識別碼不符（預期 {expected_env_id}，實際 {env_id}）"
+            ));
+        }
+        Ok(cleaned)
+    }
+
     pub async fn link_peer(
         &self,
         peer_url: &str,
