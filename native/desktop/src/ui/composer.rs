@@ -656,7 +656,9 @@ fn render_composer_box(
                             }),
                         ))
                         .when(is_running && can_send, |el| {
-                            let is_steer = app.send_mode != "queue";
+                            let is_steer = app.send_mode_for(key) != "queue";
+                            let key_steer = key_owned.clone();
+                            let key_queue = key_owned.clone();
                             el.child(
                                 div()
                                     .p(px(2.0))
@@ -680,8 +682,8 @@ fn render_composer_box(
                                                     s.text_color(t.text_muted).hover(|h| h.bg(t.hover_overlay()))
                                                 }
                                             })
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.send_mode = "steer".to_string();
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.set_send_mode_for(&key_steer, "steer");
                                                 cx.notify();
                                             }))
                                             .child("即時引導"),
@@ -700,8 +702,8 @@ fn render_composer_box(
                                                     s.text_color(t.text_muted).hover(|h| h.bg(t.hover_overlay()))
                                                 }
                                             })
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.send_mode = "queue".to_string();
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.set_send_mode_for(&key_queue, "queue");
                                                 cx.notify();
                                             }))
                                             .child("排隊"),

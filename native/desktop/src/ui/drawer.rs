@@ -9,11 +9,12 @@ use crate::file_ref::{ParsedFileRef, RefKind, parse_file_ref};
 use crate::format::format_compact_count;
 use crate::icons::{driver_icon_color, driver_icon_path};
 use crate::protocol::{DiffFileSummary, FileEntry, Thread, ThreadEvent, ThreadStatus};
-use crate::theme::{FONT_MONO, ThemeTokens};
+use crate::theme::{ThemeTokens, font_mono};
 use crate::timeline::{
     background_tasks, clean_single_line, format_elapsed_ms, format_relative_time_compact,
 };
 use crate::ui::messages::{render_compact_timeline, rgba_alpha};
+use crate::ui::parts::{CAPTION_SPACE, TooltipExt, icon, icon_button, title_bar};
 use crate::ui::quick_look::render_quick_look_in_drawer;
 use crate::ui::{QuickLookState, SurfaceTab, TavcodeApp};
 use gpui::{
@@ -86,13 +87,48 @@ pub struct DrawerState {
     // Tasks panel state
     pub expanded_tasks: HashSet<String>,
 
-    // Quick Look view toggles
+    // Quick Look view toggles & interactive lightbox/search/selection state
     pub ql_source_mode: bool,
     pub ql_zoomed: bool,
+    pub ql_zoom: f32,
+    pub ql_pan_x: f32,
+    pub ql_pan_y: f32,
+    pub ql_panning: bool,
+    pub ql_pan_anchor: Option<(f32, f32, f32, f32)>,
+    pub ql_lightbox_open: bool,
+    pub ql_find_open: bool,
+    pub ql_find_query: String,
+    pub ql_find_match_idx: usize,
+    pub ql_selected_lines: Option<(usize, usize)>,
     pub hovered_tab_id: Option<String>,
 }
 
 impl DrawerState {
+    pub fn reset_quick_look_view(&mut self, close_lightbox: bool) {
+        self.ql_zoomed = false;
+        self.ql_zoom = 1.0;
+        self.ql_pan_x = 0.0;
+        self.ql_pan_y = 0.0;
+        self.ql_panning = false;
+        self.ql_pan_anchor = None;
+        if close_lightbox {
+            self.ql_lightbox_open = false;
+        }
+        self.ql_find_open = false;
+        self.ql_find_query.clear();
+        self.ql_find_match_idx = 0;
+        self.ql_selected_lines = None;
+    }
+
+    pub fn effective_ql_zoom(&self) -> f32 {
+        if self.ql_zoom > 0.0 {
+            self.ql_zoom.clamp(0.25, 6.0)
+        } else if self.ql_zoomed {
+            1.35
+        } else {
+            1.0
+        }
+    }
     pub fn save_for(&mut self, thread_id: Option<&str>, open: bool, ql: Option<QuickLookState>) {
         let Some(tid) = thread_id else { return };
         if self.tabs.is_empty() && !open {
@@ -191,6 +227,21 @@ impl DrawerState {
 // ---------------------------------------------------------------------------
 
 impl TavcodeApp {
+    /// Effective drawer width matching `workspace.css` `.drawer` and `.drawer.wide`.
+    pub fn drawer_width_in(&self, window: &Window) -> f32 {
+        let vp_w = f32::from(window.viewport_size().width);
+        if self.drawer_state.expanded {
+            (vp_w * 0.65).clamp(420.0, (vp_w - 300.0).max(420.0))
+        } else {
+            let max_w = if self.sidebar_open {
+                (vp_w - self.sidebar_width_in(window) - 330.0).max(346.0)
+            } else {
+                (vp_w - 404.0).max(346.0)
+            };
+            self.drawer_width.clamp(346.0, max_w)
+        }
+    }
+
     pub fn open_surface_kind(&mut self, kind: SurfaceTab, cx: &mut Context<Self>) {
         let (id, tab_kind, title) = match kind {
             SurfaceTab::Files => ("files", DrawerTabKind::Files, "檔案"),
@@ -246,8 +297,9 @@ impl TavcodeApp {
         let Some(target) = gallery.get(index).cloned() else {
             return;
         };
+        let keep_lightbox = self.drawer_state.ql_lightbox_open;
         self.drawer_open = true;
-        self.drawer_state.ql_zoomed = false;
+        self.drawer_state.reset_quick_look_view(!keep_lightbox);
         self.drawer_state.ql_source_mode = target.line.is_some();
         self.drawer_state.ensure_tab(DrawerTab {
             id: "preview".to_string(),
@@ -267,7 +319,12 @@ impl TavcodeApp {
                 fr.line = target.line;
                 fr.end_line = target.end_line;
             }
-            self.open_quick_look_in_drawer(fr, target.event_id, cx);
+            self.open_quick_look_in_drawer_for_thread(
+                Some(target.thread_id),
+                fr,
+                target.event_id,
+                cx,
+            );
         }
     }
 
@@ -381,17 +438,7 @@ pub fn render_surface_drawer(
     cx: &mut Context<TavcodeApp>,
 ) -> impl IntoElement {
     let t = app.theme.clone();
-    let vp_w = f32::from(window.viewport_size().width);
-    let width = if app.drawer_state.expanded {
-        (vp_w * 0.65).clamp(420.0, (vp_w - 300.0).max(420.0))
-    } else {
-        let max_w = if app.sidebar_open {
-            (vp_w - app.sidebar_width - 330.0).max(346.0)
-        } else {
-            (vp_w - 404.0).max(346.0)
-        };
-        app.drawer_width.clamp(346.0, max_w)
-    };
+    let width = app.drawer_width_in(window);
 
     let parent = app.active_thread().cloned();
     let active_tab = app.drawer_state.active_tab().cloned();
@@ -406,7 +453,7 @@ pub fn render_surface_drawer(
         }
     }
 
-    let body = render_drawer_body(app, parent.as_ref(), active_tab.as_ref(), &t, window, cx);
+    let body = render_drawer_body(app, parent.as_ref(), active_tab.as_ref(), width, &t, window, cx);
 
     div()
         .w(px(width))
@@ -418,20 +465,17 @@ pub fn render_surface_drawer(
         .flex()
         .flex_col()
         .overflow_hidden()
-        // 40px top header bar (.surface > .bar)
+        // 40px top header bar (.surface > .bar): doubles as window drag titlebar and reserves CAPTION_SPACE on Windows
         .child(
-            div()
-                .h(px(40.0))
-                .flex_none()
+            title_bar()
                 .pl(px(8.0))
-                .pr(px(12.0))
-                .flex()
-                .items_center()
+                .pr(px(12.0 + CAPTION_SPACE))
                 .gap(px(3.0))
                 // Scrollable tabs strip
                 .child(
                     div()
                         .id("drawer-tabs-strip")
+                        .occlude()
                         .flex()
                         .items_center()
                         .gap(px(3.0))
@@ -445,17 +489,16 @@ pub fn render_surface_drawer(
                             let tid_mid = tab.id.clone();
                             let tid_close = tab.id.clone();
                             let tid_hover = tab.id.clone();
-                            let icon = match tab.kind {
-                                DrawerTabKind::Files => "icons/files.svg",
-                                DrawerTabKind::Diff => "icons/file-diff.svg",
-                                DrawerTabKind::Tasks => "icons/activity.svg",
-                                DrawerTabKind::Subagents | DrawerTabKind::Subagent { .. } => {
-                                    "icons/bot.svg"
-                                }
-                                DrawerTabKind::Preview { .. } => "icons/file-code-2.svg",
+                            let icon_name = match tab.kind {
+                                DrawerTabKind::Files => "files",
+                                DrawerTabKind::Diff => "file-diff",
+                                DrawerTabKind::Tasks => "activity",
+                                DrawerTabKind::Subagents | DrawerTabKind::Subagent { .. } => "bot",
+                                DrawerTabKind::Preview { .. } => "file-code-2",
                             };
                             div()
                                 .id(SharedString::from(format!("dtab-wrap-{ti}")))
+                                .occlude()
                                 .flex_none()
                                 .max_w(px(165.0))
                                 .h(px(26.0))
@@ -491,6 +534,7 @@ pub fn render_surface_drawer(
                                         }
                                         if tid_mid == "preview" {
                                             this.quick_look = None;
+                                            this.drawer_state.reset_quick_look_view(true);
                                         }
                                         cx.notify();
                                     }),
@@ -498,6 +542,7 @@ pub fn render_surface_drawer(
                                 .child(
                                     div()
                                         .id(SharedString::from(format!("dtab-btn-{ti}")))
+                                        .occlude()
                                         .flex_1()
                                         .min_w_0()
                                         .h(px(24.0))
@@ -513,7 +558,9 @@ pub fn render_surface_drawer(
                                             this.refresh_drawer_data();
                                             cx.notify();
                                         }))
-                                        .child(svg().path(icon).size(px(12.0)).text_color(
+                                        .child(icon(
+                                            icon_name,
+                                            12.0,
                                             if is_cur {
                                                 t.accent_surface_foreground
                                             } else {
@@ -527,10 +574,11 @@ pub fn render_surface_drawer(
                                                 .child(SharedString::from(tab.title)),
                                         ),
                                 )
-                                .when(is_hovered, |el| {
+                                .when(is_hovered || is_cur, |el| {
                                     el.child(
                                         div()
                                             .id(SharedString::from(format!("dtab-x-{ti}")))
+                                            .occlude()
                                             .w(px(16.0))
                                             .h(px(18.0))
                                             .rounded(px(999.0))
@@ -540,104 +588,81 @@ pub fn render_surface_drawer(
                                             .flex_none()
                                             .cursor_pointer()
                                             .hover(|s| s.bg(t.hover_overlay()))
+                                            .tip("關閉分頁", &t)
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 if !this.drawer_state.close_tab(&tid_close) {
                                                     this.drawer_open = false;
                                                 }
                                                 if tid_close == "preview" {
                                                     this.quick_look = None;
+                                                    this.drawer_state.reset_quick_look_view(true);
                                                 }
                                                 cx.notify();
                                             }))
-                                            .child(
-                                                svg()
-                                                    .path("icons/x.svg")
-                                                    .size(px(11.0))
-                                                    .text_color(rgba_alpha(
-                                                        if is_cur {
-                                                            t.accent_surface_foreground
-                                                        } else {
-                                                            t.text_muted
-                                                        },
-                                                        0.6,
-                                                    )),
-                                            ),
+                                            .child(icon(
+                                                "x",
+                                                11.0,
+                                                rgba_alpha(
+                                                    if is_cur {
+                                                        t.accent_surface_foreground
+                                                    } else {
+                                                        t.text_muted
+                                                    },
+                                                    0.65,
+                                                ),
+                                            )),
                                     )
                                 })
                         })),
                 )
                 // "+" panel launcher button
-                .child(
-                    div()
-                        .id("drawer-add-tab")
-                        .w(px(28.0))
-                        .h(px(28.0))
-                        .rounded(px(999.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .flex_none()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(t.hover_overlay()))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.drawer_state.active_tab_id = Some(String::new());
-                            cx.notify();
-                        }))
-                        .child(svg().path("icons/plus.svg").size(px(15.0)).text_color(t.text_muted)),
-                )
+                .child(icon_button(
+                    "drawer-add-tab",
+                    "plus",
+                    "開啟面板",
+                    28.0,
+                    active_tab_id.as_deref() == Some(""),
+                    &t,
+                    cx.listener(|this, _, _, cx| {
+                        this.drawer_state.active_tab_id = Some(String::new());
+                        cx.notify();
+                    }),
+                ))
                 .child(div().flex_1())
                 // Expand / restore width button
-                .child(
-                    div()
-                        .id("drawer-expand")
-                        .w(px(28.0))
-                        .h(px(28.0))
-                        .rounded(px(999.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .flex_none()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(t.hover_overlay()))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.drawer_state.expanded = !this.drawer_state.expanded;
-                            cx.notify();
-                        }))
-                        .child(
-                            svg()
-                                .path(if app.drawer_state.expanded {
-                                    "icons/minimize-2.svg"
-                                } else {
-                                    "icons/maximize-2.svg"
-                                })
-                                .size(px(15.0))
-                                .text_color(t.text_muted),
-                        ),
-                )
+                .child(icon_button(
+                    "drawer-expand",
+                    if app.drawer_state.expanded {
+                        "minimize-2"
+                    } else {
+                        "maximize-2"
+                    },
+                    if app.drawer_state.expanded {
+                        "恢復面板寬度"
+                    } else {
+                        "展開面板"
+                    },
+                    28.0,
+                    app.drawer_state.expanded,
+                    &t,
+                    cx.listener(|this, _, _, cx| {
+                        this.drawer_state.expanded = !this.drawer_state.expanded;
+                        cx.notify();
+                    }),
+                ))
                 // Close drawer button (aria-pressed="true" -> accent_surface pill matching Electron)
-                .child(
-                    div()
-                        .id("drawer-close")
-                        .w(px(28.0))
-                        .h(px(28.0))
-                        .rounded(px(999.0))
-                        .bg(t.accent_surface)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .flex_none()
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.drawer_open = false;
-                            cx.notify();
-                        }))
-                        .child(
-                            svg()
-                                .path("icons/panel-right.svg")
-                                .size(px(15.0))
-                                .text_color(t.accent_surface_foreground),
-                        ),
-                ),
+                .child(icon_button(
+                    "drawer-close",
+                    "panel-right",
+                    "關閉面板",
+                    28.0,
+                    true,
+                    &t,
+                    cx.listener(|this, _, _, cx| {
+                        this.drawer_open = false;
+                        cx.notify();
+                    }),
+                )),
         )
         // Body
         .child(
@@ -656,6 +681,7 @@ fn render_drawer_body(
     app: &mut TavcodeApp,
     parent: Option<&Thread>,
     active_tab: Option<&DrawerTab>,
+    drawer_width: f32,
     t: &ThemeTokens,
     window: &mut Window,
     cx: &mut Context<TavcodeApp>,
@@ -688,7 +714,7 @@ fn render_drawer_body(
         DrawerTabKind::Subagents => render_subagents_list(app, parent, t, cx),
         DrawerTabKind::Subagent { thread_id } => {
             if let Some(child) = app.threads.iter().find(|x| &x.id == thread_id).cloned() {
-                render_subagent_live_view(app, &child, t, cx)
+                render_subagent_live_view(app, &child, drawer_width, t, cx)
             } else {
                 render_subagents_list(app, parent, t, cx)
             }
@@ -1164,7 +1190,7 @@ fn render_diff_surface(
                                             .rounded(px(t.radius(16.0)))
                                             .bg(t.code_background)
                                             .overflow_x_scroll()
-                                            .font_family(FONT_MONO)
+                                            .font(font_mono())
                                             .text_size(px(11.5))
                                             .line_height(px(18.4))
                                             .flex()
@@ -1358,7 +1384,7 @@ fn render_tasks_surface(
                                     .p(px(12.0))
                                     .rounded(px(t.radius(16.0)))
                                     .bg(t.code_background)
-                                    .font_family(FONT_MONO)
+                                    .font(font_mono())
                                     .text_size(px(11.5))
                                     .line_height(px(17.8))
                                     .text_color(t.code_foreground)
@@ -1650,70 +1676,13 @@ fn render_subagents_list(
         .into_any_element()
 }
 
-fn render_thread_state_pill(status: ThreadStatus, t: &ThemeTokens) -> AnyElement {
-    let (icon, label, bg, fg): (&'static str, &'static str, gpui::Hsla, gpui::Rgba) = match status {
-        ThreadStatus::Running => (
-            "icons/clock-3.svg",
-            "執行中",
-            t.accent_surface.into(),
-            t.accent_surface_foreground,
-        ),
-        ThreadStatus::WaitingSubagent => (
-            "icons/clock-3.svg",
-            "等待中",
-            rgba_alpha(t.text, 0.07),
-            t.text_muted,
-        ),
-        ThreadStatus::NeedsApproval => (
-            "icons/shield-question.svg",
-            "待核准",
-            rgba_alpha(t.warning, 0.14),
-            t.warning,
-        ),
-        ThreadStatus::Error => (
-            "icons/circle-alert.svg",
-            "錯誤",
-            rgba_alpha(t.error, 0.14),
-            t.error,
-        ),
-        ThreadStatus::Stopped => (
-            "icons/circle-stop.svg",
-            "已停止",
-            rgba_alpha(t.text, 0.07),
-            t.text_muted,
-        ),
-        ThreadStatus::Idle => (
-            "icons/circle-check.svg",
-            "已完成",
-            rgba_alpha(t.success, 0.14),
-            t.success,
-        ),
-    };
-    div()
-        .h(px(22.0))
-        .pl(px(6.0))
-        .pr(px(8.0))
-        .rounded(px(999.0))
-        .bg(bg)
-        .text_color(fg)
-        .text_size(px(11.5))
-        .font_weight(FontWeight::SEMIBOLD)
-        .flex()
-        .items_center()
-        .gap(px(5.0))
-        .flex_none()
-        .child(svg().path(icon).size(px(12.0)).text_color(fg))
-        .child(label)
-        .into_any_element()
-}
-
 fn render_subagent_live_view(
     app: &mut TavcodeApp,
     child: &Thread,
+    drawer_width: f32,
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> AnyElement {
-    let dark = app.dark_mode;
     let cid_copy = child.id.clone();
 
     div()
@@ -1734,34 +1703,18 @@ fn render_subagent_live_view(
                 .items_center()
                 .gap(px(10.0))
                 .text_size(px(12.0))
-                .child(
-                    div()
-                        .id("live-back-subagents")
-                        .w(px(26.0))
-                        .h(px(26.0))
-                        .rounded(px(999.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .flex_none()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(t.hover_overlay()))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_surface_kind(SurfaceTab::Subagents, cx);
-                        }))
-                        .child(
-                            svg()
-                                .path("icons/arrow-left.svg")
-                                .size(px(15.0))
-                                .text_color(t.text_muted),
-                        ),
-                )
-                .child(
-                    svg()
-                        .path(driver_icon_path(child.provider_driver))
-                        .size(px(15.0))
-                        .text_color(driver_icon_color(child.provider_driver, dark)),
-                )
+                .child(icon_button(
+                    "live-back-subagents",
+                    "arrow-left",
+                    "返回子代理清單",
+                    26.0,
+                    false,
+                    t,
+                    cx.listener(|this, _, _, cx| {
+                        this.open_surface_kind(SurfaceTab::Subagents, cx);
+                    }),
+                ))
+                .child(app.provider_mark(child.provider_driver, &child.provider_badge, 15.0))
                 .child(
                     div()
                         .id("live-copy-id")
@@ -1772,6 +1725,7 @@ fn render_subagent_live_view(
                         .text_size(px(13.0))
                         .text_color(t.text)
                         .cursor_pointer()
+                        .tip(format!("複製對話 ID · {}", child.id), t)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(cid_copy.clone()));
                             this.toast(format!("已複製對話 ID：{cid_copy}"), false);
@@ -1779,14 +1733,15 @@ fn render_subagent_live_view(
                         }))
                         .child(SharedString::from(child.title.clone())),
                 )
-                .child(render_thread_state_pill(child.status, t)),
+                .children(app.thread_state(child, true)),
         )
         // Compact TimelineView for the subagent thread
         .child(render_compact_timeline(app, child, t, cx))
-        // Shared Composer (including mascot) via one clean call site into ui/composer.rs
-        .child(crate::ui::composer::render_composer_zone(
+        // Shared Composer targeting this specific subagent thread (independent draft, attachments & send target)
+        .child(crate::ui::composer::render_reply_composer(
             app,
-            Some(child),
+            child,
+            drawer_width,
             t,
             cx,
         ))

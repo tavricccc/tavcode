@@ -392,7 +392,7 @@ pub fn render_context_card(
                             .hover(|s| s.bg(t.hover_overlay()))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.floating_card = None;
-                                this.select_thread(sub_id.clone(), cx);
+                                this.open_subagent_tab(sub_id.clone(), cx);
                             }))
                             .child(
                                 div()

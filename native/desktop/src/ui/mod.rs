@@ -360,6 +360,7 @@ pub struct TavcodeApp {
     pub selected_runtime_mode: RuntimeMode,
     /// `"steer"` (即時引導) or `"queue"` (排隊) when sending while a thread is running.
     pub send_mode: String,
+    pub send_mode_by_key: HashMap<String, String>,
     pub next_attachment_id: u64,
     pub pending_attachments_by_key: HashMap<String, Vec<(u64, AttachmentInput)>>,
     pub autocomplete_index: usize,
@@ -386,6 +387,7 @@ pub struct TavcodeApp {
     // Inputs & scroll handles
     pub search_input: Entity<TextInput>,
     pub find_input: Entity<TextInput>,
+    pub ql_find_input: Entity<TextInput>,
     pub model_search_input: Entity<TextInput>,
     pub composer_input: Entity<TextInput>,
     pub composer_inputs: HashMap<String, Entity<TextInput>>,
@@ -443,6 +445,7 @@ impl TavcodeApp {
 
         let search_input = cx.new(|cx| TextInput::new(cx, "搜尋標題或內容", false));
         let find_input = cx.new(|cx| TextInput::new(cx, "在對話中搜尋…", false));
+        let ql_find_input = cx.new(|cx| TextInput::new(cx, "在檔案中搜尋…", false));
         let model_search_input = cx.new(|cx| TextInput::new(cx, "搜尋模型", false));
         let composer_input =
             cx.new(|cx| TextInput::new(cx, "輸入訊息，/ 開啟指令，@ 引用對話", true));
@@ -499,6 +502,21 @@ impl TavcodeApp {
                 }
                 _ => {}
             }
+        })
+        .detach();
+
+        cx.subscribe(&ql_find_input, |this, _, ev: &TextInputEvent, cx| match ev {
+            TextInputEvent::Changed(q) => {
+                this.drawer_state.ql_find_query = q.clone();
+                this.drawer_state.ql_find_match_idx = 0;
+                this.scroll_ql_to_active_match();
+                cx.notify();
+            }
+            TextInputEvent::Submitted(_) => {
+                this.step_ql_find_match(1);
+                cx.notify();
+            }
+            _ => {}
         })
         .detach();
 
@@ -724,6 +742,7 @@ impl TavcodeApp {
             selected_thinking: ThinkingLevel::Medium,
             selected_runtime_mode: RuntimeMode::AutoAcceptEdits,
             send_mode: "steer".to_string(),
+            send_mode_by_key: HashMap::new(),
             next_attachment_id: 1,
             pending_attachments_by_key: HashMap::new(),
             autocomplete_index: 0,
@@ -746,6 +765,7 @@ impl TavcodeApp {
             bench_frame_scheduled: false,
             search_input,
             find_input,
+            ql_find_input,
             model_search_input,
             composer_input,
             composer_inputs: HashMap::new(),
@@ -860,6 +880,18 @@ impl TavcodeApp {
             .unwrap_or(&[])
     }
 
+    pub fn send_mode_for(&self, key: &str) -> &str {
+        self.send_mode_by_key
+            .get(key)
+            .map(String::as_str)
+            .unwrap_or(self.send_mode.as_str())
+    }
+
+    pub fn set_send_mode_for(&mut self, key: &str, mode: &str) {
+        self.send_mode_by_key
+            .insert(key.to_string(), mode.to_string());
+    }
+
     pub fn sync_input_colors(&self, cx: &mut Context<Self>) {
         let mut sel: gpui::Hsla = self.theme.accent.into();
         sel.a = 0.25;
@@ -868,6 +900,7 @@ impl TavcodeApp {
         let a = self.theme.accent;
         self.search_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         self.find_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
+        self.ql_find_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         self.model_search_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         self.composer_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         for inp in self.composer_inputs.values() {
@@ -2461,7 +2494,7 @@ impl TavcodeApp {
                 ThreadStatus::Running | ThreadStatus::NeedsApproval | ThreadStatus::WaitingSubagent
             );
             let mode = if is_running {
-                Some(self.send_mode.clone())
+                Some(self.send_mode_for(&target_key).to_string())
             } else {
                 None
             };
@@ -3030,7 +3063,7 @@ impl TavcodeApp {
             return;
         };
         self.drawer_open = true;
-        self.drawer_state.ql_zoomed = false;
+        self.drawer_state.reset_quick_look_view(true);
         self.drawer_state.ql_source_mode = file_ref.line.is_some();
         self.drawer_state.ensure_tab(drawer::DrawerTab {
             id: "preview".to_string(),
@@ -3048,7 +3081,7 @@ impl TavcodeApp {
             },
             title: file_ref.name.clone(),
         });
-        self.open_quick_look_in_drawer(file_ref, event_id, cx);
+        self.open_quick_look_in_drawer_for_thread(Some(thread.id), file_ref, event_id, cx);
     }
 
     pub(crate) fn open_quick_look_data_url(
@@ -3117,7 +3150,21 @@ impl TavcodeApp {
         event_id: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let Some(thread) = self.active_thread().cloned() else {
+        self.open_quick_look_in_drawer_for_thread(None, file_ref, event_id, cx);
+    }
+
+    pub(crate) fn open_quick_look_in_drawer_for_thread(
+        &mut self,
+        target_thread_id: Option<String>,
+        file_ref: ParsedFileRef,
+        event_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let thread = target_thread_id
+            .as_deref()
+            .and_then(|tid| self.threads.iter().find(|t| t.id == tid).cloned())
+            .or_else(|| self.active_thread().cloned());
+        let Some(thread) = thread else {
             return;
         };
         let is_folder = file_ref.kind == RefKind::Folder;
@@ -3584,13 +3631,115 @@ impl TavcodeApp {
         cx.notify();
     }
 
+    pub fn toggle_ql_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drawer_state.ql_find_open {
+            self.drawer_state.ql_find_open = false;
+            self.drawer_state.ql_find_query.clear();
+            self.drawer_state.ql_find_match_idx = 0;
+        } else {
+            self.drawer_state.ql_find_open = true;
+            // Switch to source view when searching Markdown/CSV so exact line matches are visible
+            self.drawer_state.ql_source_mode = true;
+            self.drawer_state.ql_find_query.clear();
+            self.drawer_state.ql_find_match_idx = 0;
+            self.ql_find_input.update(cx, |i, cx| i.clear(cx));
+            let handle = self.ql_find_input.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn ql_find_matches(&self) -> Vec<usize> {
+        let q = self.drawer_state.ql_find_query.trim().to_lowercase();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let Some(ql) = &self.quick_look else {
+            return Vec::new();
+        };
+        let QuickLookBody::TextFile { content, .. } = &ql.body else {
+            return Vec::new();
+        };
+        content
+            .lines()
+            .enumerate()
+            .filter_map(|(i, line)| line.to_lowercase().contains(&q).then_some(i + 1))
+            .collect()
+    }
+
+    pub fn scroll_ql_to_active_match(&self) {
+        let matches = self.ql_find_matches();
+        if matches.is_empty() {
+            return;
+        }
+        let line = matches[self.drawer_state.ql_find_match_idx % matches.len()];
+        let row = line.saturating_sub(5);
+        self.ql_scroll
+            .set_offset(point(px(0.0), px(-(row as f32) * 19.8)));
+    }
+
+    pub fn step_ql_find_match(&mut self, delta: isize) {
+        let matches = self.ql_find_matches();
+        if matches.is_empty() {
+            return;
+        }
+        let len = matches.len() as isize;
+        self.drawer_state.ql_find_match_idx =
+            (self.drawer_state.ql_find_match_idx as isize + delta).rem_euclid(len) as usize;
+        self.scroll_ql_to_active_match();
+    }
+
+    pub fn ql_zoom_by(&mut self, factor: f32) {
+        let next = (self.drawer_state.effective_ql_zoom() * factor).clamp(0.25, 6.0);
+        self.drawer_state.ql_zoom = next;
+        self.drawer_state.ql_zoomed = (next - 1.0).abs() > 0.02;
+        if next <= 1.01 {
+            self.drawer_state.ql_pan_x = 0.0;
+            self.drawer_state.ql_pan_y = 0.0;
+        }
+    }
+
+    pub fn ql_reset_zoom(&mut self) {
+        self.drawer_state.ql_zoom = 1.0;
+        self.drawer_state.ql_zoomed = false;
+        self.drawer_state.ql_pan_x = 0.0;
+        self.drawer_state.ql_pan_y = 0.0;
+    }
+
+    pub fn ql_selected_text(&self) -> Option<String> {
+        let (a, b) = self.drawer_state.ql_selected_lines?;
+        let ql = self.quick_look.as_ref()?;
+        let QuickLookBody::TextFile { content, .. } = &ql.body else {
+            return None;
+        };
+        let lo = a.min(b).max(1);
+        let hi = a.max(b);
+        let picked: Vec<&str> = content
+            .lines()
+            .enumerate()
+            .filter_map(|(i, l)| {
+                let ln = i + 1;
+                (ln >= lo && ln <= hi).then_some(l)
+            })
+            .collect();
+        (!picked.is_empty()).then(|| picked.join("\n"))
+    }
+
     fn on_close_overlay(&mut self, _: &CloseOverlay, _w: &mut Window, cx: &mut Context<Self>) {
-        if self.confirm_delete.is_some() {
+        if self.drawer_state.ql_lightbox_open {
+            self.drawer_state.ql_lightbox_open = false;
+            self.drawer_state.ql_panning = false;
+            self.drawer_state.ql_pan_anchor = None;
+        } else if self.confirm_delete.is_some() {
             self.confirm_delete = None;
         } else if self.row_menu.is_some() {
             self.row_menu = None;
-        } else if self.quick_look.is_some() {
-            self.quick_look = None;
+        } else if self.drawer_state.ql_find_open {
+            self.drawer_state.ql_find_open = false;
+            self.drawer_state.ql_find_query.clear();
+            self.drawer_state.ql_find_match_idx = 0;
+        } else if self.drawer_state.ql_selected_lines.is_some() {
+            self.drawer_state.ql_selected_lines = None;
         } else if self.model_picker_open || self.model_picker_target.is_some() {
             self.model_picker_open = false;
             self.model_picker_target = None;
@@ -3664,7 +3813,11 @@ impl TavcodeApp {
         }
     }
     fn on_copy_selection(&mut self, _: &CopySelection, _w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(selected) = self.timeline_state.selected_text() {
+        if let Some(selected) = self.ql_selected_text() {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(selected));
+            self.toast("已複製選取內容", false);
+            cx.notify();
+        } else if let Some(selected) = self.timeline_state.selected_text() {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(selected));
         }
     }
@@ -3726,7 +3879,13 @@ impl Render for TavcodeApp {
             .on_action(cx.listener(Self::on_focus_next_pane))
             .on_action(cx.listener(Self::on_copy_selection))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
-                if this.resizing_sidebar {
+                if this.drawer_state.ql_panning {
+                    if let Some((sx, sy, px0, py0)) = this.drawer_state.ql_pan_anchor {
+                        this.drawer_state.ql_pan_x = px0 + (f32::from(ev.position.x) - sx);
+                        this.drawer_state.ql_pan_y = py0 + (f32::from(ev.position.y) - sy);
+                        cx.notify();
+                    }
+                } else if this.resizing_sidebar {
                     let x = f32::from(ev.position.x);
                     let max = (f32::from(window.viewport_size().width) * 0.34).min(420.0);
                     this.sidebar_width = x.clamp(238.0, max.max(238.0));
@@ -3734,6 +3893,7 @@ impl Render for TavcodeApp {
                 } else if this.resizing_drawer {
                     let win_w = f32::from(window.viewport_size().width);
                     let x = f32::from(ev.position.x);
+                    this.drawer_state.expanded = false;
                     this.drawer_width = (win_w - x).clamp(346.0, (win_w - 404.0).max(346.0));
                     cx.notify();
                 } else if let Some(ix) = this.resizing_pane {
@@ -3750,10 +3910,16 @@ impl Render for TavcodeApp {
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                if this.resizing_sidebar || this.resizing_drawer || this.resizing_pane.is_some() {
+                if this.resizing_sidebar
+                    || this.resizing_drawer
+                    || this.resizing_pane.is_some()
+                    || this.drawer_state.ql_panning
+                {
                     this.resizing_sidebar = false;
                     this.resizing_drawer = false;
                     this.resizing_pane = None;
+                    this.drawer_state.ql_panning = false;
+                    this.drawer_state.ql_pan_anchor = None;
                     cx.notify();
                 }
             }))
@@ -3799,32 +3965,40 @@ impl Render for TavcodeApp {
                     .overflow_hidden()
                     .relative()
                     .child(panes::render_workspace(self, window, cx))
-                    // 3. Right Surface Drawer + drag-resize handle
+                    // 3. Right Surface Drawer + overlapping drag-resize grip (matches `.drawer .grip`)
                     .when(self.drawer_open, |el| {
                         el.child(
                             div()
-                                .id("drawer-resize-handle")
-                                .occlude()
-                                .w(px(5.0))
-                                .h_full()
+                                .relative()
                                 .flex_none()
-                                .cursor_col_resize()
-                                .hover(|s| s.bg(parts::alpha(t.accent, 0.23)))
-                                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                                    this.resizing_drawer = true;
-                                    cx.notify();
-                                })),
+                                .h_full()
+                                .child(drawer::render_surface_drawer(self, window, cx))
+                                .child(
+                                    div()
+                                        .id("drawer-resize-handle")
+                                        .occlude()
+                                        .absolute()
+                                        .top(px(parts::BAR_HEIGHT))
+                                        .bottom_0()
+                                        .left(px(-4.0))
+                                        .w(px(7.0))
+                                        .cursor_col_resize()
+                                        .hover(|s| s.bg(parts::alpha(t.accent, 0.23)))
+                                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                                            this.resizing_drawer = true;
+                                            cx.notify();
+                                        })),
+                                ),
                         )
-                        .child(drawer::render_surface_drawer(self, window, cx))
                     }),
             )
             // 4. Settings / Usage Modal Overlay
             .when(!matches!(self.active_modal, ActiveModal::None), |el| {
                 el.child(modals::render_active_modal(self, window, cx))
             })
-            // 5. In-Place Quick Look Preview Overlay
-            .when(self.quick_look.is_some(), |el| {
-                el.child(quick_look::render_quick_look(self, window, cx))
+            // 5. Full-Window Quick Look Image Lightbox Overlay (zoom, drag-pan, gallery nav)
+            .when(self.drawer_state.ql_lightbox_open && self.quick_look.is_some(), |el| {
+                el.child(quick_look::render_quick_look_lightbox(self, window, cx))
             })
             // 6. Sidebar Right-Click Menu
             .when_some(row_menu, |el, menu| el.child(menu))

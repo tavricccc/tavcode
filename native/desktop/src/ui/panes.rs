@@ -145,7 +145,7 @@ impl TavcodeApp {
             width -= self.sidebar_width_in(window);
         }
         if self.drawer_open {
-            width -= self.drawer_width;
+            width -= self.drawer_width_in(window);
         }
         width
     }

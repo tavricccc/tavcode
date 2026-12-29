@@ -1,23 +1,26 @@
-//! In-Drawer Quick Look Preview matching `apps/web/src/components/FilePreview.tsx`
-//! and `conversationFiles.css`.
+//! In-Drawer Quick Look Preview & Full-Window Image Lightbox.
 //!
-//! Strictly preserves local-vs-remote security policy:
+//! Features:
 //! - Folders: breadcrumbs + entry list via owning device API, drill down, go back.
-//! - Files: Markdown preview (with `預覽`/`原始碼` toggle), CSV/TSV table (with `預覽`/`原始碼` toggle),
-//!   plain/code source with highlighted target line range (`mark`), auto-scrolled to target line.
-//! - Images: fit-to-container or zoomed (`135%`), gallery prev/next counter, supports both daemon files and data URLs.
-//! - Local desktop (`is_local_device`): NEVER shows Download; files offer 「開啟」 & 「在檔案總管中顯示」;
-//!   folders offer 「在檔案總管中開啟」.
-//! - Remote device (`!is_local_device`): offers 「下載原檔」 for files and NEVER opens a local path.
+//! - Files: Markdown preview & CSV/TSV table (with `預覽`/`原始碼` toggle),
+//!   monospace source view (with TC fallback), line numbers, click/Shift+click line selection,
+//!   inline text search with match counter & prev/next auto-scroll jump, copy selected/all content.
+//! - Images: smooth wheel zoom (`25%`–`600%`), click-drag pan, double-click fit ↔ 200%,
+//!   full-window Lightbox overlay, gallery prev/next counter, supports daemon files and data URLs.
+//! - Strict local-vs-remote security policy:
+//!   * Local desktop (`is_local_device`): NEVER shows Download; files offer Open & Reveal; folders offer Open Folder.
+//!   * Remote device (`!is_local_device`): offers Download for files and NEVER opens a local path.
 
-use crate::theme::FONT_MONO;
-use crate::ui::drawer::PreviewTarget;
+use crate::theme::{ThemeTokens, font_mono};
+use crate::ui::drawer::{DrawerTabKind, PreviewTarget};
 use crate::ui::messages::{render_markdown_document, rgba_alpha};
+use crate::ui::parts::{CAPTION_SPACE, TooltipExt, alpha, icon, icon_button};
 use crate::ui::{QuickLookBody, TavcodeApp};
 use gpui::{
-    AnyElement, ClipboardItem, Context, FontWeight, ObjectFit, SharedString, Window, div, img,
-    prelude::*, px, rgb, svg,
+    AnyElement, ClipboardItem, Context, CursorStyle, FontWeight, MouseButton, MouseDownEvent,
+    ObjectFit, ScrollEvent, SharedString, Window, div, img, prelude::*, px, rgb, rgba,
 };
+use std::collections::HashSet;
 
 fn format_file_size(bytes: u64) -> String {
     if bytes < 1024 {
@@ -102,7 +105,7 @@ fn parse_delimited(text: &str, sep: char) -> Vec<Vec<String>> {
     rows
 }
 
-/// Kept as an empty no-op because Quick Look renders inside `SurfaceDrawer` (matching Electron/web).
+/// Kept for compatibility; Quick Look renders inside `SurfaceDrawer` and optional Lightbox overlay.
 pub fn render_quick_look(
     _app: &TavcodeApp,
     _window: &mut Window,
@@ -111,11 +114,376 @@ pub fn render_quick_look(
     div()
 }
 
+/// Full-window Image Lightbox with continuous wheel zoom, click-drag pan, and gallery navigation.
+pub fn render_quick_look_lightbox(
+    app: &TavcodeApp,
+    window: &mut Window,
+    cx: &mut Context<TavcodeApp>,
+) -> impl IntoElement {
+    let t = app.theme.clone();
+    let Some(ql) = app.quick_look.clone() else {
+        return div().into_any_element();
+    };
+    let QuickLookBody::Image {
+        gpui_image,
+        dimensions,
+        ..
+    } = ql.body
+    else {
+        return div().into_any_element();
+    };
+    let Some(arc_img) = gpui_image else {
+        return div().into_any_element();
+    };
+
+    let (gallery, gallery_index) = app
+        .drawer_state
+        .tabs
+        .iter()
+        .find_map(|tab| match &tab.kind {
+            DrawerTabKind::Preview { gallery, index } => Some((gallery.clone(), *index)),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let has_gallery = gallery.len() > 1;
+    let zoom = app.drawer_state.effective_ql_zoom();
+    let zoom_pct = (zoom * 100.0).round() as u32;
+    let pan_x = app.drawer_state.ql_pan_x;
+    let pan_y = app.drawer_state.ql_pan_y;
+    let panning = app.drawer_state.ql_panning;
+
+    let vp = window.viewport_size();
+    let stage_w = (f32::from(vp.width) - 80.0).max(320.0);
+    let stage_h = (f32::from(vp.height) - 120.0).max(240.0);
+    let (base_w, base_h) = match dimensions {
+        Some((dw, dh)) if dw > 0 && dh > 0 => {
+            let scale = (stage_w / dw as f32).min(stage_h / dh as f32).min(1.0);
+            (dw as f32 * scale, dh as f32 * scale)
+        }
+        _ => (stage_w * 0.82, stage_h * 0.82),
+    };
+    let draw_w = base_w * zoom;
+    let draw_h = base_h * zoom;
+
+    let dims_label = dimensions
+        .map(|(w, h)| format!("{w} × {h}"))
+        .unwrap_or_default();
+    let caps = ql.capabilities;
+    let authorized = ql.authorized && !ql.resolved_path.is_empty();
+    let is_data_url = ql.anchor_path.starts_with("data:")
+        || gallery
+            .get(gallery_index)
+            .is_some_and(|g| g.data_url.is_some());
+    let path_copy = if ql.resolved_path.is_empty() {
+        ql.anchor_path.clone()
+    } else {
+        ql.resolved_path.clone()
+    };
+
+    let lb_btn = |id: &'static str,
+                  icon_name: &'static str,
+                  tip_text: &'static str,
+                  on_click: Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App)>| {
+        div()
+            .id(id)
+            .size(px(32.0))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(alpha(rgb(0xFFFFFF), 0.14)))
+            .active(|s| s.opacity(0.72))
+            .tip(tip_text, &t)
+            .on_click(move |ev, w, cx| on_click(ev, w, cx))
+            .child(icon(icon_name, 16.0, rgb(0xF4F4F6)))
+    };
+
+    div()
+        .id("ql-lightbox-backdrop")
+        .absolute()
+        .inset_0()
+        .bg(rgba(0x0B0B0ED8))
+        .flex()
+        .flex_col()
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.drawer_state.ql_lightbox_open = false;
+            this.drawer_state.ql_panning = false;
+            this.drawer_state.ql_pan_anchor = None;
+            cx.notify();
+        }))
+        // Floating top toolbar (respects Windows top-right caption space)
+        .child(
+            div()
+                .id("ql-lightbox-bar")
+                .flex_none()
+                .h(px(52.0))
+                .pl(px(18.0))
+                .pr(px(18.0 + CAPTION_SPACE))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .text_color(rgb(0xF4F4F6))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_size(px(13.5))
+                                .child(SharedString::from(ql.display_name)),
+                        )
+                        .when(!dims_label.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .flex_none()
+                                    .px(px(7.0))
+                                    .py(px(2.0))
+                                    .rounded_full()
+                                    .bg(alpha(rgb(0xFFFFFF), 0.10))
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(0xC9C8D0))
+                                    .child(SharedString::from(dims_label)),
+                            )
+                        }),
+                )
+                // Gallery controls
+                .when(has_gallery, |el| {
+                    let prev_i = gallery_index as isize - 1;
+                    let next_i = gallery_index as isize + 1;
+                    let total = gallery.len();
+                    el.child(lb_btn(
+                        "lb-prev",
+                        "chevron-left",
+                        "上一張",
+                        Box::new(cx.listener(move |this, _, _, cx| {
+                            this.set_preview_gallery_index(prev_i, cx);
+                        })),
+                    ))
+                    .child(
+                        div()
+                            .px(px(4.0))
+                            .text_size(px(12.0))
+                            .text_color(rgb(0xD4D4DA))
+                            .child(SharedString::from(format!(
+                                "{} / {total}",
+                                gallery_index + 1
+                            ))),
+                    )
+                    .child(lb_btn(
+                        "lb-next",
+                        "chevron-right",
+                        "下一張",
+                        Box::new(cx.listener(move |this, _, _, cx| {
+                            this.set_preview_gallery_index(next_i, cx);
+                        })),
+                    ))
+                })
+                // Zoom controls
+                .child(
+                    div()
+                        .px(px(4.0))
+                        .h(px(34.0))
+                        .rounded_full()
+                        .bg(alpha(rgb(0xFFFFFF), 0.10))
+                        .flex()
+                        .items_center()
+                        .gap(px(2.0))
+                        .child(lb_btn(
+                            "lb-zoom-out",
+                            "zoom-out",
+                            "縮小",
+                            Box::new(cx.listener(|this, _, _, cx| {
+                                this.ql_zoom_by(1.0 / 1.25);
+                                cx.notify();
+                            })),
+                        ))
+                        .child(
+                            div()
+                                .id("lb-zoom-reset")
+                                .h(px(28.0))
+                                .px(px(8.0))
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(0xF4F4F6))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(alpha(rgb(0xFFFFFF), 0.14)))
+                                .tip("重設為適應視窗", &t)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.ql_reset_zoom();
+                                    cx.notify();
+                                }))
+                                .child(SharedString::from(format!("{zoom_pct}%"))),
+                        )
+                        .child(lb_btn(
+                            "lb-zoom-in",
+                            "zoom-in",
+                            "放大",
+                            Box::new(cx.listener(|this, _, _, cx| {
+                                this.ql_zoom_by(1.25);
+                                cx.notify();
+                            })),
+                        )),
+                )
+                .when(authorized && caps.can_open_in_os, |el| {
+                    el.child(lb_btn(
+                        "lb-open",
+                        "external-link",
+                        "以系統程式開啟",
+                        Box::new(cx.listener(|this, _, _, cx| {
+                            this.quick_look_local_open();
+                            cx.notify();
+                        })),
+                    ))
+                })
+                .when(authorized && caps.can_reveal_in_explorer, |el| {
+                    el.child(lb_btn(
+                        "lb-reveal",
+                        "folder-open",
+                        "在檔案總管中顯示",
+                        Box::new(cx.listener(|this, _, _, cx| {
+                            this.quick_look_local_reveal();
+                            cx.notify();
+                        })),
+                    ))
+                })
+                .when(authorized && caps.can_download, |el| {
+                    el.child(lb_btn(
+                        "lb-dl",
+                        "download",
+                        "下載原檔",
+                        Box::new(cx.listener(|this, _, _, cx| {
+                            this.quick_look_remote_download();
+                            cx.notify();
+                        })),
+                    ))
+                })
+                .when(authorized && !is_data_url, |el| {
+                    el.child(lb_btn(
+                        "lb-copy",
+                        "copy",
+                        "複製路徑",
+                        Box::new(cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(path_copy.clone()));
+                            this.toast("已複製路徑", false);
+                            cx.notify();
+                        })),
+                    ))
+                })
+                .child(lb_btn(
+                    "lb-close",
+                    "x",
+                    "關閉燈箱 (Esc)",
+                    Box::new(cx.listener(|this, _, _, cx| {
+                        this.drawer_state.ql_lightbox_open = false;
+                        this.drawer_state.ql_panning = false;
+                        this.drawer_state.ql_pan_anchor = None;
+                        cx.notify();
+                    })),
+                )),
+        )
+        // Interactive zoom/pan stage
+        .child(
+            div()
+                .id("ql-lightbox-stage")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor(if panning {
+                    CursorStyle::ClosedHand
+                } else if zoom > 1.02 {
+                    CursorStyle::OpenHand
+                } else {
+                    CursorStyle::PointingHand
+                })
+                .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                    let dy = f32::from(ev.delta.pixel_delta(px(24.0)).y);
+                    if dy > 0.0 {
+                        this.ql_zoom_by(1.15);
+                    } else if dy < 0.0 {
+                        this.ql_zoom_by(1.0 / 1.15);
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        if ev.click_count >= 2 {
+                            if this.drawer_state.effective_ql_zoom() > 1.15 {
+                                this.ql_reset_zoom();
+                            } else {
+                                this.drawer_state.ql_zoom = 2.0;
+                                this.drawer_state.ql_zoomed = true;
+                                this.drawer_state.ql_pan_x = 0.0;
+                                this.drawer_state.ql_pan_y = 0.0;
+                            }
+                            cx.notify();
+                        } else {
+                            this.drawer_state.ql_panning = true;
+                            this.drawer_state.ql_pan_anchor = Some((
+                                f32::from(ev.position.x),
+                                f32::from(ev.position.y),
+                                this.drawer_state.ql_pan_x,
+                                this.drawer_state.ql_pan_y,
+                            ));
+                            cx.notify();
+                        }
+                    }),
+                )
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .w(px(draw_w))
+                        .h(px(draw_h))
+                        .flex_none()
+                        .relative()
+                        .left(px(pan_x))
+                        .top(px(pan_y))
+                        .child(
+                            img(arc_img)
+                                .size_full()
+                                .rounded(px(t.radius(10.0)))
+                                .object_fit(ObjectFit::Contain),
+                        ),
+                ),
+        )
+        // Bottom hint strip
+        .child(
+            div()
+                .flex_none()
+                .h(px(32.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(11.5))
+                .text_color(alpha(rgb(0xFFFFFF), 0.55))
+                .child("滾輪縮放 · 拖曳平移 · 雙擊切換 200% · Esc 關閉"),
+        )
+        .into_any_element()
+}
+
 pub(crate) fn render_quick_look_in_drawer(
     app: &TavcodeApp,
     gallery: &[PreviewTarget],
     gallery_index: usize,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<TavcodeApp>,
 ) -> AnyElement {
     let t = app.theme.clone();
@@ -137,6 +505,7 @@ pub(crate) fn render_quick_look_in_drawer(
         && !matches!(ql.body, QuickLookBody::Loading | QuickLookBody::Error(_));
     let can_go_back = ql.parent_subpath.is_some();
     let is_image = !ql.is_folder && matches!(ql.body, QuickLookBody::Image { .. });
+    let is_text = !ql.is_folder && matches!(ql.body, QuickLookBody::TextFile { .. });
     let has_gallery = !ql.is_folder && ql.subpath.is_empty() && gallery.len() > 1;
     let is_data_url = ql.anchor_path.starts_with("data:")
         || gallery
@@ -156,32 +525,22 @@ pub(crate) fn render_quick_look_in_drawer(
         _ => String::new(),
     };
 
-    let has_rich_toggle = !ql.is_folder
-        && matches!(ql.body, QuickLookBody::TextFile { .. })
+    let has_rich_toggle = is_text
         && (is_markdown_name(&ql.display_name) || is_csv_or_tsv(&ql.display_name).is_some());
     let source_mode = app.drawer_state.ql_source_mode;
-    let zoomed = app.drawer_state.ql_zoomed;
+    let zoom = app.drawer_state.effective_ql_zoom();
+    let zoom_pct = (zoom * 100.0).round() as u32;
+    let find_open = is_text && app.drawer_state.ql_find_open;
+    let selected_count = app.drawer_state.ql_selected_lines.map(|(a, b)| a.abs_diff(b) + 1);
 
+    let full_text_for_copy = match &ql.body {
+        QuickLookBody::TextFile { content, .. } => Some(content.clone()),
+        _ => None,
+    };
     let path_for_copy = if ql.resolved_path.is_empty() {
         ql.anchor_path.clone()
     } else {
         ql.resolved_path.clone()
-    };
-
-    let icon_btn = |id: &'static str, icon: &'static str, on_click: Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App)>| {
-        div()
-            .id(id)
-            .w(px(30.0))
-            .h(px(30.0))
-            .rounded(px(999.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .flex_none()
-            .cursor_pointer()
-            .hover(|s| s.bg(t.muted))
-            .on_click(move |ev, w, cx| on_click(ev, w, cx))
-            .child(svg().path(icon).size(px(16.0)).text_color(t.text_muted))
     };
 
     div()
@@ -196,20 +555,24 @@ pub(crate) fn render_quick_look_in_drawer(
         .child(
             div()
                 .flex_none()
-                .px(px(12.0))
-                .py(px(8.0))
+                .px(px(10.0))
+                .py(px(7.0))
                 .border_b_1()
                 .border_color(t.border)
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(4.0))
                 .when(can_go_back, |el| {
-                    el.child(icon_btn(
+                    el.child(icon_button(
                         "ql-back",
-                        "icons/arrow-left.svg",
-                        Box::new(cx.listener(|this, _, _, cx| {
+                        "arrow-left",
+                        "返回上一層",
+                        28.0,
+                        false,
+                        &t,
+                        cx.listener(|this, _, _, cx| {
                             this.quick_look_go_back(cx);
-                        })),
+                        }),
                     ))
                 })
                 .child(
@@ -232,17 +595,21 @@ pub(crate) fn render_quick_look_in_drawer(
                             let prev_i = gallery_index as isize - 1;
                             let next_i = gallery_index as isize + 1;
                             let total = gallery.len();
-                            el.child(icon_btn(
+                            el.child(icon_button(
                                 "ql-gal-prev",
-                                "icons/chevron-left.svg",
-                                Box::new(cx.listener(move |this, _, _, cx| {
+                                "chevron-left",
+                                "上一張",
+                                28.0,
+                                false,
+                                &t,
+                                cx.listener(move |this, _, _, cx| {
                                     this.set_preview_gallery_index(prev_i, cx);
-                                })),
+                                }),
                             ))
                             .child(
                                 div()
-                                    .px(px(4.0))
-                                    .text_size(px(12.0))
+                                    .px(px(3.0))
+                                    .text_size(px(11.5))
                                     .text_color(t.text_muted)
                                     .child(SharedString::from(format!(
                                         "{} / {}",
@@ -250,44 +617,158 @@ pub(crate) fn render_quick_look_in_drawer(
                                         total
                                     ))),
                             )
-                            .child(icon_btn(
+                            .child(icon_button(
                                 "ql-gal-next",
-                                "icons/chevron-right.svg",
-                                Box::new(cx.listener(move |this, _, _, cx| {
+                                "chevron-right",
+                                "下一張",
+                                28.0,
+                                false,
+                                &t,
+                                cx.listener(move |this, _, _, cx| {
                                     this.set_preview_gallery_index(next_i, cx);
-                                })),
+                                }),
                             ))
                         })
-                        // Zoom toggle for images
+                        // Image zoom & lightbox controls
                         .when(is_image, |el| {
-                            el.child(icon_btn(
-                                "ql-zoom",
-                                if zoomed {
-                                    "icons/zoom-out.svg"
-                                } else {
-                                    "icons/zoom-in.svg"
-                                },
-                                Box::new(cx.listener(|this, _, _, cx| {
-                                    this.drawer_state.ql_zoomed = !this.drawer_state.ql_zoomed;
+                            el.child(icon_button(
+                                "ql-zoom-out",
+                                "zoom-out",
+                                "縮小",
+                                28.0,
+                                false,
+                                &t,
+                                cx.listener(|this, _, _, cx| {
+                                    this.ql_zoom_by(1.0 / 1.25);
                                     cx.notify();
-                                })),
+                                }),
                             ))
+                            .child(
+                                div()
+                                    .id("ql-zoom-reset")
+                                    .h(px(26.0))
+                                    .px(px(6.0))
+                                    .rounded_full()
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(11.5))
+                                    .text_color(t.text_muted)
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(t.hover_overlay()).text_color(t.text))
+                                    .tip("重設為適應寬度", &t)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.ql_reset_zoom();
+                                        cx.notify();
+                                    }))
+                                    .child(SharedString::from(format!("{zoom_pct}%"))),
+                            )
+                            .child(icon_button(
+                                "ql-zoom-in",
+                                "zoom-in",
+                                "放大",
+                                28.0,
+                                false,
+                                &t,
+                                cx.listener(|this, _, _, cx| {
+                                    this.ql_zoom_by(1.25);
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(icon_button(
+                                "ql-open-lightbox",
+                                "maximize-2",
+                                "全視窗燈箱檢視",
+                                28.0,
+                                false,
+                                &t,
+                                cx.listener(|this, _, _, cx| {
+                                    this.drawer_state.ql_lightbox_open = true;
+                                    this.drawer_state.ql_pan_x = 0.0;
+                                    this.drawer_state.ql_pan_y = 0.0;
+                                    cx.notify();
+                                }),
+                            ))
+                        })
+                        // Text file: inline search toggle
+                        .when(is_text, |el| {
+                            el.child(icon_button(
+                                "ql-find-toggle",
+                                "search",
+                                "在檔案中搜尋",
+                                28.0,
+                                find_open,
+                                &t,
+                                cx.listener(|this, _, window, cx| {
+                                    this.toggle_ql_find(window, cx);
+                                }),
+                            ))
+                        })
+                        // Text file: copy selected lines or full content
+                        .when_some(full_text_for_copy, |el, full_text| {
+                            let label = match selected_count {
+                                Some(n) => format!("複製 {n} 行"),
+                                None => "複製內容".to_string(),
+                            };
+                            let is_sel = selected_count.is_some();
+                            el.child(
+                                div()
+                                    .id("ql-copy-content")
+                                    .h(px(26.0))
+                                    .px(px(8.0))
+                                    .rounded_full()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .cursor_pointer()
+                                    .map(|s| {
+                                        if is_sel {
+                                            s.bg(t.accent_surface)
+                                                .text_color(t.accent_surface_foreground)
+                                        } else {
+                                            s.text_color(t.text_muted)
+                                                .hover(|h| h.bg(t.hover_overlay()).text_color(t.text))
+                                        }
+                                    })
+                                    .tip(
+                                        if is_sel {
+                                            "複製所選行（Ctrl+C）"
+                                        } else {
+                                            "複製檔案全文"
+                                        },
+                                        &t,
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(sel) = this.ql_selected_text() {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(sel));
+                                            this.toast("已複製選取內容", false);
+                                        } else {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                full_text.clone(),
+                                            ));
+                                            this.toast("已複製檔案內容", false);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(SharedString::from(label)),
+                            )
                         })
                         // Preview / Source toggle for Markdown & CSV
                         .when(has_rich_toggle, |el| {
                             el.child(
                                 div()
                                     .id("ql-toggle-source")
-                                    .h(px(30.0))
+                                    .h(px(26.0))
                                     .px(px(8.0))
-                                    .rounded(px(999.0))
+                                    .rounded_full()
                                     .flex()
                                     .items_center()
-                                    .text_size(px(12.0))
+                                    .text_size(px(11.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(t.text_muted)
                                     .cursor_pointer()
-                                    .hover(|s| s.bg(t.muted).text_color(t.text))
+                                    .hover(|s| s.bg(t.hover_overlay()).text_color(t.text))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.drawer_state.ql_source_mode =
                                             !this.drawer_state.ql_source_mode;
@@ -298,64 +779,166 @@ pub(crate) fn render_quick_look_in_drawer(
                         })
                         // Local file: Open in OS
                         .when(authorized && caps.can_open_in_os, |el| {
-                            el.child(icon_btn(
+                            el.child(icon_button(
                                 "ql-local-open",
-                                "icons/external-link.svg",
-                                Box::new(cx.listener(|this, _, _, cx| {
+                                "external-link",
+                                "以系統程式開啟",
+                                28.0,
+                                false,
+                                &t,
+                                cx.listener(|this, _, _, cx| {
                                     this.quick_look_local_open();
                                     cx.notify();
-                                })),
+                                }),
                             ))
                         })
                         // Local file: Reveal in Explorer
                         .when(authorized && caps.can_reveal_in_explorer, |el| {
-                            el.child(icon_btn(
+                            el.child(icon_button(
                                 "ql-local-reveal",
-                                "icons/folder-open.svg",
-                                Box::new(cx.listener(|this, _, _, cx| {
+                                "folder-open",
+                                "在檔案總管中顯示",
+                                28.0,
+                                false,
+                                &t,
+                                cx.listener(|this, _, _, cx| {
                                     this.quick_look_local_reveal();
                                     cx.notify();
-                                })),
+                                }),
                             ))
                         })
                         // Local folder: Open folder in Explorer
                         .when(authorized && caps.can_open_folder_in_explorer, |el| {
-                            el.child(icon_btn(
+                            el.child(icon_button(
                                 "ql-local-open-folder",
-                                "icons/folder-open.svg",
-                                Box::new(cx.listener(|this, _, _, cx| {
+                                "folder-open",
+                                "在檔案總管中開啟",
+                                28.0,
+                                false,
+                                &t,
+                                cx.listener(|this, _, _, cx| {
                                     this.quick_look_local_open_folder();
                                     cx.notify();
-                                })),
+                                }),
                             ))
                         })
                         // Remote file ONLY: Download
                         .when(authorized && !ql.is_folder && caps.can_download, |el| {
-                            el.child(icon_btn(
+                            el.child(icon_button(
                                 "ql-remote-download",
-                                "icons/download.svg",
-                                Box::new(cx.listener(|this, _, _, cx| {
+                                "download",
+                                "下載原檔",
+                                28.0,
+                                false,
+                                &t,
+                                cx.listener(|this, _, _, cx| {
                                     this.quick_look_remote_download();
                                     cx.notify();
-                                })),
+                                }),
                             ))
                         })
                         // Copy path
                         .when(authorized && !is_data_url, |el| {
-                            el.child(icon_btn(
+                            el.child(icon_button(
                                 "ql-copy-path",
-                                "icons/copy.svg",
-                                Box::new(cx.listener(move |this, _, _, cx| {
+                                "copy",
+                                "複製路徑",
+                                28.0,
+                                false,
+                                &t,
+                                cx.listener(move |this, _, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
                                         path_for_copy.clone(),
                                     ));
                                     this.toast("已複製路徑", false);
                                     cx.notify();
-                                })),
+                                }),
                             ))
                         }),
                 ),
         )
+        // Optional inline text search bar
+        .when(find_open, |el| {
+            let matches = app.ql_find_matches();
+            let count_label = if app.drawer_state.ql_find_query.trim().is_empty() {
+                String::new()
+            } else if matches.is_empty() {
+                "0 / 0".to_string()
+            } else {
+                format!(
+                    "{} / {}",
+                    (app.drawer_state.ql_find_match_idx % matches.len()) + 1,
+                    matches.len()
+                )
+            };
+            el.child(
+                div()
+                    .flex_none()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .border_b_1()
+                    .border_color(t.border)
+                    .bg(t.muted)
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(icon("search", 14.0, t.text_muted))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.5))
+                            .child(app.ql_find_input.clone()),
+                    )
+                    .when(!count_label.is_empty(), |bar| {
+                        bar.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(11.5))
+                                .text_color(t.text_muted)
+                                .child(SharedString::from(count_label)),
+                        )
+                    })
+                    .child(icon_button(
+                        "ql-find-prev",
+                        "chevron-up",
+                        "上一筆",
+                        24.0,
+                        false,
+                        &t,
+                        cx.listener(|this, _, _, cx| {
+                            this.step_ql_find_match(-1);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(icon_button(
+                        "ql-find-next",
+                        "chevron-down",
+                        "下一筆",
+                        24.0,
+                        false,
+                        &t,
+                        cx.listener(|this, _, _, cx| {
+                            this.step_ql_find_match(1);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(icon_button(
+                        "ql-find-close",
+                        "x",
+                        "關閉搜尋",
+                        24.0,
+                        false,
+                        &t,
+                        cx.listener(|this, _, _, cx| {
+                            this.drawer_state.ql_find_open = false;
+                            this.drawer_state.ql_find_query.clear();
+                            this.drawer_state.ql_find_match_idx = 0;
+                            cx.notify();
+                        }),
+                    )),
+            )
+        })
         // .file-preview > article
         .child(match ql.body {
             QuickLookBody::Loading => div()
@@ -447,10 +1030,7 @@ pub(crate) fn render_quick_look_in_drawer(
                                 let target_sub = segments[..=si].join("/");
                                 let target_name = seg.clone();
                                 vec![
-                                    svg()
-                                        .path("icons/chevron-right.svg")
-                                        .size(px(13.0))
-                                        .text_color(rgba_alpha(t.text_muted, 0.45))
+                                    icon("chevron-right", 13.0, rgba_alpha(t.text_muted, 0.45))
                                         .into_any_element(),
                                     div()
                                         .id(SharedString::from(format!("ql-crumb-{si}")))
@@ -507,12 +1087,12 @@ pub(crate) fn render_quick_look_in_drawer(
                                         let next_name = entry.name.clone();
                                         let is_dir = entry.is_directory;
                                         let is_img = entry.is_image.unwrap_or(false);
-                                        let (icon, icon_color) = if is_dir {
-                                            ("icons/folder.svg", t.accent)
+                                        let (icon_name, icon_color) = if is_dir {
+                                            ("folder", t.accent)
                                         } else if is_img {
-                                            ("icons/image.svg", rgb(0xDB4778))
+                                            ("image", rgb(0xDB4778))
                                         } else {
-                                            ("icons/file-code-2.svg", t.text_muted)
+                                            ("file-code-2", t.text_muted)
                                         };
                                         div()
                                             .id(SharedString::from(format!("ql-dir-{i}")))
@@ -534,12 +1114,7 @@ pub(crate) fn render_quick_look_in_drawer(
                                                     cx,
                                                 );
                                             }))
-                                            .child(
-                                                svg()
-                                                    .path(icon)
-                                                    .size(px(15.0))
-                                                    .text_color(icon_color),
-                                            )
+                                            .child(icon(icon_name, 15.0, icon_color))
                                             .child(
                                                 div()
                                                     .flex_1()
@@ -559,12 +1134,11 @@ pub(crate) fn render_quick_look_in_drawer(
                                                 )
                                             })
                                             .when(is_dir, |el| {
-                                                el.child(
-                                                    svg()
-                                                        .path("icons/chevron-right.svg")
-                                                        .size(px(14.0))
-                                                        .text_color(rgba_alpha(t.text_muted, 0.5)),
-                                                )
+                                                el.child(icon(
+                                                    "chevron-right",
+                                                    14.0,
+                                                    rgba_alpha(t.text_muted, 0.5),
+                                                ))
                                             })
                                     }))
                                     .into_any_element()
@@ -578,58 +1152,85 @@ pub(crate) fn render_quick_look_in_drawer(
                 ..
             } => {
                 if let Some(arc_img) = gpui_image {
-                    if zoomed {
-                        let (w, h) = dimensions
-                            .map(|(dw, dh)| ((dw as f32 * 1.35).max(600.0), (dh as f32 * 1.35).max(400.0)))
-                            .unwrap_or((800.0, 600.0));
-                        div()
-                            .id("ql-img-zoomed-scroll")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_scroll()
-                            .p(px(8.0))
-                            .child(
-                                div()
-                                    .id("ql-img-zoom-click")
-                                    .w(px(w))
-                                    .h(px(h))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.drawer_state.ql_zoomed = false;
-                                        cx.notify();
-                                    }))
-                                    .child(
-                                        img(arc_img)
-                                            .size_full()
-                                            .rounded(px(t.radius(8.0)))
-                                            .object_fit(ObjectFit::Contain),
-                                    ),
-                            )
-                            .into_any_element()
-                    } else {
-                        div()
-                            .id("ql-img-fit-click")
-                            .flex_1()
-                            .min_h_0()
-                            .p(px(8.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .overflow_hidden()
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.drawer_state.ql_zoomed = true;
-                                cx.notify();
-                            }))
-                            .child(
-                                img(arc_img)
-                                    .max_w_full()
-                                    .max_h_full()
-                                    .rounded(px(t.radius(8.0)))
-                                    .object_fit(ObjectFit::Contain),
-                            )
-                            .into_any_element()
-                    }
+                    let drawer_w = (app.drawer_width_in(window) - 24.0).max(260.0);
+                    let drawer_h = (f32::from(window.viewport_size().height) - 140.0).max(240.0);
+                    let (base_w, base_h) = match dimensions {
+                        Some((dw, dh)) if dw > 0 && dh > 0 => {
+                            let scale = (drawer_w / dw as f32).min(drawer_h / dh as f32).min(1.0);
+                            (dw as f32 * scale, dh as f32 * scale)
+                        }
+                        _ => (drawer_w * 0.92, drawer_h * 0.80),
+                    };
+                    let draw_w = base_w * zoom;
+                    let draw_h = base_h * zoom;
+                    let pan_x = app.drawer_state.ql_pan_x;
+                    let pan_y = app.drawer_state.ql_pan_y;
+                    let panning = app.drawer_state.ql_panning;
+
+                    div()
+                        .id("ql-img-viewport")
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .overflow_hidden()
+                        .p(px(10.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor(if panning {
+                            CursorStyle::ClosedHand
+                        } else if zoom > 1.02 {
+                            CursorStyle::OpenHand
+                        } else {
+                            CursorStyle::PointingHand
+                        })
+                        .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                            let dy = f32::from(ev.delta.pixel_delta(px(24.0)).y);
+                            if dy > 0.0 {
+                                this.ql_zoom_by(1.15);
+                            } else if dy < 0.0 {
+                                this.ql_zoom_by(1.0 / 1.15);
+                            }
+                            cx.stop_propagation();
+                            cx.notify();
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                if ev.click_count >= 2 {
+                                    // Double-click opens full-window Lightbox for comfortable zoom & pan
+                                    this.drawer_state.ql_lightbox_open = true;
+                                    this.drawer_state.ql_pan_x = 0.0;
+                                    this.drawer_state.ql_pan_y = 0.0;
+                                    cx.notify();
+                                } else if this.drawer_state.effective_ql_zoom() > 1.02 {
+                                    this.drawer_state.ql_panning = true;
+                                    this.drawer_state.ql_pan_anchor = Some((
+                                        f32::from(ev.position.x),
+                                        f32::from(ev.position.y),
+                                        this.drawer_state.ql_pan_x,
+                                        this.drawer_state.ql_pan_y,
+                                    ));
+                                    cx.notify();
+                                }
+                            }),
+                        )
+                        .child(
+                            div()
+                                .w(px(draw_w))
+                                .h(px(draw_h))
+                                .flex_none()
+                                .relative()
+                                .left(px(pan_x))
+                                .top(px(pan_y))
+                                .child(
+                                    img(arc_img)
+                                        .size_full()
+                                        .rounded(px(t.radius(8.0)))
+                                        .object_fit(ObjectFit::Contain),
+                                ),
+                        )
+                        .into_any_element()
                 } else {
                     div()
                         .flex_1()
@@ -656,7 +1257,9 @@ pub(crate) fn render_quick_look_in_drawer(
                         .p(px(14.0))
                         .child(render_markdown_document(app, &content, "ql-md", &t, cx))
                         .into_any_element()
-                } else if let Some(sep) = (!source_mode).then(|| is_csv_or_tsv(&ql.display_name)).flatten() {
+                } else if let Some(sep) =
+                    (!source_mode).then(|| is_csv_or_tsv(&ql.display_name)).flatten()
+                {
                     // Rich CSV/TSV table preview when `!source_mode`
                     let rows = parse_delimited(&content, sep);
                     div()
@@ -700,82 +1303,167 @@ pub(crate) fn render_quick_look_in_drawer(
                         )
                         .into_any_element()
                 } else {
-                    // Source / Code preview matching FilePreview.tsx `Source`
-                    let all_lines: Vec<&str> = content.lines().collect();
-                    let total_lines = all_lines.len();
-                    let hi_start = target_line.unwrap_or(0) as usize;
-                    let hi_end = end_line.unwrap_or(target_line.unwrap_or(0)) as usize;
-                    const MAX_WINDOW: usize = 1500;
-                    let (win_start, win_end, windowed) = if total_lines > MAX_WINDOW {
-                        if hi_start > 0 {
-                            let s = hi_start.saturating_sub(400).max(1);
-                            let e = (s + MAX_WINDOW - 1).min(total_lines);
-                            (s, e, true)
-                        } else {
-                            (1, MAX_WINDOW, true)
-                        }
-                    } else {
-                        (1, total_lines, false)
-                    };
-                    let lines: Vec<(usize, String)> = if total_lines == 0 {
-                        Vec::new()
-                    } else {
-                        all_lines[win_start - 1..win_end]
-                            .iter()
-                            .enumerate()
-                            .map(|(i, l)| (win_start + i, (*l).to_string()))
-                            .collect()
-                    };
-                    let out_of_range = hi_start > total_lines && total_lines > 0;
-
-                    div()
-                        .id("ql-body-scroll")
-                        .track_scroll(&app.ql_scroll)
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .p(px(14.0))
-                        .font_family(FONT_MONO)
-                        .text_size(px(12.0))
-                        .line_height(px(19.8))
-                        .flex()
-                        .flex_col()
-                        .when(truncated || windowed || out_of_range, |el| {
-                            let msg = if out_of_range {
-                                format!("預覽範圍內沒有第 {hi_start} 行")
-                            } else if windowed {
-                                format!("顯示第 {win_start}–{win_end} / 共 {total_lines} 行")
-                            } else {
-                                "只顯示前 512 KB".to_string()
-                            };
-                            el.child(
-                                div()
-                                    .mb(px(8.0))
-                                    .text_size(px(12.5))
-                                    .text_color(t.text_muted)
-                                    .child(SharedString::from(msg)),
-                            )
-                        })
-                        .children(lines.into_iter().map(|(lineno, line_str)| {
-                            let highlighted =
-                                hi_start > 0 && lineno >= hi_start && lineno <= hi_end;
-                            div()
-                                .w_full()
-                                .px(px(4.0))
-                                .rounded(px(3.0))
-                                .when(highlighted, |s| {
-                                    s.bg(t.accent_surface).border_1().border_color(t.accent)
-                                })
-                                .text_color(t.text)
-                                .child(SharedString::from(if line_str.is_empty() {
-                                    " ".to_string()
-                                } else {
-                                    line_str
-                                }))
-                        }))
-                        .into_any_element()
+                    render_source_preview(
+                        app,
+                        &content,
+                        truncated,
+                        target_line,
+                        end_line,
+                        &t,
+                        cx,
+                    )
                 }
             }
         })
+        .into_any_element()
+}
+
+fn render_source_preview(
+    app: &TavcodeApp,
+    content: &str,
+    truncated: bool,
+    target_line: Option<u32>,
+    end_line: Option<u32>,
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+) -> AnyElement {
+    let all_lines: Vec<&str> = content.lines().collect();
+    let total_lines = all_lines.len();
+    let hi_start = target_line.unwrap_or(0) as usize;
+    let hi_end = end_line.unwrap_or(target_line.unwrap_or(0)) as usize;
+    let matches = app.ql_find_matches();
+    let active_match_line = (!matches.is_empty())
+        .then(|| matches[app.drawer_state.ql_find_match_idx % matches.len()]);
+    let match_set: HashSet<usize> = matches.into_iter().collect();
+
+    const MAX_WINDOW: usize = 1500;
+    let focus_line = active_match_line.unwrap_or(hi_start);
+    let (win_start, win_end, windowed) = if total_lines > MAX_WINDOW {
+        if focus_line > 0 {
+            let s = focus_line.saturating_sub(400).max(1);
+            let e = (s + MAX_WINDOW - 1).min(total_lines);
+            (s, e, true)
+        } else {
+            (1, MAX_WINDOW, true)
+        }
+    } else {
+        (1, total_lines, false)
+    };
+    let lines: Vec<(usize, String)> = if total_lines == 0 {
+        Vec::new()
+    } else {
+        all_lines[win_start - 1..win_end]
+            .iter()
+            .enumerate()
+            .map(|(i, l)| (win_start + i, (*l).to_string()))
+            .collect()
+    };
+    let out_of_range = hi_start > total_lines && total_lines > 0;
+    let sel_range = app.drawer_state.ql_selected_lines.map(|(a, b)| (a.min(b), a.max(b)));
+
+    div()
+        .id("ql-body-scroll")
+        .track_scroll(&app.ql_scroll)
+        .flex_1()
+        .min_h_0()
+        .overflow_scroll()
+        .p(px(12.0))
+        .font(font_mono())
+        .text_size(px(12.0))
+        .line_height(px(19.8))
+        .flex()
+        .flex_col()
+        .when(truncated || windowed || out_of_range, |el| {
+            let msg = if out_of_range {
+                format!("預覽範圍內沒有第 {hi_start} 行")
+            } else if windowed {
+                format!("顯示第 {win_start}–{win_end} / 共 {total_lines} 行")
+            } else {
+                "只顯示前 512 KB".to_string()
+            };
+            el.child(
+                div()
+                    .mb(px(8.0))
+                    .text_size(px(12.0))
+                    .text_color(t.text_muted)
+                    .child(SharedString::from(msg)),
+            )
+        })
+        .children(lines.into_iter().map(|(lineno, line_str)| {
+            let is_target = hi_start > 0 && lineno >= hi_start && lineno <= hi_end;
+            let is_active_match = active_match_line == Some(lineno);
+            let is_match = match_set.contains(&lineno);
+            let is_selected = sel_range.is_some_and(|(lo, hi)| lineno >= lo && lineno <= hi);
+
+            let row_bg: Option<gpui::Hsla> = if is_active_match {
+                Some(alpha(t.warning, 0.28))
+            } else if is_selected || is_target {
+                Some(t.accent_surface.into())
+            } else if is_match {
+                Some(alpha(t.warning, 0.14))
+            } else {
+                None
+            };
+
+            div()
+                .id(("ql-src-line", lineno))
+                .w_full()
+                .px(px(4.0))
+                .rounded(px(4.0))
+                .flex()
+                .items_start()
+                .gap(px(10.0))
+                .cursor_pointer()
+                .when_some(row_bg, |s, bg| s.bg(bg))
+                .when(is_active_match, |s| s.border_1().border_color(t.warning))
+                .when(!is_active_match && is_target, |s| {
+                    s.border_1().border_color(t.accent)
+                })
+                .hover(|s| s.bg(t.hover_overlay()))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        if ev.modifiers.shift {
+                            let anchor = this
+                                .drawer_state
+                                .ql_selected_lines
+                                .map(|(a, _)| a)
+                                .unwrap_or(lineno);
+                            this.drawer_state.ql_selected_lines = Some((anchor, lineno));
+                        } else if this.drawer_state.ql_selected_lines == Some((lineno, lineno)) {
+                            this.drawer_state.ql_selected_lines = None;
+                        } else {
+                            this.drawer_state.ql_selected_lines = Some((lineno, lineno));
+                        }
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .w(px(38.0))
+                        .flex_none()
+                        .flex()
+                        .justify_end()
+                        .text_size(px(11.0))
+                        .text_color(if is_selected || is_target || is_active_match {
+                            gpui::Hsla::from(t.text)
+                        } else {
+                            alpha(t.text_muted, 0.55)
+                        })
+                        .child(SharedString::from(lineno.to_string())),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_nowrap()
+                        .text_color(t.text)
+                        .child(SharedString::from(if line_str.is_empty() {
+                            " ".to_string()
+                        } else {
+                            line_str
+                        })),
+                )
+        }))
         .into_any_element()
 }
