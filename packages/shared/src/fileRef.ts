@@ -134,6 +134,7 @@ export function parseCodespanFileRef(raw: string): ParsedFileRef | undefined {
     return;
   }
   if (/^(?:\.{1,2}\/|[^/\s]+\/)/.test(file.path)) return file;
+  if (/^[^/\s\\]+[\\/]$/.test(trimmed)) return file;
   return;
 }
 

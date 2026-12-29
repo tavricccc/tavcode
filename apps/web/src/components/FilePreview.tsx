@@ -17,7 +17,7 @@ import {
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import type { ThreadEntryItem, ThreadEntryResponse } from "@tavcode/shared";
 import { fileName, type ConversationFile } from "../lib/conversationFiles";
-import { unsupportedPreviewHint, type PreviewCapabilities } from "../lib/previewPolicy";
+import { unsupportedPreviewHint } from "../lib/previewPolicy";
 import { renderMarkdown } from "../lib/markdown";
 import { copyText, isMarkdownPath } from "../lib/format";
 import { appActions } from "../store/useAppStore";
@@ -31,7 +31,7 @@ function formatFileSize(bytes?: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
 }
 
-function Pdf({ blob, caps }: { blob: Blob; caps: PreviewCapabilities }) {
+function Pdf({ blob, hint }: { blob: Blob; hint: string }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [doc, setDoc] = useState<PDFDocumentProxy>();
   const [page, setPage] = useState(1);
@@ -46,12 +46,12 @@ function Pdf({ blob, caps }: { blob: Blob; caps: PreviewCapabilities }) {
       if (disposed) return;
       const task = pdf.getDocument({ data, maxImageSize: 24000000 });
       destroy = () => void task.destroy();
-      task.onPassword = () => setError(`加密 PDF 無法直接預覽，${unsupportedPreviewHint(caps)}`);
+      task.onPassword = () => setError(`加密 PDF 無法直接預覽，${hint}`);
       const result = await task.promise;
       if (!disposed) setDoc(result);
     })().catch(err => { if (!disposed) setError(String(err)); });
     return () => { disposed = true; destroy?.(); };
-  }, [blob, caps]);
+  }, [blob, hint]);
   useEffect(() => {
     if (!doc) return;
     let disposed = false;
@@ -121,7 +121,7 @@ async function documentContent(
   displayPath: string,
   ext: string,
   source: boolean,
-  caps: PreviewCapabilities,
+  hint: string,
   line?: number,
   endLine?: number,
 ) {
@@ -134,7 +134,7 @@ async function documentContent(
   const bytes = new Uint8Array(await blob.slice(0, 1024 * 1024).arrayBuffer());
   const utf16 = bytes[0] === 255 && bytes[1] === 254 ? "utf-16le" : bytes[0] === 254 && bytes[1] === 255 ? "utf-16be" : "";
   if (!utf16 && bytes.subarray(0, 8192).includes(0)) {
-    throw Error(`無法預覽此二進位格式，${unsupportedPreviewHint(caps)}`);
+    throw Error(`無法預覽此二進位格式，${hint}`);
   }
   const text = new TextDecoder(utf16 || "utf-8").decode(bytes);
   const raw = <Source text={text} line={line} endLine={endLine} />;
@@ -263,6 +263,7 @@ export function FilePreview({
   const { url, blob, error: blobError } = useFileBlob(resolvedFile, 64 * 1024 * 1024, shouldLoadBlob);
 
   const dev = resolveFileDevice(resolvedFile, isDirectory);
+  const unsupportedHint = unsupportedPreviewHint(dev.caps);
   const displayPath = entry?.path || activeFile.path;
   const name = entry?.name || fileName(activeFile);
   const dotIdx = name.lastIndexOf(".");
@@ -310,7 +311,7 @@ export function FilePreview({
       return;
     }
     let active = true;
-    const fail = () => setBody(`無法播放或解碼，${unsupportedPreviewHint(dev.caps)}`);
+    const fail = () => setBody(`無法播放或解碼，${unsupportedHint}`);
     if (blob.type.startsWith("image/")) {
       setBody(
         <button
@@ -322,14 +323,14 @@ export function FilePreview({
           <img src={url} alt={name} draggable={false} onError={fail} />
         </button>,
       );
-    } else if (ext === "pdf") setBody(<Pdf key={url} blob={blob} caps={dev.caps} />);
+    } else if (ext === "pdf") setBody(<Pdf key={url} blob={blob} hint={unsupportedHint} />);
     else if (/^(mp4|webm|mov|m4v|ogv)$/.test(ext)) setBody(<video src={url} controls playsInline onError={fail} />);
     else if (/^(mp3|wav|m4a|ogg|opus|aac|flac)$/.test(ext)) setBody(<audio src={url} controls onError={fail} />);
-    else void documentContent(blob, displayPath, ext, source, dev.caps, activeLine, activeEndLine)
+    else void documentContent(blob, displayPath, ext, source, unsupportedHint, activeLine, activeEndLine)
       .then(view => { if (active) setBody(view); })
       .catch(err => { if (active) setBody(String(err.message)); });
     return () => { active = false; };
-  }, [isDirectory, url, blob, displayPath, ext, name, source, zoomed, activeLine, activeEndLine, dev.caps]);
+  }, [isDirectory, url, blob, displayPath, ext, name, source, zoomed, activeLine, activeEndLine, unsupportedHint]);
 
   const canGoUp = entry?.parentSubpath !== null && entry?.parentSubpath !== undefined;
   const headerBack = canGoUp

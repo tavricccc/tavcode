@@ -107,6 +107,9 @@ test("folders, extensionless files, Win/POSIX/relative/file URI, and CJK spaces 
   assert.equal(parseCodespanFileRef("res.json"), undefined);
   assert.equal(parseCodespanFileRef("foo.bar()"), undefined);
   assert.equal(parseCodespanFileRef("apps/web/src")?.kind, "folder");
+  assert.equal(parseCodespanFileRef("docs/")?.kind, "folder");
+  assert.equal(parseCodespanFileRef("docs/")?.path, "docs");
+  assert.equal(parseCodespanFileRef("apps\\")?.kind, "folder");
   assert.equal(parseCodespanFileRef("Makefile")?.kind, "file");
   assert.equal(parseCodespanFileRef("/tmp/無副檔名")?.path, "/tmp/無副檔名");
   assert.equal(parseCodespanFileRef("C:\\My Docs\\報告.pdf")?.path, "C:/My Docs/報告.pdf");
