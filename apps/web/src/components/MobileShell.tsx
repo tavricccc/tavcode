@@ -327,6 +327,9 @@ const MobileSettingsStack: React.FC<{
 export const MobileShell: React.FC = () => {
   const {
     surfaceOpen,
+    activeSurfaceTabId,
+    surfaceTabs,
+    threads,
     mobileSubagentStack,
     usageOpen,
     settingsOpen,
@@ -346,6 +349,17 @@ export const MobileShell: React.FC = () => {
     window.addEventListener("tavcode-open-chat", open);
     return () => window.removeEventListener("tavcode-open-chat", open);
   }, []);
+  // A restored desktop drawer can become visible after resizing or switching threads.
+  // Route it through the same page navigation as a tap on a mobile conversation.
+  const restoredTab = surfaceOpen ? surfaceTabs.find(t => t.id === activeSurfaceTabId) : undefined;
+  const restoredChild = restoredTab?.kind === "subagent"
+    ? threads.find(t => t.id === restoredTab.threadId)
+    : undefined;
+  React.useLayoutEffect(() => {
+    if (!restoredChild || settingsOpen || usageOpen) return;
+    setChatOpen(true);
+    act.openSubagentTab(restoredChild);
+  }, [restoredChild, settingsOpen, usageOpen]);
   const [settingsPage, setSettingsPage] = useState<SettingsPageId | null>(null);
   const chatPresence = usePresence(chatOpen, 260);
   const subagentOpen = chatOpen && mobileSubagentStack.length > 0;
@@ -543,7 +557,7 @@ export const MobileShell: React.FC = () => {
       )}
 
       <BottomSheet
-        open={surfaceOpen}
+        open={surfaceOpen && !restoredChild}
         tall
         zIndex={110}
         className="bs-surface"

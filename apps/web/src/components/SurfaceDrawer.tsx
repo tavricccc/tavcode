@@ -518,10 +518,8 @@ export function SurfaceDrawer({ isMobileSheet = false }: { isMobileSheet?: boole
     }
   }, [isMobileSheet, tab?.id, tab?.kind, parent?.id]);
 
-  const effectiveKind = tab?.kind === "preview" ? "preview" : isMobileSheet
-    ? tab?.kind === "subagent"
-      ? "subagent"
-      : mobileKind
+  const effectiveKind = isMobileSheet
+    ? tab?.kind === "preview" ? "preview" : tab?.kind === "subagent" ? "subagents" : tab?.kind ?? mobileKind
     : tab?.kind ?? null;
 
   return (
@@ -529,22 +527,6 @@ export function SurfaceDrawer({ isMobileSheet = false }: { isMobileSheet?: boole
       {isMobileSheet ? (
         effectiveKind === "preview" ? null : (
         <header className="m-surface-bar">
-          {effectiveKind === "subagent" && child ? (
-            <>
-              <button
-                type="button"
-                className="m-surface-back"
-                onClick={() => {
-                  setMobileKind("subagents");
-                  appActions.openSurface("subagents");
-                }}
-              >
-                <ArrowLeft className="h-4 w-4" />
-                <span>子代理</span>
-              </button>
-              <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold">{child.title}</span>
-            </>
-          ) : (
             <div className="m-surface-tabs" role="tablist" aria-label="工作面板">
               {panels.map(([kind, title, , Icon]) => {
                 const active = effectiveKind === kind;
@@ -565,7 +547,6 @@ export function SurfaceDrawer({ isMobileSheet = false }: { isMobileSheet?: boole
                 );
               })}
             </div>
-          )}
           <button
             type="button"
             className="m-surface-close"
