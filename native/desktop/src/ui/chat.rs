@@ -364,7 +364,6 @@ fn render_new_chat_view(
                         .mb(px(36.0))
                         .child("新對話"),
                 )
-                .child(crate::ui::composer::render_auto_resume_card(app, None, t, cx))
                 .child(render_composer_box_with_pet(app, None, pane_width, t, cx))
                 // Working directory, device, & worktree bar (`.cwd`)
                 .child(

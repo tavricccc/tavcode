@@ -278,7 +278,6 @@ pub fn render_composer_zone(
                 .max_w(px(720.0))
                 .mx_auto()
                 .relative()
-                .child(render_auto_resume_card(app, thread, t, cx))
                 .child(render_composer_box_with_pet(app, thread, pane_width, t, cx)),
         )
 }
@@ -324,6 +323,7 @@ pub fn render_composer_box_with_pet(
         .w_full()
         .relative()
         .child(render_mochi_pet(SharedString::from(format!("mochi-{key}")), is_running, app))
+        .child(render_auto_resume_card(app, thread, t, cx))
         .child(render_composer_box(app, thread, &key, input, &text, is_running, t, cx))
         .when_some(ac, |el, kind| {
             el.child(
@@ -1470,6 +1470,8 @@ pub fn render_auto_resume_card(
                 "已切換供應商 · 排程已暫停"
             } else if paused {
                 "已關閉自動繼續 · 排程已暫停"
+            } else if ar.reason == "manual" {
+                "已排定傳送"
             } else if is_continue {
                 "已達額度上限 · 重置後自動繼續"
             } else {
@@ -1482,7 +1484,9 @@ pub fn render_auto_resume_card(
                 .clone()
                 .filter(|d| !d.trim().is_empty())
                 .unwrap_or_else(|| {
-                    if reset_clock.is_empty() {
+                    if ar.reason == "manual" {
+                        format!("預計 {reset_clock} 送出（{countdown}）")
+                    } else if reset_clock.is_empty() {
                         format!("預計恢復時間：{countdown}")
                     } else {
                         format!("預計 {reset_clock} 重置（{countdown}）")
@@ -1591,12 +1595,15 @@ pub fn render_auto_resume_card(
                             .flex()
                             .flex_col()
                             .gap(px(4.0))
+                            .id(SharedString::from(format!("schedule-items-{tid}")))
+                            .max_h(px(120.0))
+                            .overflow_y_scroll()
                             .children(items.into_iter().enumerate().map(|(idx, item)| {
                                 let item_id = item.id.clone();
                                 let tid_rm = tid.clone();
                                 let tid_edit = tid.clone();
                                 let edit_id = item.id.clone();
-                                div()
+                                div().flex_none()
                                     .px(px(10.0))
                                     .py(px(5.0))
                                     .rounded(px(10.0))

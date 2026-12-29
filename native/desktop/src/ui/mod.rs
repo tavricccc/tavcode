@@ -4290,12 +4290,6 @@ impl Render for TavcodeApp {
                     this.drawer_state.ql_pan_anchor = None;
                     return;
                 }
-                if let Some(scrub_tid) = this.timeline_state.scrubbing.clone() {
-                    if this.timeline_state.scrub_to_y(&scrub_tid, ev.position.y) {
-                        cx.notify();
-                    }
-                    return;
-                }
                 if this.drawer_state.ql_panning {
                     if let Some((sx, sy, px0, py0)) = this.drawer_state.ql_pan_anchor {
                         this.drawer_state.ql_pan_x = px0 + (f32::from(ev.position.x) - sx);
@@ -4328,12 +4322,7 @@ impl Render for TavcodeApp {
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                let was_scrubbing = this.timeline_state.scrubbing.take().is_some();
-                if was_scrubbing {
-                    this.timeline_state.scrubber_hover = None;
-                }
-                if was_scrubbing
-                    || this.resizing_sidebar
+                if this.resizing_sidebar
                     || this.resizing_drawer
                     || this.resizing_pane.is_some()
                     || this.drawer_state.ql_panning

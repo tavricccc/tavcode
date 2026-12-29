@@ -387,6 +387,11 @@ impl Default for TimelineState {
     }
 }
 
+fn turn_at_position(y: f32, height: f32, count: usize) -> f32 {
+    // The centre of each tick should land exactly on its turn.
+    (y / height * count as f32 - 0.5).clamp(0.0, count.saturating_sub(1) as f32)
+}
+
 impl TimelineState {
     pub(super) fn clear_replies(&mut self) {
         *self.replies.get_mut() = ReplyCache::default();
@@ -480,8 +485,7 @@ impl TimelineState {
         let sh = self.scroll_for(thread_id, false);
         let top = f32::from(rail.bounds.top()) + 4.0;
         let span = (f32::from(rail.bounds.size.height) - 8.0).max(1.0);
-        let ratio = ((f32::from(y) - top) / span).clamp(0.0, 1.0);
-        let float_idx = ratio * (n - 1) as f32;
+        let float_idx = turn_at_position(f32::from(y) - top, span, n);
         let lo = (float_idx.floor() as usize).min(n - 1);
         let hi = (float_idx.ceil() as usize).min(n - 1);
         let frac = float_idx - lo as f32;
@@ -489,12 +493,11 @@ impl TimelineState {
 
         let max_off = f32::from(sh.max_offset().y).max(0.0);
         let vp_top = f32::from(sh.bounds().top());
-        let cur_off = f32::from(sh.offset().y);
         let stop_top = |idx: usize| -> f32 {
             let row_ix = rail.turn_rows[idx];
             if let Some(b) = sh.bounds_for_item(row_ix) {
-                // `bounds_for_item` is in viewport coords; remove current scroll offset to get content top
-                (f32::from(b.top()) - vp_top - cur_off - 12.0).clamp(0.0, max_off)
+                // GPUI stores child layout bounds before applying the scroll offset.
+                (f32::from(b.top()) - vp_top - 12.0).clamp(0.0, max_off)
             } else {
                 (idx as f32 / (n - 1) as f32) * max_off
             }
@@ -1866,6 +1869,8 @@ fn render_turns_scrubber(
     let rails_ref = app.timeline_state.scrubber_rails.clone();
     let tid_canvas = thread_id.to_string();
     let turn_rows: Vec<usize> = turns.iter().map(|(row_ix, _, _)| *row_ix).collect();
+    let scrub_view = cx.entity().downgrade();
+    let scrub_id = thread_id.to_owned();
     let tid_down = thread_id.to_string();
     let tid_leave = thread_id.to_string();
 
@@ -1882,7 +1887,8 @@ fn render_turns_scrubber(
         .flex()
         .flex_row()
         .items_start()
-        .relative()
+        // Keep this rail out of flex layout. Reserving its height clips the
+        // bottom of the conversation by an extra ten pixels per turn.
         // Floating preview pill aligned vertically with the hovered/scrubbed tick
         .when_some(hovered_idx.and_then(|i| turns.get(i).map(|t| (i, t))), |el, (i, (_, _, text))| {
             el.child(
@@ -1964,7 +1970,29 @@ fn render_turns_scrubber(
                                 },
                             );
                         },
-                        |_, _, _, _| {},
+                        move |_, _, window, _| {
+                            // The rail occludes the root hitbox. Track an active drag on
+                            // the window so moving across a tick or off the rail still works.
+                            let view = scrub_view.clone();
+                            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                                if phase != DispatchPhase::Capture || !ev.dragging() { return; }
+                                let _ = view.update(cx, |app, cx| {
+                                    if app.timeline_state.scrubbing.as_deref() == Some(&scrub_id)
+                                        && app.timeline_state.scrub_to_y(&scrub_id, ev.position.y) {
+                                        cx.notify();
+                                    }
+                                });
+                            });
+                            window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+                                if phase != DispatchPhase::Capture || ev.button != MouseButton::Left { return; }
+                                let _ = scrub_view.update(cx, |app, cx| {
+                                    if app.timeline_state.scrubbing.take().is_some() {
+                                        app.timeline_state.scrubber_hover = None;
+                                        cx.notify();
+                                    }
+                                });
+                            });
+                        },
                     )
                     .absolute()
                     .inset_0(),
@@ -4901,4 +4929,11 @@ fn repaints_reuse_replies_but_stream_changes_and_finalization_reparse() {
     assert!(!Rc::ptr_eq(&first, &next));
     assert!(!Rc::ptr_eq(&next, &cache.get("one", "updated", false)));
     assert_eq!(cache.source_bytes, "updated".len());
+}
+
+#[test]
+fn scrubbing_maps_tick_centres_and_clamps_both_ends() {
+    for (y, expected) in [(-5., 0.), (5., 0.), (15., 1.), (20., 1.5), (35., 3.), (60., 3.)] {
+        assert_eq!(turn_at_position(y, 40., 4), expected);
+    }
 }
