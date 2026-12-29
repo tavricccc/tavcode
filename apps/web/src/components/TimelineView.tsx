@@ -36,7 +36,7 @@ import {
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { copyText, formatClockTime } from "../lib/format";
 import { turnImages } from "../lib/conversationFiles";
-import { FileGallery, useFileMenu } from "./ConversationFiles";
+import { FileGallery, useFileBlob, useFileMenu } from "./ConversationFiles";
 import { renderTextWithThreadRefs } from "../lib/markdown";
 import { usePresence } from "../lib/usePresence";
 import { appActions, useAppStore, useThreadEvents } from "../store/useAppStore";
@@ -942,6 +942,41 @@ function TurnAlert({ title, detail, limit }: { title: string; detail: string; li
   );
 }
 
+const UserImageAttachment: React.FC<{
+  threadId: string;
+  eventId: string;
+  path: string;
+  name: string;
+  onZoomImage: (src: string, alt: string) => void;
+}> = ({ threadId, eventId, path, name, onZoomImage }) => {
+  const file = useMemo(() => ({ threadId, eventId, path }), [threadId, eventId, path]);
+  const { url, error } = useFileBlob(file, 64 * 1024 * 1024, true);
+  if (url) {
+    return (
+      <img
+        loading="lazy"
+        decoding="async"
+        src={url}
+        alt={name}
+        className="cursor-zoom-in"
+        onClick={() => onZoomImage(url, name || path)}
+      />
+    );
+  }
+  if (error) {
+    return (
+      <button type="button" className="message-file" data-file={path}>
+        {name}
+      </button>
+    );
+  }
+  return (
+    <button type="button" className="message-file" data-file={path}>
+      {name}
+    </button>
+  );
+};
+
 const Message = React.memo(function Message({
   event: e,
   final,
@@ -996,6 +1031,15 @@ const Message = React.memo(function Message({
                   alt={a.name}
                   className="cursor-zoom-in"
                   onClick={() => onZoomImage(a.dataUrl, a.name || "")}
+                />
+              ) : a.mimeType?.startsWith("image/") && a.path ? (
+                <UserImageAttachment
+                  key={i}
+                  threadId={e.threadId}
+                  eventId={e.id}
+                  path={a.path}
+                  name={a.name || "image.png"}
+                  onZoomImage={onZoomImage}
                 />
               ) : (
                 a.path ? <button type="button" className="message-file" data-file={a.path} key={i}>{a.name}</button>

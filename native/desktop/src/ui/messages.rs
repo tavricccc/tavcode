@@ -3,7 +3,7 @@
 //! turn image galleries, jump-to-latest button, and turns scrubber.
 
 use crate::file_ref::{ParsedFileRef, RefKind};
-use crate::ui::parts::driver_mark;
+use crate::ui::parts::{chevron_icon, disclosure_reveal, driver_mark, ease_out_cubic, icon, loader, pulse_dot};
 use crate::markdown::{Block, Span, SpanKind, parse_markdown, parse_user_text, stabilize_markdown};
 use crate::protocol::{
     ApprovalDecisionInput, DriverKind, FormReply, SecretSubmissionInput, Thread, ThreadEvent,
@@ -19,12 +19,12 @@ use crate::timeline::{
 use crate::ui::drawer::PreviewTarget;
 use crate::ui::{TavcodeApp, decode_gpui_image};
 use gpui::{
-    AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, Element,
-    ElementId, FontStyle, FontWeight, GlobalElementId, HighlightStyle, Hitbox,
-    HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, Rgba, ScrollEvent, ScrollHandle,
-    SharedString, StrikethroughStyle, StyledText, UnderlineStyle, Window, div, fill, img, point,
-    prelude::*, px, relative, rgb, svg,
+    Animation, AnimationExt, AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle,
+    DispatchPhase, Element, ElementId, FontStyle, FontWeight, GlobalElementId, HighlightStyle,
+    Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, Rgba, ScrollDelta,
+    ScrollEvent, ScrollHandle, SharedString, StrikethroughStyle, StyledText, TextAlign, TextRun,
+    UnderlineStyle, Window, canvas, div, fill, img, point, prelude::*, px, relative, rgb, svg,
 };
 use serde_json::Value;
 use std::cell::RefCell;
@@ -290,6 +290,12 @@ pub enum CachedGalleryImage {
     Failed(String),
 }
 
+#[derive(Debug, Clone)]
+pub struct ScrubberRail {
+    pub bounds: Bounds<Pixels>,
+    pub turn_rows: Vec<usize>,
+}
+
 pub struct TimelineState {
     pub main_scrolls: HashMap<String, ScrollHandle>,
     pub subagent_scrolls: HashMap<String, ScrollHandle>,
@@ -297,6 +303,7 @@ pub struct TimelineState {
     pub find_results: HashMap<String, FindResultSnapshot>,
     pub last_find_jump_nonce: HashMap<String, u64>,
     pub work_toggles: HashMap<String, bool>,
+    pub work_last_active: HashMap<String, bool>,
     pub expanded_batches: HashSet<String>,
     pub expanded_steps: HashSet<String>,
     pub expanded_alerts: HashSet<String>,
@@ -308,6 +315,7 @@ pub struct TimelineState {
     pub gallery_images: HashMap<String, CachedGalleryImage>,
     pub scrubbing: Option<String>,
     pub scrubber_hover: Option<(String, usize)>,
+    pub scrubber_rails: Rc<RefCell<HashMap<String, ScrubberRail>>>,
     pub bg_task_details_open: HashSet<String>,
 }
 
@@ -320,6 +328,7 @@ impl Default for TimelineState {
             find_results: HashMap::new(),
             last_find_jump_nonce: HashMap::new(),
             work_toggles: HashMap::new(),
+            work_last_active: HashMap::new(),
             expanded_batches: HashSet::new(),
             expanded_steps: HashSet::new(),
             expanded_alerts: HashSet::new(),
@@ -331,6 +340,7 @@ impl Default for TimelineState {
             gallery_images: HashMap::new(),
             scrubbing: None,
             scrubber_hover: None,
+            scrubber_rails: Rc::new(RefCell::new(HashMap::new())),
             bg_task_details_open: HashSet::new(),
         }
     }
@@ -411,6 +421,44 @@ impl TimelineState {
         st.following = false;
         st.smooth_target = Some(target_top.max(0.0));
         st.allow_long_glide = true;
+    }
+
+    /// Maps a window Y coordinate to a continuous interpolated turn scroll position.
+    pub fn scrub_to_y(&mut self, thread_id: &str, y: Pixels) -> bool {
+        let Some(rail) = self.scrubber_rails.borrow().get(thread_id).cloned() else {
+            return false;
+        };
+        let n = rail.turn_rows.len();
+        if n < 2 {
+            return false;
+        }
+        let sh = self.scroll_for(thread_id, false);
+        let top = f32::from(rail.bounds.top()) + 4.0;
+        let span = (f32::from(rail.bounds.size.height) - 8.0).max(1.0);
+        let ratio = ((f32::from(y) - top) / span).clamp(0.0, 1.0);
+        let float_idx = ratio * (n - 1) as f32;
+        let lo = (float_idx.floor() as usize).min(n - 1);
+        let hi = (float_idx.ceil() as usize).min(n - 1);
+        let frac = float_idx - lo as f32;
+        let nearest = (float_idx.round() as usize).min(n - 1);
+
+        let max_off = f32::from(sh.max_offset().y).max(0.0);
+        let vp_top = f32::from(sh.bounds().top());
+        let cur_off = f32::from(sh.offset().y);
+        let stop_top = |idx: usize| -> f32 {
+            let row_ix = rail.turn_rows[idx];
+            if let Some(b) = sh.bounds_for_item(row_ix) {
+                // `bounds_for_item` is in viewport coords; remove current scroll offset to get content top
+                (f32::from(b.top()) - vp_top - cur_off - 12.0).clamp(0.0, max_off)
+            } else {
+                (idx as f32 / (n - 1) as f32) * max_off
+            }
+        };
+        let target = stop_top(lo) + (stop_top(hi) - stop_top(lo)) * frac;
+        let scope = Self::scope_key(thread_id, false);
+        self.set_smooth_target(&scope, target);
+        self.scrubber_hover = Some((thread_id.to_string(), nearest));
+        true
     }
 
     pub fn find_match_count(&self, thread_id: &str, query: &str) -> Option<usize> {
@@ -535,6 +583,11 @@ enum ClickTarget {
     ThreadRef(String),
 }
 
+struct MiniBadge {
+    label: SharedString,
+    color: Hsla,
+}
+
 struct PaintedChip {
     range: Range<usize>,
     inner_start: usize,
@@ -542,6 +595,7 @@ struct PaintedChip {
     border: Option<Hsla>,
     radius: f32,
     v_inset: f32,
+    mini_badge: Option<MiniBadge>,
 }
 
 type ClickCallback = Rc<dyn Fn(&ClickTarget, &mut Window, &mut App)>;
@@ -665,6 +719,7 @@ impl RichParagraph {
                         border: None,
                         radius: t.radius(8.0),
                         v_inset: 1.0,
+                        mini_badge: None,
                     });
                 }
                 SpanKind::File(_) | SpanKind::Thread => {
@@ -673,62 +728,73 @@ impl RichParagraph {
                         let tag_color = match file.kind {
                             RefKind::Image => rgb(0xDB4778),
                             RefKind::Folder => rgb(0xC77D19),
-                            RefKind::File => {
-                                if matches!(file.ext.as_str(), "ts" | "tsx" | "js" | "jsx") {
-                                    rgb(0x288DCC)
-                                } else {
-                                    t.accent
+                            RefKind::File => match file.ext.as_str() {
+                                "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => rgb(0x288DCC),
+                                "rs" | "c" | "cpp" | "h" | "go" | "py" => rgb(0xD97757),
+                                "json" | "toml" | "yaml" | "yml" | "md" | "css" | "html" => {
+                                    rgb(0x2B9A66)
                                 }
-                            }
+                                _ => t.accent,
+                            },
                         };
-                        (file.short_ext_badge(), tag_color, ClickTarget::FileRef {
-                            file: (**file).clone(),
-                            event_id: event_id.clone(),
-                        })
+                        (
+                            file.short_ext_badge(),
+                            tag_color,
+                            ClickTarget::FileRef {
+                                file: (**file).clone(),
+                                event_id: event_id.clone(),
+                            },
+                        )
                     } else {
                         ("#".to_string(), t.accent, ClickTarget::ThreadRef(span.text.clone()))
                     };
-                    // Mini monospace badge matching `.message-file b`
+
+                    // Compact invisible spacer reserving exact horizontal room for the 9.5px micro-badge pill.
+                    // Because RichParagraph strips `\u{00A0}`/`\u{2060}`/`\u{2009}` on copy, selecting text stays clean.
                     let badge_start = full.len();
                     full.push('\u{00A0}');
                     full.push('\u{2060}');
                     let badge_inner_start = full.len();
-                    full.push_str(&tag);
-                    full.push('\u{2060}');
-                    full.push('\u{00A0}');
+                    let spacer_units = match tag.chars().count() {
+                        0..=1 => 2,
+                        2 => 3,
+                        3 => 4,
+                        _ => 5,
+                    };
+                    for _ in 0..spacer_units {
+                        full.push('\u{00A0}');
+                        full.push('\u{2060}');
+                    }
                     let badge_end = full.len();
                     font_overrides.push((badge_start..badge_end, SharedString::from(FONT_MONO)));
-                    highlights.push((
-                        badge_start..badge_end,
-                        HighlightStyle {
-                            color: Some(tag_color.into()),
-                            font_weight: Some(FontWeight::BOLD),
-                            ..HighlightStyle::default()
-                        },
-                    ));
                     chips.push(PaintedChip {
                         range: badge_start..badge_end,
                         inner_start: badge_inner_start,
-                        bg: rgba_alpha(tag_color, 0.13),
-                        border: None,
-                        radius: 4.0,
-                        v_inset: 2.0,
+                        bg: rgba_alpha(tag_color, if t.dark { 0.22 } else { 0.13 }),
+                        border: Some(rgba_alpha(tag_color, if t.dark { 0.36 } else { 0.26 })),
+                        radius: 4.5,
+                        v_inset: 2.5,
+                        mini_badge: Some(MiniBadge {
+                            label: SharedString::from(tag),
+                            color: tag_color.into(),
+                        }),
                     });
 
                     // Small visual gap + filename + line badge in accent color
                     full.push('\u{2009}');
                     let name_start = full.len();
                     full.push_str(&span.text);
+                    full.push('\u{2009}');
                     let chip_end = full.len();
                     highlights.push((
                         name_start..chip_end,
                         HighlightStyle {
                             color: Some(t.accent.into()),
-                            font_weight: if span.bold || base_bold {
-                                Some(FontWeight::SEMIBOLD)
+                            font_weight: Some(if span.bold || base_bold {
+                                FontWeight::SEMIBOLD
                             } else {
-                                None
-                            },
+                                FontWeight::MEDIUM
+                            }),
                             ..HighlightStyle::default()
                         },
                     ));
@@ -966,18 +1032,77 @@ impl Element for RichParagraph {
             );
         }
 
-        // 1. Paint chip backgrounds
+        // 1. Paint chip backgrounds & crisp 9.5px micro-badges
         for chip in &self.chips {
-            paint_range_rects(
-                &layout,
-                &chip.range,
-                Some(chip.inner_start),
-                chip.bg,
-                chip.border,
-                chip.radius,
-                chip.v_inset,
-                window,
-            );
+            if let Some(badge) = &chip.mini_badge {
+                if let (Some(mut p_start), Some(p_end)) = (
+                    layout.position_for_index(chip.range.start),
+                    layout.position_for_index(chip.range.end),
+                ) {
+                    let lh = layout.line_height();
+                    if let Some(p_in) = layout.position_for_index(chip.inner_start) {
+                        if p_in.y > p_start.y + lh * 0.5 {
+                            p_start = point(layout.bounds().left(), p_in.y);
+                        }
+                    }
+                    let slot_w = if (p_end.y - p_start.y).abs() < lh * 0.5 {
+                        (p_end.x - p_start.x).max(px(14.0))
+                    } else {
+                        px(24.0)
+                    };
+                    let mut mono = crate::theme::font_mono();
+                    mono.weight = FontWeight::BOLD;
+                    let run = TextRun {
+                        len: badge.label.len(),
+                        font: mono,
+                        color: badge.color,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let shaped = window.text_system().shape_line(
+                        badge.label.clone(),
+                        px(9.5),
+                        &[run],
+                        None,
+                    );
+                    let badge_h = px(15.5).min(lh - px(2.0)).max(px(12.0));
+                    let badge_w = slot_w.max(shaped.width + px(7.0));
+                    let top_y = p_start.y + (lh - badge_h) * 0.5 + px(0.5);
+                    let rect = Bounds::new(
+                        point(p_start.x, top_y),
+                        gpui::size(badge_w, badge_h),
+                    );
+                    let mut q = fill(rect, chip.bg).corner_radii(px(chip.radius));
+                    if let Some(bc) = chip.border {
+                        q = q.border_widths(px(1.0)).border_color(bc);
+                    }
+                    window.paint_quad(q);
+                    let text_origin = point(
+                        rect.origin.x + (badge_w - shaped.width) * 0.5,
+                        rect.origin.y + (badge_h - px(12.0)) * 0.5,
+                    );
+                    let _ = shaped.paint(
+                        text_origin,
+                        px(12.0),
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                }
+            } else {
+                paint_range_rects(
+                    &layout,
+                    &chip.range,
+                    Some(chip.inner_start),
+                    chip.bg,
+                    chip.border,
+                    chip.radius,
+                    chip.v_inset,
+                    window,
+                );
+            }
         }
 
         // 2. Paint active text selection highlight
@@ -1180,20 +1305,60 @@ fn render_timeline_inner(
     let searching = !compact && app.find.as_ref().is_some_and(|f| f.thread_id == tid && !f.query.trim().is_empty());
     let follow = !searching && app.timeline_state.is_following_scope(&scope);
     let st = app.timeline_state.follow_states.entry(scope.clone()).or_default();
+    let mut needs_scroll_frame = false;
     if follow {
-        let remaining = scroll_handle.max_offset().y + scroll_handle.offset().y;
-        if Instant::now() < st.instant_until || remaining <= px(1.) {
+        let max_y = f32::from(scroll_handle.max_offset().y).max(0.0);
+        let cur_y = -f32::from(scroll_handle.offset().y);
+        let remaining = max_y - cur_y;
+        if Instant::now() < st.instant_until || remaining <= 1.0 {
             scroll_handle.scroll_to_bottom();
+            st.gliding = false;
+            st.allow_long_glide = false;
         } else {
-            let mut offset = scroll_handle.offset();
-            offset.y -= remaining * 0.24;
-            scroll_handle.set_offset(offset);
-            let view = cx.entity().downgrade();
-            cx.spawn(async move |_, cx| {
-                cx.background_executor().timer(Duration::from_millis(16)).await;
-                let _ = view.update(cx, |_, cx| cx.notify());
-            }).detach();
+            let mut cur = cur_y;
+            let vp_h = f32::from(scroll_handle.bounds().size.height).max(200.0);
+            if st.allow_long_glide && remaining > vp_h * 1.8 {
+                cur = (max_y - vp_h * 1.8).max(cur);
+                st.allow_long_glide = false;
+            }
+            let step = (max_y - cur) * 0.26;
+            let next = (cur + step.max(1.2)).min(max_y);
+            let offset = scroll_handle.offset();
+            scroll_handle.set_offset(point(offset.x, -px(next)));
+            needs_scroll_frame = true;
         }
+    } else if let Some(target_y) = st.smooth_target {
+        let max_y = f32::from(scroll_handle.max_offset().y).max(0.0);
+        let clamped = target_y.clamp(0.0, max_y);
+        let cur_y = -f32::from(scroll_handle.offset().y);
+        let diff = clamped - cur_y;
+        let offset = scroll_handle.offset();
+        if diff.abs() <= 0.75 {
+            scroll_handle.set_offset(point(offset.x, -px(clamped)));
+            st.smooth_target = None;
+            st.gliding = false;
+        } else {
+            let next = cur_y + diff * 0.28;
+            scroll_handle.set_offset(point(offset.x, -px(next)));
+            needs_scroll_frame = true;
+        }
+    } else {
+        st.gliding = false;
+    }
+    if needs_scroll_frame && !st.gliding {
+        st.gliding = true;
+        let scope_tick = scope.clone();
+        let view = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(Duration::from_millis(14)).await;
+            let _ = view.update(cx, |this, cx| {
+                if let Some(s) = this.timeline_state.follow_states.get_mut(&scope_tick) {
+                    s.gliding = false;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     let events = app
@@ -1256,7 +1421,7 @@ fn render_timeline_inner(
 
     // Per-turn image galleries
     let galleries = turn_images(&events);
-    // Ensure any needed remote/local file gallery images are fetched asynchronously
+    // Ensure any needed remote/local file gallery images & user-bubble image attachments are fetched asynchronously
     for imgs in galleries.values() {
         for gi in imgs {
             if gi.data_url.is_none() {
@@ -1266,6 +1431,29 @@ fn render_timeline_inner(
                     gi.event_id.as_deref(),
                     &gi.path,
                 );
+            }
+        }
+    }
+    for ev in &events {
+        if ev.kind == "user_message" {
+            if let Some(atts) = ev.payload.get("attachments").and_then(|v| v.as_array()) {
+                for att in atts {
+                    let is_img = att
+                        .get("mimeType")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|m| m.starts_with("image/"));
+                    let has_data_url = att.get("dataUrl").and_then(|v| v.as_str()).is_some();
+                    if is_img && !has_data_url {
+                        if let Some(p) = att.get("path").and_then(|v| v.as_str()) {
+                            app.ensure_gallery_image_loaded(
+                                &thread.id,
+                                &thread.environment_id,
+                                Some(&ev.id),
+                                p,
+                            );
+                        }
+                    }
+                }
             }
         }
     }
@@ -1359,6 +1547,13 @@ fn render_timeline_inner(
                 active,
                 timing,
             } => {
+                if *timing {
+                    let prev_active = app.timeline_state.work_last_active.insert(id.clone(), *active);
+                    if prev_active == Some(true) && !*active {
+                        // Auto-collapse cleanly when work transitions from active ("處理中") to done ("已處理")
+                        app.timeline_state.work_toggles.remove(id);
+                    }
+                }
                 let el = render_work_block(
                     app,
                     id,
@@ -1391,13 +1586,11 @@ fn render_timeline_inner(
         rows.push(wrap_row(
             div()
                 .py(px(8.0))
-                .child(
-                    div()
-                        .w(px(10.0))
-                        .h(px(10.0))
-                        .rounded(px(999.0))
-                        .bg(t.accent),
-                )
+                .child(pulse_dot(
+                    SharedString::from(format!("wait-dot-{tid}")),
+                    10.0,
+                    t.accent,
+                ))
                 .into_any_element(),
             compact,
         ));
@@ -1473,17 +1666,47 @@ fn render_timeline_inner(
                 .flex()
                 .flex_col()
                 .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
-                    let dy = f32::from(ev.delta.pixel_delta(px(20.0)).y);
-                    if dy > 0.5 {
-                        // Scrolling UP detaches follow-bottom
-                        this.timeline_state.cancel_follow_and_glide(&tid_wheel);
-                        cx.notify();
-                    } else if dy < -0.5 {
-                        let max_off = f32::from(sh_wheel.max_offset().y);
-                        let cur_off = -f32::from(sh_wheel.offset().y);
-                        if max_off <= 2.0 || (max_off - cur_off) <= 24.0 {
-                            this.timeline_state.set_following_scope(&tid_wheel, true, false);
+                    let max_off = f32::from(sh_wheel.max_offset().y).max(0.0);
+                    match ev.delta {
+                        ScrollDelta::Lines(lines) => {
+                            let dy = lines.y * 56.0;
+                            if dy.abs() < 0.1 {
+                                return;
+                            }
+                            cx.stop_propagation();
+                            let cur_off = -f32::from(sh_wheel.offset().y);
+                            let st = this
+                                .timeline_state
+                                .follow_states
+                                .entry(tid_wheel.clone())
+                                .or_default();
+                            let base = st.smooth_target.unwrap_or(cur_off);
+                            let next = (base - dy).clamp(0.0, max_off);
+                            if dy > 0.5 {
+                                st.following = false;
+                                st.smooth_target = Some(next);
+                            } else if max_off <= 2.0 || (max_off - next) <= 18.0 {
+                                st.following = true;
+                                st.smooth_target = None;
+                                st.instant_until = Instant::now();
+                            } else {
+                                st.following = false;
+                                st.smooth_target = Some(next);
+                            }
                             cx.notify();
+                        }
+                        ScrollDelta::Pixels(delta) => {
+                            let dy = f32::from(delta.y);
+                            if dy > 0.5 {
+                                this.timeline_state.cancel_follow_and_glide(&tid_wheel);
+                                cx.notify();
+                            } else if dy < -0.5 {
+                                let cur_off = -f32::from(sh_wheel.offset().y);
+                                if max_off <= 2.0 || (max_off - cur_off) <= 24.0 {
+                                    this.timeline_state.set_following_scope(&tid_wheel, true, false);
+                                    cx.notify();
+                                }
+                            }
                         }
                     }
                 }))
@@ -1494,6 +1717,7 @@ fn render_timeline_inner(
             el.child(
                 div()
                     .id(SharedString::from(format!("jump-latest-{tid_jump}")))
+                    .occlude()
                     .absolute()
                     .bottom(px(16.0))
                     .left(relative(0.5))
@@ -1511,9 +1735,20 @@ fn render_timeline_inner(
                     .hover(|s| s.bg(t.accent_surface))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.timeline_state.set_following_scope(&scope, true, false);
+                        if let Some(st) = this.timeline_state.follow_states.get_mut(&scope) {
+                            st.allow_long_glide = true;
+                        }
                         cx.notify();
                     }))
-                    .child(svg().path("icons/arrow-down.svg").size(px(17.0)).text_color(t.text)),
+                    .child(svg().path("icons/arrow-down.svg").size(px(17.0)).text_color(t.text))
+                    .with_animation(
+                        SharedString::from(format!("jump-in-{tid_jump}")),
+                        Animation::new(Duration::from_millis(180)),
+                        |el, delta| {
+                            let p = ease_out_cubic(delta);
+                            el.opacity(0.2 + 0.8 * p).mb(px(-8.0 * (1.0 - p)))
+                        },
+                    ),
             )
         })
         // Right-edge TurnsScrubber (.turns) when !compact && turns.len() > 1
@@ -1535,7 +1770,7 @@ fn render_turns_scrubber(
     thread_id: &str,
     turns: &[(usize, String, String)],
     active_idx: usize,
-    scroll_handle: &ScrollHandle,
+    _scroll_handle: &ScrollHandle,
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> impl IntoElement {
@@ -1547,23 +1782,37 @@ fn render_turns_scrubber(
         .map(|(_, idx)| *idx);
     let show_idx = hovered_idx.unwrap_or(active_idx);
     let tick_height = (320.0 / turns.len() as f32).min(10.0);
+    let rail_height = turns.len() as f32 * tick_height + 8.0;
+    let rails_ref = app.timeline_state.scrubber_rails.clone();
+    let tid_canvas = thread_id.to_string();
+    let turn_rows: Vec<usize> = turns.iter().map(|(row_ix, _, _)| *row_ix).collect();
+    let tid_down = thread_id.to_string();
+    let tid_leave = thread_id.to_string();
+
+    let pill_top = hovered_idx
+        .map(|i| (4.0 + i as f32 * tick_height + tick_height * 0.5 - 16.0).clamp(0.0, (rail_height - 32.0).max(0.0)))
+        .unwrap_or(0.0);
 
     div()
         .absolute()
         .right(px(8.0))
         .top(relative(0.5))
-        .mt(px(-(turns.len() as f32 * tick_height * 0.5)))
+        .mt(px(-rail_height * 0.5))
+        .h(px(rail_height))
         .flex()
         .flex_row()
-        .items_center()
-        .gap(px(8.0))
-        // Floating preview pill on hover
+        .items_start()
+        .relative()
+        // Floating preview pill aligned vertically with the hovered/scrubbed tick
         .when_some(hovered_idx.and_then(|i| turns.get(i).map(|t| (i, t))), |el, (i, (_, _, text))| {
             el.child(
                 div()
+                    .absolute()
+                    .right(px(40.0))
+                    .top(px(pill_top))
                     .max_w(px(260.0))
                     .px(px(12.0))
-                    .py(px(7.0))
+                    .py(px(6.0))
                     .rounded(px(999.0))
                     .bg(t.surface_overlay)
                     .border_1()
@@ -1592,60 +1841,74 @@ fn render_turns_scrubber(
                     ),
             )
         })
-        // Tick column
+        // Continuous draggable tick rail
         .child(
             div()
+                .id(SharedString::from(format!("turn-scrubber-rail-{thread_id}")))
+                .occlude()
+                .relative()
+                .w(px(32.0))
+                .h(px(rail_height))
+                .py(px(4.0))
                 .flex()
                 .flex_col()
                 .items_end()
-                .py(px(4.0))
-                .children(turns.iter().enumerate().map(|(i, (row_ix, _, _))| {
-                    let is_active = i == show_idx;
-                    let target_row = *row_ix;
-                    let sh = scroll_handle.clone();
-                    let tid = thread_id.to_string();
-                    let tid_hover = thread_id.to_string();
-                    let drag_tid = tid.clone();
-                    let drag_scroll = sh.clone();
-                    div()
-                        .id(SharedString::from(format!("turn-tick-{i}")))
-                        .occlude()
-                        .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.timeline_state.scrubbing = Some(tid.clone());
-                            this.timeline_state.set_following(&tid, false);
-                            sh.scroll_to_top_of_item(target_row);
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.timeline_state.scrubbing = Some(tid_down.clone());
+                    this.timeline_state.scrub_to_y(&tid_down, ev.position.y);
+                    cx.notify();
+                }))
+                .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
+                    if !*hovering && this.timeline_state.scrubbing.as_deref() != Some(&tid_leave) {
+                        if this
+                            .timeline_state
+                            .scrubber_hover
+                            .as_ref()
+                            .is_some_and(|(t, _)| t == &tid_leave)
+                        {
+                            this.timeline_state.scrubber_hover = None;
                             cx.notify();
-                        }))
-                        .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                            if ev.dragging() && this.timeline_state.scrubbing.as_deref() == Some(&drag_tid) {
-                                drag_scroll.scroll_to_top_of_item(target_row);
-                                cx.notify();
-                            }
-                        }))
+                        }
+                    }
+                }))
+                .child(
+                    canvas(
+                        move |bounds, _, _| {
+                            rails_ref.borrow_mut().insert(
+                                tid_canvas.clone(),
+                                ScrubberRail {
+                                    bounds,
+                                    turn_rows: turn_rows.clone(),
+                                },
+                            );
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .children(turns.iter().enumerate().map(|(i, _)| {
+                    let is_active = i == show_idx;
+                    let tid_hover = thread_id.to_string();
+                    div()
+                        .id(SharedString::from(format!("turn-tick-{thread_id}-{i}")))
                         .w(px(32.0))
                         .h(px(tick_height))
                         .pr(px(4.0))
                         .flex()
                         .items_center()
                         .justify_end()
-                        .cursor_pointer()
                         .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
                             if *hovering {
                                 this.timeline_state.scrubber_hover = Some((tid_hover.clone(), i));
-                            } else if this
-                                .timeline_state
-                                .scrubber_hover
-                                .as_ref()
-                                .is_some_and(|(t, idx)| t == &tid_hover && *idx == i)
-                            {
-                                this.timeline_state.scrubber_hover = None;
+                                cx.notify();
                             }
-                            cx.notify();
                         }))
                         .child(
                             div()
-                                .h(px(2.5))
+                                .h(px(if is_active { 3.0 } else { 2.5 }))
                                 .w(px(if is_active { 16.0 } else { 8.0 }))
                                 .rounded(px(999.0))
                                 .bg(if is_active {
@@ -1748,7 +2011,7 @@ fn render_work_block(
         .flex_col()
         .child(
             div()
-                .id(SharedString::from(format!("work-toggle-{idx}")))
+                .id(SharedString::from(format!("work-toggle-{id}")))
                 .w_full()
                 .pt(px(4.0))
                 .pb(px(5.0))
@@ -1775,35 +2038,26 @@ fn render_work_block(
                     cx.notify();
                 }))
                 .when(active, |el| {
-                    el.child(
-                        div()
-                            .w(px(10.0))
-                            .h(px(10.0))
-                            .rounded(px(999.0))
-                            .bg(t.accent),
-                    )
+                    el.child(loader(
+                        SharedString::from(format!("work-loader-{id}")),
+                        13.0,
+                        t.accent,
+                    ))
                 })
                 .child(if active { "處理中" } else { "已處理" })
-                .child(
-                    svg()
-                        .path(if expanded {
-                            "icons/chevron-down.svg"
-                        } else {
-                            "icons/chevron-right.svg"
-                        })
-                        .size(px(14.0))
-                        .text_color(rgba_alpha(t.text, 0.7)),
-                ),
+                .child(chevron_icon(expanded, 14.0, rgba_alpha(t.text, 0.7))),
         )
         .when(expanded, |el| {
-            el.child(
-                div()
-                    .pt(px(4.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .children(render_items(cx)),
-            )
+            let body = div()
+                .pt(px(4.0))
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .children(render_items(cx));
+            el.child(disclosure_reveal(
+                SharedString::from(format!("work-body-{id}")),
+                body,
+            ))
         })
         .into_any_element()
 }
@@ -1845,7 +2099,7 @@ fn render_work_batch(
         .flex_col()
         .child(
             div()
-                .id(SharedString::from(format!("work-batch-{uid}")))
+                .id(SharedString::from(format!("work-batch-{batch_id}")))
                 .w_full()
                 .min_h(px(28.0))
                 .px(px(6.0))
@@ -1878,27 +2132,30 @@ fn render_work_batch(
                         .min_w_0()
                         .truncate()
                         .child(SharedString::from(summary)),
-                ),
+                )
+                .child(chevron_icon(open, 13.0, rgba_alpha(t.text_muted, 0.7))),
         )
         .when(open, |el| {
-            el.child(
-                div()
-                    .pl(px(12.0))
-                    .flex()
-                    .flex_col()
-                    .children(events.iter().enumerate().filter_map(|(si, ev)| {
-                        render_work_step(
-                            app,
-                            ev,
-                            uid * 50 + si,
-                            live_id == Some(ev.id.as_str()),
-                            selection,
-                            click_cb,
-                            t,
-                            cx,
-                        )
-                    })),
-            )
+            let steps = div()
+                .pl(px(12.0))
+                .flex()
+                .flex_col()
+                .children(events.iter().enumerate().filter_map(|(si, ev)| {
+                    render_work_step(
+                        app,
+                        ev,
+                        uid * 50 + si,
+                        live_id == Some(ev.id.as_str()),
+                        selection,
+                        click_cb,
+                        t,
+                        cx,
+                    )
+                }));
+            el.child(disclosure_reveal(
+                SharedString::from(format!("work-batch-body-{batch_id}")),
+                steps,
+            ))
         })
         .into_any_element()
 }
@@ -2012,7 +2269,7 @@ fn render_work_step(
                 .flex_col()
                 .child(
                     div()
-                        .id(SharedString::from(format!("work-step-{uid}")))
+                        .id(SharedString::from(format!("work-think-{}", ev.id)))
                         .min_h(px(26.0))
                         .px(px(8.0))
                         .py(px(2.0))
@@ -2045,46 +2302,39 @@ fn render_work_step(
                                 .truncate()
                                 .child(SharedString::from(first_line)),
                         )
-                        .child(
-                            svg()
-                                .path(if open {
-                                    "icons/chevron-down.svg"
-                                } else {
-                                    "icons/chevron-right.svg"
-                                })
-                                .size(px(13.0))
-                                .text_color(t.text_muted),
-                        ),
+                        .child(chevron_icon(open, 13.0, t.text_muted)),
                 )
                 .when(open, |el| {
                     let md_blocks = parse_markdown(&full);
-                    el.child(
-                        div()
-                            .ml(px(22.0))
-                            .my(px(2.0))
-                            .px(px(10.0))
-                            .py(px(6.0))
-                            .rounded(px(t.radius(14.0)))
-                            .bg(t.muted)
-                            .text_size(px(12.5))
-                            .text_color(row_color)
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .children(md_blocks.into_iter().enumerate().map(|(bi, b)| {
-                                render_md_block(
-                                    app,
-                                    &b,
-                                    format!("thk-{uid}-{bi}"),
-                                    None,
-                                    0,
-                                    selection,
-                                    click_cb,
-                                    t,
-                                    cx,
-                                )
-                            })),
-                    )
+                    let thought_box = div()
+                        .ml(px(22.0))
+                        .my(px(2.0))
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(t.radius(14.0)))
+                        .bg(t.muted)
+                        .text_size(px(12.5))
+                        .text_color(row_color)
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .children(md_blocks.into_iter().enumerate().map(|(bi, b)| {
+                            render_md_block(
+                                app,
+                                &b,
+                                format!("thk-{uid}-{bi}"),
+                                None,
+                                0,
+                                selection,
+                                click_cb,
+                                t,
+                                cx,
+                            )
+                        }));
+                    el.child(disclosure_reveal(
+                        SharedString::from(format!("work-think-body-{}", ev.id)),
+                        thought_box,
+                    ))
                 })
                 .into_any_element(),
         );
@@ -2095,20 +2345,30 @@ fn render_work_step(
     let meta = extract_tool_meta(&ev.payload, open);
 
     if !meta.paths.is_empty() {
+        let ev_id = ev.id.clone();
         return Some(
             div()
                 .flex()
                 .flex_col()
-                .children(meta.paths.into_iter().map(|path| {
+                .children(meta.paths.into_iter().enumerate().map(|(pi, path)| {
+                    let fr = ParsedFileRef::from_path(&path);
+                    let eid = Some(ev_id.clone());
                     div()
+                        .id(SharedString::from(format!("work-edit-{ev_id}-{pi}")))
                         .min_h(px(26.0))
                         .px(px(8.0))
                         .py(px(2.0))
+                        .rounded(px(t.radius(9.0)))
                         .flex()
                         .items_center()
                         .gap(px(9.0))
                         .text_size(px(13.0))
                         .text_color(row_color)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(t.hover_overlay()).text_color(t.text))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_quick_look(fr.clone(), eid.clone(), cx);
+                        }))
                         .child(
                             svg()
                                 .path("icons/square-pen.svg")
@@ -2154,7 +2414,7 @@ fn render_work_step(
             .flex_col()
             .child(
                 div()
-                    .id(SharedString::from(format!("work-tool-{uid}")))
+                    .id(SharedString::from(format!("work-tool-{}", ev.id)))
                     .min_h(px(26.0))
                     .px(px(8.0))
                     .py(px(2.0))
@@ -2197,18 +2457,7 @@ fn render_work_step(
                                 .text_color(t.error),
                         )
                     })
-                    .when(has_details, |s| {
-                        s.child(
-                            svg()
-                                .path(if open {
-                                    "icons/chevron-down.svg"
-                                } else {
-                                    "icons/chevron-right.svg"
-                                })
-                                .size(px(13.0))
-                                .text_color(t.text_muted),
-                        )
-                    }),
+                    .when(has_details, |s| s.child(chevron_icon(open, 13.0, t.text_muted))),
             )
             .when(has_details && open, |el| {
                 let body_text = if !meta.output_text.is_empty() {
@@ -2218,57 +2467,60 @@ fn render_work_step(
                 } else {
                     status_fallback
                 };
-                el.child(
-                    div()
-                        .ml(px(8.0))
-                        .mt(px(2.0))
-                        .mb(px(5.0))
-                        .rounded(px(t.radius(14.0)))
-                        .border_1()
-                        .border_color(t.border)
-                        .bg(t.muted)
-                        .overflow_hidden()
-                        .flex()
-                        .flex_col()
-                        .when(!meta.cmd.is_empty(), |c| {
-                            c.child(
-                                div()
-                                    .px(px(10.0))
-                                    .py(px(5.0))
-                                    .bg(mix_rgba(t.secondary, t.muted, 0.72))
-                                    .border_b_1()
-                                    .border_color(t.border)
-                                    .flex()
-                                    .items_start()
-                                    .gap(px(8.0))
-                                    .font_family(FONT_MONO)
-                                    .text_size(px(12.0))
-                                    .child(div().text_color(t.text_muted).child("$"))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_color(t.text)
-                                            .child(SharedString::from(meta.cmd)),
-                                    ),
-                            )
-                        })
-                        .child(
+                let tool_box = div()
+                    .ml(px(8.0))
+                    .mt(px(2.0))
+                    .mb(px(5.0))
+                    .rounded(px(t.radius(14.0)))
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.muted)
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .when(!meta.cmd.is_empty(), |c| {
+                        c.child(
                             div()
                                 .px(px(10.0))
-                                .py(px(6.0))
+                                .py(px(5.0))
+                                .rounded_t(px(t.radius(13.0)))
+                                .bg(mix_rgba(t.secondary, t.muted, 0.72))
+                                .border_b_1()
+                                .border_color(t.border)
+                                .flex()
+                                .items_start()
+                                .gap(px(8.0))
                                 .font_family(FONT_MONO)
-                                .text_size(px(11.5))
-                                .line_height(px(16.5))
-                                .text_color(t.code_foreground)
-                                .child(RichParagraph::plain_selectable(
-                                    format!("tool-out-{uid}"),
-                                    body_text,
-                                    t,
-                                    selection.clone(),
-                                )),
-                        ),
-                )
+                                .text_size(px(12.0))
+                                .child(div().text_color(t.text_muted).child("$"))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_color(t.text)
+                                        .child(SharedString::from(meta.cmd)),
+                                ),
+                        )
+                    })
+                    .child(
+                        div()
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .font_family(FONT_MONO)
+                            .text_size(px(11.5))
+                            .line_height(px(16.5))
+                            .text_color(t.code_foreground)
+                            .child(RichParagraph::plain_selectable(
+                                format!("tool-out-{uid}"),
+                                body_text,
+                                t,
+                                selection.clone(),
+                            )),
+                    );
+                el.child(disclosure_reveal(
+                    SharedString::from(format!("work-tool-body-{}", ev.id)),
+                    tool_box,
+                ))
             })
             .into_any_element(),
     )
@@ -2602,7 +2854,7 @@ fn render_event_block(
             if event.payload.get("source").and_then(|v| v.as_str()) == Some("subagent") {
                 return None;
             }
-            Some(render_user_bubble(event, idx, selection, click_cb, t, cx))
+            Some(render_user_bubble(app, event, idx, selection, click_cb, t, cx))
         }
         "assistant_message" | "assistant_delta" => Some(render_assistant_message(
             app,
@@ -2737,6 +2989,7 @@ fn render_event_block(
 }
 
 fn render_user_bubble(
+    app: &TavcodeApp,
     event: &ThreadEvent,
     idx: usize,
     selection: &Rc<RefCell<TextSelectionState>>,
@@ -2865,20 +3118,71 @@ fn render_user_bubble(
                                                     .into_any_element()
                                             })
                                             .into_any_element();
+                                    } else if let Some(ref p) = path {
+                                        let cache_key = format!("{}:{p}", event.thread_id);
+                                        if let Some(CachedGalleryImage::Ready(arc_img)) =
+                                            app.timeline_state.gallery_images.get(&cache_key).cloned()
+                                        {
+                                            let target = PreviewTarget {
+                                                thread_id: event.thread_id.clone(),
+                                                event_id: Some(event.id.clone()),
+                                                path: p.clone(),
+                                                name: name.clone(),
+                                                data_url: None,
+                                                line: None,
+                                                end_line: None,
+                                            };
+                                            return div()
+                                                .id(SharedString::from(format!("uimg-p-{idx}-{ai}")))
+                                                .w(px(156.0))
+                                                .h(px(112.0))
+                                                .rounded(px(t.radius(12.0)))
+                                                .border_1()
+                                                .border_color(t.border)
+                                                .bg(t.muted)
+                                                .overflow_hidden()
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.open_preview_gallery(vec![target.clone()], 0, cx);
+                                                }))
+                                                .child(
+                                                    img(arc_img)
+                                                        .size_full()
+                                                        .object_fit(ObjectFit::Contain),
+                                                )
+                                                .into_any_element();
+                                        }
                                     }
                                 }
 
                                 if let Some(p) = path {
                                     let fr = ParsedFileRef::from_path(&p);
+                                    let is_img = mime.starts_with("image/") || matches!(fr.kind, RefKind::Image);
                                     let eid = Some(event.id.clone());
                                     return div()
                                         .id(SharedString::from(format!("ufile-{idx}-{ai}")))
+                                        .h(px(26.0))
+                                        .px(px(8.0))
+                                        .rounded(px(t.radius(8.0)))
+                                        .bg(rgba_alpha(t.accent, 0.10))
+                                        .border_1()
+                                        .border_color(rgba_alpha(t.accent, 0.20))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.0))
                                         .text_color(t.accent)
-                                        .text_size(px(13.5))
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
                                         .cursor_pointer()
+                                        .hover(|s| s.bg(rgba_alpha(t.accent, 0.16)))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.open_quick_look(fr.clone(), eid.clone(), cx);
                                         }))
+                                        .child(icon(
+                                            if is_img { "image" } else { "file-text" },
+                                            13.0,
+                                            if is_img { rgb(0xDB4778) } else { t.accent },
+                                        ))
                                         .child(SharedString::from(name))
                                         .into_any_element();
                                 }
@@ -3615,27 +3919,20 @@ fn render_turn_alert(
                         ),
                 )
                 .child(div().flex_1().child(title))
-                .child(
-                    svg()
-                        .path(if open {
-                            "icons/chevron-up.svg"
-                        } else {
-                            "icons/chevron-down.svg"
-                        })
-                        .size(px(17.0))
-                        .text_color(t.text_muted),
-                ),
+                .child(chevron_icon(open, 16.0, t.text_muted)),
         )
         .when(open && !detail.is_empty(), |el| {
-            el.child(
-                div()
-                    .px(px(20.0))
-                    .pb(px(16.0))
-                    .text_size(px(13.0))
-                    .line_height(px(20.8))
-                    .text_color(t.text)
-                    .child(SharedString::from(detail)),
-            )
+            let body = div()
+                .px(px(20.0))
+                .pb(px(16.0))
+                .text_size(px(13.0))
+                .line_height(px(20.8))
+                .text_color(t.text)
+                .child(SharedString::from(detail));
+            el.child(disclosure_reveal(
+                SharedString::from(format!("turn-alert-body-{event_id}")),
+                body,
+            ))
         })
         .into_any_element()
 }

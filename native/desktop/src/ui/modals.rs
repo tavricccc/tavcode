@@ -14,8 +14,8 @@ pub use settings::{
 use crate::theme::ThemeTokens;
 use crate::ui::{ActiveModal, SettingsSection, TavcodeApp};
 use gpui::{
-    AnyElement, BoxShadow, Context, FontWeight, MouseButton, SharedString, Window, div, point,
-    prelude::*, px, rgba, svg,
+    AnimationExt, AnyElement, BoxShadow, Context, FontWeight, MouseButton, SharedString, Window,
+    div, point, prelude::*, px, rgba, svg,
 };
 use settings::{ProviderDetail, render_confirm_overlay};
 
@@ -100,6 +100,10 @@ pub fn render_active_modal(
         .flex()
         .items_center()
         .justify_center()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(|this, _, _, cx| {
             this.modal_state.open_select = None;
             this.modal_state.provider_detail = None;
@@ -114,6 +118,11 @@ pub fn render_active_modal(
         .when_some(app.modal_state.confirm.as_ref(), |el, confirm| {
             el.child(render_confirm_overlay(confirm, &t, cx))
         })
+        .with_animation(
+            "modal-backdrop-enter",
+            gpui::Animation::new(std::time::Duration::from_millis(160)),
+            |el, delta| el.opacity(0.15 + 0.85 * crate::ui::parts::ease_out_cubic(delta)),
+        )
 }
 
 fn render_settings_dialog(
@@ -316,6 +325,9 @@ fn render_settings_dialog(
                 .flex_1()
                 .min_w_0()
                 .h_full()
+                .rounded_tr(px(t.radius(24.0)))
+                .rounded_br(px(t.radius(24.0)))
+                .bg(t.canvas)
                 .flex()
                 .flex_col()
                 // Header: min-height 48px, padding 0 15px 0 20px, gap 10px, font-weight 500

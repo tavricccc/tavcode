@@ -8,8 +8,8 @@ use crate::ui::TavcodeApp;
 use crate::ui::loader_shapes::SHAPES;
 use gpui::{
     Animation, AnimationExt, AnyElement, App, ClickEvent, Div, ElementId, Font, FontFallbacks,
-    FontWeight, Hsla, PathBuilder, Rgba, SharedString, Stateful, Svg, Window, WindowControlArea,
-    canvas, div, img, point, prelude::*, px, rgb, svg,
+    FontWeight, Hsla, MouseButton, PathBuilder, Rgba, SharedString, Stateful, Svg, Transformation,
+    Window, WindowControlArea, canvas, div, img, percentage, point, prelude::*, px, rgb, svg,
 };
 use std::time::Duration;
 
@@ -344,11 +344,63 @@ pub fn loader(id: impl Into<ElementId>, size: f32, color: impl Into<Hsla>) -> im
     )
 }
 
+/// Ease-out cubic curve matching MD3 Expressive spatial deceleration.
+pub fn ease_out_cubic(t: f32) -> f32 {
+    let inv = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - inv * inv * inv
+}
+
+/// Smoothly reveals an expanded disclosure body (opacity + gentle slide-down).
+pub fn disclosure_reveal(id: impl Into<ElementId>, content: impl IntoElement) -> AnyElement {
+    div()
+        .w_full()
+        .overflow_hidden()
+        .child(content)
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(200)),
+            |el, delta| {
+                let p = ease_out_cubic(delta);
+                el.opacity(0.2 + 0.8 * p).mt(px(-4.0 * (1.0 - p)))
+            },
+        )
+        .into_any_element()
+}
+
+/// Smoothly pulsing dot for live waiting indicators.
+pub fn pulse_dot(id: impl Into<ElementId>, size: f32, color: impl Into<Hsla>) -> AnyElement {
+    let color: Hsla = color.into();
+    div()
+        .size(px(size))
+        .rounded_full()
+        .bg(color)
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(1200)).repeat(),
+            |el, delta| {
+                let wave = 0.5 - 0.5 * (delta * std::f32::consts::TAU).cos();
+                el.opacity(0.35 + 0.65 * wave)
+            },
+        )
+        .into_any_element()
+}
+
+/// Rotating chevron icon (0° collapsed → 90° expanded) for collapsible headers.
+pub fn chevron_icon(open: bool, size: f32, color: impl Into<Hsla>) -> Svg {
+    icon("chevron-right", size, color).with_transformation(Transformation::rotate(percentage(
+        if open { 0.25 } else { 0.0 },
+    )))
+}
+
 /// Floating menu surface (`.popup`).
 pub fn popup(id: impl Into<ElementId>, t: &ThemeTokens) -> Stateful<Div> {
     div()
         .id(id)
         .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .p(px(6.0))
         .flex()
         .flex_col()

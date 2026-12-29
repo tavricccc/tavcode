@@ -46,11 +46,11 @@ export const AutoResumeCard: React.FC<{
   const resolvedScopeId = scopeId ?? thread?.id ?? "new";
   const resolvedProviderId = thread?.providerInstanceId ?? providerInstanceId;
   const resolvedEnvId = thread?.environmentId ?? environmentId;
-  const { resetAt: standbyResetAt, active: standbyActive, overrideKey, defaultEnabled } =
+  const { resetAt: standbyResetAt, active: standbyActive } =
     useQuotaStandby(resolvedScopeId, ar ? undefined : resolvedProviderId, resolvedEnvId);
   const [busy, setBusy] = useState(false);
 
-  if (!ar && !standbyResetAt) return null;
+  if (!ar && (!standbyResetAt || !standbyActive)) return null;
 
   const resetTimeText = standbyResetAt
     ? new Date(standbyResetAt).toLocaleTimeString("zh-TW", {
@@ -60,51 +60,28 @@ export const AutoResumeCard: React.FC<{
       })
     : "";
 
-  if (!ar && standbyResetAt && !standbyActive) {
-    const manuallyCancelled = defaultEnabled;
-    return (
-      <div className="ar-card is-bypassed" role="region" aria-label="自動恢復排程">
-        <div className="ar-bypass-row">
-          <Clock3 size={14} className="ar-bypass-icon" />
-          <span className="ar-bypass-text truncate">
-            {manuallyCancelled
-              ? "已暫時取消自動送出"
-              : resetTimeText
-                ? `額度已耗盡 · 預計 ${resetTimeText} 重置`
-                : "額度已耗盡"}
-          </span>
-          <button
-            type="button"
-            className="ar-btn ar-btn-primary"
-            title={manuallyCancelled ? "恢復額度重置後自動送出" : "為本次訊息開啟重置後自動送出"}
-            onClick={() => act.setAutoResumeOverride(resolvedScopeId, overrideKey, true)}
-          >
-            <span>{manuallyCancelled ? "恢復自動送出" : "開啟單次自動送出"}</span>
-          </button>
-        </div>
-      </div>
-    );
-  }
-
   const envInstances = (resolvedEnvId ? instancesByEnv[resolvedEnvId] : undefined) ?? instances;
   const driver =
     thread?.providerDriver ??
     envInstances.find((p) => p.id === resolvedProviderId)?.driver ??
     "codex";
 
+  const isContinue = ar?.reason === "limit_reached";
+  const switchedProvider = Boolean(ar && thread && ar.providerInstanceId !== thread.providerInstanceId);
+
   const heading = ar && scheduleKind(ar) === "retry"
     ? "自動恢復失敗 · 已排程重試"
-    : ar?.reason === "limit_reached"
+    : isContinue
       ? "已達額度上限 · 重置後自動繼續"
-      : ar?.reason === "manual"
-        ? "已排程 · 重置後自動送出"
-        : "額度已耗盡 · 重置後自動送出";
+      : ar
+        ? "已排定 · 額度重置後自動送出"
+        : "額度已耗盡 · 送出將自動進入排定";
 
   const detail = ar
     ? ar.detail
     : resetTimeText
-      ? `預計 ${resetTimeText} 重置，送出將排程自動執行`
-      : undefined;
+      ? `預計 ${resetTimeText} 重置，送出後可隨時改按「現在送出」`
+      : "額度重置後自動送出";
 
   const target = ar?.resumeAt ?? standbyResetAt!;
 
@@ -121,14 +98,14 @@ export const AutoResumeCard: React.FC<{
           {!paused && <Clock3 size={12} />}
           {paused ? <span>已暫停</span> : <Countdown key={target} target={target} />}
         </div>
-        <div className="ar-actions">
-          {ar && thread ? (
-            <>
+        {ar && thread && (
+          <div className="ar-actions">
+            {!switchedProvider && (
               <button
                 type="button"
                 className="ar-btn ar-btn-primary"
-                disabled={busy || ar.providerInstanceId !== thread.providerInstanceId}
-                title={ar.providerInstanceId !== thread.providerInstanceId ? "請先切回原供應商" : "立即送出排隊中的訊息"}
+                disabled={busy}
+                title={isContinue ? "立即嘗試繼續執行" : "現在立即送出排定中的訊息"}
                 onClick={async () => {
                   setBusy(true);
                   await act.triggerAutoResumeNow(thread.id);
@@ -136,31 +113,21 @@ export const AutoResumeCard: React.FC<{
                 }}
               >
                 <Play size={11} fill="currentColor" />
-                <span>立即送出</span>
+                <span>{isContinue ? "立即繼續" : "現在送出"}</span>
               </button>
-              <button
-                type="button"
-                className="ar-btn ar-btn-secondary"
-                disabled={busy}
-                title="取消自動恢復"
-                onClick={() => void act.cancelAutoResume(thread.id)}
-              >
-                <X size={12} />
-                <span>取消</span>
-              </button>
-            </>
-          ) : (
+            )}
             <button
               type="button"
               className="ar-btn ar-btn-secondary"
-              title="暫時取消自動送出，改為立即送出"
-              onClick={() => act.setAutoResumeOverride(resolvedScopeId, overrideKey, false)}
+              disabled={busy}
+              title={isContinue ? "停止自動繼續" : "取消排定"}
+              onClick={() => void act.cancelAutoResume(thread.id)}
             >
               <X size={12} />
-              <span>暫時取消</span>
+              <span>{isContinue ? "停止自動繼續" : "取消"}</span>
             </button>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
       {ar && thread && ar.items.length > 0 && (

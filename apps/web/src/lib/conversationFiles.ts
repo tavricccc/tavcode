@@ -97,7 +97,11 @@ export function turnImages(events: ThreadEvent[]) {
     images = new Map();
   }
   for (const event of events) {
-    if (event.kind === "user_message" && event.payload.source !== "subagent") flush(event.id);
+    if (event.kind === "user_message" && event.payload.source !== "subagent") {
+      flush(event.id);
+      // User-attached images render directly inside the user bubble, not in the assistant gallery below.
+      continue;
+    }
     for (const image of eventImages(event)) addImage(images, image);
   }
   flush("");

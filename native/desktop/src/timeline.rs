@@ -1322,9 +1322,11 @@ pub fn turn_images(events: &[ThreadEvent]) -> HashMap<String, Vec<TurnImage>> {
             && ev.payload.get("source").and_then(|v| v.as_str()) != Some("subagent")
         {
             flush(ev.id.clone(), &mut current_order, &mut current_map, &mut groups);
+            // User-uploaded attachments render directly inside the user bubble.
+            continue;
         }
 
-        if ev.kind == "assistant_message" || ev.kind == "user_message" {
+        if ev.kind == "assistant_message" {
             // Attachments
             if let Some(atts) = ev.payload.get("attachments").and_then(|v| v.as_array()) {
                 for (i, att) in atts.iter().enumerate() {

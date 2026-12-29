@@ -204,7 +204,7 @@ pub fn render_composer_zone(
                 .max_w(px(720.0))
                 .mx_auto()
                 .relative()
-                .child(render_auto_resume_card(thread, t, cx))
+                .child(render_auto_resume_card(app, thread, t, cx))
                 .child(render_composer_box_with_pet(app, thread, pane_width, t, cx)),
         )
 }
@@ -592,15 +592,22 @@ fn render_composer_box(
                         let label = if uploading { format!("{label} · 上傳中") } else { label };
                         div()
                             .h(px(28.0))
-                            .pl(px(10.0))
+                            .pl(px(8.0))
                             .pr(px(6.0))
                             .rounded(px(t.radius(9.0)))
                             .bg(alpha(t.accent, 0.1))
+                            .border_1()
+                            .border_color(alpha(t.accent, 0.18))
                             .text_color(t.text)
                             .text_size(px(12.5))
                             .flex()
                             .items_center()
                             .gap(px(6.0))
+                            .child(icon(
+                                if image { "image" } else { "file-text" },
+                                13.0,
+                                if image { gpui::rgb(0xDB4778) } else { t.accent },
+                            ))
                             .child(div().id(("preview-attachment", aid as usize)).max_w(px(180.0)).truncate()
                                 .when(image && !uploading, |el| el.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                                     this.preview_attachment(&preview_key, aid, cx);
@@ -834,6 +841,10 @@ fn render_composer_box(
                         ))
                         // Send button (shown when idle, OR when running with draft text to steer/queue)
                         .when(!is_running || can_send, |el| {
+                            let env_opt = thread
+                                .map(|thr| thr.environment_id.as_str())
+                                .or(app.draft_env_id.as_deref());
+                            let scheduled_send = app.will_schedule_send(thread, inst_id.as_deref(), env_opt);
                             let bg: gpui::Hsla = if can_send {
                                 t.accent.into()
                             } else {
@@ -857,7 +868,7 @@ fn render_composer_box(
                                     .when(can_send, |s| {
                                         s.cursor_pointer().hover(|h| h.opacity(0.92)).active(|h| h.opacity(0.75))
                                     })
-                                    .tip("送出訊息", t)
+                                    .tip(if scheduled_send { "排定於額度重置後送出" } else { "送出訊息" }, t)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if !can_send {
                                             return;
@@ -873,7 +884,7 @@ fn render_composer_box(
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .child(icon("arrow-up", 17.0, fg)),
+                                            .child(icon(if scheduled_send { "clock-3" } else { "arrow-up" }, 16.5, fg)),
                                     ),
                             )
                         }),
@@ -1347,153 +1358,223 @@ fn render_composer_autocomplete(
     }
 }
 
-fn render_auto_resume_card(
+pub fn render_auto_resume_card(
+    app: &TavcodeApp,
     thread: Option<&Thread>,
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> AnyElement {
-    let Some(thr) = thread else {
-        return div().into_any_element();
-    };
-    let Some(ar) = &thr.auto_resume else {
-        return div().into_any_element();
-    };
-    let tid = thr.id.clone();
-    let tid_send = tid.clone();
-    let tid_cancel = tid.clone();
-    let heading = match ar.reason.as_str() {
-        "limit_reached" => "已達額度上限 · 重置後自動繼續",
-        "manual" => "已排程 · 重置後自動送出",
-        _ => "額度已耗盡 · 重置後自動送出",
-    };
-    let detail = ar
-        .detail
-        .clone()
-        .unwrap_or_else(|| format!("預計恢復時間：{}", ar.resume_at));
-    let items = ar.items.clone();
+    let provider_id = thread
+        .map(|thr| thr.provider_instance_id.as_str())
+        .or(app.selected_provider_instance_id.as_deref())
+        .or_else(|| app.instances.first().map(|i| i.id.as_str()));
+    let env_id = thread
+        .map(|thr| thr.environment_id.as_str())
+        .or(app.draft_env_id.as_deref());
 
-    div()
-        .mb(px(8.0))
-        .p(px(12.0))
-        .rounded(px(t.radius(18.0)))
-        .bg(t.muted)
-        .border_1()
-        .border_color(t.border)
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .child(
-            div()
+    if let Some(thr) = thread {
+        if let Some(ar) = &thr.auto_resume {
+            let tid = thr.id.clone();
+            let tid_send = tid.clone();
+            let tid_cancel = tid.clone();
+            let switched_provider = ar.provider_instance_id != thr.provider_instance_id;
+            let is_continue = ar.reason == "limit_reached";
+            let paused = switched_provider
+                || (ar.reason != "manual" && !app.settings.auto_resume_enabled);
+            let heading = if switched_provider {
+                "已切換供應商 · 排程已暫停"
+            } else if paused {
+                "已關閉自動繼續 · 排程已暫停"
+            } else if is_continue {
+                "已達額度上限 · 重置後自動繼續"
+            } else {
+                "已排定 · 額度重置後自動送出"
+            };
+            let reset_clock = crate::timeline::format_clock_time(&ar.resume_at);
+            let countdown = crate::format::format_short_countdown(&ar.resume_at, !is_continue);
+            let detail = ar
+                .detail
+                .clone()
+                .filter(|d| !d.trim().is_empty())
+                .unwrap_or_else(|| {
+                    if reset_clock.is_empty() {
+                        format!("預計恢復時間：{countdown}")
+                    } else {
+                        format!("預計 {reset_clock} 重置（{countdown}）")
+                    }
+                });
+            let primary_label = if is_continue { "立即繼續" } else { "現在送出" };
+            let cancel_label = if is_continue { "停止自動繼續" } else { "取消排定" };
+            let items = ar.items.clone();
+
+            return div()
+                .mb(px(8.0))
+                .p(px(12.0))
+                .rounded(px(t.radius(18.0)))
+                .bg(t.muted)
+                .border_1()
+                .border_color(t.border)
                 .flex()
-                .items_center()
-                .justify_between()
+                .flex_col()
                 .gap(px(8.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_size(px(13.0))
-                                .text_color(t.text)
-                                .child(heading),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(t.text_muted)
-                                .truncate()
-                                .child(SharedString::from(detail)),
-                        ),
-                )
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
+                        .justify_between()
+                        .gap(px(8.0))
                         .child(
                             div()
-                                .id(SharedString::from(format!("ar-send-now-{tid_send}")))
-                                .h(px(28.0))
-                                .px(px(10.0))
-                                .rounded_full()
-                                .bg(t.accent)
-                                .text_color(t.accent_foreground)
-                                .text_size(px(12.0))
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
                                 .items_center()
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, _| {
-                                    this.trigger_auto_resume_now(&tid_send);
-                                }))
-                                .child("立即送出"),
+                                .gap(px(8.0))
+                                .child(icon("clock-3", 15.0, if paused { t.text_muted } else { t.accent }))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_size(px(13.0))
+                                                .text_color(t.text)
+                                                .child(heading),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(t.text_muted)
+                                                .truncate()
+                                                .child(SharedString::from(detail)),
+                                        ),
+                                ),
                         )
                         .child(
                             div()
-                                .id(SharedString::from(format!("ar-cancel-{tid_cancel}")))
-                                .h(px(28.0))
-                                .px(px(10.0))
-                                .rounded_full()
-                                .bg(t.secondary)
-                                .text_color(t.text)
-                                .text_size(px(12.0))
                                 .flex()
                                 .items_center()
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, _| {
-                                    this.cancel_auto_resume(&tid_cancel);
-                                }))
-                                .child("取消排程"),
+                                .gap(px(6.0))
+                                .when(!switched_provider, |el| {
+                                    el.child(
+                                        div()
+                                            .id(SharedString::from(format!("ar-send-now-{tid_send}")))
+                                            .h(px(28.0))
+                                            .px(px(11.0))
+                                            .rounded_full()
+                                            .bg(t.accent)
+                                            .text_color(t.accent_foreground)
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .flex()
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .hover(|s| s.opacity(0.9))
+                                            .on_click(cx.listener(move |this, _, _, _| {
+                                                this.trigger_auto_resume_now(&tid_send);
+                                            }))
+                                            .child(primary_label),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("ar-cancel-{tid_cancel}")))
+                                        .h(px(28.0))
+                                        .px(px(11.0))
+                                        .rounded_full()
+                                        .bg(t.secondary)
+                                        .text_color(t.text)
+                                        .text_size(px(12.0))
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(t.hover_overlay()))
+                                        .on_click(cx.listener(move |this, _, _, _| {
+                                            this.cancel_auto_resume(&tid_cancel);
+                                        }))
+                                        .child(cancel_label),
+                                ),
                         ),
-                ),
-        )
-        .when(!items.is_empty(), |el| {
-            el.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .children(items.into_iter().enumerate().map(|(idx, item)| {
-                        let item_id = item.id.clone();
-                        let tid_rm = tid.clone();
+                )
+                .when(!items.is_empty(), |el| {
+                    el.child(
                         div()
-                            .px(px(10.0))
-                            .py(px(5.0))
-                            .rounded(px(10.0))
-                            .bg(t.canvas)
                             .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .text_size(px(12.0))
-                            .child(
+                            .flex_col()
+                            .gap(px(4.0))
+                            .children(items.into_iter().enumerate().map(|(idx, item)| {
+                                let item_id = item.id.clone();
+                                let tid_rm = tid.clone();
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(t.text)
-                                    .child(SharedString::from(item.content)),
-                            )
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("ar-rm-{tid_rm}-{idx}")))
-                                    .px(px(6.0))
-                                    .py(px(2.0))
-                                    .rounded_full()
-                                    .text_color(t.text_muted)
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(t.hover_overlay()))
-                                    .on_click(cx.listener(move |this, _, _, _| {
-                                        this.remove_auto_resume_item(&tid_rm, item_id.clone());
-                                    }))
-                                    .child("×"),
-                            )
-                    })),
-            )
-        })
-        .into_any_element()
+                                    .px(px(10.0))
+                                    .py(px(5.0))
+                                    .rounded(px(10.0))
+                                    .bg(t.canvas)
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.0))
+                                    .text_size(px(12.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_color(t.text)
+                                            .child(SharedString::from(item.content)),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("ar-rm-{tid_rm}-{idx}")))
+                                            .px(px(6.0))
+                                            .py(px(2.0))
+                                            .rounded_full()
+                                            .text_color(t.text_muted)
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(t.hover_overlay()))
+                                            .on_click(cx.listener(move |this, _, _, _| {
+                                                this.remove_auto_resume_item(&tid_rm, item_id.clone());
+                                            }))
+                                            .child("×"),
+                                    )
+                            })),
+                    )
+                })
+                .into_any_element();
+        }
+    }
+
+    // Standby banner when the selected provider's quota is exhausted and auto-resume is enabled
+    if app.settings.auto_resume_enabled {
+        if let Some(reset_at) = app.quota_exhausted_reset_at(provider_id, env_id) {
+            let clock = crate::timeline::format_clock_time(&reset_at);
+            let hint = if clock.is_empty() {
+                "額度已耗盡 · 送出將自動進入排定，重置後自動送出".to_string()
+            } else {
+                format!("額度已耗盡 · 預計 {clock} 重置，送出將自動進入排定")
+            };
+            return div()
+                .mb(px(8.0))
+                .px(px(13.0))
+                .py(px(9.0))
+                .rounded(px(t.radius(16.0)))
+                .bg(t.muted)
+                .border_1()
+                .border_color(t.border)
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .text_size(px(12.5))
+                .text_color(t.text_muted)
+                .child(icon("clock-3", 14.0, t.accent))
+                .child(div().flex_1().min_w_0().truncate().child(SharedString::from(hint)))
+                .into_any_element();
+        }
+    }
+
+    div().into_any_element()
 }

@@ -222,11 +222,16 @@ pub fn render_quick_look_lightbox(
 
     div()
         .id("ql-lightbox-backdrop")
+        .occlude()
         .absolute()
         .inset_0()
         .bg(rgba(0x0B0B0EF5))
         .flex()
         .flex_col()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(|this, _, _, cx| {
             this.drawer_state.ql_lightbox_open = false;
             this.ql_reset_zoom();

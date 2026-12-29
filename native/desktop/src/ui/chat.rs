@@ -9,7 +9,7 @@ use crate::ui::messages::render_thread_timeline;
 use crate::ui::panes::PaneId;
 use crate::ui::parts::{TooltipExt, alpha, icon, icon_button, popup, popup_row};
 use crate::ui::{TavcodeApp, context_card};
-use gpui::{Context, FontWeight, SharedString, Window, deferred, div, prelude::*, px};
+use gpui::{AnimationExt, Context, FontWeight, SharedString, Window, deferred, div, prelude::*, px};
 
 /// Per-pane geometry and focus metadata passed from `panes::render_workspace`.
 #[derive(Debug, Clone)]
@@ -137,8 +137,13 @@ pub fn render_chat_pane(
                                 el.child(
                                     div()
                                         .id("floating-card-backdrop")
+                                        .occlude()
                                         .absolute()
                                         .inset_0()
+                                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                        .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                                        .on_mouse_down(gpui::MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+                                        .on_scroll(|_, _, cx| cx.stop_propagation())
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.floating_card = None;
                                             cx.notify();
@@ -154,7 +159,15 @@ pub fn render_chat_pane(
                                         .right(px(15.0))
                                         .child(context_card::render_context_card(
                                             app, &thr, !room, window, cx,
-                                        )),
+                                        ))
+                                        .with_animation(
+                                            SharedString::from(format!("ctx-card-enter-{}", thr.id)),
+                                            gpui::Animation::new(std::time::Duration::from_millis(180)),
+                                            |el, delta| {
+                                                let p = crate::ui::parts::ease_out_cubic(delta);
+                                                el.opacity(0.2 + 0.8 * p).mt(px(-6.0 * (1.0 - p)))
+                                            },
+                                        ),
                                 )
                             })
                     } else {
@@ -351,6 +364,7 @@ fn render_new_chat_view(
                         .mb(px(36.0))
                         .child("新對話"),
                 )
+                .child(crate::ui::composer::render_auto_resume_card(app, None, t, cx))
                 .child(render_composer_box_with_pet(app, None, pane_width, t, cx))
                 // Working directory, device, & worktree bar (`.cwd`)
                 .child(

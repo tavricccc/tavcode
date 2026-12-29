@@ -1117,16 +1117,11 @@ fn render_diff_surface(
                                                 .flex()
                                                 .items_center()
                                                 .gap(px(6.0))
-                                                .child(
-                                                    svg()
-                                                        .path(if is_open {
-                                                            "icons/chevron-down.svg"
-                                                        } else {
-                                                            "icons/chevron-right.svg"
-                                                        })
-                                                        .size(px(14.0))
-                                                        .text_color(rgba_alpha(t.text, 0.55)),
-                                                )
+                                                .child(crate::ui::parts::chevron_icon(
+                                                    is_open,
+                                                    14.0,
+                                                    rgba_alpha(t.text, 0.55),
+                                                ))
                                                 // .diff-symbol (15x15 bordered box)
                                                 .child(
                                                     div()
@@ -1179,76 +1174,78 @@ fn render_diff_surface(
                                         ),
                                 )
                                 .when(is_open, |el| {
-                                    el.child(
-                                        div()
-                                            .id(SharedString::from(format!("diff-body-{i}")))
-                                            .mx(px(4.0))
-                                            .mb(px(8.0))
-                                            .mt(px(4.0))
-                                            .py(px(6.0))
-                                            .rounded(px(t.radius(16.0)))
-                                            .bg(t.code_background)
-                                            .overflow_x_scroll()
-                                            .font(font_mono())
-                                            .text_size(px(11.5))
-                                            .line_height(px(18.4))
-                                            .flex()
-                                            .flex_col()
-                                            .child(if diff_loading {
-                                                div()
-                                                    .p(px(16.0))
-                                                    .flex()
-                                                    .justify_center()
-                                                    .text_color(t.text_muted)
-                                                    .child("載入差異中…")
-                                                    .into_any_element()
-                                            } else {
-                                                let txt = diff_text
-                                                    .filter(|s| !s.is_empty())
-                                                    .unwrap_or_else(|| "(無文字差異)".to_string());
-                                                div()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .children(txt.lines().take(500).map(|line| {
-                                                        let (bg, color): (Option<gpui::Hsla>, gpui::Rgba) =
-                                                            if line.starts_with('+')
-                                                                && !line.starts_with("+++")
-                                                            {
-                                                                (
-                                                                    Some(rgba(0x16A34A22).into()),
-                                                                    t.text,
-                                                                )
-                                                            } else if line.starts_with('-')
-                                                                && !line.starts_with("---")
-                                                            {
-                                                                (
-                                                                    Some(rgba(0xDC262622).into()),
-                                                                    t.text,
-                                                                )
-                                                            } else if line.starts_with("@@") {
-                                                                (
-                                                                    Some(rgba_alpha(t.accent, 0.10)),
-                                                                    t.accent,
-                                                                )
+                                    let diff_body = div()
+                                        .id(SharedString::from(format!("diff-body-{i}")))
+                                        .mx(px(4.0))
+                                        .mb(px(8.0))
+                                        .mt(px(4.0))
+                                        .py(px(6.0))
+                                        .rounded(px(t.radius(16.0)))
+                                        .bg(t.code_background)
+                                        .overflow_x_scroll()
+                                        .font(font_mono())
+                                        .text_size(px(11.5))
+                                        .line_height(px(18.4))
+                                        .flex()
+                                        .flex_col()
+                                        .child(if diff_loading {
+                                            div()
+                                                .p(px(16.0))
+                                                .flex()
+                                                .justify_center()
+                                                .text_color(t.text_muted)
+                                                .child("載入差異中…")
+                                                .into_any_element()
+                                        } else {
+                                            let txt = diff_text
+                                                .filter(|s| !s.is_empty())
+                                                .unwrap_or_else(|| "(無文字差異)".to_string());
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .children(txt.lines().take(500).map(|line| {
+                                                    let (bg, color): (Option<gpui::Hsla>, gpui::Rgba) =
+                                                        if line.starts_with('+')
+                                                            && !line.starts_with("+++")
+                                                        {
+                                                            (
+                                                                Some(rgba(0x16A34A22).into()),
+                                                                t.text,
+                                                            )
+                                                        } else if line.starts_with('-')
+                                                            && !line.starts_with("---")
+                                                        {
+                                                            (
+                                                                Some(rgba(0xDC262622).into()),
+                                                                t.text,
+                                                            )
+                                                        } else if line.starts_with("@@") {
+                                                            (
+                                                                Some(rgba_alpha(t.accent, 0.10)),
+                                                                t.accent,
+                                                            )
+                                                        } else {
+                                                            (None, t.code_foreground)
+                                                        };
+                                                    div()
+                                                        .px(px(10.0))
+                                                        .whitespace_nowrap()
+                                                        .when_some(bg, |s, c| s.bg(c))
+                                                        .text_color(color)
+                                                        .child(SharedString::from(
+                                                            if line.is_empty() {
+                                                                " ".to_string()
                                                             } else {
-                                                                (None, t.code_foreground)
-                                                            };
-                                                        div()
-                                                            .px(px(10.0))
-                                                            .whitespace_nowrap()
-                                                            .when_some(bg, |s, c| s.bg(c))
-                                                            .text_color(color)
-                                                            .child(SharedString::from(
-                                                                if line.is_empty() {
-                                                                    " ".to_string()
-                                                                } else {
-                                                                    line.to_string()
-                                                                },
-                                                            ))
-                                                    }))
-                                                    .into_any_element()
-                                            }),
-                                    )
+                                                                line.to_string()
+                                                            },
+                                                        ))
+                                                }))
+                                                .into_any_element()
+                                        });
+                                    el.child(crate::ui::parts::disclosure_reveal(
+                                        SharedString::from(format!("diff-reveal-{i}")),
+                                        diff_body,
+                                    ))
                                 })
                         }))
                         .into_any_element()
@@ -1377,22 +1374,24 @@ fn render_tasks_surface(
                                 ),
                         )
                         .when(open, |el| {
-                            el.child(
-                                div()
-                                    .mt(px(8.0))
-                                    .p(px(12.0))
-                                    .rounded(px(t.radius(16.0)))
-                                    .bg(t.code_background)
-                                    .font(font_mono())
-                                    .text_size(px(11.5))
-                                    .line_height(px(17.8))
-                                    .text_color(t.code_foreground)
-                                    .child(SharedString::from(if task.output.is_empty() {
-                                        "尚無輸出".to_string()
-                                    } else {
-                                        task.output
-                                    })),
-                            )
+                            let task_out = div()
+                                .mt(px(8.0))
+                                .p(px(12.0))
+                                .rounded(px(t.radius(16.0)))
+                                .bg(t.code_background)
+                                .font(font_mono())
+                                .text_size(px(11.5))
+                                .line_height(px(17.8))
+                                .text_color(t.code_foreground)
+                                .child(SharedString::from(if task.output.is_empty() {
+                                    "尚無輸出".to_string()
+                                } else {
+                                    task.output
+                                }));
+                            el.child(crate::ui::parts::disclosure_reveal(
+                                SharedString::from(format!("dtask-reveal-{i}")),
+                                task_out,
+                            ))
                         })
                 }))
                 .into_any_element()

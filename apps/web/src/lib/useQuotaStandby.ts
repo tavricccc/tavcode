@@ -15,7 +15,5 @@ export function useQuotaStandby(scopeId: string, providerId?: string, environmen
 
   const defaultEnabled = autoResumeEnabled(environmentId);
   const overrideKey = resetAt ? `${providerId}:${resetAt}` : "";
-  const override = appActions.getState().autoResumeOverride[scopeId];
-  const enabled = override?.key === overrideKey ? override.enabled : defaultEnabled;
-  return { resetAt, overrideKey, defaultEnabled, active: Boolean(resetAt && enabled) };
+  return { resetAt, overrideKey, defaultEnabled, active: Boolean(resetAt && defaultEnabled) };
 }

@@ -952,6 +952,7 @@ pub fn render_md_select(
                 deferred(
                     div()
                         .id(SharedString::from(format!("sel-menu-{select_id}")))
+                        .occlude()
                         .absolute()
                         .top(px(h + 4.0))
                         .left_0()
@@ -974,6 +975,8 @@ pub fn render_md_select(
                         .flex_col()
                         .gap(px(2.0))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .children(options.into_iter().enumerate().map(|(i, opt)| {
                             let active = opt.value == selected_owned;
@@ -1160,6 +1163,7 @@ pub fn render_confirm_overlay(
     let action = confirm.action.clone();
     div()
         .id("settings-confirm-overlay")
+        .occlude()
         .absolute()
         .inset_0()
         .bg(rgba(0x0000005C))
@@ -1167,6 +1171,9 @@ pub fn render_confirm_overlay(
         .items_center()
         .justify_center()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(|this, _, _, cx| {
             this.modal_state.confirm = None;
             cx.notify();
@@ -1174,6 +1181,7 @@ pub fn render_confirm_overlay(
         .child(
             div()
                 .id("settings-confirm-dialog")
+                .occlude()
                 .w(px(360.0))
                 .max_w(gpui::relative(0.90))
                 .p(px(24.0))
@@ -1189,6 +1197,7 @@ pub fn render_confirm_overlay(
                 }])
                 .flex()
                 .flex_col()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .child(
                     div()

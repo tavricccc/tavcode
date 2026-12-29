@@ -326,6 +326,7 @@ impl TextInput {
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
         self.selected_range = offset..offset;
         self.selection_reversed = false;
+        self.marked_range = None;
         self.goal_x = None;
         self.typing = false;
         self.touch(cx);
@@ -335,6 +336,7 @@ impl TextInput {
         let anchor = if self.selection_reversed { self.selected_range.end } else { self.selected_range.start };
         self.selection_reversed = offset < anchor;
         self.selected_range = offset.min(anchor)..offset.max(anchor);
+        self.marked_range = None;
         self.goal_x = None;
         self.typing = false;
         self.touch(cx);
@@ -488,6 +490,7 @@ impl TextInput {
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
+        self.marked_range = None;
         let idx = self.index_for_mouse(event.position);
         if self.multiline && event.click_count == 1 && !event.modifiers.shift {
             if let Some((_, id)) = image_markers(&self.content).find(|(range, _)| range.contains(&idx)) {
@@ -650,10 +653,16 @@ impl EntityInputHandler for TextInput {
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let layout = self.layout.as_ref()?;
+        let origin_x = layout.bounds.left();
+        if self.content.is_empty() {
+            return Some(Bounds::new(
+                point(origin_x, bounds.top()),
+                size(px(1.0), layout.line_height),
+            ));
+        }
         let range = self.range_from_utf16(&range_utf16);
         let (a, b) = (layout.position(range.start), layout.position(range.end));
         let width = if (a.y - b.y).abs() < px(0.5) { (b.x - a.x).max(px(1.0)) } else { px(1.0) };
-        let origin_x = layout.bounds.left();
         Some(Bounds::new(
             point(origin_x + a.x, bounds.top() + a.y - self.scroll),
             size(width, layout.line_height),
@@ -698,8 +707,15 @@ impl InputTextElement {
         };
         let runs = match &input.marked_range {
             Some(m) if !input.content.is_empty() => {
-                let s = m.start.min(text.len());
-                let e = m.end.clamp(s, text.len());
+                let clamp_boundary = |mut ix: usize| {
+                    ix = ix.min(text.len());
+                    while ix > 0 && !text.is_char_boundary(ix) {
+                        ix -= 1;
+                    }
+                    ix
+                };
+                let s = clamp_boundary(m.start);
+                let e = clamp_boundary(m.end).max(s);
                 let mut out = Vec::with_capacity(3);
                 if s > 0 {
                     out.push(run(s, false));

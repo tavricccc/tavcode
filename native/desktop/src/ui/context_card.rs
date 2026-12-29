@@ -5,10 +5,13 @@ use crate::format::{
     editor_display_name, format_compact_count, format_short_duration, remaining_percent,
 };
 use crate::protocol::{Thread, ThreadStatus};
+use crate::timeline::background_tasks;
 use crate::ui::header::context_percent;
-use crate::ui::parts::{TooltipExt, alpha, driver_mark, icon, loader, quota_track};
+use crate::ui::parts::{
+    TooltipExt, alpha, chevron_icon, disclosure_reveal, driver_mark, icon, loader, quota_track,
+};
 use crate::ui::{ActiveModal, SurfaceTab, TavcodeApp};
-use gpui::{Context, FontWeight, SharedString, Window, div, prelude::*, px, rgb};
+use gpui::{Context, FontWeight, MouseButton, SharedString, Window, div, prelude::*, px, rgb};
 
 pub fn render_context_card(
     app: &TavcodeApp,
@@ -45,6 +48,12 @@ pub fn render_context_card(
         .find(|u| {
             u.provider_instance_id == thread.provider_instance_id
                 && u.environment_id == thread.environment_id
+                && !u.windows.is_empty()
+        })
+        .or_else(|| {
+            app.usage.iter().find(|u| {
+                u.provider_instance_id == thread.provider_instance_id && !u.windows.is_empty()
+            })
         })
         .map(|u| u.windows.clone())
         .unwrap_or_default();
@@ -73,6 +82,10 @@ pub fn render_context_card(
     let mut card = div()
         .id("context-card")
         .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
+        .on_click(|_, _, cx| cx.stop_propagation())
         .w(px(274.0))
         .max_h(px(620.0))
         .overflow_y_scroll()
@@ -276,13 +289,12 @@ pub fn render_context_card(
         );
     }
 
-    // Section 3: Background tasks (only shown when processes exist, matching ContextCard.tsx)
-    if !app.processes.is_empty() {
-        let active_count = app
-            .processes
-            .iter()
-            .filter(|p| p.status == "running")
-            .count();
+    // Section 3: Background tasks (per-thread background tasks, matching ContextCard.tsx)
+    let bg_tasks = parent_events
+        .map(|evs| background_tasks(evs))
+        .unwrap_or_default();
+    if !bg_tasks.is_empty() {
+        let active_count = bg_tasks.iter().filter(|task| task.active).count();
         card = card.child(
             section(has_section).child(
                 div()
@@ -297,8 +309,7 @@ pub fn render_context_card(
                     .hover(|s| s.bg(t.hover_overlay()))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.floating_card = None;
-                        this.active_modal = ActiveModal::Settings(crate::ui::SettingsSection::Processes);
-                        cx.notify();
+                        this.open_surface(SurfaceTab::Tasks, cx);
                     }))
                     .child(icon("activity", 15.0, t.text_muted))
                     .child(div().flex_1().child("背景作業"))
@@ -343,11 +354,7 @@ pub fn render_context_card(
                                 .child(icon("bot", 15.0, t.text_muted))
                                 .child(div().flex_1().child("子代理"))
                                 .child(div().text_color(t.text_muted).child(SharedString::from(count_str)))
-                                .child(icon(
-                                    if expanded { "chevron-down" } else { "chevron-right" },
-                                    14.0,
-                                    alpha(t.text_muted, 0.65),
-                                )),
+                                .child(chevron_icon(expanded, 14.0, alpha(t.text_muted, 0.65))),
                         )
                         .child(
                             div()
@@ -369,7 +376,7 @@ pub fn render_context_card(
                         ),
                 )
                 .when(expanded, |el| {
-                    el.children(children.into_iter().enumerate().map(|(i, sub)| {
+                    let list = div().flex().flex_col().gap(px(2.0)).children(children.into_iter().enumerate().map(|(i, sub)| {
                         let sub_id = sub.id.clone();
                         let running = sub.status == ThreadStatus::Running;
                         let dur = duration_for_child(&sub.id);
@@ -426,7 +433,8 @@ pub fn render_context_card(
                                         .child(SharedString::from(format_short_duration(dur.unwrap()))),
                                 )
                             })
-                    }))
+                    }));
+                    el.child(disclosure_reveal(SharedString::from(format!("ctx-subs-open-{}", thread.id)), list))
                 }),
         );
     }
@@ -473,12 +481,8 @@ pub fn render_context_card(
                         )
                     })
                     .child(
-                        div().ml_auto().child(icon(
-                            if has_windows && limits_open {
-                                "chevron-down"
-                            } else {
-                                "chevron-right"
-                            },
+                        div().ml_auto().child(chevron_icon(
+                            has_windows && limits_open,
                             14.0,
                             alpha(t.text_muted, 0.65),
                         )),
@@ -551,7 +555,10 @@ pub fn render_context_card(
                 for (j, w) in rest.into_iter().enumerate() {
                     rows = rows.child(limit_cell(j + 2, short_window_label(&w.label), w.used_percent));
                 }
-                el.child(rows)
+                el.child(disclosure_reveal(
+                    SharedString::from(format!("ctx-limits-open-{}", thread.id)),
+                    rows,
+                ))
             }),
     );
 

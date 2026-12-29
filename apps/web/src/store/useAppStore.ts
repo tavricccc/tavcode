@@ -621,6 +621,13 @@ function handleWsMessage(msg: WsServerMessage, sourceEnvId?: string) {
       break;
     case "thread_event":
       appendOrPatchEvent(msg.event);
+      if (msg.event.kind === "status_change" && msg.event.payload?.status === "stopped") {
+        const envId = sourceEnvId ?? state.localEnvironment?.id;
+        const target = findThreadForTarget(msg.event.threadId, envId) ?? findThreadForTarget(msg.event.threadId);
+        if (target && (target.status === "running" || target.status === "needs_approval" || target.status === "waiting_subagent")) {
+          upsertThread({ ...target, status: "stopped" });
+        }
+      }
       if (
         msg.event.kind === "form_request" &&
         state.settings.notificationsEnabled &&

@@ -214,14 +214,18 @@ impl ApiClient {
         content: &str,
         attachments: Option<&[AttachmentInput]>,
         reason: Option<&str>,
+        resume_at: Option<&str>,
         base: Option<&str>,
     ) -> Result<Thread> {
         let path = format!("/api/threads/{}/auto-resume", encode_segment(thread_id));
-        let body = json!({
+        let mut body = json!({
             "content": content,
             "attachments": attachments,
             "reason": reason.unwrap_or("manual"),
         });
+        if let Some(ra) = resume_at {
+            body["resumeAt"] = json!(ra);
+        }
         self.post_json(&path, &body, base).await
     }
 

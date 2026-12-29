@@ -27,8 +27,8 @@ use crate::timeline::{TimelineBlock, build_timeline_blocks, merge_thread_event, 
 use crate::voice::{NativeVoiceRecorder, VoiceState, encode_base64};
 use crate::ws::{WsCommand, WsConnectionState, WsEvent, spawn_daemon_socket};
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, FontWeight, KeyBinding, MouseButton,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollHandle, SharedString,
+    AnimationExt, App, Context, Entity, FocusHandle, Focusable, FontWeight, KeyBinding,
+    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollHandle, SharedString,
     UniformListScrollHandle, Window, actions, div, point, prelude::*, px, rgba,
 };
 use serde_json::json;
@@ -2503,6 +2503,59 @@ impl TavcodeApp {
         cx.notify();
     }
 
+    pub fn quota_exhausted_reset_at(
+        &self,
+        provider_instance_id: Option<&str>,
+        environment_id: Option<&str>,
+    ) -> Option<String> {
+        let pid = provider_instance_id?;
+        let snap = self
+            .usage
+            .iter()
+            .find(|u| {
+                u.provider_instance_id == pid
+                    && environment_id.is_none_or(|eid| eid.is_empty() || u.environment_id == eid)
+                    && !u.windows.is_empty()
+            })
+            .or_else(|| {
+                self.usage
+                    .iter()
+                    .find(|u| u.provider_instance_id == pid && !u.windows.is_empty())
+            })?;
+        let now = chrono::Utc::now();
+        snap.windows
+            .iter()
+            .filter(|w| w.used_percent >= 99.5)
+            .filter_map(|w| {
+                let raw = w.resets_at.as_deref()?;
+                let dt = chrono::DateTime::parse_from_rfc3339(raw).ok()?.with_timezone(&chrono::Utc);
+                (dt > now).then(|| (dt, raw.to_string()))
+            })
+            .min_by_key(|(dt, _)| *dt)
+            .map(|(_, raw)| raw)
+    }
+
+    pub fn will_schedule_send(
+        &self,
+        thread: Option<&Thread>,
+        provider_instance_id: Option<&str>,
+        environment_id: Option<&str>,
+    ) -> bool {
+        if let Some(thr) = thread {
+            if let Some(ar) = &thr.auto_resume {
+                if ar.provider_instance_id == thr.provider_instance_id
+                    && (ar.reason == "manual" || self.settings.auto_resume_enabled)
+                {
+                    return true;
+                }
+            }
+        }
+        self.settings.auto_resume_enabled
+            && self
+                .quota_exhausted_reset_at(provider_instance_id, environment_id)
+                .is_some()
+    }
+
     pub fn send_composer_message(&mut self, content: String, cx: &mut Context<Self>) {
         let target = self.active_thread_id.clone();
         self.send_message_for_thread(target, content, cx);
@@ -2570,6 +2623,62 @@ impl TavcodeApp {
                 }
             };
             self.sending.insert(target_key.clone());
+            let active_schedule_reset = thread
+                .auto_resume
+                .as_ref()
+                .filter(|ar| {
+                    ar.provider_instance_id == thread.provider_instance_id
+                        && (ar.reason == "manual" || self.settings.auto_resume_enabled)
+                })
+                .map(|ar| ar.resume_at.clone());
+            let standby_reset = if active_schedule_reset.is_none() && self.settings.auto_resume_enabled {
+                self.quota_exhausted_reset_at(
+                    Some(&thread.provider_instance_id),
+                    Some(&thread.environment_id),
+                )
+            } else {
+                None
+            };
+            if let Some(resume_at) = active_schedule_reset.or(standby_reset) {
+                let reason = if thread.auto_resume.is_some() {
+                    None
+                } else {
+                    Some("quota_exhausted")
+                };
+                self.rt.spawn(async move {
+                    match api
+                        .queue_auto_resume(
+                            &tid,
+                            &content,
+                            attachments.as_deref(),
+                            reason,
+                            Some(&resume_at),
+                            base.as_deref(),
+                        )
+                        .await
+                    {
+                        Ok(updated) => {
+                            let _ = ui_tx.send(UiSignal::MessageSent {
+                                target_key,
+                                sent_text,
+                                sent_attachment_ids,
+                            });
+                            let _ = ui_tx.send(UiSignal::ThreadUpdated(Box::new(updated)));
+                            let _ = ui_tx.send(UiSignal::Toast {
+                                text: "已排定於額度重置後送出".to_string(),
+                                is_error: false,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = ui_tx.send(UiSignal::SendFailed(
+                                target_key,
+                                format!("排定送出失敗：{e}"),
+                            ));
+                        }
+                    }
+                });
+                return;
+            }
             let is_running = matches!(
                 thread.status,
                 ThreadStatus::Running | ThreadStatus::NeedsApproval | ThreadStatus::WaitingSubagent
@@ -2632,6 +2741,70 @@ impl TavcodeApp {
                 None => None,
             };
             self.sending.insert(target_key.clone());
+            let standby_reset = if self.settings.auto_resume_enabled {
+                self.quota_exhausted_reset_at(Some(&inst_id), env_id.as_deref())
+            } else {
+                None
+            };
+            if let Some(resume_at) = standby_reset {
+                let title: String = content.trim().chars().take(60).collect();
+                let input = CreateThreadInput {
+                    auto_pull: self.modal_state.auto_pull,
+                    environment_id: env_id,
+                    project_id: None,
+                    parent_thread_id: None,
+                    title: Some(if title.is_empty() { "排定對話".to_string() } else { title }),
+                    cwd: self.new_thread_cwd.clone(),
+                    isolation: Some(if self.new_thread_worktree {
+                        "worktree".to_string()
+                    } else {
+                        "shared".to_string()
+                    }),
+                    provider_instance_id: inst_id,
+                    model: Some(self.selected_model.clone()),
+                    thinking_level: Some(self.selected_thinking),
+                    runtime_mode: Some(self.selected_runtime_mode),
+                    initial_prompt: None,
+                    attachments: None,
+                };
+                self.rt.spawn(async move {
+                    match api.create_thread(&input, base.as_deref()).await {
+                        Ok(thread) => {
+                            let final_thread = match api
+                                .queue_auto_resume(
+                                    &thread.id,
+                                    &content,
+                                    attachments.as_deref(),
+                                    Some("quota_exhausted"),
+                                    Some(&resume_at),
+                                    base.as_deref(),
+                                )
+                                .await
+                            {
+                                Ok(t) => t,
+                                Err(_) => thread,
+                            };
+                            let _ = ui_tx.send(UiSignal::MessageSent {
+                                target_key,
+                                sent_text,
+                                sent_attachment_ids,
+                            });
+                            let _ = ui_tx.send(UiSignal::ThreadCreated(Box::new(final_thread)));
+                            let _ = ui_tx.send(UiSignal::Toast {
+                                text: "已排定於額度重置後送出".to_string(),
+                                is_error: false,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = ui_tx.send(UiSignal::SendFailed(
+                                target_key,
+                                format!("建立排定對話失敗：{e}"),
+                            ));
+                        }
+                    }
+                });
+                return;
+            }
             let input = CreateThreadInput {
                 auto_pull: self.modal_state.auto_pull,
                 environment_id: env_id,
@@ -4028,6 +4201,12 @@ impl Render for TavcodeApp {
                     this.drawer_state.ql_pan_anchor = None;
                     return;
                 }
+                if let Some(scrub_tid) = this.timeline_state.scrubbing.clone() {
+                    if this.timeline_state.scrub_to_y(&scrub_tid, ev.position.y) {
+                        cx.notify();
+                    }
+                    return;
+                }
                 if this.drawer_state.ql_panning {
                     if let Some((sx, sy, px0, py0)) = this.drawer_state.ql_pan_anchor {
                         this.drawer_state.ql_pan_x = px0 + (f32::from(ev.position.x) - sx);
@@ -4060,8 +4239,12 @@ impl Render for TavcodeApp {
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                this.timeline_state.scrubbing = None;
-                if this.resizing_sidebar
+                let was_scrubbing = this.timeline_state.scrubbing.take().is_some();
+                if was_scrubbing {
+                    this.timeline_state.scrubber_hover = None;
+                }
+                if was_scrubbing
+                    || this.resizing_sidebar
                     || this.resizing_drawer
                     || this.resizing_pane.is_some()
                     || this.drawer_state.ql_panning
@@ -4170,12 +4353,17 @@ impl Render for TavcodeApp {
                 el.child(
                     div()
                         .id("confirm-delete-backdrop")
+                        .occlude()
                         .absolute()
                         .inset_0()
                         .bg(if self.dark_mode { rgba(0x00000090) } else { rgba(0x00000055) })
                         .flex()
                         .items_center()
                         .justify_center()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.confirm_delete = None;
                             cx.notify();
@@ -4183,6 +4371,7 @@ impl Render for TavcodeApp {
                         .child(
                             div()
                                 .id("confirm-delete-card")
+                                .occlude()
                                 .w(px(380.0))
                                 .p(px(20.0))
                                 .rounded(px(t.radius(24.0)))
@@ -4264,8 +4453,9 @@ impl Render for TavcodeApp {
                         .flex()
                         .flex_col()
                         .gap(px(7.0))
-                        .children(self.toasts.iter().map(|toast| {
+                        .children(self.toasts.iter().enumerate().map(|(i, toast)| {
                             div()
+                                .id(SharedString::from(format!("toast-{i}-{}", toast.text)))
                                 .px(px(14.0))
                                 .py(px(9.0))
                                 .rounded(px(t.radius(20.0)))
@@ -4275,6 +4465,14 @@ impl Render for TavcodeApp {
                                 .text_size(px(13.0))
                                 .text_color(if toast.is_error { t.error } else { t.text })
                                 .child(SharedString::from(toast.text.clone()))
+                                .with_animation(
+                                    SharedString::from(format!("toast-in-{i}-{}", toast.text)),
+                                    gpui::Animation::new(Duration::from_millis(180)),
+                                    |el, delta| {
+                                        let p = parts::ease_out_cubic(delta);
+                                        el.opacity(0.2 + 0.8 * p).mb(px(-6.0 * (1.0 - p)))
+                                    },
+                                )
                         })),
                 )
             })
