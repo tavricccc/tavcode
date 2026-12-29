@@ -282,6 +282,8 @@ export interface ThemeJsonV1 {
   css?: string;
 }
 
+export type VoiceRecordMode = "unlimited" | "chunked" | "limit";
+
 export interface AppSettings {
   environmentName: string;
   appearance: "light" | "dark" | "system";
@@ -303,6 +305,8 @@ export interface AppSettings {
   voiceModel: string;
   voiceThinkingLevel: "off" | "minimal" | "low" | "medium" | "high";
   voicePrompt: string;
+  voiceRecordMode: VoiceRecordMode;
+  voiceSegmentSeconds: number;
   hasVoiceApiKey: boolean;
   tunnelEnabled: boolean;
   tunnelHostname: string;

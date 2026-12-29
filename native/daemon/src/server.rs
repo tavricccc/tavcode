@@ -1654,6 +1654,10 @@ async fn handle_voice_transcribe(
         .get("mimeType")
         .and_then(|v| v.as_str())
         .unwrap_or("audio/webm");
+    let allow_empty = body
+        .get("allowEmpty")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let settings = state.store.get_app_settings();
     let api_key = state.store.get_voice_api_key();
     match transcribe_audio_with_gemini(
@@ -1664,6 +1668,7 @@ async fn handle_voice_transcribe(
         &settings.voice_prompt,
         audio_b64,
         mime,
+        allow_empty,
     )
     .await
     {

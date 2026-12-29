@@ -2,8 +2,14 @@ import { type SettingsNavigation, useSettingsEdit } from "./useSettingsNavigatio
 import { previewEnabled } from "../lib/conversationFiles";
 import { Check, RefreshCw, Trash2, Upload } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import type { AppSettings, MaintenanceStats, UpdateState } from "@tavcode/shared";
+import type { AppSettings, MaintenanceStats, UpdateState, VoiceRecordMode } from "@tavcode/shared";
 import { api } from "../lib/api";
+import {
+  VOICE_SEGMENT_MAX_SECONDS,
+  VOICE_SEGMENT_MIN_SECONDS,
+  clampVoiceSegmentSeconds,
+  normalizeVoiceRecordMode,
+} from "../lib/voiceRecorder";
 import { parseImportedTheme } from "../lib/theme";
 import {
   checkWebPushStatus,
@@ -69,9 +75,12 @@ export const VoiceSection = ({ navigation }: { navigation: SettingsNavigation })
   }, [isLocal, targetEnvId]);
 
   const activeSettings = isLocal ? settings : (remoteSettings ?? settings);
+  const voiceMode = normalizeVoiceRecordMode(activeSettings.voiceRecordMode);
+  const activeSegmentSeconds = clampVoiceSegmentSeconds(activeSettings.voiceSegmentSeconds);
   const [baseUrl, setBaseUrl] = useState(activeSettings.voiceBaseUrl ?? "");
   const [model, setModel] = useState(activeSettings.voiceModel ?? "");
   const [prompt, setPrompt] = useState(activeSettings.voicePrompt ?? "");
+  const [segmentSecondsInput, setSegmentSecondsInput] = useState(String(activeSegmentSeconds));
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -79,12 +88,14 @@ export const VoiceSection = ({ navigation }: { navigation: SettingsNavigation })
     setBaseUrl(activeSettings.voiceBaseUrl ?? "");
     setModel(activeSettings.voiceModel ?? "");
     setPrompt(activeSettings.voicePrompt ?? "");
+    setSegmentSecondsInput(String(clampVoiceSegmentSeconds(activeSettings.voiceSegmentSeconds)));
     setApiKeyInput("");
   }, [
     targetEnvId,
     activeSettings.voiceBaseUrl,
     activeSettings.voiceModel,
     activeSettings.voicePrompt,
+    activeSettings.voiceSegmentSeconds,
   ]);
 
   const savePatch = async (patch: Partial<AppSettings> & { voiceApiKey?: string | null }) => {
@@ -98,10 +109,12 @@ export const VoiceSection = ({ navigation }: { navigation: SettingsNavigation })
     }
   };
 
+  const parsedSegmentSeconds = clampVoiceSegmentSeconds(segmentSecondsInput);
   const dirtyText =
     baseUrl.trim() !== (activeSettings.voiceBaseUrl ?? "") ||
     model.trim() !== (activeSettings.voiceModel ?? "") ||
     prompt !== (activeSettings.voicePrompt ?? "") ||
+    (voiceMode !== "unlimited" && parsedSegmentSeconds !== activeSegmentSeconds) ||
     Boolean(apiKeyInput.trim());
   useSettingsEdit(navigation, dirtyText, saving);
 
@@ -203,6 +216,59 @@ export const VoiceSection = ({ navigation }: { navigation: SettingsNavigation })
           />
         </RowField>
 
+        <RowField
+          label="錄音模式"
+          description={
+            voiceMode === "chunked"
+              ? "每段錄成獨立音檔並依序轉錄，停止時保留尾段"
+              : voiceMode === "limit"
+                ? "達上限秒數自動停止並轉錄"
+                : "持續錄音直到手動停止"
+          }
+        >
+          <div className="md-segmented" role="group" aria-label="錄音模式">
+            {(
+              [
+                ["unlimited", "不限"],
+                ["chunked", "分段"],
+                ["limit", "上限"],
+              ] as Array<[VoiceRecordMode, string]>
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={voiceMode === mode}
+                disabled={saving || loadingRemote}
+                onClick={() => {
+                  if (voiceMode !== mode) void savePatch({ voiceRecordMode: mode });
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </RowField>
+
+        {voiceMode !== "unlimited" && (
+          <RowField
+            label={voiceMode === "chunked" ? "每段秒數" : "錄音上限（秒）"}
+            description={`${VOICE_SEGMENT_MIN_SECONDS}–${VOICE_SEGMENT_MAX_SECONDS} 秒，預設 60 秒`}
+          >
+            <input
+              type="number"
+              aria-label={voiceMode === "chunked" ? "每段秒數" : "錄音上限秒數"}
+              min={VOICE_SEGMENT_MIN_SECONDS}
+              max={VOICE_SEGMENT_MAX_SECONDS}
+              step={5}
+              value={segmentSecondsInput}
+              disabled={loadingRemote}
+              onChange={(e) => setSegmentSecondsInput(e.target.value)}
+              onBlur={() => setSegmentSecondsInput(String(clampVoiceSegmentSeconds(segmentSecondsInput)))}
+              className="h-8 w-24 rounded-(--pill) px-3 text-right text-[12.5px] outline-none"
+            />
+          </RowField>
+        )}
+
         <div className="setting-row !flex-col !items-stretch gap-2">
           <div>
             <div>轉錄指令</div>
@@ -221,14 +287,17 @@ export const VoiceSection = ({ navigation }: { navigation: SettingsNavigation })
               type="button"
               data-slot="button"
               disabled={saving || loadingRemote || !dirtyText}
-              onClick={() =>
+              onClick={() => {
+                const clamped = clampVoiceSegmentSeconds(segmentSecondsInput);
+                setSegmentSecondsInput(String(clamped));
                 void savePatch({
                   voiceBaseUrl: baseUrl.trim() || "https://generativelanguage.googleapis.com/v1beta",
                   voiceModel: model.trim() || "gemini-2.5-flash",
                   voicePrompt: prompt,
+                  voiceSegmentSeconds: clamped,
                   ...(apiKeyInput.trim() ? { voiceApiKey: apiKeyInput.trim() } : {}),
-                })
-              }
+                });
+              }}
               className="md-btn md-btn-sm md-btn-filled"
             >
               {saving ? "儲存中…" : "儲存語音設定"}

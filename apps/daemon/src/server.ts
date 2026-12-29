@@ -907,6 +907,7 @@ export class DaemonServer {
         const body = req.body as Record<string, unknown>;
         const audioBase64 = typeof body.audioBase64 === "string" ? body.audioBase64.trim() : "";
         const mimeType = typeof body.mimeType === "string" ? body.mimeType : "audio/webm";
+        const allowEmpty = body.allowEmpty === true;
         if (!audioBase64) {
           res.status(400).json({ error: "缺少音訊資料" });
           return;
@@ -921,6 +922,7 @@ export class DaemonServer {
           prompt: settings.voicePrompt,
           audioBase64,
           mimeType,
+          allowEmpty,
         });
         res.json({ text });
       } catch (err) {

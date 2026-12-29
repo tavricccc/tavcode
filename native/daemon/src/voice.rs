@@ -98,6 +98,7 @@ pub async fn transcribe_audio_with_gemini(
     prompt: &str,
     audio_base64: &str,
     mime_type: &str,
+    allow_empty: bool,
 ) -> Result<String, String> {
     let key = api_key.trim();
     let url = build_gemini_generate_content_url(base_url, model);
@@ -156,8 +157,39 @@ pub async fn transcribe_audio_with_gemini(
         .as_ref()
         .map(extract_gemini_transcript_text)
         .unwrap_or_default();
-    if transcript.is_empty() {
+    if transcript.is_empty() && !allow_empty {
         return Err("未辨識到語音內容".to_string());
     }
     Ok(transcript)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_mime_and_builds_gemini_url() {
+        assert_eq!(normalize_audio_mime_type("audio/webm;codecs=opus"), "audio/webm");
+        assert_eq!(normalize_audio_mime_type("audio/wav"), "audio/wav");
+        assert_eq!(normalize_audio_mime_type(""), "audio/webm");
+        assert_eq!(
+            build_gemini_generate_content_url("", "gemini-2.5-flash"),
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+        );
+    }
+
+    #[test]
+    fn extracts_non_thought_transcript() {
+        let payload = json!({
+            "candidates": [{
+                "content": {
+                    "parts": [
+                        { "text": "thinking...", "thought": true },
+                        { "text": "第一段文字" }
+                    ]
+                }
+            }]
+        });
+        assert_eq!(extract_gemini_transcript_text(&payload), "第一段文字");
+    }
 }
