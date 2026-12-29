@@ -29,11 +29,13 @@ cargo test --manifest-path native/desktop/Cargo.toml
 # 2. 建置精簡 Release 執行檔
 ./native/desktop/scripts/build.ps1
 
-# 3. 打包獨立目錄（含同目錄 tavcode-daemon.exe）
+# 3. 打包獨立可攜目錄（自動組裝 tavcode.exe + tavcode-daemon.exe + web-dist/，缺漏自動建置、失敗即中止）
 ./native/desktop/scripts/package.ps1
 
-# 4. 啟動（預設連接 127.0.0.1:4380）
+# 4. 啟動（預設優先使用 bundle 目錄並連接 127.0.0.1:4380；可搭配 -DataDir 與 -Port 完全隔離桌面與 daemon 資料）
 ./native/desktop/scripts/run.ps1
+# 隔離測試範例：
+./native/desktop/scripts/run.ps1 -Port 4588 -DataDir "$env:TEMP\tavcode-isolated" -Isolated
 
 # 5. 可重現隔離效能基準（GPUI vs 隔離 Electron，同原生 Rust daemon + 10 筆對話）
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./native/desktop/scripts/benchmark.ps1 -Runs 5
@@ -53,9 +55,10 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./native/desktop/scripts
 ## 環境變數
 
 - `TAVCODE_DAEMON_HOST` / `TAVCODE_DAEMON_PORT` / `TAVCODE_DAEMON_URL` — 指定背景服務位址（預設 `http://127.0.0.1:4380`）。
-- `TAVCODE_DAEMON_BIN` — 明確指定 `tavcode-daemon.exe` 路徑。
+- `TAVCODE_DAEMON_BIN` — 明確指定 `tavcode-daemon.exe` 路徑（預設優先使用與 `tavcode.exe` 同目錄的執行檔）。
+- `TAVCODE_WEB_DIST_DIR` — 明確覆寫背景服務供應網頁／手機端 UI 的靜態目錄；未設定時桌面拉起 `tavcode-daemon.exe` 會自動偵測同目錄 `web-dist/` 或工作區 `apps/web/dist/`。
 - `TAVCODE_NO_DAEMON_SPAWN=1` — 不自動拉起背景服務（僅連線既有服務）。
-- `TAVCODE_DESKTOP_DATA_DIR` — 覆寫 `window-state.json` 與 `daemon.pid` 儲存目錄（隔離測試用）。
+- `TAVCODE_DATA_DIR` / `TAVCODE_DESKTOP_DATA_DIR` — 分別覆寫背景服務資料庫與桌面視窗狀態／PID 目錄（`run.ps1 -DataDir` 會同時隔離兩者）。
 - `TAVCODE_ISOLATED=1` — 停用單一實例鎖與系統列（供自動化測試與效能基準量測使用）。
 
 ## 已知限制與邊界說明

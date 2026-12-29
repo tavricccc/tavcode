@@ -167,6 +167,40 @@ pub fn resolve_daemon_launch() -> Option<DaemonLaunchSpec> {
     None
 }
 
+/// Locate the `web-dist` directory containing `index.html` for mobile/web UI serving:
+/// 1. `<desktop_exe_dir>/web-dist` (portable bundle layout)
+/// 2. `<daemon_bin_dir>/web-dist`
+/// 3. Repo checkout `apps/web/dist`
+pub fn resolve_web_dist_dir(daemon_bin: &Path) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("web-dist"));
+        }
+    }
+    if let Some(dir) = daemon_bin.parent() {
+        candidates.push(dir.join("web-dist"));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("apps").join("web").join("dist"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cur = exe.parent();
+        for _ in 0..5 {
+            if let Some(d) = cur {
+                candidates.push(d.join("apps").join("web").join("dist"));
+                cur = d.parent();
+            } else {
+                break;
+            }
+        }
+    }
+
+    candidates
+        .into_iter()
+        .find(|dir| dir.join("index.html").is_file())
+}
+
 fn spawn_detached(spec: &DaemonLaunchSpec, cfg: &DaemonConfig) -> Result<u32> {
     let DaemonLaunchSpec::NativeBinary(bin) = spec;
     let mut cmd = Command::new(bin);
@@ -179,6 +213,16 @@ fn spawn_detached(spec: &DaemonLaunchSpec, cfg: &DaemonConfig) -> Result<u32> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+
+    // Set TAVCODE_WEB_DIST_DIR from bundle/repo ONLY when the user has not explicitly overridden it.
+    let has_manual_web_dist = std::env::var("TAVCODE_WEB_DIST_DIR")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false);
+    if !has_manual_web_dist {
+        if let Some(web_dist) = resolve_web_dist_dir(bin) {
+            cmd.env("TAVCODE_WEB_DIST_DIR", web_dist);
+        }
+    }
 
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
@@ -305,7 +349,7 @@ pub fn write_pid_file(user_data_dir: &Path, pid: u32) {
 
 #[cfg(test)]
 mod tests {
-    use super::is_verified_loopback_http_url;
+    use super::{is_verified_loopback_http_url, resolve_web_dist_dir};
 
     #[test]
     fn verifies_loopback_urls_strictly() {
@@ -317,5 +361,17 @@ mod tests {
         assert!(!is_verified_loopback_http_url("https://127.0.0.1:4380"));
         assert!(!is_verified_loopback_http_url("http://192.168.1.20:4380"));
         assert!(!is_verified_loopback_http_url("http://127.0.0.1@evil.com:4380"));
+    }
+
+    #[test]
+    fn resolves_colocated_bundle_web_dist() {
+        let tmp = std::env::temp_dir().join(format!("tavcode_webdist_test_{}", std::process::id()));
+        let web_dist = tmp.join("web-dist");
+        let _ = std::fs::create_dir_all(&web_dist);
+        std::fs::write(web_dist.join("index.html"), "<!doctype html>").unwrap();
+        let fake_daemon = tmp.join("tavcode-daemon.exe");
+        let found = resolve_web_dist_dir(&fake_daemon);
+        assert_eq!(found, Some(web_dist));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

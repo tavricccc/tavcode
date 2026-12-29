@@ -3,7 +3,10 @@ $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..\..")
 $Manifest = Join-Path $RepoRoot "native\desktop\Cargo.toml"
 
 $env:_LINK_ = "/DEBUG:NONE"
-cargo build --release --manifest-path $Manifest
+& cargo build --release --manifest-path $Manifest
+if ($LASTEXITCODE -ne 0) {
+    throw "cargo build --release failed for native/desktop (exit code $LASTEXITCODE)"
+}
 
 $Exe = Join-Path $RepoRoot "native\desktop\target\release\tavcode.exe"
 if (-not (Test-Path $Exe)) {
