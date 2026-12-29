@@ -1,5 +1,6 @@
 use crate::db::{now_iso, DaemonStore};
 use crate::paths::{get_runtime_dir, DaemonPaths};
+use crate::toolchain::{Tool, ToolManager, MIN_NODE_MAJOR};
 use crate::types::{AcpRuntimeInfo, DriverKind};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -52,6 +53,7 @@ fn driver_spec(driver: DriverKind) -> DriverRuntimeSpec {
 pub struct RuntimeManager {
     store: Arc<DaemonStore>,
     paths: DaemonPaths,
+    tools: Arc<ToolManager>,
     cache: Mutex<HashMap<DriverKind, AcpRuntimeInfo>>,
     updating: Mutex<HashSet<DriverKind>>,
     http: reqwest::Client,
@@ -59,7 +61,7 @@ pub struct RuntimeManager {
 }
 
 impl RuntimeManager {
-    pub fn new(store: Arc<DaemonStore>, paths: DaemonPaths) -> Self {
+    pub fn new(store: Arc<DaemonStore>, paths: DaemonPaths, tools: Arc<ToolManager>) -> Self {
         let custom_paths = store.get_custom_runtime_paths();
         let mut cache = HashMap::new();
         for driver in DriverKind::ALL {
@@ -83,6 +85,7 @@ impl RuntimeManager {
         Self {
             store,
             paths,
+            tools,
             cache: Mutex::new(cache),
             updating: Mutex::new(HashSet::new()),
             http: reqwest::Client::builder()
@@ -125,8 +128,7 @@ impl RuntimeManager {
 
     pub fn set_custom_binary_path(
         &self,
-        #[allow(dead_code)]
-    driver: DriverKind,
+        driver: DriverKind,
         binary_path: Option<&str>,
     ) -> AcpRuntimeInfo {
         self.store.set_custom_runtime_path(driver, binary_path);
@@ -145,8 +147,7 @@ impl RuntimeManager {
 
     pub fn resolve_executable(
         &self,
-        #[allow(dead_code)]
-    driver: DriverKind,
+        driver: DriverKind,
         instance_command: Option<&str>,
     ) -> Option<(String, Vec<String>)> {
         let is_agy_bin = |s: &str| {
@@ -156,9 +157,11 @@ impl RuntimeManager {
         };
 
         if let Some(cmd) = instance_command.map(str::trim).filter(|s| !s.is_empty()) {
-            let resolved = which::which(cmd)
+            let resolved = self
+                .tools
+                .which(cmd)
                 .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|_| cmd.to_string());
+                .unwrap_or_else(|| cmd.to_string());
             let args = if is_agy_bin(&resolved) {
                 vec!["acp".to_string()]
             } else {
@@ -184,7 +187,7 @@ impl RuntimeManager {
 
         let spec = driver_spec(driver);
         for name in spec.path_fallback_names {
-            if let Ok(found) = which::which(name) {
+            if let Some(found) = self.tools.which(name) {
                 let s = found.to_string_lossy().into_owned();
                 let args = if is_agy_bin(&s) {
                     vec!["acp".to_string()]
@@ -233,7 +236,7 @@ impl RuntimeManager {
 
         if binary_path.is_none() {
             for name in spec.path_fallback_names {
-                if let Ok(found) = which::which(name) {
+                if let Some(found) = self.tools.which(name) {
                     binary_path = Some(found.to_string_lossy().into_owned());
                     break;
                 }
@@ -242,7 +245,7 @@ impl RuntimeManager {
 
         if let Some(ref bp) = binary_path {
             if installed_version.is_none() {
-                installed_version = probe_binary_version(bp).await;
+                installed_version = probe_binary_version(bp, self.tools.agent_path(None)).await;
             }
         }
 
@@ -281,85 +284,105 @@ impl RuntimeManager {
         info
     }
 
-    pub async fn update(&self, driver: DriverKind) -> AcpRuntimeInfo {
-        let spec = driver_spec(driver);
-        if !spec.installable_via_npm {
-            return self.check(driver).await;
+    /// Installs or updates an adapter. With `install_node`, a missing Node.js is installed first.
+    /// The work runs on its own task, so a client that disconnects does not cut it short.
+    pub async fn update(self: &Arc<Self>, driver: DriverKind, install_node: bool) -> AcpRuntimeInfo {
+        match self.start_update(driver, install_node) {
+            Some(task) => match task.await {
+                Ok(info) => info,
+                Err(e) => self.finish_update(driver, Err(format!("安裝中斷：{e}"))).await,
+            },
+            None => self.get(driver),
         }
-        {
-            let mut upd = self.updating.lock();
-            if !upd.insert(driver) {
-                return self.get(driver);
-            }
-        }
-        {
-            let mut cur = self.get(driver);
-            cur.status = "updating".to_string();
-            cur.error = None;
-            self.cache.lock().insert(driver, cur);
-        }
-        self.notify();
+    }
 
+    /// Starts an update in the background, unless one is already running.
+    pub fn start_update(
+        self: &Arc<Self>,
+        driver: DriverKind,
+        install_node: bool,
+    ) -> Option<tokio::task::JoinHandle<AcpRuntimeInfo>> {
+        let spec = driver_spec(driver);
+        let this = self.clone();
+        if !spec.installable_via_npm {
+            return Some(tokio::spawn(async move { this.check(driver).await }));
+        }
+        if !self.updating.lock().insert(driver) {
+            return None;
+        }
+        let mut cur = self.get(driver);
+        cur.status = "updating".to_string();
+        cur.error = None;
+        self.cache.lock().insert(driver, cur);
+        self.notify();
+        Some(tokio::spawn(async move {
+            let result = this.npm_install(driver, spec.package_name, install_node).await;
+            this.finish_update(driver, result).await
+        }))
+    }
+
+    async fn finish_update(&self, driver: DriverKind, result: Result<(), String>) -> AcpRuntimeInfo {
+        self.updating.lock().remove(&driver);
+        let Err(error) = result else {
+            return self.check(driver).await;
+        };
+        let mut failed = self.get(driver);
+        failed.status = "error".to_string();
+        failed.error = Some(error);
+        failed.last_checked_at = Some(now_iso());
+        self.cache.lock().insert(driver, failed.clone());
+        self.notify();
+        failed
+    }
+
+    async fn npm_install(
+        &self,
+        driver: DriverKind,
+        package: &str,
+        install_node: bool,
+    ) -> Result<(), String> {
+        let node = match self.tools.find_async(Tool::Node).await {
+            Some(found) => found,
+            None if install_node => self.tools.install(Tool::Node).await?,
+            None => return Err(format!("需要 Node.js {MIN_NODE_MAJOR} 以上版本")),
+        };
         let runtime_dir = get_runtime_dir(&self.paths, driver);
-        let _ = fs::create_dir_all(&runtime_dir);
+        fs::create_dir_all(&runtime_dir).map_err(|e| format!("無法建立安裝資料夾：{e}"))?;
         let pkg_json = runtime_dir.join("package.json");
         if !pkg_json.exists() {
-            let _ = fs::write(
-                &pkg_json,
-                serde_json::to_string_pretty(&json!({
-                    "name": format!("tavcode-runtime-{}", driver.as_str()),
-                    "private": true,
-                    "version": "1.0.0"
-                }))
-                .unwrap_or_default(),
-            );
+            let manifest = json!({
+                "name": format!("tavcode-runtime-{}", driver.as_str()),
+                "private": true,
+                "version": "1.0.0"
+            });
+            fs::write(&pkg_json, format!("{manifest:#}"))
+                .map_err(|e| format!("無法寫入安裝資料夾：{e}"))?;
         }
 
-        let npm_bin = which::which("npm")
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|_| "npm".to_string());
-        let mut cmd = Command::new(&npm_bin);
-        cmd.args([
-            "install",
-            "--no-audit",
-            "--no-fund",
-            &format!("{}@latest", spec.package_name),
-        ])
-        .current_dir(&runtime_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        // The npm that ships with this Node.js, so both always match.
+        let npm = node.path.with_file_name(if cfg!(windows) { "npm.cmd" } else { "npm" });
+        let mut cmd = Command::new(npm);
+        cmd.args(["install", "--no-audit", "--no-fund", &format!("{package}@latest")])
+            .env("PATH", self.tools.agent_path(None))
+            .current_dir(&runtime_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
         #[cfg(windows)]
         {
             const CREATE_NO_WINDOW: u32 = 0x08000000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
-
-        let res = tokio::time::timeout(std::time::Duration::from_secs(180), cmd.output()).await;
-        self.updating.lock().remove(&driver);
-
-        match res {
-            Ok(Ok(out)) if out.status.success() => self.check(driver).await,
-            Ok(Ok(out)) => {
-                let err_txt = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                let mut failed = self.get(driver);
-                failed.status = "error".to_string();
-                failed.error = Some(err_txt.chars().take(400).collect());
-                failed.last_checked_at = Some(now_iso());
-                self.cache.lock().insert(driver, failed.clone());
-                self.notify();
-                failed
-            }
-            _ => {
-                let mut failed = self.get(driver);
-                failed.status = "error".to_string();
-                failed.error = Some("npm install failed or timed out".to_string());
-                failed.last_checked_at = Some(now_iso());
-                self.cache.lock().insert(driver, failed.clone());
-                self.notify();
-                failed
-            }
+        let out = tokio::time::timeout(std::time::Duration::from_secs(300), cmd.output())
+            .await
+            .map_err(|_| "安裝逾時，請檢查網路後重試".to_string())?
+            .map_err(|e| format!("無法執行 npm：{e}"))?;
+        if out.status.success() {
+            return Ok(());
         }
+        let text = String::from_utf8_lossy(&out.stderr);
+        Err(text.trim().chars().take(400).collect())
     }
 
     fn find_managed_binary(&self, driver: DriverKind) -> Option<String> {
@@ -414,9 +437,10 @@ impl RuntimeManager {
     }
 }
 
-async fn probe_binary_version(binary_path: &str) -> Option<String> {
+async fn probe_binary_version(binary_path: &str, path: std::ffi::OsString) -> Option<String> {
     let mut cmd = Command::new(binary_path);
     cmd.arg("--version")
+        .env("PATH", path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

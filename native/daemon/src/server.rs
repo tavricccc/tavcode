@@ -8,7 +8,7 @@ use crate::git::{
     get_image_mime_type, is_sensitive_relative_path, normalize_local_file_path, strip_win_verbatim,
     GitService,
 };
-use crate::instances::InstanceManager;
+use crate::instances::{default_host_home, InstanceManager};
 use crate::maintenance::{
     clean_expired_temp_uploads, count_worktree_dirs, get_temp_uploads_stats,
 };
@@ -23,6 +23,7 @@ use crate::protocol::{
 };
 use crate::runtimes::RuntimeManager;
 use crate::themes::ThemeManager;
+use crate::toolchain::{Tool, ToolManager};
 use crate::tunnel::TunnelManager;
 use crate::types::*;
 use crate::usage::UsageProbeService;
@@ -58,6 +59,8 @@ use tower_http::cors::CorsLayer;
 #[derive(Debug, Clone)]
 pub struct DaemonServerOptions {
     pub app_data_dir: Option<PathBuf>,
+    /// Home folder whose agent settings isolated accounts may share.
+    pub host_home: PathBuf,
     pub host: String,
     pub port: u16,
     pub web_dist_dir: Option<PathBuf>,
@@ -82,6 +85,7 @@ impl Default for DaemonServerOptions {
             .map(PathBuf::from);
         Self {
             app_data_dir: None,
+            host_home: default_host_home(),
             host,
             port,
             web_dist_dir,
@@ -103,6 +107,7 @@ pub struct AppState {
     pub notifications: Arc<WebNotifications>,
     pub instances: Arc<InstanceManager>,
     pub runtimes: Arc<RuntimeManager>,
+    pub tools: Arc<ToolManager>,
     pub git: Arc<GitService>,
     pub tracker: Arc<ProcessTracker>,
     pub themes: Arc<ThemeManager>,
@@ -210,8 +215,17 @@ pub async fn start_daemon(options: DaemonServerOptions) -> Result<RunningDaemon,
             .map_err(|e| format!("Failed to open SQLite database: {e}"))?,
     );
     let notifications = Arc::new(WebNotifications::new(store.clone()));
-    let instances = Arc::new(InstanceManager::new(store.clone(), paths.clone()));
-    let runtimes = Arc::new(RuntimeManager::new(store.clone(), paths.clone()));
+    let tools = Arc::new(ToolManager::new(&paths));
+    // Look the tools up early, so the first agent start and the settings page do not wait for it.
+    let warm = tools.clone();
+    tokio::task::spawn_blocking(move || warm.list());
+    let instances = Arc::new(InstanceManager::new(
+        store.clone(),
+        paths.clone(),
+        tools.clone(),
+        options.host_home.clone(),
+    ));
+    let runtimes = Arc::new(RuntimeManager::new(store.clone(), paths.clone(), tools.clone()));
     let git = Arc::new(GitService::new());
     let tracker = Arc::new(ProcessTracker::new(store.clone()));
     let themes = Arc::new(ThemeManager::new(
@@ -245,6 +259,7 @@ pub async fn start_daemon(options: DaemonServerOptions) -> Result<RunningDaemon,
         notifications,
         instances: instances.clone(),
         runtimes: runtimes.clone(),
+        tools,
         git,
         tracker: tracker.clone(),
         themes,
@@ -498,6 +513,9 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/instances/{id}/models", post(handle_discover_models))
         .route("/api/instances/{id}/login", post(handle_login_instance))
         .route("/api/instances/{id}/refresh", post(handle_refresh_instance))
+        .route("/api/instances/{id}/storage", get(handle_instance_storage))
+        .route("/api/tools", get(handle_list_tools))
+        .route("/api/tools/{id}/install", post(handle_install_tool))
         .route("/api/runtimes", get(handle_list_runtimes))
         .route("/api/runtimes/{driver}/check", post(handle_check_runtime))
         .route("/api/runtimes/{driver}/update", post(handle_update_runtime))
@@ -840,6 +858,51 @@ async fn handle_refresh_instance(
     Json(json!({ "instance": instance, "snapshot": snapshot })).into_response()
 }
 
+async fn handle_instance_storage(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match state.instances.get(&id) {
+        Some(inst) => Json(state.instances.storage(&inst)).into_response(),
+        None => err_json(StatusCode::NOT_FOUND, "Instance not found"),
+    }
+}
+
+/// Reading a tool's version can start it, so this stays off the async threads.
+async fn list_tools(state: &Arc<AppState>) -> Response {
+    let tools = state.tools.clone();
+    match tokio::task::spawn_blocking(move || tools.list()).await {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn handle_list_tools(State(state): State<Arc<AppState>>) -> Response {
+    list_tools(&state).await
+}
+
+async fn handle_install_tool(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let Some(tool) = Tool::parse(&id).filter(|t| Tool::supported().contains(t)) else {
+        return err_json(StatusCode::NOT_FOUND, format!("Unknown tool: {id}"));
+    };
+    state.tools.start_install(tool);
+    list_tools(&state).await
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct UpdateRuntimeQuery {
+    /// Also install Node.js when the host lacks a suitable one.
+    #[serde(default)]
+    install_node: bool,
+    /// Return at once instead of when the install ends; progress is in the runtime list.
+    #[serde(default)]
+    background: bool,
+}
+
 async fn handle_list_runtimes(State(state): State<Arc<AppState>>) -> Response {
     Json(state.runtimes.list()).into_response()
 }
@@ -857,11 +920,16 @@ async fn handle_check_runtime(
 async fn handle_update_runtime(
     State(state): State<Arc<AppState>>,
     AxumPath(driver): AxumPath<String>,
+    Query(query): Query<UpdateRuntimeQuery>,
 ) -> Response {
     let Some(d) = DriverKind::from_str_opt(&driver) else {
         return err_json(StatusCode::BAD_REQUEST, format!("Unknown driver: {driver}"));
     };
-    Json(state.runtimes.update(d).await).into_response()
+    if query.background {
+        state.runtimes.start_update(d, query.install_node);
+        return Json(state.runtimes.get(d)).into_response();
+    }
+    Json(state.runtimes.update(d, query.install_node).await).into_response()
 }
 
 async fn handle_patch_runtime(

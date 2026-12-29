@@ -102,10 +102,8 @@ impl UsageProbeService {
         env_name: &str,
         checked_at: &str,
     ) -> ProviderUsageSnapshot {
-        let bin = ["agy", "antigravity"]
-            .iter()
-            .find_map(|c| which::which(c).ok());
-        let Some(binary) = bin else {
+        let env = self.instances.build_env(inst, None);
+        let Some(binary) = self.instances.find_cli(&env, &["agy", "antigravity"]) else {
             return unavailable_snapshot(
                 inst,
                 env_id,
@@ -115,7 +113,6 @@ impl UsageProbeService {
                 "找不到 agy CLI",
             );
         };
-        let env = self.instances.build_env(inst, None);
         let mut cmd = Command::new(binary);
         cmd.args(["usage", "--json"])
             .envs(&env)
@@ -223,7 +220,8 @@ impl UsageProbeService {
         env_name: &str,
         checked_at: &str,
     ) -> ProviderUsageSnapshot {
-        let Ok(binary) = which::which("claude") else {
+        let env = self.instances.build_env(inst, None);
+        let Some(binary) = self.instances.find_cli(&env, &["claude"]) else {
             return unavailable_snapshot(
                 inst,
                 env_id,
@@ -233,7 +231,6 @@ impl UsageProbeService {
                 "找不到 claude CLI",
             );
         };
-        let env = self.instances.build_env(inst, None);
         let mut cmd = Command::new(binary);
         cmd.args(["auth", "status", "--json"])
             .envs(&env)
@@ -287,7 +284,8 @@ impl UsageProbeService {
         env_name: &str,
         checked_at: &str,
     ) -> ProviderUsageSnapshot {
-        let Ok(binary) = which::which("codex") else {
+        let env = self.instances.build_env(inst, None);
+        let Some(binary) = self.instances.find_cli(&env, &["codex"]) else {
             return unavailable_snapshot(
                 inst,
                 env_id,
@@ -297,7 +295,6 @@ impl UsageProbeService {
                 "找不到 codex CLI",
             );
         };
-        let env = self.instances.build_env(inst, None);
         let mut cmd = Command::new(binary);
         cmd.args(["login", "status"])
             .envs(&env)
