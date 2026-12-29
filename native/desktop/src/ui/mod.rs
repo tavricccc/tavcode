@@ -2048,22 +2048,7 @@ impl TavcodeApp {
     }
 
     pub fn find_match_count(&self, thread_id: &str, query: &str) -> usize {
-        let q = query.trim().to_lowercase();
-        if q.is_empty() {
-            return 0;
-        }
-        self.events_by_thread
-            .get(thread_id)
-            .map(|events| {
-                events
-                    .iter()
-                    .filter(|e| {
-                        let txt = crate::timeline::event_text(e);
-                        !txt.is_empty() && txt.to_lowercase().contains(&q)
-                    })
-                    .count()
-            })
-            .unwrap_or(0)
+        self.timeline_state.find_match_count(thread_id, query).unwrap_or(0)
     }
 
     pub fn step_find_match(&mut self, delta: isize) {
@@ -3142,15 +3127,6 @@ impl TavcodeApp {
             },
         });
         cx.notify();
-    }
-
-    pub(crate) fn open_quick_look_in_drawer(
-        &mut self,
-        file_ref: ParsedFileRef,
-        event_id: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_quick_look_in_drawer_for_thread(None, file_ref, event_id, cx);
     }
 
     pub(crate) fn open_quick_look_in_drawer_for_thread(

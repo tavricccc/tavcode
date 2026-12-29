@@ -14,20 +14,20 @@ use crate::theme::{FONT_MONO, FONT_SANS, ThemeTokens};
 use crate::timeline::{
     TimelineBlock, ToolCategory, TurnImage, WorkItem, background_tasks, clean_single_line,
     event_text, extract_tool_meta, find_text_matches, format_clock_time, format_elapsed_ms,
-    join_selected_segments, strip_chip_padding, summarize_work_group, turn_images,
+    join_selected_segments, summarize_work_group, turn_images,
 };
 use crate::ui::drawer::PreviewTarget;
 use crate::ui::{TavcodeApp, decode_gpui_image};
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, Element,
-    ElementId, FocusHandle, FontStyle, FontWeight, GlobalElementId, HighlightStyle, Hitbox,
+    ElementId, FontStyle, FontWeight, GlobalElementId, HighlightStyle, Hitbox,
     HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, Rgba, ScrollEvent, ScrollHandle,
     SharedString, StrikethroughStyle, StyledText, UnderlineStyle, Window, div, fill, img, point,
     prelude::*, px, relative, rgb, svg,
 };
 use serde_json::Value;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
@@ -90,6 +90,11 @@ pub struct TextSelectionState {
     pub down_claimed: bool,
     pending_click: Option<(ClickTarget, ClickCallback)>,
     pub selected_text: String,
+    building: String,
+    query: String,
+    active_match: usize,
+    hit_count: usize,
+    jump: Option<ScrollHandle>,
     pub scopes: HashMap<String, ScopeTextStore>,
 }
 
@@ -104,6 +109,7 @@ impl Default for TextSelectionState {
             down_claimed: false,
             pending_click: None,
             selected_text: String::new(),
+            building: String::new(), query: String::new(), active_match: 0, hit_count: 0, jump: None,
             scopes: HashMap::new(),
         }
     }
@@ -111,9 +117,23 @@ impl Default for TextSelectionState {
 
 impl TextSelectionState {
     pub fn begin_scope_render(&mut self, scope: &str) {
+        self.building = scope.to_owned();
+        self.query.clear();
+        self.hit_count = 0;
+        self.jump = None;
         let store = self.scopes.entry(scope.to_string()).or_default();
         store.doc_nodes.clear();
         store.painted_nodes.clear();
+    }
+
+    fn register(&mut self, text: SharedString) -> ParagraphLocation {
+        let scope = self.building.clone();
+        let order = self.scopes.entry(scope.clone()).or_default().doc_nodes.len();
+        let hits = find_text_matches(&text, &self.query);
+        let active = self.active_match.checked_sub(self.hit_count).filter(|i| *i < hits.len());
+        self.hit_count += hits.len();
+        self.push_doc_node(&scope, order, text, "\n");
+        ParagraphLocation { scope, order, hits, active, jump: active.and_then(|_| self.jump.take()) }
     }
 
     pub fn push_doc_node(
@@ -254,17 +274,11 @@ impl Default for ScrollFollowState {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct FindMatchLoc {
-    pub row_ix: usize,
-    pub order: usize,
-    pub range: Range<usize>,
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct FindResultSnapshot {
     pub query: String,
-    pub matches: Vec<FindMatchLoc>,
+    pub count: usize,
+    pub index: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -400,7 +414,7 @@ impl TimelineState {
         self.find_results
             .get(&scope)
             .filter(|snap| snap.query == query)
-            .map(|snap| snap.matches.len())
+            .map(|snap| snap.count)
     }
 
     pub fn forget_thread(&mut self, thread_id: &str) {
@@ -528,9 +542,17 @@ struct PaintedChip {
 
 type ClickCallback = Rc<dyn Fn(&ClickTarget, &mut Window, &mut App)>;
 
+struct ParagraphLocation {
+    scope: String,
+    order: usize,
+    hits: Vec<Range<usize>>,
+    active: Option<usize>,
+    jump: Option<ScrollHandle>,
+}
+
 struct RichParagraph {
     id: ElementId,
-    id_str: String,
+    location: ParagraphLocation,
     styled: StyledText,
     raw_text: SharedString,
     chips: Vec<PaintedChip>,
@@ -765,13 +787,13 @@ impl RichParagraph {
 
         Self {
             id: ElementId::Name(SharedString::from(id_str.clone())),
-            id_str,
+            location: selection.borrow_mut().register(raw_text.clone()),
             styled,
             raw_text,
             chips,
             clickables,
             on_click: Some(on_click),
-            selection,
+            selection: selection.clone(),
             selection_bg: rgba_alpha(t.accent, if t.dark { 0.35 } else { 0.22 }),
         }
     }
@@ -789,13 +811,13 @@ impl RichParagraph {
         });
         Self {
             id: ElementId::Name(SharedString::from(id_str.clone())),
-            id_str,
+            location: selection.borrow_mut().register(raw_text.clone()),
             styled: StyledText::new(raw_text.clone()),
             raw_text,
             chips: Vec::new(),
             clickables: Vec::new(),
             on_click: None,
-            selection,
+            selection: selection.clone(),
             selection_bg: rgba_alpha(t.accent, if t.dark { 0.35 } else { 0.22 }),
         }
     }
@@ -923,6 +945,17 @@ impl Element for RichParagraph {
     ) -> Self::PrepaintState {
         self.styled
             .prepaint(None, inspector_id, bounds, state, window, cx);
+        if let (Some(sh), Some(i)) = (self.location.jump.take(), self.location.active) {
+            let y = self.styled.layout().position_for_index(self.location.hits[i].start)
+                .map_or(bounds.top(), |p| p.y);
+            let view = window.current_view();
+            window.on_next_frame(move |_, cx| {
+                let vp = sh.bounds();
+                let top = (y - vp.top() - sh.offset().y - vp.size.height * 0.35).max(px(0.)).min(sh.max_offset().y);
+                sh.set_offset(point(px(0.), -top));
+                cx.notify(view);
+            });
+        }
         window.insert_hitbox(bounds, HitboxBehavior::Normal)
     }
 
@@ -970,7 +1003,13 @@ impl Element for RichParagraph {
         }
 
         // 2. Paint active text selection highlight
-        if let Some(sel_range) = self.selection.borrow().range_for(&self.id_str) {
+        let order = self.location.order;
+        let id_str = self.location.scope.clone();
+        for (i, hit) in self.location.hits.iter().enumerate() {
+            let color = if self.location.active == Some(i) { 0xff9300aa } else { 0xffdc4455 };
+            paint_range_rects(&layout, hit, None, gpui::rgba(color).into(), None, 3., 0., window);
+        }
+        if let Some(sel_range) = self.selection.borrow().range_for(&id_str, order, self.raw_text.len()) {
             paint_range_rects(
                 &layout,
                 &sel_range,
@@ -989,7 +1028,7 @@ impl Element for RichParagraph {
         // 4. Register mouse handlers for selection & clickable chips/links
         let current_view = window.current_view();
         let text_str = self.raw_text.clone();
-        let id_str = self.id_str.clone();
+
         let clickables = std::mem::take(&mut self.clickables);
         let on_click = self.on_click.take();
 
@@ -1010,16 +1049,16 @@ impl Element for RichParagraph {
                 let mut sel = selection.borrow_mut();
                 if ev.click_count >= 2 {
                     let word = word_bounds_at(&text_str, ix);
-                    sel.active_id = Some(id_str.clone());
-                    sel.anchor = word.start;
-                    sel.focus = word.end;
+                    sel.scope = Some(id_str.clone());
+                    sel.anchor = SelectionEndpoint { order, byte_idx: word.start };
+                    sel.focus = SelectionEndpoint { order, byte_idx: word.end };
                     sel.dragging = false;
                     sel.down_pos = Some(ev.position);
                     sel.selected_text = text_str[word].replace(['\u{00A0}', '\u{2009}', '\u{2060}'], "");
                 } else {
-                    sel.active_id = Some(id_str.clone());
-                    sel.anchor = ix;
-                    sel.focus = ix;
+                    sel.scope = Some(id_str.clone());
+                    sel.anchor = SelectionEndpoint { order, byte_idx: ix };
+                    sel.focus = SelectionEndpoint { order, byte_idx: ix };
                     sel.dragging = true;
                     sel.down_pos = Some(ev.position);
                     sel.selected_text.clear();
@@ -1038,15 +1077,14 @@ impl Element for RichParagraph {
                     return;
                 }
                 let mut sel = selection.borrow_mut();
-                if !sel.dragging || sel.active_id.as_deref() != Some(&id_str) {
+                if !sel.dragging || sel.scope.as_deref() != Some(&id_str) || !layout.bounds().contains(&ev.position) {
                     return;
                 }
                 let ix = byte_index_from_result(layout.index_for_position(ev.position), text_str.len());
-                if sel.focus != ix {
-                    sel.focus = ix;
-                    let a = sel.anchor.min(sel.focus);
-                    let b = sel.anchor.max(sel.focus);
-                    sel.selected_text = text_str[a..b].replace(['\u{00A0}', '\u{2009}', '\u{2060}'], "");
+                let next = SelectionEndpoint { order, byte_idx: ix };
+                if sel.focus != next {
+                    sel.focus = next;
+                    sel.refresh_selected_text();
                     cx.notify(current_view);
                 }
             });
@@ -1063,7 +1101,7 @@ impl Element for RichParagraph {
                     return;
                 }
                 let mut sel = selection.borrow_mut();
-                if sel.active_id.as_deref() != Some(&id_str) {
+                if sel.scope.as_deref() != Some(&id_str) || sel.anchor.order != order {
                     return;
                 }
                 let was_dragging = sel.dragging;
@@ -1071,15 +1109,13 @@ impl Element for RichParagraph {
                 sel.dragging = false;
                 if was_dragging {
                     let ix = byte_index_from_result(layout.index_for_position(ev.position), text_str.len());
-                    sel.focus = ix;
-                    let a = sel.anchor.min(sel.focus);
-                    let b = sel.anchor.max(sel.focus);
                     let small_move = down_pos.is_some_and(|p| {
                         (f32::from(p.x) - f32::from(ev.position.x)).hypot(f32::from(p.y) - f32::from(ev.position.y)) < 4.0
                     });
-                    if small_move || a == b {
+                    if small_move {
+                        sel.focus = sel.anchor;
                         sel.selected_text.clear();
-                        let anchor_ix = sel.anchor;
+                        let anchor_ix = sel.anchor.byte_idx;
                         drop(sel);
                         if hitbox.is_hovered(window) {
                             if let Some(cb) = &on_click {
@@ -1094,7 +1130,7 @@ impl Element for RichParagraph {
                         cx.notify(current_view);
                         return;
                     } else {
-                        sel.selected_text = text_str[a..b].replace(['\u{00A0}', '\u{2009}', '\u{2060}'], "");
+                        sel.refresh_selected_text();
                         cx.notify(current_view);
                     }
                 }
@@ -1161,11 +1197,23 @@ fn render_timeline_inner(
 ) -> impl IntoElement {
     let tid = thread.id.clone();
     let scroll_handle = app.timeline_state.scroll_for(&tid, compact);
-    let follow = app.timeline_state.is_following(&tid);
-
-    // Pin to bottom when following
+    let scope = TimelineState::scope_key(&tid, compact);
+    let follow = app.timeline_state.is_following_scope(&scope);
+    let st = app.timeline_state.follow_states.entry(scope.clone()).or_default();
     if follow {
-        scroll_handle.scroll_to_bottom();
+        let remaining = scroll_handle.max_offset().y + scroll_handle.offset().y;
+        if Instant::now() < st.instant_until || remaining <= px(1.) {
+            scroll_handle.scroll_to_bottom();
+        } else {
+            let mut offset = scroll_handle.offset();
+            offset.y -= remaining * 0.24;
+            scroll_handle.set_offset(offset);
+            let view = cx.entity().downgrade();
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(Duration::from_millis(16)).await;
+                let _ = view.update(cx, |_, cx| cx.notify());
+            }).detach();
+        }
     }
 
     let events = app
@@ -1281,6 +1329,19 @@ fn render_timeline_inner(
     let click_cb = make_rich_click_cb(cx);
     let selection = app.timeline_state.selection.clone();
 
+    let find = app.find.as_ref().filter(|f| !compact && f.thread_id == tid && !f.query.trim().is_empty()).cloned();
+    selection.borrow_mut().begin_scope_render(&scope);
+    if let Some(f) = &find {
+        let mut sel = selection.borrow_mut();
+        sel.query = f.query.clone();
+        sel.active_match = f.match_index;
+        if !app.timeline_state.find_results.get(&scope).is_some_and(|prev| prev.query == f.query && prev.index == f.match_index) {
+            sel.jump = Some(scroll_handle.clone());
+            app.timeline_state.cancel_follow_and_glide(&scope);
+        }
+    } else {
+        app.timeline_state.find_results.remove(&scope);
+    }
     for (bi, block) in blocks.iter().enumerate() {
         match block {
             TimelineBlock::Event { event, is_final } => {
@@ -1376,6 +1437,12 @@ fn render_timeline_inner(
     rows.push(div().h(px(36.0)).w_full().flex_none().into_any_element());
 
     // Determine whether user is scrolled away from bottom (to show floating Jump-to-Latest button)
+    if let Some(f) = find {
+        let count = selection.borrow().hit_count;
+        app.timeline_state.find_results.insert(scope.clone(), FindResultSnapshot {
+            query: f.query, count, index: f.match_index,
+        });
+    }
     let max_y = f32::from(scroll_handle.max_offset().y);
     let cur_y = -f32::from(scroll_handle.offset().y);
     let show_jump = !follow && max_y > 24.0 && (max_y - cur_y) > 24.0;
@@ -1397,14 +1464,14 @@ fn render_timeline_inner(
             .unwrap_or(0)
     };
 
-    let tid_wheel = tid.clone();
+    let tid_wheel = scope.clone();
     let sh_wheel = scroll_handle.clone();
     let tid_jump = tid.clone();
-    let sh_jump = scroll_handle.clone();
+
     let scroll_id = if compact {
         SharedString::from(format!("sub-scroll-{}", thread.id))
     } else {
-        SharedString::from("chat-scroll-area")
+        SharedString::from(format!("chat-scroll-{tid}"))
     };
 
     div()
@@ -1428,13 +1495,13 @@ fn render_timeline_inner(
                     let dy = f32::from(ev.delta.pixel_delta(px(20.0)).y);
                     if dy > 0.5 {
                         // Scrolling UP detaches follow-bottom
-                        this.timeline_state.set_following(&tid_wheel, false);
+                        this.timeline_state.cancel_follow_and_glide(&tid_wheel);
                         cx.notify();
                     } else if dy < -0.5 {
                         let max_off = f32::from(sh_wheel.max_offset().y);
                         let cur_off = -f32::from(sh_wheel.offset().y);
                         if max_off <= 2.0 || (max_off - cur_off) <= 24.0 {
-                            this.timeline_state.set_following(&tid_wheel, true);
+                            this.timeline_state.set_following_scope(&tid_wheel, true, false);
                             cx.notify();
                         }
                     }
@@ -1462,8 +1529,7 @@ fn render_timeline_inner(
                     .cursor_pointer()
                     .hover(|s| s.bg(t.accent_surface))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.timeline_state.set_following(&tid_jump, true);
-                        sh_jump.scroll_to_bottom();
+                        this.timeline_state.set_following_scope(&scope, true, false);
                         cx.notify();
                     }))
                     .child(svg().path("icons/arrow-down.svg").size(px(17.0)).text_color(t.text)),
@@ -4333,6 +4399,7 @@ pub(crate) fn render_markdown_document(
 ) -> AnyElement {
     let blocks = parse_markdown(source);
     let selection = app.timeline_state.selection.clone();
+    selection.borrow_mut().begin_scope_render(uid_prefix);
     let click_cb = make_rich_click_cb(cx);
     div()
         .w_full()
