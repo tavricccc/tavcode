@@ -18,8 +18,8 @@ import {
   uploadingImage,
 } from "../lib/composerDom";
 import type { RuntimeMode, ThinkingLevel } from "@tavcode/shared";
-import { ArrowUp, Clock3, Mic, Paperclip, RotateCw, Square, X } from "lucide-react";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUp, Clock3, CornerUpRight, ListPlus, Mic, Paperclip, RotateCw, Square, X } from "lucide-react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { matchCommands, slashCommands, type SlashCommand } from "../lib/slashCommands";
 import { useQuotaStandby } from "../lib/useQuotaStandby";
 import { appActions, useAppStore } from "../store/useAppStore";
@@ -156,7 +156,6 @@ interface ComposerProps {
     thinkingLevel?: ThinkingLevel;
     runtimeMode?: RuntimeMode;
   }) => void;
-  compact?: boolean;
   hideModelPicker?: boolean;
   disabled?: boolean;
 }
@@ -175,12 +174,10 @@ export const Composer: React.FC<ComposerProps> = ({
   thinkingLevel,
   runtimeMode,
   onModelChange,
-  compact = false,
   hideModelPicker = false,
   disabled = false,
 }) => {
-  const mobileInput = useIsMobile();
-  const mobile = mobileInput && !compact;
+  const mobile = useIsMobile();
   const { threads, eventsByThread, newThreadCwd, draftEnvironment, localEnvironment, composerSeed } = useAppStore();
   const targetEnvId = environmentId || draftEnvironment || localEnvironment?.id;
   const { resetAt: quotaResetAt, active: quotaStandbyActive, defaultEnabled: defaultAutoResume } =
@@ -401,7 +398,7 @@ export const Composer: React.FC<ComposerProps> = ({
   }, [mentionRange?.query]);
 
   // Hydrate contenteditable DOM only when `text` changed externally (draft switch, submit clear, quote, voice, etc.)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = editorRef.current;
     if (!el) return;
     if (lastDomTextRef.current === text) return;
@@ -691,7 +688,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
     // Let the phone keyboard insert a native newline, even with a suggestion menu open.
-    if (mobileInput && e.key === "Enter") return;
+    if (mobile && e.key === "Enter") return;
     if (matches.length && !e.shiftKey) {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -747,6 +744,23 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const busy = sending || uploading || voiceState !== "idle";
   const canSend = (text.trim().length > 0 || attachments.length > 0) && !disabled && !busy;
+  useLayoutEffect(() => {
+    const editor = editorRef.current;
+    const entry = editor?.closest(".mobile-entry");
+    if (!editor || !entry || draftId === "new") return;
+    // Always test the inline width. A wrapped line may fit on one line again
+    // once the buttons move down, which would otherwise oscillate on resize.
+    const fit = () => {
+      const lineHeight = parseFloat(getComputedStyle(editor).lineHeight);
+      if (entry.hasAttribute("data-expanded") && editor.scrollHeight > lineHeight) return;
+      entry.removeAttribute("data-expanded");
+      if (editor.scrollHeight > lineHeight || editor.clientWidth < 36) entry.setAttribute("data-expanded", "");
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(editor);
+    return () => observer.disconnect();
+  }, [mobile, draftId, text, canSend, isRunning, voiceState]);
   const resolvedPlaceholder =
     mobile && !autoResumeActive && !waitResetActive && placeholder.startsWith("輸入訊息，")
       ? "輸入訊息"
@@ -772,7 +786,7 @@ export const Composer: React.FC<ComposerProps> = ({
       }} />
       <div data-slot="composer-host" className="w-full">
         <form
-          {...(!compact ? { "data-chat-composer-form": "" } : {})}
+          data-chat-composer-form=""
           data-drag-over={dragOver ? "true" : undefined}
           onSubmit={handleSubmit}
           onDragEnter={handleDragEnter}
@@ -803,7 +817,7 @@ export const Composer: React.FC<ComposerProps> = ({
               className="popup absolute bottom-full left-2 right-2 z-40 mb-2 max-h-60 overflow-y-auto"
             >
               <div className="px-2.5 py-1 text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>
-                {mobileInput ? "引用對話" : "引用對話（Enter 插入）"}
+                {mobile ? "引用對話" : "引用對話（Enter 插入）"}
               </div>
               {mentionMatches.map((t, idx) => (
                 <div
@@ -868,14 +882,14 @@ export const Composer: React.FC<ComposerProps> = ({
           )}
 
           {/* Inline rich-chip editor */}
-          <div className={mobile ? "mobile-entry" : "contents"}>
-            <div className={mobile ? "mobile-input" : compact ? "px-3 pt-2.5 pb-1" : "px-4 pt-3.5 pb-1.5"}>
+          <div className={mobile ? "mobile-entry" : "contents"} data-reply={draftId !== "new" ? "" : undefined}>
+            <div className={mobile ? "mobile-input" : "px-4 pt-3.5 pb-1.5"}>
               <div
                 ref={editorRef}
                 role="textbox"
                 aria-multiline="true"
                 aria-label={resolvedPlaceholder}
-                enterKeyHint={mobileInput ? "enter" : undefined}
+                enterKeyHint={mobile ? "enter" : undefined}
                 contentEditable={!disabled && !sending}
                 suppressContentEditableWarning
                 data-empty={text || uploading ? undefined : "true"}
@@ -915,8 +929,8 @@ export const Composer: React.FC<ComposerProps> = ({
                 className="composer-editor composer-tiptap w-full bg-transparent text-[13.5px] leading-[1.55] outline-none"
                 style={{
                   color: "var(--text)",
-                  minHeight: compact || mobile ? "24px" : "42px",
-                  maxHeight: compact || mobile ? "140px" : "220px",
+                  minHeight: mobile ? "24px" : "42px",
+                  maxHeight: mobile ? "140px" : "220px",
                 }}
               />
             </div>
@@ -951,16 +965,20 @@ export const Composer: React.FC<ComposerProps> = ({
                     <button
                       type="button"
                       aria-pressed={sendMode === "steer"}
+                      aria-label="即時引導"
+                      title="即時引導"
                       onClick={() => setSendMode("steer")}
                     >
-                      即時引導
+                      {mobile ? <CornerUpRight /> : "即時引導"}
                     </button>
                     <button
                       type="button"
                       aria-pressed={sendMode === "queue"}
+                      aria-label="排隊"
+                      title="排隊"
                       onClick={() => setSendMode("queue")}
                     >
-                      排隊
+                      {mobile ? <ListPlus /> : "排隊"}
                     </button>
                   </div>
                 )}
@@ -969,13 +987,13 @@ export const Composer: React.FC<ComposerProps> = ({
               <div data-chat-composer-actions="right" className="flex items-center gap-1.5">
                 {!hideModelPicker && (
                   <ModelPicker
+                    cwd={threads.find(t => t.id === draftId)?.cwd ?? newThreadCwd}
                     environmentId={environmentId}
                     providerInstanceId={providerInstanceId}
                     model={model}
                     thinkingLevel={thinkingLevel}
                     runtimeMode={runtimeMode}
                     onChange={onModelChange}
-                    compact={compact}
                   />
                 )}
 
@@ -1036,7 +1054,7 @@ export const Composer: React.FC<ComposerProps> = ({
                       onClick={() => stopRecording(false)}
                     >
                       <span className="voice-rec-dot" aria-hidden="true" />
-                      <span className="voice-rec-time">
+                      <span className={mobile ? "sr-only" : "voice-rec-time"}>
                         {Math.floor(voiceSeconds / 60)}:{String(voiceSeconds % 60).padStart(2, "0")}
                       </span>
                     </button>

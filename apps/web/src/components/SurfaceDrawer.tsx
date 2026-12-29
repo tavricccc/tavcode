@@ -211,7 +211,7 @@ function Live({ thread: t }: { thread: Thread }) {
       </div>
       <TimelineView threadId={t.id} compact />
       <div className="compose-zone">
-        <Reply thread={t} compact />
+        <Reply thread={t} />
       </div>
     </div>
   );

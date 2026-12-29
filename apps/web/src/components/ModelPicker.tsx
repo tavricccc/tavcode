@@ -6,6 +6,7 @@ import { appActions, useAppStore } from "../store/useAppStore";
 import { ProviderBadgeIcon } from "./ProviderIcons";
 
 interface ModelPickerProps {
+  cwd: string;
   environmentId?: string;
   providerInstanceId: string;
   model: string;
@@ -17,7 +18,6 @@ interface ModelPickerProps {
     thinkingLevel?: ThinkingLevel;
     runtimeMode?: RuntimeMode;
   }) => void;
-  compact?: boolean;
 }
 
 const RUNTIME_MODES: RuntimeMode[] = ["full-access", "auto", "auto-accept-edits", "approval-required"];
@@ -29,6 +29,7 @@ import { BottomSheet } from "./BottomSheet";
 import { MdSelect } from "./MdSelect";
 import { Md3eLoader } from "./Md3eLoader";
 export function ModelPicker({
+  cwd,
   environmentId,
   providerInstanceId,
   model,
@@ -37,7 +38,7 @@ export function ModelPicker({
   onChange,
 }: ModelPickerProps) {
   const isMobile = useIsMobile();
-  const { instances: localInstances, instancesByEnv, localEnvironment, peers, favoriteModels, newThreadCwd } = useAppStore();
+  const { instances: localInstances, instancesByEnv, localEnvironment, peers, favoriteModels } = useAppStore();
   const isLocalEnv = !environmentId || environmentId === localEnvironment?.id;
   const instances = isLocalEnv ? localInstances : (instancesByEnv[environmentId] ?? []);
   const targetPeer = isLocalEnv ? null : peers.find((p) => p.id === environmentId) ?? null;
@@ -86,7 +87,7 @@ export function ModelPicker({
     setBusy(id);
     setError("");
     try {
-      await api.discoverModels(id, newThreadCwd, targetBaseUrl);
+      await api.discoverModels(id, cwd, targetBaseUrl);
       await appActions.refreshInstances(environmentId);
     } catch (e) {
       if (request === requestNo.current) setError(String(e));
@@ -134,7 +135,9 @@ export function ModelPicker({
   if (!providers.length && !current && targetBaseUrl !== "offline://device") {
     return (
       <div className="picker">
-        <button type="button" className="trigger" onClick={manageProviders}>設定供應商</button>
+        <button type="button" className="trigger" title="設定供應商" aria-label="設定供應商" onClick={manageProviders}>
+          {isMobile ? <Settings /> : "設定供應商"}
+        </button>
       </div>
     );
   }
@@ -169,7 +172,7 @@ export function ModelPicker({
           setOpen(!open);
         }}
       >
-        {current && <ProviderBadgeIcon driver={current.driver} badge={current.badge} />}
+        {current ? <ProviderBadgeIcon driver={current.driver} badge={current.badge} /> : isMobile && <Settings />}
         <span className="truncate">
           {selected?.label || (model && model !== "default" ? model : current?.displayName || "選擇模型")}{" "}
           {selected?.thinkingLevels?.length ? thinkingLabel(thinkingLevel) : ""}

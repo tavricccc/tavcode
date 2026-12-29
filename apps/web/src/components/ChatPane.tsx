@@ -127,17 +127,16 @@ const BackgroundTaskDetails: React.FC<{ thread: Thread; child?: Thread }> = ({ t
   );
 };
 
-export function Reply({ thread: t, compact = false }: { thread: Thread; compact?: boolean }) {
+export function Reply({ thread: t }: { thread: Thread }) {
   const running = t.status === "running" || t.status === "needs_approval" || t.status === "waiting_subagent";
   return (
     <>
-      {(!compact || t.autoResume) && <AutoResumeCard thread={t} />}
+      <AutoResumeCard thread={t} />
       <PendingForms thread={t} />
       <Composer
         key={t.id}
         draftId={t.id}
         environmentId={t.environmentId}
-        compact={compact}
         isRunning={running}
         onStop={() => void act.stopThread(t.id)}
         schedule={t.autoResume ? (pauseReason(t) ? "paused" : "active") : undefined}
@@ -155,6 +154,9 @@ export function Reply({ thread: t, compact = false }: { thread: Thread; compact?
   );
 }
 export function ChatPane({
+  paneId,
+  paneControls,
+  lastPane = true,
   onOpenMobileSidebar,
   onBackMobile,
   backAriaLabel,
@@ -162,6 +164,9 @@ export function ChatPane({
   isSubagentPage = false,
   active = true,
 }: {
+  paneId?: string | null;
+  paneControls?: React.ReactNode;
+  lastPane?: boolean;
   onOpenMobileSidebar?: () => void;
   onBackMobile?: () => void;
   backAriaLabel?: string;
@@ -202,14 +207,15 @@ export function ChatPane({
     return () => observer.disconnect();
   }, []);
   const visible = room ? contextCardOpen : floating;
-  const resolvedThreadId = threadIdOverride ?? activeThreadId;
-  const t = threads.find((x) => x.id === resolvedThreadId);
+  const id = threadIdOverride ?? (paneId === undefined ? activeThreadId : paneId);
+  const focused = active && (paneId === undefined || id === activeThreadId);
+  const t = threads.find((x) => x.id === id);
   const percent = t ? contextPercent(t.contextUsed, t.contextMax) : null;
 
   useEffect(() => {
     setFindOpen(false);
     setFindSeedQuery("");
-  }, [resolvedThreadId]);
+  }, [id]);
 
   useEffect(() => {
     if (!t || !inThreadFindRequest || inThreadFindRequest.threadId !== t.id) return;
@@ -219,7 +225,7 @@ export function ChatPane({
   }, [inThreadFindRequest, t?.id]);
 
   useEffect(() => {
-    if (!active || !t || settingsOpen || usageOpen) return;
+    if (!focused || !t || settingsOpen || usageOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "f") {
         e.preventDefault();
@@ -229,7 +235,7 @@ export function ChatPane({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [active, t?.id, settingsOpen, usageOpen]);
+  }, [focused, t?.id, settingsOpen, usageOpen]);
   const child =
     t &&
     threads.find(
@@ -301,7 +307,7 @@ export function ChatPane({
           </button>
         ) : (
           onOpenMobileSidebar && (
-            <button title="開啟側邊欄" onClick={onOpenMobileSidebar}>
+            <button data-pane-control="" title="開啟側邊欄" onClick={onOpenMobileSidebar}>
               <PanelLeft />
             </button>
           )
@@ -339,7 +345,7 @@ export function ChatPane({
             </>
           )
         ) : (
-          isMobile && <span>新對話</span>
+          isMobile && <span className="truncate">新對話</span>
         )}
         <i className="grow" />
         {connectionState === "disconnected" && (
@@ -390,8 +396,10 @@ export function ChatPane({
             )}
           </button>
         )}
-        {!isSubagentPage && !surfaceOpen && (!isMobile || Boolean(t)) && (
+        {paneControls}
+        {!isSubagentPage && lastPane && !surfaceOpen && (!isMobile || Boolean(t)) && (
           <button
+            data-pane-control=""
             aria-label={isMobile ? "開啟工作面板" : "開啟右側面板"}
             title={isMobile ? "開啟工作面板" : "開啟右側面板"}
             onClick={act.toggleSurface}

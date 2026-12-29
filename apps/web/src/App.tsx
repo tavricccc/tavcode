@@ -4,8 +4,7 @@ import { usePresence } from "./lib/usePresence";
 import { entry, selectEntry } from "./lib/connections";
 import { parseNotificationHash } from "./lib/webNotifications";
 import { appActions as act, useAppStore } from "./store/useAppStore";
-import { Sidebar } from "./components/Sidebar";
-import { ChatPane } from "./components/ChatPane";
+import { ChatWorkspace } from "./components/ChatWorkspace";
 import { SurfaceDrawer } from "./components/SurfaceDrawer";
 import { MobileShell } from "./components/MobileShell";
 import { SettingsModal } from "./components/SettingsModal";
@@ -33,13 +32,17 @@ function Splitter({ left = false }: { left?: boolean }) {
   );
 }
 export function App() {
-  const { surfaceOpen, surfaceExpanded, toasts, settingsOpen, usageOpen, needsPairing } = useAppStore();
+  const { surfaceOpen, surfaceExpanded, toasts, settingsOpen, usageOpen, needsPairing, paneIds } = useAppStore();
   const [pairHost, setPairHost] = useState(() => entry()),
     [pairCode, setPairCode] = useState(""),
     [pairBusy, setPairBusy] = useState(false),
     [pairError, setPairError] = useState("");
   const [phone, setPhone] = useState(innerWidth < 900),
     [hidden, setHidden] = useState(localStorage.hideSidebar === "1");
+  const [collapseAt, setCollapseAt] = useState(0);
+  useEffect(() => {
+    if (paneIds.length < collapseAt) setCollapseAt(0);
+  }, [paneIds.length, collapseAt]);
   useEffect(() => {
     const openFromHash = () => {
       const target = parseNotificationHash(location.hash);
@@ -107,10 +110,11 @@ export function App() {
     return () => window.removeEventListener("keydown", key);
   }, [phone, settingsOpen, usageOpen, surfaceOpen]);
   const toggleDesktopSidebar = () => {
+    if (collapseAt) return setCollapseAt(0);
     localStorage.hideSidebar = hidden ? "0" : "1";
     setHidden(!hidden);
   };
-  const desktopSideVisible = !phone && !hidden;
+  const desktopSideVisible = !phone && !hidden && !collapseAt;
   const drawerPresence = usePresence(!phone && surfaceOpen, 220);
   const settingsPresence = usePresence(!phone && settingsOpen, 220);
   const usagePresence = usePresence(!phone && usageOpen, 220);
@@ -184,13 +188,9 @@ export function App() {
         <MobileShell />
       ) : (
         <>
-          <div className="side-wrap" data-open={desktopSideVisible} inert={!desktopSideVisible || settingsOpen || usageOpen}>
-            <Sidebar onToggle={toggleDesktopSidebar} />
+          <ChatWorkspace sidebar={desktopSideVisible} toggleSidebar={toggleDesktopSidebar} collapseSidebar={setCollapseAt}>
             <Splitter left />
-          </div>
-          <main inert={settingsOpen || usageOpen}>
-            <ChatPane onOpenMobileSidebar={desktopSideVisible ? undefined : toggleDesktopSidebar} />
-          </main>
+          </ChatWorkspace>
           <div
             className={"drawer " + (surfaceExpanded ? "wide" : "")}
             data-open={surfaceOpen}

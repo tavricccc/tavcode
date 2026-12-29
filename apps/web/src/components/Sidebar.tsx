@@ -9,6 +9,7 @@ import {
   BarChart3,
   Check,
   Copy,
+  Columns2,
   ListFilter,
   Moon,
   PanelLeft,
@@ -28,11 +29,14 @@ import { MdSelect } from "./MdSelect";
 
 interface SidebarProps {
   onToggle: () => void;
+  onSplit?: (id: string) => void;
+  onDragThread?: (id: string | null) => void;
+  openPanes?: (string | null)[];
   onSelectMobileClose?: () => void;
   isMobileHome?: boolean;
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle, isMobileHome }) => {
+export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle, isMobileHome, onSplit, onDragThread, openPanes }) => {
   const { filteredThreads, filters, searchMatches, activeThreadId, resolvedAppearance,
     envOptions, showDevice, hasActiveFilter, reset, empty } = useThreadList();
   const [filterOpen, setFilterOpen] = useState(false);
@@ -154,7 +158,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
         </div>
         <ThreadScroll className="threads">
           <ThreadRows threads={filteredThreads} activeId={activeThreadId} showDevice={showDevice}
-            query={filters.query.trim()} matches={searchMatches} onSelect={onSelectMobileClose} onMenu={setContextMenu} />
+            query={filters.query.trim()} matches={searchMatches} onSelect={onSelectMobileClose} onMenu={setContextMenu}
+            openPanes={openPanes} onSplit={onSplit} onDragThread={onDragThread} />
           {!filteredThreads.length && (
             <div className="empty">{empty}{hasActiveFilter && <button className="reset-filters" onClick={reset}>清除篩選</button>}</div>
           )}
@@ -180,6 +185,12 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectMobileClose, onToggle,
               className="popup fixed"
               style={{ top: contextMenu.y, left: contextMenu.x }}
             >
+              {onSplit && !openPanes?.includes(contextMenu.thread.id) && (
+                <button onClick={() => onSplit(contextMenu.thread.id)} title="Shift + 點選對話">
+                  <Columns2 />
+                  在右側開啟
+                </button>
+              )}
               <button
                 onClick={() =>
                   void appActions.organizeThread(contextMenu.thread.id, {
