@@ -76,11 +76,83 @@ struct LiveSession {
     configured_mode: RuntimeMode,
     last_activity: std::time::Instant,
     busy: bool,
+    first_prompt_sent: bool,
     pending_approvals: HashMap<String, PendingApproval>,
     pending_forms: HashMap<String, PendingForm>,
     live_events: Vec<ThreadEvent>,
     assistant_buffer: String,
     thinking_buffer: String,
+}
+
+fn build_first_turn_intro(thread: &Thread) -> String {
+    let cwd = thread.worktree_path.as_deref().unwrap_or(&thread.cwd);
+    let thinking = serde_json::to_value(thread.thinking_level)
+        .ok()
+        .and_then(|v| v.as_str().map(String::from))
+        .unwrap_or_else(|| "medium".to_string());
+    format!(
+        "<runtime_info>tavcode · {}/{} ({}) · cwd={}\n\
+Deferred MCP (tool_search/tool_call): thread_create/read/list/search/send/organize, html_preview/html_render, request_secret, schedule_task/list/cancel, mcp_server_update.\n\
+Rules:\n\
+- prepare_bash (deferred): before running long (>6000 bytes) or double-backslash Git Bash scripts on Windows, pass the original script as command and run the returned command in Bash through normal approvals. Never include secrets.\n\
+- delegate_task: use when user asks; only poll delegate_status when user asks (default returns final report only; pass includeProcess=true for text-only process, or includeTools=true for tool calls/thinking).\n\
+- thread_create: only when user asks to open/hand off to a new independent thread; after handing off the whole task, you may settle this thread via thread_organize(settle).\n\
+- thread_read: read thr_... refs before answering (mode=\"status\" for progress; \"overview\" omits git diff unless includeDiff=true; \"range\" paginates via afterSeq/nextSeq and compacts text/tools; pass full=true with includeTools=true for raw tool events).\n\
+- html_preview→html_render: for charts, comparisons, visuals, or visual/UI demos (never start a server for it).\n\
+- request_secret: for any login, token, PIN, pairing code, or sudo password only the user can give (never ask in chat; use delivery=\"file\" for sudo -S).\n\
+- schedule_task: when only asked to schedule, set the schedule without running the prompt immediately.\n\
+- mcp_server_update: when user asks to add or change MCP servers for agents (never edit config files manually).\n\
+- Link files as [name:line](file:///abs/path), images as ![alt](/abs/path).</runtime_info>",
+        thread.provider_instance_name, thread.model, thinking, cwd
+    )
+}
+
+fn build_turn_context_block(content: &str, store: &DaemonStore) -> String {
+    let re = regex::Regex::new(r"\bthr_[a-zA-Z0-9]{6,}\b").unwrap();
+    let mut seen = std::collections::HashSet::new();
+    let mut parts = Vec::new();
+    for m in re.find_iter(content) {
+        let ref_id = m.as_str();
+        if !seen.insert(ref_id.to_string()) {
+            continue;
+        }
+        if let Some(t) = store.get_thread(ref_id) {
+            let safe_title = t.title.replace('"', "'");
+            parts.push(format!(
+                "<thread id=\"{}\" env=\"{}\" title=\"{}\" />",
+                t.id, t.environment_id, safe_title
+            ));
+        } else {
+            parts.push(format!("<thread id=\"{ref_id}\" />"));
+        }
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("<tavcode_context>{}</tavcode_context>\n", parts.join(""))
+    }
+}
+
+fn is_slash_command(content: &str) -> bool {
+    let Some(rest) = content.strip_prefix('/') else {
+        return false;
+    };
+    let mut chars = rest.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_alphanumeric() || matches!(first, '_' | '.' | ':' | '-')) {
+        return false;
+    }
+    for ch in chars {
+        if ch.is_whitespace() {
+            return true;
+        }
+        if !(ch.is_alphanumeric() || matches!(ch, '_' | '.' | ':' | '-')) {
+            return false;
+        }
+    }
+    true
 }
 
 pub struct SessionCallbacks {
@@ -576,8 +648,9 @@ impl SessionManager {
                 }
             };
 
-        // Mark busy
-        {
+        // Mark busy & determine first-turn intro injection
+        let is_command = is_slash_command(&input.content);
+        let needs_intro = {
             let mut map = self.sessions.lock().await;
             if let Some(s) = map.get_mut(thread_id) {
                 s.busy = true;
@@ -585,11 +658,30 @@ impl SessionManager {
                 s.live_events.clear();
                 s.assistant_buffer.clear();
                 s.thinking_buffer.clear();
+                if !is_command && !s.first_prompt_sent {
+                    s.first_prompt_sent = true;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
             }
-        }
+        };
 
         // Build prompt content blocks (text + image/audio/embedded/resource_link attachments)
-        let mut blocks = vec![json!({ "type": "text", "text": input.content })];
+        let content_text = if is_command {
+            input.content.clone()
+        } else {
+            let intro = if needs_intro {
+                format!("{}\n\n", build_first_turn_intro(&thread))
+            } else {
+                String::new()
+            };
+            let ctx_block = build_turn_context_block(&input.content, &self.store);
+            format!("{intro}{ctx_block}{}", input.content)
+        };
+        let mut blocks = vec![json!({ "type": "text", "text": content_text })];
         if let Some(ref atts) = input.attachments {
             blocks.extend(build_attachment_blocks(atts, &prompt_caps));
         }
@@ -898,6 +990,7 @@ impl SessionManager {
             configured_mode: thread.runtime_mode,
             last_activity: std::time::Instant::now(),
             busy: false,
+            first_prompt_sent: false,
             pending_approvals: HashMap::new(),
             pending_forms: HashMap::new(),
             live_events: Vec::new(),

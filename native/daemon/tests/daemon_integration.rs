@@ -1641,10 +1641,11 @@ async fn test_mcp_compaction_pagination_and_utf8_sizes() {
         .iter()
         .find(|i| i["id"] == "inst_claude_shared")
         .unwrap();
-    assert!(claude.get("badge").is_none());
-    assert!(claude.get("configMode").is_none());
+    assert_eq!(claude["badge"], "CL");
+    assert_eq!(claude["configMode"], "shared");
     assert_eq!(claude["usage"]["available"], true);
     assert!(claude["usage"].get("providerInstanceId").is_none());
+    assert!(claude["usage"].get("badge").is_none());
     assert_eq!(claude["usage"]["windows"][0]["usedPercent"], 22.0);
 
     println!(

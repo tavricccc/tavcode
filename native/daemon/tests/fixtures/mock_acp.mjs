@@ -14,6 +14,7 @@ let cancelResolve = null;
 let currentModel = "mock-sonnet";
 let currentEffort = "medium";
 let currentMode = "auto";
+let turnCount = 0;
 
 function send(obj) {
   process.stdout.write(`${JSON.stringify(obj)}\n`);
@@ -143,7 +144,48 @@ rl.on("line", async (line) => {
   if (msg.method === "session/prompt") {
     const sessionId = msg.params?.sessionId ?? "sess_mock_1";
     const promptBlocks = msg.params?.prompt ?? [];
-    const text = promptBlocks.map((b) => b.text ?? "").join(" ").trim();
+    const rawText = promptBlocks.map((b) => b.text ?? "").join(" ").trim();
+    turnCount += 1;
+
+    let text = rawText;
+    const runtimeMatch = rawText.match(/^<runtime_info>([\s\S]*?)<\/runtime_info>\s*([\s\S]*)$/);
+    if (turnCount === 1 && !rawText.startsWith("/")) {
+      if (!runtimeMatch) {
+        send({
+          jsonrpc: "2.0",
+          id: msg.id,
+          error: { code: -32000, message: "Missing <runtime_info> header on first turn" },
+        });
+        return;
+      }
+      const header = runtimeMatch[1];
+      if (
+        !header.includes("tavcode · ") ||
+        !header.includes('mode="status"') ||
+        !header.includes("includeDiff=true") ||
+        !header.includes("afterSeq/nextSeq") ||
+        !header.includes("full=true")
+      ) {
+        send({
+          jsonrpc: "2.0",
+          id: msg.id,
+          error: { code: -32000, message: `Invalid <runtime_info> header: ${header.slice(0, 120)}` },
+        });
+        return;
+      }
+      text = runtimeMatch[2].trim();
+    } else if (runtimeMatch) {
+      send({
+        jsonrpc: "2.0",
+        id: msg.id,
+        error: { code: -32000, message: "Unexpected <runtime_info> header on subsequent turn" },
+      });
+      return;
+    }
+    const ctxMatch = text.match(/^<tavcode_context>[\s\S]*?<\/tavcode_context>\s*([\s\S]*)$/);
+    if (ctxMatch) {
+      text = ctxMatch[1].trim();
+    }
 
     if (text === "inspect_state") {
       const attTypes = promptBlocks.slice(1).map((b) => b.type).join(",");

@@ -570,10 +570,11 @@ describe("MCP server", () => {
       const instPayload = parseToolPayload(instRes);
       const claude = instPayload.instances.find((i: any) => i.id === "inst_claude_shared");
       assert.ok(claude);
-      assert.equal(claude.badge, undefined);
-      assert.equal(claude.configMode, undefined);
+      assert.equal(claude.badge, "CL");
+      assert.equal(claude.configMode, "shared");
       assert.equal(claude.usage.available, true);
       assert.equal(claude.usage.providerInstanceId, undefined);
+      assert.equal(claude.usage.badge, undefined);
       assert.equal(claude.usage.windows[0].usedPercent, 22);
 
       console.log(

@@ -23,6 +23,20 @@ Native Rust implementation of the `tavcode` non-UI core: HTTP/WebSocket daemon, 
 - **Known limitations vs Node.js daemon**:
   - Live external ACP adapters (`claude-agent-acp` / `codex-acp` / `agy`) and external Push/Gemini/Cloudflared network delivery are not exercised in offline automated tests (verified via isolated local mock adapters and unit/integration tests instead).
 
+## MCP Response Compaction & Pagination
+
+Both `apps/daemon` and `native/daemon` serialize MCP JSON payloads compactly (no pretty-printing) and expose identical contracts:
+
+- **`thread_read`**:
+  - `mode: "status"` (or `"progress"`): lightweight progress check (`status`, `lastSeq`, `toolCalls`, `totalEvents`, and the single latest compact message). Skips Git and full history scans.
+  - `mode: "overview"` (default): thread metadata, persisted diff totals, stats, subagents, and recent compact messages. Does **not** run Git or return `changedFiles` unless `includeDiff: true` is passed.
+  - `mode: "range"`: cursor-paginated history with SQL-level filtering (excludes `assistant_delta`, `status_change.commands`, and excluded tool/thinking rows before deserialization).
+    - **Cursor continuation**: `afterSeq` is exclusive (`seq > afterSeq`). When `hasMore` is `true`, pass `afterSeq: nextSeq` on the next call (omit `offset`). When a page stops early due to `maxBytes` (`truncatedByBytes: true`), `nextSeq` points to the last returned event so no events are skipped or duplicated. When a filtered range has no remaining matching events, `events` is `[]`, `hasMore` is `false`, and `nextSeq` advances to `lastSeq`.
+    - **Raw event retrieval**: default compact mode summarizes `tool_call`/`tool_update` payloads (`toolCallId`, `name`, `status`, `title`, up to 3 `locations`) and marks truncated items with `truncated: true`. To fetch an uncompacted raw event, pass `full: true` with `afterSeq: seq - 1, limit: 1`. **For raw tool events (`tool_call`/`tool_update`/`plan`), you must pass BOTH `includeTools: true` and `full: true`** (and `includeThinking: true` for raw `thinking_delta`).
+- **`delegate_status`**: returns the full final report (`lastMessage`) plus `lastSeq`/`toolCalls` by default. With `includeProcess: true` or `includeTools: true`, intermediate events are compacted and bounded by byte budget, and the final assistant message is marked `{ sameAsLastMessage: true }` in `process` when > 120 chars to avoid duplication.
+- **`tool_search`**: exact tool name (or up to 3 exact names, or a single fuzzy match) returns full `inputSchema`; broad fuzzy queries return compact `{ name, description }` candidates with a hint to query by exact name.
+- **`list_instances`**: keeps `badge`, `configMode`, models, and quota windows while stripping redundant instance metadata from cached `usage`.
+
 ## Build & Test
 
 Lean build settings are configured in `Cargo.toml` and `.cargo/config.toml` (`debug = false`, `incremental = false`, `strip = "symbols"`, `/DEBUG:NONE`).

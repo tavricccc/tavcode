@@ -625,8 +625,10 @@ impl McpServer {
                         im.insert("id".to_string(), json!(inst.id));
                         im.insert("name".to_string(), json!(inst.name));
                         im.insert("displayName".to_string(), json!(inst.display_name));
+                        im.insert("badge".to_string(), json!(inst.badge));
                         im.insert("driver".to_string(), json!(inst.driver));
                         im.insert("enabled".to_string(), json!(inst.enabled));
+                        im.insert("configMode".to_string(), json!(inst.config_mode));
                         if let Some(dm) = inst.default_model.filter(|s| !s.is_empty()) {
                             im.insert("defaultModel".to_string(), json!(dm));
                         }
