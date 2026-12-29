@@ -124,6 +124,11 @@ async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate()
         .unwrap();
     assert_eq!(events.iter().filter(|e| e["payload"]["reason"] == "provider_subagent").count(), 1);
     assert!(!events.iter().any(|e| e.to_string().contains("child-only")));
+    let menus: Vec<_> = events.iter().filter(|e| e["payload"]["status"] == "commands").collect();
+    assert_eq!(menus.len(), 2);
+    assert!(menus.iter().all(|e| e["payload"]["providerInstanceId"] == inst_id));
+    assert_eq!(menus[0]["payload"]["commands"][0]["name"], "compact");
+    assert_eq!(menus[1]["payload"]["commands"][0]["name"], "review");
     assert!(events.iter().any(|e| e["kind"] == "tool_call"));
     assert!(events.iter().any(|e| e["kind"] == "thinking_delta"));
     assert!(events.iter().any(|e| {
@@ -430,6 +435,8 @@ async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate()
     }
     wait_thread_status(&client, &daemon.url, &thread_id, &["idle"]).await;
     let rows = daemon.state.store.get_thread_events(&thread_id, 0, 2000, 0);
+    let latest_menu = rows.iter().rev().find(|e| e.payload["status"] == "commands").unwrap();
+    assert_eq!(latest_menu.payload["commands"][0]["name"], "resume");
     let answers: Vec<_> = rows.iter().filter(|e| e.kind == "assistant_message")
         .filter_map(|e| e.payload["content"].as_str()).collect();
     assert!(!answers.iter().any(|s| s.contains("history-replay-only") || s.contains("cancel-me")));

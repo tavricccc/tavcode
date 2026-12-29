@@ -82,7 +82,7 @@ struct LiveSession {
     stream: Option<ThreadEvent>,
     stream_text: String,
     assistant_buffer: String,
-
+    commands: Option<Value>,
 }
 
 fn build_first_turn_intro(thread: &Thread) -> String {
@@ -984,9 +984,17 @@ impl SessionManager {
 
         // session/load replays the transcript before its response. It is already in
         // our database. Only carry the current command menu into the new session.
+        let mut initial_commands = raw_session.get("availableCommands").filter(|v| v.is_array()).cloned();
         while let Ok(event) = event_rx.try_recv() {
-            if matches!(&event, AcpEvent::Update(p) if p.pointer("/update/sessionUpdate").and_then(Value::as_str) == Some("available_commands_update")) {
-                self.handle_acp_event(&thread.id, event).await;
+            if let AcpEvent::Update(p) = event {
+                if p.get("sessionId").and_then(Value::as_str).is_some_and(|id| id != session_id) {
+                    continue;
+                }
+                if p.pointer("/update/sessionUpdate").and_then(Value::as_str) == Some("available_commands_update") {
+                    if let Some(commands) = p.pointer("/update/availableCommands").filter(|v| v.is_array()) {
+                        initial_commands = Some(commands.clone());
+                    }
+                }
             }
         }
         let opts = parse_session_options(&raw_session);
@@ -1014,7 +1022,7 @@ impl SessionManager {
             },
         );
 
-        let live = LiveSession {
+        let mut live = LiveSession {
             client: client.clone(),
             session_id: session_id.clone(),
             provider_instance_id: instance.id.clone(),
@@ -1031,8 +1039,11 @@ impl SessionManager {
             stream: None,
             stream_text: String::new(),
             assistant_buffer: String::new(),
-
+            commands: None,
         };
+        if let Some(commands) = initial_commands {
+            self.publish_commands(&thread.id, &mut live, &commands);
+        }
         self.sessions.lock().await.insert(thread.id.clone(), live);
 
         // ACP draft subagents share the transport. Never merge their output
@@ -1090,6 +1101,16 @@ impl SessionManager {
         self.emit_thread_event(event);
     }
 
+    fn publish_commands(&self, thread_id: &str, live: &mut LiveSession, commands: &Value) {
+        if !commands.is_array() || live.commands.as_ref() == Some(commands) {
+            return;
+        }
+        live.commands = Some(commands.clone());
+        self.emit_custom_event(thread_id, "status_change", json!({
+            "status": "commands", "providerInstanceId": live.provider_instance_id, "commands": commands,
+        }));
+    }
+
     async fn handle_acp_event(&self, thread_id: &str, event: AcpEvent) {
         match event {
             AcpEvent::Update(params) => {
@@ -1108,6 +1129,11 @@ impl SessionManager {
                 if kind.is_some() || matches!(kind_str, "tool_call" | "tool_call_update" | "plan" | "available_commands_update") {
                     let mut map = self.sessions.lock().await;
                     let Some(s) = map.get_mut(thread_id) else { return };
+                    // Metadata must not split a streaming answer into separate messages.
+                    if kind_str == "available_commands_update" {
+                        self.publish_commands(thread_id, s, &update["availableCommands"]);
+                        return;
+                    }
                     if s.stream.as_ref().is_some_and(|ev| Some(ev.kind.as_str()) != kind) {
                         self.flush_stream(thread_id, s);
                     }
@@ -1131,18 +1157,6 @@ impl SessionManager {
                     }
                 }
                 match kind_str {
-                    "available_commands_update" => {
-                        if let Some(cmds) = update.get("availableCommands").and_then(|v| v.as_array())
-                        {
-                            let ev = self.store.append_event(
-                                thread_id,
-                                "status_change",
-                                json!({ "status": "commands", "commands": cmds }),
-                                None,
-                            );
-                            self.emit_thread_event(ev);
-                        }
-                    }
                     "config_option_update" => {
                         if update.get("configOptions").is_some() {
                             let parsed = parse_session_options(update);

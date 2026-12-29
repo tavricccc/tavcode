@@ -91,6 +91,7 @@ rl.on("line", async (line) => {
       id: msg.id,
       result: {
         sessionId: "sess_mock_1",
+        availableCommands: [{ name: "compact" }],
         configOptions: [
           {
             id: "model",
@@ -127,6 +128,8 @@ rl.on("line", async (line) => {
   }
 
   if (msg.method === "session/load") {
+    sessionUpdate(msg.params.sessionId, { sessionUpdate: "available_commands_update", availableCommands: [{ name: "resume" }] });
+    sessionUpdate("child", { sessionUpdate: "available_commands_update", availableCommands: [{ name: "child-only" }] });
     sessionUpdate(msg.params.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "history-replay-only" } });
     send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: msg.params?.sessionId ?? "sess_mock_1" } });
     return;
@@ -192,6 +195,9 @@ rl.on("line", async (line) => {
     }
 
     if (text === "hello") {
+      for (const name of ["compact", "review", "review"]) {
+        sessionUpdate(sessionId, { sessionUpdate: "available_commands_update", availableCommands: [{ name }] });
+      }
       for (let i = 0; i < 2; i++) {
         sessionUpdate(sessionId, { sessionUpdate: "subagent_update", sessionId: "child" });
       }
