@@ -93,6 +93,7 @@ pub fn render_usage_dialog(
 
     div()
         .id("usage-dialog")
+        .occlude()
         .w(px(dialog_w))
         .h(px(dialog_h))
         .rounded(px(t.radius(24.0)))

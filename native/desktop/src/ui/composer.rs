@@ -808,7 +808,7 @@ fn render_composer_box(
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .child(icon("stop", 11.0, fg)),
+                                            .child(icon("stop", 19.0, fg)),
                                     ),
                             )
                         })

@@ -4025,6 +4025,7 @@ impl Render for TavcodeApp {
             .on_action(cx.listener(Self::on_copy_selection))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 if !ev.dragging() {
+                    this.timeline_state.scrubbing = None;
                     this.resizing_sidebar = false;
                     this.resizing_drawer = false;
                     this.resizing_pane = None;
@@ -4064,6 +4065,7 @@ impl Render for TavcodeApp {
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                this.timeline_state.scrubbing = None;
                 if this.resizing_sidebar
                     || this.resizing_drawer
                     || this.resizing_pane.is_some()

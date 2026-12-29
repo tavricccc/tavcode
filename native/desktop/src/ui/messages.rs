@@ -306,6 +306,7 @@ pub struct TimelineState {
     pub form_busy: HashSet<String>,
     pub selection: Rc<RefCell<TextSelectionState>>,
     pub gallery_images: HashMap<String, CachedGalleryImage>,
+    pub scrubbing: Option<String>,
     pub scrubber_hover: Option<(String, usize)>,
     pub bg_task_details_open: HashSet<String>,
 }
@@ -328,6 +329,7 @@ impl Default for TimelineState {
             form_busy: HashSet::new(),
             selection: Rc::new(RefCell::new(TextSelectionState::default())),
             gallery_images: HashMap::new(),
+            scrubbing: None,
             scrubber_hover: None,
             bg_task_details_open: HashSet::new(),
         }
@@ -1544,12 +1546,13 @@ fn render_turns_scrubber(
         .filter(|(tid, _)| tid == thread_id)
         .map(|(_, idx)| *idx);
     let show_idx = hovered_idx.unwrap_or(active_idx);
+    let tick_height = (320.0 / turns.len() as f32).min(10.0);
 
     div()
         .absolute()
         .right(px(8.0))
         .top(relative(0.5))
-        .mt(px(-((turns.len().min(16) as f32) * 5.0)))
+        .mt(px(-(turns.len() as f32 * tick_height * 0.5)))
         .flex()
         .flex_row()
         .items_center()
@@ -1602,10 +1605,26 @@ fn render_turns_scrubber(
                     let sh = scroll_handle.clone();
                     let tid = thread_id.to_string();
                     let tid_hover = thread_id.to_string();
+                    let drag_tid = tid.clone();
+                    let drag_scroll = sh.clone();
                     div()
                         .id(SharedString::from(format!("turn-tick-{i}")))
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.timeline_state.scrubbing = Some(tid.clone());
+                            this.timeline_state.set_following(&tid, false);
+                            sh.scroll_to_top_of_item(target_row);
+                            cx.notify();
+                        }))
+                        .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+                            if ev.dragging() && this.timeline_state.scrubbing.as_deref() == Some(&drag_tid) {
+                                drag_scroll.scroll_to_top_of_item(target_row);
+                                cx.notify();
+                            }
+                        }))
                         .w(px(32.0))
-                        .h(px(10.0))
+                        .h(px(tick_height))
                         .pr(px(4.0))
                         .flex()
                         .items_center()
@@ -1622,11 +1641,6 @@ fn render_turns_scrubber(
                             {
                                 this.timeline_state.scrubber_hover = None;
                             }
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.timeline_state.set_following(&tid, false);
-                            sh.scroll_to_top_of_item(target_row);
                             cx.notify();
                         }))
                         .child(

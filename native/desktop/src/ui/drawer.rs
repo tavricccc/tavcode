@@ -529,6 +529,7 @@ pub fn render_surface_drawer(
                                 .on_mouse_down(
                                     MouseButton::Middle,
                                     cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
                                         if !this.drawer_state.close_tab(&tid_mid) {
                                             this.drawer_open = false;
                                         }
@@ -542,7 +543,6 @@ pub fn render_surface_drawer(
                                 .child(
                                     div()
                                         .id(SharedString::from(format!("dtab-btn-{ti}")))
-                                        .occlude()
                                         .flex_1()
                                         .min_w_0()
                                         .h(px(24.0))
@@ -578,8 +578,7 @@ pub fn render_surface_drawer(
                                     el.child(
                                         div()
                                             .id(SharedString::from(format!("dtab-x-{ti}")))
-                                            .occlude()
-                                            .w(px(16.0))
+                                                .w(px(16.0))
                                             .h(px(18.0))
                                             .rounded(px(999.0))
                                             .flex()

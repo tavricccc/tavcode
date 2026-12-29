@@ -90,6 +90,15 @@ impl Layout {
                 let p = line
                     .position_for_index(index.saturating_sub(*start), self.line_height)
                     .unwrap_or_default();
+                // GPUI reports a soft-wrap boundary at the previous row's right
+                // edge. Hit testing the next row returns the same byte offset.
+                if index < start + line.len() && p.y + self.line_height < line.size(self.line_height).height {
+                    let next = point(px(0.0), p.y + self.line_height);
+                    let boundary = line.closest_index_for_position(next, self.line_height).unwrap_or_else(|i| i);
+                    if index == start + boundary {
+                        return point(next.x, y + next.y);
+                    }
+                }
                 return point(p.x, y + p.y);
             }
             y += line.size(self.line_height).height;
@@ -478,7 +487,8 @@ impl TextInput {
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _w: &mut Window, cx: &mut Context<Self>) {
-        if self.is_selecting {
+        self.is_selecting &= event.dragging();
+        if self.is_selecting && self.marked_range.is_none() {
             self.select_to(self.index_for_mouse(event.position), cx);
         }
     }

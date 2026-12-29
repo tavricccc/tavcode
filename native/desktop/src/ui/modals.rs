@@ -93,6 +93,7 @@ pub fn render_active_modal(
 
     div()
         .id("modal-backdrop")
+        .occlude()
         .absolute()
         .inset_0()
         .bg(backdrop)
@@ -158,6 +159,7 @@ fn render_settings_dialog(
 
     div()
         .id("settings-dialog")
+        .occlude()
         .w(px(dialog_w))
         .h(px(dialog_h))
         .rounded(px(t.radius(24.0)))
