@@ -551,10 +551,17 @@ fn checksum_for(raw: &[u8], file: &str) -> Option<String> {
                 .map(|c| u16::from_le_bytes([c[0], c[1]]))
                 .collect::<Vec<_>>(),
         ),
+        [0xFE, 0xFF, rest @ ..] => String::from_utf16_lossy(
+            &rest
+                .chunks_exact(2)
+                .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                .collect::<Vec<_>>(),
+        ),
+        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
         _ => String::from_utf8_lossy(raw).into_owned(),
     };
     text.lines().find_map(|line| {
-        let (hash, name) = line.trim().split_once(char::is_whitespace)?;
+        let (hash, name) = line.trim().trim_start_matches('\u{FEFF}').split_once(char::is_whitespace)?;
         let matches = name.trim().trim_start_matches('*') == file
             && hash.len() == 64
             && hash.bytes().all(|b| b.is_ascii_hexdigit());
@@ -739,6 +746,16 @@ mod tests {
             utf16.extend(unit.to_le_bytes());
         }
         assert_eq!(checksum_for(&utf16, "PowerShell-7.7.1-win-x64.zip"), expected);
+
+        let mut utf8_bom = vec![0xEF, 0xBB, 0xBF];
+        utf8_bom.extend_from_slice(plain.as_bytes());
+        assert_eq!(checksum_for(&utf8_bom, "node-v26.15.1-win-x64.zip"), expected);
+
+        let mut utf16_be = vec![0xFE, 0xFF];
+        for unit in format!("{hash} *PowerShell-7.7.1-win-x64.zip\r\n").encode_utf16() {
+            utf16_be.extend(unit.to_be_bytes());
+        }
+        assert_eq!(checksum_for(&utf16_be, "PowerShell-7.7.1-win-x64.zip"), expected);
     }
 
     #[test]
@@ -819,5 +836,62 @@ mod tests {
     fn expands_registry_variables() {
         let root = std::env::var("SystemRoot").unwrap();
         assert_eq!(expand_vars(r"%SystemRoot%\x;100%;%NOPE_X%"), format!(r"{root}\x;100%;%NOPE_X%"));
+    }
+
+    #[test]
+    fn agent_path_prepends_managed_tool_when_missing_from_host_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tools_dir = tmp.path().join("tools");
+        let managed_node = tools_dir.join("node").join("22.15.0");
+        let bin_dir = Tool::Node.bin_dir(&managed_node);
+        fs::create_dir_all(&bin_dir).unwrap();
+        let node_exe = bin_dir.join(Tool::Node.exe());
+        let npm_exe = bin_dir.join(npm_name());
+        fs::write(&node_exe, b"stub").unwrap();
+        fs::write(&npm_exe, b"stub").unwrap();
+
+        let mgr = ToolManager::with_sources(
+            tools_dir,
+            Sources::default(),
+            false,
+            Some(vec![tmp.path().join("empty-host")]),
+        );
+        // Seed probe cache so usable() succeeds without spawning a real binary in unit tests.
+        let meta = fs::symlink_metadata(&node_exe).unwrap();
+        mgr.probes
+            .lock()
+            .insert(node_exe.clone(), (meta.modified().ok(), meta.len(), "22.15.0".to_string()));
+
+        let found = mgr.find(Tool::Node).expect("should find managed node");
+        assert!(found.managed);
+        assert_eq!(found.version, "22.15.0");
+
+        let path = mgr.agent_path(None);
+        let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+        assert_eq!(dirs.first(), Some(&bin_dir), "managed node dir must be prepended to PATH");
+
+        // When host already has a usable node, system copy wins and managed dir is not prepended.
+        let host_dir = tmp.path().join("host-node");
+        fs::create_dir_all(&host_dir).unwrap();
+        let host_node = host_dir.join(Tool::Node.exe());
+        fs::write(&host_node, b"stub").unwrap();
+        fs::write(host_dir.join(npm_name()), b"stub").unwrap();
+        let hmeta = fs::symlink_metadata(&host_node).unwrap();
+        let mgr_with_host = ToolManager::with_sources(
+            tmp.path().join("tools"),
+            Sources::default(),
+            false,
+            Some(vec![host_dir.clone()]),
+        );
+        mgr_with_host.probes.lock().insert(
+            host_node.clone(),
+            (hmeta.modified().ok(), hmeta.len(), "24.0.0".to_string()),
+        );
+        let host_found = mgr_with_host.find(Tool::Node).expect("should find host node");
+        assert!(!host_found.managed);
+        assert_eq!(host_found.version, "24.0.0");
+        let host_path = mgr_with_host.agent_path(None);
+        let host_dirs: Vec<PathBuf> = std::env::split_paths(&host_path).collect();
+        assert_eq!(host_dirs.first(), Some(&host_dir));
     }
 }
