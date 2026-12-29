@@ -18,11 +18,12 @@
   - `build.ps1` — 建置精簡 Release 版 `tavcode.exe`。
   - `package.ps1` — 組合獨立可攜目錄（`tavcode.exe` + 同目錄 `tavcode-daemon.exe` + 圖示）。
   - `run.ps1` — 啟動本機桌面程式（支援隔離測試參數）。
+  - `benchmark.ps1` / `electron_bench.cjs` — 可重現的隔離效能基準腳本（複製執行檔至暫存目錄避開檔案鎖、啟動隔離 `tavcode-daemon.exe` 與隨機 loopback 埠、交替量測 GPUI 與隔離 Electron 5 輪中位數）。
 
 ## 建置與測試
 
 ```powershell
-# 1. 單元與協定整合測試（含跨來源 token 隔離、/entry subpath 下鑽、合成 WAV 重試轉寫）
+# 1. 單元與協定整合測試（含跨來源 token 隔離、/entry subpath 下鑽、合成 WAV 重試轉寫、搜尋／續跑／維護／Tunnel 協定）
 cargo test --manifest-path native/desktop/Cargo.toml
 
 # 2. 建置精簡 Release 執行檔
@@ -33,7 +34,21 @@ cargo test --manifest-path native/desktop/Cargo.toml
 
 # 4. 啟動（預設連接 127.0.0.1:4380）
 ./native/desktop/scripts/run.ps1
+
+# 5. 可重現隔離效能基準（GPUI vs 隔離 Electron，同原生 Rust daemon + 10 筆對話）
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./native/desktop/scripts/benchmark.ps1 -Runs 5
 ```
+
+## 實測效能基準（Windows 11，5 輪中位數，同隔離原生 Rust daemon + 10 筆對話）
+
+條件：外部起程（`Process.Start`）至首幀繪出對話清單（GPUI `window.on_next_frame` vs Electron `requestAnimationFrame × 2` after `[data-thread-item]`），無額外加罰、不含截圖延遲。
+
+| 指標 | 原生 Rust + GPUI | 隔離 Electron | 倍率 |
+| :--- | ---: | ---: | ---: |
+| 外部起程 → 首幀繪出（中位數） | **124.99 ms**（優化前 157.02 ms） | 747.40 ms | **5.98x** |
+| 行程內部 → 首幀繪出（中位數） | **97.99 ms**（Tokio 0.12 ms / D3D11 視窗 91.60 ms / 並行 bootstrap 91.71 ms） | 682.33 ms | **6.96x** |
+| 工作集記憶體 RSS（中位數） | **65.1 MB**（1 程序） | 374.2 MB（4 程序） | **5.75x** |
+| 執行檔體積 | **22.23 MB** | 239.30 MB | **10.76x** |
 
 ## 環境變數
 

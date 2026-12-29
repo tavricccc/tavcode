@@ -379,6 +379,53 @@ pub struct PeerConnectionGrant {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ThreadSearchMatch {
+    pub thread_id: String,
+    #[serde(default)]
+    pub snippet: String,
+    #[serde(default)]
+    pub match_count: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MaintenanceStats {
+    #[serde(default)]
+    pub idle_agents: u64,
+    #[serde(default)]
+    pub active_agents: u64,
+    #[serde(default)]
+    pub temp_upload_files: u64,
+    #[serde(default)]
+    pub temp_upload_bytes: u64,
+    #[serde(default)]
+    pub worktree_count: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MaintenanceCleanupResult {
+    #[serde(default)]
+    pub closed_idle_agents: u64,
+    #[serde(default)]
+    pub removed_temp_files: u64,
+    #[serde(default)]
+    pub freed_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TunnelRestartResponse {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub running: Option<bool>,
+    #[serde(default)]
+    pub hostname: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EnvironmentPeer {
     pub id: String,
     pub name: String,

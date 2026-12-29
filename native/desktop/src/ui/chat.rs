@@ -252,11 +252,7 @@ fn render_chat_header(
             ))
             .child(header_icon_btn(
                 "btn-chat-context",
-                if thread.unwrap().context_max > 0 && thread.unwrap().context_used >= 0 {
-                    "icons/context-ring.svg"
-                } else {
-                    "icons/square-menu.svg"
-                },
+                "icons/square-menu.svg",
                 app.context_card_open,
                 t,
                 cx.listener(|this, _, _, cx| {
@@ -659,10 +655,10 @@ fn render_event_block(
                 .mt(px(4.0))
                 .child(
                     div()
-                        .max_w(gpui::relative(0.84))
+                        .max_w(px(540.0))
                         .min_w_0()
-                        .px(px(18.0))
-                        .py(px(11.0))
+                        .px(px(16.0))
+                        .py(px(10.0))
                         .rounded(px(t.radius(24.0)))
                         .bg(t.message_surface)
                         .text_color(t.message_foreground)
@@ -1074,8 +1070,8 @@ fn render_md_block(
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_x(px(2.0))
-            .gap_y(px(3.0))
+            .line_height(px(23.0))
+            .gap_y(px(2.0))
             .children(render_inline_spans(spans, uid, event_id, t, cx))
             .into_any_element(),
         MdBlock::BulletItem(spans) => div()
@@ -1083,7 +1079,7 @@ fn render_md_block(
             .flex()
             .items_start()
             .gap(px(8.0))
-            .child(div().text_color(t.text_muted).child("•"))
+            .child(div().line_height(px(23.0)).text_color(t.text_muted).child("•"))
             .child(
                 div()
                     .flex_1()
@@ -1091,8 +1087,8 @@ fn render_md_block(
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap_x(px(3.0))
-                    .gap_y(px(3.0))
+                    .line_height(px(23.0))
+                    .gap_y(px(2.0))
                     .children(render_inline_spans(spans, uid, event_id, t, cx)),
             )
             .into_any_element(),
@@ -1250,57 +1246,58 @@ fn render_inline_spans(
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> Vec<AnyElement> {
-    spans
-        .into_iter()
-        .enumerate()
-        .map(|(si, span)| match span {
+    let mut out: Vec<AnyElement> = Vec::new();
+    for (si, span) in spans.into_iter().enumerate() {
+        match span {
             InlineSpan::Text(s) => {
-                // Split multi-word prose into wrappable chunks so flex_wrap wraps cleanly inside bubbles
-                let trimmed = s.trim_end();
-                if trimmed.contains(' ') && trimmed.len() > 28 {
-                    let words: Vec<String> = s
-                        .split_inclusive(' ')
-                        .map(|w| w.to_string())
-                        .collect();
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .children(words.into_iter().map(|w| div().child(SharedString::from(w))))
-                        .into_any_element()
+                // Flatten words directly into the parent flex_wrap row so prose & chips share one smooth baseline
+                if s.contains(' ') {
+                    for w in s.split_inclusive(' ') {
+                        out.push(div().child(SharedString::from(w.to_string())).into_any_element());
+                    }
                 } else {
-                    div().child(SharedString::from(s)).into_any_element()
+                    out.push(div().child(SharedString::from(s)).into_any_element());
                 }
             }
-            InlineSpan::Bold(s) => div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(SharedString::from(s))
-                .into_any_element(),
-            InlineSpan::Italic(s) => div()
-                .italic()
-                .child(SharedString::from(s))
-                .into_any_element(),
-            InlineSpan::Code(s) => div()
-                .px(px(6.0))
-                .py(px(1.0))
-                .rounded(px(7.0))
-                .bg(t.code_background)
-                .text_color(t.code_foreground)
-                .text_size(px(13.0))
-                .child(SharedString::from(s))
-                .into_any_element(),
-            InlineSpan::WebLink { label, url } => div()
-                .id(SharedString::from(format!("weblink-{uid}-{si}")))
-                .text_color(t.accent)
-                .underline()
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Err(e) = open_web_url(&url) {
-                        this.toast(e.to_string(), true);
-                        cx.notify();
-                    }
-                }))
-                .child(SharedString::from(label))
-                .into_any_element(),
+            InlineSpan::Bold(s) => out.push(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(SharedString::from(s))
+                    .into_any_element(),
+            ),
+            InlineSpan::Italic(s) => out.push(
+                div()
+                    .italic()
+                    .child(SharedString::from(s))
+                    .into_any_element(),
+            ),
+            InlineSpan::Code(s) => out.push(
+                div()
+                    .mx(px(2.0))
+                    .px(px(6.0))
+                    .py(px(0.5))
+                    .rounded(px(7.0))
+                    .bg(t.code_background)
+                    .text_color(t.code_foreground)
+                    .text_size(px(13.0))
+                    .child(SharedString::from(s))
+                    .into_any_element(),
+            ),
+            InlineSpan::WebLink { label, url } => out.push(
+                div()
+                    .id(SharedString::from(format!("weblink-{uid}-{si}")))
+                    .text_color(t.accent)
+                    .underline()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Err(e) = open_web_url(&url) {
+                            this.toast(e.to_string(), true);
+                            cx.notify();
+                        }
+                    }))
+                    .child(SharedString::from(label))
+                    .into_any_element(),
+            ),
             InlineSpan::FileRef { label, file_ref } => {
                 let badge = file_ref.short_ext_badge();
                 let line_suffix = file_ref.line_badge();
@@ -1313,63 +1310,69 @@ fn render_inline_spans(
                     crate::file_ref::RefKind::File => rgb(0x288DCC),
                 };
 
-                div()
-                    .id(SharedString::from(format!("fileref-{uid}-{si}")))
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .px(px(5.0))
-                    .py(px(1.0))
-                    .rounded(px(6.0))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(t.hover_overlay()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_quick_look(fr.clone(), eid.clone(), cx);
-                    }))
-                    .child(
-                        div()
-                            .px(px(3.5))
-                            .py(px(1.0))
-                            .rounded(px(4.0))
-                            .bg(t.code_background)
-                            .text_color(badge_color)
-                            .font_weight(FontWeight::BOLD)
-                            .text_size(px(9.5))
-                            .child(SharedString::from(badge)),
-                    )
-                    .child(
-                        div()
-                            .text_color(t.accent)
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(SharedString::from(display)),
-                    )
-                    .into_any_element()
+                out.push(
+                    div()
+                        .id(SharedString::from(format!("fileref-{uid}-{si}")))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .px(px(4.0))
+                        .py(px(1.0))
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(t.hover_overlay()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_quick_look(fr.clone(), eid.clone(), cx);
+                        }))
+                        .child(
+                            div()
+                                .px(px(3.5))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .bg(t.code_background)
+                                .text_color(badge_color)
+                                .font_weight(FontWeight::BOLD)
+                                .text_size(px(9.5))
+                                .child(SharedString::from(badge)),
+                        )
+                        .child(
+                            div()
+                                .text_color(t.accent)
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(SharedString::from(display)),
+                        )
+                        .into_any_element(),
+                );
             }
             InlineSpan::ThreadRef(tid) => {
                 let target_tid = tid.clone();
-                div()
-                    .id(SharedString::from(format!("thref-{uid}-{si}")))
-                    .px(px(7.0))
-                    .py(px(1.0))
-                    .rounded(px(999.0))
-                    .bg(t.accent_surface)
-                    .text_color(t.accent_surface_foreground)
-                    .text_size(px(12.0))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.threads.iter().any(|x| x.id == target_tid) {
-                            this.select_thread(target_tid.clone(), cx);
-                        } else {
-                            cx.write_to_clipboard(ClipboardItem::new_string(target_tid.clone()));
-                            this.toast(format!("已複製對話 ID：{target_tid}"), false);
-                            cx.notify();
-                        }
-                    }))
-                    .child(SharedString::from(tid))
-                    .into_any_element()
+                out.push(
+                    div()
+                        .id(SharedString::from(format!("thref-{uid}-{si}")))
+                        .mx(px(2.0))
+                        .px(px(7.0))
+                        .py(px(0.5))
+                        .rounded(px(999.0))
+                        .bg(t.accent_surface)
+                        .text_color(t.accent_surface_foreground)
+                        .text_size(px(12.0))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.threads.iter().any(|x| x.id == target_tid) {
+                                this.select_thread(target_tid.clone(), cx);
+                            } else {
+                                cx.write_to_clipboard(ClipboardItem::new_string(target_tid.clone()));
+                                this.toast(format!("已複製對話 ID：{target_tid}"), false);
+                                cx.notify();
+                            }
+                        }))
+                        .child(SharedString::from(tid))
+                        .into_any_element(),
+                );
             }
-        })
-        .collect()
+        }
+    }
+    out
 }
 
 fn render_composer_zone(
@@ -1394,16 +1397,17 @@ fn render_composer_zone(
                 .child(
                     div()
                         .absolute()
-                        .top(px(-25.0))
-                        .right(px(30.0))
-                        .w(px(46.0))
-                        .h(px(27.0))
+                        .top(px(-24.0))
+                        .right(px(28.0))
+                        .w(px(50.0))
+                        .h(px(25.0))
                         .child(
                             img(composer_mascot_image(app.dark_mode))
                                 .size_full()
                                 .object_fit(ObjectFit::Contain),
                         ),
                 )
+                .child(render_auto_resume_card(thread, t, cx))
                 .child(render_composer_box(app, thread, t, cx))
                 .when_some(render_composer_autocomplete(app, thread, t, cx), |el, pop| {
                     el.child(pop)
@@ -1530,7 +1534,7 @@ fn render_composer_box(
                     .flex_wrap()
                     .gap(px(6.0))
                     .pb(px(8.0))
-                    .children(app.pending_attachments.iter().enumerate().map(|(i, att)| {
+                    .children(app.pending_attachments.iter().enumerate().map(|(i, (_aid, att))| {
                         div()
                             .h(px(26.0))
                             .px(px(10.0))
@@ -1593,12 +1597,57 @@ fn render_composer_box(
                                 .text_color(t.text_muted),
                         ),
                 )
-                // Right: Model selector + Mic + Send/Stop button
+                // Right: Send mode (steer/queue while running) + Model selector + Mic + Send/Stop button
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(6.0))
+                        .when(is_running && (has_text || !app.pending_attachments.is_empty()), |el| {
+                            let is_steer = app.send_mode != "queue";
+                            el.child(
+                                div()
+                                    .p(px(2.0))
+                                    .rounded(px(999.0))
+                                    .bg(t.canvas)
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(2.0))
+                                    .text_size(px(11.5))
+                                    .child(
+                                        div()
+                                            .id("btn-mode-steer")
+                                            .px(px(8.0))
+                                            .py(px(3.0))
+                                            .rounded(px(999.0))
+                                            .cursor_pointer()
+                                            .when(is_steer, |s| {
+                                                s.bg(t.accent_surface).text_color(t.accent_surface_foreground)
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.send_mode = "steer".to_string();
+                                                cx.notify();
+                                            }))
+                                            .child("即時引導"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("btn-mode-queue")
+                                            .px(px(8.0))
+                                            .py(px(3.0))
+                                            .rounded(px(999.0))
+                                            .cursor_pointer()
+                                            .when(!is_steer, |s| {
+                                                s.bg(t.accent_surface).text_color(t.accent_surface_foreground)
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.send_mode = "queue".to_string();
+                                                cx.notify();
+                                            }))
+                                            .child("排隊"),
+                                    ),
+                            )
+                        })
                         .child(
                             div()
                                 .id("btn-model-picker")
@@ -1649,12 +1698,7 @@ fn render_composer_box(
                                 .id("btn-composer-send")
                                 .w(px(39.0))
                                 .h(px(39.0))
-                                .rounded(px(14.0))
-                                .bg(if is_running || has_text {
-                                    t.accent
-                                } else {
-                                    t.input
-                                })
+                                .relative()
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -1671,12 +1715,25 @@ fn render_composer_box(
                                 }))
                                 .child(
                                     svg()
+                                        .path("icons/send-scallop.svg")
+                                        .size(px(39.0))
+                                        .absolute()
+                                        .inset_0()
+                                        .text_color(if is_running || has_text {
+                                            t.accent
+                                        } else {
+                                            t.input
+                                        }),
+                                )
+                                .child(
+                                    svg()
                                         .path(if is_running {
                                             "icons/square.svg"
                                         } else {
                                             "icons/arrow-up.svg"
                                         })
                                         .size(px(if is_running { 12.0 } else { 17.0 }))
+                                        .relative()
                                         .text_color(if is_running || has_text {
                                             t.accent_foreground
                                         } else {
@@ -2084,4 +2141,148 @@ fn render_composer_autocomplete(
     }
 
     None
+}
+
+fn render_auto_resume_card(
+    thread: Option<&Thread>,
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+) -> AnyElement {
+    let Some(thr) = thread else {
+        return div().into_any_element();
+    };
+    let Some(ar) = &thr.auto_resume else {
+        return div().into_any_element();
+    };
+    let heading = match ar.reason.as_str() {
+        "limit_reached" => "已達額度上限 · 重置後自動繼續",
+        "manual" => "已排程 · 重置後自動送出",
+        _ => "額度已耗盡 · 重置後自動送出",
+    };
+    let detail = ar.detail.clone().unwrap_or_else(|| format!("預計恢復時間：{}", ar.resume_at));
+    let items = ar.items.clone();
+
+    div()
+        .mb(px(8.0))
+        .p(px(12.0))
+        .rounded(px(t.radius(18.0)))
+        .bg(t.muted)
+        .border_1()
+        .border_color(t.border)
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(13.0))
+                                .text_color(t.text)
+                                .child(heading),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(t.text_muted)
+                                .truncate()
+                                .child(SharedString::from(detail)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .id("ar-send-now")
+                                .h(px(28.0))
+                                .px(px(10.0))
+                                .rounded(px(999.0))
+                                .bg(t.accent)
+                                .text_color(t.accent_foreground)
+                                .text_size(px(12.0))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, _| {
+                                    this.trigger_auto_resume_now_active();
+                                }))
+                                .child("立即送出"),
+                        )
+                        .child(
+                            div()
+                                .id("ar-cancel")
+                                .h(px(28.0))
+                                .px(px(10.0))
+                                .rounded(px(999.0))
+                                .bg(t.secondary)
+                                .text_color(t.text)
+                                .text_size(px(12.0))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, _| {
+                                    this.cancel_auto_resume_active();
+                                }))
+                                .child("取消排程"),
+                        ),
+                ),
+        )
+        .when(!items.is_empty(), |el| {
+            el.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .children(items.into_iter().enumerate().map(|(idx, item)| {
+                        let item_id = item.id.clone();
+                        div()
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(px(10.0))
+                            .bg(t.canvas)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .text_size(px(12.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(t.text)
+                                    .child(SharedString::from(item.content)),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("ar-rm-{idx}")))
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(px(999.0))
+                                    .text_color(t.text_muted)
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(t.hover_overlay()))
+                                    .on_click(cx.listener(move |this, _, _, _| {
+                                        this.remove_auto_resume_item_active(item_id.clone());
+                                    }))
+                                    .child("×"),
+                            )
+                    })),
+            )
+        })
+        .into_any_element()
 }

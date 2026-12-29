@@ -199,6 +199,64 @@ impl ApiClient {
         self.get_json("/api/threads", base).await
     }
 
+    pub async fn search_threads(
+        &self,
+        query: &str,
+        base: Option<&str>,
+    ) -> Result<Vec<ThreadSearchMatch>> {
+        let path = format!("/api/threads/search?q={}", encode_query(query));
+        self.get_json(&path, base).await
+    }
+
+    pub async fn queue_auto_resume(
+        &self,
+        thread_id: &str,
+        content: &str,
+        attachments: Option<&[AttachmentInput]>,
+        reason: Option<&str>,
+        base: Option<&str>,
+    ) -> Result<Thread> {
+        let path = format!("/api/threads/{}/auto-resume", encode_segment(thread_id));
+        let body = json!({
+            "content": content,
+            "attachments": attachments,
+            "reason": reason.unwrap_or("manual"),
+        });
+        self.post_json(&path, &body, base).await
+    }
+
+    pub async fn remove_auto_resume_item(
+        &self,
+        thread_id: &str,
+        item_id: &str,
+        base: Option<&str>,
+    ) -> Result<Thread> {
+        let path = format!(
+            "/api/threads/{}/auto-resume/items/{}",
+            encode_segment(thread_id),
+            encode_segment(item_id)
+        );
+        self.delete_json(&path, base).await
+    }
+
+    pub async fn cancel_auto_resume(
+        &self,
+        thread_id: &str,
+        base: Option<&str>,
+    ) -> Result<Thread> {
+        let path = format!("/api/threads/{}/auto-resume", encode_segment(thread_id));
+        self.delete_json(&path, base).await
+    }
+
+    pub async fn trigger_auto_resume_now(
+        &self,
+        thread_id: &str,
+        base: Option<&str>,
+    ) -> Result<Thread> {
+        let path = format!("/api/threads/{}/auto-resume/now", encode_segment(thread_id));
+        self.post_empty(&path, base).await
+    }
+
     pub async fn create_thread(
         &self,
         input: &CreateThreadInput,
@@ -381,6 +439,31 @@ impl ApiClient {
     pub async fn delete_peer(&self, peer_id: &str) -> Result<Value> {
         let path = format!("/api/peers/{}", encode_segment(peer_id));
         self.delete_json(&path, None).await
+    }
+
+    pub async fn restart_tunnel(&self) -> Result<TunnelRestartResponse> {
+        self.post_empty("/api/tunnel/restart", None).await
+    }
+
+    pub async fn get_maintenance_stats(&self, base: Option<&str>) -> Result<MaintenanceStats> {
+        self.get_json("/api/maintenance/stats", base).await
+    }
+
+    pub async fn run_maintenance_cleanup(
+        &self,
+        close_idle_agents: bool,
+        clean_temp_uploads: bool,
+        base: Option<&str>,
+    ) -> Result<MaintenanceCleanupResult> {
+        self.post_json(
+            "/api/maintenance/cleanup",
+            &json!({
+                "closeIdleAgents": close_idle_agents,
+                "cleanTempUploads": clean_temp_uploads,
+            }),
+            base,
+        )
+        .await
     }
 
     pub async fn transcribe_voice(

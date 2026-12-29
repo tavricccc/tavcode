@@ -240,6 +240,9 @@ fn settings_nav_btn(
         })
         .on_click(cx.listener(move |this, _, _, cx| {
             this.active_modal = ActiveModal::Settings(target);
+            if target == SettingsSection::General {
+                this.refresh_maintenance_stats();
+            }
             cx.notify();
         }))
         .child(
@@ -1218,6 +1221,18 @@ fn render_settings_general(
 ) -> AnyElement {
     let auto_start = app.auto_start_enabled;
     let close_to_tray = app.settings.close_to_tray;
+    let auto_resume = app.settings.auto_resume_enabled;
+    let auto_clean_wt = app.settings.auto_clean_merged_worktrees;
+    let stats_line = match &app.maintenance_stats {
+        Some(s) => format!(
+            "閒置代理 {} 個 · 暫存上傳 {} 筆（{:.1} KB）· 工作區 {} 個",
+            s.idle_agents,
+            s.temp_upload_files,
+            s.temp_upload_bytes as f64 / 1024.0,
+            s.worktree_count
+        ),
+        None => "點擊「重新整理統計」讀取目前維護狀態".to_string(),
+    };
 
     div()
         .flex()
@@ -1316,6 +1331,105 @@ fn render_settings_general(
                                 } else {
                                     "檢查更新"
                                 }),
+                        ),
+                ),
+        )
+        // Auto-resume & Storage Maintenance
+        .child(
+            div()
+                .p(px(16.0))
+                .rounded(px(t.radius(18.0)))
+                .bg(t.muted)
+                .flex()
+                .flex_col()
+                .gap(px(14.0))
+                .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(14.0)).child("排程與儲存維護"))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child("額度重置後自動續跑")
+                        .child(render_toggle_switch(
+                            "gen-autoresume",
+                            auto_resume,
+                            t,
+                            cx.listener(|this, _, _, cx| {
+                                let next = !this.settings.auto_resume_enabled;
+                                this.settings.auto_resume_enabled = next;
+                                let api = this.api.clone();
+                                this.rt.spawn(async move {
+                                    let _ = api.patch_settings(&json!({ "autoResumeEnabled": next }), None).await;
+                                });
+                                cx.notify();
+                            }),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child("自動清理已合併工作區（Worktree）")
+                        .child(render_toggle_switch(
+                            "gen-clean-wt",
+                            auto_clean_wt,
+                            t,
+                            cx.listener(|this, _, _, cx| {
+                                let next = !this.settings.auto_clean_merged_worktrees;
+                                this.settings.auto_clean_merged_worktrees = next;
+                                let api = this.api.clone();
+                                this.rt.spawn(async move {
+                                    let _ = api.patch_settings(&json!({ "autoCleanMergedWorktrees": next }), None).await;
+                                });
+                                cx.notify();
+                            }),
+                        )),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(t.text_muted)
+                        .child(SharedString::from(stats_line)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .id("maint-refresh")
+                                .h(px(30.0))
+                                .px(px(12.0))
+                                .rounded(px(999.0))
+                                .bg(t.secondary)
+                                .text_size(px(12.5))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(t.hover_overlay()))
+                                .on_click(cx.listener(|this, _, _, _| {
+                                    this.refresh_maintenance_stats();
+                                }))
+                                .child("重新整理統計"),
+                        )
+                        .child(
+                            div()
+                                .id("maint-cleanup")
+                                .h(px(30.0))
+                                .px(px(12.0))
+                                .rounded(px(999.0))
+                                .bg(t.accent_surface)
+                                .text_color(t.accent_surface_foreground)
+                                .text_size(px(12.5))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, _| {
+                                    this.run_maintenance_cleanup_now(true, true);
+                                }))
+                                .child("立即清理閒置代理與暫存檔"),
                         ),
                 ),
         )
@@ -1497,6 +1611,108 @@ fn render_settings_devices(
                         ),
                 )
         }))
+        // Cloudflare Tunnel settings card
+        .child({
+            let tunnel_running = app
+                .local_environment
+                .as_ref()
+                .map(|e| e.tunnel_running)
+                .unwrap_or(false);
+            let tunnel_enabled = app.settings.tunnel_enabled;
+            div()
+                .p(px(14.0))
+                .rounded(px(t.radius(16.0)))
+                .bg(t.muted)
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(13.5))
+                                .child(svg().path("icons/globe.svg").size(px(15.0)).text_color(t.text_muted))
+                                .child("Cloudflare Tunnel"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(if tunnel_running { t.success } else { t.text_muted })
+                                        .child(if tunnel_running { "執行中" } else { "未啟動" }),
+                                )
+                                .child(render_toggle_switch(
+                                    "tunnel-enabled-sw",
+                                    tunnel_enabled,
+                                    t,
+                                    cx.listener(|this, _, _, cx| {
+                                        let next = !this.settings.tunnel_enabled;
+                                        this.settings.tunnel_enabled = next;
+                                        let api = this.api.clone();
+                                        this.rt.spawn(async move {
+                                            let _ = api.patch_settings(&json!({ "tunnelEnabled": next }), None).await;
+                                        });
+                                        cx.notify();
+                                    }),
+                                )),
+                        ),
+                )
+                .child(
+                    div()
+                        .h(px(34.0))
+                        .px(px(12.0))
+                        .rounded(px(999.0))
+                        .bg(t.canvas)
+                        .flex()
+                        .items_center()
+                        .child(app.tunnel_hostname_input.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .h(px(34.0))
+                                .px(px(12.0))
+                                .rounded(px(999.0))
+                                .bg(t.canvas)
+                                .flex()
+                                .items_center()
+                                .child(app.tunnel_token_input.clone()),
+                        )
+                        .child(
+                            div()
+                                .id("tunnel-save-restart")
+                                .h(px(34.0))
+                                .px(px(14.0))
+                                .rounded(px(999.0))
+                                .bg(t.accent)
+                                .text_color(t.accent_foreground)
+                                .text_size(px(12.5))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.save_and_restart_tunnel(cx);
+                                }))
+                                .child("儲存並重啟 Tunnel"),
+                        ),
+                )
+        })
         .into_any_element()
 }
 

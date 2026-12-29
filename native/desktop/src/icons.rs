@@ -46,6 +46,7 @@ impl AssetSource for TavcodeAssets {
             "icons/file-text.svg" => Some(FILE_TEXT_SVG),
             "icons/context-ring.svg" => Some(CONTEXT_RING_SVG),
             "icons/square-menu.svg" => Some(SQUARE_MENU_SVG),
+            "icons/send-scallop.svg" => Some(SEND_SCALLOP_SVG),
             "icons/mic.svg" => Some(MIC_SVG),
             "icons/plus.svg" => Some(PLUS_SVG),
             "icons/globe.svg" => Some(GLOBE_SVG),
@@ -115,9 +116,11 @@ pub fn composer_mascot_image(dark: bool) -> std::sync::Arc<gpui::Image> {
 
 const TAVCODE_LOGO_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><defs><linearGradient id="ink" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#2A2627"/><stop offset="1" stop-color="#171415"/></linearGradient></defs><rect width="512" height="512" rx="116" fill="url(#ink)"/><rect x="3" y="3" width="506" height="506" rx="113" fill="none" stroke="#F6F4F1" stroke-opacity=".12" stroke-width="6"/><path d="M104 96H280a8 8 0 0 1 8 8V408a8 8 0 0 1-8 8H232a8 8 0 0 1-8-8V160H104a8 8 0 0 1-8-8V104a8 8 0 0 1 8-8Z" fill="#F6F4F1"/><rect x="320" y="96" width="96" height="64" rx="8" fill="#F15252"/></svg>"##;
 
-const MASCOT_LIGHT_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 38"><defs><linearGradient id="mgrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ECE6FA"/><stop offset="65%" stop-color="#DDD4F4"/><stop offset="100%" stop-color="#C8BAE8"/></linearGradient></defs><path d="M6 36 C6 15, 16 4, 32 4 C48 4, 58 15, 58 36 Z" fill="url(#mgrad)" stroke="#C4B6E2" stroke-width="1.5"/><circle cx="24" cy="23" r="2.4" fill="#2A2438"/><circle cx="40" cy="23" r="2.4" fill="#2A2438"/></svg>"##;
+const MASCOT_LIGHT_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 68 34"><defs><linearGradient id="mgrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#F2ECFE"/><stop offset="60%" stop-color="#DDD4F4"/><stop offset="100%" stop-color="#C7B8EA"/></linearGradient></defs><path d="M5 33 C5 13, 17 3, 34 3 C51 3, 63 13, 63 33 Z" fill="url(#mgrad)" stroke="#C2B3E2" stroke-width="1.4"/><circle cx="25" cy="21" r="2.3" fill="#2A2438"/><circle cx="43" cy="21" r="2.3" fill="#2A2438"/></svg>"##;
 
-const MASCOT_DARK_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 38"><defs><linearGradient id="mgradD" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#4A3F66"/><stop offset="65%" stop-color="#3C3256"/><stop offset="100%" stop-color="#2E2642"/></linearGradient></defs><path d="M6 36 C6 15, 16 4, 32 4 C48 4, 58 15, 58 36 Z" fill="url(#mgradD)" stroke="#5E5180" stroke-width="1.5"/><circle cx="24" cy="23" r="2.4" fill="#E9DFFF"/><circle cx="40" cy="23" r="2.4" fill="#E9DFFF"/></svg>"##;
+const MASCOT_DARK_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 68 34"><defs><linearGradient id="mgradD" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#4E426B"/><stop offset="60%" stop-color="#3C3256"/><stop offset="100%" stop-color="#2E2642"/></linearGradient></defs><path d="M5 33 C5 13, 17 3, 34 3 C51 3, 63 13, 63 33 Z" fill="url(#mgradD)" stroke="#5E5180" stroke-width="1.4"/><circle cx="25" cy="21" r="2.3" fill="#E9DFFF"/><circle cx="43" cy="21" r="2.3" fill="#E9DFFF"/></svg>"##;
+
+const SEND_SCALLOP_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="currentColor"><path d="M20 1.5 C23.2 1.5 25.1 3.4 27.6 4.4 C30.1 5.4 32.8 5.2 34.7 7.1 C36.6 9.0 36.4 11.7 37.4 14.2 C38.4 16.7 39.5 17.8 39.5 20 C39.5 22.2 38.4 23.3 37.4 25.8 C36.4 28.3 36.6 31.0 34.7 32.9 C32.8 34.8 30.1 34.6 27.6 35.6 C25.1 36.6 23.2 38.5 20 38.5 C16.8 38.5 14.9 36.6 12.4 35.6 C9.9 34.6 7.2 34.8 5.3 32.9 C3.4 31.0 3.6 28.3 2.6 25.8 C1.6 23.3 0.5 22.2 0.5 20 C0.5 17.8 1.6 16.7 2.6 14.2 C3.6 11.7 3.4 9.0 5.3 7.1 C7.2 5.2 9.9 5.4 12.4 4.4 C14.9 3.4 16.8 1.5 20 1.5 Z"/></svg>"#;
 
 const SQUARE_MENU_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="3"/><path d="M7 8h10"/><path d="M7 12h10"/><path d="M7 16h10"/></svg>"#;
 

@@ -18,6 +18,7 @@ pub fn render_sidebar(
 ) -> impl IntoElement {
     let t = app.theme.clone();
     let threads = app.filtered_threads();
+    let search_matches = app.search_matches.clone();
     let thread_count = threads.len();
     let active_id = app.active_thread_id.clone();
     let dark = app.dark_mode;
@@ -292,6 +293,10 @@ pub fn render_sidebar(
                                     let driver_svg = driver_icon_path(thr.provider_driver);
                                     let sub_count = thr.total_subagents;
                                     let is_running = thr.status == ThreadStatus::Running;
+                                    let snippet = search_matches
+                                        .get(&thr.id)
+                                        .map(|m| m.snippet.clone())
+                                        .filter(|s| !s.trim().is_empty());
 
                                     div()
                                         .id(SharedString::from(format!("thr-row-{ix}")))
@@ -376,7 +381,17 @@ pub fn render_sidebar(
                                                         .truncate()
                                                         .child(SharedString::from(thr.title.clone())),
                                                 )
-                                                // Bottom row: Device + subagent count + provider mark
+                                                // Bottom row: Search snippet (if full-text matched) OR Device + subagent count + provider mark
+                                                .when_some(snippet, |el, snip| {
+                                                    el.child(
+                                                        div()
+                                                            .h(px(16.0))
+                                                            .text_size(px(11.0))
+                                                            .text_color(t.accent)
+                                                            .truncate()
+                                                            .child(SharedString::from(snip)),
+                                                    )
+                                                })
                                                 .child(
                                                     div()
                                                         .h(px(18.0))

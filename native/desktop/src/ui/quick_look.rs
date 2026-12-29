@@ -355,25 +355,36 @@ pub fn render_quick_look(
                                     .flex_col()
                                     .items_center()
                                     .gap(px(12.0))
-                                    .when_some(gpui_image, |el, arc_img| {
-                                        el.child(
-                                            div()
-                                                .w_full()
-                                                .h(px(410.0))
-                                                .rounded(px(t.radius(14.0)))
-                                                .bg(t.muted)
-                                                .p(px(10.0))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .overflow_hidden()
-                                                .child(
-                                                    img(arc_img)
-                                                        .max_w_full()
-                                                        .max_h_full()
-                                                        .object_fit(ObjectFit::Contain),
-                                                ),
-                                        )
+                                    .child(if let Some(arc_img) = gpui_image {
+                                        div()
+                                            .w_full()
+                                            .h(px(410.0))
+                                            .rounded(px(t.radius(14.0)))
+                                            .bg(t.muted)
+                                            .p(px(10.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .overflow_hidden()
+                                            .child(
+                                                img(arc_img)
+                                                    .max_w_full()
+                                                    .max_h_full()
+                                                    .object_fit(ObjectFit::Contain),
+                                            )
+                                            .into_any_element()
+                                    } else {
+                                        div()
+                                            .w_full()
+                                            .py(px(48.0))
+                                            .rounded(px(t.radius(14.0)))
+                                            .bg(t.muted)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_color(t.error)
+                                            .child("無法解碼圖片內容（檔案可能損毀或格式不支援）")
+                                            .into_any_element()
                                     })
                                     .child(
                                         div()

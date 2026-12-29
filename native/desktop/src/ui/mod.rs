@@ -167,9 +167,16 @@ pub enum UiSignal {
         body: QuickLookBody,
     },
     ThreadCreated(Box<Thread>),
+    ThreadUpdated(Box<Thread>),
     MessageSent {
         sent_text: String,
+        sent_attachment_ids: Vec<u64>,
     },
+    SearchResultsLoaded {
+        seq: u64,
+        matches: HashMap<String, ThreadSearchMatch>,
+    },
+    MaintenanceStatsLoaded(MaintenanceStats),
     InstanceUpdated(Box<ProviderInstance>),
     UsageRefreshed(Vec<ProviderUsageSnapshot>),
     AttachmentsUploaded(Vec<AttachmentInput>),
@@ -249,6 +256,8 @@ pub struct TavcodeApp {
 
     // Filter state
     pub filter_query: String,
+    pub search_seq: u64,
+    pub search_matches: HashMap<String, ThreadSearchMatch>,
     pub filter_status: String,
     pub filter_include_subagents: bool,
     pub filter_show_settled: bool,
@@ -279,7 +288,11 @@ pub struct TavcodeApp {
     pub selected_model: String,
     pub selected_thinking: ThinkingLevel,
     pub selected_runtime_mode: RuntimeMode,
-    pub pending_attachments: Vec<AttachmentInput>,
+    /// `"steer"` (即時引導) or `"queue"` (排隊) when sending while a thread is running.
+    pub send_mode: String,
+    pub next_attachment_id: u64,
+    pub pending_attachments: Vec<(u64, AttachmentInput)>,
+    pub maintenance_stats: Option<MaintenanceStats>,
     pub active_pair_bundle: Option<PairingBundle>,
     pub voice_state: VoiceState,
     pub voice_recorder: Option<NativeVoiceRecorder>,
@@ -290,6 +303,9 @@ pub struct TavcodeApp {
     pub daemon_error: Option<String>,
     pub toasts: Vec<ToastMessage>,
     pub boot_started_at: Instant,
+    pub t_rt_ms: f64,
+    pub t_win_open_ms: f64,
+    pub t_bootstrap_ms: Option<f64>,
     pub first_interactive_ms: Option<f64>,
     pub bench_frame_scheduled: bool,
 
@@ -305,6 +321,8 @@ pub struct TavcodeApp {
     pub prov_default_model_input: Entity<TextInput>,
     pub runtime_custom_bin_input: Entity<TextInput>,
     pub theme_json_input: Entity<TextInput>,
+    pub tunnel_hostname_input: Entity<TextInput>,
+    pub tunnel_token_input: Entity<TextInput>,
     pub sidebar_scroll: UniformListScrollHandle,
     pub ql_scroll: ScrollHandle,
 }
@@ -321,10 +339,13 @@ impl TavcodeApp {
         cx: &mut Context<Self>,
         rt: Arc<tokio::runtime::Runtime>,
         daemon_cfg: DaemonConfig,
+        api: ApiClient,
         tray: Option<TrayController>,
         boot_started_at: Instant,
+        t_rt_ms: f64,
+        mut prefetched_bootstrap: Option<tokio::sync::oneshot::Receiver<Result<BootstrapSnapshot, String>>>,
     ) -> Self {
-        let api = ApiClient::new(daemon_cfg.base_url.clone(), daemon_cfg.auth_token.clone());
+        let t_win_open_ms = boot_started_at.elapsed().as_secs_f64() * 1000.0;
         let (ui_tx, mut ui_rx) = mpsc::unbounded_channel::<UiSignal>();
 
         let search_input = cx.new(|cx| TextInput::new(cx, "搜尋標題或內容", false));
@@ -339,6 +360,8 @@ impl TavcodeApp {
         let prov_default_model_input = cx.new(|cx| TextInput::new(cx, "預設模型 ID", false));
         let runtime_custom_bin_input = cx.new(|cx| TextInput::new(cx, "留空使用內建路徑，或輸入自訂執行檔路徑", false));
         let theme_json_input = cx.new(|cx| TextInput::new(cx, "貼上 T3 Theme JSON v1…", false));
+        let tunnel_hostname_input = cx.new(|cx| TextInput::new(cx, "例如 tavcode.example.com", false));
+        let tunnel_token_input = cx.new(|cx| TextInput::new(cx, "輸入新的 Cloudflare Tunnel Token（留空不變更）", false));
 
         cx.subscribe(&composer_input, |_this, _, ev: &TextInputEvent, cx| {
             if let TextInputEvent::Changed(_) = ev {
@@ -350,6 +373,7 @@ impl TavcodeApp {
         cx.subscribe(&search_input, |this, _, ev: &TextInputEvent, cx| {
             if let TextInputEvent::Changed(q) = ev {
                 this.filter_query = q.clone();
+                this.trigger_full_text_search(q.clone());
                 cx.notify();
             }
         })
@@ -365,10 +389,7 @@ impl TavcodeApp {
         })
         .detach();
 
-        // Spawn daemon connection & bootstrap on Tokio
-        let boot_api = api.clone();
-        let boot_cfg = daemon_cfg.clone();
-        let boot_tx = ui_tx.clone();
+        // Spawn daemon WebSocket on Tokio
         let rt_handle = rt.handle().clone();
         let (ws_tx, mut ws_rx) =
             spawn_daemon_socket(&rt_handle, daemon_cfg.base_url.clone(), daemon_cfg.auth_token.clone());
@@ -383,32 +404,66 @@ impl TavcodeApp {
             }
         });
 
-        // Ensure daemon started and fetch initial bootstrap snapshot
-        rt.spawn(async move {
-            let res = ensure_daemon_started(&boot_api, &boot_cfg, Duration::from_secs(12)).await;
-            if let Some(pid) = res.pid {
-                write_pid_file(&desktop_data_dir(), pid);
-            }
-            if res.started || res.already_running {
-                match boot_api.bootstrap(None).await {
-                    Ok(snap) => {
-                        let _ = boot_tx.send(UiSignal::BootstrapLoaded(Box::new(snap)));
-                    }
-                    Err(e) => {
-                        let _ = boot_tx.send(UiSignal::BootstrapError(e.to_string()));
-                    }
+        // Consume prefetched bootstrap if already ready (zero extra frame delay!), else forward async
+        let mut ready_bootstrap: Option<Result<BootstrapSnapshot, String>> = None;
+        if let Some(mut rx) = prefetched_bootstrap.take() {
+            match rx.try_recv() {
+                Ok(res) => {
+                    ready_bootstrap = Some(res);
                 }
-            } else {
-                let _ = boot_tx.send(UiSignal::BootstrapError(
-                    res.error.unwrap_or_else(|| "無法連上背景服務".to_string()),
-                ));
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
+                    let boot_tx = ui_tx.clone();
+                    rt.spawn(async move {
+                        if let Ok(res) = rx.await {
+                            match res {
+                                Ok(snap) => {
+                                    let _ = boot_tx.send(UiSignal::BootstrapLoaded(Box::new(snap)));
+                                }
+                                Err(e) => {
+                                    let _ = boot_tx.send(UiSignal::BootstrapError(e));
+                                }
+                            }
+                        }
+                    });
+                }
+                Err(_) => {}
             }
-        });
+        } else {
+            let boot_api = api.clone();
+            let boot_cfg = daemon_cfg.clone();
+            let boot_tx = ui_tx.clone();
+            rt.spawn(async move {
+                let res = ensure_daemon_started(&boot_api, &boot_cfg, Duration::from_secs(12)).await;
+                if let Some(pid) = res.pid {
+                    write_pid_file(&desktop_data_dir(), pid);
+                }
+                if res.started || res.already_running {
+                    match boot_api.bootstrap(None).await {
+                        Ok(snap) => {
+                            let _ = boot_tx.send(UiSignal::BootstrapLoaded(Box::new(snap)));
+                        }
+                        Err(e) => {
+                            let _ = boot_tx.send(UiSignal::BootstrapError(e.to_string()));
+                        }
+                    }
+                } else {
+                    let _ = boot_tx.send(UiSignal::BootstrapError(
+                        res.error.unwrap_or_else(|| "無法連上背景服務".to_string()),
+                    ));
+                }
+            });
+        }
 
-        // Pump UI signals & tray events cleanly on GPUI foreground loop
+        // Pump UI signals & tray events cleanly on GPUI foreground loop (2ms ramp during first 400ms for low-latency boot)
+        let loop_boot = boot_started_at;
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_millis(16)).await;
+                let delay = if loop_boot.elapsed() < Duration::from_millis(400) {
+                    Duration::from_millis(2)
+                } else {
+                    Duration::from_millis(16)
+                };
+                cx.background_executor().timer(delay).await;
                 let mut batch = Vec::new();
                 while let Ok(sig) = ui_rx.try_recv() {
                     batch.push(sig);
@@ -492,6 +547,8 @@ impl TavcodeApp {
             quick_look: None,
             next_quick_look_req_id: 1,
             filter_query: String::new(),
+            search_seq: 0,
+            search_matches: HashMap::new(),
             filter_status: "all".to_string(),
             filter_include_subagents: false,
             filter_show_settled: false,
@@ -523,7 +580,10 @@ impl TavcodeApp {
             selected_model: "claude-sonnet-4-5".to_string(),
             selected_thinking: ThinkingLevel::Medium,
             selected_runtime_mode: RuntimeMode::AutoAcceptEdits,
+            send_mode: "steer".to_string(),
+            next_attachment_id: 1,
             pending_attachments: Vec::new(),
+            maintenance_stats: None,
             active_pair_bundle: None,
             voice_state: VoiceState::Idle,
             voice_recorder: None,
@@ -532,6 +592,9 @@ impl TavcodeApp {
             daemon_error: None,
             toasts: Vec::new(),
             boot_started_at,
+            t_rt_ms,
+            t_win_open_ms,
+            t_bootstrap_ms: None,
             first_interactive_ms: None,
             bench_frame_scheduled: false,
             search_input,
@@ -545,6 +608,8 @@ impl TavcodeApp {
             prov_default_model_input,
             runtime_custom_bin_input,
             theme_json_input,
+            tunnel_hostname_input,
+            tunnel_token_input,
             sidebar_scroll: UniformListScrollHandle::new(),
             ql_scroll: ScrollHandle::new(),
         };
@@ -566,7 +631,14 @@ impl TavcodeApp {
             true
         });
 
+        let mut app = app;
         app.sync_input_colors(cx);
+        if let Some(res) = ready_bootstrap {
+            match res {
+                Ok(snap) => app.handle_signal(UiSignal::BootstrapLoaded(Box::new(snap)), cx),
+                Err(e) => app.handle_signal(UiSignal::BootstrapError(e), cx),
+            }
+        }
         app
     }
 
@@ -587,6 +659,8 @@ impl TavcodeApp {
         self.prov_default_model_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         self.runtime_custom_bin_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         self.theme_json_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
+        self.tunnel_hostname_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
+        self.tunnel_token_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
     }
 
     pub fn apply_theme(&mut self, theme_id: &str, dark: bool, cx: &mut Context<Self>) {
@@ -859,6 +933,10 @@ impl TavcodeApp {
     fn handle_signal(&mut self, signal: UiSignal, cx: &mut Context<Self>) {
         match signal {
             UiSignal::BootstrapLoaded(snap) => {
+                if self.t_bootstrap_ms.is_none() {
+                    self.t_bootstrap_ms =
+                        Some(self.boot_started_at.elapsed().as_secs_f64() * 1000.0);
+                }
                 self.daemon_error = None;
                 self.primary_environment = Some(snap.environment.clone());
                 // Only treat the connected daemon's environment as truly local when BOTH:
@@ -881,6 +959,9 @@ impl TavcodeApp {
                 // `environmentId` before attaching tokens, and load remote peer threads/usage/processes.
                 self.sync_peer_connections();
                 self.fetch_custom_themes();
+                let tunnel_host = self.settings.tunnel_hostname.clone();
+                self.tunnel_hostname_input
+                    .update(cx, |i, cx| i.set_text(tunnel_host, cx));
 
                 let want_dark = self.settings.appearance == "dark";
                 let theme_id = self.settings.active_theme_id.clone();
@@ -1030,12 +1111,30 @@ impl TavcodeApp {
                 self.upsert_thread(*t);
                 self.select_thread(id, cx);
             }
-            UiSignal::MessageSent { sent_text } => {
+            UiSignal::ThreadUpdated(t) => {
+                self.upsert_thread(*t);
+            }
+            UiSignal::MessageSent {
+                sent_text,
+                sent_attachment_ids,
+            } => {
                 // Only clear composer if user has not already started typing a new draft
                 if self.composer_input.read(cx).text().trim() == sent_text.trim() {
                     self.composer_input.update(cx, |inp, cx| inp.clear(cx));
                 }
-                self.pending_attachments.clear();
+                // Only remove the exact attachments included in this send (preserve newly added ones!)
+                if !sent_attachment_ids.is_empty() {
+                    self.pending_attachments
+                        .retain(|(id, _)| !sent_attachment_ids.contains(id));
+                }
+            }
+            UiSignal::SearchResultsLoaded { seq, matches } => {
+                if seq == self.search_seq {
+                    self.search_matches = matches;
+                }
+            }
+            UiSignal::MaintenanceStatsLoaded(stats) => {
+                self.maintenance_stats = Some(stats);
             }
             UiSignal::InstanceUpdated(inst) => {
                 if let Some(slot) = self.instances.iter_mut().find(|i| i.id == inst.id) {
@@ -1051,7 +1150,11 @@ impl TavcodeApp {
             }
             UiSignal::AttachmentsUploaded(files) => {
                 let count = files.len();
-                self.pending_attachments.extend(files);
+                for f in files {
+                    let id = self.next_attachment_id;
+                    self.next_attachment_id = self.next_attachment_id.wrapping_add(1);
+                    self.pending_attachments.push((id, f));
+                }
                 self.toast(format!("已附加 {count} 個檔案"), false);
             }
             UiSignal::PairCodeGenerated(bundle) => {
@@ -1407,7 +1510,8 @@ impl TavcodeApp {
                         .to_lowercase()
                         .contains(&q);
                     let in_id = t.id.to_lowercase().contains(&q);
-                    if !in_title && !in_proj && !in_id {
+                    let in_content = self.search_matches.contains_key(&t.id);
+                    if !in_title && !in_proj && !in_id && !in_content {
                         return false;
                     }
                 }
@@ -1498,12 +1602,237 @@ impl TavcodeApp {
         });
     }
 
+    pub fn trigger_full_text_search(&mut self, query: String) {
+        self.search_seq = self.search_seq.wrapping_add(1);
+        let seq = self.search_seq;
+        let q = query.trim().to_string();
+        if q.is_empty() {
+            self.search_matches.clear();
+            return;
+        }
+        let api = self.api.clone();
+        let tx = self.ui_tx.clone();
+        let peer_urls: Vec<String> = self
+            .peers
+            .iter()
+            .filter(|p| !p.is_local && p.status == "online")
+            .filter_map(|p| p.active_url.clone())
+            .collect();
+        self.rt.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(180)).await;
+            let mut merged = HashMap::new();
+            if let Ok(hits) = api.search_threads(&q, None).await {
+                for h in hits {
+                    merged.insert(h.thread_id.clone(), h);
+                }
+            }
+            for url in peer_urls {
+                if let Ok(hits) = api.search_threads(&q, Some(&url)).await {
+                    for h in hits {
+                        merged.insert(h.thread_id.clone(), h);
+                    }
+                }
+            }
+            let _ = tx.send(UiSignal::SearchResultsLoaded {
+                seq,
+                matches: merged,
+            });
+        });
+    }
+
+    pub fn refresh_maintenance_stats(&self) {
+        let api = self.api.clone();
+        let tx = self.ui_tx.clone();
+        self.rt.spawn(async move {
+            if let Ok(stats) = api.get_maintenance_stats(None).await {
+                let _ = tx.send(UiSignal::MaintenanceStatsLoaded(stats));
+            }
+        });
+    }
+
+    pub fn run_maintenance_cleanup_now(&self, close_idle_agents: bool, clean_temp_uploads: bool) {
+        let api = self.api.clone();
+        let tx = self.ui_tx.clone();
+        self.rt.spawn(async move {
+            match api
+                .run_maintenance_cleanup(close_idle_agents, clean_temp_uploads, None)
+                .await
+            {
+                Ok(res) => {
+                    let _ = tx.send(UiSignal::Toast {
+                        text: format!(
+                            "已清理：關閉 {} 個閒置代理、移除 {} 個暫存檔",
+                            res.closed_idle_agents, res.removed_temp_files
+                        ),
+                        is_error: false,
+                    });
+                    if let Ok(stats) = api.get_maintenance_stats(None).await {
+                        let _ = tx.send(UiSignal::MaintenanceStatsLoaded(stats));
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(UiSignal::Toast {
+                        text: format!("清理失敗：{e}"),
+                        is_error: true,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn save_and_restart_tunnel(&mut self, cx: &mut Context<Self>) {
+        let hostname = self.tunnel_hostname_input.read(cx).text().trim().to_string();
+        let token = self.tunnel_token_input.read(cx).text().trim().to_string();
+        let mut patch = json!({
+            "tunnelEnabled": true,
+            "tunnelHostname": hostname,
+        });
+        if !token.is_empty() {
+            patch["tunnelToken"] = json!(token);
+        }
+        self.settings.tunnel_enabled = true;
+        self.settings.tunnel_hostname = hostname;
+        self.tunnel_token_input.update(cx, |i, cx| i.clear(cx));
+
+        let api = self.api.clone();
+        let tx = self.ui_tx.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = api.patch_settings(&patch, None).await {
+                let _ = tx.send(UiSignal::Toast {
+                    text: format!("儲存 Tunnel 設定失敗：{e}"),
+                    is_error: true,
+                });
+                return;
+            }
+            match api.restart_tunnel().await {
+                Ok(r) => {
+                    let _ = tx.send(UiSignal::Toast {
+                        text: if r.running.unwrap_or(r.ok) {
+                            "已儲存並重啟 Cloudflare Tunnel".to_string()
+                        } else {
+                            "已儲存 Tunnel 設定".to_string()
+                        },
+                        is_error: false,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(UiSignal::Toast {
+                        text: format!("啟動 Tunnel 失敗：{e}"),
+                        is_error: true,
+                    });
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    pub fn trigger_auto_resume_now_active(&self) {
+        let Some(thread) = self.active_thread().cloned() else {
+            return;
+        };
+        let api = self.api.clone();
+        let tx = self.ui_tx.clone();
+        let base = match self.base_url_for_env(&thread.environment_id) {
+            Ok(b) => b,
+            Err(err) => {
+                let _ = tx.send(UiSignal::Toast { text: err, is_error: true });
+                return;
+            }
+        };
+        self.rt.spawn(async move {
+            match api.trigger_auto_resume_now(&thread.id, base.as_deref()).await {
+                Ok(updated) => {
+                    let _ = tx.send(UiSignal::ThreadUpdated(Box::new(updated)));
+                    let _ = tx.send(UiSignal::Toast {
+                        text: "已立即送出自動續跑佇列".to_string(),
+                        is_error: false,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(UiSignal::Toast {
+                        text: format!("立即送出失敗：{e}"),
+                        is_error: true,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn cancel_auto_resume_active(&self) {
+        let Some(thread) = self.active_thread().cloned() else {
+            return;
+        };
+        let api = self.api.clone();
+        let tx = self.ui_tx.clone();
+        let base = match self.base_url_for_env(&thread.environment_id) {
+            Ok(b) => b,
+            Err(err) => {
+                let _ = tx.send(UiSignal::Toast { text: err, is_error: true });
+                return;
+            }
+        };
+        self.rt.spawn(async move {
+            match api.cancel_auto_resume(&thread.id, base.as_deref()).await {
+                Ok(updated) => {
+                    let _ = tx.send(UiSignal::ThreadUpdated(Box::new(updated)));
+                    let _ = tx.send(UiSignal::Toast {
+                        text: "已取消自動續跑排程".to_string(),
+                        is_error: false,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(UiSignal::Toast {
+                        text: format!("取消排程失敗：{e}"),
+                        is_error: true,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn remove_auto_resume_item_active(&self, item_id: String) {
+        let Some(thread) = self.active_thread().cloned() else {
+            return;
+        };
+        let api = self.api.clone();
+        let tx = self.ui_tx.clone();
+        let base = match self.base_url_for_env(&thread.environment_id) {
+            Ok(b) => b,
+            Err(err) => {
+                let _ = tx.send(UiSignal::Toast { text: err, is_error: true });
+                return;
+            }
+        };
+        self.rt.spawn(async move {
+            match api
+                .remove_auto_resume_item(&thread.id, &item_id, base.as_deref())
+                .await
+            {
+                Ok(updated) => {
+                    let _ = tx.send(UiSignal::ThreadUpdated(Box::new(updated)));
+                }
+                Err(e) => {
+                    let _ = tx.send(UiSignal::Toast {
+                        text: format!("移除排程項目失敗：{e}"),
+                        is_error: true,
+                    });
+                }
+            }
+        });
+    }
+
     pub fn send_composer_message(&mut self, content: String, cx: &mut Context<Self>) {
         // Preserve draft and attachments until validation & network send actually succeed.
-        let attachments = if self.pending_attachments.is_empty() {
-            None
+        let (sent_attachment_ids, attachments) = if self.pending_attachments.is_empty() {
+            (Vec::new(), None)
         } else {
-            Some(self.pending_attachments.clone())
+            let ids: Vec<u64> = self.pending_attachments.iter().map(|(id, _)| *id).collect();
+            let list: Vec<AttachmentInput> = self
+                .pending_attachments
+                .iter()
+                .map(|(_, att)| att.clone())
+                .collect();
+            (ids, Some(list))
         };
         let api = self.api.clone();
         let ui_tx = self.ui_tx.clone();
@@ -1518,6 +1847,15 @@ impl TavcodeApp {
                 }
             };
             let sent_text = content.clone();
+            let is_running = matches!(
+                thread.status,
+                ThreadStatus::Running | ThreadStatus::NeedsApproval | ThreadStatus::WaitingSubagent
+            );
+            let mode = if is_running {
+                Some(self.send_mode.clone())
+            } else {
+                None
+            };
             let input = SendMessageInput {
                 content,
                 expected_selection: Some(ExpectedSelection {
@@ -1531,13 +1869,16 @@ impl TavcodeApp {
                 thinking_level: Some(self.selected_thinking),
                 runtime_mode: Some(self.selected_runtime_mode),
                 provider_instance_id: self.selected_provider_instance_id.clone(),
-                mode: None,
+                mode,
             };
             let tid = thread.id.clone();
             self.rt.spawn(async move {
                 match api.send_message(&tid, &input, base.as_deref()).await {
                     Ok(_) => {
-                        let _ = ui_tx.send(UiSignal::MessageSent { sent_text });
+                        let _ = ui_tx.send(UiSignal::MessageSent {
+                            sent_text,
+                            sent_attachment_ids,
+                        });
                     }
                     Err(e) => {
                         let _ = ui_tx.send(UiSignal::Toast {
@@ -1579,7 +1920,10 @@ impl TavcodeApp {
             self.rt.spawn(async move {
                 match api.create_thread(&input, None).await {
                     Ok(thread) => {
-                        let _ = ui_tx.send(UiSignal::MessageSent { sent_text });
+                        let _ = ui_tx.send(UiSignal::MessageSent {
+                            sent_text,
+                            sent_attachment_ids,
+                        });
                         let _ = ui_tx.send(UiSignal::ThreadCreated(Box::new(thread)));
                     }
                     Err(e) => {
@@ -2449,6 +2793,9 @@ impl Render for TavcodeApp {
         if !self.bench_frame_scheduled && !self.threads.is_empty() {
             self.bench_frame_scheduled = true;
             let boot = self.boot_started_at;
+            let t_rt = self.t_rt_ms;
+            let t_win = self.t_win_open_ms;
+            let t_boot = self.t_bootstrap_ms.unwrap_or(0.0);
             let n_threads = self.threads.len();
             let entity = cx.entity().clone();
             window.on_next_frame(move |_window, cx| {
@@ -2459,7 +2806,9 @@ impl Render for TavcodeApp {
                 if let Ok(path) = std::env::var("TAVCODE_BENCH_OUT") {
                     let _ = std::fs::write(
                         path,
-                        format!("{{\"interactive_ms\":{ms:.2},\"threads\":{n_threads}}}\n"),
+                        format!(
+                            "{{\"interactive_ms\":{ms:.2},\"t_rt_ms\":{t_rt:.2},\"t_win_open_ms\":{t_win:.2},\"t_bootstrap_ms\":{t_boot:.2},\"threads\":{n_threads}}}\n"
+                        ),
                     );
                 }
             });
@@ -2615,9 +2964,13 @@ pub fn decode_gpui_image(
         );
     }
 
-    let dimensions = image::load_from_memory(bytes)
-        .ok()
-        .map(|img| (img.width(), img.height()));
+    let dimensions = match image::load_from_memory(bytes) {
+        Ok(img) => Some((img.width(), img.height())),
+        Err(_) => {
+            // Corrupt or undecodable raster image: return None so Quick Look shows an explicit error
+            return (None, None);
+        }
+    };
 
     let gpui_fmt = match image::guess_format(bytes).ok() {
         Some(image::ImageFormat::Png) => Some(gpui::ImageFormat::Png),

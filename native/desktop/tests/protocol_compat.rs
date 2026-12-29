@@ -658,3 +658,86 @@ async fn native_update_checker_rejects_electron_assets_and_verifies_local_mock_f
     assert_eq!(std::fs::read(&tmp_file).unwrap(), b"MOCK_NATIVE_ZIP!");
     let _ = std::fs::remove_file(&tmp_file);
 }
+
+#[tokio::test]
+async fn search_auto_resume_maintenance_and_tunnel_api_roundtrip() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        for _ in 0..6 {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = vec![0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let first = req.lines().next().unwrap_or("");
+            let body = if first.starts_with("GET /api/threads/search?q=rateLimit") {
+                json!([{
+                    "threadId": "thr_1",
+                    "snippet": "Update src/rateLimit.ts",
+                    "matchCount": 2
+                }])
+                .to_string()
+            } else if first.starts_with("POST /api/threads/thr_1/auto-resume/now")
+                || first.starts_with("DELETE /api/threads/thr_1/auto-resume")
+            {
+                json!({
+                    "id": "thr_1",
+                    "environmentId": "env_local",
+                    "title": "Test",
+                    "providerInstanceId": "inst_1",
+                    "providerDriver": "claude"
+                })
+                .to_string()
+            } else if first.starts_with("GET /api/maintenance/stats") {
+                json!({
+                    "idleAgents": 2,
+                    "activeAgents": 1,
+                    "tempUploadFiles": 5,
+                    "tempUploadBytes": 4096,
+                    "worktreeCount": 3
+                })
+                .to_string()
+            } else if first.starts_with("POST /api/maintenance/cleanup") {
+                json!({
+                    "closedIdleAgents": 2,
+                    "removedTempFiles": 5,
+                    "freedBytes": 4096
+                })
+                .to_string()
+            } else if first.starts_with("POST /api/tunnel/restart") {
+                json!({ "ok": true, "running": true, "hostname": "dev.example.com" }).to_string()
+            } else {
+                "{}".to_string()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let api = ApiClient::new(format!("http://{addr}"), None);
+    let hits = api.search_threads("rateLimit", None).await.unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].thread_id, "thr_1");
+
+    let t1 = api.trigger_auto_resume_now("thr_1", None).await.unwrap();
+    assert_eq!(t1.id, "thr_1");
+    let t2 = api.cancel_auto_resume("thr_1", None).await.unwrap();
+    assert_eq!(t2.id, "thr_1");
+
+    let stats = api.get_maintenance_stats(None).await.unwrap();
+    assert_eq!(stats.idle_agents, 2);
+    assert_eq!(stats.temp_upload_files, 5);
+
+    let cleaned = api.run_maintenance_cleanup(true, true, None).await.unwrap();
+    assert_eq!(cleaned.closed_idle_agents, 2);
+
+    let tun = api.restart_tunnel().await.unwrap();
+    assert!(tun.ok);
+    assert_eq!(tun.running, Some(true));
+}

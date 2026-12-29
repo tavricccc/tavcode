@@ -25,19 +25,22 @@ fn main() {
         None => return,
     };
 
+    // Lean Tokio runtime (2 workers avoids spawning 16-32 OS threads at startup)
     let rt = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
             .enable_all()
             .build()
             .expect("Failed to start Tokio runtime"),
     );
+    let t_rt_ms = boot_started_at.elapsed().as_secs_f64() * 1000.0;
     let daemon_cfg = DaemonConfig::from_env();
+    let shared_api = ApiClient::new(daemon_cfg.base_url.clone(), daemon_cfg.auth_token.clone());
 
-    // If launched with --background, ensure native daemon is running and exit cleanly or stay in tray
+    // If launched with --background, ensure native daemon is running
     if start_in_background {
-        let api = ApiClient::new(daemon_cfg.base_url.clone(), daemon_cfg.auth_token.clone());
         let res = rt.block_on(ensure_daemon_started(
-            &api,
+            &shared_api,
             &daemon_cfg,
             Duration::from_secs(12),
         ));
@@ -45,6 +48,28 @@ fn main() {
             write_pid_file(&desktop_data_dir(), pid);
         }
     }
+
+    // Prefetch bootstrap in parallel with GPUI / D3D11 window initialization!
+    let (boot_tx, boot_rx) = tokio::sync::oneshot::channel();
+    {
+        let api_bg = shared_api.clone();
+        let cfg_bg = daemon_cfg.clone();
+        rt.spawn(async move {
+            let res = ensure_daemon_started(&api_bg, &cfg_bg, Duration::from_secs(12)).await;
+            if let Some(pid) = res.pid {
+                write_pid_file(&desktop_data_dir(), pid);
+            }
+            let out = if res.started || res.already_running {
+                api_bg.bootstrap(None).await.map_err(|e| e.to_string())
+            } else {
+                Err(res
+                    .error
+                    .unwrap_or_else(|| "無法連上背景服務".to_string()))
+            };
+            let _ = boot_tx.send(out);
+        });
+    }
+    let mut boot_rx_slot = Some(boot_rx);
 
     let data_dir = desktop_data_dir();
     let win_state = load_window_state(&data_dir);
@@ -80,7 +105,9 @@ fn main() {
 
             let rt_clone = rt.clone();
             let cfg_clone = daemon_cfg.clone();
+            let api_clone = shared_api.clone();
             let tray_owned = tray_slot.take().flatten();
+            let boot_rx_owned = boot_rx_slot.take();
             let auto_exit_ms = std::env::var("TAVCODE_AUTO_EXIT_MS")
                 .ok()
                 .and_then(|v| v.parse::<u64>().ok());
@@ -108,7 +135,17 @@ fn main() {
                         .detach();
                     }
                     cx.new(|cx| {
-                        TavcodeApp::new(window, cx, rt_clone, cfg_clone, tray_owned, boot_started_at)
+                        TavcodeApp::new(
+                            window,
+                            cx,
+                            rt_clone,
+                            cfg_clone,
+                            api_clone,
+                            tray_owned,
+                            boot_started_at,
+                            t_rt_ms,
+                            boot_rx_owned,
+                        )
                     })
                 },
             )
