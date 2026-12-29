@@ -756,8 +756,9 @@ export const Composer: React.FC<ComposerProps> = ({
       t.cwd === newThreadCwd && t.environmentId === (draftEnvironment || localEnvironment?.id) &&
       t.providerInstanceId === providerInstanceId && !t.worktreePath &&
       eventsByThread[t.id]?.some(e => e.kind === "status_change" && e.payload.status === "commands")
-    )?.id : draftId;
-    return slashCommands(source ? eventsByThread[source] ?? [] : [], providerInstanceId, draftId !== "new");
+    ) : threads.find(t => t.id === draftId);
+    return slashCommands(eventsByThread[source?.id ?? draftId] ?? [], providerInstanceId, draftId !== "new",
+      !!source?.acpSessionId && source.providerInstanceId === providerInstanceId);
   }, [hasCommand, draftId, threads, newThreadCwd, draftEnvironment,
     localEnvironment?.id, providerInstanceId, eventsByThread]);
   const matches = query === null ? [] : matchCommands(commands, query);

@@ -909,6 +909,8 @@ pub struct UploadTempResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryPageResponse {
+    #[serde(default)]
+    pub commands: Option<ThreadEvent>,
     pub events: Vec<ThreadEvent>,
     #[serde(default)]
     pub turns: Vec<ThreadEvent>,

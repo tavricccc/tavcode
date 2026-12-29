@@ -6,11 +6,13 @@
 
 use crate::protocol::{DriverKind, ProviderInstance, ProviderModelInfo, RuntimeMode, ThinkingLevel, Thread, ThreadStatus};
 use crate::text_input::MenuKey;
+use crate::protocol::ThreadEvent;
+use serde_json::Value;
 use crate::theme::ThemeTokens;
 use crate::ui::parts::{TooltipExt, alpha, icon, icon_button, loader, mix, popup, popup_row};
 use crate::ui::{ActiveModal, SettingsSection, SurfaceTab, TavcodeApp, composer_key};
 use gpui::{
-    Animation, AnimationExt, AnyElement, Context, ExternalPaths, FontWeight, PathBuilder, Rgba,
+    Animation, AnimationExt, AnyElement, Context, ExternalPaths, Focusable, FontWeight, PathBuilder, Rgba,
     SharedString, Transformation, canvas, deferred, div, percentage, point, prelude::*, px, rgb,
 };
 use std::time::Duration;
@@ -24,9 +26,77 @@ const SLASH_COMMANDS: &[(&str, &str, bool)] = &[
     ("files", "瀏覽檔案", true),
 ];
 
+#[derive(Clone, Debug)]
+struct SlashCommand {
+    name: String,
+    description: String,
+    local: bool,
+}
+
+fn announcement<'a>(events: &'a [ThreadEvent], thread: &Thread) -> Option<&'a [Value]> {
+    let event = events.iter().rev().find(|e| {
+        e.kind == "status_change" && e.payload.get("status").and_then(Value::as_str) == Some("commands")
+    })?;
+    match event.payload.get("providerInstanceId") {
+        Some(id) if id != &thread.provider_instance_id => return None,
+        // Older native daemons omitted the account. Switching accounts clears the session.
+        None if thread.acp_session_id.is_none() => return None,
+        _ => {}
+    }
+    Some(event.payload.get("commands")?.as_array()?)
+}
+
+fn command_source<'a>(app: &'a TavcodeApp, target: Option<&Thread>) -> &'a [Value] {
+    let menu = |thr: &Thread| announcement(app.events_by_thread.get(&thr.id)?, thr);
+    if let Some(thr) = target {
+        return menu(thr).unwrap_or_default();
+    }
+    let env = app.draft_env_id.as_ref().or_else(|| app.primary_environment.as_ref().map(|e| &e.id));
+    let provider = app.selected_provider_instance_id.as_ref().or_else(|| app.instances.first().map(|i| &i.id));
+    app.threads.iter()
+        .filter(|thr| thr.cwd == app.new_thread_cwd && thr.worktree_path.is_none()
+            && Some(&thr.environment_id) == env && Some(&thr.provider_instance_id) == provider)
+        .filter_map(|thr| menu(thr).map(|items| (&thr.updated_at, items)))
+        .max_by_key(|(time, _)| *time)
+        .map(|(_, items)| items)
+        .unwrap_or_default()
+}
+
+fn matching_commands(source: &[Value], in_thread: bool, query: &str) -> Vec<SlashCommand> {
+    let query = query.to_lowercase();
+    let mut seen = std::collections::HashSet::new();
+    let mut names = Vec::new();
+    let mut descriptions = Vec::new();
+    let mut add = |name: &str, description: String, local: bool| {
+        let key = name.to_lowercase();
+        if !seen.insert(key.clone()) { return; }
+        let cmd = SlashCommand { name: name.to_owned(), description, local };
+        if key == query {
+            names.insert(0, cmd);
+        } else if key.starts_with(&query) {
+            names.push(cmd);
+        } else if cmd.description.to_lowercase().contains(&query) {
+            descriptions.push(cmd);
+        }
+    };
+    for item in source {
+        let Some(name) = item["name"].as_str() else { continue };
+        if name.is_empty() || name.contains('/') || name.contains(char::is_whitespace) { continue; }
+        let desc = [item["description"].as_str(), item["input"]["hint"].as_str()]
+            .into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+        add(name, desc, false);
+    }
+    for &(name, description, thread_only) in SLASH_COMMANDS {
+        if in_thread || !thread_only {
+            add(name, description.to_owned(), true);
+        }
+    }
+    if names.is_empty() { descriptions } else { names }
+}
+
 #[derive(Clone)]
 enum AutocompleteKind {
-    Slash(Vec<(&'static str, &'static str)>),
+    Slash(Vec<SlashCommand>),
     Mention {
         start: usize,
         end: usize,
@@ -45,19 +115,8 @@ fn detect_autocomplete(
     }
     // 1. Slash command when whole text is `/token`
     if let Some(rest) = text.strip_prefix('/') {
-        if !rest.contains([' ', '\n', '\t', '/']) {
-            let q = rest.to_ascii_lowercase();
-            let in_thread = target_thread.is_some();
-            let items: Vec<(&'static str, &'static str)> = SLASH_COMMANDS
-                .iter()
-                .filter(|(name, desc, thread_only)| {
-                    (in_thread || !thread_only)
-                        && (q.is_empty()
-                            || name.starts_with(&q)
-                            || desc.to_ascii_lowercase().contains(&q))
-                })
-                .map(|(n, d, _)| (*n, *d))
-                .collect();
+        if !rest.contains(char::is_whitespace) && !rest.contains('/') {
+            let items = matching_commands(command_source(app, target_thread), target_thread.is_some(), rest);
             if !items.is_empty() {
                 return Some(AutocompleteKind::Slash(items));
             }
@@ -135,18 +194,19 @@ impl TavcodeApp {
         match key {
             MenuKey::Up => {
                 self.autocomplete_index = (self.autocomplete_index + len - 1) % len;
+                self.autocomplete_scroll.scroll_to_item(self.autocomplete_index);
                 cx.notify();
             }
             MenuKey::Down => {
                 self.autocomplete_index = (self.autocomplete_index + 1) % len;
+                self.autocomplete_scroll.scroll_to_item(self.autocomplete_index);
                 cx.notify();
             }
             MenuKey::Accept => {
                 let idx = self.autocomplete_index.min(len - 1);
                 match kind {
                     AutocompleteKind::Slash(v) => {
-                        let (cmd, _) = v[idx];
-                        self.run_slash_command(target_thread_id, cmd, cx);
+                        self.run_slash_command(target_thread_id, &v[idx], cx);
                     }
                     AutocompleteKind::Mention { start, end, matches } => {
                         let tid = matches[idx].id.clone();
@@ -160,20 +220,34 @@ impl TavcodeApp {
         }
     }
 
+    // Sending via the button or after Escape should resolve the same local shortcuts as Enter.
+    pub(super) fn try_local_command(&mut self, target: Option<&str>, text: &str, cx: &mut Context<Self>) -> bool {
+        let Some(name) = text.trim().strip_prefix('/') else { return false };
+        if !SLASH_COMMANDS.iter().any(|(n, _, _)| *n == name) { return false; }
+        let thread = target.and_then(|id| self.threads.iter().find(|t| t.id == id));
+        let commands = matching_commands(command_source(self, thread), thread.is_some(), name);
+        let Some(cmd) = commands.first().filter(|c| c.local && c.name == name) else { return false };
+        self.run_slash_command(target, cmd, cx);
+        true
+    }
+
     fn run_slash_command(
         &mut self,
         target_thread_id: Option<&str>,
-        cmd: &str,
+        cmd: &SlashCommand,
         cx: &mut Context<Self>,
     ) {
         let inp = self.composer_input_for(target_thread_id, cx);
+        if !cmd.local {
+            inp.update(cx, |i, cx| i.set_text(format!("/{} ", cmd.name), cx));
+            cx.notify();
+            return;
+        }
         inp.update(cx, |i, cx| i.clear(cx));
-        match cmd {
+        match cmd.name.as_str() {
             "attach" => self.attach_files_for_target(target_thread_id.map(str::to_string), cx),
             "new" => self.start_new_chat(cx),
-            "tasks" => {
-                self.active_modal = ActiveModal::Settings(SettingsSection::Processes);
-            }
+            "tasks" => self.open_surface(SurfaceTab::Tasks, cx),
             "agents" => self.open_surface(SurfaceTab::Subagents, cx),
             "diff" => self.open_surface(SurfaceTab::Diff, cx),
             "files" => self.open_surface(SurfaceTab::Files, cx),
@@ -1279,21 +1353,31 @@ fn render_composer_autocomplete(
             let selected = app.autocomplete_index.min(commands.len().saturating_sub(1));
             popup("slash-autocomplete", t)
                 .absolute()
-                .bottom(px(126.0))
+                .bottom(gpui::relative(1.0))
+                .mb(px(8.0))
                 .left(px(8.0))
-                .w(px(320.0))
+                .right(px(8.0))
+                .max_h(px(244.0))
+                .overflow_y_scroll()
+                .track_scroll(&app.autocomplete_scroll)
                 .border_1()
                 .border_color(t.border)
-                .children(commands.into_iter().enumerate().map(|(i, (name, desc))| {
+                .children(commands.into_iter().enumerate().map(|(i, command)| {
                     let tid_c = tid_owned.clone();
-                    popup_row(("slash-cmd", i), i == selected, t, cx.listener(move |this, _, _, cx| {
-                        this.run_slash_command(tid_c.as_deref(), name, cx);
+                    let name = format!("/{}", command.name);
+                    let desc = command.description.clone();
+                    popup_row(("slash-cmd", i), i == selected, t, cx.listener(move |this, _, window, cx| {
+                        this.run_slash_command(tid_c.as_deref(), &command, cx);
+                        if !command.local {
+                            window.focus(&this.composer_input_for(tid_c.as_deref(), cx).focus_handle(cx), cx);
+                        }
                     }))
+                    .flex_none()
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(13.0))
-                            .child(SharedString::from(format!("/{name}"))),
+                            .max_w(gpui::relative(0.6)).truncate().child(name),
                     )
                     .child(
                         div()
@@ -1311,7 +1395,8 @@ fn render_composer_autocomplete(
             let selected = app.autocomplete_index.min(matches.len().saturating_sub(1));
             popup("mention-autocomplete", t)
                 .absolute()
-                .bottom(px(126.0))
+                .bottom(gpui::relative(1.0))
+                .mb(px(8.0))
                 .left(px(8.0))
                 .right(px(8.0))
                 .border_1()
@@ -1577,4 +1662,43 @@ pub fn render_auto_resume_card(
     }
 
     div().into_any_element()
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn provider_commands_win_and_names_outrank_description_matches() {
+        let source = [
+            json!({"name":"compact","description":"summarize","input":{"hint":"topic"}}),
+            json!({"name":"com"}), json!({"name":"COM"}), json!({"name":"tasks"}),
+            json!({"name":"bad cmd"}), json!({"name":"path/to"}), json!({"name":"x","description":"commands"}),
+        ];
+        let commands = matching_commands(&source, true, "COM");
+        assert_eq!(commands.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["com", "compact"]);
+        assert_eq!(matching_commands(&source, true, "topic")[0].name, "compact");
+        let all = matching_commands(&source, true, "");
+        assert_eq!(all.len(), 9);
+        assert!(!all.iter().find(|c| c.name == "tasks").unwrap().local);
+        assert_eq!(matching_commands(&[], false, "").len(), 1);
+    }
+
+    #[test]
+    fn history_preserves_out_of_page_commands_and_rejects_stale_accounts() {
+        let mut thread: Thread = serde_json::from_value(json!({
+            "id":"one","title":"test","providerInstanceId":"a","providerDriver":"claude","environmentId":"local",
+        })).unwrap();
+        let page: crate::protocol::HistoryPageResponse = serde_json::from_value(json!({
+            "events":[], "commands":{"id":"menu","threadId":"one","kind":"status_change",
+                "payload":{"status":"commands","commands":[{"name":"goal"}]}}
+        })).unwrap();
+        let mut events = vec![page.commands.unwrap()];
+        assert!(announcement(&events, &thread).is_none());
+        thread.acp_session_id = Some("session".into());
+        assert_eq!(announcement(&events, &thread).unwrap()[0]["name"], "goal");
+        events[0].payload.insert("providerInstanceId".into(), json!("b"));
+        assert!(announcement(&events, &thread).is_none());
+    }
 }

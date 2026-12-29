@@ -25,3 +25,15 @@ test("command names outrank description hits and exact matches lead", () => {
   assert.deepEqual(matchCommands(commands, "commit"), [commands[0]]);
   assert.deepEqual(matchCommands(commands, ""), commands);
 });
+
+test("legacy commands require a matching live session and ignore malformed and duplicate entries", () => {
+  const events = [{ kind: "status_change", payload: { status: "commands", commands: [
+    { name: "Review", input: { hint: "branch" } }, { name: "review" }, null, { name: "bad/name" },
+  ] } }];
+  assert.equal(slashCommands(events, "a", true).length, 6);
+  const menu = slashCommands(events, "a", true, true);
+  assert.equal(menu.length, 7);
+  assert.equal(matchCommands(menu, "branch")[0].name, "Review");
+  events[0].payload.providerInstanceId = "b";
+  assert.equal(slashCommands(events, "a", true, true).length, 6);
+});

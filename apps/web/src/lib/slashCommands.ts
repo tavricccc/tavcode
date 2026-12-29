@@ -14,17 +14,23 @@ export function matchCommands(commands: SlashCommand[], query: string) {
     const name = command.name.toLowerCase();
     if (name === query) exact.push(command);
     else if (name.startsWith(query)) prefix.push(command);
-    else if (command.description.toLowerCase().includes(query)) descriptions.push(command);
+    else if (command.description.toLowerCase().includes(query) || command.input?.hint?.toLowerCase().includes(query)) descriptions.push(command);
   }
   return exact.length || prefix.length ? exact.concat(prefix) : descriptions;
 }
 
-export function slashCommands(events: ThreadEvent[], provider: string, inThread: boolean) {
+export function slashCommands(events: ThreadEvent[], provider: string, inThread: boolean, legacySession = false) {
   const commands: SlashCommand[] = [];
   const update = events.findLast(e => e.kind === "status_change" && e.payload.status === "commands");
-  if (update?.payload.providerInstanceId === provider && Array.isArray(update.payload.commands)) {
+  // Legacy native announcements lack an account id. A provider switch clears acpSessionId.
+  const seen = new Set<string>();
+  if (update && (update.payload.providerInstanceId === provider ||
+      (legacySession && update.payload.providerInstanceId === undefined)) && Array.isArray(update.payload.commands)) {
     for (const item of update.payload.commands) {
       if (typeof item?.name !== "string" || !item.name || /[\s/]/.test(item.name)) continue;
+      const key = item.name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
       commands.push({ name: item.name, description: String(item.description ?? ""),
         input: item.input ? { hint: String(item.input.hint ?? "") } : undefined });
     }
@@ -37,5 +43,5 @@ export function slashCommands(events: ThreadEvent[], provider: string, inThread:
     { name: "diff", description: "檢視變更", action: "diff" },
     { name: "files", description: "瀏覽檔案", action: "files" },
   ];
-  return commands.concat(local.filter(c => (inThread || c.action === "attach") && !commands.some(a => a.name === c.name)));
+  return commands.concat(local.filter(c => (inThread || c.action === "attach") && !seen.has(c.name)));
 }

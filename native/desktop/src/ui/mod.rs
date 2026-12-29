@@ -375,6 +375,7 @@ pub struct TavcodeApp {
     sending: HashSet<String>,
     pub next_attachment_id: u64,
     pub pending_attachments_by_key: HashMap<String, Vec<(u64, AttachmentInput)>>,
+    pub autocomplete_scroll: ScrollHandle,
     pub autocomplete_index: usize,
     pub autocomplete_dismissed: bool,
     pub maintenance_stats: Option<MaintenanceStats>,
@@ -764,6 +765,7 @@ impl TavcodeApp {
             sending: HashSet::new(),
             next_attachment_id: 1,
             pending_attachments_by_key: HashMap::new(),
+            autocomplete_scroll: ScrollHandle::new(),
             autocomplete_index: 0,
             autocomplete_dismissed: false,
             maintenance_stats: None,
@@ -842,6 +844,7 @@ impl TavcodeApp {
             TextInputEvent::Changed(_) => {
                 this.autocomplete_dismissed = false;
                 this.autocomplete_index = 0;
+                this.autocomplete_scroll.scroll_to_item(0);
                 cx.notify();
             }
             TextInputEvent::Submitted(text) => {
@@ -2169,7 +2172,7 @@ impl TavcodeApp {
         };
         self.rt.spawn(async move {
             let events = match api.history_page(&thread_id, None, base.as_deref()).await {
-                Ok(page) => page.events,
+                Ok(page) => page.commands.into_iter().chain(page.events).collect(),
                 Err(_) => api
                     .get_thread_events(&thread_id, None, base.as_deref())
                     .await
@@ -2571,6 +2574,9 @@ impl TavcodeApp {
     ) {
         let target_key = composer_key(target_thread_id.as_deref());
         if self.sending.contains(&target_key) { return; }
+        if self.try_local_command(target_thread_id.as_deref(), &content, cx) {
+            return;
+        }
         let has_uploading = self.attachments_for(&target_key).iter().any(|(id, file)| {
             file.path.is_none()
                 && (!file.mime_type.starts_with("image/") || content.contains(&image_marker(*id)))
