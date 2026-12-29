@@ -80,6 +80,10 @@ pub struct FindState {
     pub match_index: usize,
 }
 
+pub fn image_marker(id: u64) -> String {
+    format!("【圖片 {id}】")
+}
+
 pub fn composer_key(target: Option<&str>) -> String {
     target.unwrap_or("new").to_string()
 }
@@ -209,6 +213,7 @@ pub enum UiSignal {
     ThreadCreated(Box<Thread>),
     ThreadUpdated(Box<Thread>),
     ThreadDeleted(String),
+    SendFailed(String, String),
     MessageSent {
         target_key: String,
         sent_text: String,
@@ -223,9 +228,10 @@ pub enum UiSignal {
     UsageRefreshed(Vec<ProviderUsageSnapshot>),
     UsageRefreshFailed(String),
     PeerUsage(String, Vec<ProviderUsageSnapshot>),
-    AttachmentsUploaded {
+    AttachmentUploaded {
         target_key: String,
-        files: Vec<AttachmentInput>,
+        id: u64,
+        result: Result<(String, Option<String>), String>,
     },
     PairCodeGenerated(PairingBundle),
     PeerLinked(Box<EnvironmentPeer>),
@@ -366,6 +372,7 @@ pub struct TavcodeApp {
     /// `"steer"` (即時引導) or `"queue"` (排隊) when sending while a thread is running.
     pub send_mode: String,
     pub send_mode_by_key: HashMap<String, String>,
+    sending: HashSet<String>,
     pub next_attachment_id: u64,
     pub pending_attachments_by_key: HashMap<String, Vec<(u64, AttachmentInput)>>,
     pub autocomplete_index: usize,
@@ -754,6 +761,7 @@ impl TavcodeApp {
             selected_runtime_mode: RuntimeMode::AutoAcceptEdits,
             send_mode: "steer".to_string(),
             send_mode_by_key: HashMap::new(),
+            sending: HashSet::new(),
             next_attachment_id: 1,
             pending_attachments_by_key: HashMap::new(),
             autocomplete_index: 0,
@@ -849,6 +857,9 @@ impl TavcodeApp {
             }
             TextInputEvent::Menu(key) => {
                 this.handle_composer_menu_key(tid.as_deref(), *key, cx);
+            }
+            TextInputEvent::PreviewImage(id) => {
+                this.preview_attachment(&composer_key(tid.as_deref()), *id, cx);
             }
             TextInputEvent::PastedFiles(paths) => {
                 this.upload_local_paths_for_target(tid.clone(), paths.clone(), cx);
@@ -1462,11 +1473,16 @@ impl TavcodeApp {
             UiSignal::ThreadDeleted(tid) => {
                 self.remove_thread_local(&tid, cx);
             }
+            UiSignal::SendFailed(key, error) => {
+                self.sending.remove(&key);
+                self.toast(error, true);
+            }
             UiSignal::MessageSent {
                 target_key,
                 sent_text,
                 sent_attachment_ids,
             } => {
+                self.sending.remove(&target_key);
                 // Only clear the specific composer if user has not already started typing a new draft
                 let target_opt = (target_key != "new").then_some(target_key.as_str());
                 if let Some(inp) = self.composer_input_existing(target_opt).cloned() {
@@ -1513,15 +1529,21 @@ impl TavcodeApp {
                 self.modal_state.usage_refreshing = false;
                 self.toast("已更新剩餘額度", false);
             }
-            UiSignal::AttachmentsUploaded { target_key, files } => {
-                let count = files.len();
-                let list = self.pending_attachments_by_key.entry(target_key).or_default();
-                for f in files {
-                    let id = self.next_attachment_id;
-                    self.next_attachment_id = self.next_attachment_id.wrapping_add(1);
-                    list.push((id, f));
+            UiSignal::AttachmentUploaded { target_key, id, result } => {
+                if let Some((_, file)) = self.pending_attachments_by_key.get_mut(&target_key)
+                    .and_then(|list| list.iter_mut().find(|(aid, _)| *aid == id))
+                {
+                    match result {
+                        Ok((path, preview)) => {
+                            file.path = Some(path);
+                            file.data_url = preview;
+                        }
+                        Err(error) => {
+                            self.remove_attachment(&target_key, id, cx);
+                            self.toast(error, true);
+                        }
+                    }
                 }
-                self.toast(format!("已附加 {count} 個檔案"), false);
             }
             UiSignal::PairCodeGenerated(bundle) => {
                 self.active_pair_bundle = Some(bundle);
@@ -2495,12 +2517,38 @@ impl TavcodeApp {
         cx: &mut Context<Self>,
     ) {
         let target_key = composer_key(target_thread_id.as_deref());
+        if self.sending.contains(&target_key) { return; }
+        let has_uploading = self.attachments_for(&target_key).iter().any(|(id, file)| {
+            file.path.is_none()
+                && (!file.mime_type.starts_with("image/") || content.contains(&image_marker(*id)))
+        });
+        if has_uploading {
+            self.toast("附件還在上傳", false);
+            cx.notify();
+            return;
+        }
+        let sent_text = content.clone();
+        let mut content = content;
         // Preserve draft and attachments until validation & network send actually succeed.
         let (sent_attachment_ids, attachments) = match self.pending_attachments_by_key.get(&target_key) {
             Some(list) if !list.is_empty() => {
                 let ids: Vec<u64> = list.iter().map(|(id, _)| *id).collect();
-                let items: Vec<AttachmentInput> = list.iter().map(|(_, att)| att.clone()).collect();
-                (ids, Some(items))
+                let mut items = Vec::new();
+                for (id, file) in list {
+                    if file.mime_type.starts_with("image/") {
+                        let marker = image_marker(*id);
+                        if !content.contains(&marker) { continue; }
+                        let path = file.path.as_deref().unwrap_or_default();
+                        content = content.replace(&marker, &format!(" {path} "));
+                    }
+                    // The data URL is only for instant preview. Send the uploaded path once.
+                    items.push(AttachmentInput {
+                        name: file.name.clone(), mime_type: file.mime_type.clone(),
+                        path: file.path.clone(), data_url: None,
+                    });
+                }
+                if content.trim().is_empty() && items.is_empty() { return; }
+                (ids, (!items.is_empty()).then_some(items))
             }
             _ => (Vec::new(), None),
         };
@@ -2521,7 +2569,7 @@ impl TavcodeApp {
                     return;
                 }
             };
-            let sent_text = content.clone();
+            self.sending.insert(target_key.clone());
             let is_running = matches!(
                 thread.status,
                 ThreadStatus::Running | ThreadStatus::NeedsApproval | ThreadStatus::WaitingSubagent
@@ -2556,10 +2604,7 @@ impl TavcodeApp {
                         });
                     }
                     Err(e) => {
-                        let _ = ui_tx.send(UiSignal::Toast {
-                            text: format!("傳送失敗：{e}"),
-                            is_error: true,
-                        });
+                        let _ = ui_tx.send(UiSignal::SendFailed(target_key, format!("傳送失敗：{e}")));
                     }
                 }
             });
@@ -2586,7 +2631,7 @@ impl TavcodeApp {
                 }
                 None => None,
             };
-            let sent_text = content.clone();
+            self.sending.insert(target_key.clone());
             let input = CreateThreadInput {
                 auto_pull: self.modal_state.auto_pull,
                 environment_id: env_id,
@@ -2617,10 +2662,7 @@ impl TavcodeApp {
                         let _ = ui_tx.send(UiSignal::ThreadCreated(Box::new(thread)));
                     }
                     Err(e) => {
-                        let _ = ui_tx.send(UiSignal::Toast {
-                            text: format!("建立對話失敗：{e}"),
-                            is_error: true,
-                        });
+                        let _ = ui_tx.send(UiSignal::SendFailed(target_key, format!("建立對話失敗：{e}")));
                     }
                 }
             });
@@ -2651,148 +2693,101 @@ impl TavcodeApp {
         paths: Vec<std::path::PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        if paths.is_empty() {
-            return;
+        for path in paths {
+            if !path.is_file() {
+                continue;
+            }
+            let name = path
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "file".to_string());
+            let ext = path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+            let mime = match ext.as_str() {
+                "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "webp" => "image/webp",
+                "gif" => "image/gif", "svg" => "image/svg+xml", "bmp" => "image/bmp",
+                "pdf" => "application/pdf", "json" => "application/json",
+                "md" | "txt" | "rs" | "ts" | "tsx" | "js" => "text/plain",
+                _ => "application/octet-stream",
+            };
+            self.start_upload(target_thread_id.as_deref(), name, mime, move || std::fs::read(path), cx);
         }
-        let target_key = composer_key(target_thread_id.as_deref());
-        let env_id = target_thread_id
-            .as_deref()
-            .and_then(|tid| self.threads.iter().find(|t| t.id == tid))
-            .map(|t| t.environment_id.as_str())
-            .or(self.draft_env_id.as_deref());
-        let base = match env_id.map(|eid| self.base_url_for_env(eid)) {
-            Some(Ok(b)) => b,
-            Some(Err(err)) => {
-                self.toast(err, true);
-                cx.notify();
-                return;
-            }
-            None => None,
-        };
-        let api = self.api.clone();
-        let ui_tx = self.ui_tx.clone();
-        self.rt.spawn(async move {
-            let mut uploaded = Vec::new();
-            for path in paths {
-                if !path.is_file() {
-                    continue;
-                }
-                let name = path
-                    .file_name()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "file".to_string());
-                let ext = path
-                    .extension()
-                    .map(|e| e.to_string_lossy().to_ascii_lowercase())
-                    .unwrap_or_default();
-                let mime = match ext.as_str() {
-                    "png" => "image/png",
-                    "jpg" | "jpeg" => "image/jpeg",
-                    "webp" => "image/webp",
-                    "gif" => "image/gif",
-                    "svg" => "image/svg+xml",
-                    "pdf" => "application/pdf",
-                    "json" => "application/json",
-                    "md" | "txt" | "rs" | "ts" | "tsx" | "js" => "text/plain",
-                    _ => "application/octet-stream",
-                };
-                match std::fs::read(&path) {
-                    Ok(bytes) => match api.upload_temp_file(&name, mime, bytes, base.as_deref()).await {
-                        Ok(res) => {
-                            for f in res.files {
-                                uploaded.push(AttachmentInput {
-                                    name: f.name,
-                                    mime_type: f.mime_type,
-                                    data_url: None,
-                                    path: Some(f.path),
-                                });
-                            }
-                        }
-                        Err(e) => {
-                            let _ = ui_tx.send(UiSignal::Toast {
-                                text: format!("上傳 {name} 失敗：{e}"),
-                                is_error: true,
-                            });
-                        }
-                    },
-                    Err(e) => {
-                        let _ = ui_tx.send(UiSignal::Toast {
-                            text: format!("讀取 {name} 失敗：{e}"),
-                            is_error: true,
-                        });
-                    }
-                }
-            }
-            if !uploaded.is_empty() {
-                let _ = ui_tx.send(UiSignal::AttachmentsUploaded {
-                    target_key,
-                    files: uploaded,
-                });
-            }
-        });
-        cx.notify();
     }
 
     pub fn upload_pasted_image_for_target(
-        &mut self,
-        target_thread_id: Option<String>,
-        image: gpui::Image,
-        cx: &mut Context<Self>,
+        &mut self, target: Option<String>, image: gpui::Image, cx: &mut Context<Self>,
     ) {
-        let target_key = composer_key(target_thread_id.as_deref());
-        let env_id = target_thread_id
-            .as_deref()
-            .and_then(|tid| self.threads.iter().find(|t| t.id == tid))
-            .map(|t| t.environment_id.as_str())
-            .or(self.draft_env_id.as_deref());
-        let base = match env_id.map(|eid| self.base_url_for_env(eid)) {
-            Some(Ok(b)) => b,
-            Some(Err(err)) => {
-                self.toast(err, true);
-                cx.notify();
-                return;
-            }
-            None => None,
-        };
+        if image.bytes().is_empty() {
+            return;
+        }
         let (ext, mime) = match image.format() {
             gpui::ImageFormat::Jpeg => ("jpg", "image/jpeg"),
             gpui::ImageFormat::Webp => ("webp", "image/webp"),
             gpui::ImageFormat::Gif => ("gif", "image/gif"),
+            gpui::ImageFormat::Bmp => ("bmp", "image/bmp"),
             _ => ("png", "image/png"),
         };
-        let bytes = image.bytes().to_vec();
-        if bytes.is_empty() {
-            return;
+        let name = format!("pasted-image-{}.{ext}", self.next_attachment_id);
+        self.start_upload(target.as_deref(), name, mime, move || Ok(image.bytes().to_vec()), cx);
+    }
+
+    fn start_upload(
+        &mut self, target: Option<&str>, name: String, mime: &'static str,
+        read: impl FnOnce() -> std::io::Result<Vec<u8>> + Send + 'static, cx: &mut Context<Self>,
+    ) {
+        let target_key = composer_key(target);
+        let env = target.and_then(|tid| self.threads.iter().find(|t| t.id == tid))
+            .map(|t| t.environment_id.as_str()).or(self.draft_env_id.as_deref());
+        let base = match env.map(|id| self.base_url_for_env(id)) {
+            Some(Ok(base)) => base,
+            Some(Err(error)) => { self.toast(error, true); cx.notify(); return; }
+            None => None,
+        };
+        let id = self.next_attachment_id;
+        self.next_attachment_id += 1;
+        let image = mime.starts_with("image/");
+        if image {
+            let input = self.composer_input_for(target, cx);
+            input.update(cx, |i, cx| i.insert_at_selection(&image_marker(id), cx));
         }
-        let name = format!("pasted-image.{ext}");
+        self.pending_attachments_by_key.entry(target_key.clone()).or_default().push((id, AttachmentInput {
+            name: name.clone(), mime_type: mime.into(), path: None, data_url: None,
+        }));
         let api = self.api.clone();
-        let ui_tx = self.ui_tx.clone();
+        let tx = self.ui_tx.clone();
         self.rt.spawn(async move {
-            match api.upload_temp_file(&name, mime, bytes, base.as_deref()).await {
-                Ok(res) => {
-                    let files: Vec<AttachmentInput> = res
-                        .files
-                        .into_iter()
-                        .map(|f| AttachmentInput {
-                            name: f.name,
-                            mime_type: f.mime_type,
-                            data_url: None,
-                            path: Some(f.path),
-                        })
-                        .collect();
-                    if !files.is_empty() {
-                        let _ = ui_tx.send(UiSignal::AttachmentsUploaded { target_key, files });
-                    }
-                }
-                Err(e) => {
-                    let _ = ui_tx.send(UiSignal::Toast {
-                        text: format!("上傳貼上圖片失敗：{e}"),
-                        is_error: true,
-                    });
-                }
-            }
+            let upload = async {
+                let bytes = tokio::task::spawn_blocking(read).await??;
+                let preview = image.then(|| format!("data:{mime};base64,{}", encode_base64(&bytes)));
+                let response = api.upload_temp_file(&name, mime, bytes, base.as_deref()).await?;
+                let file = response.files.into_iter().next().ok_or_else(|| anyhow::anyhow!("未收到檔案路徑"))?;
+                Ok::<_, anyhow::Error>((file.path, preview))
+            }.await;
+            let result = upload.map_err(|e| format!("上傳 {name} 失敗：{e}"));
+            let _ = tx.send(UiSignal::AttachmentUploaded { target_key, id, result });
         });
         cx.notify();
+    }
+
+    fn remove_attachment(&mut self, key: &str, id: u64, cx: &mut Context<Self>) {
+        if let Some(list) = self.pending_attachments_by_key.get_mut(key) {
+            list.retain(|(aid, _)| *aid != id);
+        }
+        if let Some(input) = self.composer_input_existing((key != "new").then_some(key)) {
+            input.update(cx, |i, cx| i.remove_marker(&image_marker(id), cx));
+        }
+        cx.notify();
+    }
+
+    fn preview_attachment(&mut self, key: &str, id: u64, cx: &mut Context<Self>) {
+        if let Some((_, file)) = self.attachments_for(key).iter().find(|(aid, _)| *aid == id) {
+            if let Some(url) = file.data_url.clone() {
+                self.open_preview_gallery(vec![drawer::PreviewTarget {
+                    thread_id: key.to_owned(), event_id: None, path: file.path.clone().unwrap_or_default(),
+                    name: file.name.clone(), data_url: Some(url), line: None, end_line: None,
+                }], 0, cx);
+            }
+        }
     }
 
     /// Native one-click start / stop microphone recording with retryable transcription.

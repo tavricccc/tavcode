@@ -67,6 +67,7 @@ pub enum TextInputEvent {
     /// Files or an image pasted from the clipboard.
     PastedFiles(Vec<PathBuf>),
     PastedImage(gpui::Image),
+    PreviewImage(u64),
 }
 
 #[derive(Clone)]
@@ -156,6 +157,21 @@ pub struct TextInput {
 
 impl EventEmitter<TextInputEvent> for TextInput {}
 
+fn image_markers(text: &str) -> impl Iterator<Item = (Range<usize>, u64)> + '_ {
+    text.match_indices("【圖片 ").filter_map(move |(start, prefix)| {
+        let digits = text[start + prefix.len()..].split_once('】')?.0;
+        let id = digits.parse().ok()?;
+        Some((start..start + prefix.len() + digits.len() + '】'.len_utf8(), id))
+    })
+}
+
+#[test]
+fn image_positions_survive_unicode_and_typing() {
+    let text = "前面【圖片 1】中間🙂【圖片 23】後面";
+    let found: Vec<_> = image_markers(text).map(|(r, id)| (&text[r], id)).collect();
+    assert_eq!(found, [("【圖片 1】", 1), ("【圖片 23】", 23)]);
+}
+
 impl TextInput {
     pub fn new(cx: &mut Context<Self>, placeholder: impl Into<SharedString>, multiline: bool) -> Self {
         Self {
@@ -227,6 +243,18 @@ impl TextInput {
         self.set_text("", cx);
         self.undo.clear();
         self.redo.clear();
+    }
+
+    pub fn insert_at_selection(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.replace(self.selected_range.clone(), text, cx);
+    }
+
+    pub fn remove_marker(&mut self, marker: &str, cx: &mut Context<Self>) {
+        if let Some(start) = self.content.find(marker) {
+            let cursor = self.cursor_offset();
+            self.replace(start..start + marker.len(), "", cx);
+            self.move_to(cursor - cursor.saturating_sub(start).min(marker.len()), cx);
+        }
     }
 
     /// Replaces a byte range and leaves the cursor behind the new text.
@@ -461,6 +489,12 @@ impl TextInput {
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
         let idx = self.index_for_mouse(event.position);
+        if self.multiline && event.click_count == 1 && !event.modifiers.shift {
+            if let Some((_, id)) = image_markers(&self.content).find(|(range, _)| range.contains(&idx)) {
+                cx.emit(TextInputEvent::PreviewImage(id));
+                return;
+            }
+        }
         match event.click_count {
             2 => {
                 let word = self
@@ -681,20 +715,25 @@ impl InputTextElement {
                 }
                 out
             }
-            _ if input.multiline && !input.content.is_empty() && text.contains("thr_") => {
+            _ if input.multiline && !input.content.is_empty() && (text.contains("thr_") || text.contains("【圖片 ")) => {
                 let mut runs = Vec::new();
                 let mut start = 0;
-                for id in crate::markdown::find_thread_ids(&text) {
+                let mut tokens: Vec<_> = crate::markdown::find_thread_ids(&text).into_iter().map(|r| (r, 4)).collect();
+                tokens.extend(image_markers(&text).map(|(r, _)| { let len = r.len(); (r, len) }));
+                tokens.sort_by_key(|(r, _)| r.start);
+                for (id, prefix_len) in tokens {
                     if start < id.start {
                         runs.push(run(id.start - start, false));
                     }
-                    let mut prefix = run(4, false);
+                    let mut prefix = run(prefix_len, false);
                     prefix.color = input.cursor_color.into();
                     prefix.background_color = Some(input.selection_color);
                     runs.push(prefix);
-                    let mut suffix = run(id.len() - 4, false);
-                    suffix.color = input.cursor_color.into();
-                    runs.push(suffix);
+                    if id.len() > prefix_len {
+                        let mut suffix = run(id.len() - prefix_len, false);
+                        suffix.color = input.cursor_color.into();
+                        runs.push(suffix);
+                    }
                     start = id.end;
                 }
                 if start < text.len() {

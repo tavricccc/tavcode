@@ -419,9 +419,13 @@ fn render_composer_box(
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> impl IntoElement {
-    let attachments = app.attachments_for(key).to_vec();
+    let attachments: Vec<_> = app.attachments_for(key).iter()
+        .filter(|(id, file)| !file.mime_type.starts_with("image/") || text.contains(&super::image_marker(*id)))
+        .map(|(id, file)| (*id, file.name.clone(), file.path.is_none(), file.mime_type.starts_with("image/")))
+        .collect();
     let has_text = !text.trim().is_empty();
-    let can_send = has_text || !attachments.is_empty();
+    let can_send = (has_text || !attachments.is_empty()) && !app.sending.contains(key)
+        && !attachments.iter().any(|a| a.2);
     let target_id_opt = thread.map(|thr| thr.id.clone());
 
     let (inst_id, model_id, thinking_lvl) = if let Some(thr) = thread {
@@ -581,8 +585,11 @@ fn render_composer_box(
                     .gap(px(6.0))
                     .px(px(14.0))
                     .pt(px(12.0))
-                    .children(attachments.into_iter().enumerate().map(|(i, (aid, att))| {
+                    .children(attachments.into_iter().enumerate().map(|(i, (aid, name, uploading, image))| {
                         let k = key_owned.clone();
+                        let preview_key = k.clone();
+                        let label = if image { format!("圖片 {aid}") } else { name };
+                        let label = if uploading { format!("{label} · 上傳中") } else { label };
                         div()
                             .h(px(28.0))
                             .pl(px(10.0))
@@ -594,7 +601,11 @@ fn render_composer_box(
                             .flex()
                             .items_center()
                             .gap(px(6.0))
-                            .child(div().max_w(px(180.0)).truncate().child(SharedString::from(att.name)))
+                            .child(div().id(("preview-attachment", aid as usize)).max_w(px(180.0)).truncate()
+                                .when(image && !uploading, |el| el.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                                    this.preview_attachment(&preview_key, aid, cx);
+                                })))
+                                .child(SharedString::from(label)))
                             .child(
                                 div()
                                     .id(SharedString::from(format!("att-rm-{k}-{i}")))
@@ -606,10 +617,7 @@ fn render_composer_box(
                                     .cursor_pointer()
                                     .hover(|s| s.bg(t.hover_overlay()))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(list) = this.pending_attachments_by_key.get_mut(&k) {
-                                            list.retain(|(id, _)| *id != aid);
-                                        }
-                                        cx.notify();
+                                        this.remove_attachment(&k, aid, cx);
                                     }))
                                     .child(icon("x", 11.0, t.text_muted)),
                             )
