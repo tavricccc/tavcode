@@ -90,6 +90,7 @@ pub struct TextSelectionState {
     pub down_claimed: bool,
     pending_click: Option<(ClickTarget, ClickCallback)>,
     pub selected_text: String,
+    focus_handle: Option<gpui::FocusHandle>,
     building: String,
     query: String,
     active_match: usize,
@@ -109,6 +110,7 @@ impl Default for TextSelectionState {
             down_claimed: false,
             pending_click: None,
             selected_text: String::new(),
+            focus_handle: None,
             building: String::new(), query: String::new(), active_match: 0, hit_count: 0, jump: None,
             scopes: HashMap::new(),
         }
@@ -1047,6 +1049,7 @@ impl Element for RichParagraph {
                 }
                 let ix = byte_index_from_result(layout.index_for_position(ev.position), text_str.len());
                 let mut sel = selection.borrow_mut();
+                if let Some(handle) = &sel.focus_handle { window.focus(handle, cx); }
                 if ev.click_count >= 2 {
                     let word = word_bounds_at(&text_str, ix);
                     sel.scope = Some(id_str.clone());
@@ -1198,7 +1201,8 @@ fn render_timeline_inner(
     let tid = thread.id.clone();
     let scroll_handle = app.timeline_state.scroll_for(&tid, compact);
     let scope = TimelineState::scope_key(&tid, compact);
-    let follow = app.timeline_state.is_following_scope(&scope);
+    let searching = !compact && app.find.as_ref().is_some_and(|f| f.thread_id == tid && !f.query.trim().is_empty());
+    let follow = !searching && app.timeline_state.is_following_scope(&scope);
     let st = app.timeline_state.follow_states.entry(scope.clone()).or_default();
     if follow {
         let remaining = scroll_handle.max_offset().y + scroll_handle.offset().y;
@@ -1328,6 +1332,7 @@ fn render_timeline_inner(
 
     let click_cb = make_rich_click_cb(cx);
     let selection = app.timeline_state.selection.clone();
+    selection.borrow_mut().focus_handle = Some(app.focus_handle.clone());
 
     let find = app.find.as_ref().filter(|f| !compact && f.thread_id == tid && !f.query.trim().is_empty()).cloned();
     selection.borrow_mut().begin_scope_render(&scope);
@@ -1335,7 +1340,7 @@ fn render_timeline_inner(
         let mut sel = selection.borrow_mut();
         sel.query = f.query.clone();
         sel.active_match = f.match_index;
-        if !app.timeline_state.find_results.get(&scope).is_some_and(|prev| prev.query == f.query && prev.index == f.match_index) {
+        if !app.timeline_state.find_results.get(&scope).is_some_and(|prev| prev.query == f.query && prev.index == f.match_index && prev.count > 0) {
             sel.jump = Some(scroll_handle.clone());
             app.timeline_state.cancel_follow_and_glide(&scope);
         }
@@ -4399,6 +4404,7 @@ pub(crate) fn render_markdown_document(
 ) -> AnyElement {
     let blocks = parse_markdown(source);
     let selection = app.timeline_state.selection.clone();
+    selection.borrow_mut().focus_handle = Some(app.focus_handle.clone());
     selection.borrow_mut().begin_scope_render(uid_prefix);
     let click_cb = make_rich_click_cb(cx);
     div()
