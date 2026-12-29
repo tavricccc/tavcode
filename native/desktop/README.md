@@ -2,6 +2,12 @@
 
 原生 Rust + GPUI (`gpui 0.3.0`, Direct3D 11 GPU 渲染) 實作的 `tavcode` 桌面主程式，直接以原生 GPU 介面連線 `tavcode-daemon`（不嵌入 WebView）。
 
+## Windows 原地升級
+
+在專案根目錄執行 `./native/desktop/scripts/installer.ps1`，會建置原生可攜版，再用既有 NSIS 流程產生 `release/native/tavcode-native-win-x64-<版本>.exe`。若已確認可攜版是本次要交付的內容，可加上 `-UseExistingBundle` 直接打包。
+
+安裝程式與 Electron 共用應用程式識別碼，沿用原安裝位置和捷徑。請等工作結束，從系統匣選「結束並停止背景服務」，再執行安裝程式。原生版沿用 `~/.tavcode`，不會匯入 Electron 本機儲存的收藏模型和上次開啟的對話位置。
+
 ## 目錄結構
 
 - `Cargo.toml` / `Cargo.lock` — 獨立 Cargo 專案，產出執行檔 `tavcode` (`tavcode.exe`)，授權 `AGPL-3.0-or-later`。
