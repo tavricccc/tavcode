@@ -8,6 +8,7 @@ import {
   ChevronRight,
   CircleAlert,
   CircleCheck,
+  CircleStop,
   FileCode2,
   FileDiff,
   Folder,
@@ -40,20 +41,26 @@ function TaskList({ threadId }: { threadId: string }) {
   return (
     <div className="md-group">
       {tasks.map((task) => {
-        const tone = task.active ? "accent" : task.status === "failed" ? "error" : "success";
-        const label = task.active ? "執行中" : task.status === "failed" ? "失敗" : "已完成";
+        const failed = task.rawStatus === "failed";
+        const stopped =
+          task.rawStatus === "cancelled" ||
+          task.rawStatus === "canceled" ||
+          task.rawStatus === "stopped";
+        const tone = task.active ? "accent" : failed ? "error" : stopped ? "muted" : "success";
         return (
           <details key={task.id} className="px-3.5 py-3 text-[13px]">
             <summary className="flex cursor-pointer list-none items-center gap-2 break-all">
               <span className="md-status" data-tone={tone}>
                 {task.active ? (
                   <Md3eLoader size={12} />
-                ) : task.status === "failed" ? (
+                ) : failed ? (
                   <CircleAlert size={12} />
+                ) : stopped ? (
+                  <CircleStop size={12} />
                 ) : (
                   <CircleCheck size={12} />
                 )}
-                {label}
+                {task.status}
               </span>
               <span className="min-w-0 flex-1 truncate font-medium">{task.label}</span>
             </summary>
