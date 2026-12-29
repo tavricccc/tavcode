@@ -203,6 +203,7 @@ pub enum UiSignal {
     UpdateChecked(UpdateState),
     VoiceTranscribed(String),
     VoiceFailed(String),
+    ModalSignal(modals::ModalSignal),
     Toast {
         text: String,
         is_error: bool,
@@ -275,6 +276,7 @@ pub struct TavcodeApp {
     // Settings editor state
     pub selected_provider_id: Option<String>,
     pub selected_runtime_driver: DriverKind,
+    pub modal_state: modals::ModalState,
     pub custom_themes: Vec<(String, ThemeJsonV1)>,
     pub peer_sync_gen: u64,
     pub resizing_sidebar: bool,
@@ -357,14 +359,15 @@ impl TavcodeApp {
         let peer_url_input = cx.new(|cx| TextInput::new(cx, "https://your-peer.example 或 http://192.168.1.10:4380", false));
         let peer_code_input = cx.new(|cx| TextInput::new(cx, "輸入配對碼", false));
         let secret_input = cx.new(|cx| TextInput::new(cx, "輸入機密值…", false));
-        let prov_display_name_input = cx.new(|cx| TextInput::new(cx, "顯示名稱", false));
-        let prov_name_input = cx.new(|cx| TextInput::new(cx, "別名（唯一識別）", false));
-        let prov_badge_input = cx.new(|cx| TextInput::new(cx, "徽章（例如 C1）", false));
-        let prov_default_model_input = cx.new(|cx| TextInput::new(cx, "預設模型 ID", false));
-        let runtime_custom_bin_input = cx.new(|cx| TextInput::new(cx, "留空使用內建路徑，或輸入自訂執行檔路徑", false));
+        let prov_display_name_input = cx.new(|cx| TextInput::new(cx, "例如 工作帳號", false));
+        let prov_name_input = cx.new(|cx| TextInput::new(cx, "例如 codex-work", false));
+        let prov_badge_input = cx.new(|cx| TextInput::new(cx, "例如 CW", false));
+        let prov_default_model_input = cx.new(|cx| TextInput::new(cx, "使用預設值", false));
+        let runtime_custom_bin_input = cx.new(|cx| TextInput::new(cx, "留空使用預設路徑", false));
         let theme_json_input = cx.new(|cx| TextInput::new(cx, "貼上 T3 Theme JSON v1…", false));
         let tunnel_hostname_input = cx.new(|cx| TextInput::new(cx, "例如 tavcode.example.com", false));
-        let tunnel_token_input = cx.new(|cx| TextInput::new(cx, "輸入新的 Cloudflare Tunnel Token（留空不變更）", false));
+        let tunnel_token_input = cx.new(|cx| TextInput::new(cx, "貼上 cloudflared token", false));
+        let modal_state = modals::ModalState::new(cx);
 
         cx.subscribe(&composer_input, |_this, _, ev: &TextInputEvent, cx| {
             if let TextInputEvent::Changed(_) = ev {
@@ -372,6 +375,22 @@ impl TavcodeApp {
             }
         })
         .detach();
+
+        for inp in [
+            &peer_code_input,
+            &prov_display_name_input,
+            &prov_name_input,
+            &prov_badge_input,
+            &prov_default_model_input,
+            &runtime_custom_bin_input,
+        ] {
+            cx.subscribe(inp, |_this, _, ev: &TextInputEvent, cx| {
+                if let TextInputEvent::Changed(_) = ev {
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
 
         cx.subscribe(&search_input, |this, _, ev: &TextInputEvent, cx| {
             if let TextInputEvent::Changed(q) = ev {
@@ -501,9 +520,13 @@ impl TavcodeApp {
 
         // Optional startup modal via env var for deterministic visual verification
         let initial_modal = match std::env::var("TAVCODE_OPEN_MODAL").ok().as_deref() {
-            Some("settings") | Some("providers") => ActiveModal::Settings(SettingsSection::Providers),
+            Some("settings") | Some("general") => ActiveModal::Settings(SettingsSection::General),
+            Some("providers") => ActiveModal::Settings(SettingsSection::Providers),
             Some("usage") => ActiveModal::Usage,
             Some("appearance") => ActiveModal::Settings(SettingsSection::Appearance),
+            Some("voice") => ActiveModal::Settings(SettingsSection::Voice),
+            Some("devices") | Some("environments") => ActiveModal::Settings(SettingsSection::Devices),
+            Some("processes") => ActiveModal::Settings(SettingsSection::Processes),
             _ => ActiveModal::None,
         };
 
@@ -562,6 +585,7 @@ impl TavcodeApp {
             drawer_files: Vec::new(),
             selected_provider_id: None,
             selected_runtime_driver: DriverKind::Claude,
+            modal_state,
             custom_themes: Vec::new(),
             peer_sync_gen: 0,
             resizing_sidebar: false,
@@ -664,6 +688,7 @@ impl TavcodeApp {
         self.theme_json_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         self.tunnel_hostname_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         self.tunnel_token_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
+        self.modal_state.sync_colors(t, p, a, sel, cx);
     }
 
     pub fn apply_theme(&mut self, theme_id: &str, dark: bool, cx: &mut Context<Self>) {
@@ -720,10 +745,8 @@ impl TavcodeApp {
             name: if name.is_empty() { None } else { Some(name) },
             display_name: if display_name.is_empty() { None } else { Some(display_name) },
             badge: if badge.is_empty() { None } else { Some(badge) },
-            enabled: None,
-            show_in_usage: None,
-            config_mode: None,
             default_model: if default_model.is_empty() { None } else { Some(default_model) },
+            ..Default::default()
         };
         let api = self.api.clone();
         let tx = self.ui_tx.clone();
@@ -974,6 +997,10 @@ impl TavcodeApp {
                     self.selected_provider_id = self.instances.first().map(|i| i.id.clone());
                 }
                 self.sync_provider_editor_inputs(cx);
+                modals::sync_settings_inputs(self, cx);
+                if let ActiveModal::Settings(sec) = self.active_modal {
+                    modals::on_open_settings_section(self, sec, cx);
+                }
                 if self.selected_provider_instance_id.is_none() {
                     if let Some(inst) = self.instances.first() {
                         self.selected_provider_instance_id = Some(inst.id.clone());
@@ -1149,6 +1176,7 @@ impl TavcodeApp {
             }
             UiSignal::UsageRefreshed(u) => {
                 self.usage = u;
+                self.modal_state.usage_refreshing = false;
                 self.toast("已更新剩餘額度", false);
             }
             UiSignal::AttachmentsUploaded(files) => {
@@ -1285,6 +1313,9 @@ impl TavcodeApp {
             UiSignal::VoiceFailed(err) => {
                 self.voice_state = VoiceState::Failed(err.clone());
                 self.toast(format!("語音轉錄失敗：{err}"), true);
+            }
+            UiSignal::ModalSignal(sig) => {
+                modals::handle_modal_signal(self, sig, cx);
             }
             UiSignal::Toast { text, is_error } => {
                 self.toast(text, is_error);
@@ -1665,7 +1696,7 @@ impl TavcodeApp {
                     let _ = tx.send(UiSignal::Toast {
                         text: format!(
                             "已清理：關閉 {} 個閒置代理、移除 {} 個暫存檔",
-                            res.closed_idle_agents, res.removed_temp_files
+                            res.idle_sessions_closed, res.temp_files_removed
                         ),
                         is_error: false,
                     });
@@ -2147,7 +2178,7 @@ impl TavcodeApp {
         let api = self.api.clone();
         let ui_tx = self.ui_tx.clone();
         self.rt.spawn(async move {
-            match api.link_peer(&url, &code, None).await {
+            match api.link_peer(Some(&url), &code, None).await {
                 Ok(peer) => {
                     let _ = ui_tx.send(UiSignal::PeerLinked(Box::new(peer)));
                 }
@@ -2754,7 +2785,8 @@ impl TavcodeApp {
     }
 
     fn on_open_settings(&mut self, _: &OpenSettings, _w: &mut Window, cx: &mut Context<Self>) {
-        self.active_modal = ActiveModal::Settings(SettingsSection::Providers);
+        self.active_modal = ActiveModal::Settings(SettingsSection::General);
+        modals::on_open_settings_section(self, SettingsSection::General, cx);
         cx.notify();
     }
 
@@ -2766,7 +2798,9 @@ impl TavcodeApp {
         } else if self.filter_open {
             self.filter_open = false;
         } else if !matches!(self.active_modal, ActiveModal::None) {
-            self.active_modal = ActiveModal::None;
+            if !modals::on_escape(self, cx) {
+                self.active_modal = ActiveModal::None;
+            }
         }
         cx.notify();
     }
