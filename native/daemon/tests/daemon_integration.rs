@@ -1193,3 +1193,94 @@ async fn test_static_fallback_path_containment() {
 
     daemon.close().await;
 }
+
+#[test]
+fn test_search_index_coherence_and_oversized_fallback() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("search_test.db");
+    let store = DaemonStore::open(&db_path).unwrap();
+    let env_id = store.get_environment_id();
+
+    let mk_thread = |title: &str| {
+        store.create_thread(CreateThreadRecordInput {
+            id: None,
+            environment_id: env_id.clone(),
+            environment_name: "test".to_string(),
+            project_id: None,
+            project_name: None,
+            project_monogram: None,
+            parent_thread_id: None,
+            title: title.to_string(),
+            cwd: ".".to_string(),
+            worktree_path: None,
+            branch: None,
+            base_commit: None,
+            provider_instance_id: "inst_claude_shared".to_string(),
+            provider_instance_name: "claude".to_string(),
+            provider_driver: DriverKind::Claude,
+            provider_badge: "CL".to_string(),
+            model: "default".to_string(),
+            thinking_level: ThinkingLevel::Medium,
+            runtime_mode: RuntimeMode::Auto,
+            acp_session_id: None,
+            status: Some(ThreadStatus::Idle),
+        })
+    };
+
+    let t1 = mk_thread("t1");
+    let t2 = mk_thread("t2");
+    let ev1 = store.append_event(
+        &t1.id,
+        "user_message",
+        json!({ "content": "AlphaToken initial payload" }),
+        None,
+    );
+
+    // 1. Cold search (builds bounded index lazily) + warm search
+    let cold_hits = store.search_threads_by_content("alphatoken", 20);
+    assert_eq!(cold_hits.len(), 1);
+    assert_eq!(cold_hits[0].thread_id, t1.id);
+    assert!(cold_hits[0].snippet.contains("AlphaToken"));
+
+    let warm_hits = store.search_threads_by_content("AlphaToken", 20);
+    assert_eq!(warm_hits.len(), 1);
+    assert_eq!(warm_hits[0].thread_id, t1.id);
+
+    // 2. Append event -> immediately searchable
+    store.append_event(
+        &t2.id,
+        "assistant_message",
+        json!({ "content": "BetaToken appended live" }),
+        None,
+    );
+    let beta_hits = store.search_threads_by_content("betatoken", 20);
+    assert_eq!(beta_hits.len(), 1);
+    assert_eq!(beta_hits[0].thread_id, t2.id);
+
+    // 3. Update event payload -> old token gone, new token found
+    assert!(store.update_event_payload(&ev1.id, &json!({ "content": "GammaToken replaced payload" })));
+    assert!(store.search_threads_by_content("alphatoken", 20).is_empty());
+    let gamma_hits = store.search_threads_by_content("gammatoken", 20);
+    assert_eq!(gamma_hits.len(), 1);
+    assert_eq!(gamma_hits[0].thread_id, t1.id);
+
+    // 4. Delete thread -> hits removed immediately
+    assert!(store.delete_thread(&t2.id));
+    assert!(store.search_threads_by_content("betatoken", 20).is_empty());
+
+    // 5. Oversized DB (> 8 MiB searchable text) -> gracefully falls back to SQLite query
+    let t3 = mk_thread("t3-huge");
+    let big_chunk = "z".repeat(120 * 1024);
+    for i in 0..80 {
+        store.append_event(
+            &t3.id,
+            "assistant_message",
+            json!({ "content": format!("{big_chunk} OversizeNeedle_{i}") }),
+            None,
+        );
+    }
+    let over_hits = store.search_threads_by_content("OversizeNeedle_79", 20);
+    assert_eq!(over_hits.len(), 1);
+    assert_eq!(over_hits[0].thread_id, t3.id);
+    assert!(over_hits[0].snippet.contains("OversizeNeedle_79"));
+}

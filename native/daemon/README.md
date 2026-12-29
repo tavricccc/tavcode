@@ -14,13 +14,14 @@ Native Rust implementation of the `tavcode` non-UI core: HTTP/WebSocket daemon, 
   - `TAVCODE_DAEMON_PORT` / `TAVCODE_PORT` / `PORT` (defaults to `4380`)
   - `TAVCODE_WEB_DIST_DIR` (optional static PWA assets directory)
   - `TAVCODE_VAPID_SUBJECT` (optional VAPID subject override)
-- **Verified against existing schema & protocol** (via isolated integration tests and cross-daemon benchmark):
+- **Verified against existing schema & protocol** (via isolated integration tests, local mock ACP/Chromium E2E tests, and cross-daemon benchmark):
   - SQLite WAL schema interoperability with databases created by `apps/daemon`
-  - REST & WebSocket protocol (`/api/health`, `/api/bootstrap`, `/api/threads/*`, `/api/threads/:id/entry`, `/api/threads/:id/messages/:eventId/entry`, `/api/push*`, `/api/peers*`, `/api/themes*`, `/api/settings`, `/api/maintenance/*`, `/ws`)
-  - Built-in MCP server (`/mcp` Bearer auth, eager/deferred tool discovery, `delegate_task`, `html_preview`/`html_render`, `schedule_*`, `request_secret`, `prepare_bash`)
+  - REST & WebSocket protocol (`/api/health`, `/api/bootstrap`, `/api/threads/*`, `/api/threads/:id/entry`, `/api/threads/:id/messages/:eventId/entry`, `/api/threads/:id/file/raw`, `/api/threads/:id/messages/:eventId/file`, `/api/push*`, `/api/peers*`, `/api/themes*`, `/api/settings`, `/api/maintenance/*`, `/ws`)
+  - ACP session lifecycle: streaming deltas, live model/thinking/mode reconfiguration, image/audio/text/file attachments, approval & form elicitation, clean mid-turn stop, subagent parent notifications (`subagent_completed`), and safe managed worktree cleanup (no `--force`, preserves dirty/unmerged/shared/unmanaged worktrees)
+  - Built-in MCP server (`/mcp` Bearer auth, eager/deferred tool discovery, `delegate_task`, `html_preview` headless DOM/console/PNG pipeline & `html_render`, `schedule_*`, `request_secret` with timeout cleanup, `prepare_bash`)
+  - Bounded in-memory search index (8 MiB / 16,384-entry cap with automatic SQLite fallback and generation/concurrency guards) and zero-copy JSON serialization for thread history/events
 - **Known limitations vs Node.js daemon**:
-  - `html_preview` prepares HTML and inlines local images, returning metadata without invoking headless Chromium screenshot capture.
-  - Live ACP adapter E2E turns (`claude-agent-acp` / `codex-acp` / `agy`) and external Push/Gemini/Cloudflared network delivery are not exercised in offline automated tests.
+  - Live external ACP adapters (`claude-agent-acp` / `codex-acp` / `agy`) and external Push/Gemini/Cloudflared network delivery are not exercised in offline automated tests (verified via isolated local mock adapters and unit/integration tests instead).
 
 ## Build & Test
 

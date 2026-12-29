@@ -180,6 +180,9 @@ impl SessionManager {
     }
 
     pub async fn get_live_turn_events(&self, thread_id: &str) -> Vec<ThreadEvent> {
+        if !self.active_turns.lock().contains(thread_id) {
+            return Vec::new();
+        }
         let map = self.sessions.lock().await;
         map.get(thread_id)
             .map(|s| s.live_events.clone())

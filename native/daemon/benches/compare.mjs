@@ -106,10 +106,12 @@ async function measureDaemon(label, command, args, seedDir, ids, rounds = 5) {
   const { targetThreadId, longThreadId } = ids;
   const startupTimes = [];
   let rssMb = 0;
+  let steadyRssMb = 0;
   const bootstrapTimes = [];
   const historyTimes = [];
   const longHistoryTimes = [];
   const longEvents500Times = [];
+  const coldSearchTimes = [];
   const searchTimes = [];
   const burstTimes = [];
   let summaryCheck = null;
@@ -152,6 +154,8 @@ async function measureDaemon(label, command, args, seedDir, ids, rounds = 5) {
       const wHist = await wHistRes.json();
       assert.ok(wHist.events.length > 0, `${label} history returned 0 events`);
 
+      // Measure COLD search first (before any warmup search)
+      const cs0 = performance.now();
       const wSearchRes = await fetch(`${url}/api/threads/search?q=needle_0_15`);
       assert.equal(wSearchRes.ok, true, `${label} search failed: ${wSearchRes.status}`);
       const wSearch = await wSearchRes.json();
@@ -159,6 +163,7 @@ async function measureDaemon(label, command, args, seedDir, ids, rounds = 5) {
         wSearch.some((h) => h.threadId === targetThreadId),
         `${label} search missed target thread ${targetThreadId}`,
       );
+      coldSearchTimes.push(performance.now() - cs0);
 
       summaryCheck = {
         threads: wBoot.threads.length,
@@ -244,6 +249,12 @@ async function measureDaemon(label, command, args, seedDir, ids, rounds = 5) {
       assert.equal(burstResults.length, 20);
       burstTimes.push(performance.now() - bt0);
 
+      // Measure steady-state RSS after all queries & search
+      const endStatsRes = await fetch(`${url}/api/maintenance/stats`);
+      assert.equal(endStatsRes.ok, true, `${label} end stats failed`);
+      const endStats = await endStatsRes.json();
+      steadyRssMb = endStats.daemonMemoryMb || steadyRssMb;
+
       // Graceful shutdown
       await fetch(`${url}/api/shutdown`, { method: "POST" }).catch(() => {});
       await new Promise((res) => {
@@ -266,10 +277,12 @@ async function measureDaemon(label, command, args, seedDir, ids, rounds = 5) {
     summaryCheck,
     startupMs: median(startupTimes),
     rssMb,
+    steadyRssMb,
     bootstrapMs: median(bootstrapTimes),
     historyGzipMs: median(historyTimes),
     longHistoryGzipMs: median(longHistoryTimes),
     longEvents500Ms: median(longEvents500Times),
+    coldSearchMs: median(coldSearchTimes),
     searchMs: median(searchTimes),
     burst20Ms: median(burstTimes),
   };
@@ -302,11 +315,13 @@ async function main() {
     console.table([
       { Metric: "Cold Startup -> /api/health (ms)", Node: fmt(nodeRes.startupMs), Rust: fmt(rustRes.startupMs), Speedup: ratio(nodeRes.startupMs, rustRes.startupMs) },
       { Metric: "RSS Memory after bootstrap (MB)", Node: fmt(nodeRes.rssMb), Rust: fmt(rustRes.rssMb), Speedup: ratio(nodeRes.rssMb, rustRes.rssMb) },
+      { Metric: "RSS Memory steady-state (MB)", Node: fmt(nodeRes.steadyRssMb), Rust: fmt(rustRes.steadyRssMb), Speedup: ratio(nodeRes.steadyRssMb, rustRes.steadyRssMb) },
       { Metric: "GET /api/bootstrap (ms)", Node: fmt(nodeRes.bootstrapMs), Rust: fmt(rustRes.bootstrapMs), Speedup: ratio(nodeRes.bootstrapMs, rustRes.bootstrapMs) },
       { Metric: "GET /api/threads/:id/history gzip (ms)", Node: fmt(nodeRes.historyGzipMs), Rust: fmt(rustRes.historyGzipMs), Speedup: ratio(nodeRes.historyGzipMs, rustRes.historyGzipMs) },
       { Metric: "Long Thread (600 ev) history gzip (ms)", Node: fmt(nodeRes.longHistoryGzipMs), Rust: fmt(rustRes.longHistoryGzipMs), Speedup: ratio(nodeRes.longHistoryGzipMs, rustRes.longHistoryGzipMs) },
       { Metric: "Long Thread (500 ev) /events (ms)", Node: fmt(nodeRes.longEvents500Ms), Rust: fmt(rustRes.longEvents500Ms), Speedup: ratio(nodeRes.longEvents500Ms, rustRes.longEvents500Ms) },
-      { Metric: "GET /api/threads/search (ms)", Node: fmt(nodeRes.searchMs), Rust: fmt(rustRes.searchMs), Speedup: ratio(nodeRes.searchMs, rustRes.searchMs) },
+      { Metric: "GET /api/threads/search cold (ms)", Node: fmt(nodeRes.coldSearchMs), Rust: fmt(rustRes.coldSearchMs), Speedup: ratio(nodeRes.coldSearchMs, rustRes.coldSearchMs) },
+      { Metric: "GET /api/threads/search warm (ms)", Node: fmt(nodeRes.searchMs), Rust: fmt(rustRes.searchMs), Speedup: ratio(nodeRes.searchMs, rustRes.searchMs) },
       { Metric: "20x Concurrent Burst (ms)", Node: fmt(nodeRes.burst20Ms), Rust: fmt(rustRes.burst20Ms), Speedup: ratio(nodeRes.burst20Ms, rustRes.burst20Ms) },
     ]);
   } finally {

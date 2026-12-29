@@ -1038,9 +1038,6 @@ async fn handle_thread_history(
     Query(q): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
-    if !state.store.thread_exists(&id) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
     let before = match q.get("before") {
         None => i64::MAX,
         Some(raw) => match raw.parse::<i64>() {
@@ -1048,26 +1045,15 @@ async fn handle_thread_history(
             _ => return StatusCode::BAD_REQUEST.into_response(),
         },
     };
-    let mut page = state.store.get_thread_page_raw(&id, before);
-    if before == i64::MAX {
-        let live = state.sessions.get_live_turn_events(&id).await;
-        for ev in live {
-            let payload_str =
-                serde_json::to_string(&ev.payload).unwrap_or_else(|_| "{}".to_string());
-            let raw = serde_json::value::RawValue::from_string(payload_str)
-                .unwrap_or_else(|_| serde_json::value::RawValue::from_string("{}".to_string()).unwrap());
-            page.events.push(crate::db::RawThreadEvent {
-                seq: ev.seq,
-                id: ev.id,
-                thread_id: ev.thread_id,
-                kind: ev.kind,
-                payload: raw,
-                created_at: ev.created_at,
-            });
-        }
-    }
+    let live = if before == i64::MAX {
+        state.sessions.get_live_turn_events(&id).await
+    } else {
+        Vec::new()
+    };
+    let Some(json_bytes) = state.store.get_thread_page_json(&id, before, &live) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
 
-    let json_bytes = serde_json::to_vec(&page).unwrap_or_default();
     let accepts_gzip = headers
         .get(header::ACCEPT_ENCODING)
         .and_then(|v| v.to_str().ok())
@@ -1110,9 +1096,6 @@ async fn handle_thread_events(
     AxumPath(id): AxumPath<String>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    if !state.store.thread_exists(&id) {
-        return err_json(StatusCode::NOT_FOUND, "Thread not found");
-    }
     let after_seq = q
         .get("afterSeq")
         .and_then(|s| s.parse::<i64>().ok())
@@ -1125,7 +1108,18 @@ async fn handle_thread_events(
         .get("offset")
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(0);
-    Json(state.store.get_thread_events_raw(&id, after_seq, limit, offset)).into_response()
+    let Some(json_bytes) = state
+        .store
+        .get_thread_events_json(&id, after_seq, limit, offset)
+    else {
+        return err_json(StatusCode::NOT_FOUND, "Thread not found");
+    };
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json")],
+        json_bytes,
+    )
+        .into_response()
 }
 
 async fn handle_send_message(

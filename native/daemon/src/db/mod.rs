@@ -165,6 +165,68 @@ pub struct ThreadSummaryStats {
     pub last_seq: i64,
 }
 
+const MAX_SEARCH_INDEX_ENTRIES: usize = 16_384;
+const MAX_SEARCH_INDEX_BYTES: usize = 8 * 1024 * 1024;
+
+struct SearchEntry {
+    seq: i64,
+    thread_id: String,
+    lower: String,
+}
+
+struct SearchIndex {
+    gen: u64,
+    data_version: i64,
+    total_bytes: usize,
+    entries: Vec<SearchEntry>,
+}
+
+enum SearchIndexState {
+    Empty,
+    Ready(SearchIndex),
+    Oversized { gen: u64, data_version: i64 },
+}
+
+impl SearchIndex {
+    fn new(gen: u64, data_version: i64) -> Self {
+        Self {
+            gen,
+            data_version,
+            total_bytes: 0,
+            entries: Vec::new(),
+        }
+    }
+
+    /// Returns `false` if inserting this entry would exceed bounded memory limits.
+    fn try_push(&mut self, seq: i64, thread_id: String, kind: &str, payload_json: &str) -> bool {
+        let text = extract_readable_text(kind, payload_json);
+        if text.is_empty() {
+            return true;
+        }
+        let lower = text.to_lowercase();
+        let entry_bytes = lower.len() + thread_id.len() + 32;
+        if self.entries.len() >= MAX_SEARCH_INDEX_ENTRIES
+            || self.total_bytes.saturating_add(entry_bytes) > MAX_SEARCH_INDEX_BYTES
+        {
+            return false;
+        }
+        self.total_bytes += entry_bytes;
+        self.entries.push(SearchEntry {
+            seq,
+            thread_id,
+            lower,
+        });
+        true
+    }
+}
+
+fn is_searchable_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "user_message" | "assistant_message" | "tool_call" | "error" | "system_notice"
+    )
+}
+
 pub struct DaemonStore {
     pub db_path: PathBuf,
     writer: Mutex<Connection>,
@@ -173,6 +235,9 @@ pub struct DaemonStore {
     env_id_cache: RwLock<Option<String>>,
     settings_gen: AtomicU64,
     settings_cache: RwLock<Option<AppSettings>>,
+    search_index_gen: AtomicU64,
+    search_build_lock: Mutex<()>,
+    search_index: RwLock<SearchIndexState>,
 }
 
 impl DaemonStore {
@@ -192,6 +257,9 @@ impl DaemonStore {
             env_id_cache: RwLock::new(None),
             settings_gen: AtomicU64::new(0),
             settings_cache: RwLock::new(None),
+            search_index_gen: AtomicU64::new(0),
+            search_build_lock: Mutex::new(()),
+            search_index: RwLock::new(SearchIndexState::Empty),
         };
         store.ensure_defaults();
         Ok(store)
@@ -199,8 +267,8 @@ impl DaemonStore {
 
     pub fn warm_read_pool(&self) {
         let _ = self.readers.get_or_init(|| {
-            let mut readers = Vec::with_capacity(4);
-            for _ in 0..4 {
+            let mut readers = Vec::with_capacity(8);
+            for _ in 0..8 {
                 if let Ok(rc) = Connection::open_with_flags(
                     &self.db_path,
                     OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -213,6 +281,76 @@ impl DaemonStore {
             }
             readers
         });
+    }
+
+    fn invalidate_search_index(&self) {
+        self.search_index_gen.fetch_add(1, Ordering::AcqRel);
+        *self.search_index.write() = SearchIndexState::Empty;
+    }
+
+    fn current_data_version(conn: &Connection) -> i64 {
+        conn.query_row("PRAGMA data_version", [], |r| r.get(0))
+            .unwrap_or(0)
+    }
+
+    fn build_search_index_locked(&self) {
+        let _build_guard = self.search_build_lock.lock();
+        let gen_before = self.search_index_gen.load(Ordering::Acquire);
+        let conn = self.read_conn();
+        let dv = Self::current_data_version(&conn);
+
+        // Re-check under build lock in case another thread just finished building
+        {
+            let state = self.search_index.read();
+            match &*state {
+                SearchIndexState::Ready(idx) if idx.gen == gen_before && idx.data_version == dv => {
+                    return;
+                }
+                SearchIndexState::Oversized { gen, data_version }
+                    if *gen == gen_before && *data_version == dv =>
+                {
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        let build_res: rusqlite::Result<Option<SearchIndex>> = (|| {
+            let mut idx = SearchIndex::new(gen_before, dv);
+            let mut stmt = conn.prepare_cached(
+                "SELECT seq, thread_id, kind, payload_json FROM events
+                 WHERE kind IN ('user_message', 'assistant_message', 'tool_call', 'error', 'system_notice')
+                 ORDER BY seq ASC",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(r) = rows.next()? {
+                let seq: i64 = r.get(0)?;
+                let tid: String = r.get(1)?;
+                let kind = r.get_ref(2)?.as_str()?;
+                let pj = r.get_ref(3)?.as_str()?;
+                if !idx.try_push(seq, tid, kind, pj) {
+                    return Ok(None);
+                }
+            }
+            Ok(Some(idx))
+        })();
+        drop(conn);
+
+        // Do NOT commit on SQL error or if any write occurred during the build
+        let Ok(maybe_idx) = build_res else {
+            return;
+        };
+        let mut state = self.search_index.write();
+        if self.search_index_gen.load(Ordering::Acquire) != gen_before {
+            return;
+        }
+        *state = match maybe_idx {
+            Some(idx) => SearchIndexState::Ready(idx),
+            None => SearchIndexState::Oversized {
+                gen: gen_before,
+                data_version: dv,
+            },
+        };
     }
 
     fn read_conn(&self) -> parking_lot::MutexGuard<'_, Connection> {
@@ -1408,6 +1546,9 @@ impl DaemonStore {
                 .map(|n| n > 0)
                 .unwrap_or(false)
         };
+        if deleted {
+            self.invalidate_search_index();
+        }
         if let Some(ref parent_id) = existing.parent_thread_id {
             self.recompute_subagent_counts(parent_id);
         }
@@ -1445,6 +1586,27 @@ impl DaemonStore {
             }
             seq
         };
+        if is_searchable_kind(kind) {
+            let new_gen = self.search_index_gen.fetch_add(1, Ordering::AcqRel) + 1;
+            let mut state = self.search_index.write();
+            match &mut *state {
+                SearchIndexState::Ready(idx) => {
+                    if idx.try_push(seq, thread_id.to_string(), kind, &payload_json) {
+                        idx.gen = new_gen;
+                    } else {
+                        let dv = idx.data_version;
+                        *state = SearchIndexState::Oversized {
+                            gen: new_gen,
+                            data_version: dv,
+                        };
+                    }
+                }
+                SearchIndexState::Oversized { gen, .. } => {
+                    *gen = new_gen;
+                }
+                SearchIndexState::Empty => {}
+            }
+        }
         ThreadEvent {
             seq,
             id,
@@ -1456,14 +1618,20 @@ impl DaemonStore {
     }
 
     pub fn update_event_payload(&self, event_id: &str, payload: &Value) -> bool {
-        let conn = self.writer.lock();
-        let json = serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_string());
-        conn.execute(
-            "UPDATE events SET payload_json = ?1 WHERE id = ?2",
-            params![json, event_id],
-        )
-        .map(|n| n > 0)
-        .unwrap_or(false)
+        let updated = {
+            let conn = self.writer.lock();
+            let json = serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_string());
+            conn.execute(
+                "UPDATE events SET payload_json = ?1 WHERE id = ?2",
+                params![json, event_id],
+            )
+            .map(|n| n > 0)
+            .unwrap_or(false)
+        };
+        if updated {
+            self.invalidate_search_index();
+        }
+        updated
     }
 
     pub fn get_total_event_count(&self) -> i64 {
@@ -1500,8 +1668,14 @@ impl DaemonStore {
         from_seq: i64,
         compact_tools: bool,
     ) -> CompactionCounts {
-        let conn = self.writer.lock();
-        compact_thread_events_in_db(&conn, thread_id, from_seq, None, compact_tools)
+        let counts = {
+            let conn = self.writer.lock();
+            compact_thread_events_in_db(&conn, thread_id, from_seq, None, compact_tools)
+        };
+        if counts.events_removed > 0 || counts.events_compacted > 0 {
+            self.invalidate_search_index();
+        }
+        counts
     }
 
     pub fn compact_all(
@@ -1514,6 +1688,7 @@ impl DaemonStore {
             let conn = self.writer.lock();
             compact_full_database(&conn, &self.db_path, exclude_thread_ids, vacuum, compact_tools)
         };
+        self.invalidate_search_index();
         self.set_kv("lastCompactedAt", &now_iso());
         self.set_kv("dbCompactionVersion", &DB_COMPACTION_TARGET_VERSION);
         report
@@ -1661,6 +1836,291 @@ impl DaemonStore {
                 None
             },
         }
+    }
+
+    pub fn get_thread_page_json(
+        &self,
+        thread_id: &str,
+        before: i64,
+        live_events: &[ThreadEvent],
+    ) -> Option<Vec<u8>> {
+        let initial = before == i64::MAX;
+        let size: usize = if initial { 4 } else { 8 };
+        let conn = self.read_conn();
+
+        let exists = conn
+            .prepare_cached("SELECT 1 FROM threads WHERE id = ?1 LIMIT 1")
+            .ok()?
+            .exists(params![thread_id])
+            .unwrap_or(false);
+        if !exists {
+            return None;
+        }
+
+        // Uses idx_events_thread_kind_seq to skip assistant_message / tool_call / tool_update completely
+        struct CompactTurn {
+            seq: i64,
+            id: String,
+            created_at: String,
+            content_prefix: String,
+            pending: Option<Value>,
+        }
+        struct RawCommand {
+            seq: i64,
+            id: String,
+            payload_json: String,
+            created_at: String,
+        }
+
+        let mut turns: Vec<CompactTurn> = Vec::new();
+        let mut pending: HashSet<String> = HashSet::new();
+        let mut boundaries: Vec<i64> = Vec::new();
+        let mut commands: Option<RawCommand> = None;
+
+        {
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT seq, id, kind, payload_json, created_at
+                     FROM events
+                     WHERE thread_id = ?1 AND seq < ?2
+                       AND kind IN ('user_message','status_change','form_request','form_resolved','approval_request','approval_resolved','secret_request','secret_resolved')
+                     ORDER BY seq",
+                )
+                .unwrap();
+            if let Ok(mut rows) = stmt.query(params![thread_id, before]) {
+                while let Ok(Some(r)) = rows.next() {
+                    let Ok(seq) = r.get::<_, i64>(0) else { continue };
+                    let Some(id_ref) = r.get_ref(1).ok().and_then(|v| v.as_str().ok()) else { continue };
+                    let Some(kind) = r.get_ref(2).ok().and_then(|v| v.as_str().ok()) else { continue };
+                    let Some(payload_json) = r.get_ref(3).ok().and_then(|v| v.as_str().ok()) else { continue };
+                    let Some(created_at) = r.get_ref(4).ok().and_then(|v| v.as_str().ok()) else { continue };
+
+                    match kind {
+                        "user_message" => {
+                            let Ok(v) = serde_json::from_str::<Value>(payload_json) else {
+                                continue;
+                            };
+                            if v.get("source").and_then(|x| x.as_str()) == Some("subagent") {
+                                continue;
+                            }
+                            if pending.is_empty() {
+                                boundaries.push(seq);
+                            }
+                            let pend_val = v.get("pending").cloned();
+                            if matches!(pend_val, Some(Value::Bool(true)))
+                                || pend_val.as_ref().and_then(|x| x.as_i64()) == Some(1)
+                            {
+                                pending.insert(id_ref.to_string());
+                            }
+                            let content_prefix: String = v
+                                .get("content")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("")
+                                .chars()
+                                .take(90)
+                                .collect();
+                            turns.push(CompactTurn {
+                                seq,
+                                id: id_ref.to_string(),
+                                created_at: created_at.to_string(),
+                                content_prefix,
+                                pending: pend_val,
+                            });
+                        }
+                        "status_change" => {
+                            if let Ok(v) = serde_json::from_str::<Value>(payload_json) {
+                                let status = v.get("status").and_then(|x| x.as_str());
+                                if status == Some("commands") {
+                                    commands = Some(RawCommand {
+                                        seq,
+                                        id: id_ref.to_string(),
+                                        payload_json: payload_json.to_string(),
+                                        created_at: created_at.to_string(),
+                                    });
+                                    continue;
+                                }
+                                if let Some(mid) = v.get("messageId").and_then(|x| x.as_str()) {
+                                    pending.remove(mid);
+                                    if status == Some("withdrawn") {
+                                        if let Some(pos) = turns.iter().position(|t| t.id == mid) {
+                                            turns.remove(pos);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        k if k.ends_with("_request") => {
+                            if let Ok(v) = serde_json::from_str::<Value>(payload_json) {
+                                if let Some(rid) = v.get("requestId").and_then(|x| x.as_str()) {
+                                    pending.insert(rid.to_string());
+                                }
+                            }
+                        }
+                        _ => {
+                            if let Ok(v) = serde_json::from_str::<Value>(payload_json) {
+                                if let Some(rid) = v.get("requestId").and_then(|x| x.as_str()) {
+                                    pending.remove(rid);
+                                }
+                            }
+                        }
+                    }
+                }
+            };
+        }
+
+        let cutoff = if turns.len() >= size {
+            turns[turns.len() - size].seq
+        } else {
+            0
+        };
+        let start = if turns.len() > size {
+            boundaries
+                .into_iter()
+                .rev()
+                .find(|&seq| seq <= cutoff)
+                .unwrap_or(0)
+        } else {
+            0
+        };
+
+        let mut buf = Vec::with_capacity(16 * 1024);
+        buf.extend_from_slice(b"{\"events\":[");
+        let mut first_ev = true;
+        {
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT seq, id, thread_id, kind, payload_json, created_at
+                     FROM events WHERE thread_id=?1 AND seq>=?2 AND seq<?3 ORDER BY seq",
+                )
+                .unwrap();
+            if let Ok(mut rows) = stmt.query(params![thread_id, start, before]) {
+                while let Ok(Some(r)) = rows.next() {
+                    let Ok(seq) = r.get::<_, i64>(0) else { continue };
+                    let Some(id) = r.get_ref(1).ok().and_then(|v| v.as_str().ok()) else { continue };
+                    let Some(tid) = r.get_ref(2).ok().and_then(|v| v.as_str().ok()) else { continue };
+                    let Some(kind) = r.get_ref(3).ok().and_then(|v| v.as_str().ok()) else { continue };
+                    let Some(pj) = r.get_ref(4).ok().and_then(|v| v.as_str().ok()) else { continue };
+                    let Some(ca) = r.get_ref(5).ok().and_then(|v| v.as_str().ok()) else { continue };
+                    if !first_ev {
+                        buf.push(b',');
+                    }
+                    first_ev = false;
+                    write_raw_event_json(&mut buf, seq, id, tid, kind, pj, ca);
+                }
+            };
+        }
+        if initial {
+            for ev in live_events {
+                if !first_ev {
+                    buf.push(b',');
+                }
+                first_ev = false;
+                let pj = serde_json::to_string(&ev.payload).unwrap_or_else(|_| "{}".to_string());
+                write_raw_event_json(
+                    &mut buf,
+                    ev.seq,
+                    &ev.id,
+                    &ev.thread_id,
+                    &ev.kind,
+                    &pj,
+                    &ev.created_at,
+                );
+            }
+        }
+
+        buf.extend_from_slice(b"],\"before\":");
+        let _ = std::io::Write::write_fmt(&mut buf, format_args!("{start}"));
+        buf.extend_from_slice(b",\"turns\":[");
+        if initial {
+            let mut first_t = true;
+            for t in turns.into_iter().filter(|t| t.seq < start) {
+                if !first_t {
+                    buf.push(b',');
+                }
+                first_t = false;
+                buf.extend_from_slice(b"{\"seq\":");
+                let _ = std::io::Write::write_fmt(&mut buf, format_args!("{}", t.seq));
+                buf.extend_from_slice(b",\"id\":");
+                write_json_str(&mut buf, &t.id);
+                buf.extend_from_slice(b",\"threadId\":");
+                write_json_str(&mut buf, thread_id);
+                buf.extend_from_slice(b",\"kind\":\"user_message\",\"payload\":{\"content\":");
+                write_json_str(&mut buf, &t.content_prefix);
+                buf.extend_from_slice(b",\"pending\":");
+                match t.pending {
+                    Some(v) => {
+                        let _ = serde_json::to_writer(&mut buf, &v);
+                    }
+                    None => buf.extend_from_slice(b"null"),
+                }
+                buf.extend_from_slice(b"},\"createdAt\":");
+                write_json_str(&mut buf, &t.created_at);
+                buf.push(b'}');
+            }
+        }
+        buf.push(b']');
+        if initial {
+            if let Some(cmd) = commands.filter(|c| c.seq < start) {
+                buf.extend_from_slice(b",\"commands\":");
+                write_raw_event_json(
+                    &mut buf,
+                    cmd.seq,
+                    &cmd.id,
+                    thread_id,
+                    "status_change",
+                    &cmd.payload_json,
+                    &cmd.created_at,
+                );
+            }
+        }
+        buf.push(b'}');
+        Some(buf)
+    }
+
+    pub fn get_thread_events_json(
+        &self,
+        thread_id: &str,
+        after_seq: i64,
+        limit: usize,
+        offset: usize,
+    ) -> Option<Vec<u8>> {
+        let safe_limit = limit.clamp(1, 2000) as i64;
+        let conn = self.read_conn();
+        let exists = conn
+            .prepare_cached("SELECT 1 FROM threads WHERE id = ?1 LIMIT 1")
+            .ok()?
+            .exists(params![thread_id])
+            .unwrap_or(false);
+        if !exists {
+            return None;
+        }
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT seq, id, thread_id, kind, payload_json, created_at
+                 FROM events WHERE thread_id = ?1 AND seq > ?2
+                 ORDER BY seq ASC LIMIT ?3 OFFSET ?4",
+            )
+            .ok()?;
+        let mut buf = Vec::with_capacity((limit.min(512)) * 256);
+        buf.push(b'[');
+        let mut first = true;
+        if let Ok(mut rows) = stmt.query(params![thread_id, after_seq, safe_limit, offset as i64]) {
+            while let Ok(Some(r)) = rows.next() {
+                let Ok(seq) = r.get::<_, i64>(0) else { continue };
+                let Some(id) = r.get_ref(1).ok().and_then(|v| v.as_str().ok()) else { continue };
+                let Some(tid) = r.get_ref(2).ok().and_then(|v| v.as_str().ok()) else { continue };
+                let Some(kind) = r.get_ref(3).ok().and_then(|v| v.as_str().ok()) else { continue };
+                let Some(pj) = r.get_ref(4).ok().and_then(|v| v.as_str().ok()) else { continue };
+                let Some(ca) = r.get_ref(5).ok().and_then(|v| v.as_str().ok()) else { continue };
+                if !first {
+                    buf.push(b',');
+                }
+                first = false;
+                write_raw_event_json(&mut buf, seq, id, tid, kind, pj, ca);
+            }
+        }
+        buf.push(b']');
+        Some(buf)
     }
 
     pub fn get_thread_page_raw(&self, thread_id: &str, before: i64) -> RawThreadPage {
@@ -1908,12 +2368,7 @@ impl DaemonStore {
         events
     }
 
-    pub fn search_threads_by_content(&self, query: &str, limit: usize) -> Vec<ThreadSearchHit> {
-        let q = query.trim();
-        if q.is_empty() {
-            return vec![];
-        }
-        let lower_q = q.to_lowercase();
+    fn search_threads_sql_fallback(&self, q: &str, lower_q: &str, limit: usize) -> Vec<ThreadSearchHit> {
         let safe_limit = limit.clamp(1, 200);
         let escaped = q.replace('%', "\\%").replace('_', "\\_");
         let pattern = format!("%{escaped}%");
@@ -1935,18 +2390,19 @@ impl DaemonStore {
                 .unwrap_or_default()
         };
 
+        let q_char_len = q.chars().count();
         let mut order: Vec<String> = Vec::new();
         let mut by_thread: HashMap<String, ThreadSearchHit> = HashMap::new();
 
         for (tid, kind, payload_json) in rows {
             let text = extract_readable_text(&kind, &payload_json);
-            if text.is_empty() || !text.to_lowercase().contains(&lower_q) {
+            if text.is_empty() || !text.to_lowercase().contains(lower_q) {
                 continue;
             }
             if let Some(hit) = by_thread.get_mut(&tid) {
                 hit.match_count += 1;
             } else if by_thread.len() < safe_limit {
-                let snippet = make_snippet(&text, &lower_q, q.chars().count());
+                let snippet = make_snippet(&text, lower_q, q_char_len);
                 order.push(tid.clone());
                 by_thread.insert(
                     tid.clone(),
@@ -1963,6 +2419,97 @@ impl DaemonStore {
             .into_iter()
             .filter_map(|id| by_thread.remove(&id))
             .collect()
+    }
+
+    pub fn search_threads_by_content(&self, query: &str, limit: usize) -> Vec<ThreadSearchHit> {
+        let q = query.trim();
+        if q.is_empty() {
+            return vec![];
+        }
+        let lower_q = q.to_lowercase();
+        let q_char_len = q.chars().count();
+        let safe_limit = limit.clamp(1, 200);
+
+        let cur_gen = self.search_index_gen.load(Ordering::Acquire);
+        let needs_build = {
+            let state = self.search_index.read();
+            match &*state {
+                SearchIndexState::Ready(idx) => idx.gen != cur_gen,
+                SearchIndexState::Oversized { gen, .. } => *gen != cur_gen,
+                SearchIndexState::Empty => true,
+            }
+        };
+        if needs_build {
+            self.build_search_index_locked();
+        }
+
+        let candidates: Option<Vec<(String, i64, usize)>> = {
+            let state = self.search_index.read();
+            let cur_gen_now = self.search_index_gen.load(Ordering::Acquire);
+            match &*state {
+                SearchIndexState::Ready(idx) if idx.gen == cur_gen_now => {
+                    let mut order: Vec<String> = Vec::new();
+                    let mut by_thread: HashMap<String, (i64, usize)> = HashMap::new();
+                    let mut matched_rows = 0usize;
+
+                    for entry in idx.entries.iter().rev() {
+                        if !entry.lower.contains(&lower_q) {
+                            continue;
+                        }
+                        matched_rows += 1;
+                        if let Some(hit) = by_thread.get_mut(&entry.thread_id) {
+                            hit.1 += 1;
+                        } else if by_thread.len() < safe_limit {
+                            order.push(entry.thread_id.clone());
+                            by_thread.insert(entry.thread_id.clone(), (entry.seq, 1));
+                        }
+                        if matched_rows >= 500 {
+                            break;
+                        }
+                    }
+
+                    Some(
+                        order
+                            .into_iter()
+                            .filter_map(|id| by_thread.remove(&id).map(|(seq, cnt)| (id, seq, cnt)))
+                            .collect(),
+                    )
+                }
+                _ => None,
+            }
+        };
+
+        let Some(matched) = candidates else {
+            return self.search_threads_sql_fallback(q, &lower_q, safe_limit);
+        };
+        if matched.is_empty() {
+            return vec![];
+        }
+
+        // Fetch original-case readable text only for the <= safe_limit winning rows
+        let conn = self.read_conn();
+        let Ok(mut stmt) = conn.prepare_cached("SELECT kind, payload_json FROM events WHERE seq = ?1")
+        else {
+            return self.search_threads_sql_fallback(q, &lower_q, safe_limit);
+        };
+        let mut hits = Vec::with_capacity(matched.len());
+        for (tid, seq, count) in matched {
+            let snippet = stmt
+                .query_row(params![seq], |r| {
+                    let kind: String = r.get(0)?;
+                    let pj: String = r.get(1)?;
+                    Ok(extract_readable_text(&kind, &pj))
+                })
+                .ok()
+                .map(|text| make_snippet(&text, &lower_q, q_char_len))
+                .unwrap_or_default();
+            hits.push(ThreadSearchHit {
+                thread_id: tid,
+                snippet,
+                match_count: count,
+            });
+        }
+        hits
     }
 
     pub fn get_events_since(&self, after_seq: i64) -> Vec<ThreadEvent> {
@@ -2238,6 +2785,49 @@ const LIST_ALL_THREADS_SQL: &str = "SELECT id, environment_id, environment_name,
     context_used, context_max, created_at, updated_at, last_message_at
     FROM threads ORDER BY last_message_at DESC, updated_at DESC";
 
+fn write_json_str(buf: &mut Vec<u8>, s: &str) {
+    let bytes = s.as_bytes();
+    if bytes
+        .iter()
+        .all(|&b| b >= 0x20 && b != b'"' && b != b'\\')
+    {
+        buf.push(b'"');
+        buf.extend_from_slice(bytes);
+        buf.push(b'"');
+    } else {
+        let _ = serde_json::to_writer(buf, s);
+    }
+}
+
+fn write_raw_event_json(
+    buf: &mut Vec<u8>,
+    seq: i64,
+    id: &str,
+    thread_id: &str,
+    kind: &str,
+    payload_json: &str,
+    created_at: &str,
+) {
+    buf.extend_from_slice(b"{\"seq\":");
+    let _ = std::io::Write::write_fmt(buf, format_args!("{seq}"));
+    buf.extend_from_slice(b",\"id\":");
+    write_json_str(buf, id);
+    buf.extend_from_slice(b",\"threadId\":");
+    write_json_str(buf, thread_id);
+    buf.extend_from_slice(b",\"kind\":");
+    write_json_str(buf, kind);
+    buf.extend_from_slice(b",\"payload\":");
+    let trimmed = payload_json.trim();
+    if trimmed.is_empty() {
+        buf.extend_from_slice(b"{}");
+    } else {
+        buf.extend_from_slice(trimmed.as_bytes());
+    }
+    buf.extend_from_slice(b",\"createdAt\":");
+    write_json_str(buf, created_at);
+    buf.push(b'}');
+}
+
 fn make_raw_event(
     seq: i64,
     id: String,
@@ -2371,6 +2961,7 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
 
         CREATE INDEX IF NOT EXISTS idx_events_thread_seq ON events(thread_id, seq);
         CREATE INDEX IF NOT EXISTS idx_events_thread_kind ON events(thread_id, kind);
+        CREATE INDEX IF NOT EXISTS idx_events_thread_kind_seq ON events(thread_id, kind, seq);
 
         CREATE TABLE IF NOT EXISTS usage_snapshots (
             provider_instance_id TEXT PRIMARY KEY,
@@ -2688,20 +3279,35 @@ fn normalize_history_events(events: &mut [ThreadEvent]) {
 }
 
 fn extract_readable_text(kind: &str, payload_json: &str) -> String {
-    let Ok(v) = serde_json::from_str::<Value>(payload_json) else {
+    #[derive(serde::Deserialize)]
+    struct ReadableFields<'a> {
+        #[serde(borrow)]
+        content: Option<std::borrow::Cow<'a, str>>,
+        #[serde(borrow)]
+        text: Option<std::borrow::Cow<'a, str>>,
+        #[serde(borrow)]
+        message: Option<std::borrow::Cow<'a, str>>,
+        #[serde(borrow)]
+        title: Option<std::borrow::Cow<'a, str>>,
+        #[serde(borrow)]
+        command: Option<std::borrow::Cow<'a, str>>,
+        #[serde(borrow)]
+        output: Option<std::borrow::Cow<'a, str>>,
+    }
+    let Ok(f) = serde_json::from_str::<ReadableFields<'_>>(payload_json) else {
         return String::new();
     };
-    for key in ["content", "text", "message"] {
-        if let Some(s) = v.get(key).and_then(|x| x.as_str()) {
+    for opt in [&f.content, &f.text, &f.message] {
+        if let Some(s) = opt.as_deref() {
             if !s.is_empty() {
                 return s.to_string();
             }
         }
     }
     if kind == "tool_call" {
-        let mut parts = Vec::new();
-        for key in ["title", "command", "output"] {
-            if let Some(s) = v.get(key).and_then(|x| x.as_str()) {
+        let mut parts: Vec<&str> = Vec::with_capacity(3);
+        for opt in [&f.title, &f.command, &f.output] {
+            if let Some(s) = opt.as_deref() {
                 if !s.is_empty() {
                     parts.push(s);
                 }
