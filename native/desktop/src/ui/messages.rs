@@ -13,21 +13,21 @@ use crate::system::open_web_url;
 use crate::theme::{FONT_MONO, FONT_SANS, ThemeTokens};
 use crate::timeline::{
     TimelineBlock, ToolCategory, TurnImage, WorkItem, background_tasks, clean_single_line,
-    event_text, extract_tool_meta, format_clock_time, format_elapsed_ms, summarize_work_group,
-    turn_images,
+    event_text, extract_tool_meta, find_text_matches, format_clock_time, format_elapsed_ms,
+    join_selected_segments, strip_chip_padding, summarize_work_group, turn_images,
 };
 use crate::ui::drawer::PreviewTarget;
 use crate::ui::{TavcodeApp, decode_gpui_image};
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, Element,
-    ElementId, FontStyle, FontWeight, GlobalElementId, HighlightStyle, Hitbox, HitboxBehavior,
-    Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ObjectFit, Pixels, Point, Rgba, ScrollEvent, ScrollHandle, SharedString,
-    StrikethroughStyle, StyledText, UnderlineStyle, Window, div, fill, img, point, prelude::*, px,
-    relative, rgb, svg,
+    ElementId, FocusHandle, FontStyle, FontWeight, GlobalElementId, HighlightStyle, Hitbox,
+    HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, Rgba, ScrollEvent, ScrollHandle,
+    SharedString, StrikethroughStyle, StyledText, UnderlineStyle, Window, div, fill, img, point,
+    prelude::*, px, relative, rgb, svg,
 };
 use serde_json::Value;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
@@ -54,34 +54,217 @@ pub(super) fn rgba_alpha(c: Rgba, alpha: f32) -> Hsla {
     .into()
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub struct SelectionEndpoint {
+    pub order: usize,
+    pub byte_idx: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct DocTextNode {
+    pub order: usize,
+    pub raw_text: SharedString,
+    pub separator: &'static str,
+}
+
+#[derive(Clone)]
+pub struct PaintedTextNode {
+    pub order: usize,
+    pub text_len: usize,
+    pub bounds: Bounds<Pixels>,
+    pub layout: gpui::TextLayout,
+}
+
+#[derive(Default)]
+pub struct ScopeTextStore {
+    pub doc_nodes: Vec<DocTextNode>,
+    pub painted_nodes: Vec<PaintedTextNode>,
+}
+
 pub struct TextSelectionState {
-    pub active_id: Option<String>,
-    pub anchor: usize,
-    pub focus: usize,
+    pub scope: Option<String>,
+    pub anchor: SelectionEndpoint,
+    pub focus: SelectionEndpoint,
     pub dragging: bool,
     pub down_pos: Option<Point<Pixels>>,
+    pub down_claimed: bool,
+    pending_click: Option<(ClickTarget, ClickCallback)>,
     pub selected_text: String,
+    pub scopes: HashMap<String, ScopeTextStore>,
+}
+
+impl Default for TextSelectionState {
+    fn default() -> Self {
+        Self {
+            scope: None,
+            anchor: SelectionEndpoint::default(),
+            focus: SelectionEndpoint::default(),
+            dragging: false,
+            down_pos: None,
+            down_claimed: false,
+            pending_click: None,
+            selected_text: String::new(),
+            scopes: HashMap::new(),
+        }
+    }
 }
 
 impl TextSelectionState {
-    pub fn range_for(&self, id: &str) -> Option<Range<usize>> {
-        if self.active_id.as_deref() != Some(id) {
+    pub fn begin_scope_render(&mut self, scope: &str) {
+        let store = self.scopes.entry(scope.to_string()).or_default();
+        store.doc_nodes.clear();
+        store.painted_nodes.clear();
+    }
+
+    pub fn push_doc_node(
+        &mut self,
+        scope: &str,
+        order: usize,
+        raw_text: SharedString,
+        separator: &'static str,
+    ) {
+        let store = self.scopes.entry(scope.to_string()).or_default();
+        store.doc_nodes.push(DocTextNode {
+            order,
+            raw_text,
+            separator,
+        });
+    }
+
+    pub fn push_painted_node(&mut self, scope: &str, node: PaintedTextNode) {
+        let store = self.scopes.entry(scope.to_string()).or_default();
+        store.painted_nodes.push(node);
+    }
+
+    pub fn normalized(&self) -> Option<(SelectionEndpoint, SelectionEndpoint)> {
+        if self.scope.is_none() || self.anchor == self.focus {
             return None;
         }
-        let a = self.anchor.min(self.focus);
-        let b = self.anchor.max(self.focus);
+        if self.anchor <= self.focus {
+            Some((self.anchor, self.focus))
+        } else {
+            Some((self.focus, self.anchor))
+        }
+    }
+
+    pub fn range_for(&self, scope: &str, order: usize, text_len: usize) -> Option<Range<usize>> {
+        if self.scope.as_deref() != Some(scope) {
+            return None;
+        }
+        let (start, end) = self.normalized()?;
+        if order < start.order || order > end.order {
+            return None;
+        }
+        let a = if order == start.order {
+            start.byte_idx.min(text_len)
+        } else {
+            0
+        };
+        let b = if order == end.order {
+            end.byte_idx.min(text_len)
+        } else {
+            text_len
+        };
         (a < b).then_some(a..b)
     }
 
+    pub fn refresh_selected_text(&mut self) {
+        let Some(scope) = self.scope.as_deref() else {
+            self.selected_text.clear();
+            return;
+        };
+        let Some((start, end)) = self.normalized() else {
+            self.selected_text.clear();
+            return;
+        };
+        let Some(store) = self.scopes.get(scope) else {
+            self.selected_text.clear();
+            return;
+        };
+        let mut slices: Vec<(&str, &str)> = Vec::new();
+        for node in &store.doc_nodes {
+            if node.order < start.order || node.order > end.order {
+                continue;
+            }
+            let raw = node.raw_text.as_ref();
+            let a = if node.order == start.order {
+                clamp_char_boundary(raw, start.byte_idx)
+            } else {
+                0
+            };
+            let b = if node.order == end.order {
+                clamp_char_boundary(raw, end.byte_idx)
+            } else {
+                raw.len()
+            };
+            if a < b {
+                slices.push((&raw[a..b], node.separator));
+            }
+        }
+        self.selected_text = join_selected_segments(&slices);
+    }
+
     pub fn clear(&mut self) {
-        self.active_id = None;
-        self.anchor = 0;
-        self.focus = 0;
+        self.scope = None;
+        self.anchor = SelectionEndpoint::default();
+        self.focus = SelectionEndpoint::default();
         self.dragging = false;
         self.down_pos = None;
+        self.down_claimed = false;
+        self.pending_click = None;
         self.selected_text.clear();
     }
+
+    pub fn forget_scope(&mut self, scope: &str) {
+        self.scopes.remove(scope);
+        if self.scope.as_deref() == Some(scope) {
+            self.clear();
+        }
+    }
+}
+
+fn clamp_char_boundary(s: &str, idx: usize) -> usize {
+    let mut i = idx.min(s.len());
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+#[derive(Debug, Clone)]
+pub struct ScrollFollowState {
+    pub following: bool,
+    pub instant_until: Instant,
+    pub last_top: f32,
+    pub smooth_target: Option<f32>,
+    pub allow_long_glide: bool,
+    pub gliding: bool,
+}
+
+impl Default for ScrollFollowState {
+    fn default() -> Self {
+        Self {
+            following: true,
+            instant_until: Instant::now() + Duration::from_millis(600),
+            last_top: 0.0,
+            smooth_target: None,
+            allow_long_glide: false,
+            gliding: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct FindMatchLoc {
+    pub row_ix: usize,
+    pub order: usize,
+    pub range: Range<usize>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FindResultSnapshot {
+    pub query: String,
+    pub matches: Vec<FindMatchLoc>,
 }
 
 #[derive(Debug, Clone)]
@@ -92,9 +275,11 @@ pub enum CachedGalleryImage {
 }
 
 pub struct TimelineState {
-    pub main_scroll: ScrollHandle,
+    pub main_scrolls: HashMap<String, ScrollHandle>,
     pub subagent_scrolls: HashMap<String, ScrollHandle>,
-    pub follow_bottom: HashMap<String, bool>,
+    pub follow_states: HashMap<String, ScrollFollowState>,
+    pub find_results: HashMap<String, FindResultSnapshot>,
+    pub last_find_jump_nonce: HashMap<String, u64>,
     pub work_toggles: HashMap<String, bool>,
     pub expanded_batches: HashSet<String>,
     pub expanded_steps: HashSet<String>,
@@ -112,9 +297,11 @@ pub struct TimelineState {
 impl Default for TimelineState {
     fn default() -> Self {
         Self {
-            main_scroll: ScrollHandle::new(),
+            main_scrolls: HashMap::new(),
             subagent_scrolls: HashMap::new(),
-            follow_bottom: HashMap::new(),
+            follow_states: HashMap::new(),
+            find_results: HashMap::new(),
+            last_find_jump_nonce: HashMap::new(),
             work_toggles: HashMap::new(),
             expanded_batches: HashSet::new(),
             expanded_steps: HashSet::new(),
@@ -132,22 +319,104 @@ impl Default for TimelineState {
 }
 
 impl TimelineState {
-    pub fn scroll_for(&mut self, thread_id: &str, compact: bool) -> ScrollHandle {
-        if !compact {
-            return self.main_scroll.clone();
+    pub fn scope_key(thread_id: &str, compact: bool) -> String {
+        if compact {
+            format!("sub:{thread_id}")
+        } else {
+            format!("main:{thread_id}")
         }
-        self.subagent_scrolls
-            .entry(thread_id.to_string())
-            .or_default()
-            .clone()
+    }
+
+    pub fn scroll_for(&mut self, thread_id: &str, compact: bool) -> ScrollHandle {
+        if compact {
+            self.subagent_scrolls
+                .entry(thread_id.to_string())
+                .or_default()
+                .clone()
+        } else {
+            self.main_scrolls
+                .entry(thread_id.to_string())
+                .or_default()
+                .clone()
+        }
+    }
+
+    pub fn existing_scroll(&self, thread_id: &str, compact: bool) -> Option<ScrollHandle> {
+        if compact {
+            self.subagent_scrolls.get(thread_id).cloned()
+        } else {
+            self.main_scrolls.get(thread_id).cloned()
+        }
+    }
+
+    pub fn is_following_scope(&self, scope: &str) -> bool {
+        self.follow_states
+            .get(scope)
+            .map(|s| s.following)
+            .unwrap_or(true)
     }
 
     pub fn is_following(&self, thread_id: &str) -> bool {
-        self.follow_bottom.get(thread_id).copied().unwrap_or(true)
+        self.is_following_scope(&Self::scope_key(thread_id, false))
+    }
+
+    pub fn set_following_scope(&mut self, scope: &str, follow: bool, instant: bool) {
+        let st = self.follow_states.entry(scope.to_string()).or_default();
+        st.following = follow;
+        if follow {
+            st.smooth_target = None;
+            st.instant_until = if instant {
+                Instant::now() + Duration::from_millis(600)
+            } else {
+                Instant::now()
+            };
+        } else {
+            st.allow_long_glide = false;
+        }
     }
 
     pub fn set_following(&mut self, thread_id: &str, follow: bool) {
-        self.follow_bottom.insert(thread_id.to_string(), follow);
+        let scope = Self::scope_key(thread_id, false);
+        self.set_following_scope(&scope, follow, follow);
+    }
+
+    pub fn cancel_follow_and_glide(&mut self, scope: &str) {
+        let st = self.follow_states.entry(scope.to_string()).or_default();
+        st.following = false;
+        st.smooth_target = None;
+        st.allow_long_glide = false;
+        st.gliding = false;
+    }
+
+    pub fn set_smooth_target(&mut self, scope: &str, target_top: f32) {
+        let st = self.follow_states.entry(scope.to_string()).or_default();
+        st.following = false;
+        st.smooth_target = Some(target_top.max(0.0));
+        st.allow_long_glide = true;
+    }
+
+    pub fn find_match_count(&self, thread_id: &str, query: &str) -> Option<usize> {
+        let scope = Self::scope_key(thread_id, false);
+        self.find_results
+            .get(&scope)
+            .filter(|snap| snap.query == query)
+            .map(|snap| snap.matches.len())
+    }
+
+    pub fn forget_thread(&mut self, thread_id: &str) {
+        let main_scope = Self::scope_key(thread_id, false);
+        let sub_scope = Self::scope_key(thread_id, true);
+        self.main_scrolls.remove(thread_id);
+        self.subagent_scrolls.remove(thread_id);
+        self.follow_states.remove(&main_scope);
+        self.follow_states.remove(&sub_scope);
+        self.find_results.remove(&main_scope);
+        self.find_results.remove(&sub_scope);
+        self.last_find_jump_nonce.remove(&main_scope);
+        self.last_find_jump_nonce.remove(&sub_scope);
+        let mut sel = self.selection.borrow_mut();
+        sel.forget_scope(&main_scope);
+        sel.forget_scope(&sub_scope);
     }
 
     pub fn is_copied(&self, key: &str) -> bool {

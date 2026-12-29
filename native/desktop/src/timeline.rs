@@ -1380,6 +1380,86 @@ pub fn turn_images(events: &[ThreadEvent]) -> HashMap<String, Vec<TurnImage>> {
     groups
 }
 
+/// Remove invisible chip padding/joiner characters inserted by `RichParagraph`.
+pub fn strip_chip_padding(s: &str) -> String {
+    s.chars()
+        .filter(|c| !matches!(c, '\u{00A0}' | '\u{2009}' | '\u{2060}'))
+        .collect()
+}
+
+/// Case-insensitive, non-overlapping substring search over a `RichParagraph` raw string.
+/// Skips invisible chip padding (`\u{00A0}`, `\u{2009}`, `\u{2060}`) and maps matches back
+/// to exact UTF-8 byte ranges in `raw`.
+pub fn find_text_matches(raw: &str, query: &str) -> Vec<std::ops::Range<usize>> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() || raw.is_empty() {
+        return Vec::new();
+    }
+    let needle: Vec<char> = trimmed.chars().flat_map(|c| c.to_lowercase()).collect();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+
+    // Build lowered char stream with each lowered char pointing to its source byte range in `raw`.
+    let mut hay: Vec<(char, usize, usize)> = Vec::with_capacity(raw.len());
+    for (byte_idx, ch) in raw.char_indices() {
+        if matches!(ch, '\u{00A0}' | '\u{2009}' | '\u{2060}') {
+            continue;
+        }
+        let end = byte_idx + ch.len_utf8();
+        for lc in ch.to_lowercase() {
+            hay.push((lc, byte_idx, end));
+        }
+    }
+
+    let n_len = needle.len();
+    if hay.len() < n_len {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + n_len <= hay.len() {
+        let mut matched = true;
+        for j in 0..n_len {
+            if hay[i + j].0 != needle[j] {
+                matched = false;
+                break;
+            }
+        }
+        if matched {
+            let start = hay[i].1;
+            let end = hay[i + n_len - 1].2;
+            if start < end {
+                out.push(start..end);
+            }
+            i += n_len;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Join non-empty selected slices across paragraphs, bubbles, code blocks, and table cells.
+/// Each item is `(raw_slice, separator_before_this_node)`.
+pub fn join_selected_segments<'a>(segments: &[(&'a str, &'a str)]) -> String {
+    let mut out = String::new();
+    let mut first = true;
+    for &(raw_slice, sep) in segments {
+        let clean = strip_chip_padding(raw_slice);
+        if clean.is_empty() {
+            continue;
+        }
+        if !first {
+            out.push_str(sep);
+        }
+        out.push_str(&clean);
+        first = false;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1430,5 +1510,31 @@ mod tests {
         assert_eq!(tasks[1].raw_status, "in_progress");
         assert_eq!(tasks[1].status, "執行中");
         assert!(tasks[1].active);
+    }
+
+    #[test]
+    fn finds_case_insensitive_matches_skipping_chip_padding() {
+        let raw = "檔案 \u{00A0}\u{2060}TS\u{2060}\u{00A0}\u{2009}theme.ts 與 THEME.TS";
+        let hits = find_text_matches(raw, "theme.ts");
+        assert_eq!(hits.len(), 2);
+        assert_eq!(&raw[hits[0].clone()], "theme.ts");
+        assert_eq!(&raw[hits[1].clone()], "THEME.TS");
+
+        let cjk = "這是一段測試文字，測試再一次";
+        let cjk_hits = find_text_matches(cjk, "測試");
+        assert_eq!(cjk_hits.len(), 2);
+        assert_eq!(&cjk[cjk_hits[0].clone()], "測試");
+        assert_eq!(&cjk[cjk_hits[1].clone()], "測試");
+    }
+
+    #[test]
+    fn joins_cross_block_selection_cleanly() {
+        let joined = join_selected_segments(&[
+            ("第一段 \u{00A0}\u{2060}code\u{2060}\u{00A0}", "\n\n"),
+            ("欄位一", "\n\n"),
+            ("欄位二", "\t"),
+            ("下一行", "\n"),
+        ]);
+        assert_eq!(joined, "第一段 code\n\n欄位一\t欄位二\n下一行");
     }
 }
