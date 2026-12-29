@@ -1,3 +1,4 @@
+import { THREAD_ID_REGEX } from "./format.ts";
 import { bareFilePattern, parseFileRef } from "@tavcode/shared";
 
 const MARKDOWN_FILE_LINK_RE = /\[([^\]\n]+)\]\((file:\/\/\/[^)\s]+)\)/gi;
@@ -179,6 +180,7 @@ function serializeNode(node: Node): string {
   }
   if (node.nodeType !== Node.ELEMENT_NODE) return "";
   const el = node as HTMLElement;
+  if (el.dataset.threadRef) return el.dataset.threadRef;
   if (el.dataset.file) {
     return formatInlineFileToken(el.dataset.file, el.dataset.name);
   }
@@ -230,6 +232,7 @@ interface InlineMatch {
   start: number;
   end: number;
   filePath: string;
+  thread?: boolean;
   label?: string;
 }
 
@@ -253,6 +256,13 @@ function findInlineFileRefs(value: string): InlineMatch[] {
       matches.push({ start, end, filePath: m[0], label: parsed.name });
     }
   }
+  for (const m of value.matchAll(THREAD_ID_REGEX)) {
+    const start = m.index!;
+    const end = start + m[0].length;
+    if (!matches.some(prev => start < prev.end && end > prev.start)) {
+      matches.push({ start, end, filePath: m[0], thread: true });
+    }
+  }
   matches.sort((a, b) => a.start - b.start);
   return matches;
 }
@@ -266,7 +276,17 @@ export function hydrateComposerDom(root: HTMLElement, value: string, loadMedia?:
       if (m.start > cursor) {
         appendPlainTextWithBreaks(frag, value.slice(cursor, m.start));
       }
-      frag.appendChild(createFileChipElement(m.filePath, m.label, loadMedia));
+      if (m.thread) {
+        const chip = buildChip(m.filePath);
+        markSaved(chip, m.filePath);
+        delete chip.dataset.file;
+        chip.dataset.threadRef = m.filePath;
+        chip.dataset.kind = "thread";
+        chip.querySelector(".chip-mark")!.textContent = "#";
+        frag.appendChild(chip);
+      } else {
+        frag.appendChild(createFileChipElement(m.filePath, m.label, loadMedia));
+      }
       cursor = m.end;
     }
     if (cursor < value.length) {
@@ -296,7 +316,7 @@ export function setCaretAtEnd(root: HTMLElement): void {
   const last = root.lastChild;
   if (last && last.nodeType === Node.ELEMENT_NODE) {
     const el = last as HTMLElement;
-    if (el.dataset.file || el.dataset.uploadId) {
+    if (el.dataset.file || el.dataset.threadRef || el.dataset.uploadId) {
       const anchor = ensureAnchorAfterChip(el);
       const range = document.createRange();
       range.setStart(anchor, anchor.length);
@@ -330,8 +350,8 @@ export function setCaretTextOffset(root: HTMLElement, targetOffset: number): voi
     }
     if (node.nodeType !== Node.ELEMENT_NODE) return null;
     const el = node as HTMLElement;
-    if (el.dataset.file) {
-      const len = formatInlineFileToken(el.dataset.file, el.dataset.name).length;
+    if (el.dataset.file || el.dataset.threadRef) {
+      const len = el.dataset.threadRef?.length ?? formatInlineFileToken(el.dataset.file!, el.dataset.name).length;
       if (remaining <= len) {
         const parent = el.parentNode;
         if (!parent) return null;

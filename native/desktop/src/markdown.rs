@@ -566,7 +566,7 @@ fn find_urls(text: &str) -> Vec<Range<usize>> {
 }
 
 /// `thr_` plus 4 to 16 letters or digits, on word boundaries.
-fn find_thread_ids(text: &str) -> Vec<Range<usize>> {
+pub(crate) fn find_thread_ids(text: &str) -> Vec<Range<usize>> {
     let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let lower = text.to_ascii_lowercase();
     lower

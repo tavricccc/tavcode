@@ -665,19 +665,26 @@ impl RichParagraph {
                         v_inset: 1.0,
                     });
                 }
-                SpanKind::File(file) => {
+                SpanKind::File(_) | SpanKind::Thread => {
                     let chip_start = full.len();
-                    let tag = file.short_ext_badge();
-                    let tag_color = match file.kind {
-                        RefKind::Image => rgb(0xDB4778),
-                        RefKind::Folder => rgb(0xC77D19),
-                        RefKind::File => {
-                            if matches!(file.ext.as_str(), "ts" | "tsx" | "js" | "jsx") {
-                                rgb(0x288DCC)
-                            } else {
-                                t.accent
+                    let (tag, tag_color, target) = if let SpanKind::File(file) = &span.kind {
+                        let tag_color = match file.kind {
+                            RefKind::Image => rgb(0xDB4778),
+                            RefKind::Folder => rgb(0xC77D19),
+                            RefKind::File => {
+                                if matches!(file.ext.as_str(), "ts" | "tsx" | "js" | "jsx") {
+                                    rgb(0x288DCC)
+                                } else {
+                                    t.accent
+                                }
                             }
-                        }
+                        };
+                        (file.short_ext_badge(), tag_color, ClickTarget::FileRef {
+                            file: (**file).clone(),
+                            event_id: event_id.clone(),
+                        })
+                    } else {
+                        ("#".to_string(), t.accent, ClickTarget::ThreadRef(span.text.clone()))
                     };
                     // Mini monospace badge matching `.message-file b`
                     let badge_start = full.len();
@@ -723,40 +730,7 @@ impl RichParagraph {
                             ..HighlightStyle::default()
                         },
                     ));
-                    clickables.push((
-                        chip_start..chip_end,
-                        ClickTarget::FileRef {
-                            file: (**file).clone(),
-                            event_id: event_id.clone(),
-                        },
-                    ));
-                }
-                SpanKind::Thread => {
-                    let start = full.len();
-                    full.push('\u{00A0}');
-                    full.push('\u{2060}');
-                    let inner_start = full.len();
-                    full.push_str(&span.text);
-                    full.push('\u{2060}');
-                    full.push('\u{00A0}');
-                    let end = full.len();
-                    highlights.push((
-                        start..end,
-                        HighlightStyle {
-                            color: Some(t.accent_surface_foreground.into()),
-                            font_weight: Some(FontWeight::MEDIUM),
-                            ..HighlightStyle::default()
-                        },
-                    ));
-                    chips.push(PaintedChip {
-                        range: start..end,
-                        inner_start,
-                        bg: t.accent_surface.into(),
-                        border: Some(rgba_alpha(t.accent, 0.24)),
-                        radius: 11.0,
-                        v_inset: 1.5,
-                    });
-                    clickables.push((start..end, ClickTarget::ThreadRef(span.text.clone())));
+                    clickables.push((chip_start..chip_end, target));
                 }
                 SpanKind::Task(done) => {
                     let start = full.len();

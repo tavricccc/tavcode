@@ -15,6 +15,11 @@ function escapeAttr(text: string): string {
   return escapeHtml(text);
 }
 
+function threadButton(match: string) {
+  const id = escapeAttr(match.toLowerCase());
+  return `<button type="button" class="message-file thread-ref-chip" data-thread-ref="${id}" title="開啟對話 ${id}"><b aria-hidden="true">#</b>${escapeHtml(match)}</button>`;
+}
+
 /** Wraps thr_xxxxxxxx mentions in interactive button chips outside HTML tags and code blocks. */
 function linkifyThreadIds(html: string): string {
   // Split into HTML tags vs text nodes, tracking <pre>/<code> depth so code isn't corrupted.
@@ -33,10 +38,7 @@ function linkifyThreadIds(html: string): string {
         return part;
       }
       if (preDepth > 0 || codeDepth > 0) return part;
-      return part.replace(THREAD_ID_REGEX, (match) => {
-        const id = match.toLowerCase();
-        return `<button type="button" class="thread-ref-chip" data-thread-ref="${escapeAttr(id)}" title="開啟對話 ${escapeAttr(id)}">${escapeHtml(id)}</button>`;
-      });
+      return part.replace(THREAD_ID_REGEX, threadButton);
     })
     .join("");
 }
@@ -203,10 +205,7 @@ export function renderTextWithThreadRefs(source: string): string {
     return file ? hold(fileButton(file)) + tail : raw;
   });
 
-  out = escapeHtml(out).replace(THREAD_ID_REGEX, (match) => {
-    const id = match.toLowerCase();
-    return `<button type="button" class="thread-ref-chip" data-thread-ref="${escapeAttr(id)}" title="開啟對話 ${escapeAttr(id)}">${escapeHtml(id)}</button>`;
-  });
+  out = escapeHtml(out).replace(THREAD_ID_REGEX, threadButton);
 
   return out.replace(/\u0000CHIP(\d+)\u0000/g, (_, idx) => placeholders[Number(idx)] ?? "");
 }

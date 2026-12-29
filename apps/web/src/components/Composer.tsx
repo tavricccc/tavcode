@@ -670,6 +670,12 @@ export const Composer: React.FC<ComposerProps> = ({
     if (plain) {
       e.preventDefault();
       document.execCommand("insertText", false, plain);
+      const editor = editorRef.current;
+      if (editor && /\bthr_[a-z0-9]{4,16}\b/i.test(plain) && !editor.querySelector("[data-upload-id]")) {
+        const offset = getCaretTextOffset(editor);
+        hydrateComposerDom(editor, serializeComposerDom(editor), loadMedia);
+        setCaretTextOffset(editor, offset);
+      }
       syncFromDom();
       return;
     }

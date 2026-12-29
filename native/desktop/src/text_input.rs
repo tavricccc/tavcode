@@ -671,6 +671,27 @@ impl InputTextElement {
                 }
                 out
             }
+            _ if input.multiline && !input.content.is_empty() && text.contains("thr_") => {
+                let mut runs = Vec::new();
+                let mut start = 0;
+                for id in crate::markdown::find_thread_ids(&text) {
+                    if start < id.start {
+                        runs.push(run(id.start - start, false));
+                    }
+                    let mut prefix = run(4, false);
+                    prefix.color = input.cursor_color.into();
+                    prefix.background_color = Some(input.selection_color);
+                    runs.push(prefix);
+                    let mut suffix = run(id.len() - 4, false);
+                    suffix.color = input.cursor_color.into();
+                    runs.push(suffix);
+                    start = id.end;
+                }
+                if start < text.len() {
+                    runs.push(run(text.len() - start, false));
+                }
+                runs
+            }
             _ => vec![run(text.len(), false)],
         };
         let font_size = style.font_size.to_pixels(window.rem_size());

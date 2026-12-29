@@ -464,28 +464,6 @@ body,
   }
 }
 
-/* Clickable thr_... chip */
-.thread-ref-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  font-size: 0.85em;
-  line-height: 1.2;
-  padding: 1px 6px;
-  border-radius: var(--pill);
-  background: var(--accent-surface);
-  color: var(--accent-surface-foreground);
-  border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
-  cursor: pointer;
-  vertical-align: baseline;
-  transition: opacity calc(0.12s * var(--motion)) ease, transform calc(0.12s * var(--motion)) ease;
-}
-@media (hover: hover) and (pointer: fine) {
-  .thread-ref-chip:hover {
-    opacity: 0.85;
-  }
-}
-
 /* Composer shell base positioning so theme ::after aura layers behind host */
 [data-slot="composer-shell"] {
   position: relative;
