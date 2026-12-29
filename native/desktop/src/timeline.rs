@@ -73,16 +73,13 @@ pub struct TurnImage {
 
 /// Extract text content from a thread event payload (`content`, `text`, or `message`).
 pub fn event_text(event: &ThreadEvent) -> String {
-    if let Some(s) = event.payload.get("content").and_then(|v| v.as_str()) {
-        return s.to_string();
-    }
-    if let Some(s) = event.payload.get("text").and_then(|v| v.as_str()) {
-        return s.to_string();
-    }
-    if let Some(s) = event.payload.get("message").and_then(|v| v.as_str()) {
-        return s.to_string();
-    }
-    String::new()
+    event_text_ref(event).to_owned()
+}
+
+pub fn event_text_ref(event: &ThreadEvent) -> &str {
+    ["content", "text", "message"].into_iter()
+        .find_map(|key| event.payload.get(key).and_then(Value::as_str))
+        .unwrap_or_default()
 }
 
 /// Format an ISO-8601 timestamp as Taiwan clock time, e.g. `下午09:55` or `上午09:05`,

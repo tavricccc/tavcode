@@ -1684,6 +1684,16 @@ impl TavcodeApp {
                         }
                     }
                 });
+                // A replacement socket has no subscriptions, including for panes
+                // that stayed open throughout a device refresh.
+                for thread in self.threads.iter().filter(|t| t.environment_id == peer_id) {
+                    if let Some(events) = self.events_by_thread.get(&thread.id) {
+                        let _ = ptx.send(WsCommand::SubscribeThread {
+                            thread_id: thread.id.clone(),
+                            after_seq: events.iter().map(|e| e.seq).max().unwrap_or(0),
+                        });
+                    }
+                }
                 self.peer_ws_txs.insert(peer_id, ptx);
             }
             UiSignal::PeerOffline { sync_gen, peer_id } => {
@@ -2020,6 +2030,7 @@ impl TavcodeApp {
         if self.active_thread_id == id {
             return;
         }
+        self.timeline_state.clear_replies();
         // Save outgoing main thread's drawer state and restore incoming thread's state (per main thread)
         let prev_id = self.active_thread_id.clone();
         let prev_ql = self.quick_look.take();

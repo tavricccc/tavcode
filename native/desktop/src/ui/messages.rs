@@ -13,7 +13,7 @@ use crate::system::open_web_url;
 use crate::theme::{FONT_MONO, FONT_SANS, ThemeTokens};
 use crate::timeline::{
     TimelineBlock, ToolCategory, TurnImage, WorkItem, background_tasks, build_timeline_blocks, clean_single_line,
-    event_text, extract_tool_meta, find_text_matches, format_clock_time, format_elapsed_ms,
+    event_text, event_text_ref, extract_tool_meta, find_text_matches, format_clock_time, format_elapsed_ms,
     join_selected_segments, summarize_work_group, turn_images,
 };
 use crate::ui::drawer::PreviewTarget;
@@ -296,7 +296,47 @@ pub struct ScrubberRail {
     pub turn_rows: Vec<usize>,
 }
 
+// Keep parsed replies across repaints. Streaming events reuse their id, so a hit
+// must match both the text and the Markdown stabilization mode.
+struct ParsedReply {
+    text: String,
+    streaming: bool,
+    blocks: Vec<Block>,
+}
+
+#[derive(Default)]
+struct ReplyCache {
+    entries: HashMap<String, Rc<ParsedReply>>,
+    source_bytes: usize,
+}
+
+impl ReplyCache {
+    fn get(&mut self, id: &str, text: &str, streaming: bool) -> Rc<ParsedReply> {
+        if let Some(entry) = self.entries.get(id) {
+            if entry.text == text && entry.streaming == streaming {
+                return entry.clone();
+            }
+        }
+        let blocks = if streaming {
+            parse_markdown(&stabilize_markdown(text))
+        } else {
+            parse_markdown(text)
+        };
+        let reply = Rc::new(ParsedReply { text: text.to_owned(), streaming, blocks });
+        if let Some(old) = self.entries.remove(id) {
+            self.source_bytes -= old.text.len();
+        }
+        // Bound both long transcripts and very large single replies.
+        if self.entries.len() < 256 && self.source_bytes + text.len() <= 2 * 1024 * 1024 {
+            self.entries.insert(id.to_owned(), reply.clone());
+            self.source_bytes += text.len();
+        }
+        reply
+    }
+}
+
 pub struct TimelineState {
+    replies: RefCell<ReplyCache>,
     pub main_scrolls: HashMap<String, ScrollHandle>,
     pub subagent_scrolls: HashMap<String, ScrollHandle>,
     pub follow_states: HashMap<String, ScrollFollowState>,
@@ -322,6 +362,7 @@ pub struct TimelineState {
 impl Default for TimelineState {
     fn default() -> Self {
         Self {
+            replies: RefCell::default(),
             main_scrolls: HashMap::new(),
             subagent_scrolls: HashMap::new(),
             follow_states: HashMap::new(),
@@ -347,6 +388,10 @@ impl Default for TimelineState {
 }
 
 impl TimelineState {
+    pub(super) fn clear_replies(&mut self) {
+        *self.replies.get_mut() = ReplyCache::default();
+    }
+
     pub fn scope_key(thread_id: &str, compact: bool) -> String {
         if compact {
             format!("sub:{thread_id}")
@@ -3271,13 +3316,8 @@ fn render_assistant_message(
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> AnyElement {
-    let raw = event_text(event);
-    let source = if streaming {
-        stabilize_markdown(&raw)
-    } else {
-        raw.clone()
-    };
-    let blocks = parse_markdown(&source);
+    let reply = app.timeline_state.replies.borrow_mut().get(&event.id, event_text_ref(event), streaming);
+    let blocks = &reply.blocks;
     let copy_key = format!("copy-msg-{}", event.id);
     let copied = app.timeline_state.is_copied(&copy_key);
     let clock = format_clock_time(&event.created_at);
@@ -3311,7 +3351,7 @@ fn render_assistant_message(
                 })),
         )
         .when(is_final, |el| {
-            let text_for_copy = raw.clone();
+            let text_for_copy = reply.clone();
             let ck = copy_key.clone();
             el.child(
                 div()
@@ -3334,7 +3374,7 @@ fn render_assistant_message(
                             .hover(|s| s.bg(t.hover_overlay()))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(
-                                    text_for_copy.clone(),
+                                    text_for_copy.text.clone(),
                                 ));
                                 this.timeline_state.mark_copied(ck.clone());
                                 cx.notify();
@@ -4850,4 +4890,15 @@ impl TavcodeApp {
             }
         });
     }
+}
+
+#[test]
+fn repaints_reuse_replies_but_stream_changes_and_finalization_reparse() {
+    let mut cache = ReplyCache::default();
+    let first = cache.get("one", "early", true);
+    assert!(Rc::ptr_eq(&first, &cache.get("one", "early", true)));
+    let next = cache.get("one", "updated", true);
+    assert!(!Rc::ptr_eq(&first, &next));
+    assert!(!Rc::ptr_eq(&next, &cache.get("one", "updated", false)));
+    assert_eq!(cache.source_bytes, "updated".len());
 }

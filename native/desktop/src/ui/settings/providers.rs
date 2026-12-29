@@ -121,11 +121,12 @@ fn reload_current_target(app: &mut TavcodeApp, device_id: &str, also_usage: bool
     let is_local = env_id == local_id;
     app.rt.spawn(async move {
         if also_usage {
-            if let Ok(u) = api.refresh_usage(base.as_deref()).await {
-                if is_local {
-                    let _ = tx.send(UiSignal::UsageRefreshed(u));
-                }
-            }
+            let signal = match api.refresh_usage(base.as_deref()).await {
+                Ok(rows) if is_local => UiSignal::UsageRefreshed(rows),
+                Ok(rows) => UiSignal::PeerUsage(env_id.clone(), rows),
+                Err(e) => UiSignal::UsageRefreshFailed(e.to_string()),
+            };
+            let _ = tx.send(signal);
         }
         match tokio::try_join!(
             api.list_instances(base.as_deref()),
