@@ -317,6 +317,202 @@ pub fn save_remote_download(suggested_name: &str, bytes: &[u8]) -> Result<Option
     Ok(None)
 }
 
+// --- Native Desktop Update Checker (strictly native assets only, never Electron) ---
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ReleaseAssetInfo {
+    pub name: String,
+    pub browser_download_url: String,
+    #[serde(default)]
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ReleaseMetadata {
+    pub tag_name: String,
+    #[serde(default)]
+    pub assets: Vec<ReleaseAssetInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeUpdateCheckResult {
+    pub stage: String,
+    pub next_version: Option<String>,
+    pub asset_name: Option<String>,
+    pub download_url: Option<String>,
+    pub message: String,
+}
+
+fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64)> {
+    let cleaned = raw.trim().trim_start_matches('v').trim_start_matches('V');
+    let core = cleaned.split('-').next().unwrap_or(cleaned);
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    Some((major, minor, patch))
+}
+
+fn is_matching_native_asset(name: &str, target_os: &str, target_arch: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    // Explicitly reject Electron installers or generic non-native bundles
+    if lower.contains("electron") || lower.ends_with(".yml") || lower.ends_with(".blockmap") {
+        return false;
+    }
+    // Must explicitly carry native/gpui marker so we never misinstall Electron builds
+    if !lower.contains("native") && !lower.contains("gpui") {
+        return false;
+    }
+    let os_ok = match target_os {
+        "windows" => lower.contains("win") || lower.contains("windows"),
+        "macos" => lower.contains("mac") || lower.contains("darwin"),
+        "linux" => lower.contains("linux"),
+        _ => false,
+    };
+    let arch_ok = match target_arch {
+        "x86_64" => lower.contains("x64") || lower.contains("x86_64") || lower.contains("amd64"),
+        "aarch64" => lower.contains("arm64") || lower.contains("aarch64"),
+        _ => false,
+    };
+    os_ok && arch_ok
+}
+
+pub fn evaluate_native_release(
+    current_version: &str,
+    release: &ReleaseMetadata,
+    target_os: &str,
+    target_arch: &str,
+) -> NativeUpdateCheckResult {
+    let Some(cur) = parse_semver_tuple(current_version) else {
+        return NativeUpdateCheckResult {
+            stage: "error".to_string(),
+            next_version: None,
+            asset_name: None,
+            download_url: None,
+            message: format!("本機版本號格式無效：{current_version}"),
+        };
+    };
+    let Some(latest) = parse_semver_tuple(&release.tag_name) else {
+        return NativeUpdateCheckResult {
+            stage: "error".to_string(),
+            next_version: None,
+            asset_name: None,
+            download_url: None,
+            message: format!("發布頁版本號格式無效：{}", release.tag_name),
+        };
+    };
+    let matched_asset = release
+        .assets
+        .iter()
+        .find(|a| is_matching_native_asset(&a.name, target_os, target_arch));
+
+    let Some(asset) = matched_asset else {
+        return NativeUpdateCheckResult {
+            stage: "disabled".to_string(),
+            next_version: None,
+            asset_name: None,
+            download_url: None,
+            message: format!(
+                "發布頁 ({}) 尚未提供 {target_os}/{target_arch} 原生桌面安裝檔（絕不誤裝 Electron 版本）",
+                release.tag_name
+            ),
+        };
+    };
+
+    let clean_next = release.tag_name.trim().trim_start_matches(['v', 'V']).to_string();
+    if latest > cur {
+        NativeUpdateCheckResult {
+            stage: "available".to_string(),
+            next_version: Some(clean_next.clone()),
+            asset_name: Some(asset.name.clone()),
+            download_url: Some(asset.browser_download_url.clone()),
+            message: format!("發現原生桌面更新 v{clean_next}（{}）", asset.name),
+        }
+    } else {
+        NativeUpdateCheckResult {
+            stage: "current".to_string(),
+            next_version: None,
+            asset_name: Some(asset.name.clone()),
+            download_url: None,
+            message: format!("目前已是最新原生桌面版本 v{current_version}"),
+        }
+    }
+}
+
+/// Query release feed (configurable via `TAVCODE_UPDATE_FEED_URL` for local mock testing).
+/// Never downloads or executes any installer automatically.
+pub async fn check_native_release_feed(
+    feed_url: &str,
+    current_version: &str,
+) -> NativeUpdateCheckResult {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(8))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(format!("tavcode-native/{current_version}"))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+
+    let resp = match client
+        .get(feed_url)
+        .header("Accept", "application/json")
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            return NativeUpdateCheckResult {
+                stage: "error".to_string(),
+                next_version: None,
+                asset_name: None,
+                download_url: None,
+                message: format!("無法連線至更新來源：{e}"),
+            };
+        }
+    };
+    if !resp.status().is_success() {
+        return NativeUpdateCheckResult {
+            stage: "error".to_string(),
+            next_version: None,
+            asset_name: None,
+            download_url: None,
+            message: format!("更新來源回傳 {}（尚未發布或來源不可用）", resp.status()),
+        };
+    }
+    let release: ReleaseMetadata = match resp.json().await {
+        Ok(m) => m,
+        Err(e) => {
+            return NativeUpdateCheckResult {
+                stage: "error".to_string(),
+                next_version: None,
+                asset_name: None,
+                download_url: None,
+                message: format!("無法解析發布資訊：{e}"),
+            };
+        }
+    };
+    evaluate_native_release(
+        current_version,
+        &release,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )
+}
+
+/// Download a verified native update asset into a staging file without executing it.
+pub async fn download_update_asset_to_file(url: &str, dest: &Path) -> Result<usize> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let resp = client.get(url).send().await?;
+    if !resp.status().is_success() {
+        return Err(anyhow!("下載更新檔失敗 ({})", resp.status()));
+    }
+    let bytes = resp.bytes().await?;
+    std::fs::write(dest, &bytes)?;
+    Ok(bytes.len())
+}
+
 // --- System Tray ---
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

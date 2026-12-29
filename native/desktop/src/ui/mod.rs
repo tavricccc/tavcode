@@ -21,8 +21,9 @@ use crate::timeline::{TimelineBlock, build_timeline_blocks, merge_thread_event};
 use crate::voice::{NativeVoiceRecorder, VoiceState, encode_base64};
 use crate::ws::{WsCommand, WsConnectionState, WsEvent, spawn_daemon_socket};
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, KeyBinding, Render, SharedString,
-    UniformListScrollHandle, Window, actions, div, prelude::*, px,
+    App, Context, Entity, FocusHandle, Focusable, KeyBinding, MouseButton, MouseMoveEvent,
+    MouseUpEvent, Render, ScrollHandle, SharedString, UniformListScrollHandle, Window, actions,
+    div, point, prelude::*, px,
 };
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
@@ -173,6 +174,7 @@ pub enum UiSignal {
     PeerLinked(Box<EnvironmentPeer>),
     PeerRemoved(String),
     PeerSnapshotLoaded {
+        sync_gen: u64,
         peer_id: String,
         active_url: String,
         threads: Vec<Thread>,
@@ -180,8 +182,12 @@ pub enum UiSignal {
         processes: Vec<TrackedProcess>,
     },
     PeerOffline {
+        sync_gen: u64,
         peer_id: String,
     },
+    RuntimeUpdated(AcpRuntimeInfo),
+    ThemesLoaded(Vec<(String, ThemeJsonV1)>),
+    UpdateChecked(UpdateState),
     VoiceTranscribed(String),
     VoiceFailed(String),
     Toast {
@@ -252,6 +258,11 @@ pub struct TavcodeApp {
 
     // Settings editor state
     pub selected_provider_id: Option<String>,
+    pub selected_runtime_driver: DriverKind,
+    pub custom_themes: Vec<(String, ThemeJsonV1)>,
+    pub peer_sync_gen: u64,
+    pub resizing_sidebar: bool,
+    pub resizing_drawer: bool,
     pub usage_env_filter: String,
     pub usage_driver_filter: String,
     pub auto_start_enabled: bool,
@@ -283,7 +294,14 @@ pub struct TavcodeApp {
     pub peer_url_input: Entity<TextInput>,
     pub peer_code_input: Entity<TextInput>,
     pub secret_input: Entity<TextInput>,
+    pub prov_display_name_input: Entity<TextInput>,
+    pub prov_name_input: Entity<TextInput>,
+    pub prov_badge_input: Entity<TextInput>,
+    pub prov_default_model_input: Entity<TextInput>,
+    pub runtime_custom_bin_input: Entity<TextInput>,
+    pub theme_json_input: Entity<TextInput>,
     pub sidebar_scroll: UniformListScrollHandle,
+    pub ql_scroll: ScrollHandle,
 }
 
 impl Focusable for TavcodeApp {
@@ -310,6 +328,19 @@ impl TavcodeApp {
         let peer_url_input = cx.new(|cx| TextInput::new(cx, "https://your-peer.example 或 http://192.168.1.10:4380", false));
         let peer_code_input = cx.new(|cx| TextInput::new(cx, "輸入配對碼", false));
         let secret_input = cx.new(|cx| TextInput::new(cx, "輸入機密值…", false));
+        let prov_display_name_input = cx.new(|cx| TextInput::new(cx, "顯示名稱", false));
+        let prov_name_input = cx.new(|cx| TextInput::new(cx, "別名（唯一識別）", false));
+        let prov_badge_input = cx.new(|cx| TextInput::new(cx, "徽章（例如 C1）", false));
+        let prov_default_model_input = cx.new(|cx| TextInput::new(cx, "預設模型 ID", false));
+        let runtime_custom_bin_input = cx.new(|cx| TextInput::new(cx, "留空使用內建路徑，或輸入自訂執行檔路徑", false));
+        let theme_json_input = cx.new(|cx| TextInput::new(cx, "貼上 T3 Theme JSON v1…", false));
+
+        cx.subscribe(&composer_input, |_this, _, ev: &TextInputEvent, cx| {
+            if let TextInputEvent::Changed(_) = ev {
+                cx.notify();
+            }
+        })
+        .detach();
 
         cx.subscribe(&search_input, |this, _, ev: &TextInputEvent, cx| {
             if let TextInputEvent::Changed(q) = ev {
@@ -464,6 +495,11 @@ impl TavcodeApp {
             drawer_files_dir: String::new(),
             drawer_files: Vec::new(),
             selected_provider_id: None,
+            selected_runtime_driver: DriverKind::Claude,
+            custom_themes: Vec::new(),
+            peer_sync_gen: 0,
+            resizing_sidebar: false,
+            resizing_drawer: false,
             usage_env_filter: "all".to_string(),
             usage_driver_filter: "all".to_string(),
             auto_start_enabled: get_auto_start(),
@@ -496,7 +532,14 @@ impl TavcodeApp {
             peer_url_input,
             peer_code_input,
             secret_input,
+            prov_display_name_input,
+            prov_name_input,
+            prov_badge_input,
+            prov_default_model_input,
+            runtime_custom_bin_input,
+            theme_json_input,
             sidebar_scroll: UniformListScrollHandle::new(),
+            ql_scroll: ScrollHandle::new(),
         };
 
         // Persist window bounds on close
@@ -531,14 +574,229 @@ impl TavcodeApp {
         self.peer_url_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         self.peer_code_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         self.secret_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
+        self.prov_display_name_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
+        self.prov_name_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
+        self.prov_badge_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
+        self.prov_default_model_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
+        self.runtime_custom_bin_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
+        self.theme_json_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
     }
 
     pub fn apply_theme(&mut self, theme_id: &str, dark: bool, cx: &mut Context<Self>) {
         self.theme_id = theme_id.to_string();
         self.dark_mode = dark;
-        self.theme = ThemeTokens::builtin(theme_id, dark);
+        if let Some((_, custom)) = self.custom_themes.iter().find(|(id, _)| id == theme_id) {
+            self.theme = ThemeTokens::from_theme_json(theme_id, custom, dark);
+        } else {
+            self.theme = ThemeTokens::builtin(theme_id, dark);
+        }
         self.sync_input_colors(cx);
         cx.notify();
+    }
+
+    pub fn sync_provider_editor_inputs(&mut self, cx: &mut Context<Self>) {
+        let sel = self
+            .selected_provider_id
+            .as_deref()
+            .and_then(|id| self.instances.iter().find(|i| i.id == id))
+            .or_else(|| self.instances.first())
+            .cloned();
+        if let Some(inst) = sel {
+            self.selected_provider_id = Some(inst.id.clone());
+            self.prov_display_name_input
+                .update(cx, |i, cx| i.set_text(inst.display_name.clone(), cx));
+            self.prov_name_input
+                .update(cx, |i, cx| i.set_text(inst.name.clone(), cx));
+            self.prov_badge_input
+                .update(cx, |i, cx| i.set_text(inst.badge.clone(), cx));
+            self.prov_default_model_input.update(cx, |i, cx| {
+                i.set_text(inst.default_model.clone().unwrap_or_default(), cx)
+            });
+        }
+        if let Some(rt) = self
+            .runtimes
+            .iter()
+            .find(|r| r.driver == self.selected_runtime_driver)
+        {
+            let path = rt.custom_binary_path.clone().unwrap_or_default();
+            self.runtime_custom_bin_input
+                .update(cx, |i, cx| i.set_text(path, cx));
+        }
+    }
+
+    pub fn save_selected_provider_fields(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected_provider_id.clone() else {
+            return;
+        };
+        let display_name = self.prov_display_name_input.read(cx).text().trim().to_string();
+        let name = self.prov_name_input.read(cx).text().trim().to_string();
+        let badge = self.prov_badge_input.read(cx).text().trim().to_string();
+        let default_model = self.prov_default_model_input.read(cx).text().trim().to_string();
+        let patch = UpdateInstanceInput {
+            name: if name.is_empty() { None } else { Some(name) },
+            display_name: if display_name.is_empty() { None } else { Some(display_name) },
+            badge: if badge.is_empty() { None } else { Some(badge) },
+            enabled: None,
+            show_in_usage: None,
+            config_mode: None,
+            default_model: if default_model.is_empty() { None } else { Some(default_model) },
+        };
+        let api = self.api.clone();
+        let tx = self.ui_tx.clone();
+        self.rt.spawn(async move {
+            match api.update_instance(&id, &patch, None).await {
+                Ok(updated) => {
+                    let _ = tx.send(UiSignal::InstanceUpdated(Box::new(updated)));
+                }
+                Err(e) => {
+                    let _ = tx.send(UiSignal::Toast {
+                        text: format!("儲存供應商失敗：{e}"),
+                        is_error: true,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn save_runtime_custom_binary(&mut self, cx: &mut Context<Self>) {
+        let driver = self.selected_runtime_driver;
+        let raw = self.runtime_custom_bin_input.read(cx).text().trim().to_string();
+        let custom = if raw.is_empty() { None } else { Some(raw) };
+        let api = self.api.clone();
+        let tx = self.ui_tx.clone();
+        self.rt.spawn(async move {
+            match api.patch_runtime(driver, custom, None).await {
+                Ok(info) => {
+                    let _ = tx.send(UiSignal::RuntimeUpdated(info));
+                }
+                Err(e) => {
+                    let _ = tx.send(UiSignal::Toast {
+                        text: format!("儲存自訂執行檔路徑失敗：{e}"),
+                        is_error: true,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn fetch_custom_themes(&self) {
+        let api = self.api.clone();
+        let tx = self.ui_tx.clone();
+        self.rt.spawn(async move {
+            if let Ok(raw_list) = api.list_themes(None).await {
+                let mut parsed = Vec::new();
+                for item in raw_list {
+                    let id = item
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let theme_val = item.get("theme").unwrap_or(&item);
+                    if let Ok(t) = serde_json::from_value::<ThemeJsonV1>(theme_val.clone()) {
+                        let key = if id.is_empty() { t.name.clone() } else { id };
+                        parsed.push((key, t));
+                    }
+                }
+                let _ = tx.send(UiSignal::ThemesLoaded(parsed));
+            }
+        });
+    }
+
+    pub fn import_custom_theme_from_input(&mut self, cx: &mut Context<Self>) {
+        let raw = self.theme_json_input.read(cx).text().trim().to_string();
+        if raw.is_empty() {
+            self.toast("請先貼上 T3 Theme JSON v1 內容", true);
+            cx.notify();
+            return;
+        }
+        match serde_json::from_str::<ThemeJsonV1>(&raw) {
+            Ok(theme_json) => {
+                let id = format!(
+                    "custom/{}",
+                    theme_json
+                        .name
+                        .chars()
+                        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+                        .collect::<String>()
+                );
+                self.custom_themes.retain(|(k, _)| k != &id);
+                self.custom_themes.push((id.clone(), theme_json.clone()));
+                self.theme_json_input.update(cx, |i, cx| i.clear(cx));
+                let mode = if self.dark_mode { "dark" } else { "light" };
+                self.persist_appearance(mode, &id, cx);
+                let api = self.api.clone();
+                let tx = self.ui_tx.clone();
+                self.rt.spawn(async move {
+                    if let Err(e) = api.import_theme(&id, &theme_json).await {
+                        let _ = tx.send(UiSignal::Toast {
+                            text: format!("已於本機套用主題（同步至背景服務失敗：{e}）"),
+                            is_error: false,
+                        });
+                    } else {
+                        let _ = tx.send(UiSignal::Toast {
+                            text: "已匯入並套用 T3 主題".to_string(),
+                            is_error: false,
+                        });
+                    }
+                });
+            }
+            Err(e) => {
+                self.toast(format!("T3 主題 JSON 格式錯誤：{e}"), true);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Check native desktop release feed (never claims "current" from `/api/health` alone,
+    /// rejects Electron installers, and never auto-executes any installer).
+    pub fn check_for_updates_now(&mut self, cx: &mut Context<Self>) {
+        self.update_state.stage = "checking".to_string();
+        self.update_state.message = Some("正在檢查原生桌面發布資訊…".to_string());
+        cx.notify();
+        let api = self.api.clone();
+        let tx = self.ui_tx.clone();
+        let cur_ver = self.update_state.version.clone();
+        let auto = self.update_state.automatic;
+        let feed_url = std::env::var("TAVCODE_UPDATE_FEED_URL").ok().filter(|s| !s.trim().is_empty());
+
+        self.rt.spawn(async move {
+            let Some(url) = feed_url else {
+                let _ = tx.send(UiSignal::UpdateChecked(UpdateState {
+                    version: cur_ver,
+                    automatic: auto,
+                    stage: "disabled".to_string(),
+                    next: None,
+                    percent: None,
+                    message: Some(
+                        "尚未設定原生桌面更新來源（未發布原生安裝資產；絕不誤用 Electron 安裝包）"
+                            .to_string(),
+                    ),
+                }));
+                return;
+            };
+
+            let res = crate::system::check_native_release_feed(&url, &cur_ver).await;
+            let mut msg = res.message;
+            if res.stage == "available" {
+                match api.health(None).await {
+                    Ok(h) if !h.supports_idle_shutdown.unwrap_or(false) => {
+                        msg.push_str("（本機背景服務尚未支援安全停機更新）");
+                    }
+                    Err(_) => {
+                        msg.push_str("（無法確認本機背景服務停機介面）");
+                    }
+                    _ => {}
+                }
+            }
+            let _ = tx.send(UiSignal::UpdateChecked(UpdateState {
+                version: cur_ver,
+                automatic: auto,
+                stage: res.stage,
+                next: res.next_version,
+                percent: None,
+                message: Some(msg),
+            }));
+        });
     }
 
     pub fn toast(&mut self, text: impl Into<String>, is_error: bool) {
@@ -612,11 +870,10 @@ impl TavcodeApp {
                 self.usage = snap.usage;
                 self.processes = snap.processes;
 
-                // Resolve paired remote devices: fetch `/api/peers/connections`, install per-origin
-                // Bearer tokens, verify `environmentId`, and load remote peer threads/usage/processes.
-                if !self.peers.is_empty() {
-                    self.sync_peer_connections();
-                }
+                // Resolve paired remote devices: fetch `/api/peers/connections`, verify
+                // `environmentId` before attaching tokens, and load remote peer threads/usage/processes.
+                self.sync_peer_connections();
+                self.fetch_custom_themes();
 
                 let want_dark = self.settings.appearance == "dark";
                 let theme_id = self.settings.active_theme_id.clone();
@@ -625,6 +882,7 @@ impl TavcodeApp {
                 if self.selected_provider_id.is_none() {
                     self.selected_provider_id = self.instances.first().map(|i| i.id.clone());
                 }
+                self.sync_provider_editor_inputs(cx);
                 if self.selected_provider_instance_id.is_none() {
                     if let Some(inst) = self.instances.first() {
                         self.selected_provider_instance_id = Some(inst.id.clone());
@@ -738,6 +996,26 @@ impl TavcodeApp {
                                 self.local_environment.as_ref().map(|e| e.id.as_str()),
                                 is_folder,
                             );
+                            if let QuickLookBody::TextFile {
+                                ref content,
+                                target_line: Some(line),
+                                ..
+                            } = body
+                            {
+                                let total = content.lines().count();
+                                let target = line as usize;
+                                const MAX_WINDOW: usize = 1500;
+                                let win_start = if total > MAX_WINDOW {
+                                    target.saturating_sub(400).max(1)
+                                } else {
+                                    1
+                                };
+                                let rel_row = target.saturating_sub(win_start).saturating_sub(4);
+                                let scroll_y = (rel_row as f32) * 19.0;
+                                self.ql_scroll.set_offset(point(px(0.0), px(-scroll_y)));
+                            } else {
+                                self.ql_scroll.set_offset(point(px(0.0), px(0.0)));
+                            }
                         } else {
                             ql.resolved_path.clear();
                             ql.capabilities = PreviewCapabilities::disabled(is_local);
@@ -781,23 +1059,43 @@ impl TavcodeApp {
                 self.sync_peer_connections();
             }
             UiSignal::PeerRemoved(id) => {
+                self.peer_sync_gen = self.peer_sync_gen.wrapping_add(1);
+                if let Some(removed) = self.peers.iter().find(|p| p.id == id) {
+                    if let Some(u) = &removed.active_url {
+                        self.api.remove_origin_token(u);
+                    }
+                    for u in &removed.urls {
+                        self.api.remove_origin_token(u);
+                    }
+                }
                 self.peers.retain(|p| p.id != id);
                 self.threads.retain(|t| t.environment_id != id);
                 self.usage.retain(|u| u.environment_id != id);
                 self.processes.retain(|p| p.environment_id != id);
+                if let Some(active_id) = &self.active_thread_id {
+                    if !self.threads.iter().any(|t| &t.id == active_id) {
+                        self.active_thread_id = None;
+                        self.quick_look = None;
+                    }
+                }
                 self.toast("已移除裝置", false);
             }
             UiSignal::PeerSnapshotLoaded {
+                sync_gen,
                 peer_id,
                 active_url,
                 threads,
                 usage,
                 processes,
             } => {
-                if let Some(peer) = self.peers.iter_mut().find(|p| p.id == peer_id) {
-                    peer.active_url = Some(active_url);
-                    peer.status = "online".to_string();
+                if sync_gen != self.peer_sync_gen {
+                    return;
                 }
+                let Some(peer) = self.peers.iter_mut().find(|p| p.id == peer_id) else {
+                    return;
+                };
+                peer.active_url = Some(active_url);
+                peer.status = "online".to_string();
                 self.threads.retain(|t| t.environment_id != peer_id);
                 self.threads.extend(threads);
                 self.usage.retain(|u| u.environment_id != peer_id);
@@ -805,11 +1103,33 @@ impl TavcodeApp {
                 self.processes.retain(|p| p.environment_id != peer_id);
                 self.processes.extend(processes);
             }
-            UiSignal::PeerOffline { peer_id } => {
+            UiSignal::PeerOffline { sync_gen, peer_id } => {
+                if sync_gen != self.peer_sync_gen {
+                    return;
+                }
                 if let Some(peer) = self.peers.iter_mut().find(|p| p.id == peer_id) {
-                    peer.active_url = None;
+                    if let Some(old_url) = peer.active_url.take() {
+                        self.api.remove_origin_token(&old_url);
+                    }
                     peer.status = "offline".to_string();
                 }
+            }
+            UiSignal::RuntimeUpdated(info) => {
+                if let Some(slot) = self.runtimes.iter_mut().find(|r| r.driver == info.driver) {
+                    *slot = info;
+                } else {
+                    self.runtimes.push(info);
+                }
+                self.toast("已更新 ACP 執行環境設定", false);
+            }
+            UiSignal::ThemesLoaded(list) => {
+                self.custom_themes = list;
+                let tid = self.theme_id.clone();
+                let dark = self.dark_mode;
+                self.apply_theme(&tid, dark, cx);
+            }
+            UiSignal::UpdateChecked(st) => {
+                self.update_state = st;
             }
             UiSignal::VoiceTranscribed(text) => {
                 self.voice_state = VoiceState::Idle;
@@ -922,10 +1242,12 @@ impl TavcodeApp {
         Err("無法辨認來源裝置或該裝置已被移除，已中止請求以避免誤觸本機".to_string())
     }
 
-    /// Fetch `/api/peers/connections` from the primary daemon, register per-origin Bearer tokens
-    /// without overwriting the primary origin, probe each peer's `/api/health` verifying
-    /// `environmentId`, and load remote peer threads/usage/processes.
-    pub fn sync_peer_connections(&self) {
+    /// Fetch `/api/peers/connections` from the primary daemon, verify each peer's
+    /// `environmentId` via unauthenticated `/api/health` BEFORE attaching any Bearer token,
+    /// purge expired/removed origin tokens, and load remote peer snapshots guarded by generation.
+    pub fn sync_peer_connections(&mut self) {
+        self.peer_sync_gen = self.peer_sync_gen.wrapping_add(1);
+        let sync_gen = self.peer_sync_gen;
         let api = self.api.clone();
         let ui_tx = self.ui_tx.clone();
         let peers = self.peers.clone();
@@ -933,23 +1255,20 @@ impl TavcodeApp {
         let primary_env_id = self.primary_environment.as_ref().map(|e| e.id.clone());
 
         self.rt.spawn(async move {
+            let mut grants_by_id: HashMap<String, PeerConnectionGrant> = HashMap::new();
             if let Ok(grants) = api.get_peer_connections().await {
-                for grant in grants {
-                    if grant.token.trim().is_empty() {
-                        continue;
-                    }
-                    for url in &grant.urls {
-                        if crate::api::origin_of(url) != primary_origin {
-                            api.set_origin_token(url, grant.token.clone());
-                        }
-                    }
+                for g in grants {
+                    grants_by_id.insert(g.id.clone(), g);
                 }
             }
+
+            let mut verified_origins: HashSet<String> = HashSet::new();
 
             for peer in peers {
                 if peer.is_local || primary_env_id.as_deref() == Some(peer.id.as_str()) {
                     continue;
                 }
+                let grant = grants_by_id.get(&peer.id);
                 let mut candidates = Vec::new();
                 if let Some(active) = &peer.active_url {
                     if !active.trim().is_empty() {
@@ -961,9 +1280,20 @@ impl TavcodeApp {
                         candidates.push(u.clone());
                     }
                 }
+                if let Some(g) = grant {
+                    for u in &g.urls {
+                        if !candidates.contains(u) {
+                            candidates.push(u.clone());
+                        }
+                    }
+                }
 
+                // Step 1: Probe WITHOUT credentials to verify `environmentId == peer.id`
                 let mut active_url: Option<String> = None;
                 for url in candidates {
+                    if crate::api::origin_of(&url) == primary_origin {
+                        continue;
+                    }
                     if let Ok(verified) = api.probe_peer_url(&peer.id, &url).await {
                         active_url = Some(verified);
                         break;
@@ -971,13 +1301,25 @@ impl TavcodeApp {
                 }
 
                 let Some(base_url) = active_url else {
-                    let _ = ui_tx.send(UiSignal::PeerOffline { peer_id: peer.id });
+                    let _ = ui_tx.send(UiSignal::PeerOffline { sync_gen, peer_id: peer.id });
                     continue;
                 };
 
+                // Step 2: ONLY AFTER identity is verified, attach the origin-scoped Bearer token
+                if let Some(g) = grant {
+                    if !g.token.trim().is_empty() {
+                        api.set_origin_token(&base_url, g.token.clone());
+                    }
+                }
+                if let Some(orig) = crate::api::origin_of(&base_url) {
+                    verified_origins.insert(orig);
+                }
+
+                // Step 3: Fetch remote bootstrap and verify environmentId again
                 match api.bootstrap(Some(&base_url)).await {
                     Ok(remote) if remote.environment.id == peer.id => {
                         let _ = ui_tx.send(UiSignal::PeerSnapshotLoaded {
+                            sync_gen,
                             peer_id: peer.id,
                             active_url: base_url,
                             threads: remote.threads,
@@ -986,10 +1328,17 @@ impl TavcodeApp {
                         });
                     }
                     _ => {
-                        let _ = ui_tx.send(UiSignal::PeerOffline { peer_id: peer.id });
+                        api.remove_origin_token(&base_url);
+                        if let Some(orig) = crate::api::origin_of(&base_url) {
+                            verified_origins.remove(&orig);
+                        }
+                        let _ = ui_tx.send(UiSignal::PeerOffline { sync_gen, peer_id: peer.id });
                     }
                 }
             }
+
+            // Step 4: Purge any expired or removed peer tokens
+            api.retain_verified_origins(&verified_origins);
         });
     }
 
@@ -2100,8 +2449,40 @@ impl Render for TavcodeApp {
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_toggle_context))
             .on_action(cx.listener(Self::on_toggle_drawer))
-            // 1. Left Sidebar
-            .when(with_side, |el| el.child(sidebar::render_sidebar(self, window, cx)))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                if this.resizing_sidebar {
+                    let x = f32::from(ev.position.x);
+                    this.sidebar_width = x.clamp(210.0, 440.0);
+                    cx.notify();
+                } else if this.resizing_drawer {
+                    let win_w = f32::from(window.viewport_size().width);
+                    let x = f32::from(ev.position.x);
+                    this.drawer_width = (win_w - x).clamp(300.0, 720.0);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                if this.resizing_sidebar || this.resizing_drawer {
+                    this.resizing_sidebar = false;
+                    this.resizing_drawer = false;
+                    cx.notify();
+                }
+            }))
+            // 1. Left Sidebar + drag-resize handle
+            .when(with_side, |el| {
+                el.child(sidebar::render_sidebar(self, window, cx)).child(
+                    div()
+                        .id("sidebar-resize-handle")
+                        .w(px(5.0))
+                        .h_full()
+                        .flex_none()
+                        .cursor_col_resize()
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                            this.resizing_sidebar = true;
+                            cx.notify();
+                        })),
+                )
+            })
             // 2. Main Conversation Pane (rounded left corners 27px when sidebar is open!)
             .child(
                 div()
@@ -2118,9 +2499,21 @@ impl Render for TavcodeApp {
                     .overflow_hidden()
                     .relative()
                     .child(chat::render_chat_pane(self, window, cx))
-                    // 3. Right Surface Drawer
+                    // 3. Right Surface Drawer + drag-resize handle
                     .when(self.drawer_open, |el| {
-                        el.child(drawer::render_surface_drawer(self, window, cx))
+                        el.child(
+                            div()
+                                .id("drawer-resize-handle")
+                                .w(px(5.0))
+                                .h_full()
+                                .flex_none()
+                                .cursor_col_resize()
+                                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                                    this.resizing_drawer = true;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(drawer::render_surface_drawer(self, window, cx))
                     }),
             )
             // 4. Settings / Usage Modal Overlay

@@ -26,7 +26,21 @@ pub enum MdBlock {
     BulletItem(Vec<InlineSpan>),
     CodeBlock { lang: String, code: String },
     Blockquote(Vec<InlineSpan>),
+    Table {
+        headers: Vec<Vec<InlineSpan>>,
+        rows: Vec<Vec<Vec<InlineSpan>>>,
+    },
     Rule,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeTokenKind {
+    Plain,
+    Keyword,
+    StringLit,
+    Comment,
+    Number,
+    TypeName,
 }
 
 pub fn parse_markdown_blocks(src: &str) -> Vec<MdBlock> {
@@ -45,6 +59,11 @@ pub fn parse_markdown_blocks(src: &str) -> Vec<MdBlock> {
     let mut in_italic = false;
     let mut in_code_block: Option<(String, String)> = None;
     let mut in_link: Option<(String, String)> = None; // (url, accumulated_label)
+    let mut in_table = false;
+    let mut in_table_head = false;
+    let mut table_headers: Vec<Vec<InlineSpan>> = Vec::new();
+    let mut table_rows: Vec<Vec<Vec<InlineSpan>>> = Vec::new();
+    let mut cur_row: Vec<Vec<InlineSpan>> = Vec::new();
 
     let flush_spans = |blocks: &mut Vec<MdBlock>,
                        spans: &mut Vec<InlineSpan>,
@@ -181,6 +200,45 @@ pub fn parse_markdown_blocks(src: &str) -> Vec<MdBlock> {
                 flush_spans(&mut blocks, &mut cur_spans, in_heading, in_item, in_blockquote);
                 blocks.push(MdBlock::Rule);
             }
+            Event::Start(Tag::Table(_)) => {
+                flush_spans(&mut blocks, &mut cur_spans, in_heading, in_item, in_blockquote);
+                in_table = true;
+                table_headers.clear();
+                table_rows.clear();
+                cur_row.clear();
+            }
+            Event::End(TagEnd::Table) => {
+                if in_table {
+                    blocks.push(MdBlock::Table {
+                        headers: std::mem::take(&mut table_headers),
+                        rows: std::mem::take(&mut table_rows),
+                    });
+                    in_table = false;
+                    in_table_head = false;
+                }
+            }
+            Event::Start(Tag::TableHead) => {
+                in_table_head = true;
+                cur_row.clear();
+            }
+            Event::End(TagEnd::TableHead) => {
+                table_headers = std::mem::take(&mut cur_row);
+                in_table_head = false;
+            }
+            Event::Start(Tag::TableRow) => {
+                cur_row.clear();
+            }
+            Event::End(TagEnd::TableRow) => {
+                if !in_table_head {
+                    table_rows.push(std::mem::take(&mut cur_row));
+                }
+            }
+            Event::Start(Tag::TableCell) => {
+                cur_spans.clear();
+            }
+            Event::End(TagEnd::TableCell) => {
+                cur_row.push(std::mem::take(&mut cur_spans));
+            }
             _ => {}
         }
     }
@@ -263,4 +321,119 @@ fn looks_like_bare_path(s: &str) -> bool {
         return true;
     }
     false
+}
+
+/// Lightweight native syntax highlighter for fenced code blocks.
+pub fn highlight_code_line(lang: &str, line: &str) -> Vec<(CodeTokenKind, String)> {
+    let lang_l = lang.to_ascii_lowercase();
+    let hash_comment = matches!(lang_l.as_str(), "py" | "python" | "sh" | "bash" | "zsh" | "ps1" | "powershell" | "yaml" | "yml" | "toml");
+    let slash_comment = matches!(lang_l.as_str(), "rs" | "rust" | "ts" | "tsx" | "js" | "jsx" | "c" | "cpp" | "go" | "java" | "css" | "json" | "jsonc" | "");
+
+    let keywords: &[&str] = match lang_l.as_str() {
+        "rs" | "rust" => &[
+            "fn", "let", "mut", "pub", "struct", "enum", "impl", "trait", "match", "if", "else",
+            "for", "while", "loop", "return", "use", "mod", "async", "await", "move", "const",
+            "static", "type", "where", "true", "false", "Some", "None", "Ok", "Err", "self", "Self",
+        ],
+        "ts" | "tsx" | "js" | "jsx" => &[
+            "function", "const", "let", "var", "return", "if", "else", "for", "while", "switch",
+            "case", "break", "import", "export", "from", "default", "interface", "type", "class",
+            "extends", "new", "async", "await", "try", "catch", "throw", "true", "false", "null", "undefined",
+        ],
+        "py" | "python" => &[
+            "def", "class", "return", "if", "elif", "else", "for", "while", "in", "import", "from",
+            "as", "with", "try", "except", "finally", "raise", "async", "await", "True", "False", "None", "and", "or", "not",
+        ],
+        "json" | "jsonc" => &["true", "false", "null"],
+        _ => &[
+            "if", "else", "for", "while", "return", "fn", "function", "const", "let", "true", "false", "null",
+        ],
+    };
+
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut plain = String::new();
+
+    let flush_plain = |plain: &mut String, out: &mut Vec<(CodeTokenKind, String)>| {
+        if !plain.is_empty() {
+            out.push((CodeTokenKind::Plain, std::mem::take(plain)));
+        }
+    };
+
+    while i < chars.len() {
+        // Line comments
+        if slash_comment && i + 1 < chars.len() && chars[i] == '/' && chars[i + 1] == '/' {
+            flush_plain(&mut plain, &mut out);
+            out.push((CodeTokenKind::Comment, chars[i..].iter().collect()));
+            break;
+        }
+        if hash_comment && chars[i] == '#' {
+            flush_plain(&mut plain, &mut out);
+            out.push((CodeTokenKind::Comment, chars[i..].iter().collect()));
+            break;
+        }
+        // Strings
+        if chars[i] == '"' || chars[i] == '\'' || chars[i] == '`' {
+            flush_plain(&mut plain, &mut out);
+            let quote = chars[i];
+            let start = i;
+            i += 1;
+            while i < chars.len() {
+                if chars[i] == '\\' && i + 1 < chars.len() {
+                    i += 2;
+                    continue;
+                }
+                if chars[i] == quote {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            out.push((CodeTokenKind::StringLit, chars[start..i].iter().collect()));
+            continue;
+        }
+        // Numbers
+        if chars[i].is_ascii_digit()
+            && (i == 0 || !chars[i - 1].is_ascii_alphanumeric() && chars[i - 1] != '_')
+        {
+            flush_plain(&mut plain, &mut out);
+            let start = i;
+            while i < chars.len()
+                && (chars[i].is_ascii_hexdigit()
+                    || matches!(chars[i], '.' | '_' | 'x' | 'X' | 'b' | 'o'))
+            {
+                i += 1;
+            }
+            out.push((CodeTokenKind::Number, chars[start..i].iter().collect()));
+            continue;
+        }
+        // Identifiers / Keywords / Types
+        if chars[i].is_ascii_alphabetic() || chars[i] == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            if keywords.contains(&word.as_str()) {
+                flush_plain(&mut plain, &mut out);
+                out.push((CodeTokenKind::Keyword, word));
+            } else if word.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false)
+                && word.len() > 1
+            {
+                flush_plain(&mut plain, &mut out);
+                out.push((CodeTokenKind::TypeName, word));
+            } else {
+                plain.push_str(&word);
+            }
+            continue;
+        }
+        plain.push(chars[i]);
+        i += 1;
+    }
+    flush_plain(&mut plain, &mut out);
+    if out.is_empty() {
+        out.push((CodeTokenKind::Plain, String::new()));
+    }
+    out
 }

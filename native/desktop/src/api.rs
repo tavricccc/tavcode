@@ -56,6 +56,24 @@ impl ApiClient {
         }
     }
 
+    pub fn remove_origin_token(&self, base_url: &str) {
+        if let Some(orig) = origin_of(base_url) {
+            if let Ok(mut guard) = self.tokens_by_origin.write() {
+                guard.remove(&orig);
+            }
+        }
+    }
+
+    /// Purge all cached origin tokens except the primary origin and the explicitly verified origins.
+    pub fn retain_verified_origins(&self, verified_origins: &std::collections::HashSet<String>) {
+        let primary = origin_of(&self.default_base_url);
+        if let Ok(mut guard) = self.tokens_by_origin.write() {
+            guard.retain(|orig, _| {
+                primary.as_deref() == Some(orig.as_str()) || verified_origins.contains(orig)
+            });
+        }
+    }
+
     pub fn token_for_url(&self, target_url: &str) -> Option<String> {
         let orig = origin_of(target_url)?;
         self.tokens_by_origin
@@ -324,10 +342,19 @@ impl ApiClient {
         self.get_json("/api/peers/connections", None).await
     }
 
-    /// Probe a peer URL via `/api/health` and verify its `environmentId` matches `expected_env_id`.
+    /// Probe a peer URL via `/api/health` WITHOUT sending any Bearer credentials and verify
+    /// its `environmentId` matches `expected_env_id` before any token is ever attached.
     pub async fn probe_peer_url(&self, expected_env_id: &str, url: &str) -> Result<String> {
         let cleaned = url.trim().trim_end_matches('/').to_string();
-        let health = self.health(Some(&cleaned)).await?;
+        let health_url = format!("{cleaned}/api/health");
+        let resp = self
+            .http
+            .get(&health_url)
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .with_context(|| format!("GET {health_url}"))?;
+        let health: DaemonHealthResponse = self.parse_response(resp).await?;
         let env_id = health.environment_id.as_deref().unwrap_or("");
         if env_id != expected_env_id {
             return Err(anyhow!(
@@ -605,6 +632,17 @@ impl ApiClient {
         self.post_empty(&path, base).await
     }
 
+    pub async fn patch_runtime(
+        &self,
+        driver: DriverKind,
+        custom_binary_path: Option<String>,
+        base: Option<&str>,
+    ) -> Result<AcpRuntimeInfo> {
+        let path = format!("/api/runtimes/{}", driver.as_str());
+        self.patch_json(&path, &json!({ "customBinaryPath": custom_binary_path }), base)
+            .await
+    }
+
     pub async fn refresh_usage(&self, base: Option<&str>) -> Result<Vec<ProviderUsageSnapshot>> {
         self.post_empty("/api/usage/refresh", base).await
     }
@@ -624,6 +662,11 @@ impl ApiClient {
 
     pub async fn list_themes(&self, base: Option<&str>) -> Result<Vec<Value>> {
         self.get_json("/api/themes", base).await
+    }
+
+    pub async fn import_theme(&self, id: &str, theme: &ThemeJsonV1) -> Result<Value> {
+        self.post_json("/api/themes/import", &json!({ "id": id, "theme": theme }), None)
+            .await
     }
 
     pub async fn shutdown(&self, for_update: bool) -> Result<Value> {

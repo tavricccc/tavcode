@@ -3,15 +3,15 @@
 //! floating ContextCard, floating Composer, and 3-column Model Picker popover.
 
 use crate::icons::{driver_icon_color, driver_icon_path};
-use crate::markdown::{InlineSpan, MdBlock, parse_markdown_blocks};
+use crate::markdown::{CodeTokenKind, InlineSpan, MdBlock, highlight_code_line, parse_markdown_blocks};
 use crate::protocol::{DriverKind, RuntimeMode, ThinkingLevel, Thread, ThreadEvent, ThreadStatus};
 use crate::system::open_web_url;
 use crate::theme::{ThemeTokens, project_monogram_tone};
 use crate::timeline::{TimelineBlock, WorkItem, event_text};
 use crate::ui::{SurfaceTab, TavcodeApp, context_card};
 use gpui::{
-    AnyElement, ClipboardItem, Context, Focusable, FontWeight, SharedString, Window, div,
-    prelude::*, px, rgb, svg,
+    AnyElement, ClipboardItem, Context, ExternalPaths, Focusable, FontWeight, SharedString,
+    Window, div, prelude::*, px, rgb, svg,
 };
 
 pub fn render_chat_pane(
@@ -1134,7 +1134,7 @@ fn render_md_block(
                         .child(SharedString::from(if lang.is_empty() {
                             "code".to_string()
                         } else {
-                            lang
+                            lang.clone()
                         }))
                         .child(
                             div()
@@ -1158,9 +1158,88 @@ fn render_md_block(
                         .py(px(10.0))
                         .font_family("Consolas")
                         .text_size(px(12.5))
-                        .text_color(t.code_foreground)
-                        .child(SharedString::from(code)),
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.5))
+                        .children(code.lines().map(|line| {
+                            let tokens = highlight_code_line(&lang, line);
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .children(tokens.into_iter().map(|(kind, tok)| {
+                                    let col = match kind {
+                                        CodeTokenKind::Keyword => t.accent,
+                                        CodeTokenKind::StringLit => t.success,
+                                        CodeTokenKind::Comment => t.text_muted,
+                                        CodeTokenKind::Number => t.warning,
+                                        CodeTokenKind::TypeName => if t.dark { rgb(0x7DD3FC) } else { rgb(0x0369A1) },
+                                        CodeTokenKind::Plain => t.code_foreground,
+                                    };
+                                    div().text_color(col).child(SharedString::from(tok))
+                                }))
+                        })),
                 )
+                .into_any_element()
+        }
+        MdBlock::Table { headers, rows } => {
+            div()
+                .my(px(6.0))
+                .rounded(px(t.radius(12.0)))
+                .border_1()
+                .border_color(t.border)
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .text_size(px(13.0))
+                .when(!headers.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .bg(t.muted)
+                            .border_b_1()
+                            .border_color(t.border)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .children(headers.into_iter().enumerate().map(|(ci, cell)| {
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px(px(10.0))
+                                    .py(px(6.0))
+                                    .flex()
+                                    .flex_wrap()
+                                    .children(render_inline_spans(
+                                        cell,
+                                        uid * 31 + ci,
+                                        event_id.clone(),
+                                        t,
+                                        cx,
+                                    ))
+                            })),
+                    )
+                })
+                .children(rows.into_iter().enumerate().map(|(ri, row)| {
+                    div()
+                        .flex()
+                        .flex_row()
+                        .when(ri > 0, |s| s.border_t_1().border_color(t.border))
+                        .children(row.into_iter().enumerate().map(|(ci, cell)| {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .px(px(10.0))
+                                .py(px(6.0))
+                                .flex()
+                                .flex_wrap()
+                                .children(render_inline_spans(
+                                    cell,
+                                    uid * 97 + ri * 17 + ci,
+                                    event_id.clone(),
+                                    t,
+                                    cx,
+                                ))
+                        }))
+                }))
                 .into_any_element()
         }
         MdBlock::Rule => div().h(px(1.0)).w_full().bg(t.border).my(px(8.0)).into_any_element(),
@@ -1336,6 +1415,9 @@ fn render_composer_zone(
                         .child(div().w(px(3.5)).h(px(3.5)).rounded(px(999.0)).bg(t.text)),
                 )
                 .child(render_composer_box(app, thread, t, cx))
+                .when_some(render_composer_autocomplete(app, thread, t, cx), |el, pop| {
+                    el.child(pop)
+                })
                 .when(app.model_picker_open, |el| {
                     el.child(render_model_picker_popover(app, t, cx))
                 }),
@@ -1366,10 +1448,14 @@ fn render_composer_box(
     };
 
     div()
+        .id("composer-drop-zone")
         .w_full()
         .min_h(px(112.0))
         .rounded(px(t.radius(31.0)))
         .bg(t.message_surface)
+        .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+            this.upload_local_paths_as_attachments(paths.paths().to_vec(), cx);
+        }))
         .flex()
         .flex_col()
         .justify_between()
@@ -1816,4 +1902,196 @@ fn render_model_picker_popover(
                     }),
                 ),
         )
+}
+
+fn render_composer_autocomplete(
+    app: &TavcodeApp,
+    thread: Option<&Thread>,
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+) -> Option<AnyElement> {
+    let text = app.composer_input.read(cx).text().to_string();
+    let trimmed = text.trim_start();
+
+    // 1. Slash command popup when input starts with `/` (single token)
+    if let Some(rest) = trimmed.strip_prefix('/') {
+        if !rest.contains(char::is_whitespace) {
+            let q = rest.to_ascii_lowercase();
+            let in_thread = thread.is_some();
+            let commands: Vec<(&'static str, &'static str)> = [
+                ("attach", "加入附件"),
+                ("new", "開新對話"),
+                ("tasks", "背景作業"),
+                ("agents", "子代理"),
+                ("diff", "檢視變更"),
+                ("files", "瀏覽檔案"),
+            ]
+            .into_iter()
+            .filter(|(name, desc)| {
+                (in_thread || *name == "attach")
+                    && (q.is_empty()
+                        || name.starts_with(&q)
+                        || desc.to_ascii_lowercase().contains(&q))
+            })
+            .collect();
+
+            if !commands.is_empty() {
+                return Some(
+                    div()
+                        .id("slash-autocomplete")
+                        .absolute()
+                        .bottom(px(124.0))
+                        .left(px(0.0))
+                        .w(px(300.0))
+                        .p(px(6.0))
+                        .rounded(px(t.radius(18.0)))
+                        .bg(t.surface_overlay)
+                        .border_1()
+                        .border_color(t.border)
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .children(commands.into_iter().enumerate().map(|(i, (name, desc))| {
+                            div()
+                                .id(SharedString::from(format!("slash-cmd-{i}")))
+                                .px(px(10.0))
+                                .py(px(7.0))
+                                .rounded(px(t.radius(12.0)))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(10.0))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(t.hover_overlay()))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.composer_input.update(cx, |inp, cx| inp.clear(cx));
+                                    match name {
+                                        "attach" => this.attach_files_from_dialog(cx),
+                                        "new" => {
+                                            this.active_thread_id = None;
+                                            this.quick_look = None;
+                                        }
+                                        "tasks" => {
+                                            this.active_modal = crate::ui::ActiveModal::Settings(
+                                                crate::ui::SettingsSection::Processes,
+                                            );
+                                        }
+                                        "agents" => this.open_surface(SurfaceTab::Subagents, cx),
+                                        "diff" => this.open_surface(SurfaceTab::Diff, cx),
+                                        "files" => this.open_surface(SurfaceTab::Files, cx),
+                                        _ => {}
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_size(px(13.0))
+                                        .text_color(t.accent)
+                                        .child(SharedString::from(format!("/{name}"))),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(t.text_muted)
+                                        .child(desc),
+                                )
+                        }))
+                        .into_any_element(),
+                );
+            }
+        }
+    }
+
+    // 2. `@` thread mention autocomplete when trailing token starts with `@`
+    if let Some(at_pos) = text.rfind('@') {
+        let before_ok = at_pos == 0 || text[..at_pos].ends_with(char::is_whitespace);
+        let query = &text[at_pos + 1..];
+        if before_ok && !query.contains(char::is_whitespace) {
+            let q = query.to_ascii_lowercase();
+            let matches: Vec<Thread> = app
+                .threads
+                .iter()
+                .filter(|thr| {
+                    q.is_empty()
+                        || thr.id.to_ascii_lowercase().contains(&q)
+                        || thr.title.to_ascii_lowercase().contains(&q)
+                        || thr
+                            .project_name
+                            .as_deref()
+                            .unwrap_or("")
+                            .to_ascii_lowercase()
+                            .contains(&q)
+                })
+                .take(6)
+                .cloned()
+                .collect();
+
+            if !matches.is_empty() {
+                let prefix = text[..at_pos].to_string();
+                return Some(
+                    div()
+                        .id("mention-autocomplete")
+                        .absolute()
+                        .bottom(px(124.0))
+                        .left(px(0.0))
+                        .w(px(380.0))
+                        .p(px(6.0))
+                        .rounded(px(t.radius(18.0)))
+                        .bg(t.surface_overlay)
+                        .border_1()
+                        .border_color(t.border)
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .children(matches.into_iter().enumerate().map(|(i, thr)| {
+                            let pref = prefix.clone();
+                            let tid = thr.id.clone();
+                            div()
+                                .id(SharedString::from(format!("mention-thr-{i}")))
+                                .px(px(10.0))
+                                .py(px(7.0))
+                                .rounded(px(t.radius(12.0)))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(t.hover_overlay()))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let next = format!("{pref}{tid} ");
+                                    this.composer_input.update(cx, |inp, cx| inp.set_text(next, cx));
+                                    cx.notify();
+                                }))
+                                .child(
+                                    svg()
+                                        .path(driver_icon_path(thr.provider_driver))
+                                        .size(px(14.0))
+                                        .text_color(driver_icon_color(
+                                            thr.provider_driver,
+                                            app.dark_mode,
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(13.0))
+                                        .text_color(t.text)
+                                        .child(SharedString::from(thr.title)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(t.text_muted)
+                                        .child(SharedString::from(thr.id)),
+                                )
+                        }))
+                        .into_any_element(),
+                );
+            }
+        }
+    }
+
+    None
 }

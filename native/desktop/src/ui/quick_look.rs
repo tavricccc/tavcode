@@ -159,6 +159,7 @@ pub fn render_quick_look(
                 .child(
                     div()
                         .id("ql-body-scroll")
+                        .track_scroll(&app.ql_scroll)
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
@@ -248,20 +249,54 @@ pub fn render_quick_look(
                                 target_line,
                                 end_line,
                             } => {
-                                let lines: Vec<(usize, String)> = content
-                                    .lines()
-                                    .enumerate()
-                                    .take(2000)
-                                    .map(|(i, l)| (i + 1, l.to_string()))
-                                    .collect();
+                                let all_lines: Vec<&str> = content.lines().collect();
+                                let total_lines = all_lines.len();
                                 let hi_start = target_line.unwrap_or(0) as usize;
                                 let hi_end = end_line.unwrap_or(target_line.unwrap_or(0)) as usize;
+                                const MAX_WINDOW: usize = 1500;
+                                let (win_start, win_end, windowed) = if total_lines > MAX_WINDOW {
+                                    if hi_start > 0 {
+                                        let s = hi_start.saturating_sub(400).max(1);
+                                        let e = (s + MAX_WINDOW - 1).min(total_lines);
+                                        (s, e, true)
+                                    } else {
+                                        (1, MAX_WINDOW, true)
+                                    }
+                                } else {
+                                    (1, total_lines, false)
+                                };
+                                let lines: Vec<(usize, String)> = if total_lines == 0 {
+                                    Vec::new()
+                                } else {
+                                    all_lines[win_start - 1..win_end]
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, l)| (win_start + i, (*l).to_string()))
+                                        .collect()
+                                };
+                                let target_out_of_range = hi_start > total_lines && total_lines > 0;
                                 div()
                                     .flex()
                                     .flex_col()
                                     .font_family("Consolas")
                                     .text_size(px(12.5))
-                                    .when(truncated, |el| {
+                                    .when(truncated || windowed || target_out_of_range, |el| {
+                                        let msg = if target_out_of_range {
+                                            format!(
+                                                "目標行號 L{hi_start} 超出已載入範圍（共 {total_lines} 行{}）",
+                                                if truncated { "，檔案過長已截斷" } else { "" }
+                                            )
+                                        } else if windowed && hi_start > 0 {
+                                            format!(
+                                                "已定位至第 {hi_start} 行（顯示第 {win_start}–{win_end} / 共 {total_lines} 行）"
+                                            )
+                                        } else if windowed {
+                                            format!(
+                                                "檔案行數較多，目前顯示第 {win_start}–{win_end} / 共 {total_lines} 行"
+                                            )
+                                        } else {
+                                            "檔案過長，已截斷顯示前段內容".to_string()
+                                        };
                                         el.child(
                                             div()
                                                 .mb(px(8.0))
@@ -270,7 +305,7 @@ pub fn render_quick_look(
                                                 .rounded(px(8.0))
                                                 .bg(t.muted)
                                                 .text_color(t.warning)
-                                                .child("檔案過長，已截斷顯示前段內容"),
+                                                .child(SharedString::from(msg)),
                                         )
                                     })
                                     .children(lines.into_iter().map(|(lineno, line_str)| {
@@ -284,10 +319,14 @@ pub fn render_quick_look(
                                             .when(highlighted, |s| s.bg(t.accent_surface))
                                             .child(
                                                 div()
-                                                    .w(px(42.0))
+                                                    .w(px(46.0))
                                                     .flex_none()
-                                                    .text_color(t.text_muted)
-                                                    .child(SharedString::from(format!("{lineno:>4}"))),
+                                                    .text_color(if highlighted {
+                                                        t.accent
+                                                    } else {
+                                                        t.text_muted
+                                                    })
+                                                    .child(SharedString::from(format!("{lineno:>5}"))),
                                             )
                                             .child(
                                                 div()

@@ -400,6 +400,7 @@ fn render_settings_providers(
                                 .when(!is_sel, |s| s.hover(|h| h.bg(t.hover_overlay())))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.selected_provider_id = Some(id.clone());
+                                    this.sync_provider_editor_inputs(cx);
                                     cx.notify();
                                 }))
                                 .child(
@@ -589,14 +590,10 @@ fn render_settings_providers(
                                             )),
                                     ),
                             )
-                            .child(form_field_row("顯示名稱", &inst.display_name, t))
-                            .child(form_field_row("別名", &inst.name, t))
-                            .child(form_field_row("徽章", &inst.badge, t))
-                            .child(form_field_row(
-                                "預設模型",
-                                inst.default_model.as_deref().unwrap_or(""),
-                                t,
-                            ))
+                            .child(editable_form_field_row("顯示名稱", app.prov_display_name_input.clone(), t))
+                            .child(editable_form_field_row("別名", app.prov_name_input.clone(), t))
+                            .child(editable_form_field_row("徽章", app.prov_badge_input.clone(), t))
+                            .child(editable_form_field_row("預設模型", app.prov_default_model_input.clone(), t))
                             // Config mode segmented toggle (real PATCH /api/instances/:id)
                             .child({
                                 let id_sh = inst.id.clone();
@@ -739,6 +736,7 @@ fn render_settings_providers(
                                     )
                                     .child(
                                         div()
+                                            .id("prov-save-btn")
                                             .h(px(34.0))
                                             .px(px(18.0))
                                             .rounded(px(999.0))
@@ -748,6 +746,10 @@ fn render_settings_providers(
                                             .font_weight(FontWeight::MEDIUM)
                                             .flex()
                                             .items_center()
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.save_selected_provider_fields(cx);
+                                            }))
                                             .child("儲存變更"),
                                     ),
                             )
@@ -882,12 +884,103 @@ fn render_settings_providers(
                                         ),
                                 ),
                         )
-                })),
+                }))
+                // Editable ACP custom binary path bar
+                .child(
+                    div()
+                        .p(px(14.0))
+                        .rounded(px(t.radius(18.0)))
+                        .bg(t.muted)
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_size(px(13.0))
+                                        .child("自訂 ACP 執行檔路徑"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap(px(4.0))
+                                        .children(
+                                            [DriverKind::Claude, DriverKind::Codex, DriverKind::Antigravity]
+                                                .into_iter()
+                                                .enumerate()
+                                                .map(|(di, drv)| {
+                                                    let sel = app.selected_runtime_driver == drv;
+                                                    div()
+                                                        .id(SharedString::from(format!("rt-sel-{di}")))
+                                                        .px(px(10.0))
+                                                        .py(px(3.0))
+                                                        .rounded(px(999.0))
+                                                        .text_size(px(12.0))
+                                                        .cursor_pointer()
+                                                        .when(sel, |s| {
+                                                            s.bg(t.accent_surface)
+                                                                .text_color(t.accent_surface_foreground)
+                                                        })
+                                                        .when(!sel, |s| s.bg(t.canvas))
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.selected_runtime_driver = drv;
+                                                            this.sync_provider_editor_inputs(cx);
+                                                            cx.notify();
+                                                        }))
+                                                        .child(drv.label())
+                                                }),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .h(px(34.0))
+                                        .px(px(12.0))
+                                        .rounded(px(999.0))
+                                        .bg(t.canvas)
+                                        .flex()
+                                        .items_center()
+                                        .child(app.runtime_custom_bin_input.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .id("rt-save-bin")
+                                        .h(px(34.0))
+                                        .px(px(14.0))
+                                        .rounded(px(999.0))
+                                        .bg(t.accent)
+                                        .text_color(t.accent_foreground)
+                                        .text_size(px(12.5))
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.save_runtime_custom_binary(cx);
+                                        }))
+                                        .child("儲存路徑"),
+                                ),
+                        ),
+                ),
         )
         .into_any_element()
 }
 
-fn form_field_row(label: &'static str, value: &str, t: &ThemeTokens) -> impl IntoElement {
+fn editable_form_field_row(
+    label: &'static str,
+    input: gpui::Entity<crate::text_input::TextInput>,
+    t: &ThemeTokens,
+) -> impl IntoElement {
     div()
         .flex()
         .items_center()
@@ -904,8 +997,7 @@ fn form_field_row(label: &'static str, value: &str, t: &ThemeTokens) -> impl Int
                 .bg(t.canvas)
                 .flex()
                 .items_center()
-                .text_color(t.text)
-                .child(SharedString::from(value.to_string())),
+                .child(input),
         )
 }
 
@@ -1040,6 +1132,82 @@ fn render_settings_appearance(
                         })),
                 ),
         )
+        // Custom T3 Themes (JSON v1)
+        .child(
+            div()
+                .p(px(16.0))
+                .rounded(px(t.radius(18.0)))
+                .bg(t.muted)
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child("自訂 T3 主題（JSON v1）")
+                .when(!app.custom_themes.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(8.0))
+                            .children(app.custom_themes.iter().enumerate().map(|(ci, (tid, th))| {
+                                let is_sel = cur_theme == *tid;
+                                let target_id = tid.clone();
+                                div()
+                                    .id(SharedString::from(format!("custom-th-{ci}")))
+                                    .px(px(12.0))
+                                    .py(px(6.0))
+                                    .rounded(px(999.0))
+                                    .text_size(px(12.5))
+                                    .cursor_pointer()
+                                    .when(is_sel, |s| {
+                                        s.bg(t.accent_surface)
+                                            .text_color(t.accent_surface_foreground)
+                                    })
+                                    .when(!is_sel, |s| {
+                                        s.bg(t.canvas).hover(|h| h.bg(t.hover_overlay()))
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let mode = if this.dark_mode { "dark" } else { "light" };
+                                        this.persist_appearance(mode, &target_id, cx);
+                                    }))
+                                    .child(SharedString::from(th.name.clone()))
+                            })),
+                    )
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .h(px(34.0))
+                                .px(px(12.0))
+                                .rounded(px(999.0))
+                                .bg(t.canvas)
+                                .flex()
+                                .items_center()
+                                .child(app.theme_json_input.clone()),
+                        )
+                        .child(
+                            div()
+                                .id("btn-import-t3-theme")
+                                .h(px(34.0))
+                                .px(px(14.0))
+                                .rounded(px(999.0))
+                                .bg(t.accent)
+                                .text_color(t.accent_foreground)
+                                .text_size(px(12.5))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.import_custom_theme_from_input(cx);
+                                }))
+                                .child("匯入並套用"),
+                        ),
+                ),
+        )
         .into_any_element()
 }
 
@@ -1109,15 +1277,45 @@ fn render_settings_general(
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(SharedString::from(format!(
-                            "桌面版本：v{}（原生 Rust + GPUI）",
-                            app.update_state.version
-                        )))
+                        .gap(px(12.0))
                         .child(
                             div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(SharedString::from(format!(
+                                    "桌面版本：v{}（原生 Rust + GPUI）",
+                                    app.update_state.version
+                                )))
+                                .when_some(app.update_state.message.clone(), |el, msg| {
+                                    el.child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(t.text_muted)
+                                            .child(SharedString::from(msg)),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id("gen-check-update")
+                                .h(px(30.0))
+                                .px(px(12.0))
+                                .rounded(px(999.0))
+                                .bg(t.secondary)
                                 .text_size(px(12.5))
-                                .text_color(t.text_muted)
-                                .child(SharedString::from(app.update_state.stage.clone())),
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(t.hover_overlay()))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.check_for_updates_now(cx);
+                                }))
+                                .child(if app.update_state.stage == "checking" {
+                                    "檢查中…"
+                                } else {
+                                    "檢查更新"
+                                }),
                         ),
                 ),
         )
