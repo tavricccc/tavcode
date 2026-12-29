@@ -82,6 +82,7 @@ struct LiveSession {
     stream: Option<ThreadEvent>,
     stream_text: String,
     assistant_buffer: String,
+    used_tool: bool,
     commands: Option<Value>,
 }
 
@@ -178,6 +179,16 @@ pub struct SessionManager {
     mcp_tokens: Arc<Mutex<HashMap<String, String>>>,
     stopped_threads: Arc<Mutex<HashSet<String>>>,
     active_turns: Arc<Mutex<HashSet<String>>>,
+}
+
+fn resume_item(content: String, attachments: Option<Vec<AttachmentInput>>, ts: &str) -> AutoResumeItem {
+    AutoResumeItem {
+        id: format!("ar_{}", Uuid::new_v4().simple()),
+        attempted: None,
+        content,
+        attachments,
+        created_at: ts.into(),
+    }
 }
 
 impl SessionManager {
@@ -433,10 +444,8 @@ impl SessionManager {
                     patch.provider_driver = Some(inst.driver);
                     patch.provider_badge = Some(inst.badge);
                     patch.acp_session_id = Some(None);
-                    // Changing provider pauses any existing quota retry
-                    if existing.auto_resume.is_some() {
-                        patch.auto_resume = Some(None);
-                    }
+                    // Keep the original account on the schedule. The due loop pauses it
+                    // until that account is selected again or the user cancels it.
                     // Dispose existing session if bound to old provider
                     if let Some(live) = self.sessions.lock().await.remove(id) {
                         live.client.dispose().await;
@@ -540,7 +549,9 @@ impl SessionManager {
                 ThreadPatch {
                     status: Some(ThreadStatus::Running),
                     unread: Some(false),
-                    auto_resume: Some(None),
+                    auto_resume: thread.auto_resume.as_ref()
+                        .filter(|ar| ar.provider_instance_id == thread.provider_instance_id)
+                        .map(|_| None),
                     ..Default::default()
                 },
             )
@@ -552,9 +563,8 @@ impl SessionManager {
 
         let mgr = self.clone();
         let tid = thread_id.to_string();
-        let ev_id = event.id.clone();
         tokio::spawn(async move {
-            mgr.run_turn_loop(tid, ev_id, input).await;
+            mgr.run_turn_loop(tid, input).await;
         });
 
         Ok(SendMessageResult {
@@ -564,9 +574,9 @@ impl SessionManager {
         })
     }
 
-    async fn run_turn_loop(self: &Arc<Self>, thread_id: String, mut user_event_id: String, mut input: SendMessageInput) {
+    async fn run_turn_loop(self: &Arc<Self>, thread_id: String, mut input: SendMessageInput) {
         loop {
-            let should_continue = self.run_single_turn(&thread_id, &user_event_id, input).await;
+            let should_continue = self.run_single_turn(&thread_id, input).await;
             let next = if should_continue {
                 let mut active = self.active_turns.lock();
                 let mut q = self.queued_messages.lock();
@@ -606,7 +616,6 @@ impl SessionManager {
             ) {
                 self.emit_thread_upsert(u);
             }
-            user_event_id = next_ev_id;
             input = next_input;
         }
     }
@@ -614,7 +623,6 @@ impl SessionManager {
     async fn run_single_turn(
         self: &Arc<Self>,
         thread_id: &str,
-        user_event_id: &str,
         input: SendMessageInput,
     ) -> bool {
         let Some(thread) = self.store.get_thread(thread_id) else {
@@ -699,6 +707,7 @@ impl SessionManager {
                 s.busy = true;
                 s.last_activity = std::time::Instant::now();
                 s.assistant_buffer.clear();
+                s.used_tool = false;
                 if !is_command && !s.first_prompt_sent {
                     s.first_prompt_sent = true;
                     true
@@ -732,15 +741,15 @@ impl SessionManager {
 
         // Flush & finalize turn buffers
         let was_stopped = self.stopped_threads.lock().remove(thread_id);
-        let cleaned = {
+        let (cleaned, used_tool) = {
             let mut map = self.sessions.lock().await;
             if let Some(s) = map.get_mut(thread_id) {
                 s.busy = false;
                 s.last_activity = std::time::Instant::now();
                 self.flush_stream(thread_id, s);
-                strip_agent_notices(&std::mem::take(&mut s.assistant_buffer))
+                (strip_agent_notices(&std::mem::take(&mut s.assistant_buffer)), s.used_tool)
             } else {
-                String::new()
+                (String::new(), false)
             }
         };
         if was_stopped { return false; }
@@ -806,27 +815,10 @@ impl SessionManager {
             Err(err_msg) => {
                 let rate_limited = is_rate_limit_error(&err_msg);
                 if rate_limited && self.store.get_app_settings().auto_resume_enabled {
-                    let had_output = !cleaned.is_empty()
-                        || self.store.get_latest_event_seq(thread_id) > turn_start_seq;
-                    let (resume_content, resume_attachments) = if had_output {
-                        ("請繼續未完成的工作".to_string(), None)
-                    } else if !input.content.trim().is_empty() || input.attachments.is_some() {
-                        (input.content.clone(), input.attachments.clone())
-                    } else {
-                        ("請繼續未完成的工作".to_string(), None)
-                    };
-                    let resume_at = (Utc::now() + Duration::minutes(15))
-                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-                    let _ = self.queue_auto_resume(
-                        thread_id,
-                        &resume_content,
-                        resume_attachments,
-                        Some("limit_reached"),
-                        Some(&resume_at),
-                        Some(&err_msg),
-                    );
+                    // Command announcements, thoughts and incoming queue entries are not
+                    // evidence that the agent received or acted on the original request.
+                    self.schedule_interrupted_turn(&thread, input, used_tool || !cleaned.is_empty(), &err_msg);
                 }
-                let _ = user_event_id;
                 self.fail_turn(
                     thread_id,
                     &err_msg,
@@ -1039,6 +1031,7 @@ impl SessionManager {
             stream: None,
             stream_text: String::new(),
             assistant_buffer: String::new(),
+            used_tool: false,
             commands: None,
         };
         if let Some(commands) = initial_commands {
@@ -1133,6 +1126,9 @@ impl SessionManager {
                     if kind_str == "available_commands_update" {
                         self.publish_commands(thread_id, s, &update["availableCommands"]);
                         return;
+                    }
+                    if s.busy && matches!(kind_str, "tool_call" | "tool_call_update") {
+                        s.used_tool = true;
                     }
                     if s.stream.as_ref().is_some_and(|ev| Some(ev.kind.as_str()) != kind) {
                         self.flush_stream(thread_id, s);
@@ -1772,6 +1768,47 @@ impl SessionManager {
         Some((event_id.to_string(), removed.1.content))
     }
 
+    fn schedule_interrupted_turn(&self, thread: &Thread, input: SendMessageInput, worked: bool, error: &str) {
+        let snapshots = self.store.list_usage_snapshots();
+        let snap = snapshots.iter().find(|s| s.provider_instance_id == thread.provider_instance_id);
+        let now = Utc::now();
+        let resume_at = exhausted_reset_at(snap, now.timestamp_millis()).unwrap_or_else(||
+            (now + Duration::minutes(15)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+        let ts = now_iso();
+        let retry = if worked || (input.content.trim().is_empty() && input.attachments.as_ref().is_none_or(Vec::is_empty)) {
+            ("請繼續未完成的工作".to_owned(), None)
+        } else {
+            (input.content, input.attachments)
+        };
+        // Move pending messages in their actual delivery order, including steer.
+        // Keep the queue intact until the replacement schedule has been saved.
+        let mut queues = self.queued_messages.lock();
+        let mut items = vec![resume_item(retry.0, retry.1, &ts)];
+        items[0].attempted = Some(true);
+        if let Some(queue) = queues.get(&thread.id) {
+            items.extend(queue.iter().map(|(_, msg)| resume_item(msg.content.clone(), msg.attachments.clone(), &ts)));
+        }
+        let Some(current) = self.store.get_thread(&thread.id) else { return };
+        if current.provider_instance_id != thread.provider_instance_id { return; }
+        if let Some(schedule) = current.auto_resume {
+            if schedule.provider_instance_id != thread.provider_instance_id { return; }
+            items.extend(schedule.items);
+        }
+        let schedule = ThreadAutoResume {
+            resume_at, reason: "limit_reached".into(), detail: Some(error.to_owned()),
+            provider_instance_id: thread.provider_instance_id.clone(), items,
+            retry_count: None, created_at: ts.clone(), updated_at: ts,
+        };
+        if let Some(updated) = self.store.update_thread(&thread.id, ThreadPatch {
+            auto_resume: Some(Some(schedule)), ..Default::default()
+        }) {
+            for (id, _) in queues.remove(&thread.id).unwrap_or_default() {
+                self.emit_custom_event(&thread.id, "status_change", json!({"messageId":id, "status":"withdrawn"}));
+            }
+            self.emit_thread_upsert(updated);
+        }
+    }
+
     pub fn queue_auto_resume(
         &self,
         thread_id: &str,
@@ -1784,17 +1821,14 @@ impl SessionManager {
         let Some(thread) = self.store.get_thread(thread_id) else {
             return Ok(None);
         };
+        if thread.auto_resume.as_ref().is_some_and(|ar| ar.provider_instance_id != thread.provider_instance_id) {
+            return Err("已有其他供應商的暫停排程，請先切回或取消".into());
+        }
         let ts = now_iso();
         let next_resume = resume_at
             .map(String::from)
             .unwrap_or_else(|| (Utc::now() + Duration::minutes(15)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
-        let item = AutoResumeItem {
-            id: format!("ar_{}", Uuid::new_v4().simple()),
-            attempted: None,
-            content: content.to_string(),
-            attachments,
-            created_at: ts.clone(),
-        };
+        let item = resume_item(content.to_owned(), attachments, &ts);
         let mut schedule = thread.auto_resume.unwrap_or(ThreadAutoResume {
             resume_at: next_resume.clone(),
             reason: reason.unwrap_or("manual").to_string(),
@@ -1864,6 +1898,12 @@ impl SessionManager {
         let Some(ar) = thread.auto_resume else {
             return Ok(Some(thread));
         };
+        if thread.provider_instance_id != ar.provider_instance_id {
+            return Err("請先切回排程使用的供應商".into());
+        }
+        if self.active_turns.lock().contains(thread_id) {
+            return Err("對話仍在執行，排程已保留".into());
+        }
         let reason = ar.reason.clone();
         let mut combined = ar
             .items
@@ -1881,7 +1921,7 @@ impl SessionManager {
         if combined.is_empty() && combined_attachments.is_empty() && reason == "limit_reached" {
             combined = "請繼續未完成的工作".to_string();
         }
-        let _ = self.cancel_auto_resume(thread_id);
+        // send_message clears the schedule after it successfully claims the turn.
         if !combined.is_empty() || !combined_attachments.is_empty() {
             let _ = self
                 .send_message(
@@ -1910,6 +1950,7 @@ impl SessionManager {
         let now_ms = Utc::now().timestamp_millis();
         for thread in self.store.list_auto_resume_threads() {
             let Some(mut ar) = thread.auto_resume.clone() else { continue };
+            if ar.reason == "manual" || ar.provider_instance_id != thread.provider_instance_id { continue; }
             let snap = usage
                 .iter()
                 .find(|u| u.provider_instance_id == ar.provider_instance_id);

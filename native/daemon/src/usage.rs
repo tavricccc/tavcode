@@ -1,6 +1,7 @@
 use crate::db::{now_iso, DaemonStore};
 use crate::instances::InstanceManager;
 use crate::types::{DriverKind, ProviderInstance, ProviderUsageSnapshot, UsageWindow};
+use futures_util::{stream, StreamExt};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::process::Stdio;
@@ -54,11 +55,14 @@ impl UsageProbeService {
             .into_iter()
             .filter(|i| i.enabled && i.show_in_usage)
             .collect();
-        let mut results = Vec::with_capacity(list.len());
-        for inst in list {
-            let snap = self.probe_instance(&inst).await;
-            self.store.upsert_usage_snapshot(&snap);
-            results.push(snap);
+        // Bound concurrent CLI/network probes while preserving account order.
+        let results = stream::iter(list)
+            .map(|inst| async move { self.probe_instance(&inst).await })
+            .buffered(4)
+            .collect::<Vec<_>>()
+            .await;
+        for snap in &results {
+            self.store.upsert_usage_snapshot(snap);
         }
         self.notify();
         results
@@ -109,7 +113,7 @@ impl UsageProbeService {
             );
         };
         let mut cmd = Command::new(binary);
-        cmd.args(["usage", "--json"])
+        cmd.kill_on_drop(true).args(["usage", "--json"])
             .envs(&env)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

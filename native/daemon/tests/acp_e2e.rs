@@ -352,9 +352,21 @@ async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate()
         .send()
         .await
         .unwrap();
+    let queued: Value = client.post(format!("{}/api/threads/{thread_id}/messages", daemon.url))
+        .json(&json!({"content":"follow up after quota","mode":"queue"}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(queued["queued"], true);
     let err_thread = wait_thread_status(&client, &daemon.url, &thread_id, &["error"]).await;
     assert!(err_thread["autoResume"].is_object());
     assert_eq!(err_thread["autoResume"]["reason"], "limit_reached");
+
+    let items = err_thread["autoResume"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["content"], "rate_limit");
+    assert_eq!(items[1]["content"], "follow up after quota");
+    let rows = daemon.state.store.get_thread_events(&thread_id, 0, 2000, 0);
+    assert!(rows.iter().any(|e| e.payload["messageId"] == queued["event"]["id"]
+        && e.payload["status"] == "withdrawn"));
 
     // Trigger manual cancel of auto-resume
     let cleared: Value = client

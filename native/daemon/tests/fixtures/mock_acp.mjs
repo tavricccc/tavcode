@@ -217,6 +217,9 @@ rl.on("line", async (line) => {
     }
 
     if (text === "rate_limit") {
+      sessionUpdate(sessionId, { sessionUpdate: "available_commands_update", availableCommands: [{ name: "usage" }] });
+      sessionUpdate(sessionId, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "checking quota" } });
+      await new Promise(resolve => setTimeout(resolve, 350));
       send({
         jsonrpc: "2.0",
         id: msg.id,
