@@ -194,9 +194,9 @@ export class VoiceTranscriptionQueue<TAudio = Blob> {
 export interface RecorderLike {
   readonly state: RecordingState;
   readonly mimeType: string;
-  ondataavailable: ((ev: { data?: Blob }) => void) | null;
-  onstop: (() => void) | null;
-  onerror: ((ev: Event & { error?: { message?: string } }) => void) | null;
+  ondataavailable: ((ev: BlobEvent) => void) | null;
+  onstop: ((event: Event) => void) | null;
+  onerror: ((ev: ErrorEvent) => void) | null;
   start: () => void;
   stop: () => void;
 }
@@ -379,8 +379,8 @@ export class VoiceRecorderController {
       this.scheduleTimer();
     } else {
       const origStop = prev.onstop;
-      prev.onstop = () => {
-        origStop?.();
+      prev.onstop = event => {
+        origStop?.(event);
         if (!this.finished && !this.stopping && !this.cancelled) {
           try {
             this.startSegmentRecorder();
