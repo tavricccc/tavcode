@@ -741,12 +741,18 @@ impl SessionManager {
 
         // Flush & finalize turn buffers
         let was_stopped = self.stopped_threads.lock().remove(thread_id);
+        let stop_reason = match &prompt_res {
+            _ if was_stopped => "cancelled",
+            Ok(result) => result["stopReason"].as_str().unwrap_or("end_turn"),
+            Err(err) if err.to_lowercase().contains("cancel") => "cancelled",
+            Err(_) => "error",
+        };
         let (cleaned, used_tool) = {
             let mut map = self.sessions.lock().await;
             if let Some(s) = map.get_mut(thread_id) {
                 s.busy = false;
                 s.last_activity = std::time::Instant::now();
-                self.flush_stream(thread_id, s);
+                self.flush_stream(thread_id, s, Some(stop_reason));
                 (strip_agent_notices(&std::mem::take(&mut s.assistant_buffer)), s.used_tool)
             } else {
                 (String::new(), false)
@@ -1082,11 +1088,15 @@ impl SessionManager {
 
     // Commit each uninterrupted run in place. Reusing its id lets both clients
     // replace the live text even when a tool or queued message arrived meanwhile.
-    fn flush_stream(&self, thread_id: &str, live: &mut LiveSession) {
+    fn flush_stream(&self, thread_id: &str, live: &mut LiveSession, stop_reason: Option<&str>) {
         let Some(stream) = live.stream.take() else { return };
         let text = std::mem::take(&mut live.stream_text);
         let (kind, payload) = if stream.kind == "assistant_delta" {
-            ("assistant_message", json!({"content":strip_agent_notices(&text), "_streamKey":stream.id}))
+            let mut payload = json!({"content":strip_agent_notices(&text), "_streamKey":stream.id});
+            if let Some(reason) = stop_reason {
+                payload["stopReason"] = json!(reason);
+            }
+            ("assistant_message", payload)
         } else {
             ("thinking_delta", json!({"text":text, "_streamKey":stream.id}))
         };
@@ -1131,7 +1141,7 @@ impl SessionManager {
                         s.used_tool = true;
                     }
                     if s.stream.as_ref().is_some_and(|ev| Some(ev.kind.as_str()) != kind) {
-                        self.flush_stream(thread_id, s);
+                        self.flush_stream(thread_id, s, None);
                     }
                     if let Some(kind) = kind {
                         let text = update.pointer("/content/text").and_then(Value::as_str).unwrap_or("");
@@ -1393,7 +1403,7 @@ impl SessionManager {
             AcpEvent::Stderr(_) => {}
             AcpEvent::Exit(_) => {
                 if let Some(mut live) = self.sessions.lock().await.remove(thread_id) {
-                    self.flush_stream(thread_id, &mut live);
+                    self.flush_stream(thread_id, &mut live, Some("error"));
                     if let Some(pid) = live.client.pid() {
                         self.tracker.unregister_session_root(pid);
                     }
@@ -1408,7 +1418,7 @@ impl SessionManager {
         self.cancel_waiting(thread_id);
         let live_opt = self.sessions.lock().await.remove(thread_id);
         if let Some(mut live) = live_opt {
-            self.flush_stream(thread_id, &mut live);
+            self.flush_stream(thread_id, &mut live, Some("cancelled"));
             live.client.session_cancel(&live.session_id);
             for (req_id, pending) in live.pending_approvals {
                 live.client
