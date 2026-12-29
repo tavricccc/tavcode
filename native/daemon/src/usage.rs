@@ -22,10 +22,7 @@ impl UsageProbeService {
         }
     }
 
-    pub fn set_on_usage_updated(
-        &self,
-        cb: Arc<dyn Fn(Vec<ProviderUsageSnapshot>) + Send + Sync>,
-    ) {
+    pub fn set_on_usage_updated(&self, cb: Arc<dyn Fn(Vec<ProviderUsageSnapshot>) + Send + Sync>) {
         *self.on_usage_updated.lock() = Some(cb);
     }
 
@@ -81,9 +78,7 @@ impl UsageProbeService {
         let checked_at = now_iso();
 
         match inst.driver {
-            DriverKind::Antigravity => {
-                self.probe_agy(inst, &env_id, &env_name, &checked_at).await
-            }
+            DriverKind::Antigravity => self.probe_agy(inst, &env_id, &env_name, &checked_at).await,
             DriverKind::Claude => {
                 self.probe_claude(inst, &env_id, &env_name, &checked_at)
                     .await
@@ -153,64 +148,7 @@ impl UsageProbeService {
                 &json!({ "accountEmail": email, "signedIn": true }),
             );
         }
-        let mut windows = Vec::new();
-        if let Some(arr) = val
-            .get("windows")
-            .or_else(|| val.get("quotas"))
-            .and_then(|v| v.as_array())
-        {
-            for (idx, item) in arr.iter().enumerate() {
-                let label = item
-                    .get("label")
-                    .or_else(|| item.get("name"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("Quota")
-                    .to_string();
-                let used = item
-                    .get("usedPercent")
-                    .and_then(|v| v.as_f64())
-                    .or_else(|| {
-                        item.get("remainingPercent")
-                            .and_then(|v| v.as_f64())
-                            .map(|r| (100.0 - r).clamp(0.0, 100.0))
-                    })
-                    .unwrap_or(0.0);
-                let resets_at = item
-                    .get("resetsAt")
-                    .or_else(|| item.get("resetTime"))
-                    .and_then(|v| v.as_str())
-                    .map(String::from);
-                windows.push(UsageWindow {
-                    id: format!("agy_{idx}"),
-                    kind: "scoped".to_string(),
-                    label,
-                    used_percent: used,
-                    resets_at,
-                });
-            }
-        }
-        ProviderUsageSnapshot {
-            environment_id: env_id.to_string(),
-            environment_name: env_name.to_string(),
-            provider_instance_id: inst.id.clone(),
-            provider_instance_name: inst.name.clone(),
-            driver: inst.driver,
-            display_name: inst.display_name.clone(),
-            badge: inst.badge.clone(),
-            available: !windows.is_empty(),
-            reason: if windows.is_empty() {
-                Some("no_limits".to_string())
-            } else {
-                None
-            },
-            message: if windows.is_empty() {
-                Some("已連線，無回報額度上限".to_string())
-            } else {
-                None
-            },
-            windows,
-            checked_at: checked_at.to_string(),
-        }
+        snapshot(inst, env_id, env_name, checked_at, agy_windows(&val))
     }
 
     async fn probe_claude(
@@ -221,6 +159,58 @@ impl UsageProbeService {
         checked_at: &str,
     ) -> ProviderUsageSnapshot {
         let env = self.instances.build_env(inst, None);
+        let credentials = env
+            .get("CLAUDE_CONFIG_DIR")
+            .map(std::path::PathBuf::from)
+            .or_else(|| dirs::home_dir().map(|home| home.join(".claude")));
+        if let Some(dir) = credentials {
+            let data = tokio::fs::read(dir.join(".credentials.json"))
+                .await
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+            if let Some(token) = data
+                .as_ref()
+                .and_then(|v| v.pointer("/claudeAiOauth/accessToken"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let result = reqwest::Client::new()
+                    .get("https://api.anthropic.com/api/oauth/usage")
+                    .bearer_auth(token)
+                    .header("anthropic-beta", "oauth-2025-04-20")
+                    .timeout(std::time::Duration::from_secs(8))
+                    .send()
+                    .await
+                    .and_then(reqwest::Response::error_for_status);
+                let message = match result {
+                    Ok(response) => match response.json::<Value>().await {
+                        Ok(data) => {
+                            return snapshot(
+                                inst,
+                                env_id,
+                                env_name,
+                                checked_at,
+                                claude_windows(&data),
+                            )
+                        }
+                        Err(_) => "無法解析 Claude 額度".to_owned(),
+                    },
+                    Err(e) => e
+                        .status()
+                        .map(|status| format!("Claude 額度查詢失敗（{status}）"))
+                        .unwrap_or_else(|| "無法連線至 Claude 額度服務".to_owned()),
+                };
+                return unavailable_snapshot(
+                    inst,
+                    env_id,
+                    env_name,
+                    checked_at,
+                    "probe_failed",
+                    &message,
+                );
+            }
+        }
         let Some(binary) = self.instances.find_cli(&env, &["claude"]) else {
             return unavailable_snapshot(
                 inst,
@@ -262,7 +252,7 @@ impl UsageProbeService {
                         env_name,
                         checked_at,
                         "unsupported",
-                        "Claude CLI 已登入（未提供額度查詢 API）",
+                        "Claude CLI 已登入，找不到可查詢額度的 OAuth 憑證",
                     );
                 }
             }
@@ -295,41 +285,231 @@ impl UsageProbeService {
                 "找不到 codex CLI",
             );
         };
-        let mut cmd = Command::new(binary);
-        cmd.args(["login", "status"])
-            .envs(&env)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        #[cfg(windows)]
-        {
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
+        let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        let Ok((client, _events)) = crate::acp::AcpClient::spawn(
+            &binary.to_string_lossy(),
+            &["app-server".into()],
+            &cwd.to_string_lossy(),
+            &env,
+            None,
+        ) else {
+            return unavailable_snapshot(
+                inst,
+                env_id,
+                env_name,
+                checked_at,
+                "probe_failed",
+                "無法啟動 Codex 額度查詢",
+            );
+        };
+        let result = async {
+            client
+                .request(
+                    "initialize",
+                    json!({"clientInfo":{"name":"tavcode","version":env!("CARGO_PKG_VERSION")}}),
+                    10000,
+                )
+                .await?;
+            client.notify("initialized", json!({}));
+            client
+                .request("account/rateLimits/read", json!({}), 10000)
+                .await
         }
-        if let Ok(Ok(out)) =
-            tokio::time::timeout(std::time::Duration::from_secs(10), cmd.output()).await
-        {
-            if out.status.success() {
-                let _ = self.instances.update(&inst.id, &json!({ "signedIn": true }));
-                return unavailable_snapshot(
-                    inst,
-                    env_id,
-                    env_name,
-                    checked_at,
-                    "no_limits",
-                    "Codex CLI 已登入",
-                );
-            }
+        .await;
+        client.dispose().await;
+        match result {
+            Ok(data) => snapshot(
+                inst,
+                env_id,
+                env_name,
+                checked_at,
+                codex_windows(&data["rateLimits"]),
+            ),
+            Err(_) => unavailable_snapshot(
+                inst,
+                env_id,
+                env_name,
+                checked_at,
+                "probe_failed",
+                "無法取得 Codex 額度，請確認登入狀態",
+            ),
         }
-        unavailable_snapshot(
-            inst,
-            env_id,
-            env_name,
-            checked_at,
-            "not_signed_in",
-            "尚未登入 Codex",
-        )
     }
+}
+
+fn snapshot(
+    inst: &ProviderInstance,
+    env_id: &str,
+    env_name: &str,
+    checked_at: &str,
+    windows: Vec<UsageWindow>,
+) -> ProviderUsageSnapshot {
+    ProviderUsageSnapshot {
+        environment_id: env_id.to_string(),
+        environment_name: env_name.to_string(),
+        provider_instance_id: inst.id.clone(),
+        provider_instance_name: inst.name.clone(),
+        driver: inst.driver,
+        display_name: inst.display_name.clone(),
+        badge: inst.badge.clone(),
+        available: !windows.is_empty(),
+        reason: if windows.is_empty() {
+            Some("no_limits".to_string())
+        } else {
+            None
+        },
+        message: if windows.is_empty() {
+            Some("已連線，無回報額度上限".to_string())
+        } else {
+            None
+        },
+        windows,
+        checked_at: checked_at.to_string(),
+    }
+}
+
+fn codex_windows(data: &Value) -> Vec<UsageWindow> {
+    ["primary", "secondary"]
+        .into_iter()
+        .filter_map(|id| {
+            let bucket = &data[id];
+            let used_percent = bucket["usedPercent"].as_f64()?.clamp(0., 100.);
+            let (kind, label) = match bucket["windowDurationMins"].as_u64() {
+                Some(300) => ("session", "5 小時".to_owned()),
+                Some(10080) => ("weekly", "每週".to_owned()),
+                Some(n) => ("scoped", format!("{n} 分鐘")),
+                None => ("scoped", id.to_owned()),
+            };
+            let resets_at = bucket["resetsAt"]
+                .as_i64()
+                .and_then(|ts| chrono::DateTime::from_timestamp(ts, 0))
+                .map(|dt| dt.to_rfc3339());
+            Some(UsageWindow {
+                id: id.into(),
+                kind: kind.into(),
+                label,
+                used_percent,
+                resets_at,
+            })
+        })
+        .collect()
+}
+
+fn claude_windows(data: &Value) -> Vec<UsageWindow> {
+    [
+        ("five_hour", "session", "5 小時"),
+        ("seven_day", "weekly", "每週"),
+        ("seven_day_opus", "scoped", "每週 Opus"),
+        ("seven_day_sonnet", "scoped", "每週 Sonnet"),
+    ]
+    .into_iter()
+    .filter_map(|(id, kind, label)| {
+        let bucket = &data[id];
+        let used_percent = bucket["utilization_precise"]
+            .as_f64()
+            .or_else(|| bucket["utilization"].as_f64())?
+            .clamp(0., 100.);
+        Some(UsageWindow {
+            id: id.into(),
+            kind: kind.into(),
+            label: label.into(),
+            used_percent,
+            resets_at: bucket["resets_at"].as_str().map(String::from),
+        })
+    })
+    .collect()
+}
+
+fn agy_windows(val: &Value) -> Vec<UsageWindow> {
+    let root = val.pointer("/command/data").unwrap_or(val);
+    let mut windows = Vec::new();
+    let Some(groups) = ["groups", "buckets", "windows", "quotas"]
+        .iter()
+        .find_map(|k| root[*k].as_array())
+    else {
+        return windows;
+    };
+    for group in groups {
+        let (prefix, entries) = match group["buckets"].as_array() {
+            Some(items) => (
+                field(group, &["name", "label", "id"]).unwrap_or(""),
+                items.as_slice(),
+            ),
+            None => ("", std::slice::from_ref(group)),
+        };
+        for item in entries {
+            let number = |keys: &[&str]| keys.iter().find_map(|k| item[*k].as_f64());
+            let Some(used) =
+                number(&["usedPercent", "used_percent", "percentUsed", "percent_used"])
+                    .or_else(|| number(&["remainingPercent"]).map(|n| 100. - n))
+                    .or_else(|| {
+                        number(&["remainingFraction", "remaining_fraction", "remaining_ratio"])
+                            .map(|n| (1. - n) * 100.)
+                    })
+                    .or_else(|| {
+                        number(&["utilization"]).map(|n| if n <= 1. { n * 100. } else { n })
+                    })
+            else {
+                continue;
+            };
+            let name = field(item, &["window", "label", "name", "bucket", "id"]).unwrap_or("Quota");
+            let label = format!("{prefix} {name}").trim().to_owned();
+            let lower = label.to_lowercase();
+            let kind =
+                if lower.contains("5h") || lower.contains("hour") || lower.contains("session") {
+                    "session"
+                } else if lower.contains("week") || lower.contains("7d") {
+                    "weekly"
+                } else {
+                    "scoped"
+                };
+            windows.push(UsageWindow {
+                id: format!("agy_{}", windows.len()),
+                kind: kind.into(),
+                label,
+                used_percent: used.clamp(0., 100.),
+                resets_at: field(
+                    item,
+                    &[
+                        "reset_time",
+                        "resetsAt",
+                        "reset_at",
+                        "resetTime",
+                        "resets_at",
+                    ],
+                )
+                .map(String::from),
+            });
+        }
+    }
+    windows
+}
+
+fn field<'a>(item: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter().find_map(|k| item[*k].as_str())
+}
+
+#[test]
+fn provider_quota_formats() {
+    let agy = agy_windows(
+        &json!({"command":{"data":{"groups":[{"name":"Pro","buckets":[{"window":"weekly","remaining_fraction":0.75},{"window":"missing"}]}]}}}),
+    );
+    assert_eq!(agy.len(), 1);
+    assert_eq!(agy[0].used_percent, 25.);
+    assert_eq!(agy[0].label, "Pro weekly");
+    let claude = claude_windows(
+        &json!({"five_hour":{"utilization":1,"utilization_precise":0.7},"seven_day":null}),
+    );
+    assert_eq!(claude[0].used_percent, 0.7);
+    let codex = codex_windows(
+        &json!({"primary":{"usedPercent":15,"windowDurationMins":300,"resetsAt":1700000000},"secondary":null}),
+    );
+    assert_eq!(codex[0].kind, "session");
+    assert!(codex[0]
+        .resets_at
+        .as_ref()
+        .unwrap()
+        .starts_with("2023-11-14"));
 }
 
 fn unavailable_snapshot(

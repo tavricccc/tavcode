@@ -221,6 +221,8 @@ pub enum UiSignal {
     MaintenanceStatsLoaded(MaintenanceStats),
     InstanceUpdated(Box<ProviderInstance>),
     UsageRefreshed(Vec<ProviderUsageSnapshot>),
+    UsageRefreshFailed(String),
+    PeerUsage(String, Vec<ProviderUsageSnapshot>),
     AttachmentsUploaded {
         target_key: String,
         files: Vec<AttachmentInput>,
@@ -1496,8 +1498,18 @@ impl TavcodeApp {
                 }
                 self.toast("已儲存供應商設定", false);
             }
+            UiSignal::PeerUsage(id, usage) => {
+                if self.peer_ws_txs.contains_key(&id) {
+                    self.usage.retain(|row| row.environment_id != id);
+                    self.usage.extend(usage.into_iter().filter(|row| row.environment_id == id));
+                }
+            }
+            UiSignal::UsageRefreshFailed(error) => {
+                self.modal_state.usage_refreshing = false;
+                self.toast(format!("重新整理用量失敗：{error}"), true);
+            }
             UiSignal::UsageRefreshed(u) => {
-                self.usage = u;
+                self.replace_primary_usage(u);
                 self.modal_state.usage_refreshing = false;
                 self.toast("已更新剩餘額度", false);
             }
@@ -1579,9 +1591,15 @@ impl TavcodeApp {
                 let (ptx, mut prx) =
                     spawn_daemon_socket(self.rt.handle(), active_url, tok);
                 let fwd = self.ui_tx.clone();
+                let source = peer_id.clone();
                 self.rt.spawn(async move {
                     while let Some(ev) = prx.recv().await {
-                        if fwd.send(UiSignal::WsEvent(ev)).is_err() {
+                        let signal = match ev {
+                            WsEvent::Message(WsServerMessage::UsageUpdated { usage }) =>
+                                UiSignal::PeerUsage(source.clone(), usage),
+                            other => UiSignal::WsEvent(other),
+                        };
+                        if fwd.send(signal).is_err() {
                             break;
                         }
                     }
@@ -1657,6 +1675,15 @@ impl TavcodeApp {
         }
     }
 
+    fn replace_primary_usage(&mut self, usage: Vec<ProviderUsageSnapshot>) {
+        if let Some(env) = &self.primary_environment {
+            self.usage.retain(|row| row.environment_id != env.id);
+            self.usage.extend(usage);
+        } else {
+            self.usage = usage;
+        }
+    }
+
     fn handle_ws_message(&mut self, msg: WsServerMessage) {
         match msg {
             WsServerMessage::ThreadUpsert { thread } => {
@@ -1707,7 +1734,7 @@ impl TavcodeApp {
             }
             WsServerMessage::InstancesUpdated { instances } => self.instances = instances,
             WsServerMessage::RuntimesUpdated { runtimes } => self.runtimes = runtimes,
-            WsServerMessage::UsageUpdated { usage } => self.usage = usage,
+            WsServerMessage::UsageUpdated { usage } => self.replace_primary_usage(usage),
             WsServerMessage::ProcessesUpdated { processes } => self.processes = processes,
             WsServerMessage::PeersUpdated { peers } => {
                 self.peers = peers;
@@ -3654,10 +3681,7 @@ impl TavcodeApp {
                     let _ = ui_tx.send(UiSignal::UsageRefreshed(u));
                 }
                 Err(e) => {
-                    let _ = ui_tx.send(UiSignal::Toast {
-                        text: format!("重新整理用量失敗：{e}"),
-                        is_error: true,
-                    });
+                    let _ = ui_tx.send(UiSignal::UsageRefreshFailed(e.to_string()));
                 }
             }
         });
