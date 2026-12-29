@@ -46,6 +46,7 @@ use rand::RngCore;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1033,7 +1034,7 @@ async fn handle_thread_history(
     Query(q): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
-    if state.store.get_thread(&id).is_none() {
+    if !state.store.thread_exists(&id) {
         return StatusCode::NOT_FOUND.into_response();
     }
     let before = match q.get("before") {
@@ -1062,6 +1063,7 @@ async fn handle_thread_history(
         }
     }
 
+    let json_bytes = serde_json::to_vec(&page).unwrap_or_default();
     let accepts_gzip = headers
         .get(header::ACCEPT_ENCODING)
         .and_then(|v| v.to_str().ok())
@@ -1069,8 +1071,8 @@ async fn handle_thread_history(
         .unwrap_or(false);
 
     if accepts_gzip {
-        let mut encoder = GzEncoder::new(Vec::with_capacity(4096), Compression::fast());
-        if serde_json::to_writer(&mut encoder, &page).is_ok() {
+        let mut encoder = GzEncoder::new(Vec::with_capacity(json_bytes.len() / 2), Compression::fast());
+        if encoder.write_all(&json_bytes).is_ok() {
             if let Ok(compressed) = encoder.finish() {
                 return (
                     StatusCode::OK,
@@ -1087,7 +1089,6 @@ async fn handle_thread_history(
         }
     }
 
-    let json_bytes = serde_json::to_vec(&page).unwrap_or_default();
     (
         StatusCode::OK,
         [
@@ -1105,7 +1106,7 @@ async fn handle_thread_events(
     AxumPath(id): AxumPath<String>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    if state.store.get_thread(&id).is_none() {
+    if !state.store.thread_exists(&id) {
         return err_json(StatusCode::NOT_FOUND, "Thread not found");
     }
     let after_seq = q

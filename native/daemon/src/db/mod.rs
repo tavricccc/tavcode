@@ -1215,6 +1215,16 @@ impl DaemonStore {
         self.get_thread(&id).unwrap()
     }
 
+    pub fn thread_exists(&self, id: &str) -> bool {
+        let conn = self.read_conn();
+        let res = conn
+            .prepare_cached("SELECT 1 FROM threads WHERE id = ?1")
+            .ok()
+            .and_then(|mut s| s.query_row(params![id], |r| r.get::<_, i64>(0)).optional().ok().flatten())
+            .is_some();
+        res
+    }
+
     pub fn get_thread(&self, id: &str) -> Option<Thread> {
         let conn = self.read_conn();
         let res = conn.prepare_cached(&format!("SELECT {THREAD_COLS} FROM threads WHERE id = ?1"))
