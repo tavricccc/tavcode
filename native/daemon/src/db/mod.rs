@@ -2322,6 +2322,117 @@ impl DaemonStore {
         events
     }
 
+    pub fn get_filtered_thread_events(
+        &self,
+        thread_id: &str,
+        after_seq: i64,
+        limit: usize,
+        offset: usize,
+        include_tools: bool,
+        include_thinking: bool,
+        include_commands: bool,
+    ) -> Vec<ThreadEvent> {
+        let safe_limit = limit.clamp(1, 500) as i64;
+        let mut clauses = vec![
+            "thread_id = ?1",
+            "seq > ?2",
+            "kind != 'assistant_delta'",
+        ];
+        if !include_tools {
+            clauses.push("kind NOT IN ('tool_call', 'tool_update', 'plan')");
+        }
+        if !include_thinking {
+            clauses.push("kind != 'thinking_delta'");
+        }
+        if !include_commands {
+            clauses.push(
+                "NOT (kind = 'status_change' AND json_extract(payload_json, '$.status') = 'commands')",
+            );
+        }
+        let sql = format!(
+            "SELECT seq, id, thread_id, kind, payload_json, created_at
+             FROM events WHERE {} ORDER BY seq ASC LIMIT ?3 OFFSET ?4",
+            clauses.join(" AND ")
+        );
+        let conn = self.read_conn();
+        let mut stmt = match conn.prepare_cached(&sql) {
+            Ok(s) => s,
+            Err(_) => return vec![],
+        };
+        stmt.query_map(params![thread_id, after_seq, safe_limit, offset as i64], map_event)
+            .ok()
+            .map(|it| it.filter_map(Result::ok).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn get_recent_filtered_thread_events(
+        &self,
+        thread_id: &str,
+        limit: usize,
+        include_tools: bool,
+        include_thinking: bool,
+        include_commands: bool,
+    ) -> Vec<ThreadEvent> {
+        let safe_limit = limit.clamp(1, 200) as i64;
+        let mut clauses = vec!["thread_id = ?1", "kind != 'assistant_delta'"];
+        if !include_tools {
+            clauses.push("kind NOT IN ('tool_call', 'tool_update', 'plan')");
+        }
+        if !include_thinking {
+            clauses.push("kind != 'thinking_delta'");
+        }
+        if !include_commands {
+            clauses.push(
+                "NOT (kind = 'status_change' AND json_extract(payload_json, '$.status') = 'commands')",
+            );
+        }
+        let sql = format!(
+            "SELECT seq, id, thread_id, kind, payload_json, created_at
+             FROM events WHERE {} ORDER BY seq DESC LIMIT ?2",
+            clauses.join(" AND ")
+        );
+        let conn = self.read_conn();
+        let mut stmt = match conn.prepare_cached(&sql) {
+            Ok(s) => s,
+            Err(_) => return vec![],
+        };
+        let mut events: Vec<ThreadEvent> = stmt
+            .query_map(params![thread_id, safe_limit], map_event)
+            .ok()
+            .map(|it| it.filter_map(Result::ok).collect())
+            .unwrap_or_default();
+        events.reverse();
+        events
+    }
+
+    pub fn get_latest_thread_event_by_kinds(
+        &self,
+        thread_id: &str,
+        kinds: &[&str],
+    ) -> Option<ThreadEvent> {
+        if kinds.is_empty() {
+            return None;
+        }
+        let placeholders: Vec<String> = (0..kinds.len()).map(|i| format!("?{}", i + 2)).collect();
+        let sql = format!(
+            "SELECT seq, id, thread_id, kind, payload_json, created_at
+             FROM events WHERE thread_id = ?1 AND kind IN ({})
+             ORDER BY seq DESC LIMIT 1",
+            placeholders.join(",")
+        );
+        let conn = self.read_conn();
+        let mut stmt = conn.prepare_cached(&sql).ok()?;
+        let mut bind_vals: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(1 + kinds.len());
+        bind_vals.push(&thread_id);
+        for k in kinds {
+            bind_vals.push(k);
+        }
+        stmt.query_row(rusqlite::params_from_iter(bind_vals), map_event)
+            .optional()
+            .ok()
+            .flatten()
+    }
+
     pub fn get_message_file_event(&self, thread_id: &str, event_id: &str) -> Option<ThreadEvent> {
         let conn = self.read_conn();
         let res = conn.prepare_cached(

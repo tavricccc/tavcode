@@ -27,10 +27,304 @@ pub struct McpServer {
     peers: Arc<PeerManager>,
 }
 
+const DEFAULT_RANGE_LIMIT: usize = 30;
+const DEFAULT_OVERVIEW_LIMIT: usize = 6;
+const DEFAULT_RANGE_MAX_BYTES: usize = 12_000;
+const DEFAULT_FULL_RANGE_MAX_BYTES: usize = 65_536;
+const DEFAULT_OVERVIEW_MAX_BYTES: usize = 8_000;
+const DEFAULT_DELEGATE_PROCESS_LIMIT: usize = 20;
+const DEFAULT_DELEGATE_PROCESS_MAX_BYTES: usize = 12_000;
+const STATUS_LAST_MSG_CHARS: usize = 400;
+const OVERVIEW_TEXT_CHARS: usize = 600;
+const RANGE_TEXT_CHARS: usize = 1200;
+const DELEGATE_TEXT_CHARS: usize = 800;
+const THINKING_CHARS: usize = 400;
+const TOOL_TITLE_CHARS: usize = 140;
+const SCALAR_TEXT_CHARS: usize = 400;
+
+const BULKY_TOOL_KEYS: &[&str] = &[
+    "rawInput",
+    "args",
+    "input",
+    "rawOutput",
+    "output",
+    "content",
+    "_meta",
+    "diff",
+    "patch",
+    "changes",
+];
+
+fn truncate_unicode(s: &str, max_chars: usize) -> (String, bool) {
+    if max_chars == 0 {
+        return if s.is_empty() {
+            (String::new(), false)
+        } else {
+            ("…".to_string(), true)
+        };
+    }
+    let mut iter = s.char_indices();
+    for _ in 0..max_chars {
+        if iter.next().is_none() {
+            return (s.to_string(), false);
+        }
+    }
+    match iter.next() {
+        None => (s.to_string(), false),
+        Some((byte_idx, _)) => {
+            let mut out = String::with_capacity(byte_idx + 3);
+            out.push_str(&s[..byte_idx]);
+            out.push('…');
+            (out, true)
+        }
+    }
+}
+
+fn json_byte_len(v: &Value) -> usize {
+    serde_json::to_string(v).map(|s| s.len()).unwrap_or(0)
+}
+
+fn first_non_empty_str<'a>(obj: &'a serde_json::Map<String, Value>, keys: &[&str]) -> Option<&'a str> {
+    for k in keys {
+        if let Some(s) = obj.get(*k).and_then(|v| v.as_str()).map(str::trim) {
+            if !s.is_empty() {
+                return Some(s);
+            }
+        }
+    }
+    None
+}
+
+fn compact_tool_payload(payload: &Value) -> (Value, bool) {
+    let mut out = serde_json::Map::new();
+    let mut truncated = false;
+    let Some(obj) = payload.as_object() else {
+        return (Value::Object(out), false);
+    };
+
+    if let Some(id) = first_non_empty_str(obj, &["toolCallId", "callId", "id"]) {
+        out.insert("toolCallId".to_string(), Value::String(id.to_string()));
+    }
+    if let Some(name) = first_non_empty_str(obj, &["name", "toolName", "tool", "kind"]) {
+        out.insert("name".to_string(), Value::String(name.to_string()));
+    }
+    if let Some(status) = obj.get("status").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        out.insert("status".to_string(), Value::String(status.to_string()));
+    }
+    if let Some(title) = obj.get("title").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        let (t, trunc) = truncate_unicode(title, TOOL_TITLE_CHARS);
+        out.insert("title".to_string(), Value::String(t));
+        if trunc {
+            truncated = true;
+        }
+    }
+    if let Some(locs) = obj.get("locations").and_then(|v| v.as_array()) {
+        if !locs.is_empty() {
+            let mut paths = Vec::new();
+            for loc in locs {
+                if paths.len() >= 3 {
+                    break;
+                }
+                let p = loc
+                    .as_str()
+                    .or_else(|| loc.get("path").and_then(|v| v.as_str()))
+                    .unwrap_or("");
+                if !p.is_empty() {
+                    let (tp, trunc) = truncate_unicode(p, 160);
+                    paths.push(Value::String(tp));
+                    if trunc {
+                        truncated = true;
+                    }
+                }
+            }
+            if !paths.is_empty() {
+                out.insert("locations".to_string(), Value::Array(paths));
+            }
+            if locs.len() > 3 {
+                truncated = true;
+            }
+        }
+    }
+    if !truncated {
+        for key in BULKY_TOOL_KEYS {
+            if let Some(v) = obj.get(*key) {
+                if !v.is_null() {
+                    truncated = true;
+                    break;
+                }
+            }
+        }
+    }
+    (Value::Object(out), truncated)
+}
+
+fn compact_generic_payload(payload: &Value) -> (Value, bool) {
+    let mut out = serde_json::Map::new();
+    let mut truncated = false;
+    if let Some(obj) = payload.as_object() {
+        for (k, v) in obj {
+            match v {
+                Value::Null => {}
+                Value::String(s) => {
+                    let (t, trunc) = truncate_unicode(s, SCALAR_TEXT_CHARS);
+                    out.insert(k.clone(), Value::String(t));
+                    if trunc {
+                        truncated = true;
+                    }
+                }
+                Value::Number(_) | Value::Bool(_) => {
+                    out.insert(k.clone(), v.clone());
+                }
+                _ => {
+                    truncated = true;
+                }
+            }
+        }
+    }
+    (Value::Object(out), truncated)
+}
+
+fn compact_event(e: &ThreadEvent, text_max_chars: usize) -> (Value, bool) {
+    let mut truncated = false;
+    let payload = match e.kind.as_str() {
+        "user_message" | "assistant_message" => {
+            let mut map = serde_json::Map::new();
+            if let Some(content) = e.payload.get("content") {
+                if let Some(s) = content.as_str() {
+                    let (t, trunc) = truncate_unicode(s, text_max_chars);
+                    map.insert("content".to_string(), Value::String(t));
+                    truncated = trunc;
+                } else {
+                    map.insert("content".to_string(), content.clone());
+                }
+            }
+            if let Some(atts) = e.payload.get("attachments").and_then(|v| v.as_array()) {
+                if !atts.is_empty() {
+                    map.insert("attachmentsCount".to_string(), json!(atts.len()));
+                    truncated = true;
+                }
+            }
+            Value::Object(map)
+        }
+        "thinking_delta" => {
+            let mut map = serde_json::Map::new();
+            if let Some(s) = e.payload.get("text").and_then(|v| v.as_str()) {
+                let (t, trunc) = truncate_unicode(s, THINKING_CHARS);
+                map.insert("text".to_string(), Value::String(t));
+                truncated = trunc;
+            }
+            Value::Object(map)
+        }
+        "tool_call" | "tool_update" => {
+            let (p, trunc) = compact_tool_payload(&e.payload);
+            truncated = trunc;
+            p
+        }
+        "plan" => {
+            let mut map = serde_json::Map::new();
+            if let Some(entries) = e.payload.get("entries").and_then(|v| v.as_array()) {
+                let mut out_entries = Vec::new();
+                for entry in entries.iter().take(8) {
+                    if let Some(obj) = entry.as_object() {
+                        let mut item = serde_json::Map::new();
+                        if let Some(c) = obj.get("content").and_then(|v| v.as_str()) {
+                            let (t, trunc) = truncate_unicode(c, 100);
+                            item.insert("content".to_string(), Value::String(t));
+                            if trunc {
+                                truncated = true;
+                            }
+                        }
+                        if let Some(st) = obj.get("status").and_then(|v| v.as_str()) {
+                            item.insert("status".to_string(), Value::String(st.to_string()));
+                        }
+                        out_entries.push(Value::Object(item));
+                    } else {
+                        out_entries.push(entry.clone());
+                    }
+                }
+                map.insert("entries".to_string(), Value::Array(out_entries));
+                if entries.len() > 8 {
+                    map.insert("totalEntries".to_string(), json!(entries.len()));
+                    truncated = true;
+                }
+            }
+            Value::Object(map)
+        }
+        "status_change" => {
+            let mut map = serde_json::Map::new();
+            if let Some(st) = e.payload.get("status").and_then(|v| v.as_str()) {
+                map.insert("status".to_string(), Value::String(st.to_string()));
+            }
+            if let Some(r) = e.payload.get("reason").and_then(|v| v.as_str()) {
+                let (t, trunc) = truncate_unicode(r, 200);
+                map.insert("reason".to_string(), Value::String(t));
+                if trunc {
+                    truncated = true;
+                }
+            }
+            if let Some(mid) = e.payload.get("messageId").and_then(|v| v.as_str()) {
+                map.insert("messageId".to_string(), Value::String(mid.to_string()));
+            }
+            if e.payload.get("commands").is_some() {
+                truncated = true;
+            }
+            Value::Object(map)
+        }
+        "html_render" => {
+            let mut map = serde_json::Map::new();
+            if let Some(title) = e.payload.get("title").and_then(|v| v.as_str()) {
+                let (t, _) = truncate_unicode(title, TOOL_TITLE_CHARS);
+                map.insert("title".to_string(), Value::String(t));
+            }
+            if let Some(h) = e.payload.get("height").and_then(|v| v.as_u64()) {
+                map.insert("height".to_string(), json!(h));
+            }
+            if e.payload.get("html").is_some() {
+                truncated = true;
+            }
+            Value::Object(map)
+        }
+        _ => {
+            let (p, trunc) = compact_generic_payload(&e.payload);
+            truncated = trunc;
+            p
+        }
+    };
+
+    let mut ev = serde_json::Map::new();
+    ev.insert("seq".to_string(), json!(e.seq));
+    ev.insert("kind".to_string(), Value::String(e.kind.clone()));
+    ev.insert("payload".to_string(), payload);
+    ev.insert("createdAt".to_string(), Value::String(e.created_at.clone()));
+    if truncated {
+        ev.insert("truncated".to_string(), Value::Bool(true));
+    }
+    (Value::Object(ev), truncated)
+}
+
+fn take_newest_within_bytes(items: Vec<Value>, max_bytes: usize) -> (Vec<Value>, bool) {
+    if items.is_empty() {
+        return (vec![], false);
+    }
+    let mut selected = Vec::new();
+    let mut used_bytes = 2usize; // []
+    for item in items.into_iter().rev() {
+        let item_bytes = json_byte_len(&item) + if selected.is_empty() { 0 } else { 1 };
+        if !selected.is_empty() && used_bytes + item_bytes > max_bytes {
+            selected.reverse();
+            return (selected, true);
+        }
+        selected.push(item);
+        used_bytes += item_bytes;
+    }
+    selected.reverse();
+    (selected, false)
+}
+
 fn tool_result(data: Value, is_error: bool) -> Value {
     let text = match &data {
         Value::String(s) => s.clone(),
-        _ => serde_json::to_string_pretty(&data).unwrap_or_else(|_| data.to_string()),
+        _ => serde_json::to_string(&data).unwrap_or_else(|_| data.to_string()),
     };
     let mut obj = serde_json::Map::new();
     obj.insert(
@@ -151,8 +445,46 @@ impl McpServer {
                     .unwrap_or("")
                     .trim()
                     .to_ascii_lowercase();
+                let all_defs = deferred_tool_defs();
+                if let Some((schema, _)) = all_defs.iter().find(|(s, _)| {
+                    s.get("name")
+                        .and_then(|v| v.as_str())
+                        .map(|n| n.eq_ignore_ascii_case(&q))
+                        .unwrap_or(false)
+                }) {
+                    return Ok(tool_result(json!({ "tools": [schema] }), false));
+                }
+
                 let terms: Vec<&str> = q.split_whitespace().collect();
-                let matches: Vec<Value> = deferred_tool_defs()
+                if !terms.is_empty()
+                    && terms.len() <= 3
+                    && terms.iter().all(|term| {
+                        all_defs.iter().any(|(s, _)| {
+                            s.get("name")
+                                .and_then(|v| v.as_str())
+                                .map(|n| n.eq_ignore_ascii_case(term))
+                                .unwrap_or(false)
+                        })
+                    })
+                {
+                    let mut seen = std::collections::HashSet::new();
+                    let mut exact_tools = Vec::new();
+                    for term in terms {
+                        if seen.insert(term) {
+                            if let Some((schema, _)) = all_defs.iter().find(|(s, _)| {
+                                s.get("name")
+                                    .and_then(|v| v.as_str())
+                                    .map(|n| n.eq_ignore_ascii_case(term))
+                                    .unwrap_or(false)
+                            }) {
+                                exact_tools.push(schema.clone());
+                            }
+                        }
+                    }
+                    return Ok(tool_result(json!({ "tools": exact_tools }), false));
+                }
+
+                let matches: Vec<Value> = all_defs
                     .into_iter()
                     .filter(|(schema, keywords)| {
                         if terms.is_empty() {
@@ -172,7 +504,32 @@ impl McpServer {
                     })
                     .map(|(schema, _)| schema)
                     .collect();
-                Ok(tool_result(json!({ "tools": matches }), false))
+
+                if matches.len() == 1 {
+                    return Ok(tool_result(json!({ "tools": matches }), false));
+                }
+
+                let compact: Vec<Value> = matches
+                    .iter()
+                    .map(|s| {
+                        json!({
+                            "name": s.get("name").cloned().unwrap_or(Value::Null),
+                            "description": s.get("description").cloned().unwrap_or(Value::Null),
+                        })
+                    })
+                    .collect();
+                let mut payload = serde_json::Map::new();
+                payload.insert("tools".to_string(), Value::Array(compact));
+                if matches.len() > 1 {
+                    payload.insert(
+                        "hint".to_string(),
+                        Value::String(
+                            "Call tool_search with an exact tool name to get its inputSchema."
+                                .to_string(),
+                        ),
+                    );
+                }
+                Ok(tool_result(Value::Object(payload), false))
             }
             "tool_call" => {
                 let target = args
@@ -212,19 +569,70 @@ impl McpServer {
                     .list()
                     .into_iter()
                     .map(|inst| {
-                        let u = usage_by_id.get(&inst.id);
-                        json!({
-                            "id": inst.id,
-                            "name": inst.name,
-                            "displayName": inst.display_name,
-                            "badge": inst.badge,
-                            "driver": inst.driver,
-                            "enabled": inst.enabled,
-                            "configMode": inst.config_mode,
-                            "defaultModel": inst.default_model,
-                            "models": inst.models.unwrap_or_default(),
-                            "usage": u,
-                        })
+                        let compact_usage = match usage_by_id.get(&inst.id) {
+                            Some(cached) => {
+                                let windows: Vec<Value> = cached
+                                    .windows
+                                    .iter()
+                                    .map(|w| {
+                                        let mut wm = serde_json::Map::new();
+                                        wm.insert("kind".to_string(), json!(w.kind));
+                                        wm.insert("label".to_string(), json!(w.label));
+                                        wm.insert("usedPercent".to_string(), json!(w.used_percent));
+                                        if let Some(ref r) = w.resets_at {
+                                            wm.insert("resetsAt".to_string(), json!(r));
+                                        }
+                                        Value::Object(wm)
+                                    })
+                                    .collect();
+                                let mut um = serde_json::Map::new();
+                                um.insert("available".to_string(), json!(cached.available));
+                                if let Some(ref r) = cached.reason {
+                                    um.insert("reason".to_string(), json!(r));
+                                }
+                                if let Some(ref m) = cached.message {
+                                    um.insert("message".to_string(), json!(m));
+                                }
+                                um.insert("windows".to_string(), Value::Array(windows));
+                                um.insert("checkedAt".to_string(), json!(cached.checked_at));
+                                Value::Object(um)
+                            }
+                            None => Value::Null,
+                        };
+                        let compact_models: Vec<Value> = inst
+                            .models
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|m| {
+                                let mut mm = serde_json::Map::new();
+                                mm.insert("id".to_string(), json!(m.id));
+                                if !m.label.is_empty() && m.label != m.id {
+                                    mm.insert("label".to_string(), json!(m.label));
+                                }
+                                if let Some(levels) = m.thinking_levels.filter(|l| !l.is_empty()) {
+                                    mm.insert("thinkingLevels".to_string(), json!(levels));
+                                }
+                                if let Some(dt) = m.default_thinking_level {
+                                    mm.insert("defaultThinkingLevel".to_string(), json!(dt));
+                                }
+                                if m.favorite == Some(true) {
+                                    mm.insert("favorite".to_string(), Value::Bool(true));
+                                }
+                                Value::Object(mm)
+                            })
+                            .collect();
+                        let mut im = serde_json::Map::new();
+                        im.insert("id".to_string(), json!(inst.id));
+                        im.insert("name".to_string(), json!(inst.name));
+                        im.insert("displayName".to_string(), json!(inst.display_name));
+                        im.insert("driver".to_string(), json!(inst.driver));
+                        im.insert("enabled".to_string(), json!(inst.enabled));
+                        if let Some(dm) = inst.default_model.filter(|s| !s.is_empty()) {
+                            im.insert("defaultModel".to_string(), json!(dm));
+                        }
+                        im.insert("models".to_string(), Value::Array(compact_models));
+                        im.insert("usage".to_string(), compact_usage);
+                        Value::Object(im)
                     })
                     .collect();
                 Ok(tool_result(json!({ "instances": data }), false))
@@ -310,7 +718,16 @@ impl McpServer {
                         true,
                     ));
                 };
-                let mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("overview");
+                let raw_mode = args
+                    .get("mode")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .unwrap_or_else(|| "overview".to_string());
+                let mode = match raw_mode.as_str() {
+                    "status" | "progress" => "status",
+                    "range" => "range",
+                    _ => "overview",
+                };
                 let include_tools = args
                     .get("includeTools")
                     .and_then(|v| v.as_bool())
@@ -319,41 +736,167 @@ impl McpServer {
                     .get("includeThinking")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
+                let full = args
+                    .get("full")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let stats = self.store.get_thread_summary_stats(&thread.id);
 
-                if mode == "range" {
-                    let limit = args
-                        .get("limit")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(50)
-                        .min(200) as usize;
-                    let raw_limit = if include_tools && include_thinking {
-                        limit
-                    } else {
-                        (limit * 4).min(500)
+                if mode == "status" {
+                    let latest = self.store.get_latest_thread_event_by_kinds(
+                        &thread.id,
+                        &["assistant_message", "user_message", "error"],
+                    );
+                    let last_message = match latest {
+                        Some(ev) => {
+                            let raw_text = ev
+                                .payload
+                                .get("content")
+                                .and_then(|v| v.as_str())
+                                .or_else(|| ev.payload.get("message").and_then(|v| v.as_str()))
+                                .unwrap_or("");
+                            let (content, trunc) = truncate_unicode(raw_text, STATUS_LAST_MSG_CHARS);
+                            let mut lm = serde_json::Map::new();
+                            lm.insert("seq".to_string(), json!(ev.seq));
+                            lm.insert("kind".to_string(), json!(ev.kind));
+                            lm.insert("content".to_string(), Value::String(content));
+                            lm.insert("createdAt".to_string(), json!(ev.created_at));
+                            if trunc {
+                                lm.insert("truncated".to_string(), Value::Bool(true));
+                            }
+                            Value::Object(lm)
+                        }
+                        None => Value::Null,
                     };
-                    let after_seq = args.get("afterSeq").and_then(|v| v.as_i64()).unwrap_or(0);
-                    let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-                    let raw = self
-                        .store
-                        .get_thread_events(&thread.id, after_seq, raw_limit, offset);
-                    let events: Vec<_> = filter_readable(raw, include_tools, include_thinking)
-                        .into_iter()
-                        .take(limit)
-                        .collect();
                     return Ok(tool_result(
                         json!({
-                            "mode": "range",
+                            "mode": "status",
                             "threadId": thread.id,
                             "title": thread.title,
+                            "status": thread.status,
+                            "updatedAt": thread.updated_at,
+                            "lastSeq": stats.last_seq,
                             "totalEvents": stats.total_events,
-                            "includeTools": include_tools,
-                            "includeThinking": include_thinking,
-                            "events": events,
+                            "userMessages": stats.user_messages,
+                            "assistantMessages": stats.assistant_messages,
+                            "toolCalls": stats.tool_calls,
+                            "diffAdded": thread.diff_added,
+                            "diffRemoved": thread.diff_removed,
+                            "activeSubagents": thread.active_subagents,
+                            "lastMessage": last_message,
                         }),
                         false,
                     ));
                 }
+
+                if mode == "range" {
+                    let after_seq = args.get("afterSeq").and_then(|v| v.as_i64()).unwrap_or(0);
+                    let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                    let limit = args
+                        .get("limit")
+                        .and_then(|v| v.as_u64())
+                        .map(|n| (n as usize).clamp(1, 200))
+                        .unwrap_or(DEFAULT_RANGE_LIMIT);
+                    let default_budget = if full {
+                        DEFAULT_FULL_RANGE_MAX_BYTES
+                    } else {
+                        DEFAULT_RANGE_MAX_BYTES
+                    };
+                    let max_bytes = args
+                        .get("maxBytes")
+                        .and_then(|v| v.as_u64())
+                        .map(|n| (n as usize).clamp(512, 256_000))
+                        .unwrap_or(default_budget);
+
+                    let fetched = self.store.get_filtered_thread_events(
+                        &thread.id,
+                        after_seq,
+                        limit + 1,
+                        offset,
+                        include_tools,
+                        include_thinking,
+                        full,
+                    );
+                    let db_has_more = fetched.len() > limit;
+                    let candidates = fetched.into_iter().take(limit);
+
+                    let mut out_events: Vec<Value> = Vec::new();
+                    let mut used_bytes = 2usize; // []
+                    let mut stopped_by_bytes = false;
+                    let mut any_event_truncated = false;
+
+                    for ev in candidates {
+                        let (formatted, ev_truncated) = if full {
+                            (serde_json::to_value(&ev).unwrap_or(Value::Null), false)
+                        } else {
+                            compact_event(&ev, RANGE_TEXT_CHARS)
+                        };
+                        let ev_bytes =
+                            json_byte_len(&formatted) + if out_events.is_empty() { 0 } else { 1 };
+                        if !out_events.is_empty() && used_bytes + ev_bytes > max_bytes {
+                            stopped_by_bytes = true;
+                            break;
+                        }
+                        out_events.push(formatted);
+                        used_bytes += ev_bytes;
+                        if ev_truncated {
+                            any_event_truncated = true;
+                        }
+                    }
+
+                    let has_more = db_has_more || stopped_by_bytes;
+                    let last_returned_seq = out_events
+                        .last()
+                        .and_then(|v| v.get("seq"))
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(after_seq);
+                    let next_seq = if has_more {
+                        last_returned_seq
+                    } else {
+                        last_returned_seq.max(stats.last_seq).max(after_seq)
+                    };
+                    let truncated = stopped_by_bytes || any_event_truncated;
+
+                    let mut resp = serde_json::Map::new();
+                    resp.insert("mode".to_string(), json!("range"));
+                    resp.insert("threadId".to_string(), json!(thread.id));
+                    resp.insert("title".to_string(), json!(thread.title));
+                    resp.insert("totalEvents".to_string(), json!(stats.total_events));
+                    resp.insert("lastSeq".to_string(), json!(stats.last_seq));
+                    resp.insert("afterSeq".to_string(), json!(after_seq));
+                    resp.insert("nextSeq".to_string(), json!(next_seq));
+                    resp.insert("hasMore".to_string(), Value::Bool(has_more));
+                    resp.insert("includeTools".to_string(), Value::Bool(include_tools));
+                    resp.insert("includeThinking".to_string(), Value::Bool(include_thinking));
+                    resp.insert("full".to_string(), Value::Bool(full));
+                    if truncated {
+                        resp.insert("truncated".to_string(), Value::Bool(true));
+                    }
+                    if stopped_by_bytes {
+                        resp.insert("truncatedByBytes".to_string(), Value::Bool(true));
+                    }
+                    resp.insert("events".to_string(), Value::Array(out_events));
+                    return Ok(tool_result(Value::Object(resp), false));
+                }
+
+                let include_diff = args
+                    .get("includeDiff")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let overview_limit = args
+                    .get("limit")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| (n as usize).clamp(1, 50))
+                    .unwrap_or(DEFAULT_OVERVIEW_LIMIT);
+                let overview_max_bytes = args
+                    .get("maxBytes")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| (n as usize).clamp(512, 256_000))
+                    .unwrap_or(if full {
+                        DEFAULT_FULL_RANGE_MAX_BYTES
+                    } else {
+                        DEFAULT_OVERVIEW_MAX_BYTES
+                    });
 
                 let children: Vec<Value> = self
                     .store
@@ -370,70 +913,82 @@ impl McpServer {
                         })
                     })
                     .collect();
-                let work_dir = thread.worktree_path.as_deref().unwrap_or(&thread.cwd);
-                let diff = self
-                    .git
-                    .get_diff_summary(work_dir, thread.base_commit.as_deref())
-                    .await;
-                let raw_recent = self
-                    .store
-                    .get_recent_thread_events(&thread.id, if include_tools { 24 } else { 80 });
-                let filtered = filter_readable(raw_recent, include_tools, include_thinking);
-                let recent_events: Vec<Value> = filtered
+
+                let mut branch = thread.branch.clone();
+                let diff_summary = if include_diff {
+                    let work_dir = thread.worktree_path.as_deref().unwrap_or(&thread.cwd);
+                    let diff = self
+                        .git
+                        .get_diff_summary(work_dir, thread.base_commit.as_deref())
+                        .await;
+                    branch = diff.branch.or(thread.branch.clone());
+                    json!({
+                        "added": if diff.source != "unavailable" { diff.added } else { thread.diff_added },
+                        "removed": if diff.source != "unavailable" { diff.removed } else { thread.diff_removed },
+                        "changedFiles": diff.files,
+                    })
+                } else {
+                    json!({
+                        "added": thread.diff_added,
+                        "removed": thread.diff_removed,
+                    })
+                };
+
+                let raw_recent = self.store.get_recent_filtered_thread_events(
+                    &thread.id,
+                    overview_limit,
+                    include_tools,
+                    include_thinking,
+                    full,
+                );
+                let mut any_truncated = false;
+                let formatted_recent: Vec<Value> = raw_recent
                     .into_iter()
-                    .rev()
-                    .take(12)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
                     .map(|e| {
-                        let payload = if e.kind == "assistant_message" || e.kind == "user_message" {
-                            let c = e
-                                .payload
-                                .get("content")
-                                .and_then(|v| v.as_str())
-                                .map(|s| s.chars().take(800).collect::<String>());
-                            json!({ "content": c })
+                        if full {
+                            serde_json::to_value(&e).unwrap_or(Value::Null)
                         } else {
-                            e.payload
-                        };
-                        json!({
-                            "seq": e.seq,
-                            "kind": e.kind,
-                            "payload": payload,
-                            "createdAt": e.created_at,
-                        })
+                            let (ev, trunc) = compact_event(&e, OVERVIEW_TEXT_CHARS);
+                            if trunc {
+                                any_truncated = true;
+                            }
+                            ev
+                        }
                     })
                     .collect();
+                let (recent_events, dropped) =
+                    take_newest_within_bytes(formatted_recent, overview_max_bytes);
+                if dropped {
+                    any_truncated = true;
+                }
 
-                Ok(tool_result(
+                let mut resp = serde_json::Map::new();
+                resp.insert("mode".to_string(), json!("overview"));
+                resp.insert(
+                    "thread".to_string(),
                     json!({
-                        "mode": "overview",
-                        "thread": {
-                            "id": thread.id,
-                            "title": thread.title,
-                            "status": thread.status,
-                            "cwd": thread.cwd,
-                            "worktreePath": thread.worktree_path,
-                            "branch": diff.branch.or(thread.branch),
-                            "parentThreadId": thread.parent_thread_id,
-                            "providerInstanceName": thread.provider_instance_name,
-                            "providerDriver": thread.provider_driver,
-                            "model": thread.model,
-                            "thinkingLevel": thread.thinking_level,
-                            "runtimeMode": thread.runtime_mode,
-                        },
-                        "diffSummary": {
-                            "added": if diff.source != "unavailable" { diff.added } else { thread.diff_added },
-                            "removed": if diff.source != "unavailable" { diff.removed } else { thread.diff_removed },
-                            "changedFiles": diff.files,
-                        },
-                        "stats": stats,
-                        "subagents": children,
-                        "recentEvents": recent_events,
+                        "id": thread.id,
+                        "title": thread.title,
+                        "status": thread.status,
+                        "cwd": thread.cwd,
+                        "worktreePath": thread.worktree_path,
+                        "branch": branch,
+                        "parentThreadId": thread.parent_thread_id,
+                        "providerInstanceName": thread.provider_instance_name,
+                        "providerDriver": thread.provider_driver,
+                        "model": thread.model,
+                        "thinkingLevel": thread.thinking_level,
+                        "runtimeMode": thread.runtime_mode,
                     }),
-                    false,
-                ))
+                );
+                resp.insert("diffSummary".to_string(), diff_summary);
+                resp.insert("stats".to_string(), json!(stats));
+                resp.insert("subagents".to_string(), Value::Array(children));
+                if any_truncated {
+                    resp.insert("truncated".to_string(), Value::Bool(true));
+                }
+                resp.insert("recentEvents".to_string(), Value::Array(recent_events));
+                Ok(tool_result(Value::Object(resp), false))
             }
             "thread_search" => {
                 let tid = args
@@ -765,11 +1320,12 @@ impl McpServer {
                     .get("includeTools")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-                let recent = self.store.get_recent_thread_events(tid, 80);
-                let last_msg = recent
-                    .iter()
-                    .rev()
-                    .find(|e| e.kind == "assistant_message")
+                let stats = self.store.get_thread_summary_stats(tid);
+                let last_assistant = self
+                    .store
+                    .get_latest_thread_event_by_kinds(tid, &["assistant_message"]);
+                let last_msg = last_assistant
+                    .as_ref()
                     .and_then(|e| e.payload.get("content"))
                     .cloned()
                     .unwrap_or(Value::Null);
@@ -781,41 +1337,56 @@ impl McpServer {
                     "model": thread.model,
                     "diffAdded": thread.diff_added,
                     "diffRemoved": thread.diff_removed,
+                    "lastSeq": stats.last_seq,
+                    "toolCalls": stats.tool_calls,
                     "lastMessage": last_msg,
                     "updatedAt": thread.updated_at,
                 });
                 if include_process || include_tools {
-                    let filtered = filter_readable(recent, include_tools, include_tools);
-                    let proc_events: Vec<Value> = filtered
+                    let recent = self.store.get_recent_filtered_thread_events(
+                        tid,
+                        DEFAULT_DELEGATE_PROCESS_LIMIT,
+                        include_tools,
+                        include_tools,
+                        false,
+                    );
+                    let last_assistant_seq = last_assistant.as_ref().map(|e| e.seq);
+                    let last_assistant_len = last_assistant
+                        .as_ref()
+                        .and_then(|e| e.payload.get("content"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.chars().count())
+                        .unwrap_or(0);
+                    let mut process_truncated = false;
+                    let formatted: Vec<Value> = recent
                         .into_iter()
-                        .rev()
-                        .take(30)
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                        .rev()
                         .map(|e| {
-                            let payload =
-                                if e.kind == "assistant_message" || e.kind == "user_message" {
-                                    let c = e
-                                        .payload
-                                        .get("content")
-                                        .and_then(|v| v.as_str())
-                                        .map(|s| s.chars().take(1200).collect::<String>());
-                                    json!({ "content": c })
-                                } else {
-                                    e.payload
-                                };
-                            json!({
-                                "seq": e.seq,
-                                "kind": e.kind,
-                                "payload": payload,
-                                "createdAt": e.created_at,
-                            })
+                            if Some(e.seq) == last_assistant_seq && last_assistant_len > 120 {
+                                json!({
+                                    "seq": e.seq,
+                                    "kind": e.kind,
+                                    "payload": { "sameAsLastMessage": true },
+                                    "createdAt": e.created_at,
+                                })
+                            } else {
+                                let (ev, trunc) = compact_event(&e, DELEGATE_TEXT_CHARS);
+                                if trunc {
+                                    process_truncated = true;
+                                }
+                                ev
+                            }
                         })
                         .collect();
-                    base.as_object_mut()
-                        .unwrap()
-                        .insert("process".to_string(), Value::Array(proc_events));
+                    let (bounded, dropped) =
+                        take_newest_within_bytes(formatted, DEFAULT_DELEGATE_PROCESS_MAX_BYTES);
+                    if dropped {
+                        process_truncated = true;
+                    }
+                    let obj = base.as_object_mut().unwrap();
+                    obj.insert("process".to_string(), Value::Array(bounded));
+                    if process_truncated {
+                        obj.insert("processTruncated".to_string(), Value::Bool(true));
+                    }
                 }
                 Ok(tool_result(base, false))
             }
@@ -897,7 +1468,7 @@ impl McpServer {
                 }
                 let mut content = vec![json!({
                     "type": "text",
-                    "text": serde_json::to_string_pretty(&meta).unwrap_or_else(|_| meta.to_string()),
+                    "text": serde_json::to_string(&meta).unwrap_or_else(|_| meta.to_string()),
                 })];
                 if let Some(png) = result.png_base64 {
                     content.push(json!({
@@ -1158,30 +1729,6 @@ impl McpServer {
     }
 }
 
-fn filter_readable(
-    events: Vec<ThreadEvent>,
-    include_tools: bool,
-    include_thinking: bool,
-) -> Vec<ThreadEvent> {
-    events
-        .into_iter()
-        .filter(|e| {
-            if e.kind == "assistant_delta" {
-                return false;
-            }
-            if !include_tools
-                && matches!(e.kind.as_str(), "tool_call" | "tool_update" | "plan")
-            {
-                return false;
-            }
-            if !include_thinking && e.kind == "thinking_delta" {
-                return false;
-            }
-            true
-        })
-        .collect()
-}
-
 fn eager_tool_schemas() -> Vec<Value> {
     vec![
         json!({
@@ -1235,7 +1782,7 @@ fn eager_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "tool_search",
-            "description": "Find deferred tavcode tools by name/purpose: thread_* (create/read/list/search/send/organize/settle), html_preview, html_render, prepare_bash, request_secret, schedule_* (task/list/cancel), mcp_server_update, register_background_process.",
+            "description": "Find deferred tavcode tools (thread_*, html_preview/render, prepare_bash, request_secret, schedule_*, mcp_server_update, register_background_process). Exact tool name returns full schema; broad query returns compact candidates.",
             "inputSchema": {
                 "type": "object",
                 "required": ["query"],
@@ -1312,24 +1859,27 @@ fn deferred_tool_defs() -> Vec<(Value, &'static str)> {
         (
             json!({
                 "name": "thread_read",
-                "description": "Read a thread by ID (thr_...). mode: 'overview' or 'range'.",
+                "description": "Read a thread by ID (thr_...). Modes: 'status' (lightweight progress, no git/history), 'overview' (default; omits git changedFiles unless includeDiff=true), 'range' (paginated via afterSeq/nextSeq/hasMore). Default compacts text/tools; set full=true (e.g. afterSeq=seq-1, limit=1) for raw event.",
                 "inputSchema": {
                     "type": "object",
                     "required": ["threadId"],
                     "properties": {
                         "threadId": { "type": "string" },
                         "environmentId": { "type": "string" },
-                        "mode": { "type": "string", "enum": ["overview", "range"] },
-                        "afterSeq": { "type": "number" },
+                        "mode": { "type": "string", "enum": ["status", "overview", "range"] },
+                        "afterSeq": { "type": "number", "description": "Exclusive cursor for mode='range' (returns seq > afterSeq)." },
                         "offset": { "type": "number" },
                         "limit": { "type": "number" },
-                        "includeTools": { "type": "boolean" },
-                        "includeThinking": { "type": "boolean" }
+                        "maxBytes": { "type": "number", "description": "Optional UTF-8 byte budget for returned events." },
+                        "includeTools": { "type": "boolean", "description": "Include summarized tool_call/tool_update/plan events (default false)." },
+                        "includeThinking": { "type": "boolean", "description": "Include thinking events (default false)." },
+                        "includeDiff": { "type": "boolean", "description": "For mode='overview', run git diff and include changedFiles (default false)." },
+                        "full": { "type": "boolean", "description": "Return raw uncompacted event payloads instead of compact summaries (default false)." }
                     },
                     "additionalProperties": false
                 }
             }),
-            "thread read context history",
+            "thread read context history status progress",
         ),
         (
             json!({
