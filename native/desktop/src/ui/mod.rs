@@ -167,6 +167,9 @@ pub enum UiSignal {
         body: QuickLookBody,
     },
     ThreadCreated(Box<Thread>),
+    MessageSent {
+        sent_text: String,
+    },
     InstanceUpdated(Box<ProviderInstance>),
     UsageRefreshed(Vec<ProviderUsageSnapshot>),
     AttachmentsUploaded(Vec<AttachmentInput>),
@@ -201,6 +204,7 @@ pub struct TavcodeApp {
     pub daemon_cfg: DaemonConfig,
     pub api: ApiClient,
     pub ws_tx: Option<mpsc::UnboundedSender<WsCommand>>,
+    pub peer_ws_txs: HashMap<String, mpsc::UnboundedSender<WsCommand>>,
     pub ui_tx: mpsc::UnboundedSender<UiSignal>,
     pub tray: Option<TrayController>,
 
@@ -454,6 +458,7 @@ impl TavcodeApp {
             daemon_cfg,
             api,
             ws_tx: Some(ws_tx),
+            peer_ws_txs: HashMap::new(),
             ui_tx,
             tray,
             focus_handle: cx.focus_handle(),
@@ -934,7 +939,12 @@ impl TavcodeApp {
                 let blocks = build_timeline_blocks(&events, running);
                 self.events_by_thread.insert(thread_id.clone(), events);
                 self.blocks_cache.insert(thread_id.clone(), blocks);
-                if let Some(tx) = &self.ws_tx {
+                let env_id = self
+                    .threads
+                    .iter()
+                    .find(|t| t.id == thread_id)
+                    .map(|t| t.environment_id.clone());
+                if let Some(tx) = env_id.as_deref().and_then(|eid| self.ws_tx_for_env(eid)) {
                     let _ = tx.send(WsCommand::SubscribeThread {
                         thread_id,
                         after_seq: last_seq,
@@ -1029,6 +1039,13 @@ impl TavcodeApp {
                 self.upsert_thread(*t);
                 self.select_thread(id, cx);
             }
+            UiSignal::MessageSent { sent_text } => {
+                // Only clear composer if user has not already started typing a new draft
+                if self.composer_input.read(cx).text().trim() == sent_text.trim() {
+                    self.composer_input.update(cx, |inp, cx| inp.clear(cx));
+                }
+                self.pending_attachments.clear();
+            }
             UiSignal::InstanceUpdated(inst) => {
                 if let Some(slot) = self.instances.iter_mut().find(|i| i.id == inst.id) {
                     *slot = *inst;
@@ -1060,6 +1077,9 @@ impl TavcodeApp {
             }
             UiSignal::PeerRemoved(id) => {
                 self.peer_sync_gen = self.peer_sync_gen.wrapping_add(1);
+                if let Some(old_tx) = self.peer_ws_txs.remove(&id) {
+                    let _ = old_tx.send(WsCommand::Shutdown);
+                }
                 if let Some(removed) = self.peers.iter().find(|p| p.id == id) {
                     if let Some(u) = &removed.active_url {
                         self.api.remove_origin_token(u);
@@ -1094,7 +1114,7 @@ impl TavcodeApp {
                 let Some(peer) = self.peers.iter_mut().find(|p| p.id == peer_id) else {
                     return;
                 };
-                peer.active_url = Some(active_url);
+                peer.active_url = Some(active_url.clone());
                 peer.status = "online".to_string();
                 self.threads.retain(|t| t.environment_id != peer_id);
                 self.threads.extend(threads);
@@ -1102,10 +1122,30 @@ impl TavcodeApp {
                 self.usage.extend(usage);
                 self.processes.retain(|p| p.environment_id != peer_id);
                 self.processes.extend(processes);
+
+                // Establish a dedicated per-peer WebSocket for live remote thread streaming
+                if let Some(old_tx) = self.peer_ws_txs.remove(&peer_id) {
+                    let _ = old_tx.send(WsCommand::Shutdown);
+                }
+                let tok = self.api.token_for_url(&active_url);
+                let (ptx, mut prx) =
+                    spawn_daemon_socket(self.rt.handle(), active_url, tok);
+                let fwd = self.ui_tx.clone();
+                self.rt.spawn(async move {
+                    while let Some(ev) = prx.recv().await {
+                        if fwd.send(UiSignal::WsEvent(ev)).is_err() {
+                            break;
+                        }
+                    }
+                });
+                self.peer_ws_txs.insert(peer_id, ptx);
             }
             UiSignal::PeerOffline { sync_gen, peer_id } => {
                 if sync_gen != self.peer_sync_gen {
                     return;
+                }
+                if let Some(old_tx) = self.peer_ws_txs.remove(&peer_id) {
+                    let _ = old_tx.send(WsCommand::Shutdown);
                 }
                 if let Some(peer) = self.peers.iter_mut().find(|p| p.id == peer_id) {
                     if let Some(old_url) = peer.active_url.take() {
@@ -1388,13 +1428,28 @@ impl TavcodeApp {
         out
     }
 
+    pub fn ws_tx_for_env(&self, env_id: &str) -> Option<&mpsc::UnboundedSender<WsCommand>> {
+        if self
+            .primary_environment
+            .as_ref()
+            .map(|e| !e.id.is_empty() && e.id == env_id)
+            .unwrap_or(false)
+        {
+            return self.ws_tx.as_ref();
+        }
+        self.peer_ws_txs.get(env_id)
+    }
+
     pub fn select_thread(&mut self, thread_id: String, cx: &mut Context<Self>) {
         if self.active_thread_id.as_deref() == Some(&thread_id) {
             return;
         }
         self.active_thread_id = Some(thread_id.clone());
         self.model_picker_open = false;
+        self.quick_look = None;
+        let mut target_env_id: Option<String> = None;
         if let Some(t) = self.threads.iter().find(|t| t.id == thread_id) {
+            target_env_id = Some(t.environment_id.clone());
             self.selected_provider_instance_id = Some(t.provider_instance_id.clone());
             self.selected_model = t.model.clone();
             self.selected_thinking = t.thinking_level;
@@ -1408,7 +1463,7 @@ impl TavcodeApp {
                 .get(&thread_id)
                 .and_then(|ev| ev.iter().map(|e| e.seq).max())
                 .unwrap_or(0);
-            if let Some(tx) = &self.ws_tx {
+            if let Some(tx) = target_env_id.as_deref().and_then(|eid| self.ws_tx_for_env(eid)) {
                 let _ = tx.send(WsCommand::SubscribeThread {
                     thread_id: thread_id.clone(),
                     after_seq: last_seq,
@@ -1453,11 +1508,11 @@ impl TavcodeApp {
     }
 
     pub fn send_composer_message(&mut self, content: String, cx: &mut Context<Self>) {
-        self.composer_input.update(cx, |inp, cx| inp.clear(cx));
+        // Preserve draft and attachments until validation & network send actually succeed.
         let attachments = if self.pending_attachments.is_empty() {
             None
         } else {
-            Some(std::mem::take(&mut self.pending_attachments))
+            Some(self.pending_attachments.clone())
         };
         let api = self.api.clone();
         let ui_tx = self.ui_tx.clone();
@@ -1471,6 +1526,7 @@ impl TavcodeApp {
                     return;
                 }
             };
+            let sent_text = content.clone();
             let input = SendMessageInput {
                 content,
                 expected_selection: Some(ExpectedSelection {
@@ -1488,11 +1544,16 @@ impl TavcodeApp {
             };
             let tid = thread.id.clone();
             self.rt.spawn(async move {
-                if let Err(e) = api.send_message(&tid, &input, base.as_deref()).await {
-                    let _ = ui_tx.send(UiSignal::Toast {
-                        text: format!("傳送失敗：{e}"),
-                        is_error: true,
-                    });
+                match api.send_message(&tid, &input, base.as_deref()).await {
+                    Ok(_) => {
+                        let _ = ui_tx.send(UiSignal::MessageSent { sent_text });
+                    }
+                    Err(e) => {
+                        let _ = ui_tx.send(UiSignal::Toast {
+                            text: format!("傳送失敗：{e}"),
+                            is_error: true,
+                        });
+                    }
                 }
             });
         } else {
@@ -1502,10 +1563,12 @@ impl TavcodeApp {
                 .or_else(|| self.instances.first().map(|i| i.id.clone()))
             else {
                 self.toast("請先在設定中新增服務供應商", true);
+                cx.notify();
                 return;
             };
+            let sent_text = content.clone();
             let input = CreateThreadInput {
-                environment_id: self.local_environment.as_ref().map(|e| e.id.clone()),
+                environment_id: self.primary_environment.as_ref().map(|e| e.id.clone()),
                 project_id: None,
                 parent_thread_id: None,
                 title: None,
@@ -1525,6 +1588,7 @@ impl TavcodeApp {
             self.rt.spawn(async move {
                 match api.create_thread(&input, None).await {
                     Ok(thread) => {
+                        let _ = ui_tx.send(UiSignal::MessageSent { sent_text });
                         let _ = ui_tx.send(UiSignal::ThreadCreated(Box::new(thread)));
                     }
                     Err(e) => {
@@ -2152,53 +2216,14 @@ impl TavcodeApp {
                     }
                 }
                 Err(entry_err) => {
-                    // Fallback for older daemons without `/entry`: try `/file` then `/files`
-                    if let Ok(res) = api.get_file(&thread_id, &anchor_path, sub_opt, base.as_deref()).await {
-                        let body = if res.binary.unwrap_or(false) {
-                            QuickLookBody::Unsupported {
-                                reason: "此檔案為二進位格式，不支援直接文字預覽。".to_string(),
-                            }
-                        } else {
-                            QuickLookBody::TextFile {
-                                content: res.content,
-                                truncated: res.truncated.unwrap_or(false),
-                                target_line: line,
-                                end_line,
-                            }
-                        };
-                        send_ql(false, None, res.path, String::new(), body);
-                    } else if let Ok(entries) = api.list_files(&thread_id, Some(&anchor_path), base.as_deref()).await {
-                        let mapped = entries
-                            .into_iter()
-                            .map(|e| ThreadEntryItem {
-                                subpath: e.name.clone(),
-                                name: e.name,
-                                path: e.path,
-                                is_directory: e.is_directory,
-                                size: e.size,
-                                mime_type: None,
-                                is_image: None,
-                            })
-                            .collect();
-                        send_ql(
-                            true,
-                            None,
-                            anchor_path.clone(),
-                            String::new(),
-                            QuickLookBody::Folder {
-                                dir: anchor_path.clone(),
-                                entries: mapped,
-                            },
-                        );
-                    } else {
-                        send_ql(
-                            false,
-                            None,
-                            anchor_path.clone(),
-                            String::new(),
-                            QuickLookBody::Error(format!("無法開啟預覽：{entry_err}")),
-                        );
-                    }
+                    // Never bypass `/entry` permission/containment errors via looser `/file` or `/files` endpoints.
+                    send_ql(
+                        false,
+                        None,
+                        String::new(),
+                        String::new(),
+                        QuickLookBody::Error(format!("無法開啟預覽：{entry_err}")),
+                    );
                 }
             }
         });

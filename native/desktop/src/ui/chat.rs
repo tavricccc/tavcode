@@ -2,7 +2,7 @@
 //! Includes 40px header, scrollable timeline with native Markdown & file/folder Quick Look chips,
 //! floating ContextCard, floating Composer, and 3-column Model Picker popover.
 
-use crate::icons::{driver_icon_color, driver_icon_path};
+use crate::icons::{composer_mascot_image, driver_icon_color, driver_icon_path};
 use crate::markdown::{CodeTokenKind, InlineSpan, MdBlock, highlight_code_line, parse_markdown_blocks};
 use crate::protocol::{DriverKind, RuntimeMode, ThinkingLevel, Thread, ThreadEvent, ThreadStatus};
 use crate::system::open_web_url;
@@ -10,8 +10,8 @@ use crate::theme::{ThemeTokens, project_monogram_tone};
 use crate::timeline::{TimelineBlock, WorkItem, event_text};
 use crate::ui::{SurfaceTab, TavcodeApp, context_card};
 use gpui::{
-    AnyElement, ClipboardItem, Context, ExternalPaths, Focusable, FontWeight, SharedString,
-    Window, div, prelude::*, px, rgb, svg,
+    AnyElement, ClipboardItem, Context, ExternalPaths, Focusable, FontWeight, ObjectFit,
+    SharedString, Window, div, img, prelude::*, px, rgb, svg,
 };
 
 pub fn render_chat_pane(
@@ -252,7 +252,11 @@ fn render_chat_header(
             ))
             .child(header_icon_btn(
                 "btn-chat-context",
-                "icons/context-ring.svg",
+                if thread.unwrap().context_max > 0 && thread.unwrap().context_used >= 0 {
+                    "icons/context-ring.svg"
+                } else {
+                    "icons/square-menu.svg"
+                },
                 app.context_card_open,
                 t,
                 cx.listener(|this, _, _, cx| {
@@ -440,7 +444,7 @@ fn render_thread_timeline(
                 .mx_auto()
                 .flex()
                 .flex_col()
-                .gap(px(10.0))
+                .gap(px(14.0))
                 .pb(px(24.0))
                 .children(blocks.iter().enumerate().map(|(bi, block)| {
                     render_timeline_block(app, block, bi, t, cx)
@@ -648,30 +652,23 @@ fn render_event_block(
     match event.kind.as_str() {
         "user_message" => {
             let text = event_text(event);
-            let blocks = parse_markdown_blocks(&text);
-            let eid = Some(event.id.clone());
             div()
                 .w_full()
                 .flex()
                 .justify_end()
-                .mt(px(6.0))
+                .mt(px(4.0))
                 .child(
                     div()
-                        .max_w(gpui::relative(0.87))
+                        .max_w(gpui::relative(0.84))
                         .min_w_0()
-                        .overflow_hidden()
                         .px(px(18.0))
-                        .py(px(12.0))
+                        .py(px(11.0))
                         .rounded(px(t.radius(24.0)))
                         .bg(t.message_surface)
                         .text_color(t.message_foreground)
                         .text_size(px(14.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .children(blocks.into_iter().enumerate().map(|(bi, b)| {
-                            render_md_block(b, idx * 1000 + bi, eid.clone(), t, cx)
-                        })),
+                        .line_height(px(22.0))
+                        .child(SharedString::from(text)),
                 )
                 .into_any_element()
         }
@@ -1397,22 +1394,15 @@ fn render_composer_zone(
                 .child(
                     div()
                         .absolute()
-                        .top(px(-22.0))
-                        .right(px(36.0))
-                        .w(px(40.0))
-                        .h(px(24.0))
-                        .rounded_tl(px(20.0))
-                        .rounded_tr(px(20.0))
-                        .rounded_bl(px(6.0))
-                        .rounded_br(px(6.0))
-                        .bg(t.accent_surface)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(9.0))
-                        .pt(px(2.0))
-                        .child(div().w(px(3.5)).h(px(3.5)).rounded(px(999.0)).bg(t.text))
-                        .child(div().w(px(3.5)).h(px(3.5)).rounded(px(999.0)).bg(t.text)),
+                        .top(px(-25.0))
+                        .right(px(30.0))
+                        .w(px(46.0))
+                        .h(px(27.0))
+                        .child(
+                            img(composer_mascot_image(app.dark_mode))
+                                .size_full()
+                                .object_fit(ObjectFit::Contain),
+                        ),
                 )
                 .child(render_composer_box(app, thread, t, cx))
                 .when_some(render_composer_autocomplete(app, thread, t, cx), |el, pop| {
@@ -1657,9 +1647,9 @@ fn render_composer_box(
                         .child(
                             div()
                                 .id("btn-composer-send")
-                                .w(px(38.0))
-                                .h(px(38.0))
-                                .rounded(px(999.0))
+                                .w(px(39.0))
+                                .h(px(39.0))
+                                .rounded(px(14.0))
                                 .bg(if is_running || has_text {
                                     t.accent
                                 } else {

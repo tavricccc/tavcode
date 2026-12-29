@@ -43,10 +43,7 @@ cargo test --manifest-path native/desktop/Cargo.toml
 - `TAVCODE_DESKTOP_DATA_DIR` — 覆寫 `window-state.json` 與 `daemon.pid` 儲存目錄（隔離測試用）。
 - `TAVCODE_ISOLATED=1` — 停用單一實例鎖與系統列（供自動化測試與效能基準量測使用）。
 
-## 已知限制與尚未完全還原項目
+## 已知限制與邊界說明
 
-1. **Quick Look 圖片預覽**：目前會經所屬裝置 API 驗證與載入圖片位元組並顯示尺寸／格式／大小，本機可點「開啟」或「在檔案總管中顯示」、遠端可「下載」，但 GPUI 視窗內直接點陣解碼繪製縮圖尚未實作。
-2. **設定 → 服務供應商表單欄位**：供應商切換、啟用／用量開關、共用／隔離切換、登入、新增與刪除均已接通 API，但顯示名稱／別名／徽章／預設模型與 ACP 自訂執行檔路徑目前為檢視欄位，尚未改為可編輯輸入框。
-3. **自訂 T3 Theme CSS**：原生 GPUI 非 DOM 環境，已支援顏色 token、深淺色與 `--round` 圓角倍數，但不執行任意自訂 CSS 規則。
-4. **進階桌面互動**：側邊欄／右側抽屜拖曳調整寬度、輸入框 `/` 斜線指令與 `@` 對話自動完成彈窗、拖放檔案上傳與 Markdown 表格／語法高亮目前尚未完整實作。
-5. **自動更新下載安裝器**：已實作 `/api/health` `supportsIdleShutdown` 與 `/api/shutdown?forUpdate=1` 流程，但尚未串接 GitHub Release 安裝檔下載與自動套用。
+1. **自訂 T3 Theme CSS**：原生 GPUI 非 DOM 環境，已支援從 daemon 載入與匯入 T3 Theme JSON v1、顏色 token、深淺色與 `--round` 圓角倍數，但不執行任意 DOM/CSS 選擇器規則。
+2. **自動更新套用**：已實作原生版本比對與平台／架構檢查（嚴格排除 Electron 安裝包），並支援 `/api/health` `supportsIdleShutdown` 檢查；待正式發布原生桌面安裝資產後再啟用自動下載套用。

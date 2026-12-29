@@ -2,12 +2,13 @@
 //! Uses GPUI `uniform_list` for O(visible rows) performance even with 500+ threads.
 
 use crate::format::format_relative_time;
-use crate::icons::{driver_icon_color, driver_icon_path};
+use crate::icons::{brand_logo_image, driver_icon_color, driver_icon_path};
 use crate::protocol::ThreadStatus;
 use crate::theme::project_monogram_tone;
 use crate::ui::{ActiveModal, SettingsSection, TavcodeApp};
 use gpui::{
-    Context, FontWeight, SharedString, Window, div, prelude::*, px, rgb, svg, uniform_list,
+    Context, FontWeight, ObjectFit, SharedString, Window, div, img, prelude::*, px, svg,
+    uniform_list,
 };
 
 pub fn render_sidebar(
@@ -71,18 +72,10 @@ pub fn render_sidebar(
                         .items_center()
                         .gap(px(8.0))
                         .child(
-                            div()
-                                .w(px(18.0))
-                                .h(px(18.0))
-                                .rounded(px(5.0))
-                                .bg(rgb(0x18181B))
-                                .text_color(rgb(0xFFFFFF))
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::BOLD)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child("T"),
+                            img(brand_logo_image())
+                                .w(px(17.0))
+                                .h(px(17.0))
+                                .object_fit(ObjectFit::Contain),
                         )
                         .child(
                             div()

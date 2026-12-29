@@ -393,7 +393,7 @@ pub fn render_context_card(
                                 .flex_1()
                                 .min_w_0()
                                 .h(px(28.0))
-                                .rounded(px(999.0))
+                                .rounded(px(14.0))
                                 .bg(t.secondary)
                                 .overflow_hidden()
                                 .relative()
@@ -402,7 +402,7 @@ pub fn render_context_card(
                                     this.active_modal = ActiveModal::Usage;
                                     cx.notify();
                                 }))
-                                // Proportional fill bar
+                                // Proportional fill bar with matched left/right corners
                                 .child(
                                     div()
                                         .absolute()
@@ -410,6 +410,11 @@ pub fn render_context_card(
                                         .left_0()
                                         .bottom_0()
                                         .w(gpui::relative(fill_frac))
+                                        .rounded_tl(px(14.0))
+                                        .rounded_bl(px(14.0))
+                                        .when(fill_frac >= 0.96, |s| {
+                                            s.rounded_tr(px(14.0)).rounded_br(px(14.0))
+                                        })
                                         .bg(t.accent_surface),
                                 )
                                 // Label + percentage on top
