@@ -31,9 +31,20 @@ pub struct ParsedFileRef {
 }
 
 impl ParsedFileRef {
+    /// A plain path from a tool or the file tree, without the prose heuristics.
+    pub fn from_path(path: &str) -> Self {
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_string();
+        let ext = match name.rfind('.') {
+            Some(dot) if dot > 0 => name[dot + 1..].to_ascii_lowercase(),
+            _ => String::new(),
+        };
+        let kind = if IMAGE_EXTS.contains(&ext.as_str()) { RefKind::Image } else { RefKind::File };
+        Self { path: path.to_string(), name, ext, kind, line: None, end_line: None }
+    }
+
     pub fn line_badge(&self) -> String {
         match (self.line, self.end_line) {
-            (Some(s), Some(e)) if e > s => format!(" · L{s}–{e}"),
+            (Some(s), Some(e)) => format!(" · L{s}–{e}"),
             (Some(s), _) => format!(" · L{s}"),
             _ => String::new(),
         }
@@ -42,6 +53,9 @@ impl ParsedFileRef {
     pub fn short_ext_badge(&self) -> String {
         if self.kind == RefKind::Folder {
             return "DIR".to_string();
+        }
+        if self.kind == RefKind::Image {
+            return "IMG".to_string();
         }
         if self.ext.is_empty() {
             return "FILE".to_string();
@@ -132,7 +146,6 @@ const KNOWN_EXTENSIONLESS_FILES: &[&str] = &[
     ".editorconfig",
     ".dockerignore",
     ".npmrc",
-    ".nvmrc",
 ];
 
 const IMAGE_EXTS: &[&str] = &[
@@ -168,212 +181,231 @@ pub fn percent_decode_utf8(input: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// Parse line suffix like `:42`, `:42:10`, `#L42`, `#L42-L55`, `#42-55`.
+/// Splits a trailing `:42`, `:42:10`, `:42-50`, `#42`, `#L42` or `#L42-L55`, like the web's LINE_SUFFIX.
 fn split_line_suffix(input: &str) -> (&str, Option<u32>, Option<u32>) {
-    // Check `#L...` or `#123...`
-    if let Some(hash_idx) = input.rfind('#') {
-        let frag = &input[hash_idx + 1..];
-        let trimmed = frag.strip_prefix('L').or_else(|| frag.strip_prefix('l')).unwrap_or(frag);
-        if let Some((start, end)) = parse_line_range(trimmed) {
-            return (&input[..hash_idx], Some(start), end);
+    let digits_start = |text: &str| text.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    // Returns the start of `#L12`, `#12` or `:12` ending at the end of `text`, plus the number.
+    let anchor = |text: &str| -> Option<(usize, u32)> {
+        let at = digits_start(text);
+        let number = text[at..].parse::<u32>().ok()?;
+        let head = &text[..at];
+        if head.ends_with(':') || head.ends_with('#') {
+            return Some((at - 1, number));
         }
-    }
-
-    // Check `:line` or `:line:col` or `:line-end` (avoid matching Windows drive `C:`)
-    let min_colon_pos = if input.len() >= 2 && input.as_bytes()[1] == b':' {
-        2
-    } else {
-        0
+        let head = head.strip_suffix(['L', 'l'])?;
+        head.ends_with('#').then(|| (head.len() - 1, number))
     };
-    if let Some(rel_colon) = input[min_colon_pos..].rfind(':') {
-        let colon_idx = min_colon_pos + rel_colon;
-        let tail = &input[colon_idx + 1..];
-        // Could be `:line:col` -> check if there is another `:line` before it
-        if tail.chars().all(|c| c.is_ascii_digit()) && !tail.is_empty() {
-            if let Some(prev_rel) = input[min_colon_pos..colon_idx].rfind(':') {
-                let prev_idx = min_colon_pos + prev_rel;
-                let mid = &input[prev_idx + 1..colon_idx];
-                if let Ok(line) = mid.parse::<u32>() {
-                    if line > 0 {
-                        return (&input[..prev_idx], Some(line), None);
-                    }
-                }
+
+    let at = digits_start(input);
+    if at < input.len() {
+        let end = input[at..].parse::<u32>().ok();
+        let head = &input[..at];
+        let head = head.strip_suffix(['L', 'l']).unwrap_or(head);
+        if let Some(head) = head.strip_suffix(['-', '–']) {
+            if let Some((start, line)) = anchor(head) {
+                return (&input[..start], Some(line), end);
             }
-            if let Ok(line) = tail.parse::<u32>() {
-                if line > 0 {
-                    return (&input[..colon_idx], Some(line), None);
-                }
+        }
+        // `:line:column`
+        if let Some(head) = input[..at].strip_suffix(':') {
+            if let Some((start, line)) = anchor(head) {
+                return (&input[..start], Some(line), None);
             }
-        } else if let Some((start, end)) = parse_line_range(tail) {
-            return (&input[..colon_idx], Some(start), end);
         }
     }
-
-    (input, None, None)
+    match anchor(input) {
+        Some((start, line)) => (&input[..start], Some(line), None),
+        None => (input, None, None),
+    }
 }
 
-fn parse_line_range(s: &str) -> Option<(u32, Option<u32>)> {
-    if s.is_empty() {
-        return None;
-    }
-    let sep = if s.contains('-') {
-        Some('-')
-    } else if s.contains('–') {
-        Some('–')
-    } else {
-        None
-    };
-    if let Some(ch) = sep {
-        let mut parts = s.splitn(2, ch);
-        let a = parts.next()?.parse::<u32>().ok()?;
-        let b_raw = parts.next()?;
-        let b_clean = b_raw.strip_prefix('L').or_else(|| b_raw.strip_prefix('l')).unwrap_or(b_raw);
-        let b = b_clean.parse::<u32>().ok()?;
-        if a > 0 {
-            return Some((a, Some(b)));
-        }
-        return None;
-    }
-    let a = s.parse::<u32>().ok()?;
-    if a > 0 {
-        Some((a, None))
-    } else {
-        None
-    }
+fn is_drive(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+/// `scheme:` with at least two characters, so that `C:` stays a drive letter.
+fn has_scheme(value: &str) -> bool {
+    value.split_once(':').is_some_and(|(scheme, _)| {
+        scheme.len() >= 2
+            && scheme.as_bytes()[0].is_ascii_alphabetic()
+            && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'.' | b'-'))
+    })
 }
 
 /// Parse a path, folder, file, image, or `file://` URI into a `ParsedFileRef`.
-/// Returns `None` for normal web URLs (`http://`, `https://`, `mailto:`), UNC paths,
-/// control characters, or plain prose words.
+/// Port of `parseFileRef` in `packages/shared/src/fileRef.ts`: web URLs, UNC paths,
+/// other URI schemes, control characters and plain words give `None`.
 pub fn parse_file_ref(raw: &str, label: &str) -> Option<ParsedFileRef> {
-    let trimmed = raw.trim().trim_matches(|c| c == '<' || c == '>');
-    if trimmed.is_empty() || is_web_url(trimmed) || trimmed.starts_with('#') {
-        return None;
-    }
-
-    let mut value = trimmed.replace('\\', "/");
-
-    // Strip file:// URI scheme
-    let was_file_uri = if value.len() >= 7 && value[..7].eq_ignore_ascii_case("file://") {
-        value = value[7..].to_string();
-        // Reject remote file://host/share (only file:///... or file://localhost/...)
-        if value.len() >= 10 && value[..10].eq_ignore_ascii_case("localhost/") {
-            value = value[9..].to_string();
+    let mut value = raw.trim().replace('\\', "/");
+    if value.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("file://")) {
+        value.drain(..7);
+        if value.get(..10).is_some_and(|s| s.eq_ignore_ascii_case("localhost/")) {
+            value.drain(..9);
         } else if !value.starts_with('/') {
             return None;
         }
-        true
-    } else {
-        false
-    };
-
-    // Strip leading slash on Windows drive URI `/C:/...` -> `C:/...`
-    if value.len() >= 3
-        && value.starts_with('/')
-        && value.as_bytes()[1].is_ascii_alphabetic()
-        && value.as_bytes()[2] == b':'
-        && (value.len() == 3 || value.as_bytes()[3] == b'/')
-    {
-        value = value[1..].to_string();
     }
-
-    // Reject UNC paths (`//server/share`) and unknown URI schemes (`javascript:`, `data:`, etc.)
-    if value.starts_with("//") {
-        return None;
+    // `/C:/...` -> `C:/...`
+    if value.starts_with('/') && is_drive(&value[1..]) && matches!(value.as_bytes().get(3), None | Some(b'/')) {
+        value.remove(0);
     }
-    if let Some(colon_pos) = value.find(':') {
-        // Allow Windows drive `C:/...` or line number `foo.rs:42`, reject schemes like `ftp://` or `javascript:`
-        let prefix = &value[..colon_pos];
-        let after = &value[colon_pos + 1..];
-        let is_win_drive = prefix.len() == 1 && prefix.as_bytes()[0].is_ascii_alphabetic();
-        if !is_win_drive && after.starts_with("//") {
-            return None;
-        }
-        if !is_win_drive
-            && !prefix.contains('/')
-            && !prefix.contains('.')
-            && !KNOWN_EXTENSIONLESS_FILES.contains(&prefix.to_ascii_lowercase().as_str())
-        {
-            // Likely a scheme like `javascript:alert(1)` or `data:text/html,...`
-            return None;
-        }
-    }
-
-    let (base_from_val, line_v, end_v) = split_line_suffix(&value);
-    let (_, line_l, end_l) = split_line_suffix(label.trim());
-    let line = line_v.or(line_l);
-    let end_line = if line_v.is_some() { end_v } else { end_l };
-
-    let decoded = percent_decode_utf8(base_from_val)?.replace('\\', "/");
-    if decoded.is_empty()
-        || decoded.starts_with("//")
-        || decoded.bytes().any(|b| b == 0 || b == b'\r' || b == b'\n')
+    if value.is_empty()
+        || value.starts_with("//")
+        || value.starts_with('#')
+        || has_scheme(&value)
+        || (is_drive(&value) && !matches!(value.as_bytes().get(2), None | Some(b'/')))
     {
         return None;
     }
 
-    let explicit_trailing_slash = decoded.ends_with('/') && decoded.len() > 1;
-    let clean = if explicit_trailing_slash {
-        decoded.trim_end_matches('/').to_string()
-    } else {
-        decoded
-    };
-
-    // Windows drive root `C:` -> `C:/`
-    let (normalized_path, name) = if clean.len() == 2
-        && clean.as_bytes()[0].is_ascii_alphabetic()
-        && clean.as_bytes()[1] == b':'
-    {
-        (format!("{clean}/"), format!("{clean}/"))
-    } else if clean == "/" {
-        ("/".to_string(), "/".to_string())
-    } else {
-        let name = clean.rsplit('/').next()?.to_string();
-        if name.is_empty() || name == "." || name == ".." {
-            return None;
+    let (base, own_line, own_end) = split_line_suffix(&value);
+    let (line, end_line) = match own_line {
+        Some(_) => (own_line, own_end),
+        None => {
+            let (_, line, end) = split_line_suffix(label);
+            (line, end)
         }
-        (clean, name)
     };
+    let (line, end_line) = (line.filter(|n| *n > 0), end_line.filter(|n| *n > 0));
 
-    let has_slash = normalized_path.contains('/');
-    let lower_name = name.to_ascii_lowercase();
-    let is_known_extensionless = KNOWN_EXTENSIONLESS_FILES.contains(&lower_name.as_str());
+    let mut path = percent_decode_utf8(base)?.replace('\\', "/");
+    if path.is_empty() || path.starts_with("//") || path.contains(['\0', '\r', '\n']) {
+        return None;
+    }
+    let is_drive_root = is_drive(&path) && matches!(&path[2..], "" | "/");
+    let is_root = is_drive_root || path == "/";
+    let trailing_slash = !is_root && path.ends_with('/');
+    if is_drive_root {
+        path.truncate(2);
+        path.push('/');
+    } else if !is_root {
+        path.truncate(path.trim_end_matches('/').len());
+    }
+    if path.is_empty() || path == "." || path == ".." {
+        return None;
+    }
+    let name = if is_root { path.clone() } else { path.rsplit('/').next()?.to_string() };
 
-    // Extract extension (ignore leading dot for dotfiles like `.gitignore`)
-    let ext = if let Some(dot) = name.rfind('.') {
-        if dot > 0 && dot + 1 < name.len() {
-            name[dot + 1..].to_ascii_lowercase()
-        } else {
-            String::new()
-        }
+    let known = KNOWN_EXTENSIONLESS_FILES.contains(&name.to_ascii_lowercase().as_str());
+    let ext = match name.rfind('.') {
+        Some(dot) if dot > 0 && !trailing_slash && !is_root => name[dot + 1..].to_ascii_lowercase(),
+        _ => String::new(),
+    };
+    let ext = if (1..=12).contains(&ext.len()) && ext.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        ext
     } else {
         String::new()
     };
-
-    // Must look like a real path or known filename (avoid matching random words)
-    if !was_file_uri && !has_slash && ext.is_empty() && !is_known_extensionless && !explicit_trailing_slash {
+    if !path.contains('/') && !trailing_slash && ext.is_empty() && !known {
         return None;
     }
 
-    let kind = if explicit_trailing_slash || normalized_path == "/" || normalized_path.ends_with(":/") {
-        RefKind::Folder
-    } else if !ext.is_empty() && IMAGE_EXTS.contains(&ext.as_str()) {
+    let image = IMAGE_EXTS.contains(&ext.as_str());
+    let kind = if image && (line.is_some() || !trailing_slash) {
         RefKind::Image
-    } else if ext.is_empty() && !is_known_extensionless && has_slash {
-        // Extensionless path with directory separators (e.g. `apps/desktop/src` or `C:/Users/tav/projects`)
-        // Treat as Folder-candidate; Quick Look resolves dynamically via daemon API if it's actually a file.
+    } else if line.is_some() {
+        RefKind::File
+    } else if trailing_slash || is_root || (ext.is_empty() && !known) {
         RefKind::Folder
     } else {
         RefKind::File
     };
 
-    Some(ParsedFileRef {
-        path: normalized_path,
-        name,
-        ext,
-        kind,
-        line,
-        end_line,
+    Some(ParsedFileRef { path, name, ext, kind, line, end_line })
+}
+
+/// Port of `parseCodespanFileRef`: an inline code span counts as a reference only when it
+/// cannot be mistaken for a slash command (`/plan`) or a property access (`a.b`).
+pub fn parse_codespan_file_ref(raw: &str) -> Option<ParsedFileRef> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains(['\r', '\n']) {
+        return None;
+    }
+    let file_uri = trimmed.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("file://"));
+    let looks_like_code = ["=>", "===", "!==", "&&", "||"].iter().any(|op| trimmed.contains(op))
+        || trimmed.contains([';', '{', '}'])
+        || trimmed.ends_with("()");
+    if !file_uri && looks_like_code {
+        return None;
+    }
+    let file = parse_file_ref(trimmed, "")?;
+    let known = KNOWN_EXTENSIONLESS_FILES.contains(&file.name.to_ascii_lowercase().as_str());
+    if file_uri || known || file.line.is_some() || (is_drive(&file.path) && file.path.as_bytes().get(2) == Some(&b'/')) {
+        return Some(file);
+    }
+    if let Some(rest) = file.path.strip_prefix('/') {
+        let two_segments = rest.split_once('/').is_some_and(|(first, next)| {
+            !first.is_empty()
+                && !first.contains(char::is_whitespace)
+                && next.chars().next().is_some_and(|c| c != '/' && !c.is_whitespace())
+        });
+        return (trimmed.ends_with('/') || !file.ext.is_empty() || two_segments).then_some(file);
+    }
+    let first_segment = |text: &str, slashes: &[char]| {
+        text.find(slashes).is_some_and(|at| at > 0 && !text[..at].contains(char::is_whitespace))
+    };
+    let single_folder = trimmed.len() > 1
+        && trimmed.ends_with(['/', '\\'])
+        && !trimmed[..trimmed.len() - 1].contains(|c: char| c.is_whitespace() || c == '/' || c == '\\');
+    (first_segment(&file.path, &['/']) || single_folder).then_some(file)
+}
+
+/// Finds bare paths in prose: `file:///` URIs, drive paths, `./` and `../` paths, and POSIX paths
+/// with two or more segments or an extension. Port of `bareFilePattern` + `cleanBareFileMatch`.
+pub fn find_bare_paths(text: &str) -> Vec<(std::ops::Range<usize>, ParsedFileRef)> {
+    let stops = |c: char| c.is_whitespace() || "<>\"'`，。；（）()".contains(c);
+    let mut found = Vec::new();
+    let mut previous: Option<char> = None;
+    let mut skip_to = 0;
+    for (at, c) in text.char_indices() {
+        let before = previous.replace(c);
+        if at < skip_to || before.is_some_and(|p| p.is_ascii_alphanumeric() || matches!(p, '_' | ':' | '/')) {
+            continue;
+        }
+        let rest = &text[at..];
+        let end = rest.find(stops).unwrap_or(rest.len());
+        let token = &rest[..end];
+        if !bare_path_starts(token) {
+            continue;
+        }
+        // The match must be followed by whitespace, punctuation or the end.
+        if rest[end..].chars().next().is_some_and(|next| !next.is_whitespace() && !"，。；）)".contains(next)) {
+            continue;
+        }
+        let token = token.trim_end_matches(['.', ',', ';']);
+        if !bare_path_starts(token) {
+            continue;
+        }
+        if let Some(file) = parse_file_ref(token, "") {
+            skip_to = at + token.len();
+            found.push((at..skip_to, file));
+        }
+    }
+    found
+}
+
+fn bare_path_starts(token: &str) -> bool {
+    let bytes = token.as_bytes();
+    if token.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("file:///")) {
+        return token.len() > 8;
+    }
+    if is_drive(token) && matches!(bytes.get(2), Some(b'/' | b'\\')) {
+        return token.len() > 3;
+    }
+    if let Some(rest) = token.strip_prefix("..").or_else(|| token.strip_prefix('.')) {
+        return rest.len() > 1 && rest.starts_with(['/', '\\']);
+    }
+    let Some(rest) = token.strip_prefix('/') else { return false };
+    if rest.starts_with('/') {
+        return false;
+    }
+    if rest.contains('/') {
+        return true;
+    }
+    let (name, ..) = split_line_suffix(rest);
+    name.rfind('.').is_some_and(|dot| {
+        dot > 0 && (1..=12).contains(&(name.len() - dot - 1)) && name[dot + 1..].bytes().all(|b| b.is_ascii_alphanumeric())
     })
 }
 
@@ -465,6 +497,26 @@ mod tests {
 
         let dk = parse_file_ref("docker/Dockerfile", "").unwrap();
         assert_eq!(dk.kind, RefKind::File);
+    }
+
+    #[test]
+    fn code_spans_skip_commands_and_property_access() {
+        for text in ["/plan", "a.b", "fn()", "a/b => c", "word"] {
+            assert!(parse_codespan_file_ref(text).is_none(), "{text}");
+        }
+        for text in ["src/main.rs", "/etc/hosts", "docs/", "Makefile", "./x", "/a.md", "C:\\repo\\a.ts:4"] {
+            assert!(parse_codespan_file_ref(text).is_some(), "{text}");
+        }
+    }
+
+    #[test]
+    fn finds_bare_paths_in_prose() {
+        let paths = |text: &str| -> Vec<String> {
+            find_bare_paths(text).into_iter().map(|(range, _)| text[range].to_string()).collect()
+        };
+        assert_eq!(paths("看 C:/repo/a.ts:12，以及 ./docs/x.md."), ["C:/repo/a.ts:12", "./docs/x.md"]);
+        assert_eq!(paths("(/usr/local/bin) /plan /a.png"), ["/usr/local/bin", "/a.png"]);
+        assert!(paths("https://example.com/a/b and either/or").is_empty());
     }
 
     #[test]

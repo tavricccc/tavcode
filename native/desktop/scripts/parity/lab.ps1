@@ -101,10 +101,12 @@ if ($Action -eq "start") {
     Copy-Item -Force (Find-Built "native\daemon\target\release\tavcode-daemon.exe") $daemon
     # An empty home and a system-only PATH keep the daemon away from signed-in accounts.
     $sandboxHome = Join-Path $Root "home"
+    # Git is the one extra tool on PATH: the diff panel needs it.
+    $gitDir = Split-Path (Get-Command git.exe).Source
     $daemonEnv = @{
         TAVCODE_DAEMON_HOST = "127.0.0.1"; TAVCODE_DAEMON_PORT = "$port"; TAVCODE_DATA_DIR = (Join-Path $Root "data")
         TAVCODE_WEB_DIST_DIR = (Split-Path (Find-Built "apps\web\dist\index.html")); USERPROFILE = $sandboxHome; HOME = $sandboxHome
-        APPDATA = $sandboxHome; LOCALAPPDATA = $sandboxHome; PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+        APPDATA = $sandboxHome; LOCALAPPDATA = $sandboxHome; PATH = "$env:SystemRoot\System32;$env:SystemRoot;$gitDir"
     }
     $start = {
         $p = Start-Isolated $daemon @() $daemonEnv

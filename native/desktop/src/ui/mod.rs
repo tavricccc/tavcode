@@ -23,7 +23,7 @@ use crate::system::{
 };
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::{ThemeTokens, font_sans};
-use crate::timeline::{TimelineBlock, build_timeline_blocks, merge_thread_event};
+use crate::timeline::{TimelineBlock, build_timeline_blocks, merge_thread_event, replay_thread_events};
 use crate::voice::{NativeVoiceRecorder, VoiceState, encode_base64};
 use crate::ws::{WsCommand, WsConnectionState, WsEvent, spawn_daemon_socket};
 use gpui::{
@@ -54,6 +54,7 @@ actions!(
         DrawerFiles,
         DrawerDiff,
         DrawerSubagents,
+        CopySelection,
     ]
 );
 
@@ -68,6 +69,7 @@ pub fn register_app_keybindings(cx: &mut App) {
         KeyBinding::new("ctrl-shift-\\", ClosePane, None),
         KeyBinding::new("ctrl-alt-left", FocusPrevPane, None),
         KeyBinding::new("ctrl-alt-right", FocusNextPane, None),
+        KeyBinding::new("ctrl-c", CopySelection, None),
     ]);
 }
 
@@ -87,6 +89,7 @@ pub enum SurfaceTab {
     Subagents,
     Diff,
     Files,
+    Tasks,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,12 +181,18 @@ pub enum UiSignal {
         files: Vec<DiffFileSummary>,
     },
     DiffFileLoaded {
+        thread_id: String,
         path: String,
         diff: String,
     },
     DrawerFilesLoaded {
+        thread_id: String,
         dir: String,
         entries: Vec<FileEntry>,
+    },
+    GalleryImageLoaded {
+        key: String,
+        state: messages::CachedGalleryImage,
     },
     QuickLookLoaded {
         request_id: u64,
@@ -279,6 +288,8 @@ pub struct TavcodeApp {
     pub events_by_thread: HashMap<String, Vec<ThreadEvent>>,
     pub blocks_cache: HashMap<String, Vec<TimelineBlock>>,
     pub expanded_work_ids: HashSet<String>,
+    pub timeline_state: messages::TimelineState,
+    pub drawer_state: drawer::DrawerState,
 
     // Navigation & layout state
     pub active_thread_id: Option<String>,
@@ -435,7 +446,7 @@ impl TavcodeApp {
             cx.new(|cx| TextInput::new(cx, "輸入訊息，/ 開啟指令，@ 引用對話", true));
         let peer_url_input = cx.new(|cx| TextInput::new(cx, "https://your-peer.example 或 http://192.168.1.10:4380", false));
         let peer_code_input = cx.new(|cx| TextInput::new(cx, "輸入配對碼", false));
-        let secret_input = cx.new(|cx| TextInput::new(cx, "輸入機密值…", false));
+        let secret_input = cx.new(|cx| TextInput::new(cx, "輸入密鑰（不會寫入對話紀錄）", false));
         let prov_display_name_input = cx.new(|cx| TextInput::new(cx, "顯示名稱", false));
         let prov_name_input = cx.new(|cx| TextInput::new(cx, "別名（唯一識別）", false));
         let prov_badge_input = cx.new(|cx| TextInput::new(cx, "徽章（例如 C1）", false));
@@ -623,6 +634,8 @@ impl TavcodeApp {
             events_by_thread: HashMap::new(),
             blocks_cache: HashMap::new(),
             expanded_work_ids: HashSet::new(),
+            timeline_state: messages::TimelineState::default(),
+            drawer_state: drawer::DrawerState::default(),
             active_thread_id: None,
             layout: panes::PaneLayout::default(),
             first_pane: 0,
@@ -636,7 +649,7 @@ impl TavcodeApp {
             context_limits_open: true,
             drawer_open: false,
             drawer_tab: SurfaceTab::Diff,
-            drawer_width: 420.0,
+            drawer_width: 474.0,
             active_modal: initial_modal,
             model_picker_open: false,
             model_picker_target: None,
@@ -1221,12 +1234,21 @@ impl TavcodeApp {
                     .threads
                     .iter()
                     .find(|t| t.id == thread_id)
-                    .map(|t| t.status == ThreadStatus::Running)
+                    .map(|t| {
+                        matches!(
+                            t.status,
+                            ThreadStatus::Running
+                                | ThreadStatus::WaitingSubagent
+                                | ThreadStatus::NeedsApproval
+                        )
+                    })
                     .unwrap_or(false);
                 let last_seq = events.iter().map(|e| e.seq).max().unwrap_or(0);
+                let events = replay_thread_events(events);
                 let blocks = build_timeline_blocks(&events, running);
                 self.events_by_thread.insert(thread_id.clone(), events);
                 self.blocks_cache.insert(thread_id.clone(), blocks);
+                self.timeline_state.set_following(&thread_id, true);
                 let env_id = self
                     .threads
                     .iter()
@@ -1240,21 +1262,39 @@ impl TavcodeApp {
                 }
             }
             UiSignal::DiffLoaded { thread_id, files } => {
+                self.drawer_state.diff_loading.remove(&thread_id);
+                self.drawer_state.diff_files.insert(thread_id.clone(), files.clone());
                 if self.active_thread_id.as_deref() == Some(&thread_id) {
                     self.diff_files = files;
-                    if let Some(first) = self.diff_files.first() {
-                        let path = first.path.clone();
-                        self.load_diff_file(thread_id, path);
-                    }
                 }
             }
-            UiSignal::DiffFileLoaded { path, diff } => {
+            UiSignal::DiffFileLoaded {
+                thread_id,
+                path,
+                diff,
+            } => {
+                self.drawer_state
+                    .diff_file_loading
+                    .remove(&(thread_id.clone(), path.clone()));
+                self.drawer_state
+                    .diff_contents
+                    .insert((thread_id, path.clone()), diff.clone());
                 self.selected_diff_path = Some(path);
                 self.selected_diff_content = diff;
             }
-            UiSignal::DrawerFilesLoaded { dir, entries } => {
+            UiSignal::DrawerFilesLoaded {
+                thread_id,
+                dir,
+                entries,
+            } => {
+                self.drawer_state
+                    .files_tree
+                    .insert((thread_id, dir.clone()), entries.clone());
                 self.drawer_files_dir = dir;
                 self.drawer_files = entries;
+            }
+            UiSignal::GalleryImageLoaded { key, state } => {
+                self.timeline_state.gallery_images.insert(key, state);
             }
             UiSignal::QuickLookLoaded {
                 request_id,
@@ -1286,7 +1326,15 @@ impl TavcodeApp {
                         if ok {
                             ql.resolved_path = resolved_path;
                             if !display_name.is_empty() {
-                                ql.display_name = display_name;
+                                ql.display_name = display_name.clone();
+                                if let Some(tab) = self
+                                    .drawer_state
+                                    .tabs
+                                    .iter_mut()
+                                    .find(|tab| tab.id == "preview")
+                                {
+                                    tab.title = display_name;
+                                }
                             }
                             ql.is_folder = is_folder;
                             ql.capabilities = PreviewCapabilities::for_target(
@@ -1539,6 +1587,7 @@ impl TavcodeApp {
                 self.threads.retain(|t| t.id != thread_id);
                 self.events_by_thread.remove(&thread_id);
                 self.blocks_cache.remove(&thread_id);
+                self.drawer_state.forget(&thread_id);
                 self.composer_inputs.remove(&thread_id);
                 self.pending_attachments_by_key.remove(&thread_id);
                 let focus = self.active_thread_id.clone();
@@ -1554,7 +1603,14 @@ impl TavcodeApp {
                     .threads
                     .iter()
                     .find(|t| t.id == tid)
-                    .map(|t| t.status == ThreadStatus::Running)
+                    .map(|t| {
+                        matches!(
+                            t.status,
+                            ThreadStatus::Running
+                                | ThreadStatus::WaitingSubagent
+                                | ThreadStatus::NeedsApproval
+                        )
+                    })
                     .unwrap_or(false);
                 let entry = self.events_by_thread.entry(tid.clone()).or_default();
                 merge_thread_event(entry, event);
@@ -1784,10 +1840,19 @@ impl TavcodeApp {
         if self.active_thread_id == id {
             return;
         }
+        // Save outgoing main thread's drawer state and restore incoming thread's state (per main thread)
+        let prev_id = self.active_thread_id.clone();
+        let prev_ql = self.quick_look.take();
+        self.drawer_state
+            .save_for(prev_id.as_deref(), self.drawer_open, prev_ql);
+
         self.active_thread_id = id.clone();
         self.model_picker_open = false;
         self.model_picker_target = None;
-        self.quick_look = None;
+        self.timeline_state.selection.borrow_mut().clear();
+        let live_ids: HashSet<String> = self.threads.iter().map(|t| t.id.clone()).collect();
+        (self.drawer_open, self.quick_look) = self.drawer_state.restore_for(id.as_deref(), &live_ids);
+        if let Some(tid) = &id { self.timeline_state.set_following(tid, true); }
         if let Some(thread_id) = id {
             let mut target_env_id: Option<String> = None;
             if let Some(t) = self.threads.iter_mut().find(|t| t.id == thread_id) {
@@ -1959,6 +2024,9 @@ impl TavcodeApp {
         if let Err(e) = open_local_in_editor(path, &editor) {
             self.toast(e.to_string(), true);
         }
+    }
+    pub(crate) fn fetch_thread_history_public(&self, thread_id: String) {
+        self.fetch_thread_history(thread_id);
     }
 
     fn fetch_thread_history(&self, thread_id: String) {
@@ -2833,14 +2901,18 @@ impl TavcodeApp {
     }
 
     pub fn open_surface(&mut self, tab: SurfaceTab, cx: &mut Context<Self>) {
-        self.drawer_open = true;
-        self.drawer_tab = tab;
-        self.refresh_drawer_data();
-        cx.notify();
+        self.open_surface_kind(tab, cx);
     }
 
-    pub fn refresh_drawer_data(&self) {
+    pub fn refresh_drawer_data(&mut self) {
         let Some(thread) = self.active_thread().cloned() else {
+            return;
+        };
+        if self.drawer_open && self.drawer_state.tabs.is_empty() {
+            self.drawer_state.active_tab_id = Some(String::new());
+            return;
+        }
+        let Some(active) = self.drawer_state.active_tab().cloned() else {
             return;
         };
         let api = self.api.clone();
@@ -2855,9 +2927,10 @@ impl TavcodeApp {
                 return;
             }
         };
-        match self.drawer_tab {
-            SurfaceTab::Diff => {
+        match active.kind {
+            drawer::DrawerTabKind::Diff => {
                 let tid = thread.id.clone();
+                self.drawer_state.diff_loading.insert(tid.clone());
                 self.rt.spawn(async move {
                     if let Ok(files) = api.get_diff(&tid, base.as_deref()).await {
                         let _ = ui_tx.send(UiSignal::DiffLoaded {
@@ -2867,17 +2940,17 @@ impl TavcodeApp {
                     }
                 });
             }
-            SurfaceTab::Files => {
-                let tid = thread.id.clone();
-                let dir = self.drawer_files_dir.clone();
-                self.rt.spawn(async move {
-                    let dir_opt = if dir.is_empty() { None } else { Some(dir.as_str()) };
-                    if let Ok(entries) = api.list_files(&tid, dir_opt, base.as_deref()).await {
-                        let _ = ui_tx.send(UiSignal::DrawerFilesLoaded { dir, entries });
-                    }
-                });
+            drawer::DrawerTabKind::Files => {
+                self.load_drawer_files_dir(thread.id.clone(), String::new());
             }
-            SurfaceTab::Subagents => {}
+            drawer::DrawerTabKind::Subagent { thread_id } => {
+                if !self.events_by_thread.contains_key(&thread_id) {
+                    self.fetch_thread_history(thread_id);
+                }
+            }
+            drawer::DrawerTabKind::Subagents
+            | drawer::DrawerTabKind::Tasks
+            | drawer::DrawerTabKind::Preview { .. } => {}
         }
     }
 
@@ -2901,19 +2974,113 @@ impl TavcodeApp {
             None => None,
         };
         self.rt.spawn(async move {
-            if let Ok(res) = api.get_diff_file(&thread_id, &path, base.as_deref()).await {
-                let _ = ui_tx.send(UiSignal::DiffFileLoaded {
-                    path: res.path,
-                    diff: res.diff,
-                });
-            }
+            let diff = match api.get_diff_file(&thread_id, &path, base.as_deref()).await {
+                Ok(res) => res.diff,
+                Err(e) => format!("無法載入變更內容：{e}"),
+            };
+            let _ = ui_tx.send(UiSignal::DiffFileLoaded {
+                thread_id,
+                path,
+                diff,
+            });
         });
     }
 
-    /// Open the in-place Quick Look preview for any agent-mentioned folder, file, or image.
-    /// Never opens a blank `file://` page, never auto-executes, and always routes through
-    /// the thread's owning device API!
+    /// Open the in-place Quick Look preview inside `SurfaceDrawer` for any agent-mentioned folder,
+    /// file, or image. Never opens a blank `file://` page, never auto-executes, and always routes
+    /// through the thread's owning device API!
     pub fn open_quick_look(
+        &mut self,
+        file_ref: ParsedFileRef,
+        event_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(thread) = self.active_thread().cloned() else {
+            return;
+        };
+        self.drawer_open = true;
+        self.drawer_state.ql_zoomed = false;
+        self.drawer_state.ql_source_mode = file_ref.line.is_some();
+        self.drawer_state.ensure_tab(drawer::DrawerTab {
+            id: "preview".to_string(),
+            kind: drawer::DrawerTabKind::Preview {
+                gallery: vec![drawer::PreviewTarget {
+                    thread_id: thread.id.clone(),
+                    event_id: event_id.clone(),
+                    path: file_ref.path.clone(),
+                    name: file_ref.name.clone(),
+                    data_url: None,
+                    line: file_ref.line,
+                    end_line: file_ref.end_line,
+                }],
+                index: 0,
+            },
+            title: file_ref.name.clone(),
+        });
+        self.open_quick_look_in_drawer(file_ref, event_id, cx);
+    }
+
+    pub(crate) fn open_quick_look_data_url(
+        &mut self,
+        thread_id: String,
+        path: String,
+        name: String,
+        data_url: String,
+        cx: &mut Context<Self>,
+    ) {
+        let thread = self
+            .threads
+            .iter()
+            .find(|t| t.id == thread_id)
+            .cloned()
+            .or_else(|| self.active_thread().cloned());
+        let env_id = thread
+            .as_ref()
+            .map(|t| t.environment_id.clone())
+            .unwrap_or_default();
+        let cwd = thread
+            .as_ref()
+            .map(|t| t.worktree_path.clone().unwrap_or_else(|| t.cwd.clone()))
+            .unwrap_or_default();
+        let is_local = self
+            .local_environment
+            .as_ref()
+            .map(|e| !e.id.is_empty() && e.id == env_id)
+            .unwrap_or(false);
+        let req_id = self.next_quick_look_req_id;
+        self.next_quick_look_req_id = self.next_quick_look_req_id.wrapping_add(1);
+        let gpui_image = messages::decode_data_url_image(&data_url);
+        let mime = data_url
+            .strip_prefix("data:")
+            .and_then(|s| s.split(';').next())
+            .unwrap_or("image/png")
+            .to_string();
+        self.quick_look = Some(QuickLookState {
+            request_id: req_id,
+            thread_id,
+            thread_env_id: env_id,
+            thread_cwd: cwd,
+            event_id: None,
+            anchor_path: data_url,
+            subpath: String::new(),
+            parent_subpath: None,
+            resolved_path: path,
+            display_name: name,
+            is_folder: false,
+            authorized: true,
+            capabilities: PreviewCapabilities::disabled(is_local),
+            body: QuickLookBody::Image {
+                mime_type: mime,
+                bytes_len: 0,
+                raw_bytes: Arc::new(Vec::new()),
+                gpui_image,
+                dimensions: None,
+            },
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn open_quick_look_in_drawer(
         &mut self,
         file_ref: ParsedFileRef,
         event_id: Option<String>,
@@ -2928,7 +3095,10 @@ impl TavcodeApp {
             .as_ref()
             .map(|e| !e.id.is_empty() && e.id == thread.environment_id)
             .unwrap_or(false);
-        let cwd = thread.worktree_path.clone().unwrap_or_else(|| thread.cwd.clone());
+        let cwd = thread
+            .worktree_path
+            .clone()
+            .unwrap_or_else(|| thread.cwd.clone());
         let req_id = self.next_quick_look_req_id;
         self.next_quick_look_req_id = self.next_quick_look_req_id.wrapping_add(1);
         self.quick_look = Some(QuickLookState {
@@ -3459,6 +3629,11 @@ impl TavcodeApp {
             self.focus_neighbour(true, cx);
         }
     }
+    fn on_copy_selection(&mut self, _: &CopySelection, _w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(selected) = self.timeline_state.selected_text() {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(selected));
+        }
+    }
 }
 
 impl Render for TavcodeApp {
@@ -3515,6 +3690,7 @@ impl Render for TavcodeApp {
             .on_action(cx.listener(Self::on_close_pane))
             .on_action(cx.listener(Self::on_focus_prev_pane))
             .on_action(cx.listener(Self::on_focus_next_pane))
+            .on_action(cx.listener(Self::on_copy_selection))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 if this.resizing_sidebar {
                     let x = f32::from(ev.position.x);

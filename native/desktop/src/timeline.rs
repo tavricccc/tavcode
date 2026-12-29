@@ -1,9 +1,12 @@
-//! Faithfully mirrors `apps/web/src/lib/timelineBlocks.ts` in native Rust.
-//! Groups raw `ThreadEvent`s into structured display blocks (user bubbles,
-//! collapsible work disclosures, subagent cards, assistant markdown reports,
-//! approval/error/notice cards) with zero unnecessary cloning.
+//! Faithfully mirrors `apps/web/src/lib/mergeEvent.ts`, `timelineBlocks.ts`,
+//! `editPaths.ts`, `backgroundTasks.ts`, and `conversationFiles.ts` in native Rust.
 
+use crate::file_ref::{RefKind, find_bare_paths, parse_codespan_file_ref, parse_file_ref};
+use crate::markdown::{Block, Span, SpanKind, parse_markdown, parse_user_text};
 use crate::protocol::ThreadEvent;
+use chrono::{DateTime, Local, Timelike, Utc};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone)]
 pub enum WorkItem {
@@ -21,10 +24,54 @@ pub enum TimelineBlock {
         id: String,
         items: Vec<WorkItem>,
         active: bool,
+        /// Only the first work group in a turn gets the collapsible WorkGroup toggle header.
+        timing: bool,
     },
 }
 
-/// Extract text content from a thread event payload (`content` or `text`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolCategory {
+    Read,
+    Edit,
+    Command,
+    Search,
+    Other,
+}
+
+#[derive(Debug, Clone)]
+pub struct ToolMeta {
+    pub category: ToolCategory,
+    pub paths: Vec<String>,
+    pub label: String,
+    pub cmd: String,
+    pub output_text: String,
+    pub input_text: String,
+    pub has_details: bool,
+    pub failed: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct BackgroundTask {
+    pub id: String,
+    pub created_at: String,
+    pub label: String,
+    pub output: String,
+    pub raw_status: String,
+    pub status: &'static str,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct TurnImage {
+    pub thread_id: String,
+    pub event_id: Option<String>,
+    pub path: String,
+    pub name: String,
+    pub data_url: Option<String>,
+    pub named: bool,
+}
+
+/// Extract text content from a thread event payload (`content`, `text`, or `message`).
 pub fn event_text(event: &ThreadEvent) -> String {
     if let Some(s) = event.payload.get("content").and_then(|v| v.as_str()) {
         return s.to_string();
@@ -32,7 +79,453 @@ pub fn event_text(event: &ThreadEvent) -> String {
     if let Some(s) = event.payload.get("text").and_then(|v| v.as_str()) {
         return s.to_string();
     }
+    if let Some(s) = event.payload.get("message").and_then(|v| v.as_str()) {
+        return s.to_string();
+    }
     String::new()
+}
+
+/// Format an ISO-8601 timestamp as Taiwan clock time, e.g. `下午09:55` or `上午09:05`,
+/// matching `Date.prototype.toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit" })`.
+pub fn format_clock_time(iso: &str) -> String {
+    let Ok(dt) = DateTime::parse_from_rfc3339(iso) else {
+        return String::new();
+    };
+    let local = dt.with_timezone(&Local);
+    let hour24 = local.hour();
+    let (period, hour12) = if hour24 < 12 {
+        ("上午", if hour24 == 0 { 12 } else { hour24 })
+    } else {
+        ("下午", if hour24 == 12 { 12 } else { hour24 - 12 })
+    };
+    format!("{period}{hour12:02}:{:02}", local.minute())
+}
+
+/// Format relative time compactly, matching `apps/web/src/lib/format.ts` (`剛剛`, `8m`, `2h`, `3d`, `2mo`).
+pub fn format_relative_time_compact(iso: &str) -> String {
+    let Ok(dt) = DateTime::parse_from_rfc3339(iso) else {
+        return String::new();
+    };
+    let diff_sec = Utc::now()
+        .signed_duration_since(dt.with_timezone(&Utc))
+        .num_seconds()
+        .max(0);
+    if diff_sec < 60 {
+        return "剛剛".to_string();
+    }
+    let diff_min = diff_sec / 60;
+    if diff_min < 60 {
+        return format!("{diff_min}m");
+    }
+    let diff_hr = diff_min / 60;
+    if diff_hr < 24 {
+        return format!("{diff_hr}h");
+    }
+    let diff_day = diff_hr / 24;
+    if diff_day < 30 {
+        return format!("{diff_day}d");
+    }
+    format!("{}mo", diff_day / 30)
+}
+
+/// Format duration in ms compactly, matching `formatElapsed` / `formatDurationCompact` (`<1s`, `42s`, `1m 23s`, `2m`).
+pub fn format_elapsed_ms(ms: u64) -> String {
+    let sec = ms / 1000;
+    if sec < 1 {
+        return "<1s".to_string();
+    }
+    if sec < 60 {
+        return format!("{sec}s");
+    }
+    let m = sec / 60;
+    let s = sec % 60;
+    if s > 0 {
+        format!("{m}m {s}s")
+    } else {
+        format!("{m}m")
+    }
+}
+
+/// Collapse Markdown/newlines into a clean single-line summary matching `cleanSingleLine`.
+pub fn clean_single_line(raw: &str) -> String {
+    let mut s = raw.to_string();
+    // Strip fenced code blocks
+    while let Some(start) = s.find("```") {
+        if let Some(rel_end) = s[start + 3..].find("```") {
+            let end = start + 3 + rel_end + 3;
+            s.replace_range(start..end, " [程式碼] ");
+        } else {
+            break;
+        }
+    }
+    let mut out = String::with_capacity(s.len());
+    for line in s.lines() {
+        let trimmed = line.trim_start_matches('#').trim_start();
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(trimmed);
+    }
+    let stripped: String = out
+        .chars()
+        .filter(|c| !matches!(c, '`' | '*' | '_' | '~' | '>'))
+        .collect();
+    stripped.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+const GENERIC_TOOL_TITLES: &[&str] = &[
+    "terminal",
+    "bash",
+    "load skill",
+    "skill",
+    "read",
+    "read file",
+    "edit",
+    "write",
+    "search",
+    "find",
+    "grep",
+    "glob",
+    "run command",
+    "execute",
+    "執行工具",
+];
+
+fn is_generic_tool_title(title: &str) -> bool {
+    GENERIC_TOOL_TITLES.contains(&title.trim().to_ascii_lowercase().as_str())
+}
+
+fn is_empty_plain_object(v: &Value) -> bool {
+    v.as_object().is_some_and(|m| m.is_empty())
+}
+
+/// Replay a full persisted event list through `merge_thread_event` so `tool_update`,
+/// `approval_resolved`, `plan`, and pending messages match the web store exactly.
+pub fn replay_thread_events(raw: Vec<ThreadEvent>) -> Vec<ThreadEvent> {
+    let mut merged = Vec::with_capacity(raw.len());
+    for ev in raw {
+        merge_thread_event(&mut merged, ev);
+    }
+    merged
+}
+
+/// Merge an incoming streaming or persisted `ThreadEvent` into an existing event list.
+/// Faithfully mirrors `apps/web/src/lib/mergeEvent.ts`.
+pub fn merge_thread_event(events: &mut Vec<ThreadEvent>, incoming: ThreadEvent) {
+    // Deduplicate identical positive seq (except tool_update/approval_resolved which merge in place)
+    if incoming.seq > 0
+        && !matches!(
+            incoming.kind.as_str(),
+            "tool_update" | "approval_resolved" | "status_change" | "plan"
+        )
+    {
+        if let Some(existing) = events
+            .iter_mut()
+            .rev()
+            .take(64)
+            .find(|e| e.id == incoming.id || (e.seq > 0 && e.seq == incoming.seq))
+        {
+            *existing = incoming;
+            return;
+        }
+    }
+
+    // Keep waiting (pending) user bubbles below live output until started
+    let mut split = events.len();
+    while split > 0
+        && events[split - 1].kind == "user_message"
+        && events[split - 1]
+            .payload
+            .get("pending")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    {
+        split -= 1;
+    }
+    let mut waiting: Vec<ThreadEvent> = events.drain(split..).collect();
+
+    if incoming.kind == "form_request" {
+        let replaces = incoming
+            .payload
+            .get("replacesChunk")
+            .and_then(|v| v.as_str());
+        if let (Some(rep), Some(last)) = (replaces, events.last()) {
+            if last.kind == "assistant_delta" && last.id == rep {
+                events.pop();
+            }
+        }
+    }
+
+    if incoming.kind == "form_resolved"
+        && events
+            .last()
+            .is_some_and(|e| e.kind == "assistant_delta")
+    {
+        let pos = events.len() - 1;
+        events.insert(pos, incoming);
+    } else if incoming.kind == "status_change" && incoming.payload.contains_key("messageId") {
+        let target_id = incoming
+            .payload
+            .get("messageId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if let Some(idx) = waiting.iter().position(|w| w.id == target_id) {
+            let mut item = waiting.remove(idx);
+            let status = incoming
+                .payload
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if status != "withdrawn" {
+                item.created_at = incoming.created_at.clone();
+                item.payload.insert("pending".into(), Value::Bool(false));
+                item.payload
+                    .insert("cancelled".into(), Value::Bool(status == "cancelled"));
+                events.push(item);
+            }
+        }
+    } else if incoming.kind == "user_message"
+        && incoming
+            .payload
+            .get("pending")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    {
+        waiting.push(incoming);
+    } else if incoming.kind == "assistant_delta" || incoming.kind == "thinking_delta" {
+        let delta_text = incoming
+            .payload
+            .get("text")
+            .or_else(|| incoming.payload.get("delta"))
+            .or_else(|| incoming.payload.get("content"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let stream_key = incoming.payload.get("_streamKey");
+        let can_merge = events.last().is_some_and(|last| {
+            last.kind == incoming.kind && last.payload.get("_streamKey") == stream_key
+        });
+        if can_merge {
+            if let Some(last) = events.last_mut() {
+                let replace_live = incoming.kind == "thinking_delta"
+                    && incoming.seq > 0
+                    && last.seq == 0
+                    && incoming.id == last.id;
+                if incoming.seq > 0 {
+                    last.seq = incoming.seq;
+                }
+                let next_text = if replace_live {
+                    delta_text
+                } else {
+                    let prev = last
+                        .payload
+                        .get("text")
+                        .or_else(|| last.payload.get("content"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    format!("{prev}{delta_text}")
+                };
+                last.payload
+                    .insert("text".into(), Value::String(next_text));
+            }
+        } else {
+            let mut ev = incoming;
+            ev.payload.insert("text".into(), Value::String(delta_text));
+            events.push(ev);
+        }
+    } else if incoming.kind == "plan" {
+        // Every ACP plan replaces the previous plan in the current turn
+        let mut idx = events.len();
+        let mut found = None;
+        while idx > 0 {
+            idx -= 1;
+            if events[idx].kind == "user_message" {
+                break;
+            }
+            if events[idx].kind == "plan" {
+                found = Some(idx);
+                break;
+            }
+        }
+        if let Some(i) = found {
+            let prev_id = events[i].id.clone();
+            let mut next = incoming;
+            next.id = prev_id;
+            events[i] = next;
+        } else {
+            events.push(incoming);
+        }
+    } else if incoming.kind == "tool_update" || incoming.kind == "tool_call" {
+        let call_id = incoming
+            .payload
+            .get("toolCallId")
+            .or_else(|| incoming.payload.get("callId"))
+            .or_else(|| incoming.payload.get("id"))
+            .cloned();
+        let mut match_idx: Option<usize> = None;
+        if incoming.kind == "tool_update" {
+            for i in (0..events.len()).rev() {
+                if events[i].kind != "tool_call" && events[i].kind != "tool_update" {
+                    continue;
+                }
+                let target = events[i]
+                    .payload
+                    .get("toolCallId")
+                    .or_else(|| events[i].payload.get("callId"))
+                    .or_else(|| events[i].payload.get("id"));
+                if (call_id.is_some() && target == call_id.as_ref())
+                    || (call_id.is_none() && events[i].id == incoming.id)
+                {
+                    match_idx = Some(i);
+                    break;
+                }
+            }
+        }
+        let mut base = match match_idx {
+            Some(i) => events[i].clone(),
+            None => incoming.clone(),
+        };
+        for (key, value) in &incoming.payload {
+            if value.is_null() {
+                base.payload.entry(key.clone()).or_insert(Value::Null);
+                continue;
+            }
+            if key == "rawInput"
+                && is_empty_plain_object(value)
+                && base
+                    .payload
+                    .get("rawInput")
+                    .and_then(|v| v.as_object())
+                    .is_some_and(|m| !m.is_empty())
+            {
+                continue;
+            }
+            if (key == "content" || key == "locations")
+                && value.as_array().is_some_and(|a| a.is_empty())
+                && base
+                    .payload
+                    .get(key)
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|a| !a.is_empty())
+            {
+                continue;
+            }
+            if key == "title" {
+                if let Some(next_title) = value.as_str() {
+                    let next_trim = next_title.trim();
+                    let prev_trim = base
+                        .payload
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim())
+                        .unwrap_or("");
+                    if next_trim.is_empty() {
+                        continue;
+                    }
+                    if !prev_trim.is_empty()
+                        && !is_generic_tool_title(prev_trim)
+                        && is_generic_tool_title(next_trim)
+                    {
+                        continue;
+                    }
+                }
+            }
+            base.payload.insert(key.clone(), value.clone());
+        }
+        if let Some(meta) = incoming.payload.get("_meta").and_then(|v| v.as_object()) {
+            if let Some(delta) = meta
+                .get("terminal_output_delta")
+                .and_then(|v| v.get("data"))
+                .and_then(|v| v.as_str())
+            {
+                let prev = base
+                    .payload
+                    .get("terminalOutput")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                base.payload.insert(
+                    "terminalOutput".into(),
+                    Value::String(format!("{prev}{delta}")),
+                );
+            } else if let Some(full) = meta
+                .get("terminal_output")
+                .and_then(|v| v.get("data"))
+                .and_then(|v| v.as_str())
+            {
+                if !full.is_empty() {
+                    base.payload
+                        .insert("terminalOutput".into(), Value::String(full.to_string()));
+                }
+            }
+        }
+        if let Some(i) = match_idx {
+            events[i] = base;
+        } else {
+            events.push(base);
+        }
+    } else if incoming.kind == "approval_resolved" {
+        let req_id = incoming.payload.get("requestId");
+        if let Some(req) = events
+            .iter_mut()
+            .find(|e| e.kind == "approval_request" && e.payload.get("requestId") == req_id)
+        {
+            req.payload.insert("resolved".into(), Value::Bool(true));
+            if let Some(dec) = incoming.payload.get("decision") {
+                req.payload.insert("decision".into(), dec.clone());
+            }
+        }
+    } else {
+        let is_stopped = incoming.kind == "status_change"
+            && incoming.payload.get("status").and_then(|v| v.as_str()) == Some("stopped");
+        if incoming.kind == "error" || is_stopped {
+            for item in events.iter_mut().rev() {
+                if item.kind == "user_message"
+                    && !item
+                        .payload
+                        .get("cancelled")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                {
+                    break;
+                }
+                if item.kind == "approval_request"
+                    && !item
+                        .payload
+                        .get("resolved")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                {
+                    item.payload.insert("resolved".into(), Value::Bool(true));
+                    item.payload
+                        .insert("decision".into(), Value::String("deny".into()));
+                } else if item.kind == "secret_request" {
+                    item.payload.insert("interrupted".into(), Value::Bool(true));
+                }
+            }
+            for mut item in waiting.drain(..) {
+                item.payload.insert("pending".into(), Value::Bool(false));
+                item.payload.insert("cancelled".into(), Value::Bool(true));
+                events.push(item);
+            }
+        }
+        if incoming.kind == "assistant_message"
+            && events
+                .last()
+                .is_some_and(|e| e.kind == "assistant_delta")
+        {
+            let prev = events.pop().unwrap();
+            let mut next = incoming;
+            next.payload
+                .insert("_streamStartedAt".into(), Value::String(prev.created_at));
+            next.payload
+                .insert("_streamId".into(), Value::String(prev.id));
+            events.push(next);
+        } else {
+            events.push(incoming);
+        }
+    }
+
+    events.extend(waiting);
 }
 
 pub fn build_timeline_blocks(events: &[ThreadEvent], running: bool) -> Vec<TimelineBlock> {
@@ -40,8 +533,9 @@ pub fn build_timeline_blocks(events: &[ThreadEvent], running: bool) -> Vec<Timel
     let mut report_idx: Option<usize> = None;
     let mut group_idx: Option<usize> = None;
     let mut has_turn = false;
+    let mut first_batch = true;
     let mut output_started = false;
-    let mut last_work_group_idx: Option<usize> = None;
+    let mut active_turn_work_idx: Option<usize> = None;
 
     for event in events {
         let kind = event.kind.as_str();
@@ -77,7 +571,9 @@ pub fn build_timeline_blocks(events: &[ThreadEvent], running: bool) -> Vec<Timel
             }
             has_turn = true;
             group_idx = None;
+            first_batch = true;
             output_started = false;
+            active_turn_work_idx = None;
             if kind == "user_message"
                 && event
                     .payload
@@ -98,7 +594,8 @@ pub fn build_timeline_blocks(events: &[ThreadEvent], running: bool) -> Vec<Timel
                 | "tool_update"
                 | "subagent_spawned"
         );
-        let status_stopped = event.payload.get("status").and_then(|v| v.as_str()) == Some("stopped");
+        let status_stopped =
+            event.payload.get("status").and_then(|v| v.as_str()) == Some("stopped");
 
         if is_work || kind == "error" || status_stopped {
             report_idx = None;
@@ -117,7 +614,6 @@ pub fn build_timeline_blocks(events: &[ThreadEvent], running: bool) -> Vec<Timel
 
         if is_work {
             if let Some(g_idx) = group_idx {
-                // Move any trailing progress events into this work group
                 let trailing: Vec<TimelineBlock> = blocks.drain((g_idx + 1)..).collect();
                 if let Some(TimelineBlock::Work { items, .. }) = blocks.get_mut(g_idx) {
                     for prog in trailing {
@@ -153,12 +649,16 @@ pub fn build_timeline_blocks(events: &[ThreadEvent], running: bool) -> Vec<Timel
                 });
                 let new_idx = blocks.len();
                 group_idx = Some(new_idx);
-                last_work_group_idx = Some(new_idx);
+                if first_batch {
+                    active_turn_work_idx = Some(new_idx);
+                }
                 blocks.push(TimelineBlock::Work {
                     id: event.id.clone(),
                     items: prefix,
                     active: false,
+                    timing: first_batch,
                 });
+                first_batch = false;
             }
         } else {
             if !is_text {
@@ -193,7 +693,7 @@ pub fn build_timeline_blocks(events: &[ThreadEvent], running: bool) -> Vec<Timel
     }
 
     if running && !output_started {
-        if let Some(idx) = last_work_group_idx {
+        if let Some(idx) = active_turn_work_idx {
             if let Some(TimelineBlock::Work { active, .. }) = blocks.get_mut(idx) {
                 *active = true;
             }
@@ -203,57 +703,732 @@ pub fn build_timeline_blocks(events: &[ThreadEvent], running: bool) -> Vec<Timel
     blocks
 }
 
-/// Merge an incoming streaming or persisted `ThreadEvent` into an existing event list.
-/// Coalesces consecutive `assistant_delta` / `thinking_delta` events for high-frequency streaming
-/// so rendering 1000+ deltas stays O(1) per frame!
-pub fn merge_thread_event(events: &mut Vec<ThreadEvent>, incoming: ThreadEvent) {
-    // Coalesce consecutive streaming deltas with seq == 0
-    if incoming.seq == 0 && (incoming.kind == "assistant_delta" || incoming.kind == "thinking_delta") {
-        if let Some(last) = events.last_mut() {
-            if last.kind == incoming.kind && last.seq == 0 {
-                let delta_text = event_text(&incoming);
-                if !delta_text.is_empty() {
-                    let key = if last.payload.contains_key("content") {
-                        "content"
+/// Port of `apps/web/src/lib/editPaths.ts`.
+pub fn edit_paths(payload: &HashMap<String, Value>) -> Vec<String> {
+    fn add_str(paths: &mut Vec<String>, seen: &mut HashSet<String>, raw: &str) {
+        let s = raw.trim();
+        if !s.is_empty() && seen.insert(s.to_string()) {
+            paths.push(s.to_string());
+        }
+    }
+    fn add_val(paths: &mut Vec<String>, seen: &mut HashSet<String>, val: Option<&Value>) {
+        if let Some(s) = val.and_then(|v| v.as_str()) {
+            add_str(paths, seen, s);
+        }
+    }
+
+    let mut paths = Vec::new();
+    let mut seen = HashSet::new();
+
+    // 1. Standard ACP ToolCallContent::Diff
+    if let Some(content) = payload.get("content").and_then(|v| v.as_array()) {
+        for item in content {
+            if item.get("type").and_then(|v| v.as_str()) == Some("diff") {
+                add_val(&mut paths, &mut seen, item.get("path"));
+            }
+        }
+    }
+
+    let kind = payload
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let is_mutating_kind = matches!(kind.as_str(), "edit" | "delete" | "move");
+
+    // 2. Standard ACP ToolCallLocation[] for mutating ToolCallKind
+    if paths.is_empty() && is_mutating_kind {
+        if let Some(locs) = payload.get("locations").and_then(|v| v.as_array()) {
+            for loc in locs {
+                add_val(&mut paths, &mut seen, loc.get("path"));
+            }
+        }
+    }
+
+    // 3. Fallback
+    if paths.is_empty() && (kind.is_empty() || kind == "other" || is_mutating_kind) {
+        let input = payload.get("rawInput");
+        let patch = input
+            .and_then(|v| v.as_str())
+            .or_else(|| input.and_then(|v| v.get("patch")).and_then(|v| v.as_str()))
+            .or_else(|| input.and_then(|v| v.get("input")).and_then(|v| v.as_str()))
+            .or_else(|| payload.get("patch").and_then(|v| v.as_str()));
+        if let Some(patch_str) = patch {
+            for line in patch_str.lines() {
+                for prefix in [
+                    "*** Update File: ",
+                    "*** Add File: ",
+                    "*** Delete File: ",
+                ] {
+                    if let Some(rest) = line.strip_prefix(prefix) {
+                        add_str(&mut paths, &mut seen, rest);
+                    }
+                }
+            }
+        }
+
+        let combined_name = [
+            payload.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+            payload.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+            payload
+                .get("toolName")
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+        ]
+        .join(" ")
+        .to_ascii_lowercase();
+        let is_mutating = is_mutating_kind
+            || [
+                "edit",
+                "write",
+                "patch",
+                "create_file",
+                "replace",
+                "update_file",
+            ]
+            .iter()
+            .any(|k| combined_name.contains(k));
+        if paths.is_empty() && is_mutating {
+            if let Some(locs) = payload.get("locations").and_then(|v| v.as_array()) {
+                for loc in locs {
+                    add_val(&mut paths, &mut seen, loc.get("path"));
+                }
+            }
+            if paths.is_empty() {
+                if let Some(changes) = input
+                    .and_then(|v| v.get("changes"))
+                    .and_then(|v| v.as_object())
+                {
+                    for key in changes.keys() {
+                        add_str(&mut paths, &mut seen, key);
+                    }
+                }
+            }
+            if paths.is_empty() {
+                add_val(
+                    &mut paths,
+                    &mut seen,
+                    input
+                        .and_then(|v| {
+                            v.get("Path")
+                                .or_else(|| v.get("path"))
+                                .or_else(|| v.get("file_path"))
+                                .or_else(|| v.get("filePath"))
+                        })
+                        .or_else(|| payload.get("path")),
+                );
+            }
+        }
+    }
+
+    paths
+}
+
+fn shorten_path(raw: &str) -> String {
+    let norm = raw.replace('\\', "/");
+    if let Some(idx) = norm.to_ascii_lowercase().find("/projects/") {
+        return norm[idx + 10..].to_string();
+    }
+    let parts: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.len() >= 3 {
+        return parts[parts.len() - 3..].join("/");
+    }
+    norm
+}
+
+fn unwrap_console_fence(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("```") {
+        if let Some(nl) = rest.find('\n') {
+            let lang = rest[..nl].trim();
+            if matches!(
+                lang,
+                "" | "console" | "sh" | "bash" | "shell" | "text" | "output"
+            ) {
+                let body = &rest[nl + 1..];
+                if let Some(inner) = body.strip_suffix("```") {
+                    return inner.trim_end_matches(['\r', '\n']).to_string();
+                }
+            }
+        }
+    }
+    raw.to_string()
+}
+
+fn format_tool_call_content(content: &[Value]) -> String {
+    let mut parts = Vec::new();
+    for item in content {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        match obj.get("type").and_then(|v| v.as_str()) {
+            Some("content") => {
+                if let Some(block) = obj.get("content").and_then(|v| v.as_object()) {
+                    if let Some(t) = block.get("text").and_then(|v| v.as_str()) {
+                        parts.push(unwrap_console_fence(t));
+                    } else if block.get("type").and_then(|v| v.as_str()) == Some("resource_link") {
+                        if let Some(u) = block
+                            .get("name")
+                            .or_else(|| block.get("uri"))
+                            .and_then(|v| v.as_str())
+                        {
+                            parts.push(u.to_string());
+                        }
+                    } else if block.get("type").and_then(|v| v.as_str()) == Some("resource") {
+                        if let Some(res) = block.get("resource").and_then(|v| v.as_object()) {
+                            if let Some(t) = res
+                                .get("text")
+                                .or_else(|| res.get("uri"))
+                                .and_then(|v| v.as_str())
+                            {
+                                parts.push(t.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            Some("text") => {
+                if let Some(t) = obj.get("text").and_then(|v| v.as_str()) {
+                    parts.push(unwrap_console_fence(t));
+                }
+            }
+            Some("diff") => {
+                if let Some(path) = obj.get("path").and_then(|v| v.as_str()) {
+                    let header = format!("--- {path}");
+                    let new_text = obj.get("newText").and_then(|v| v.as_str()).unwrap_or("");
+                    if new_text.is_empty() {
+                        parts.push(header);
                     } else {
-                        "text"
-                    };
-                    let mut combined = last
-                        .payload
-                        .get(key)
+                        parts.push(format!("{header}\n{new_text}"));
+                    }
+                }
+            }
+            Some("terminal") => {
+                if let Some(tid) = obj.get("terminalId").and_then(|v| v.as_str()) {
+                    parts.push(format!("[terminal {tid}]"));
+                }
+            }
+            _ => {}
+        }
+    }
+    parts.join("\n").trim().to_string()
+}
+
+/// Port of `extractToolMeta` in `apps/web/src/components/TimelineView.tsx`.
+pub fn extract_tool_meta(payload: &HashMap<String, Value>, details: bool) -> ToolMeta {
+    let raw_name = payload
+        .get("title")
+        .or_else(|| payload.get("name"))
+        .or_else(|| payload.get("toolName"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("執行工具")
+        .to_string();
+    let acp_kind = payload
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let fallback_kind = payload
+        .get("toolName")
+        .or_else(|| payload.get("name"))
+        .and_then(|v| v.as_str())
+        .unwrap_or(&raw_name)
+        .to_ascii_lowercase();
+    let input = payload.get("rawInput").and_then(|v| v.as_object());
+    let cmd = input
+        .and_then(|m| m.get("CommandLine").or_else(|| m.get("command")))
+        .or_else(|| payload.get("command"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let first_location = payload
+        .get("locations")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter()
+                .find_map(|l| l.get("path").and_then(|v| v.as_str()))
+        });
+    let file_path = first_location
+        .or_else(|| {
+            input.and_then(|m| {
+                m.get("Path")
+                    .or_else(|| m.get("path"))
+                    .or_else(|| m.get("file_path"))
+                    .and_then(|v| v.as_str())
+            })
+        })
+        .unwrap_or("");
+
+    let paths = edit_paths(payload);
+    let category = match acp_kind.as_str() {
+        "edit" | "delete" | "move" => ToolCategory::Edit,
+        "execute" => ToolCategory::Command,
+        "read" => ToolCategory::Read,
+        "search" => ToolCategory::Search,
+        _ if !paths.is_empty() => ToolCategory::Edit,
+        "" | "other" => {
+            if !cmd.is_empty()
+                || ["run_command", "bash", "shell", "terminal", "exec", "command"]
+                    .iter()
+                    .any(|k| fallback_kind.contains(k))
+            {
+                ToolCategory::Command
+            } else if [
+                "edit",
+                "write",
+                "patch",
+                "create_file",
+                "replace",
+                "update_file",
+            ]
+            .iter()
+            .any(|k| fallback_kind.contains(k))
+            {
+                ToolCategory::Edit
+            } else if ["read", "view", "open", "cat"]
+                .iter()
+                .any(|k| fallback_kind.contains(k))
+            {
+                ToolCategory::Read
+            } else if ["search", "grep", "find", "glob", "list"]
+                .iter()
+                .any(|k| fallback_kind.contains(k))
+            {
+                ToolCategory::Search
+            } else {
+                ToolCategory::Other
+            }
+        }
+        _ => ToolCategory::Other,
+    };
+
+    let label = if category == ToolCategory::Command && !cmd.is_empty() {
+        cmd.split_whitespace().collect::<Vec<_>>().join(" ")
+    } else if category == ToolCategory::Read && !file_path.is_empty() {
+        format!("讀取 {}", shorten_path(file_path))
+    } else if category == ToolCategory::Edit && !file_path.is_empty() {
+        shorten_path(file_path)
+    } else if let Some(skill) = input
+        .and_then(|m| m.get("skill"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim())
+        .filter(|s| {
+            !s.is_empty()
+                && !raw_name
+                    .to_ascii_lowercase()
+                    .contains(&s.to_ascii_lowercase())
+        })
+    {
+        format!("{raw_name}: {skill}")
+    } else {
+        raw_name
+    };
+
+    let acp_content = payload
+        .get("content")
+        .and_then(|v| v.as_array())
+        .filter(|a| !a.is_empty());
+    let raw_output = payload
+        .get("terminalOutput")
+        .filter(|v| !v.is_null() && v.as_str() != Some(""))
+        .or_else(|| acp_content.map(|_| payload.get("content").unwrap()))
+        .or_else(|| payload.get("rawOutput").filter(|v| !v.is_null()))
+        .or_else(|| payload.get("result").filter(|v| !v.is_null()))
+        .or_else(|| payload.get("output").filter(|v| !v.is_null()));
+    let has_input = input.is_some_and(|m| !m.is_empty());
+    let has_details = !cmd.is_empty() || raw_output.is_some() || has_input;
+
+    let mut output_text = String::new();
+    if details {
+        if let Some(ro) = raw_output {
+            if let Some(s) = ro.as_str() {
+                output_text = unwrap_console_fence(s);
+            } else if let Some(arr) = ro.as_array() {
+                let formatted = format_tool_call_content(arr);
+                output_text = if formatted.is_empty() {
+                    serde_json::to_string_pretty(ro).unwrap_or_default()
+                } else {
+                    formatted
+                };
+            } else {
+                output_text = serde_json::to_string_pretty(ro).unwrap_or_default();
+            }
+        }
+    }
+    let input_text = if details && cmd.is_empty() && has_input {
+        serde_json::to_string_pretty(payload.get("rawInput").unwrap()).unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    ToolMeta {
+        category,
+        paths,
+        label,
+        cmd,
+        output_text,
+        input_text,
+        has_details,
+        failed: payload.get("status").and_then(|v| v.as_str()) == Some("failed"),
+    }
+}
+
+/// Port of `summarizeWorkGroup` in `apps/web/src/components/TimelineView.tsx`.
+pub fn summarize_work_group(events: &[ThreadEvent]) -> String {
+    let mut edited_files = HashSet::new();
+    let mut command_count = 0usize;
+    let mut other_count = 0usize;
+    let mut asked = false;
+    for e in events {
+        if e.kind == "thinking_delta" || e.kind == "plan" {
+            continue;
+        }
+        if e.kind == "form_request" {
+            asked = true;
+            continue;
+        }
+        let meta = extract_tool_meta(&e.payload, false);
+        match meta.category {
+            ToolCategory::Edit => {
+                if meta.paths.is_empty() {
+                    edited_files.insert(meta.label);
+                } else {
+                    for p in meta.paths {
+                        edited_files.insert(p);
+                    }
+                }
+            }
+            ToolCategory::Command => command_count += 1,
+            _ => other_count += 1,
+        }
+    }
+    let mut parts = Vec::new();
+    if asked {
+        parts.push("已詢問問題".to_string());
+    }
+    if !edited_files.is_empty() {
+        parts.push(format!("變更 {} 個檔案", edited_files.len()));
+    }
+    if command_count > 0 {
+        parts.push(format!("執行 {command_count} 個指令"));
+    }
+    if other_count > 0 {
+        let prefix = if parts.is_empty() { "完成" } else { "並完成" };
+        parts.push(format!("{prefix} {other_count} 項操作"));
+    }
+    if parts.is_empty() {
+        if events.iter().any(|e| e.kind == "plan") {
+            "工作計畫".to_string()
+        } else {
+            "思考與分析".to_string()
+        }
+    } else {
+        parts.join("、")
+    }
+}
+
+/// Port of `apps/web/src/lib/backgroundTasks.ts`.
+pub fn background_tasks(events: &[ThreadEvent]) -> Vec<BackgroundTask> {
+    let mut tasks = Vec::new();
+    for ev in events {
+        if ev.kind != "tool_call" && ev.kind != "tool_update" {
+            continue;
+        }
+        let input = ev.payload.get("rawInput").and_then(|v| v.as_object());
+        let is_bg = input
+            .and_then(|m| m.get("run_in_background"))
+            .and_then(|v| v.as_bool())
+            == Some(true)
+            || input
+                .and_then(|m| m.get("background"))
+                .and_then(|v| v.as_bool())
+                == Some(true)
+            || ev.payload.get("background").and_then(|v| v.as_bool()) == Some(true)
+            || ev.payload.get("kind").and_then(|v| v.as_str()) == Some("background_task");
+        if !is_bg {
+            continue;
+        }
+        let raw_status = ev
+            .payload
+            .get("status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("in_progress")
+            .to_ascii_lowercase();
+        let label = input
+            .and_then(|m| m.get("CommandLine").or_else(|| m.get("command")))
+            .or_else(|| ev.payload.get("command"))
+            .or_else(|| ev.payload.get("title"))
+            .or_else(|| ev.payload.get("name"))
+            .or_else(|| ev.payload.get("toolName"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("背景作業")
+            .to_string();
+        let raw_out = ev
+            .payload
+            .get("terminalOutput")
+            .or_else(|| ev.payload.get("rawOutput"))
+            .or_else(|| ev.payload.get("output"));
+        let output = match raw_out {
+            Some(Value::String(s)) => s.clone(),
+            Some(v) if !v.is_null() => serde_json::to_string_pretty(v).unwrap_or_default(),
+            _ => String::new(),
+        };
+        let status = match raw_status.as_str() {
+            "completed" => "已完成",
+            "failed" => "失敗",
+            "cancelled" | "canceled" => "已取消",
+            "stopped" => "已停止",
+            "pending" => "等待中",
+            _ => "執行中",
+        };
+        let active = matches!(raw_status.as_str(), "pending" | "running" | "in_progress");
+        tasks.push(BackgroundTask {
+            id: ev.id.clone(),
+            created_at: ev.created_at.clone(),
+            label,
+            output,
+            raw_status,
+            status,
+            active,
+        });
+    }
+    tasks.reverse();
+    tasks
+}
+
+fn collect_span_image_refs(spans: &[Span], out: &mut Vec<String>) {
+    for span in spans {
+        if let SpanKind::File(file) = &span.kind {
+            if file.kind == RefKind::Image {
+                out.push(file.path.clone());
+            }
+        }
+    }
+}
+
+fn collect_block_image_refs(blocks: &[Block], out: &mut Vec<String>) {
+    for b in blocks {
+        match b {
+            Block::Tight(s) | Block::Paragraph(s) | Block::Heading(_, s) => {
+                collect_span_image_refs(s, out);
+            }
+            Block::Quote(inner) => collect_block_image_refs(inner, out),
+            Block::List { items, .. } => {
+                for item in items {
+                    collect_block_image_refs(item, out);
+                }
+            }
+            Block::Table { head, rows } => {
+                for c in head {
+                    collect_span_image_refs(c, out);
+                }
+                for r in rows {
+                    for c in r {
+                        collect_span_image_refs(c, out);
+                    }
+                }
+            }
+            Block::Code { .. } | Block::Rule => {}
+        }
+    }
+}
+
+fn image_name_of(path: &str) -> String {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("image")
+        .to_string()
+}
+
+/// Extract per-turn image galleries matching `apps/web/src/lib/conversationFiles.ts` (`turnImages`).
+/// Key is the next user message's `event.id` (or `""` for the final turn).
+pub fn turn_images(events: &[ThreadEvent]) -> HashMap<String, Vec<TurnImage>> {
+    let mut groups: HashMap<String, Vec<TurnImage>> = HashMap::new();
+    let mut current_order: Vec<String> = Vec::new();
+    let mut current_map: HashMap<String, TurnImage> = HashMap::new();
+
+    let flush = |before: String,
+                 order: &mut Vec<String>,
+                 map: &mut HashMap<String, TurnImage>,
+                 groups: &mut HashMap<String, Vec<TurnImage>>| {
+        if !order.is_empty() {
+            let list: Vec<TurnImage> = order
+                .drain(..)
+                .filter_map(|k| map.remove(&k))
+                .collect();
+            if !list.is_empty() {
+                groups.insert(before, list);
+            }
+        }
+        map.clear();
+    };
+
+    let add_img = |img: TurnImage,
+                   order: &mut Vec<String>,
+                   map: &mut HashMap<String, TurnImage>| {
+        let key = if img.data_url.is_some() && !img.named {
+            img.data_url.clone().unwrap()
+        } else {
+            let mut p = img.path.replace('\\', "/");
+            while let Some(rest) = p.strip_prefix("./") {
+                p = rest.to_string();
+            }
+            p
+        };
+        if let Some(existing) = map.get(&key) {
+            if existing.data_url.is_none() && img.data_url.is_some() {
+                map.insert(key, img);
+            }
+        } else {
+            order.push(key.clone());
+            map.insert(key, img);
+        }
+    };
+
+    for ev in events {
+        if ev.kind == "user_message"
+            && ev.payload.get("source").and_then(|v| v.as_str()) != Some("subagent")
+        {
+            flush(ev.id.clone(), &mut current_order, &mut current_map, &mut groups);
+        }
+
+        if ev.kind == "assistant_message" || ev.kind == "user_message" {
+            // Attachments
+            if let Some(atts) = ev.payload.get("attachments").and_then(|v| v.as_array()) {
+                for (i, att) in atts.iter().enumerate() {
+                    let mime = att
+                        .get("mimeType")
                         .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    combined.push_str(&delta_text);
-                    last.payload
-                        .insert(key.to_string(), serde_json::Value::String(combined));
-                    return;
+                        .unwrap_or("");
+                    if !mime.starts_with("image/") {
+                        continue;
+                    }
+                    let data_url = att
+                        .get("dataUrl")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| s.starts_with("data:image/"))
+                        .map(|s| s.to_string());
+                    let path = att
+                        .get("path")
+                        .or_else(|| att.get("name"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| format!("image-{}.png", i + 1));
+                    let name = att
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| image_name_of(&path));
+                    add_img(
+                        TurnImage {
+                            thread_id: ev.thread_id.clone(),
+                            event_id: Some(ev.id.clone()),
+                            path,
+                            name,
+                            data_url,
+                            named: false,
+                        },
+                        &mut current_order,
+                        &mut current_map,
+                    );
+                }
+            }
+            // Image file refs in text
+            let text = event_text(ev);
+            if !text.is_empty() {
+                let mut refs = Vec::new();
+                if ev.kind == "assistant_message" {
+                    let blocks = parse_markdown(&text);
+                    collect_block_image_refs(&blocks, &mut refs);
+                } else {
+                    let blocks = parse_user_text(&text);
+                    collect_block_image_refs(&blocks, &mut refs);
+                    for (_, f) in find_bare_paths(&text) {
+                        if f.kind == RefKind::Image {
+                            refs.push(f.path);
+                        }
+                    }
+                }
+                for path in refs {
+                    if let Some(parsed) = parse_file_ref(&path, "").or_else(|| parse_codespan_file_ref(&path)) {
+                        if parsed.kind == RefKind::Image {
+                            add_img(
+                                TurnImage {
+                                    thread_id: ev.thread_id.clone(),
+                                    event_id: Some(ev.id.clone()),
+                                    name: parsed.name,
+                                    path: parsed.path,
+                                    data_url: None,
+                                    named: true,
+                                },
+                                &mut current_order,
+                                &mut current_map,
+                            );
+                        }
+                    }
                 }
             }
         }
     }
 
-    // When a final `assistant_message` arrives, drop ephemeral `assistant_delta` (seq == 0) right before it
-    if incoming.kind == "assistant_message" {
-        while events
-            .last()
-            .map(|e| e.kind == "assistant_delta" && e.seq == 0)
-            .unwrap_or(false)
-        {
-            events.pop();
+    flush(String::new(), &mut current_order, &mut current_map, &mut groups);
+    groups
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn ev(id: &str, kind: &str, payload: Value) -> ThreadEvent {
+        ThreadEvent {
+            seq: 0,
+            id: id.into(),
+            thread_id: "thr_test".into(),
+            kind: kind.into(),
+            payload: payload
+                .as_object()
+                .cloned()
+                .map(|m| m.into_iter().collect())
+                .unwrap_or_default(),
+            created_at: "2026-12-29T13:55:00Z".into(),
         }
     }
 
-    // Deduplicate by event ID or positive seq
-    if let Some(existing) = events
-        .iter_mut()
-        .rev()
-        .take(32)
-        .find(|e| e.id == incoming.id || (incoming.seq > 0 && e.seq == incoming.seq))
-    {
-        *existing = incoming;
-        return;
+    #[test]
+    fn merges_tool_update_and_approval_resolved() {
+        let raw = vec![
+            ev("e1", "tool_call", json!({ "toolCallId": "r2", "title": "Bash", "kind": "execute", "status": "in_progress", "rawInput": { "command": "npm run build" } })),
+            ev("e2", "tool_update", json!({ "toolCallId": "r2", "status": "failed", "rawOutput": "TS2304" })),
+            ev("e3", "approval_request", json!({ "requestId": "ap1", "title": "Run", "command": "rm -rf dist" })),
+            ev("e4", "approval_resolved", json!({ "requestId": "ap1", "decision": "approve" })),
+        ];
+        let merged = replay_thread_events(raw);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].payload.get("status").and_then(|v| v.as_str()), Some("failed"));
+        assert_eq!(merged[0].payload.get("rawOutput").and_then(|v| v.as_str()), Some("TS2304"));
+        assert_eq!(merged[1].payload.get("resolved").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(merged[1].payload.get("decision").and_then(|v| v.as_str()), Some("approve"));
     }
 
-    events.push(incoming);
+    #[test]
+    fn extracts_background_tasks_with_raw_and_localized_status() {
+        let events = vec![
+            ev("e1", "tool_call", json!({ "toolCallId": "r4", "kind": "execute", "status": "in_progress", "rawInput": { "command": "npm run dev", "run_in_background": true }, "rawOutput": "ready" })),
+            ev("e2", "tool_call", json!({ "toolCallId": "r5", "kind": "execute", "status": "failed", "rawInput": { "command": "npm run e2e", "run_in_background": true }, "rawOutput": "1 failed" })),
+        ];
+        let tasks = background_tasks(&events);
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[0].raw_status, "failed");
+        assert_eq!(tasks[0].status, "失敗");
+        assert!(!tasks[0].active);
+        assert_eq!(tasks[1].raw_status, "in_progress");
+        assert_eq!(tasks[1].status, "執行中");
+        assert!(tasks[1].active);
+    }
 }

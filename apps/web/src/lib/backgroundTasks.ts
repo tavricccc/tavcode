@@ -15,6 +15,7 @@ export function backgroundTasks(events: ThreadEvent[]) {
       id, createdAt,
       label: String(input?.CommandLine ?? input?.command ?? p.command ?? p.title ?? p.name ?? p.toolName ?? "背景作業"),
       output: typeof output === "string" ? output : JSON.stringify(output, null, 2),
+      rawStatus: status,
       status: ({ completed: "已完成", failed: "失敗", cancelled: "已取消", canceled: "已取消",
         stopped: "已停止", pending: "等待中" } as Record<string, string>)[status] ?? "執行中",
       active: ["pending", "running", "in_progress"].includes(status),

@@ -1,97 +1,1725 @@
-//! Conversation timeline: messages, work groups, Markdown and code.
+//! Conversation timeline: messages, single-shaped Markdown paragraphs with painted chips
+//! and mouse text selection, code blocks, work groups, subagent rows, approvals/secrets/forms,
+//! turn image galleries, jump-to-latest button, and turns scrubber.
 
+use crate::file_ref::{ParsedFileRef, RefKind};
 use crate::icons::{driver_icon_color, driver_icon_path};
-use crate::markdown::{CodeTokenKind, InlineSpan, MdBlock, highlight_code_line, parse_markdown_blocks};
-use crate::protocol::{DriverKind, Thread, ThreadEvent};
-use crate::system::open_web_url;
-use crate::theme::ThemeTokens;
-use crate::timeline::{TimelineBlock, WorkItem, event_text};
-use crate::ui::{SurfaceTab, TavcodeApp};
-use gpui::{
-    AnyElement, ClipboardItem, Context, FontWeight,
-    SharedString, div, prelude::*, px, rgb, svg,
+use crate::markdown::{Block, Span, SpanKind, parse_markdown, parse_user_text, stabilize_markdown};
+use crate::protocol::{
+    ApprovalDecisionInput, DriverKind, FormReply, SecretSubmissionInput, Thread, ThreadEvent,
+    ThreadStatus,
 };
+use crate::system::open_web_url;
+use crate::theme::{FONT_MONO, FONT_SANS, ThemeTokens};
+use crate::timeline::{
+    TimelineBlock, ToolCategory, TurnImage, WorkItem, background_tasks, clean_single_line,
+    event_text, extract_tool_meta, format_clock_time, format_elapsed_ms, summarize_work_group,
+    turn_images,
+};
+use crate::ui::drawer::PreviewTarget;
+use crate::ui::{TavcodeApp, decode_gpui_image};
+use gpui::{
+    AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, Element,
+    ElementId, FontStyle, FontWeight, GlobalElementId, HighlightStyle, Hitbox, HitboxBehavior,
+    Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ObjectFit, Pixels, Point, Rgba, ScrollEvent, ScrollHandle, SharedString,
+    StrikethroughStyle, StyledText, UnderlineStyle, Window, div, fill, img, point, prelude::*, px,
+    relative, rgb, svg,
+};
+use serde_json::Value;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+/// Blend `a` into `b` with weight `ratio_a` in `[0.0, 1.0]`, matching CSS `color-mix(in srgb, a pct%, b)`.
+pub(super) fn mix_rgba(a: Rgba, b: Rgba, ratio_a: f32) -> Hsla {
+    let t = ratio_a.clamp(0.0, 1.0);
+    let r = a.r * t + b.r * (1.0 - t);
+    let g = a.g * t + b.g * (1.0 - t);
+    let bl = a.b * t + b.b * (1.0 - t);
+    let al = a.a * t + b.a * (1.0 - t);
+    Rgba { r, g, b: bl, a: al }.into()
+}
+
+pub(super) fn rgba_alpha(c: Rgba, alpha: f32) -> Hsla {
+    Rgba {
+        r: c.r,
+        g: c.g,
+        b: c.b,
+        a: alpha.clamp(0.0, 1.0),
+    }
+    .into()
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TextSelectionState {
+    pub active_id: Option<String>,
+    pub anchor: usize,
+    pub focus: usize,
+    pub dragging: bool,
+    pub down_pos: Option<Point<Pixels>>,
+    pub selected_text: String,
+}
+
+impl TextSelectionState {
+    pub fn range_for(&self, id: &str) -> Option<Range<usize>> {
+        if self.active_id.as_deref() != Some(id) {
+            return None;
+        }
+        let a = self.anchor.min(self.focus);
+        let b = self.anchor.max(self.focus);
+        (a < b).then_some(a..b)
+    }
+
+    pub fn clear(&mut self) {
+        self.active_id = None;
+        self.anchor = 0;
+        self.focus = 0;
+        self.dragging = false;
+        self.down_pos = None;
+        self.selected_text.clear();
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum CachedGalleryImage {
+    Loading,
+    Ready(Arc<gpui::Image>),
+    Failed(String),
+}
+
+pub struct TimelineState {
+    pub main_scroll: ScrollHandle,
+    pub subagent_scrolls: HashMap<String, ScrollHandle>,
+    pub follow_bottom: HashMap<String, bool>,
+    pub work_toggles: HashMap<String, bool>,
+    pub expanded_batches: HashSet<String>,
+    pub expanded_steps: HashSet<String>,
+    pub expanded_alerts: HashSet<String>,
+    pub copied_at: HashMap<String, Instant>,
+    pub form_values: HashMap<String, HashMap<String, Value>>,
+    pub form_note_open: HashSet<String>,
+    pub form_busy: HashSet<String>,
+    pub selection: Rc<RefCell<TextSelectionState>>,
+    pub gallery_images: HashMap<String, CachedGalleryImage>,
+    pub scrubber_hover: Option<(String, usize)>,
+    pub bg_task_details_open: HashSet<String>,
+}
+
+impl Default for TimelineState {
+    fn default() -> Self {
+        Self {
+            main_scroll: ScrollHandle::new(),
+            subagent_scrolls: HashMap::new(),
+            follow_bottom: HashMap::new(),
+            work_toggles: HashMap::new(),
+            expanded_batches: HashSet::new(),
+            expanded_steps: HashSet::new(),
+            expanded_alerts: HashSet::new(),
+            copied_at: HashMap::new(),
+            form_values: HashMap::new(),
+            form_note_open: HashSet::new(),
+            form_busy: HashSet::new(),
+            selection: Rc::new(RefCell::new(TextSelectionState::default())),
+            gallery_images: HashMap::new(),
+            scrubber_hover: None,
+            bg_task_details_open: HashSet::new(),
+        }
+    }
+}
+
+impl TimelineState {
+    pub fn scroll_for(&mut self, thread_id: &str, compact: bool) -> ScrollHandle {
+        if !compact {
+            return self.main_scroll.clone();
+        }
+        self.subagent_scrolls
+            .entry(thread_id.to_string())
+            .or_default()
+            .clone()
+    }
+
+    pub fn is_following(&self, thread_id: &str) -> bool {
+        self.follow_bottom.get(thread_id).copied().unwrap_or(true)
+    }
+
+    pub fn set_following(&mut self, thread_id: &str, follow: bool) {
+        self.follow_bottom.insert(thread_id.to_string(), follow);
+    }
+
+    pub fn is_copied(&self, key: &str) -> bool {
+        self.copied_at
+            .get(key)
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(1400))
+    }
+
+    pub fn mark_copied(&mut self, key: String) {
+        self.copied_at.insert(key, Instant::now());
+    }
+
+    pub fn selected_text(&self) -> Option<String> {
+        let sel = self.selection.borrow();
+        (!sel.selected_text.is_empty()).then(|| sel.selected_text.clone())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Data-URL image decoding cache (so base64 attachments decode once)
+// ---------------------------------------------------------------------------
+
+fn decode_base64_str(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' | b'\r' | b'\n' | b' ' | b'\t' => continue,
+            _ => return None,
+        };
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Some(out)
+}
+
+pub(crate) fn decode_data_url_image_with_dims(
+    data_url: &str,
+) -> (Option<Arc<gpui::Image>>, Option<(u32, u32)>) {
+    static CACHE: OnceLock<Mutex<HashMap<u64, (Option<Arc<gpui::Image>>, Option<(u32, u32)>)>>> =
+        OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    use std::hash::{Hash, Hasher};
+    data_url.hash(&mut hasher);
+    let key = hasher.finish();
+    if let Ok(guard) = cache.lock() {
+        if let Some(hit) = guard.get(&key) {
+            return hit.clone();
+        }
+    }
+    let decoded = (|| {
+        let (header, b64) = data_url.split_once(',')?;
+        let mime = header
+            .strip_prefix("data:")
+            .unwrap_or("image/png")
+            .split(';')
+            .next()
+            .unwrap_or("image/png");
+        let bytes = decode_base64_str(b64)?;
+        Some(decode_gpui_image(&bytes, mime))
+    })()
+    .unwrap_or((None, None));
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 128 {
+            guard.clear();
+        }
+        guard.insert(key, decoded.clone());
+    }
+    decoded
+}
+
+pub(crate) fn decode_data_url_image(data_url: &str) -> Option<Arc<gpui::Image>> {
+    decode_data_url_image_with_dims(data_url).0
+}
+
+// ---------------------------------------------------------------------------
+// Single-shaped RichParagraph element (StyledText + painted chips + selection)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+enum ClickTarget {
+    WebLink(String),
+    FileRef {
+        file: ParsedFileRef,
+        event_id: Option<String>,
+    },
+    ThreadRef(String),
+}
+
+struct PaintedChip {
+    range: Range<usize>,
+    inner_start: usize,
+    bg: Hsla,
+    border: Option<Hsla>,
+    radius: f32,
+    v_inset: f32,
+}
+
+type ClickCallback = Rc<dyn Fn(&ClickTarget, &mut Window, &mut App)>;
+
+struct RichParagraph {
+    id: ElementId,
+    id_str: String,
+    styled: StyledText,
+    raw_text: SharedString,
+    chips: Vec<PaintedChip>,
+    clickables: Vec<(Range<usize>, ClickTarget)>,
+    on_click: Option<ClickCallback>,
+    selection: Rc<RefCell<TextSelectionState>>,
+    selection_bg: Hsla,
+}
+
+impl RichParagraph {
+    #[allow(clippy::too_many_arguments)]
+    fn from_spans(
+        id_str: String,
+        spans: &[Span],
+        event_id: Option<String>,
+        t: &ThemeTokens,
+        selection: Rc<RefCell<TextSelectionState>>,
+        on_click: ClickCallback,
+        base_bold: bool,
+    ) -> Self {
+        let mut full = String::new();
+        let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+        let mut font_overrides: Vec<(Range<usize>, SharedString)> = Vec::new();
+        let mut chips: Vec<PaintedChip> = Vec::new();
+        let mut clickables: Vec<(Range<usize>, ClickTarget)> = Vec::new();
+
+        for span in spans {
+            match &span.kind {
+                SpanKind::Text => {
+                    if span.text.is_empty() {
+                        continue;
+                    }
+                    let start = full.len();
+                    full.push_str(&span.text);
+                    let end = full.len();
+                    let mut hs = HighlightStyle::default();
+                    let mut has_style = false;
+                    if span.bold || base_bold {
+                        hs.font_weight = Some(FontWeight::SEMIBOLD);
+                        has_style = true;
+                    }
+                    if span.italic {
+                        hs.font_style = Some(FontStyle::Italic);
+                        has_style = true;
+                    }
+                    if span.strike {
+                        hs.strikethrough = Some(StrikethroughStyle {
+                            thickness: px(1.0),
+                            color: None,
+                        });
+                        has_style = true;
+                    }
+                    if let Some(href) = &span.link {
+                        hs.color = Some(t.accent.into());
+                        hs.underline = Some(UnderlineStyle {
+                            thickness: px(1.0),
+                            color: Some(t.accent.into()),
+                            wavy: false,
+                        });
+                        has_style = true;
+                        clickables.push((start..end, ClickTarget::WebLink(href.clone())));
+                    }
+                    if has_style {
+                        highlights.push((start..end, hs));
+                    }
+                }
+                SpanKind::Code => {
+                    if span.text.is_empty() {
+                        continue;
+                    }
+                    let start = full.len();
+                    full.push('\u{00A0}');
+                    full.push('\u{2060}');
+                    let inner_start = full.len();
+                    full.push_str(&span.text);
+                    full.push('\u{2060}');
+                    full.push('\u{00A0}');
+                    let end = full.len();
+                    let mut hs = HighlightStyle {
+                        color: Some(t.code_foreground.into()),
+                        ..HighlightStyle::default()
+                    };
+                    if span.bold || base_bold {
+                        hs.font_weight = Some(FontWeight::SEMIBOLD);
+                    }
+                    if span.strike {
+                        hs.strikethrough = Some(StrikethroughStyle {
+                            thickness: px(1.0),
+                            color: None,
+                        });
+                    }
+                    if let Some(href) = &span.link {
+                        hs.color = Some(t.accent.into());
+                        hs.underline = Some(UnderlineStyle {
+                            thickness: px(1.0),
+                            color: Some(t.accent.into()),
+                            wavy: false,
+                        });
+                        clickables.push((start..end, ClickTarget::WebLink(href.clone())));
+                    }
+                    highlights.push((start..end, hs));
+                    chips.push(PaintedChip {
+                        range: start..end,
+                        inner_start,
+                        bg: t.code_background.into(),
+                        border: None,
+                        radius: t.radius(8.0),
+                        v_inset: 1.0,
+                    });
+                }
+                SpanKind::File(file) => {
+                    let chip_start = full.len();
+                    let tag = file.short_ext_badge();
+                    let tag_color = match file.kind {
+                        RefKind::Image => rgb(0xDB4778),
+                        RefKind::Folder => rgb(0xC77D19),
+                        RefKind::File => {
+                            if matches!(file.ext.as_str(), "ts" | "tsx" | "js" | "jsx") {
+                                rgb(0x288DCC)
+                            } else {
+                                t.accent
+                            }
+                        }
+                    };
+                    // Mini monospace badge matching `.message-file b`
+                    let badge_start = full.len();
+                    full.push('\u{00A0}');
+                    full.push('\u{2060}');
+                    let badge_inner_start = full.len();
+                    full.push_str(&tag);
+                    full.push('\u{2060}');
+                    full.push('\u{00A0}');
+                    let badge_end = full.len();
+                    font_overrides.push((badge_start..badge_end, SharedString::from(FONT_MONO)));
+                    highlights.push((
+                        badge_start..badge_end,
+                        HighlightStyle {
+                            color: Some(tag_color.into()),
+                            font_weight: Some(FontWeight::BOLD),
+                            ..HighlightStyle::default()
+                        },
+                    ));
+                    chips.push(PaintedChip {
+                        range: badge_start..badge_end,
+                        inner_start: badge_inner_start,
+                        bg: rgba_alpha(tag_color, 0.13),
+                        border: None,
+                        radius: 4.0,
+                        v_inset: 2.0,
+                    });
+
+                    // Small visual gap + filename + line badge in accent color
+                    full.push('\u{2009}');
+                    let name_start = full.len();
+                    full.push_str(&span.text);
+                    let chip_end = full.len();
+                    highlights.push((
+                        name_start..chip_end,
+                        HighlightStyle {
+                            color: Some(t.accent.into()),
+                            font_weight: if span.bold || base_bold {
+                                Some(FontWeight::SEMIBOLD)
+                            } else {
+                                None
+                            },
+                            ..HighlightStyle::default()
+                        },
+                    ));
+                    clickables.push((
+                        chip_start..chip_end,
+                        ClickTarget::FileRef {
+                            file: (**file).clone(),
+                            event_id: event_id.clone(),
+                        },
+                    ));
+                }
+                SpanKind::Thread => {
+                    let start = full.len();
+                    full.push('\u{00A0}');
+                    full.push('\u{2060}');
+                    let inner_start = full.len();
+                    full.push_str(&span.text);
+                    full.push('\u{2060}');
+                    full.push('\u{00A0}');
+                    let end = full.len();
+                    highlights.push((
+                        start..end,
+                        HighlightStyle {
+                            color: Some(t.accent_surface_foreground.into()),
+                            font_weight: Some(FontWeight::MEDIUM),
+                            ..HighlightStyle::default()
+                        },
+                    ));
+                    chips.push(PaintedChip {
+                        range: start..end,
+                        inner_start,
+                        bg: t.accent_surface.into(),
+                        border: Some(rgba_alpha(t.accent, 0.24)),
+                        radius: 11.0,
+                        v_inset: 1.5,
+                    });
+                    clickables.push((start..end, ClickTarget::ThreadRef(span.text.clone())));
+                }
+                SpanKind::Task(done) => {
+                    let start = full.len();
+                    full.push_str(if *done { "☑ " } else { "☐ " });
+                    let end = full.len();
+                    highlights.push((
+                        start..end,
+                        HighlightStyle {
+                            color: Some(if *done {
+                                t.accent.into()
+                            } else {
+                                t.text_muted.into()
+                            }),
+                            ..HighlightStyle::default()
+                        },
+                    ));
+                }
+            }
+        }
+
+        if full.is_empty() {
+            full.push(' ');
+        }
+
+        let raw_text = SharedString::from(full);
+        let mut styled = StyledText::new(raw_text.clone()).with_highlights(highlights);
+        if !font_overrides.is_empty() {
+            styled = styled.with_font_family_overrides(font_overrides);
+        }
+
+        Self {
+            id: ElementId::Name(SharedString::from(id_str.clone())),
+            id_str,
+            styled,
+            raw_text,
+            chips,
+            clickables,
+            on_click: Some(on_click),
+            selection,
+            selection_bg: rgba_alpha(t.accent, if t.dark { 0.35 } else { 0.22 }),
+        }
+    }
+
+    fn plain_selectable(
+        id_str: String,
+        text: String,
+        t: &ThemeTokens,
+        selection: Rc<RefCell<TextSelectionState>>,
+    ) -> Self {
+        let raw_text = SharedString::from(if text.is_empty() {
+            " ".to_string()
+        } else {
+            text
+        });
+        Self {
+            id: ElementId::Name(SharedString::from(id_str.clone())),
+            id_str,
+            styled: StyledText::new(raw_text.clone()),
+            raw_text,
+            chips: Vec::new(),
+            clickables: Vec::new(),
+            on_click: None,
+            selection,
+            selection_bg: rgba_alpha(t.accent, if t.dark { 0.35 } else { 0.22 }),
+        }
+    }
+}
+
+fn byte_index_from_result(res: Result<usize, usize>, len: usize) -> usize {
+    match res {
+        Ok(i) | Err(i) => i.min(len),
+    }
+}
+
+fn word_bounds_at(text: &str, byte_idx: usize) -> Range<usize> {
+    let idx = byte_idx.min(text.len());
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    let mut start = idx;
+    for (i, c) in text[..idx].char_indices().rev() {
+        if !is_word(c) {
+            break;
+        }
+        start = i;
+    }
+    let mut end = idx;
+    for (i, c) in text[idx..].char_indices() {
+        if !is_word(c) {
+            break;
+        }
+        end = idx + i + c.len_utf8();
+    }
+    if start == end && idx < text.len() {
+        if let Some(c) = text[idx..].chars().next() {
+            end = idx + c.len_utf8();
+        }
+    }
+    start..end
+}
+
+fn paint_range_rects(
+    layout: &gpui::TextLayout,
+    range: &Range<usize>,
+    inner_start: Option<usize>,
+    bg: Hsla,
+    border: Option<Hsla>,
+    radius: f32,
+    v_inset: f32,
+    window: &mut Window,
+) {
+    if range.start >= range.end {
+        return;
+    }
+    let Some(mut p_start) = layout.position_for_index(range.start) else {
+        return;
+    };
+    let Some(p_end) = layout.position_for_index(range.end) else {
+        return;
+    };
+    let lh = layout.line_height();
+    let bounds = layout.bounds();
+    if let Some(in_idx) = inner_start {
+        if let Some(p_inner) = layout.position_for_index(in_idx) {
+            if p_inner.y > p_start.y + lh * 0.5 {
+                p_start = point(bounds.left(), p_inner.y);
+            }
+        }
+    }
+    let paint_seg = |x0: Pixels, y0: Pixels, x1: Pixels, window: &mut Window| {
+        if x1 <= x0 + px(1.0) {
+            return;
+        }
+        let rect = Bounds::from_corners(
+            point(x0, y0 + px(v_inset)),
+            point(x1, (y0 + lh - px(v_inset)).max(y0 + px(v_inset + 2.0))),
+        );
+        let max_r = (rect.size.height * 0.5).min(rect.size.width * 0.5);
+        let r = px(radius).min(max_r);
+        let mut q = fill(rect, bg).corner_radii(r);
+        if let Some(bc) = border {
+            q = q.border_widths(px(1.0)).border_color(bc);
+        }
+        window.paint_quad(q);
+    };
+
+    if (p_end.y - p_start.y).abs() < lh * 0.5 {
+        paint_seg(p_start.x, p_start.y, p_end.x, window);
+    } else {
+        paint_seg(p_start.x, p_start.y, bounds.right(), window);
+        let mut y = p_start.y + lh;
+        while y + lh * 0.5 < p_end.y {
+            paint_seg(bounds.left(), y, bounds.right(), window);
+            y += lh;
+        }
+        paint_seg(bounds.left(), p_end.y, p_end.x, window);
+    }
+}
+
+impl Element for RichParagraph {
+    type RequestLayoutState = ();
+    type PrepaintState = Hitbox;
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        self.styled.request_layout(None, inspector_id, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        state: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.styled
+            .prepaint(None, inspector_id, bounds, state, window, cx);
+        window.insert_hitbox(bounds, HitboxBehavior::Normal)
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        hitbox: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let layout = self.styled.layout().clone();
+
+        // Cursor style: PointingHand over clickable ranges, IBeam over regular text
+        let mouse_pos = window.mouse_position();
+        if hitbox.is_hovered(window) {
+            let over_link = layout
+                .index_for_position(mouse_pos)
+                .ok()
+                .is_some_and(|ix| self.clickables.iter().any(|(r, _)| r.contains(&ix)));
+            window.set_cursor_style(
+                if over_link {
+                    CursorStyle::PointingHand
+                } else {
+                    CursorStyle::IBeam
+                },
+                hitbox,
+            );
+        }
+
+        // 1. Paint chip backgrounds
+        for chip in &self.chips {
+            paint_range_rects(
+                &layout,
+                &chip.range,
+                Some(chip.inner_start),
+                chip.bg,
+                chip.border,
+                chip.radius,
+                chip.v_inset,
+                window,
+            );
+        }
+
+        // 2. Paint active text selection highlight
+        if let Some(sel_range) = self.selection.borrow().range_for(&self.id_str) {
+            paint_range_rects(
+                &layout,
+                &sel_range,
+                None,
+                self.selection_bg,
+                None,
+                3.0,
+                0.0,
+                window,
+            );
+        }
+
+        // 3. Paint shaped glyphs & decorations
+        let _ = layout.paint_foreground(window, cx);
+
+        // 4. Register mouse handlers for selection & clickable chips/links
+        let current_view = window.current_view();
+        let text_str = self.raw_text.clone();
+        let id_str = self.id_str.clone();
+        let clickables = std::mem::take(&mut self.clickables);
+        let on_click = self.on_click.take();
+
+        {
+            let hitbox = hitbox.clone();
+            let layout = layout.clone();
+            let selection = self.selection.clone();
+            let id_str = id_str.clone();
+            let text_str = text_str.clone();
+            window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble || ev.button != MouseButton::Left {
+                    return;
+                }
+                if !hitbox.is_hovered(window) {
+                    return;
+                }
+                let ix = byte_index_from_result(layout.index_for_position(ev.position), text_str.len());
+                let mut sel = selection.borrow_mut();
+                if ev.click_count >= 2 {
+                    let word = word_bounds_at(&text_str, ix);
+                    sel.active_id = Some(id_str.clone());
+                    sel.anchor = word.start;
+                    sel.focus = word.end;
+                    sel.dragging = false;
+                    sel.down_pos = Some(ev.position);
+                    sel.selected_text = text_str[word].replace(['\u{00A0}', '\u{2009}', '\u{2060}'], "");
+                } else {
+                    sel.active_id = Some(id_str.clone());
+                    sel.anchor = ix;
+                    sel.focus = ix;
+                    sel.dragging = true;
+                    sel.down_pos = Some(ev.position);
+                    sel.selected_text.clear();
+                }
+                cx.notify(current_view);
+            });
+        }
+
+        {
+            let layout = layout.clone();
+            let selection = self.selection.clone();
+            let id_str = id_str.clone();
+            let text_str = text_str.clone();
+            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _window, cx| {
+                if phase != DispatchPhase::Bubble {
+                    return;
+                }
+                let mut sel = selection.borrow_mut();
+                if !sel.dragging || sel.active_id.as_deref() != Some(&id_str) {
+                    return;
+                }
+                let ix = byte_index_from_result(layout.index_for_position(ev.position), text_str.len());
+                if sel.focus != ix {
+                    sel.focus = ix;
+                    let a = sel.anchor.min(sel.focus);
+                    let b = sel.anchor.max(sel.focus);
+                    sel.selected_text = text_str[a..b].replace(['\u{00A0}', '\u{2009}', '\u{2060}'], "");
+                    cx.notify(current_view);
+                }
+            });
+        }
+
+        {
+            let hitbox = hitbox.clone();
+            let layout = layout.clone();
+            let selection = self.selection.clone();
+            let id_str = id_str.clone();
+            let text_str = text_str.clone();
+            window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble || ev.button != MouseButton::Left {
+                    return;
+                }
+                let mut sel = selection.borrow_mut();
+                if sel.active_id.as_deref() != Some(&id_str) {
+                    return;
+                }
+                let was_dragging = sel.dragging;
+                let down_pos = sel.down_pos.take();
+                sel.dragging = false;
+                if was_dragging {
+                    let ix = byte_index_from_result(layout.index_for_position(ev.position), text_str.len());
+                    sel.focus = ix;
+                    let a = sel.anchor.min(sel.focus);
+                    let b = sel.anchor.max(sel.focus);
+                    let small_move = down_pos.is_some_and(|p| {
+                        (f32::from(p.x) - f32::from(ev.position.x)).hypot(f32::from(p.y) - f32::from(ev.position.y)) < 4.0
+                    });
+                    if small_move || a == b {
+                        sel.selected_text.clear();
+                        let anchor_ix = sel.anchor;
+                        drop(sel);
+                        if hitbox.is_hovered(window) {
+                            if let Some(cb) = &on_click {
+                                if let Some((_, target)) = clickables
+                                    .iter()
+                                    .find(|(r, _)| r.contains(&anchor_ix) || r.contains(&ix))
+                                {
+                                    cb(target, window, cx);
+                                }
+                            }
+                        }
+                        cx.notify(current_view);
+                        return;
+                    } else {
+                        sel.selected_text = text_str[a..b].replace(['\u{00A0}', '\u{2009}', '\u{2060}'], "");
+                        cx.notify(current_view);
+                    }
+                }
+            });
+        }
+    }
+}
+
+fn make_rich_click_cb(cx: &mut Context<TavcodeApp>) -> ClickCallback {
+    let entity = cx.entity().clone();
+    Rc::new(move |target: &ClickTarget, _window: &mut Window, app: &mut App| {
+        let target = target.clone();
+        entity.update(app, |this, cx| match target {
+            ClickTarget::WebLink(url) => {
+                if let Err(e) = open_web_url(&url) {
+                    this.toast(e.to_string(), true);
+                    cx.notify();
+                }
+            }
+            ClickTarget::FileRef { file, event_id } => {
+                this.open_quick_look(file, event_id, cx);
+            }
+            ClickTarget::ThreadRef(tid) => {
+                if this.threads.iter().any(|x| x.id == tid) {
+                    this.select_thread(tid, cx);
+                } else {
+                    cx.write_to_clipboard(ClipboardItem::new_string(tid.clone()));
+                    this.toast(format!("已複製對話 ID：{tid}"), false);
+                    cx.notify();
+                }
+            }
+        });
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Top-level Timeline Renderer (Main Pane & Subagent Compact Mode)
+// ---------------------------------------------------------------------------
 
 pub(super) fn render_thread_timeline(
-    app: &TavcodeApp,
+    app: &mut TavcodeApp,
     thread: &Thread,
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> impl IntoElement {
+    render_timeline_inner(app, thread, false, t, cx)
+}
+
+pub(crate) fn render_compact_timeline(
+    app: &mut TavcodeApp,
+    thread: &Thread,
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+) -> impl IntoElement {
+    render_timeline_inner(app, thread, true, t, cx)
+}
+
+fn render_timeline_inner(
+    app: &mut TavcodeApp,
+    thread: &Thread,
+    compact: bool,
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+) -> impl IntoElement {
+    let tid = thread.id.clone();
+    let scroll_handle = app.timeline_state.scroll_for(&tid, compact);
+    let follow = app.timeline_state.is_following(&tid);
+
+    // Pin to bottom when following
+    if follow {
+        scroll_handle.scroll_to_bottom();
+    }
+
+    let events = app
+        .events_by_thread
+        .get(&tid)
+        .cloned()
+        .unwrap_or_default();
     let blocks = app
         .blocks_cache
-        .get(&thread.id)
+        .get(&tid)
         .cloned()
         .unwrap_or_default();
 
+    let is_running = matches!(
+        thread.status,
+        ThreadStatus::Running | ThreadStatus::WaitingSubagent | ThreadStatus::NeedsApproval
+    );
+
+    // Maps for resolved secret requests & latest subagent outcomes
+    let mut secret_status: HashMap<String, String> = HashMap::new();
+    let mut latest_subagent_outcome: HashMap<String, ThreadEvent> = HashMap::new();
+    for e in &events {
+        if e.kind == "secret_resolved" {
+            if let Some(rid) = e.payload.get("requestId").and_then(|v| v.as_str()) {
+                let st = e
+                    .payload
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("submitted");
+                secret_status.insert(rid.to_string(), st.to_string());
+            }
+        } else if e.kind == "subagent_completed" {
+            if let Some(cid) = e.payload.get("childThreadId").and_then(|v| v.as_str()) {
+                latest_subagent_outcome.insert(cid.to_string(), e.clone());
+            }
+        }
+    }
+
+    // Pending forms (unresolved form_request events)
+    let mut pending_form_order: Vec<String> = Vec::new();
+    let mut pending_form_map: HashMap<String, ThreadEvent> = HashMap::new();
+    for e in &events {
+        if e.kind == "form_request" {
+            if let Some(rid) = e.payload.get("requestId").and_then(|v| v.as_str()) {
+                if !pending_form_map.contains_key(rid) {
+                    pending_form_order.push(rid.to_string());
+                }
+                pending_form_map.insert(rid.to_string(), e.clone());
+            }
+        } else if e.kind == "form_resolved" {
+            if let Some(rid) = e.payload.get("requestId").and_then(|v| v.as_str()) {
+                pending_form_map.remove(rid);
+            }
+        }
+    }
+    let pending_forms: Vec<ThreadEvent> = pending_form_order
+        .into_iter()
+        .filter_map(|id| pending_form_map.remove(&id))
+        .collect();
+
+    // Per-turn image galleries
+    let galleries = turn_images(&events);
+    // Ensure any needed remote/local file gallery images are fetched asynchronously
+    for imgs in galleries.values() {
+        for gi in imgs {
+            if gi.data_url.is_none() {
+                app.ensure_gallery_image_loaded(
+                    &thread.id,
+                    &thread.environment_id,
+                    gi.event_id.as_deref(),
+                    &gi.path,
+                );
+            }
+        }
+    }
+
+    let newest = if is_running {
+        events.iter().rev().find(|e| {
+            !(e.kind == "user_message"
+                && e.payload
+                    .get("pending")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false))
+        })
+    } else {
+        None
+    };
+    let live_id = newest
+        .filter(|e| e.kind == "assistant_delta" || e.kind == "thinking_delta")
+        .map(|e| e.id.clone());
+
+    // Build flat list of direct scroll items (so ScrollHandle::scroll_to_top_of_item works for TurnsScrubber!)
+    let mut rows: Vec<AnyElement> = Vec::with_capacity(blocks.len() + 4);
+    let mut turn_stops: Vec<(usize, String, String)> = Vec::new(); // (row_ix, event_id, preview_text)
+
+    let wrap_row = |content: AnyElement, compact_mode: bool| -> AnyElement {
+        div()
+            .w_full()
+            .px(px(if compact_mode { 13.0 } else { 27.0 }))
+            .child(
+                div()
+                    .w_full()
+                    .when(!compact_mode, |s| s.max_w(px(720.0)).mx_auto())
+                    .px(px(4.0))
+                    .child(content),
+            )
+            .into_any_element()
+    };
+
+    // Top stream padding (16px)
+    rows.push(div().h(px(16.0)).w_full().flex_none().into_any_element());
+
+    let click_cb = make_rich_click_cb(cx);
+    let selection = app.timeline_state.selection.clone();
+
+    for (bi, block) in blocks.iter().enumerate() {
+        match block {
+            TimelineBlock::Event { event, is_final } => {
+                if let Some(imgs) = galleries.get(&event.id) {
+                    let g = render_turn_gallery(app, imgs, bi, t, cx);
+                    rows.push(wrap_row(g, compact));
+                }
+                if event.kind == "user_message"
+                    && event.payload.get("source").and_then(|v| v.as_str()) != Some("subagent")
+                {
+                    turn_stops.push((rows.len(), event.id.clone(), clean_single_line(&event_text(event))));
+                }
+                let el = render_event_block(
+                    app,
+                    event,
+                    *is_final,
+                    false,
+                    live_id.as_deref() == Some(event.id.as_str()),
+                    bi,
+                    &secret_status,
+                    &latest_subagent_outcome,
+                    &selection,
+                    &click_cb,
+                    t,
+                    cx,
+                );
+                if let Some(el) = el {
+                    rows.push(wrap_row(el, compact));
+                }
+            }
+            TimelineBlock::Work {
+                id,
+                items,
+                active,
+                timing,
+            } => {
+                let el = render_work_block(
+                    app,
+                    id,
+                    items,
+                    *active,
+                    *timing,
+                    bi,
+                    live_id.as_deref(),
+                    &secret_status,
+                    &latest_subagent_outcome,
+                    &selection,
+                    &click_cb,
+                    t,
+                    cx,
+                );
+                rows.push(wrap_row(el, compact));
+            }
+        }
+    }
+
+    if let Some(imgs) = galleries.get("") {
+        let g = render_turn_gallery(app, imgs, 9999, t, cx);
+        rows.push(wrap_row(g, compact));
+    }
+
+    // Waiting dot when running and last event is user_message
+    if thread.status == ThreadStatus::Running
+        && newest.is_some_and(|e| e.kind == "user_message")
+    {
+        rows.push(wrap_row(
+            div()
+                .py(px(8.0))
+                .child(
+                    div()
+                        .w(px(10.0))
+                        .h(px(10.0))
+                        .rounded(px(999.0))
+                        .bg(t.accent),
+                )
+                .into_any_element(),
+            compact,
+        ));
+    }
+
+    // Active background task strip (matching ChatPane.tsx BackgroundTaskStrip)
+    if let Some(strip) = render_background_task_strip(app, thread, &events, t, cx) {
+        rows.push(wrap_row(strip, compact));
+    }
+
+    // Pending interactive forms (rendered at bottom of conversation stream right above composer)
+    if !pending_forms.is_empty() {
+        let forms_el = render_pending_forms(app, thread, &pending_forms, t, cx);
+        rows.push(wrap_row(forms_el, compact));
+    }
+
+    // Bottom stream padding (36px)
+    rows.push(div().h(px(36.0)).w_full().flex_none().into_any_element());
+
+    // Determine whether user is scrolled away from bottom (to show floating Jump-to-Latest button)
+    let max_y = f32::from(scroll_handle.max_offset().y);
+    let cur_y = -f32::from(scroll_handle.offset().y);
+    let show_jump = !follow && max_y > 24.0 && (max_y - cur_y) > 24.0;
+
+    // Active turn index for TurnsScrubber: pinned to bottom -> last turn; else viewport 55% marker
+    let active_turn_idx = if follow || turn_stops.is_empty() {
+        turn_stops.len().saturating_sub(1)
+    } else {
+        let vp = scroll_handle.bounds();
+        let scroll_off_y = scroll_handle.offset().y;
+        let marker = vp.top() + vp.size.height * 0.55;
+        turn_stops
+            .iter()
+            .rposition(|(row_ix, _, _)| {
+                scroll_handle
+                    .bounds_for_item(*row_ix)
+                    .is_some_and(|b| b.top() + scroll_off_y < marker)
+            })
+            .unwrap_or(0)
+    };
+
+    let tid_wheel = tid.clone();
+    let sh_wheel = scroll_handle.clone();
+    let tid_jump = tid.clone();
+    let sh_jump = scroll_handle.clone();
+    let scroll_id = if compact {
+        SharedString::from(format!("sub-scroll-{}", thread.id))
+    } else {
+        SharedString::from("chat-scroll-area")
+    };
+
     div()
-        .id("chat-scroll-area")
         .flex_1()
         .min_h_0()
         .w_full()
-        .overflow_y_scroll()
-        .px(px(28.0))
-        .py(px(16.0))
+        .relative()
+        .flex()
+        .flex_col()
         .child(
             div()
+                .id(scroll_id)
+                .track_scroll(&scroll_handle)
+                .flex_1()
+                .min_h_0()
                 .w_full()
-                .max_w(px(720.0))
-                .mx_auto()
+                .overflow_y_scroll()
                 .flex()
                 .flex_col()
-                .gap(px(14.0))
-                .pb(px(24.0))
-                .children(blocks.iter().enumerate().map(|(bi, block)| {
-                    render_timeline_block(app, block, bi, t, cx)
+                .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                    let dy = f32::from(ev.delta.pixel_delta(px(20.0)).y);
+                    if dy > 0.5 {
+                        // Scrolling UP detaches follow-bottom
+                        this.timeline_state.set_following(&tid_wheel, false);
+                        cx.notify();
+                    } else if dy < -0.5 {
+                        let max_off = f32::from(sh_wheel.max_offset().y);
+                        let cur_off = -f32::from(sh_wheel.offset().y);
+                        if max_off <= 2.0 || (max_off - cur_off) <= 24.0 {
+                            this.timeline_state.set_following(&tid_wheel, true);
+                            cx.notify();
+                        }
+                    }
+                }))
+                .children(rows),
+        )
+        // Floating Jump-to-Latest circular button (.jump-latest)
+        .when(show_jump, |el| {
+            el.child(
+                div()
+                    .id(SharedString::from(format!("jump-latest-{tid_jump}")))
+                    .absolute()
+                    .bottom(px(16.0))
+                    .left(relative(0.5))
+                    .ml(px(-19.0))
+                    .w(px(38.0))
+                    .h(px(38.0))
+                    .rounded(px(999.0))
+                    .bg(t.surface_overlay)
+                    .border_1()
+                    .border_color(t.border)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.accent_surface))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.timeline_state.set_following(&tid_jump, true);
+                        sh_jump.scroll_to_bottom();
+                        cx.notify();
+                    }))
+                    .child(svg().path("icons/arrow-down.svg").size(px(17.0)).text_color(t.text)),
+            )
+        })
+        // Right-edge TurnsScrubber (.turns) when !compact && turns.len() > 1
+        .when(!compact && turn_stops.len() > 1, |el| {
+            el.child(render_turns_scrubber(
+                app,
+                &tid,
+                &turn_stops,
+                active_turn_idx,
+                &scroll_handle,
+                t,
+                cx,
+            ))
+        })
+}
+
+fn render_turns_scrubber(
+    app: &TavcodeApp,
+    thread_id: &str,
+    turns: &[(usize, String, String)],
+    active_idx: usize,
+    scroll_handle: &ScrollHandle,
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+) -> impl IntoElement {
+    let hovered_idx = app
+        .timeline_state
+        .scrubber_hover
+        .as_ref()
+        .filter(|(tid, _)| tid == thread_id)
+        .map(|(_, idx)| *idx);
+    let show_idx = hovered_idx.unwrap_or(active_idx);
+
+    div()
+        .absolute()
+        .right(px(8.0))
+        .top(relative(0.5))
+        .mt(px(-((turns.len().min(16) as f32) * 5.0)))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        // Floating preview pill on hover
+        .when_some(hovered_idx.and_then(|i| turns.get(i).map(|t| (i, t))), |el, (i, (_, _, text))| {
+            el.child(
+                div()
+                    .max_w(px(260.0))
+                    .px(px(12.0))
+                    .py(px(7.0))
+                    .rounded(px(999.0))
+                    .bg(t.surface_overlay)
+                    .border_1()
+                    .border_color(t.border)
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .text_size(px(12.5))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.accent)
+                            .flex_none()
+                            .child(SharedString::from(format!("#{}", i + 1))),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(t.text)
+                            .child(SharedString::from(if text.is_empty() {
+                                "（附件）".to_string()
+                            } else {
+                                text.clone()
+                            })),
+                    ),
+            )
+        })
+        // Tick column
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_end()
+                .py(px(4.0))
+                .children(turns.iter().enumerate().map(|(i, (row_ix, _, _))| {
+                    let is_active = i == show_idx;
+                    let target_row = *row_ix;
+                    let sh = scroll_handle.clone();
+                    let tid = thread_id.to_string();
+                    let tid_hover = thread_id.to_string();
+                    div()
+                        .id(SharedString::from(format!("turn-tick-{i}")))
+                        .w(px(32.0))
+                        .h(px(10.0))
+                        .pr(px(4.0))
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .cursor_pointer()
+                        .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
+                            if *hovering {
+                                this.timeline_state.scrubber_hover = Some((tid_hover.clone(), i));
+                            } else if this
+                                .timeline_state
+                                .scrubber_hover
+                                .as_ref()
+                                .is_some_and(|(t, idx)| t == &tid_hover && *idx == i)
+                            {
+                                this.timeline_state.scrubber_hover = None;
+                            }
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.timeline_state.set_following(&tid, false);
+                            sh.scroll_to_top_of_item(target_row);
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .h(px(2.5))
+                                .w(px(if is_active { 16.0 } else { 8.0 }))
+                                .rounded(px(999.0))
+                                .bg(if is_active {
+                                    t.accent.into()
+                                } else {
+                                    rgba_alpha(t.text_muted, 0.34)
+                                }),
+                        )
                 })),
         )
 }
 
-pub(super) fn render_timeline_block(
+// ---------------------------------------------------------------------------
+// Work Groups, Work Batches, Work Steps, Subagent Rows
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+fn render_work_block(
     app: &TavcodeApp,
-    block: &TimelineBlock,
+    id: &str,
+    items: &[WorkItem],
+    active: bool,
+    timing: bool,
     idx: usize,
+    live_id: Option<&str>,
+    secret_status: &HashMap<String, String>,
+    latest_subagent_outcome: &HashMap<String, ThreadEvent>,
+    selection: &Rc<RefCell<TextSelectionState>>,
+    click_cb: &ClickCallback,
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> AnyElement {
-    match block {
-        TimelineBlock::Event { event, .. } => render_event_block(app, event, idx, t, cx),
-        TimelineBlock::Work { id, items, active } => {
-            let expanded = app.expanded_work_ids.contains(id);
-            let toggle_id = id.clone();
-            let subagent_cards: Vec<ThreadEvent> = items
-                .iter()
-                .filter_map(|item| match item {
-                    WorkItem::Event(ev) if ev.kind == "subagent_spawned" => Some(ev.clone()),
-                    _ => None,
-                })
-                .collect();
+    let render_items = |cx: &mut Context<TavcodeApp>| -> Vec<AnyElement> {
+        items
+            .iter()
+            .enumerate()
+            .filter_map(|(ii, item)| match item {
+                WorkItem::Batch(evs) => Some(render_work_batch(
+                    app,
+                    evs,
+                    idx * 100 + ii,
+                    live_id,
+                    selection,
+                    click_cb,
+                    t,
+                    cx,
+                )),
+                WorkItem::Event(ev) => {
+                    if !timing && ev.kind == "subagent_spawned" {
+                        let cid = ev
+                            .payload
+                            .get("childThreadId")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        if latest_subagent_outcome.contains_key(cid) {
+                            return None;
+                        }
+                    }
+                    render_event_block(
+                        app,
+                        ev,
+                        false,
+                        true,
+                        live_id == Some(ev.id.as_str()),
+                        idx * 100 + ii,
+                        secret_status,
+                        latest_subagent_outcome,
+                        selection,
+                        click_cb,
+                        t,
+                        cx,
+                    )
+                }
+            })
+            .collect()
+    };
 
+    if !timing {
+        return div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .children(render_items(cx))
+            .into_any_element();
+    }
+
+    let expanded = app
+        .timeline_state
+        .work_toggles
+        .get(id)
+        .copied()
+        .unwrap_or(active);
+    let toggle_id = id.to_string();
+
+    div()
+        .w_full()
+        .mt(px(8.0))
+        .mb(px(6.0))
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .id(SharedString::from(format!("work-toggle-{idx}")))
+                .w_full()
+                .pt(px(4.0))
+                .pb(px(5.0))
+                .px(px(2.0))
+                .border_b_1()
+                .border_color(rgba_alpha(t.border, 0.72))
+                .flex()
+                .items_center()
+                .gap(px(7.0))
+                .text_size(px(13.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(t.text)
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let cur = this
+                        .timeline_state
+                        .work_toggles
+                        .get(&toggle_id)
+                        .copied()
+                        .unwrap_or(active);
+                    this.timeline_state
+                        .work_toggles
+                        .insert(toggle_id.clone(), !cur);
+                    cx.notify();
+                }))
+                .when(active, |el| {
+                    el.child(
+                        div()
+                            .w(px(10.0))
+                            .h(px(10.0))
+                            .rounded(px(999.0))
+                            .bg(t.accent),
+                    )
+                })
+                .child(if active { "處理中" } else { "已處理" })
+                .child(
+                    svg()
+                        .path(if expanded {
+                            "icons/chevron-down.svg"
+                        } else {
+                            "icons/chevron-right.svg"
+                        })
+                        .size(px(14.0))
+                        .text_color(rgba_alpha(t.text, 0.7)),
+                ),
+        )
+        .when(expanded, |el| {
+            el.child(
+                div()
+                    .pt(px(4.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .children(render_items(cx)),
+            )
+        })
+        .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_work_batch(
+    app: &TavcodeApp,
+    events: &[ThreadEvent],
+    uid: usize,
+    live_id: Option<&str>,
+    selection: &Rc<RefCell<TextSelectionState>>,
+    click_cb: &ClickCallback,
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+) -> AnyElement {
+    let batch_id = events
+        .first()
+        .map(|e| e.id.clone())
+        .unwrap_or_else(|| format!("batch-{uid}"));
+    let open = app.timeline_state.expanded_batches.contains(&batch_id);
+    let summary = summarize_work_group(events);
+    let first_non_think = events.iter().find(|e| e.kind != "thinking_delta");
+    let icon_path = match first_non_think {
+        Some(ev) if ev.kind == "plan" => "icons/list-checks.svg",
+        Some(ev) => {
+            if extract_tool_meta(&ev.payload, false).category == ToolCategory::Command {
+                "icons/terminal.svg"
+            } else {
+                "icons/hammer.svg"
+            }
+        }
+        None => "icons/brain.svg",
+    };
+    let row_color = mix_rgba(t.text, t.text_muted, 0.80);
+    let toggle_id = batch_id.clone();
+
+    div()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .id(SharedString::from(format!("work-batch-{uid}")))
+                .w_full()
+                .min_h(px(28.0))
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded(px(t.radius(9.0)))
+                .flex()
+                .items_center()
+                .gap(px(9.0))
+                .text_size(px(13.0))
+                .text_color(row_color)
+                .cursor_pointer()
+                .hover(|s| s.bg(t.hover_overlay()).text_color(t.text))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.timeline_state.expanded_batches.remove(&toggle_id) {
+                        this.timeline_state
+                            .expanded_batches
+                            .insert(toggle_id.clone());
+                    }
+                    cx.notify();
+                }))
+                .child(
+                    svg()
+                        .path(icon_path)
+                        .size(px(14.0))
+                        .text_color(rgba_alpha(t.text_muted, 0.85)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(SharedString::from(summary)),
+                ),
+        )
+        .when(open, |el| {
+            el.child(
+                div()
+                    .pl(px(12.0))
+                    .flex()
+                    .flex_col()
+                    .children(events.iter().enumerate().filter_map(|(si, ev)| {
+                        render_work_step(
+                            app,
+                            ev,
+                            uid * 50 + si,
+                            live_id == Some(ev.id.as_str()),
+                            selection,
+                            click_cb,
+                            t,
+                            cx,
+                        )
+                    })),
+            )
+        })
+        .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_work_step(
+    app: &TavcodeApp,
+    ev: &ThreadEvent,
+    uid: usize,
+    _live: bool,
+    selection: &Rc<RefCell<TextSelectionState>>,
+    click_cb: &ClickCallback,
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+) -> Option<AnyElement> {
+    let row_color = mix_rgba(t.text, t.text_muted, 0.80);
+
+    if ev.kind == "form_request" {
+        return Some(
+            div()
+                .min_h(px(26.0))
+                .px(px(8.0))
+                .py(px(2.0))
+                .flex()
+                .items_center()
+                .gap(px(9.0))
+                .text_size(px(13.0))
+                .text_color(row_color)
+                .child(svg().path("icons/check.svg").size(px(14.0)).text_color(t.text_muted))
+                .child("已詢問問題")
+                .into_any_element(),
+        );
+    }
+
+    if ev.kind == "plan" {
+        let entries = ev
+            .payload
+            .get("entries")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        return Some(
+            div()
+                .my(px(2.0))
+                .px(px(12.0))
+                .py(px(6.0))
+                .rounded(px(t.radius(16.0)))
+                .bg(t.muted)
+                .flex()
+                .flex_col()
+                .children(entries.into_iter().filter_map(|item| {
+                    let content = item.get("content")?.as_str()?.to_string();
+                    let status = item.get("status").and_then(|v| v.as_str()).unwrap_or("pending");
+                    let in_prog = status == "in_progress";
+                    Some(
+                        div()
+                            .py(px(3.0))
+                            .flex()
+                            .items_start()
+                            .gap(px(10.0))
+                            .text_size(px(13.0))
+                            .text_color(if in_prog { t.text } else { t.text_muted })
+                            .when(in_prog, |s| s.font_weight(FontWeight::SEMIBOLD))
+                            .child(match status {
+                                "completed" => svg()
+                                    .path("icons/check.svg")
+                                    .size(px(15.0))
+                                    .mt(px(2.0))
+                                    .text_color(t.accent)
+                                    .into_any_element(),
+                                "in_progress" => svg()
+                                    .path("icons/circle-dot.svg")
+                                    .size(px(15.0))
+                                    .mt(px(2.0))
+                                    .text_color(t.accent)
+                                    .into_any_element(),
+                                _ => div()
+                                    .w(px(15.0))
+                                    .h(px(15.0))
+                                    .mt(px(2.0))
+                                    .rounded(px(999.0))
+                                    .border_1()
+                                    .border_color(rgba_alpha(t.text_muted, 0.6))
+                                    .flex_none()
+                                    .into_any_element(),
+                            })
+                            .child(div().flex_1().min_w_0().child(SharedString::from(content))),
+                    )
+                }))
+                .into_any_element(),
+        );
+    }
+
+    if ev.kind == "thinking_delta" {
+        let full = event_text(ev).trim().to_string();
+        if full.is_empty() {
+            return None;
+        }
+        let first_line = full
+            .lines()
+            .map(clean_single_line)
+            .find(|l| !l.is_empty())
+            .unwrap_or_else(|| "思考中".to_string());
+        let step_id = format!("step-{}", ev.id);
+        let open = app.timeline_state.expanded_steps.contains(&step_id);
+        let toggle_id = step_id.clone();
+
+        return Some(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(8.0))
-                // Collapsible "已處理 >" / "處理中..." header
                 .child(
                     div()
-                        .id(SharedString::from(format!("work-toggle-{idx}")))
+                        .id(SharedString::from(format!("work-step-{uid}")))
+                        .min_h(px(26.0))
+                        .px(px(8.0))
+                        .py(px(2.0))
+                        .rounded(px(t.radius(9.0)))
                         .flex()
                         .items_center()
-                        .gap(px(5.0))
+                        .gap(px(9.0))
                         .text_size(px(13.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(t.text_muted)
+                        .text_color(row_color)
                         .cursor_pointer()
+                        .hover(|s| s.bg(t.hover_overlay()).text_color(t.text))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if !this.expanded_work_ids.remove(&toggle_id) {
-                                this.expanded_work_ids.insert(toggle_id.clone());
+                            if !this.timeline_state.expanded_steps.remove(&toggle_id) {
+                                this.timeline_state
+                                    .expanded_steps
+                                    .insert(toggle_id.clone());
                             }
                             cx.notify();
                         }))
-                        .child(if *active { "處理中…" } else { "已處理" })
                         .child(
                             svg()
-                                .path(if expanded {
+                                .path("icons/brain.svg")
+                                .size(px(14.0))
+                                .text_color(rgba_alpha(t.text_muted, 0.85)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(SharedString::from(first_line)),
+                        )
+                        .child(
+                            svg()
+                                .path(if open {
                                     "icons/chevron-down.svg"
                                 } else {
                                     "icons/chevron-right.svg"
@@ -100,634 +1728,2135 @@ pub(super) fn render_timeline_block(
                                 .text_color(t.text_muted),
                         ),
                 )
-                // Always surface subagent cards prominently (matching desktop-workspace.png!)
-                .children(subagent_cards.into_iter().enumerate().map(|(si, ev)| {
-                    render_subagent_card(app, &ev, idx * 100 + si, t, cx)
-                }))
-                // Expanded work details (thinking / tool calls)
-                .when(expanded, |el| {
+                .when(open, |el| {
+                    let md_blocks = parse_markdown(&full);
                     el.child(
                         div()
-                            .pl(px(12.0))
-                            .border_l_2()
-                            .border_color(t.border)
+                            .ml(px(22.0))
+                            .my(px(2.0))
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .rounded(px(t.radius(14.0)))
+                            .bg(t.muted)
+                            .text_size(px(12.5))
+                            .text_color(row_color)
                             .flex()
                             .flex_col()
-                            .gap(px(6.0))
-                            .children(items.iter().flat_map(|item| match item {
-                                WorkItem::Event(ev) => vec![ev.clone()],
-                                WorkItem::Batch(evs) => evs.clone(),
-                            }).filter(|ev| ev.kind != "subagent_spawned").map(|ev| {
-                                let label = ev
-                                    .payload
-                                    .get("title")
-                                    .or_else(|| ev.payload.get("name"))
-                                    .and_then(|v| v.as_str())
-                                    .map(|s| s.to_string())
-                                    .unwrap_or_else(|| {
-                                        let txt = event_text(&ev);
-                                        if txt.is_empty() {
-                                            ev.kind.clone()
-                                        } else {
-                                            txt.chars().take(120).collect()
-                                        }
-                                    });
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(t.text_muted)
-                                    .child(SharedString::from(label))
+                            .gap(px(4.0))
+                            .children(md_blocks.into_iter().enumerate().map(|(bi, b)| {
+                                render_md_block(
+                                    app,
+                                    &b,
+                                    format!("thk-{uid}-{bi}"),
+                                    None,
+                                    0,
+                                    selection,
+                                    click_cb,
+                                    t,
+                                    cx,
+                                )
                             })),
                     )
                 })
-                .into_any_element()
-        }
+                .into_any_element(),
+        );
     }
+
+    let step_id = format!("step-{}", ev.id);
+    let open = app.timeline_state.expanded_steps.contains(&step_id);
+    let meta = extract_tool_meta(&ev.payload, open);
+
+    if !meta.paths.is_empty() {
+        return Some(
+            div()
+                .flex()
+                .flex_col()
+                .children(meta.paths.into_iter().map(|path| {
+                    div()
+                        .min_h(px(26.0))
+                        .px(px(8.0))
+                        .py(px(2.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(9.0))
+                        .text_size(px(13.0))
+                        .text_color(row_color)
+                        .child(
+                            svg()
+                                .path("icons/square-pen.svg")
+                                .size(px(14.0))
+                                .text_color(rgba_alpha(t.text_muted, 0.85)),
+                        )
+                        .child(div().flex_1().min_w_0().truncate().child(SharedString::from(path)))
+                        .when(meta.failed, |s| {
+                            s.child(
+                                svg()
+                                    .path("icons/circle-alert.svg")
+                                    .size(px(14.0))
+                                    .text_color(t.error),
+                            )
+                        })
+                }))
+                .into_any_element(),
+        );
+    }
+
+    let icon_path = match meta.category {
+        ToolCategory::Read => "icons/eye.svg",
+        ToolCategory::Edit => "icons/square-pen.svg",
+        ToolCategory::Command => "icons/terminal.svg",
+        ToolCategory::Search => "icons/search.svg",
+        ToolCategory::Other => "icons/wrench.svg",
+    };
+    let toggle_id = step_id.clone();
+    let has_details = meta.has_details;
+    let status_fallback = if ev.payload.get("status").and_then(|v| v.as_str()) == Some("completed") {
+        "（無輸出）".to_string()
+    } else {
+        ev.payload
+            .get("status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("執行中…")
+            .to_string()
+    };
+
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id(SharedString::from(format!("work-tool-{uid}")))
+                    .min_h(px(26.0))
+                    .px(px(8.0))
+                    .py(px(2.0))
+                    .rounded(px(t.radius(9.0)))
+                    .flex()
+                    .items_center()
+                    .gap(px(9.0))
+                    .text_size(px(13.0))
+                    .text_color(row_color)
+                    .when(has_details, |s| {
+                        s.cursor_pointer()
+                            .hover(|h| h.bg(t.hover_overlay()).text_color(t.text))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.timeline_state.expanded_steps.remove(&toggle_id) {
+                                    this.timeline_state
+                                        .expanded_steps
+                                        .insert(toggle_id.clone());
+                                }
+                                cx.notify();
+                            }))
+                    })
+                    .child(
+                        svg()
+                            .path(icon_path)
+                            .size(px(14.0))
+                            .text_color(rgba_alpha(t.text_muted, 0.85)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(SharedString::from(meta.label)),
+                    )
+                    .when(meta.failed, |s| {
+                        s.child(
+                            svg()
+                                .path("icons/circle-alert.svg")
+                                .size(px(14.0))
+                                .text_color(t.error),
+                        )
+                    })
+                    .when(has_details, |s| {
+                        s.child(
+                            svg()
+                                .path(if open {
+                                    "icons/chevron-down.svg"
+                                } else {
+                                    "icons/chevron-right.svg"
+                                })
+                                .size(px(13.0))
+                                .text_color(t.text_muted),
+                        )
+                    }),
+            )
+            .when(has_details && open, |el| {
+                let body_text = if !meta.output_text.is_empty() {
+                    meta.output_text
+                } else if !meta.input_text.is_empty() {
+                    meta.input_text
+                } else {
+                    status_fallback
+                };
+                el.child(
+                    div()
+                        .ml(px(8.0))
+                        .mt(px(2.0))
+                        .mb(px(5.0))
+                        .rounded(px(t.radius(14.0)))
+                        .border_1()
+                        .border_color(t.border)
+                        .bg(t.muted)
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .when(!meta.cmd.is_empty(), |c| {
+                            c.child(
+                                div()
+                                    .px(px(10.0))
+                                    .py(px(5.0))
+                                    .bg(mix_rgba(t.secondary, t.muted, 0.72))
+                                    .border_b_1()
+                                    .border_color(t.border)
+                                    .flex()
+                                    .items_start()
+                                    .gap(px(8.0))
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(12.0))
+                                    .child(div().text_color(t.text_muted).child("$"))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_color(t.text)
+                                            .child(SharedString::from(meta.cmd)),
+                                    ),
+                            )
+                        })
+                        .child(
+                            div()
+                                .px(px(10.0))
+                                .py(px(6.0))
+                                .font_family(FONT_MONO)
+                                .text_size(px(11.5))
+                                .line_height(px(16.5))
+                                .text_color(t.code_foreground)
+                                .child(RichParagraph::plain_selectable(
+                                    format!("tool-out-{uid}"),
+                                    body_text,
+                                    t,
+                                    selection.clone(),
+                                )),
+                        ),
+                )
+            })
+            .into_any_element(),
+    )
 }
 
-pub(super) fn render_subagent_card(
+pub(super) fn render_subagent_row(
     app: &TavcodeApp,
     ev: &ThreadEvent,
+    latest_outcome: Option<&ThreadEvent>,
+    in_work_group: bool,
     uid: usize,
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> AnyElement {
     let dark = app.dark_mode;
-    let child_id = ev
-        .payload
+    let p = &ev.payload;
+    let child_id = p
         .get("childThreadId")
-        .or_else(|| ev.payload.get("threadId"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-    let title = ev
-        .payload
-        .get("title")
-        .and_then(|v| v.as_str())
-        .unwrap_or("子代理任務")
-        .to_string();
-    let summary = ev
-        .payload
-        .get("summary")
-        .or_else(|| ev.payload.get("prompt"))
+        .or_else(|| p.get("threadId"))
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let driver = match ev.payload.get("driver").and_then(|v| v.as_str()) {
-        Some("claude") => DriverKind::Claude,
-        Some("antigravity") => DriverKind::Antigravity,
-        _ => DriverKind::Codex,
+    let child = app.threads.iter().find(|x| x.id == child_id);
+    let effective = if ev.kind == "subagent_spawned" {
+        latest_outcome.unwrap_or(ev)
+    } else {
+        ev
+    };
+    let ep = &effective.payload;
+
+    let is_spawn_live = ev.kind == "subagent_spawned" && latest_outcome.is_none();
+    let outcome = if ev.kind == "subagent_completed" {
+        p.get("outcome")
+            .and_then(|v| v.as_str())
+            .unwrap_or("completed")
+    } else if let Some(lo) = latest_outcome {
+        lo.payload
+            .get("outcome")
+            .and_then(|v| v.as_str())
+            .unwrap_or("completed")
+    } else if let Some(c) = child {
+        match c.status {
+            ThreadStatus::Error => "error",
+            ThreadStatus::Stopped => "stopped",
+            ThreadStatus::NeedsApproval => "needs_approval",
+            ThreadStatus::Running | ThreadStatus::WaitingSubagent => "running",
+            ThreadStatus::Idle => {
+                if is_spawn_live {
+                    "running"
+                } else {
+                    "completed"
+                }
+            }
+        }
+    } else if is_spawn_live {
+        "running"
+    } else {
+        "completed"
     };
 
+    let driver = child
+        .map(|c| c.provider_driver)
+        .or_else(|| {
+            ep.get("providerDriver")
+                .or_else(|| p.get("providerDriver"))
+                .or_else(|| p.get("driver"))
+                .and_then(|v| v.as_str())
+                .map(|s| match s {
+                    "claude" => DriverKind::Claude,
+                    "antigravity" => DriverKind::Antigravity,
+                    _ => DriverKind::Codex,
+                })
+        });
+    let title = child
+        .map(|c| c.title.clone())
+        .or_else(|| {
+            ep.get("title")
+                .or_else(|| p.get("title"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        })
+        .unwrap_or_else(|| "子代理".to_string());
+
+    let raw_summary = clean_single_line(
+        ep.get("summary")
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
+    );
+    let summary = match outcome {
+        "running" => "執行中…".to_string(),
+        "needs_approval" => {
+            if raw_summary.is_empty() {
+                "等待核准".to_string()
+            } else {
+                format!("等待核准 · {raw_summary}")
+            }
+        }
+        "error" => {
+            if raw_summary.is_empty() {
+                "執行失敗".to_string()
+            } else {
+                format!("執行失敗 · {raw_summary}")
+            }
+        }
+        "stopped" => {
+            if raw_summary.is_empty() {
+                "已異常停止".to_string()
+            } else {
+                format!("已異常停止 · {raw_summary}")
+            }
+        }
+        _ => {
+            if raw_summary.is_empty() {
+                "已完成".to_string()
+            } else {
+                raw_summary
+            }
+        }
+    };
+
+    let duration_ms = ep.get("durationMs").and_then(|v| v.as_u64());
+    let (summary_color, meta_color) = match outcome {
+        "error" => (t.error, t.error),
+        "needs_approval" | "stopped" => (t.warning, t.warning),
+        "running" => (t.text_muted, t.accent),
+        _ => (t.text_muted, t.text_muted),
+    };
+    let status_icon = match outcome {
+        "error" => "icons/circle-alert.svg",
+        "needs_approval" => "icons/shield-question.svg",
+        "stopped" => "icons/circle-stop.svg",
+        _ => "icons/circle-dot.svg",
+    };
+
+    let open_child_id = child_id.clone();
     div()
-        .id(SharedString::from(format!("sub-card-{uid}")))
+        .id(SharedString::from(format!("sub-row-{uid}")))
         .w_full()
-        .px(px(12.0))
-        .py(px(9.0))
-        .rounded(px(t.radius(16.0)))
-        .bg(t.muted)
+        .min_h(px(32.0))
+        .when(!in_work_group, |s| {
+            s.my(px(6.0))
+                .px(px(12.0))
+                .py(px(6.0))
+                .rounded(px(t.radius(16.0)))
+                .bg(t.muted)
+                .hover(|h| h.bg(t.secondary))
+        })
+        .when(in_work_group, |s| {
+            s.px(px(10.0))
+                .py(px(4.0))
+                .rounded(px(t.radius(12.0)))
+                .hover(|h| h.bg(t.hover_overlay()))
+        })
         .flex()
         .items_center()
-        .gap(px(9.0))
+        .gap(px(8.0))
+        .text_size(px(13.0))
         .cursor_pointer()
-        .hover(|s| s.bg(t.secondary))
         .on_click(cx.listener(move |this, _, _, cx| {
-            if let Some(cid) = &child_id {
-                this.select_thread(cid.clone(), cx);
+            if !open_child_id.is_empty() && this.threads.iter().any(|x| x.id == open_child_id) {
+                this.open_subagent_tab(open_child_id.clone(), cx);
             } else {
-                this.open_surface(SurfaceTab::Subagents, cx);
+                this.open_surface(crate::ui::SurfaceTab::Subagents, cx);
             }
         }))
-        .child(
+        .child(if let Some(d) = driver {
             svg()
-                .path(driver_icon_path(driver))
+                .path(driver_icon_path(d))
                 .size(px(15.0))
-                .text_color(driver_icon_color(driver, dark)),
-        )
-        .child(
-            div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(13.0))
-                .text_color(t.text)
-                .flex_none()
-                .child(SharedString::from(title)),
-        )
-        .when(!summary.is_empty(), |el| {
-            el.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(12.5))
-                    .text_color(t.text_muted)
-                    .child(SharedString::from(summary)),
-            )
+                .text_color(driver_icon_color(d, dark))
+        } else {
+            svg()
+                .path("icons/bot.svg")
+                .size(px(15.0))
+                .text_color(t.text_muted)
         })
         .child(
             div()
-                .w(px(14.0))
-                .h(px(14.0))
-                .rounded(px(999.0))
-                .border_1()
-                .border_color(t.text_muted)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.text)
+                .max_w(relative(0.4))
+                .truncate()
+                .flex_none()
+                .child(SharedString::from(title)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(12.5))
+                .text_color(summary_color)
+                .child(SharedString::from(summary)),
+        )
+        .child(
+            div()
+                .ml_auto()
+                .flex_none()
                 .flex()
                 .items_center()
-                .justify_center()
-                .flex_none()
-                .child(div().w(px(4.0)).h(px(4.0)).rounded(px(999.0)).bg(t.text_muted)),
+                .gap(px(6.0))
+                .text_size(px(12.0))
+                .text_color(meta_color)
+                .when_some(duration_ms, |el, ms| {
+                    el.child(SharedString::from(format_elapsed_ms(ms)))
+                })
+                .child(
+                    svg()
+                        .path(status_icon)
+                        .size(px(13.0))
+                        .text_color(meta_color),
+                ),
         )
         .into_any_element()
 }
 
-pub(super) fn render_event_block(
+// ---------------------------------------------------------------------------
+// Turn Image Gallery (4:3 image tiles matching conversationFiles.css)
+// ---------------------------------------------------------------------------
+
+fn render_turn_gallery(
+    app: &TavcodeApp,
+    images: &[TurnImage],
+    uid: usize,
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+) -> AnyElement {
+    let gallery_targets: Vec<PreviewTarget> = images
+        .iter()
+        .map(|im| PreviewTarget {
+            thread_id: im.thread_id.clone(),
+            event_id: im.event_id.clone(),
+            path: im.path.clone(),
+            name: im.name.clone(),
+            data_url: im.data_url.clone(),
+            line: None,
+            end_line: None,
+        })
+        .collect();
+
+    div()
+        .w_full()
+        .mt(px(12.0))
+        .mb(px(18.0))
+        .flex()
+        .flex_wrap()
+        .gap(px(10.0))
+        .children(images.iter().enumerate().map(|(i, im)| {
+            let decoded = if let Some(du) = &im.data_url {
+                decode_data_url_image(du).map(CachedGalleryImage::Ready)
+            } else {
+                let key = format!("{}:{}", im.thread_id, im.path);
+                app.timeline_state.gallery_images.get(&key).cloned()
+            };
+            let targets = gallery_targets.clone();
+            div()
+                .id(SharedString::from(format!("gal-{uid}-{i}")))
+                .w(px(148.0))
+                .rounded(px(t.radius(12.0)))
+                .bg(t.surface)
+                .border_1()
+                .border_color(t.border)
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .cursor_pointer()
+                .hover(|s| s.border_color(mix_rgba(t.accent, t.border, 0.45)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_preview_gallery(targets.clone(), i, cx);
+                }))
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(111.0)) // 4:3 aspect ratio
+                        .bg(t.muted)
+                        .overflow_hidden()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(match decoded {
+                            Some(CachedGalleryImage::Ready(arc_img)) => img(arc_img)
+                                .size_full()
+                                .object_fit(ObjectFit::Cover)
+                                .into_any_element(),
+                            Some(CachedGalleryImage::Failed(err)) => div()
+                                .px(px(8.0))
+                                .text_size(px(11.5))
+                                .text_color(t.text_muted)
+                                .child(SharedString::from(err))
+                                .into_any_element(),
+                            _ => div()
+                                .px(px(8.0))
+                                .text_size(px(11.5))
+                                .text_color(t.text_muted)
+                                .child("載入中…")
+                                .into_any_element(),
+                        }),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .text_size(px(11.5))
+                        .text_color(t.text_muted)
+                        .truncate()
+                        .child(SharedString::from(im.name.clone())),
+                )
+        }))
+        .into_any_element()
+}
+
+// ---------------------------------------------------------------------------
+// Individual Event Blocks (User Bubble, Assistant Markdown, Approvals, Alerts...)
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+fn render_event_block(
     app: &TavcodeApp,
     event: &ThreadEvent,
+    is_final: bool,
+    in_work_group: bool,
+    streaming: bool,
+    idx: usize,
+    secret_status: &HashMap<String, String>,
+    latest_subagent_outcome: &HashMap<String, ThreadEvent>,
+    selection: &Rc<RefCell<TextSelectionState>>,
+    click_cb: &ClickCallback,
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+) -> Option<AnyElement> {
+    match event.kind.as_str() {
+        "user_message" => {
+            if event.payload.get("source").and_then(|v| v.as_str()) == Some("subagent") {
+                return None;
+            }
+            Some(render_user_bubble(event, idx, selection, click_cb, t, cx))
+        }
+        "assistant_message" | "assistant_delta" => Some(render_assistant_message(
+            app,
+            event,
+            is_final,
+            streaming,
+            idx,
+            selection,
+            click_cb,
+            t,
+            cx,
+        )),
+        "approval_request" => Some(render_approval_card(event, idx, selection, t, cx)),
+        "secret_request" => {
+            let rid = event
+                .payload
+                .get("requestId")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&event.id);
+            let resolved = secret_status.get(rid).cloned().or_else(|| {
+                event
+                    .payload
+                    .get("interrupted")
+                    .and_then(|v| v.as_bool())
+                    .filter(|b| *b)
+                    .map(|_| "cancelled".to_string())
+            });
+            Some(render_secret_card(app, event, resolved.as_deref(), idx, t, cx))
+        }
+        "context_compacted" => {
+            let before = event
+                .payload
+                .get("beforeTokens")
+                .or_else(|| event.payload.get("before"))
+                .and_then(|v| v.as_u64());
+            let after = event
+                .payload
+                .get("afterTokens")
+                .or_else(|| event.payload.get("after"))
+                .and_then(|v| v.as_u64());
+            let label = match (before, after) {
+                (Some(b), Some(a)) => format!("已壓縮上下文 {b} → {a}"),
+                _ => "已壓縮上下文".to_string(),
+            };
+            Some(render_turn_notice("icons/minimize-2.svg", label, t))
+        }
+        "error" | "system_notice" => {
+            let text = event_text(event);
+            if event.kind == "system_notice" && event.payload.contains_key("resumeAt") {
+                return Some(render_turn_notice("icons/refresh-cw.svg", text, t));
+            }
+            let reason = event
+                .payload
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let turn_limit = matches!(reason, "max_tokens" | "max_turn_requests");
+            let refusal = reason == "refusal";
+            let rate_limit = matches!(reason, "rate_limit" | "limit_reached");
+            let limit = turn_limit || rate_limit;
+            if limit || refusal || event.kind == "error" {
+                let title = if turn_limit {
+                    "本回合已達上限"
+                } else if rate_limit {
+                    "已達使用上限"
+                } else if refusal {
+                    "模型拒絕回應"
+                } else {
+                    "執行失敗"
+                };
+                let detail = if turn_limit {
+                    if reason == "max_tokens" {
+                        "輸出長度已達上限".to_string()
+                    } else {
+                        "本回合請求次數已達上限".to_string()
+                    }
+                } else {
+                    text
+                };
+                return Some(render_turn_alert(app, &event.id, title, detail, limit, idx, t, cx));
+            }
+            let icon = if text.contains("已結案") {
+                "icons/archive.svg"
+            } else if text.contains("重新開啟") {
+                "icons/archive-restore.svg"
+            } else {
+                "icons/info.svg"
+            };
+            Some(render_turn_notice(icon, text, t))
+        }
+        "status_change" => {
+            if event.payload.get("status").and_then(|v| v.as_str()) == Some("stopped") {
+                let reason = event
+                    .payload
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("已停止")
+                    .to_string();
+                Some(render_turn_notice("icons/circle-stop.svg", reason, t))
+            } else {
+                None
+            }
+        }
+        "subagent_spawned" => {
+            let cid = event
+                .payload
+                .get("childThreadId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            Some(render_subagent_row(
+                app,
+                event,
+                latest_subagent_outcome.get(cid),
+                in_work_group,
+                idx,
+                t,
+                cx,
+            ))
+        }
+        "subagent_completed" => Some(render_subagent_row(
+            app,
+            event,
+            None,
+            in_work_group,
+            idx,
+            t,
+            cx,
+        )),
+        _ => None,
+    }
+}
+
+fn render_user_bubble(
+    event: &ThreadEvent,
+    idx: usize,
+    selection: &Rc<RefCell<TextSelectionState>>,
+    click_cb: &ClickCallback,
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+) -> AnyElement {
+    let text = event_text(event);
+    let is_pending = event
+        .payload
+        .get("pending")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let is_cancelled = event
+        .payload
+        .get("cancelled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let waiting = is_pending || is_cancelled;
+    let attachments = event
+        .payload
+        .get("attachments")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let blocks = parse_user_text(&text);
+    let spans = match blocks.into_iter().next() {
+        Some(Block::Tight(s)) | Some(Block::Paragraph(s)) => s,
+        _ => Vec::new(),
+    };
+
+    div()
+        .w_full()
+        .flex()
+        .justify_end()
+        .mt(px(16.0))
+        .mb(px(10.0))
+        .child(
+            div()
+                .max_w(relative(0.87))
+                .min_w_0()
+                .px(px(18.0))
+                .py(px(12.0))
+                .rounded(px(t.radius(24.0)))
+                .bg(t.message_surface)
+                .text_color(t.message_foreground)
+                .text_size(px(14.0))
+                .line_height(px(23.1)) // 1.65 * 14
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .when(!attachments.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(6.0))
+                            .when(waiting, |s| s.opacity(0.55))
+                            .children(attachments.into_iter().enumerate().map(|(ai, att)| {
+                                let name = att
+                                    .get("name")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("檔案")
+                                    .to_string();
+                                let mime = att
+                                    .get("mimeType")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("");
+                                let data_url = att
+                                    .get("dataUrl")
+                                    .and_then(|v| v.as_str())
+                                    .map(|s| s.to_string());
+                                let path = att
+                                    .get("path")
+                                    .and_then(|v| v.as_str())
+                                    .map(|s| s.to_string());
+
+                                if mime.starts_with("image/") {
+                                    if let Some(du) = data_url {
+                                        let (img_opt, dims) = decode_data_url_image_with_dims(&du);
+                                        let (fit_w, fit_h) = if let Some((dw, dh)) = dims {
+                                            let scale = (168.0 / (dw.max(1) as f32))
+                                                .min(140.0 / (dh.max(1) as f32))
+                                                .min(1.0);
+                                            ((dw as f32 * scale).max(32.0), (dh as f32 * scale).max(32.0))
+                                        } else {
+                                            (140.0, 140.0)
+                                        };
+                                        let target = PreviewTarget {
+                                            thread_id: event.thread_id.clone(),
+                                            event_id: Some(event.id.clone()),
+                                            path: path.unwrap_or_else(|| name.clone()),
+                                            name: name.clone(),
+                                            data_url: Some(du),
+                                            line: None,
+                                            end_line: None,
+                                        };
+                                        return div()
+                                            .id(SharedString::from(format!("uimg-{idx}-{ai}")))
+                                            .w(px(fit_w))
+                                            .h(px(fit_h))
+                                            .rounded(px(t.radius(11.0)))
+                                            .overflow_hidden()
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.open_preview_gallery(vec![target.clone()], 0, cx);
+                                            }))
+                                            .child(if let Some(arc_img) = img_opt {
+                                                img(arc_img)
+                                                    .size_full()
+                                                    .object_fit(ObjectFit::Cover)
+                                                    .into_any_element()
+                                            } else {
+                                                div()
+                                                    .px(px(10.0))
+                                                    .py(px(6.0))
+                                                    .bg(t.muted)
+                                                    .text_size(px(12.0))
+                                                    .child(SharedString::from(name))
+                                                    .into_any_element()
+                                            })
+                                            .into_any_element();
+                                    }
+                                }
+
+                                if let Some(p) = path {
+                                    let fr = ParsedFileRef::from_path(&p);
+                                    let eid = Some(event.id.clone());
+                                    return div()
+                                        .id(SharedString::from(format!("ufile-{idx}-{ai}")))
+                                        .text_color(t.accent)
+                                        .text_size(px(13.5))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.open_quick_look(fr.clone(), eid.clone(), cx);
+                                        }))
+                                        .child(SharedString::from(name))
+                                        .into_any_element();
+                                }
+
+                                div()
+                                    .text_size(px(13.0))
+                                    .text_color(t.text_muted)
+                                    .child(SharedString::from(name))
+                                    .into_any_element()
+                            })),
+                    )
+                })
+                .when(!text.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .min_w_0()
+                            .when(waiting, |s| s.opacity(0.55))
+                            .child(RichParagraph::from_spans(
+                                format!("user-msg-{idx}"),
+                                &spans,
+                                Some(event.id.clone()),
+                                t,
+                                selection.clone(),
+                                click_cb.clone(),
+                                false,
+                            )),
+                    )
+                }),
+        )
+        .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_assistant_message(
+    app: &TavcodeApp,
+    event: &ThreadEvent,
+    is_final: bool,
+    streaming: bool,
+    idx: usize,
+    selection: &Rc<RefCell<TextSelectionState>>,
+    click_cb: &ClickCallback,
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+) -> AnyElement {
+    let raw = event_text(event);
+    let source = if streaming {
+        stabilize_markdown(&raw)
+    } else {
+        raw.clone()
+    };
+    let blocks = parse_markdown(&source);
+    let copy_key = format!("copy-msg-{}", event.id);
+    let copied = app.timeline_state.is_copied(&copy_key);
+    let clock = format_clock_time(&event.created_at);
+
+    div()
+        .w_full()
+        .my(px(6.0))
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .w_full()
+                .text_size(px(14.25))
+                .line_height(px(22.8)) // 1.6 * 14.25
+                .text_color(t.text)
+                .flex()
+                .flex_col()
+                .gap(px(5.0))
+                .children(blocks.iter().enumerate().map(|(bi, b)| {
+                    render_md_block(
+                        app,
+                        b,
+                        format!("m-{idx}-{bi}"),
+                        Some(event.id.clone()),
+                        0,
+                        selection,
+                        click_cb,
+                        t,
+                        cx,
+                    )
+                })),
+        )
+        .when(is_final, |el| {
+            let text_for_copy = raw.clone();
+            let ck = copy_key.clone();
+            el.child(
+                div()
+                    .mt(px(6.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .text_size(px(12.5))
+                    .text_color(t.text_muted)
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("copy-reply-{idx}")))
+                            .px(px(4.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(t.hover_overlay()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    text_for_copy.clone(),
+                                ));
+                                this.timeline_state.mark_copied(ck.clone());
+                                cx.notify();
+                            }))
+                            .child(
+                                svg()
+                                    .path(if copied {
+                                        "icons/check.svg"
+                                    } else {
+                                        "icons/copy.svg"
+                                    })
+                                    .size(px(12.0))
+                                    .text_color(t.text_muted),
+                            ),
+                    )
+                    .when(!clock.is_empty(), |s| s.child(SharedString::from(clock))),
+            )
+        })
+        .into_any_element()
+}
+
+fn render_approval_card(
+    event: &ThreadEvent,
+    idx: usize,
+    selection: &Rc<RefCell<TextSelectionState>>,
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+) -> AnyElement {
+    let p = &event.payload;
+    let request_id = p
+        .get("requestId")
+        .and_then(|v| v.as_str())
+        .unwrap_or(&event.id)
+        .to_string();
+    let tool = p.get("toolCall").and_then(|v| v.as_object());
+    let title = tool
+        .and_then(|m| m.get("title").and_then(|v| v.as_str()))
+        .or_else(|| p.get("title").and_then(|v| v.as_str()))
+        .or_else(|| p.get("toolName").and_then(|v| v.as_str()))
+        .unwrap_or("請求權限核准")
+        .to_string();
+    let description = p
+        .get("description")
+        .or_else(|| p.get("command"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .or_else(|| {
+            tool.and_then(|m| m.get("rawInput"))
+                .and_then(|v| serde_json::to_string_pretty(v).ok())
+        })
+        .unwrap_or_default();
+    let resolved = p.get("resolved").and_then(|v| v.as_bool()).unwrap_or(false);
+    let decision = p.get("decision").and_then(|v| v.as_str()).unwrap_or("");
+    let acp_options: Vec<(String, String, String)> = p
+        .get("options")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|o| {
+                    let oid = o.get("optionId")?.as_str()?.to_string();
+                    let kind = o
+                        .get("kind")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("allow_once")
+                        .to_string();
+                    let name = o
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| match kind.as_str() {
+                            "allow_always" => "總是允許".into(),
+                            "reject_always" => "總是拒絕".into(),
+                            "reject_once" | "reject" | "deny" => "拒絕".into(),
+                            _ => "允許一次".into(),
+                        });
+                    Some((oid, kind, name))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let is_deny = matches!(decision, "deny" | "deny_always");
+    let resolved_label = match decision {
+        "deny_always" => "已永遠拒絕",
+        "deny" => "已拒絕",
+        "approve_always" => "已永遠允許",
+        _ => "已允許",
+    };
+
+    div()
+        .w_full()
+        .my(px(12.0))
+        .px(px(16.0))
+        .py(px(15.0))
+        .rounded(px(t.radius(22.0)))
+        .bg(t.muted)
+        .when(!resolved, |s| {
+            s.border_1().border_color(rgba_alpha(t.accent, 0.42))
+        })
+        .text_size(px(13.0))
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.text)
+                        .child(
+                            svg()
+                                .path("icons/shield-alert.svg")
+                                .size(px(16.0))
+                                .text_color(if resolved { t.text_muted } else { t.accent }),
+                        )
+                        .child(div().min_w_0().truncate().child(SharedString::from(title))),
+                )
+                .when(resolved, |el| {
+                    let fg = if is_deny { t.error } else { t.success };
+                    el.child(
+                        div()
+                            .h(px(22.0))
+                            .pl(px(6.0))
+                            .pr(px(8.0))
+                            .rounded(px(999.0))
+                            .bg(rgba_alpha(fg, 0.14))
+                            .text_color(fg)
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .flex_none()
+                            .child(
+                                svg()
+                                    .path(if is_deny {
+                                        "icons/x.svg"
+                                    } else {
+                                        "icons/check.svg"
+                                    })
+                                    .size(px(12.0))
+                                    .text_color(fg),
+                            )
+                            .child(resolved_label),
+                    )
+                }),
+        )
+        .when(!description.is_empty(), |el| {
+            el.child(
+                div()
+                    .mt(px(10.0))
+                    .px(px(12.0))
+                    .py(px(10.0))
+                    .rounded(px(t.radius(16.0)))
+                    .bg(t.code_background)
+                    .font_family(FONT_MONO)
+                    .text_size(px(11.5))
+                    .line_height(px(17.8))
+                    .text_color(t.code_foreground)
+                    .child(RichParagraph::plain_selectable(
+                        format!("appr-desc-{idx}"),
+                        description,
+                        t,
+                        selection.clone(),
+                    )),
+            )
+        })
+        .when(!resolved, |el| {
+            let tid = event.thread_id.clone();
+            el.child(
+                div()
+                    .mt(px(12.0))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.0))
+                    .map(|row| {
+                        if !acp_options.is_empty() {
+                            row.children(acp_options.into_iter().enumerate().map(
+                                |(oi, (oid, kind, label))| {
+                                    let action = match kind.as_str() {
+                                        "allow_always" => "approve_always",
+                                        "reject_always" => "deny_always",
+                                        "reject_once" | "reject" | "deny" => "deny",
+                                        _ => "approve",
+                                    };
+                                    let (bg, fg): (Hsla, Hsla) = match kind.as_str() {
+                                        "allow_once" | "allow" => {
+                                            (t.accent.into(), t.accent_foreground.into())
+                                        }
+                                        "allow_always" => (
+                                            t.accent_surface.into(),
+                                            t.accent_surface_foreground.into(),
+                                        ),
+                                        _ => (rgba_alpha(t.error, 0.14), t.error.into()),
+                                    };
+                                    let rid = request_id.clone();
+                                    let thread_id = tid.clone();
+                                    div()
+                                        .id(SharedString::from(format!("appr-opt-{idx}-{oi}")))
+                                        .h(px(30.0))
+                                        .px(px(12.0))
+                                        .rounded(px(999.0))
+                                        .bg(bg)
+                                        .text_color(fg)
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, _| {
+                                            let api = this.api.clone();
+                                            let base = this
+                                                .threads
+                                                .iter()
+                                                .find(|tr| tr.id == thread_id)
+                                                .and_then(|tr| {
+                                                    this.base_url_for_env(&tr.environment_id).ok()
+                                                })
+                                                .flatten();
+                                            let dec = ApprovalDecisionInput {
+                                                request_id: rid.clone(),
+                                                decision: action.to_string(),
+                                                option_id: Some(oid.clone()),
+                                            };
+                                            let t_id = thread_id.clone();
+                                            this.rt.spawn(async move {
+                                                let _ =
+                                                    api.approve(&t_id, &dec, base.as_deref()).await;
+                                            });
+                                        }))
+                                        .child(SharedString::from(label))
+                                },
+                            ))
+                        } else {
+                            let rid_ok = request_id.clone();
+                            let rid_no = request_id.clone();
+                            let tid_ok = tid.clone();
+                            let tid_no = tid.clone();
+                            row.child(
+                                div()
+                                    .id(SharedString::from(format!("appr-ok-{idx}")))
+                                    .h(px(30.0))
+                                    .px(px(12.0))
+                                    .rounded(px(999.0))
+                                    .bg(t.accent)
+                                    .text_color(t.accent_foreground)
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .flex()
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, _| {
+                                        let api = this.api.clone();
+                                        let dec = ApprovalDecisionInput {
+                                            request_id: rid_ok.clone(),
+                                            decision: "approve".to_string(),
+                                            option_id: None,
+                                        };
+                                        let t_id = tid_ok.clone();
+                                        this.rt.spawn(async move {
+                                            let _ = api.approve(&t_id, &dec, None).await;
+                                        });
+                                    }))
+                                    .child("允許一次"),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("appr-no-{idx}")))
+                                    .h(px(30.0))
+                                    .px(px(12.0))
+                                    .rounded(px(999.0))
+                                    .bg(rgba_alpha(t.error, 0.14))
+                                    .text_color(t.error)
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .flex()
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, _| {
+                                        let api = this.api.clone();
+                                        let dec = ApprovalDecisionInput {
+                                            request_id: rid_no.clone(),
+                                            decision: "deny".to_string(),
+                                            option_id: None,
+                                        };
+                                        let t_id = tid_no.clone();
+                                        this.rt.spawn(async move {
+                                            let _ = api.approve(&t_id, &dec, None).await;
+                                        });
+                                    }))
+                                    .child("拒絕"),
+                            )
+                        }
+                    }),
+            )
+        })
+        .into_any_element()
+}
+
+fn render_secret_card(
+    app: &TavcodeApp,
+    event: &ThreadEvent,
+    resolved_status: Option<&str>,
     idx: usize,
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> AnyElement {
-    match event.kind.as_str() {
-        "user_message" => {
-            let text = event_text(event);
-            div()
-                .w_full()
-                .flex()
-                .justify_end()
-                .mt(px(4.0))
-                .child(
-                    div()
-                        .max_w(px(540.0))
-                        .min_w_0()
-                        .px(px(16.0))
-                        .py(px(10.0))
-                        .rounded(px(t.radius(24.0)))
-                        .bg(t.message_surface)
-                        .text_color(t.message_foreground)
-                        .text_size(px(14.0))
-                        .line_height(px(22.0))
-                        .child(SharedString::from(text)),
-                )
-                .into_any_element()
-        }
-        "assistant_message" | "assistant_delta" => {
-            let text = event_text(event);
-            let blocks = parse_markdown_blocks(&text);
-            let eid = Some(event.id.clone());
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .text_size(px(14.25))
-                .text_color(t.text)
-                .children(blocks.into_iter().enumerate().map(|(bi, b)| {
-                    render_md_block(b, idx * 1000 + bi, eid.clone(), t, cx)
-                }))
-                .into_any_element()
-        }
-        "error" => {
-            let msg = event
-                .payload
-                .get("message")
-                .or_else(|| event.payload.get("error"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("發生未預期的錯誤")
-                .to_string();
-            div()
-                .w_full()
-                .px(px(14.0))
-                .py(px(10.0))
-                .rounded(px(t.radius(18.0)))
-                .bg(t.muted)
-                .border_1()
-                .border_color(t.error)
-                .text_size(px(13.0))
-                .text_color(t.error)
-                .child(SharedString::from(msg))
-                .into_any_element()
-        }
-        "approval_request" => {
-            let req_id = event
-                .payload
-                .get("requestId")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let title = event
-                .payload
-                .get("title")
-                .and_then(|v| v.as_str())
-                .unwrap_or("需要核准操作")
-                .to_string();
-            let tid = event.thread_id.clone();
-            let req_approve = req_id.clone();
-            let tid_deny = tid.clone();
+    let p = &event.payload;
+    let request_id = p
+        .get("requestId")
+        .and_then(|v| v.as_str())
+        .unwrap_or(&event.id)
+        .to_string();
+    let label = p
+        .get("label")
+        .or_else(|| p.get("prompt"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("請輸入密鑰")
+        .to_string();
+    let reason = p
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let delivery_file = p.get("delivery").and_then(|v| v.as_str()) == Some("file");
+    let resolved = resolved_status.is_some();
 
+    let tid_ok = event.thread_id.clone();
+    let tid_no = event.thread_id.clone();
+    let req_ok = request_id.clone();
+    let req_no = request_id.clone();
+
+    div()
+        .w_full()
+        .my(px(12.0))
+        .px(px(16.0))
+        .py(px(15.0))
+        .rounded(px(t.radius(22.0)))
+        .bg(t.muted)
+        .when(!resolved, |s| {
+            s.border_1().border_color(rgba_alpha(t.accent, 0.42))
+        })
+        .text_size(px(13.0))
+        .flex()
+        .flex_col()
+        .child(
             div()
-                .w_full()
-                .p(px(14.0))
-                .rounded(px(t.radius(18.0)))
-                .bg(t.muted)
-                .border_1()
-                .border_color(t.warning)
                 .flex()
-                .flex_col()
-                .gap(px(10.0))
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
                 .child(
                     div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(13.5))
-                        .child(SharedString::from(title)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("appr-ok-{idx}")))
-                                .px(px(14.0))
-                                .py(px(6.0))
-                                .rounded(px(999.0))
-                                .bg(t.accent)
-                                .text_color(t.accent_foreground)
-                                .text_size(px(13.0))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, _| {
-                                    let api = this.api.clone();
-                                    let dec = crate::protocol::ApprovalDecisionInput {
-                                        request_id: req_approve.clone(),
-                                        decision: "approve".to_string(),
-                                        option_id: None,
-                                    };
-                                    let thread_id = tid.clone();
-                                    this.rt.spawn(async move {
-                                        let _ = api.approve(&thread_id, &dec, None).await;
-                                    });
-                                }))
-                                .child("允許"),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("appr-no-{idx}")))
-                                .px(px(14.0))
-                                .py(px(6.0))
-                                .rounded(px(999.0))
-                                .bg(t.secondary)
-                                .text_color(t.text)
-                                .text_size(px(13.0))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, _| {
-                                    let api = this.api.clone();
-                                    let dec = crate::protocol::ApprovalDecisionInput {
-                                        request_id: req_id.clone(),
-                                        decision: "deny".to_string(),
-                                        option_id: None,
-                                    };
-                                    let thread_id = tid_deny.clone();
-                                    this.rt.spawn(async move {
-                                        let _ = api.approve(&thread_id, &dec, None).await;
-                                    });
-                                }))
-                                .child("拒絕"),
-                        ),
-                )
-                .into_any_element()
-        }
-        "form_request" => {
-            let req_id = event
-                .payload
-                .get("requestId")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let title = event
-                .payload
-                .get("title")
-                .or_else(|| event.payload.get("message"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("代理程式需要表單確認")
-                .to_string();
-            let tid_ok = event.thread_id.clone();
-            let tid_no = event.thread_id.clone();
-            let req_ok = req_id.clone();
-            div()
-                .w_full()
-                .p(px(14.0))
-                .rounded(px(t.radius(18.0)))
-                .bg(t.muted)
-                .border_1()
-                .border_color(t.accent)
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(13.5)).child(SharedString::from(title)))
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("form-acc-{idx}")))
-                                .px(px(14.0))
-                                .py(px(6.0))
-                                .rounded(px(999.0))
-                                .bg(t.accent)
-                                .text_color(t.accent_foreground)
-                                .text_size(px(13.0))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let api = this.api.clone();
-                                    let base = match this
-                                        .active_thread()
-                                        .map(|tr| this.base_url_for_env(&tr.environment_id))
-                                    {
-                                        Some(Ok(b)) => b,
-                                        Some(Err(err)) => {
-                                            this.toast(err, true);
-                                            cx.notify();
-                                            return;
-                                        }
-                                        None => None,
-                                    };
-                                    let reply = crate::protocol::FormReply {
-                                        request_id: req_ok.clone(),
-                                        action: "accept".to_string(),
-                                        content: None,
-                                    };
-                                    let tid = tid_ok.clone();
-                                    this.rt.spawn(async move {
-                                        let _ = api.answer_form(&tid, &reply, base.as_deref()).await;
-                                    });
-                                }))
-                                .child("送出同意"),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("form-dec-{idx}")))
-                                .px(px(14.0))
-                                .py(px(6.0))
-                                .rounded(px(999.0))
-                                .bg(t.secondary)
-                                .text_size(px(13.0))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let api = this.api.clone();
-                                    let base = match this
-                                        .active_thread()
-                                        .map(|tr| this.base_url_for_env(&tr.environment_id))
-                                    {
-                                        Some(Ok(b)) => b,
-                                        Some(Err(err)) => {
-                                            this.toast(err, true);
-                                            cx.notify();
-                                            return;
-                                        }
-                                        None => None,
-                                    };
-                                    let reply = crate::protocol::FormReply {
-                                        request_id: req_id.clone(),
-                                        action: "decline".to_string(),
-                                        content: None,
-                                    };
-                                    let tid = tid_no.clone();
-                                    this.rt.spawn(async move {
-                                        let _ = api.answer_form(&tid, &reply, base.as_deref()).await;
-                                    });
-                                }))
-                                .child("拒絕"),
-                        ),
-                )
-                .into_any_element()
-        }
-        "secret_request" => {
-            let req_id = event
-                .payload
-                .get("requestId")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let prompt = event
-                .payload
-                .get("prompt")
-                .or_else(|| event.payload.get("label"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("需要提供機密資訊（如 Token / 密碼）")
-                .to_string();
-            let tid_ok = event.thread_id.clone();
-            let tid_no = event.thread_id.clone();
-            let req_ok = req_id.clone();
-            div()
-                .w_full()
-                .p(px(14.0))
-                .rounded(px(t.radius(18.0)))
-                .bg(t.muted)
-                .border_1()
-                .border_color(t.warning)
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(13.5)).child(SharedString::from(prompt)))
-                .child(
-                    div()
-                        .h(px(34.0))
-                        .px(px(12.0))
-                        .rounded(px(999.0))
-                        .bg(t.canvas)
+                        .flex_1()
+                        .min_w_0()
                         .flex()
                         .items_center()
-                        .child(app.secret_input.clone()),
-                )
-                .child(
-                    div()
-                        .flex()
                         .gap(px(8.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.text)
                         .child(
-                            div()
-                                .id(SharedString::from(format!("sec-ok-{idx}")))
-                                .px(px(14.0))
-                                .py(px(6.0))
-                                .rounded(px(999.0))
-                                .bg(t.accent)
-                                .text_color(t.accent_foreground)
-                                .text_size(px(13.0))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                            svg()
+                                .path("icons/key-round.svg")
+                                .size(px(16.0))
+                                .text_color(if resolved { t.text_muted } else { t.accent }),
+                        )
+                        .child(div().min_w_0().truncate().child(SharedString::from(label))),
+                )
+                .child(if let Some(st) = resolved_status {
+                    let submitted = st == "submitted";
+                    let fg = if submitted { t.success } else { t.text_muted };
+                    let bg = if submitted {
+                        rgba_alpha(t.success, 0.14)
+                    } else {
+                        rgba_alpha(t.text, 0.07)
+                    };
+                    div()
+                        .h(px(22.0))
+                        .pl(px(6.0))
+                        .pr(px(8.0))
+                        .rounded(px(999.0))
+                        .bg(bg)
+                        .text_color(fg)
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .child(
+                            svg()
+                                .path(if submitted {
+                                    "icons/check.svg"
+                                } else {
+                                    "icons/circle-stop.svg"
+                                })
+                                .size(px(12.0))
+                                .text_color(fg),
+                        )
+                        .child(match st {
+                            "submitted" => "已安全提交",
+                            "timeout" => "已逾時",
+                            _ => "已取消",
+                        })
+                        .into_any_element()
+                } else {
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(t.text_muted)
+                        .child(if delivery_file {
+                            "暫存檔傳遞 · 不留紀錄"
+                        } else {
+                            "一次性傳遞 · 不留紀錄"
+                        })
+                        .into_any_element()
+                }),
+        )
+        .when(!reason.is_empty(), |el| {
+            el.child(
+                div()
+                    .mt(px(6.0))
+                    .text_size(px(12.5))
+                    .line_height(px(19.4))
+                    .text_color(t.text_muted)
+                    .child(SharedString::from(reason)),
+            )
+        })
+        .when(!resolved, |el| {
+            let is_empty = app.secret_input.read(cx).text().is_empty();
+            el.child(
+                div()
+                    .mt(px(12.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(180.0))
+                            .h(px(34.0))
+                            .px(px(14.0))
+                            .rounded(px(t.radius(17.0)))
+                            .bg(t.canvas)
+                            .flex()
+                            .items_center()
+                            .child(app.secret_input.clone()),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("sec-ok-{idx}")))
+                            .h(px(34.0))
+                            .px(px(14.0))
+                            .rounded(px(999.0))
+                            .bg(t.accent)
+                            .text_color(t.accent_foreground)
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .flex()
+                            .items_center()
+                            .when(is_empty, |s| s.opacity(0.55))
+                            .when(!is_empty, |s| {
+                                s.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                                     let val = this.secret_input.read(cx).text().to_string();
+                                    if val.is_empty() {
+                                        return;
+                                    }
                                     this.secret_input.update(cx, |i, cx| i.clear(cx));
                                     let api = this.api.clone();
-                                    let base = match this
-                                        .active_thread()
-                                        .map(|tr| this.base_url_for_env(&tr.environment_id))
-                                    {
-                                        Some(Ok(b)) => b,
-                                        Some(Err(err)) => {
-                                            this.toast(err, true);
-                                            cx.notify();
-                                            return;
-                                        }
-                                        None => None,
-                                    };
-                                    let sub = crate::protocol::SecretSubmissionInput {
+                                    let base = this
+                                        .threads
+                                        .iter()
+                                        .find(|tr| tr.id == tid_ok)
+                                        .and_then(|tr| {
+                                            this.base_url_for_env(&tr.environment_id).ok()
+                                        })
+                                        .flatten();
+                                    let sub = SecretSubmissionInput {
                                         request_id: req_ok.clone(),
                                         value: Some(val),
                                         cancelled: None,
                                     };
-                                    let tid = tid_ok.clone();
+                                    let t_id = tid_ok.clone();
                                     this.rt.spawn(async move {
-                                        let _ = api.submit_secret(&tid, &sub, base.as_deref()).await;
+                                        let _ =
+                                            api.submit_secret(&t_id, &sub, base.as_deref()).await;
                                     });
                                 }))
-                                .child("送出"),
+                            })
+                            .child("送出"),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("sec-no-{idx}")))
+                            .h(px(34.0))
+                            .px(px(14.0))
+                            .rounded(px(999.0))
+                            .bg(t.secondary)
+                            .text_color(t.secondary_foreground)
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, _| {
+                                let api = this.api.clone();
+                                let base = this
+                                    .threads
+                                    .iter()
+                                    .find(|tr| tr.id == tid_no)
+                                    .and_then(|tr| this.base_url_for_env(&tr.environment_id).ok())
+                                    .flatten();
+                                let sub = SecretSubmissionInput {
+                                    request_id: req_no.clone(),
+                                    value: None,
+                                    cancelled: Some(true),
+                                };
+                                let t_id = tid_no.clone();
+                                this.rt.spawn(async move {
+                                    let _ = api.submit_secret(&t_id, &sub, base.as_deref()).await;
+                                });
+                            }))
+                            .child("取消"),
+                    ),
+            )
+        })
+        .into_any_element()
+}
+
+fn render_turn_notice(icon: &'static str, label: String, t: &ThemeTokens) -> AnyElement {
+    div()
+        .w_full()
+        .my(px(12.0))
+        .flex()
+        .child(
+            div()
+                .px(px(14.0))
+                .py(px(8.0))
+                .rounded(px(t.radius(18.0)))
+                .bg(t.muted)
+                .text_color(t.text_muted)
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(svg().path(icon).size(px(14.0)).text_color(t.text_muted))
+                .child(SharedString::from(label)),
+        )
+        .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_turn_alert(
+    app: &TavcodeApp,
+    event_id: &str,
+    title: &'static str,
+    detail: String,
+    limit: bool,
+    idx: usize,
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+) -> AnyElement {
+    let tone = if limit { t.warning } else { t.error };
+    let open = app.timeline_state.expanded_alerts.contains(event_id);
+    let toggle_id = event_id.to_string();
+
+    div()
+        .w_full()
+        .my(px(14.0))
+        .rounded(px(t.radius(24.0)))
+        .bg(mix_rgba(tone, t.muted, 0.08))
+        .text_color(t.text)
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .child(
+            div()
+                .id(SharedString::from(format!("turn-alert-{idx}")))
+                .w_full()
+                .pl(px(10.0))
+                .pr(px(16.0))
+                .py(px(10.0))
+                .flex()
+                .items_center()
+                .gap(px(11.0))
+                .text_size(px(14.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .cursor_pointer()
+                .hover(|s| s.bg(rgba_alpha(tone, 0.07)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.timeline_state.expanded_alerts.remove(&toggle_id) {
+                        this.timeline_state
+                            .expanded_alerts
+                            .insert(toggle_id.clone());
+                    }
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .w(px(34.0))
+                        .h(px(34.0))
+                        .rounded(px(999.0))
+                        .bg(mix_rgba(tone, t.canvas, 0.17))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_none()
+                        .child(
+                            svg()
+                                .path(if limit {
+                                    "icons/gauge.svg"
+                                } else {
+                                    "icons/circle-alert.svg"
+                                })
+                                .size(px(18.0))
+                                .text_color(mix_rgba(tone, t.text, 0.60)),
+                        ),
+                )
+                .child(div().flex_1().child(title))
+                .child(
+                    svg()
+                        .path(if open {
+                            "icons/chevron-up.svg"
+                        } else {
+                            "icons/chevron-down.svg"
+                        })
+                        .size(px(17.0))
+                        .text_color(t.text_muted),
+                ),
+        )
+        .when(open && !detail.is_empty(), |el| {
+            el.child(
+                div()
+                    .px(px(20.0))
+                    .pb(px(16.0))
+                    .text_size(px(13.0))
+                    .line_height(px(20.8))
+                    .text_color(t.text)
+                    .child(SharedString::from(detail)),
+            )
+        })
+        .into_any_element()
+}
+
+// ---------------------------------------------------------------------------
+// BackgroundTaskStrip (matching ChatPane.tsx BackgroundTaskStrip)
+// ---------------------------------------------------------------------------
+
+fn render_background_task_strip(
+    app: &TavcodeApp,
+    thread: &Thread,
+    events: &[ThreadEvent],
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+) -> Option<AnyElement> {
+    let tasks = background_tasks(events);
+    let active_task = tasks.into_iter().find(|task| task.active)?;
+    let details_open = app.timeline_state.bg_task_details_open.contains(&thread.id);
+    let tid = thread.id.clone();
+
+    Some(
+        div()
+            .w_full()
+            .mt(px(8.0))
+            .mb(px(4.0))
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .when(details_open, |el| {
+                el.child(
+                    div()
+                        .w_full()
+                        .px(px(12.0))
+                        .py(px(10.0))
+                        .rounded(px(t.radius(14.0)))
+                        .border_1()
+                        .border_color(t.border)
+                        .bg(t.muted)
+                        .font_family(FONT_MONO)
+                        .text_size(px(11.5))
+                        .line_height(px(17.0))
+                        .text_color(t.code_foreground)
+                        .child(SharedString::from(if active_task.output.is_empty() {
+                            format!("$ {}\n執行中…", active_task.label)
+                        } else {
+                            active_task.output.clone()
+                        })),
+                )
+            })
+            .child(
+                div()
+                    .w_full()
+                    .min_h(px(36.0))
+                    .pl(px(12.0))
+                    .pr(px(8.0))
+                    .py(px(5.0))
+                    .rounded(px(t.radius(18.0)))
+                    .bg(t.muted)
+                    .flex()
+                    .items_center()
+                    .gap(px(9.0))
+                    .text_size(px(12.5))
+                    .text_color(t.text_muted)
+                    .child(
+                        div()
+                            .w(px(10.0))
+                            .h(px(10.0))
+                            .rounded(px(999.0))
+                            .bg(t.accent)
+                            .flex_none(),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(SharedString::from(format!(
+                                "背景執行 · {}",
+                                active_task.label
+                            ))),
+                    )
+                    .child(
+                        div()
+                            .id("bg-task-toggle")
+                            .h(px(26.0))
+                            .px(px(10.0))
+                            .rounded(px(999.0))
+                            .bg(t.canvas)
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.text)
+                            .flex()
+                            .items_center()
+                            .flex_none()
+                            .cursor_pointer()
+                            .hover(|s| {
+                                s.bg(t.accent_surface)
+                                    .text_color(t.accent_surface_foreground)
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.timeline_state.bg_task_details_open.remove(&tid) {
+                                    this.timeline_state
+                                        .bg_task_details_open
+                                        .insert(tid.clone());
+                                }
+                                cx.notify();
+                            }))
+                            .child(if details_open { "收合" } else { "詳情" }),
+                    )
+                    .child(
+                        div()
+                            .id("bg-task-all")
+                            .h(px(26.0))
+                            .px(px(10.0))
+                            .rounded(px(999.0))
+                            .bg(t.canvas)
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.text)
+                            .flex()
+                            .items_center()
+                            .flex_none()
+                            .cursor_pointer()
+                            .hover(|s| {
+                                s.bg(t.accent_surface)
+                                    .text_color(t.accent_surface_foreground)
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_surface_kind(crate::ui::SurfaceTab::Tasks, cx);
+                            }))
+                            .child("全部作業"),
+                    ),
+            )
+            .into_any_element(),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// PendingForms (matching apps/web/src/components/PendingForms.tsx)
+// ---------------------------------------------------------------------------
+
+fn render_pending_forms(
+    app: &TavcodeApp,
+    thread: &Thread,
+    forms: &[ThreadEvent],
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+) -> AnyElement {
+    div()
+        .w_full()
+        .mt(px(12.0))
+        .rounded(px(t.radius(20.0)))
+        .border_1()
+        .border_color(t.border)
+        .bg(t.canvas)
+        .text_size(px(14.0))
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .children(forms.iter().enumerate().map(|(fi, ev)| {
+            let req_id = ev
+                .payload
+                .get("requestId")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&ev.id)
+                .to_string();
+            let fields = ev
+                .payload
+                .get("fields")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let values = app
+                .timeline_state
+                .form_values
+                .get(&req_id)
+                .cloned()
+                .unwrap_or_default();
+            let busy = app.timeline_state.form_busy.contains(&req_id);
+            let has_answer = !values.is_empty();
+
+            let tid_acc = thread.id.clone();
+            let tid_dec = thread.id.clone();
+            let tid_can = thread.id.clone();
+            let env_acc = thread.environment_id.clone();
+            let env_dec = thread.environment_id.clone();
+            let env_can = thread.environment_id.clone();
+            let rid_acc = req_id.clone();
+            let rid_dec = req_id.clone();
+            let rid_can = req_id.clone();
+
+            div()
+                .when(fi > 0, |s| s.border_t_1().border_color(t.border))
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .px(px(12.0))
+                        .pt(px(14.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .children(fields.iter().enumerate().map(|(fld_i, field)| {
+                            let fid = field
+                                .get("id")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            let title = field
+                                .get("title")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            let required = field
+                                .get("required")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
+                            let options = field
+                                .get("options")
+                                .and_then(|v| v.as_array())
+                                .cloned()
+                                .unwrap_or_default();
+                            let is_note = !required && options.is_empty() && fid.ends_with("_note");
+                            if is_note {
+                                let note_key = format!("{req_id}:{fid}");
+                                let note_open =
+                                    app.timeline_state.form_note_open.contains(&note_key);
+                                let nk = note_key.clone();
+                                return div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("fnote-{fi}-{fld_i}")))
+                                            .px(px(4.0))
+                                            .py(px(8.0))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .text_size(px(13.0))
+                                            .text_color(t.text_muted)
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if !this.timeline_state.form_note_open.remove(&nk) {
+                                                    this.timeline_state
+                                                        .form_note_open
+                                                        .insert(nk.clone());
+                                                }
+                                                cx.notify();
+                                            }))
+                                            .child(
+                                                svg()
+                                                    .path("icons/message-square-plus.svg")
+                                                    .size(px(15.0))
+                                                    .text_color(t.text_muted),
+                                            )
+                                            .child("補充或自訂回答"),
+                                    )
+                                    .when(note_open, |s| {
+                                        s.child(
+                                            div()
+                                                .px(px(10.0))
+                                                .py(px(8.0))
+                                                .mb(px(6.0))
+                                                .rounded(px(t.radius(12.0)))
+                                                .bg(t.muted)
+                                                .text_size(px(13.0))
+                                                .text_color(t.text_muted)
+                                                .child("（可在下方對話框補充）"),
+                                        )
+                                    })
+                                    .into_any_element();
+                            }
+
+                            let selected_val = values
+                                .get(&fid)
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .px(px(4.0))
+                                        .pb(px(9.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.text)
+                                        .child(SharedString::from(title)),
+                                )
+                                .children(options.into_iter().enumerate().map(|(oi, opt)| {
+                                    let val = opt
+                                        .get("value")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .to_string();
+                                    let label = opt
+                                        .get("label")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or(&val)
+                                        .to_string();
+                                    let desc = opt
+                                        .get("description")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .to_string();
+                                    let checked = selected_val == val;
+                                    let rid_c = req_id.clone();
+                                    let fid_c = fid.clone();
+                                    let val_c = val.clone();
+                                    div()
+                                        .id(SharedString::from(format!("fopt-{fi}-{fld_i}-{oi}")))
+                                        .min_h(px(40.0))
+                                        .px(px(12.0))
+                                        .py(px(8.0))
+                                        .mb(px(4.0))
+                                        .rounded(px(t.radius(12.0)))
+                                        .bg(if checked { t.accent_surface } else { t.muted })
+                                        .text_color(if checked {
+                                            t.accent_surface_foreground
+                                        } else {
+                                            t.text
+                                        })
+                                        .when(checked, |s| s.border_1().border_color(t.accent))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(8.0))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.timeline_state
+                                                .form_values
+                                                .entry(rid_c.clone())
+                                                .or_default()
+                                                .insert(fid_c.clone(), Value::String(val_c.clone()));
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .flex_col()
+                                                .child(SharedString::from(label))
+                                                .when(!desc.is_empty(), |d| {
+                                                    d.child(
+                                                        div()
+                                                            .text_size(px(12.5))
+                                                            .text_color(t.text_muted)
+                                                            .child(SharedString::from(desc)),
+                                                    )
+                                                }),
+                                        )
+                                        .when(checked, |c| {
+                                            c.child(
+                                                svg()
+                                                    .path("icons/check.svg")
+                                                    .size(px(16.0))
+                                                    .text_color(t.accent_surface_foreground),
+                                            )
+                                        })
+                                }))
+                                .into_any_element()
+                        })),
+                )
+                .child(
+                    div()
+                        .px(px(12.0))
+                        .pt(px(6.0))
+                        .pb(px(10.0))
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("form-dec-{fi}")))
+                                .px(px(16.0))
+                                .py(px(8.0))
+                                .rounded(px(t.radius(20.0)))
+                                .text_color(t.text_muted)
+                                .cursor_pointer()
+                                .hover(|s| s.bg(t.hover_overlay()))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.submit_form_reply(
+                                        tid_dec.clone(),
+                                        env_dec.clone(),
+                                        rid_dec.clone(),
+                                        "decline",
+                                        None,
+                                        cx,
+                                    );
+                                }))
+                                .child("婉拒"),
                         )
                         .child(
                             div()
-                                .id(SharedString::from(format!("sec-no-{idx}")))
-                                .px(px(14.0))
-                                .py(px(6.0))
-                                .rounded(px(999.0))
-                                .bg(t.secondary)
-                                .text_size(px(13.0))
+                                .id(SharedString::from(format!("form-can-{fi}")))
+                                .px(px(16.0))
+                                .py(px(8.0))
+                                .rounded(px(t.radius(20.0)))
+                                .text_color(t.text_muted)
                                 .cursor_pointer()
+                                .hover(|s| s.bg(t.hover_overlay()))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    let api = this.api.clone();
-                                    let base = match this
-                                        .active_thread()
-                                        .map(|tr| this.base_url_for_env(&tr.environment_id))
-                                    {
-                                        Some(Ok(b)) => b,
-                                        Some(Err(err)) => {
-                                            this.toast(err, true);
-                                            cx.notify();
-                                            return;
-                                        }
-                                        None => None,
-                                    };
-                                    let sub = crate::protocol::SecretSubmissionInput {
-                                        request_id: req_id.clone(),
-                                        value: None,
-                                        cancelled: Some(true),
-                                    };
-                                    let tid = tid_no.clone();
-                                    this.rt.spawn(async move {
-                                        let _ = api.submit_secret(&tid, &sub, base.as_deref()).await;
-                                    });
+                                    this.submit_form_reply(
+                                        tid_can.clone(),
+                                        env_can.clone(),
+                                        rid_can.clone(),
+                                        "cancel",
+                                        None,
+                                        cx,
+                                    );
                                 }))
                                 .child("取消"),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("form-acc-{fi}")))
+                                .px(px(16.0))
+                                .py(px(8.0))
+                                .rounded(px(t.radius(20.0)))
+                                .bg(t.accent)
+                                .text_color(t.accent_foreground)
+                                .when(busy || !has_answer, |s| s.opacity(0.45))
+                                .when(!busy && has_answer, |s| {
+                                    s.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                                        let vals = this
+                                            .timeline_state
+                                            .form_values
+                                            .get(&rid_acc)
+                                            .cloned()
+                                            .unwrap_or_default();
+                                        this.submit_form_reply(
+                                            tid_acc.clone(),
+                                            env_acc.clone(),
+                                            rid_acc.clone(),
+                                            "accept",
+                                            Some(vals),
+                                            cx,
+                                        );
+                                    }))
+                                })
+                                .child(if busy { "送出中…" } else { "送出回答" }),
                         ),
                 )
-                .into_any_element()
-        }
-        "system_notice" | "status_change" => {
-            let msg = event
-                .payload
-                .get("message")
-                .or_else(|| event.payload.get("status"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("狀態更新")
-                .to_string();
-            div()
-                .px(px(12.0))
-                .py(px(6.0))
-                .rounded(px(t.radius(14.0)))
-                .bg(t.muted)
-                .text_size(px(12.5))
-                .text_color(t.text_muted)
-                .child(SharedString::from(msg))
-                .into_any_element()
-        }
-        _ => div().into_any_element(),
-    }
+        }))
+        .into_any_element()
 }
 
-pub(super) fn render_md_block(
-    block: MdBlock,
-    uid: usize,
+// ---------------------------------------------------------------------------
+// Markdown Block Renderer (reusable by timeline AND Quick Look Markdown preview)
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+fn render_md_block(
+    app: &TavcodeApp,
+    block: &Block,
+    uid: String,
     event_id: Option<String>,
+    list_depth: usize,
+    selection: &Rc<RefCell<TextSelectionState>>,
+    click_cb: &ClickCallback,
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> AnyElement {
     match block {
-        MdBlock::Heading { level, spans } => {
-            let sz = match level {
-                1 => 18.5,
-                2 => 16.5,
-                3 => 15.0,
-                _ => 14.25,
+        Block::Tight(spans) => div()
+            .min_w_0()
+            .child(RichParagraph::from_spans(
+                uid,
+                spans,
+                event_id,
+                t,
+                selection.clone(),
+                click_cb.clone(),
+                false,
+            ))
+            .into_any_element(),
+        Block::Paragraph(spans) => div()
+            .min_w_0()
+            .my(px(2.0))
+            .child(RichParagraph::from_spans(
+                uid,
+                spans,
+                event_id,
+                t,
+                selection.clone(),
+                click_cb.clone(),
+                false,
+            ))
+            .into_any_element(),
+        Block::Heading(level, spans) => {
+            let (sz, lh, mt, mb) = match level {
+                1 => (14.25 * 1.32, 14.25 * 1.32 * 1.35, 10.0, 4.0),
+                2 => (14.25 * 1.18, 14.25 * 1.18 * 1.38, 9.0, 3.5),
+                3 => (14.25 * 1.06, 14.25 * 1.06 * 1.42, 8.0, 3.0),
+                _ => (14.25, 14.25 * 1.45, 7.0, 2.5),
             };
             div()
-                .mt(px(8.0))
+                .min_w_0()
+                .mt(px(mt))
+                .mb(px(mb))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(sz))
+                .line_height(px(lh))
                 .text_color(t.text)
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_x(px(3.0))
-                .children(render_inline_spans(spans, uid, event_id, t, cx))
+                .child(RichParagraph::from_spans(
+                    uid,
+                    spans,
+                    event_id,
+                    t,
+                    selection.clone(),
+                    click_cb.clone(),
+                    true,
+                ))
                 .into_any_element()
         }
-        MdBlock::Paragraph(spans) => div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .line_height(px(23.0))
-            .gap_y(px(2.0))
-            .children(render_inline_spans(spans, uid, event_id, t, cx))
-            .into_any_element(),
-        MdBlock::BulletItem(spans) => div()
-            .pl(px(12.0))
-            .flex()
-            .items_start()
-            .gap(px(8.0))
-            .child(div().line_height(px(23.0)).text_color(t.text_muted).child("•"))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .line_height(px(23.0))
-                    .gap_y(px(2.0))
-                    .children(render_inline_spans(spans, uid, event_id, t, cx)),
-            )
-            .into_any_element(),
-        MdBlock::Blockquote(spans) => div()
-            .pl(px(12.0))
-            .py(px(4.0))
-            .border_l_2()
-            .border_color(t.accent)
-            .text_color(t.text_muted)
-            .flex()
-            .flex_wrap()
-            .children(render_inline_spans(spans, uid, event_id, t, cx))
-            .into_any_element(),
-        MdBlock::CodeBlock { lang, code } => {
-            let copy_code = code.clone();
+        Block::Code { lang, text } => {
+            let copy_key = format!("code-{uid}");
+            let copied = app.timeline_state.is_copied(&copy_key);
+            let copy_code = text.clone();
+            let display_lang = if lang.is_empty() {
+                "text".to_string()
+            } else {
+                lang.clone()
+            };
             div()
+                .w_full()
                 .my(px(4.0))
-                .rounded(px(t.radius(14.0)))
+                .rounded(px(t.radius(16.0)))
                 .bg(t.code_background)
                 .border_1()
                 .border_color(t.border)
                 .overflow_hidden()
                 .flex()
                 .flex_col()
+                // Header: color-mix(in srgb, var(--code-background) 85%, var(--muted))
                 .child(
                     div()
-                        .px(px(12.0))
-                        .py(px(6.0))
+                        .px(px(14.0))
+                        .py(px(7.0))
+                        .bg(mix_rgba(t.code_background, t.muted, 0.85))
                         .border_b_1()
                         .border_color(t.border)
                         .flex()
                         .items_center()
                         .justify_between()
+                        .font_family(FONT_MONO)
                         .text_size(px(11.5))
                         .text_color(t.text_muted)
-                        .child(SharedString::from(if lang.is_empty() {
-                            "code".to_string()
-                        } else {
-                            lang.clone()
-                        }))
+                        .child(SharedString::from(display_lang))
                         .child(
                             div()
                                 .id(SharedString::from(format!("copy-code-{uid}")))
@@ -737,239 +3866,316 @@ pub(super) fn render_md_block(
                                 .cursor_pointer()
                                 .hover(|s| s.bg(t.hover_overlay()))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(copy_code.clone()));
-                                    this.toast("已複製程式碼", false);
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        copy_code.clone(),
+                                    ));
+                                    this.timeline_state.mark_copied(copy_key.clone());
                                     cx.notify();
                                 }))
-                                .child("複製"),
+                                .child(if copied { "已複製" } else { "複製" }),
                         ),
                 )
+                // Code body: 12.5px mono, line-height 1.62 (20.25px), uniform code_foreground, horizontal scroll!
                 .child(
                     div()
+                        .id(SharedString::from(format!("code-scroll-{uid}")))
+                        .w_full()
+                        .overflow_x_scroll()
                         .px(px(14.0))
-                        .py(px(10.0))
-                        .font_family(crate::theme::FONT_MONO)
+                        .py(px(12.0))
+                        .font_family(FONT_MONO)
                         .text_size(px(12.5))
-                        .flex()
-                        .flex_col()
-                        .gap(px(1.5))
-                        .children(code.lines().map(|line| {
-                            let tokens = highlight_code_line(&lang, line);
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .children(tokens.into_iter().map(|(kind, tok)| {
-                                    let col = match kind {
-                                        CodeTokenKind::Keyword => t.accent,
-                                        CodeTokenKind::StringLit => t.success,
-                                        CodeTokenKind::Comment => t.text_muted,
-                                        CodeTokenKind::Number => t.warning,
-                                        CodeTokenKind::TypeName => if t.dark { rgb(0x7DD3FC) } else { rgb(0x0369A1) },
-                                        CodeTokenKind::Plain => t.code_foreground,
-                                    };
-                                    div().text_color(col).child(SharedString::from(tok))
-                                }))
-                        })),
+                        .line_height(px(20.25)) // 12.5 * 1.62
+                        .text_color(t.code_foreground)
+                        .whitespace_nowrap()
+                        .child(RichParagraph::plain_selectable(
+                            format!("code-txt-{uid}"),
+                            text.clone(),
+                            t,
+                            selection.clone(),
+                        )),
                 )
                 .into_any_element()
         }
-        MdBlock::Table { headers, rows } => {
+        Block::Quote(inner) => div()
+            .my(px(4.0))
+            .pl(px(14.0))
+            .pr(px(10.0))
+            .py(px(3.5))
+            .border_l(px(3.0))
+            .border_color(mix_rgba(t.accent, t.border, 0.45))
+            .rounded_tr(px(t.radius(8.0)))
+            .rounded_br(px(t.radius(8.0)))
+            .text_color(t.text_muted)
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .children(inner.iter().enumerate().map(|(i, b)| {
+                render_md_block(
+                    app,
+                    b,
+                    format!("{uid}-q{i}"),
+                    event_id.clone(),
+                    list_depth,
+                    selection,
+                    click_cb,
+                    t,
+                    cx,
+                )
+            }))
+            .into_any_element(),
+        Block::List { start, items } => {
+            let bullet = match list_depth {
+                0 => "•",
+                1 => "◦",
+                _ => "▪",
+            };
+            let indent = if list_depth == 0 { 2.0 } else { 14.0 };
             div()
-                .my(px(6.0))
-                .rounded(px(t.radius(12.0)))
-                .border_1()
-                .border_color(t.border)
-                .overflow_hidden()
+                .my(px(3.0))
+                .pl(px(indent))
                 .flex()
                 .flex_col()
-                .text_size(px(13.0))
-                .when(!headers.is_empty(), |el| {
+                .gap(px(3.0))
+                .children(items.iter().enumerate().map(|(i, item_blocks)| {
+                    let marker = match start {
+                        Some(n) => format!("{}.", n + i as u64),
+                        None => bullet.to_string(),
+                    };
+                    let marker_w = if start.is_some() { 20.0 } else { 16.0 };
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_start()
+                        .child(
+                            div()
+                                .w(px(marker_w))
+                                .pr(px(5.0))
+                                .flex_none()
+                                .flex()
+                                .justify_end()
+                                .text_color(t.text_muted)
+                                .child(SharedString::from(marker)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(3.0))
+                                .children(item_blocks.iter().enumerate().map(|(bi, b)| {
+                                    render_md_block(
+                                        app,
+                                        b,
+                                        format!("{uid}-li{i}-{bi}"),
+                                        event_id.clone(),
+                                        list_depth + 1,
+                                        selection,
+                                        click_cb,
+                                        t,
+                                        cx,
+                                    )
+                                })),
+                        )
+                }))
+                .into_any_element()
+        }
+        Block::Table { head, rows } => {
+            // Borderless outer table with 1.5px header underline and 1px row underlines (last row no border)
+            let row_count = rows.len();
+            div()
+                .w_full()
+                .my(px(6.0))
+                .text_size(px(13.25))
+                .line_height(px(21.2))
+                .flex()
+                .flex_col()
+                .when(!head.is_empty(), |el| {
                     el.child(
                         div()
+                            .w_full()
                             .flex()
                             .flex_row()
-                            .bg(t.muted)
-                            .border_b_1()
+                            .border_b(px(1.5))
                             .border_color(t.border)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .children(headers.into_iter().enumerate().map(|(ci, cell)| {
+                            .text_color(t.text)
+                            .children(head.iter().enumerate().map(|(ci, cell)| {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .px(px(10.0))
-                                    .py(px(6.0))
-                                    .flex()
-                                    .flex_wrap()
-                                    .children(render_inline_spans(
+                                    .px(px(12.0))
+                                    .py(px(9.0))
+                                    .child(RichParagraph::from_spans(
+                                        format!("{uid}-th-{ci}"),
                                         cell,
-                                        uid * 31 + ci,
                                         event_id.clone(),
                                         t,
-                                        cx,
+                                        selection.clone(),
+                                        click_cb.clone(),
+                                        true,
                                     ))
                             })),
                     )
                 })
-                .children(rows.into_iter().enumerate().map(|(ri, row)| {
+                .children(rows.iter().enumerate().map(|(ri, row)| {
+                    let is_last = ri + 1 == row_count;
                     div()
+                        .w_full()
                         .flex()
                         .flex_row()
-                        .when(ri > 0, |s| s.border_t_1().border_color(t.border))
-                        .children(row.into_iter().enumerate().map(|(ci, cell)| {
+                        .when(!is_last, |s| s.border_b_1().border_color(t.border))
+                        .children(row.iter().enumerate().map(|(ci, cell)| {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .px(px(10.0))
-                                .py(px(6.0))
-                                .flex()
-                                .flex_wrap()
-                                .children(render_inline_spans(
+                                .px(px(12.0))
+                                .py(px(9.0))
+                                .child(RichParagraph::from_spans(
+                                    format!("{uid}-td-{ri}-{ci}"),
                                     cell,
-                                    uid * 97 + ri * 17 + ci,
                                     event_id.clone(),
                                     t,
-                                    cx,
+                                    selection.clone(),
+                                    click_cb.clone(),
+                                    false,
                                 ))
                         }))
                 }))
                 .into_any_element()
         }
-        MdBlock::Rule => div().h(px(1.0)).w_full().bg(t.border).my(px(8.0)).into_any_element(),
+        Block::Rule => div()
+            .w_full()
+            .h(px(1.0))
+            .my(px(12.0))
+            .bg(t.border)
+            .into_any_element(),
     }
 }
 
-pub(super) fn render_inline_spans(
-    spans: Vec<InlineSpan>,
-    uid: usize,
-    event_id: Option<String>,
+/// Public helper for rendering a full Markdown document inside Quick Look preview.
+pub(crate) fn render_markdown_document(
+    app: &TavcodeApp,
+    source: &str,
+    uid_prefix: &str,
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
-) -> Vec<AnyElement> {
-    let mut out: Vec<AnyElement> = Vec::new();
-    for (si, span) in spans.into_iter().enumerate() {
-        match span {
-            InlineSpan::Text(s) => {
-                // Flatten words directly into the parent flex_wrap row so prose & chips share one smooth baseline
-                if s.contains(' ') {
-                    for w in s.split_inclusive(' ') {
-                        out.push(div().child(SharedString::from(w.to_string())).into_any_element());
-                    }
-                } else {
-                    out.push(div().child(SharedString::from(s)).into_any_element());
+) -> AnyElement {
+    let blocks = parse_markdown(source);
+    let selection = app.timeline_state.selection.clone();
+    let click_cb = make_rich_click_cb(cx);
+    div()
+        .w_full()
+        .font_family(FONT_SANS)
+        .text_size(px(14.25))
+        .line_height(px(23.5))
+        .text_color(t.text)
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .children(blocks.iter().enumerate().map(|(bi, b)| {
+            render_md_block(
+                app,
+                b,
+                format!("{uid_prefix}-{bi}"),
+                None,
+                0,
+                &selection,
+                &click_cb,
+                t,
+                cx,
+            )
+        }))
+        .into_any_element()
+}
+
+impl TavcodeApp {
+    pub(crate) fn submit_form_reply(
+        &mut self,
+        thread_id: String,
+        env_id: String,
+        request_id: String,
+        action: &'static str,
+        content: Option<HashMap<String, Value>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.timeline_state.form_busy.insert(request_id.clone());
+        cx.notify();
+        let api = self.api.clone();
+        let ui_tx = self.ui_tx.clone();
+        let base = match self.base_url_for_env(&env_id) {
+            Ok(b) => b,
+            Err(err) => {
+                self.timeline_state.form_busy.remove(&request_id);
+                self.toast(err, true);
+                cx.notify();
+                return;
+            }
+        };
+        let reply = FormReply {
+            request_id: request_id.clone(),
+            action: action.to_string(),
+            content,
+        };
+        self.rt.spawn(async move {
+            if let Err(e) = api.answer_form(&thread_id, &reply, base.as_deref()).await {
+                let _ = ui_tx.send(crate::ui::UiSignal::Toast {
+                    text: format!("回覆表單失敗：{e}"),
+                    is_error: true,
+                });
+            }
+        });
+    }
+
+    pub(crate) fn ensure_gallery_image_loaded(
+        &mut self,
+        thread_id: &str,
+        env_id: &str,
+        event_id: Option<&str>,
+        path: &str,
+    ) {
+        let key = format!("{thread_id}:{path}");
+        if self.timeline_state.gallery_images.contains_key(&key) {
+            return;
+        }
+        self.timeline_state
+            .gallery_images
+            .insert(key.clone(), CachedGalleryImage::Loading);
+        let api = self.api.clone();
+        let ui_tx = self.ui_tx.clone();
+        let base = match self.base_url_for_env(env_id) {
+            Ok(b) => b,
+            Err(err) => {
+                self.timeline_state
+                    .gallery_images
+                    .insert(key, CachedGalleryImage::Failed(err));
+                return;
+            }
+        };
+        let tid = thread_id.to_string();
+        let eid = event_id.map(|s| s.to_string());
+        let p = path.to_string();
+        self.rt.spawn(async move {
+            match api
+                .get_file_bytes(&tid, eid.as_deref(), &p, None, base.as_deref())
+                .await
+            {
+                Ok((bytes, mime)) => {
+                    let (img, _) = decode_gpui_image(&bytes, &mime);
+                    let state = match img {
+                        Some(arc_img) => CachedGalleryImage::Ready(arc_img),
+                        None => CachedGalleryImage::Failed("無法解碼".to_string()),
+                    };
+                    let _ = ui_tx.send(crate::ui::UiSignal::GalleryImageLoaded { key, state });
+                }
+                Err(e) => {
+                    let _ = ui_tx.send(crate::ui::UiSignal::GalleryImageLoaded {
+                        key,
+                        state: CachedGalleryImage::Failed(e.to_string()),
+                    });
                 }
             }
-            InlineSpan::Bold(s) => out.push(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(SharedString::from(s))
-                    .into_any_element(),
-            ),
-            InlineSpan::Italic(s) => out.push(
-                div()
-                    .italic()
-                    .child(SharedString::from(s))
-                    .into_any_element(),
-            ),
-            InlineSpan::Code(s) => out.push(
-                div()
-                    .mx(px(2.0))
-                    .px(px(6.0))
-                    .py(px(0.5))
-                    .rounded(px(7.0))
-                    .bg(t.code_background)
-                    .text_color(t.code_foreground)
-                    .text_size(px(13.0))
-                    .child(SharedString::from(s))
-                    .into_any_element(),
-            ),
-            InlineSpan::WebLink { label, url } => out.push(
-                div()
-                    .id(SharedString::from(format!("weblink-{uid}-{si}")))
-                    .text_color(t.accent)
-                    .underline()
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Err(e) = open_web_url(&url) {
-                            this.toast(e.to_string(), true);
-                            cx.notify();
-                        }
-                    }))
-                    .child(SharedString::from(label))
-                    .into_any_element(),
-            ),
-            InlineSpan::FileRef { label, file_ref } => {
-                let badge = file_ref.short_ext_badge();
-                let line_suffix = file_ref.line_badge();
-                let display = format!("{label}{line_suffix}");
-                let eid = event_id.clone();
-                let fr = file_ref.clone();
-                let badge_color = match file_ref.kind {
-                    crate::file_ref::RefKind::Image => rgb(0xDB4778),
-                    crate::file_ref::RefKind::Folder => t.accent,
-                    crate::file_ref::RefKind::File => rgb(0x288DCC),
-                };
-
-                out.push(
-                    div()
-                        .id(SharedString::from(format!("fileref-{uid}-{si}")))
-                        .flex()
-                        .items_center()
-                        .gap(px(4.0))
-                        .px(px(4.0))
-                        .py(px(1.0))
-                        .rounded(px(6.0))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(t.hover_overlay()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_quick_look(fr.clone(), eid.clone(), cx);
-                        }))
-                        .child(
-                            div()
-                                .px(px(3.5))
-                                .py(px(1.0))
-                                .rounded(px(4.0))
-                                .bg(t.code_background)
-                                .text_color(badge_color)
-                                .font_weight(FontWeight::BOLD)
-                                .text_size(px(9.5))
-                                .child(SharedString::from(badge)),
-                        )
-                        .child(
-                            div()
-                                .text_color(t.accent)
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(SharedString::from(display)),
-                        )
-                        .into_any_element(),
-                );
-            }
-            InlineSpan::ThreadRef(tid) => {
-                let target_tid = tid.clone();
-                out.push(
-                    div()
-                        .id(SharedString::from(format!("thref-{uid}-{si}")))
-                        .mx(px(2.0))
-                        .px(px(7.0))
-                        .py(px(0.5))
-                        .rounded(px(999.0))
-                        .bg(t.accent_surface)
-                        .text_color(t.accent_surface_foreground)
-                        .text_size(px(12.0))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.threads.iter().any(|x| x.id == target_tid) {
-                                this.select_thread(target_tid.clone(), cx);
-                            } else {
-                                cx.write_to_clipboard(ClipboardItem::new_string(target_tid.clone()));
-                                this.toast(format!("已複製對話 ID：{target_tid}"), false);
-                                cx.notify();
-                            }
-                        }))
-                        .child(SharedString::from(tid))
-                        .into_any_element(),
-                );
-            }
-        }
+        });
     }
-    out
 }

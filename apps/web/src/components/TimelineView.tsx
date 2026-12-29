@@ -1423,9 +1423,17 @@ export function TimelineView({
               {renderGallery(block.event.id)}
               {renderMessage(block.event, block.final, false)}
             </React.Fragment>;
-            const items = block.items.map((item) => item.type === "batch"
-              ? <WorkBatch key={item.events[0].id} events={item.events} liveId={liveId} />
-              : renderMessage(item.event, false, true));
+            const items = block.items
+              .filter(
+                (item) =>
+                  block.timing ||
+                  item.type !== "event" ||
+                  item.event.kind !== "subagent_spawned" ||
+                  !latestSubagentOutcomeById.has(String(item.event.payload.childThreadId ?? "")),
+              )
+              .map((item) => item.type === "batch"
+                ? <WorkBatch key={item.events[0].id} events={item.events} liveId={liveId} />
+                : renderMessage(item.event, false, true));
             return block.timing
               ? <WorkGroup key={block.id} active={Boolean(block.active)}>{items}</WorkGroup>
               : <React.Fragment key={block.id}>{items}</React.Fragment>;
