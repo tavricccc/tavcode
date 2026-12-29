@@ -161,6 +161,9 @@ rl.on("line", async (line) => {
       const header = runtimeMatch[1];
       if (
         !header.includes("tavcode · ") ||
+        !header.includes("limit=3") ||
+        !header.includes("NEVER proactively read") ||
+        !header.includes("exclusively through tavcode delegate_task") ||
         !header.includes('mode="status"') ||
         !header.includes("includeDiff=true") ||
         !header.includes("afterSeq/nextSeq") ||
@@ -187,6 +190,12 @@ rl.on("line", async (line) => {
       text = ctxMatch[1].trim();
     }
 
+    if (text === "hello") {
+      for (let i = 0; i < 2; i++) {
+        sessionUpdate(sessionId, { sessionUpdate: "subagent_update", sessionId: "child" });
+      }
+      sessionUpdate("child", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "child-only" } });
+    }
     if (text === "inspect_state") {
       const attTypes = promptBlocks.slice(1).map((b) => b.type).join(",");
       sessionUpdate(sessionId, {

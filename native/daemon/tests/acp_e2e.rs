@@ -122,6 +122,8 @@ async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate()
         .json()
         .await
         .unwrap();
+    assert_eq!(events.iter().filter(|e| e["payload"]["reason"] == "provider_subagent").count(), 1);
+    assert!(!events.iter().any(|e| e.to_string().contains("child-only")));
     assert!(events.iter().any(|e| e["kind"] == "tool_call"));
     assert!(events.iter().any(|e| e["kind"] == "thinking_delta"));
     assert!(events.iter().any(|e| {

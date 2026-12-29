@@ -95,9 +95,10 @@ fn build_first_turn_intro(thread: &Thread) -> String {
 Deferred MCP (tool_search/tool_call): thread_create/read/list/search/send/organize, html_preview/html_render, request_secret, schedule_task/list/cancel, mcp_server_update.\n\
 Rules:\n\
 - prepare_bash (deferred): before running long (>6000 bytes) or double-backslash Git Bash scripts on Windows, pass the original script as command and run the returned command in Bash through normal approvals. Never include secrets.\n\
-- delegate_task: use when user asks; only poll delegate_status when user asks (default returns final report only; pass includeProcess=true for text-only process, or includeTools=true for tool calls/thinking).\n\
+- Delegate only when explicitly requested, exclusively through tavcode delegate_task. Never use provider-native subagents, agent CLIs or thread_create as a substitute. If already delegated, any authorized additional work must be a sibling reporting to the root.\n\
+- Wait for automatic reports. After a direct report NEVER proactively read that delegate again. No polling, status checks or progress reads by any tool unless explicitly requested by the user. Never bulk-read agent histories without necessity. For essential missing context start with the latest 3 text messages only, then narrow by keyword. No tools, thinking or raw history unless specifically needed.\n\
 - thread_create: only when user asks to open/hand off to a new independent thread; after handing off the whole task, you may settle this thread via thread_organize(settle).\n\
-- thread_read: read thr_... refs before answering (mode=\"status\" for progress; \"overview\" omits git diff unless includeDiff=true; \"range\" paginates via afterSeq/nextSeq and compacts text/tools; pass full=true with includeTools=true for raw tool events).\n\
+- thread_read: Even an explicit user-supplied thr_ ID is NOT permission to read bulk history. Only read when needed, start with overview limit=3. For specifically requested diagnostics use mode=\"status\", includeDiff=true or targeted afterSeq/nextSeq pagination, never full=true without necessity. A delegate notification is not a request to read.\n\
 - html_preview→html_render: for charts, comparisons, visuals, or visual/UI demos (never start a server for it).\n\
 - request_secret: for any login, token, PIN, pairing code, or sudo password only the user can give (never ask in chat; use delivery=\"file\" for sudo -S).\n\
 - schedule_task: when only asked to schedule, set the schedule without running the prompt immediately.\n\
@@ -999,11 +1000,32 @@ impl SessionManager {
         };
         self.sessions.lock().await.insert(thread.id.clone(), live);
 
-        // Spawn ACP event pump for this thread
+        // ACP draft subagents share the transport. Never merge their output
+        // (including tool calls and thought chunks) into the root transcript.
+        let root_session = session_id.clone();
         let mgr = self.clone();
         let tid = thread.id.clone();
         tokio::spawn(async move {
+            let mut announced = std::collections::HashSet::new();
             while let Some(ev) = event_rx.recv().await {
+                if let AcpEvent::Update(params) = &ev {
+                    if params.pointer("/update/sessionUpdate").and_then(Value::as_str) == Some("subagent_update") {
+                        if let Some(id) = params.pointer("/update/sessionId").and_then(Value::as_str) {
+                            if announced.insert(id.to_owned()) {
+                                let notice = mgr.store.append_event(&tid, "system_notice", json!({
+                                    "content": "偵測到供應商內建子代理，未透過 tavcode 委派。",
+                                    "reason": "provider_subagent",
+                                    "sessionId": id,
+                                }), None);
+                                mgr.emit_thread_event(notice);
+                            }
+                        }
+                        continue;
+                    }
+                    if params.get("sessionId").and_then(Value::as_str).is_some_and(|id| id != root_session) {
+                        continue;
+                    }
+                }
                 mgr.handle_acp_event(&tid, ev).await;
             }
         });

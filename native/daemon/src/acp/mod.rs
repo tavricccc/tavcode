@@ -321,6 +321,7 @@ impl AcpClient {
                 "clientCapabilities": {
                     "fs": { "readTextFile": false, "writeTextFile": false },
                     "terminal": false,
+                    "subagents": {},
                     "elicitation": { "form": {} }
                 },
                 "clientInfo": {

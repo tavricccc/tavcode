@@ -28,11 +28,11 @@ pub struct McpServer {
 }
 
 const DEFAULT_RANGE_LIMIT: usize = 30;
-const DEFAULT_OVERVIEW_LIMIT: usize = 6;
+const DEFAULT_OVERVIEW_LIMIT: usize = 3;
 const DEFAULT_RANGE_MAX_BYTES: usize = 12_000;
 const DEFAULT_FULL_RANGE_MAX_BYTES: usize = 65_536;
 const DEFAULT_OVERVIEW_MAX_BYTES: usize = 8_000;
-const DEFAULT_DELEGATE_PROCESS_LIMIT: usize = 20;
+const DEFAULT_DELEGATE_PROCESS_LIMIT: usize = 3;
 const DEFAULT_DELEGATE_PROCESS_MAX_BYTES: usize = 12_000;
 const STATUS_LAST_MSG_CHARS: usize = 400;
 const OVERVIEW_TEXT_CHARS: usize = 600;
@@ -1233,6 +1233,18 @@ impl McpServer {
                     .get(inst_ref)
                     .ok_or_else(|| format!("Provider instance \"{inst_ref}\" not found"))?;
                 let caller = caller_thread_id.and_then(|id| self.store.get_thread(id));
+                // Preserve the caller's workspace, but attach siblings to the root,
+                // including callers from older, nested conversations.
+                let mut root_id = caller_thread_id.map(str::to_owned);
+                let mut parent_id = caller.as_ref().and_then(|c| c.parent_thread_id.clone());
+                let mut seen = std::collections::HashSet::new();
+                while let Some(id) = parent_id {
+                    if !seen.insert(id.clone()) {
+                        return Err("Cyclic delegation ancestry".into());
+                    }
+                    parent_id = self.store.get_thread(&id).ok_or("Missing delegation parent")?.parent_thread_id;
+                    root_id = Some(id);
+                }
                 let cwd = args
                     .get("cwd")
                     .and_then(|v| v.as_str())
@@ -1261,7 +1273,7 @@ impl McpServer {
                     .create_thread(CreateThreadInput {
                         environment_id: None,
                         project_id: caller.as_ref().and_then(|c| c.project_id.clone()),
-                        parent_thread_id: caller_thread_id.map(String::from),
+                        parent_thread_id: root_id,
                         title: Some(title),
                         cwd,
                         isolation: Some(
@@ -1740,7 +1752,7 @@ fn eager_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "delegate_task",
-            "description": "Spawn a child subagent on a provider instance (isolation: shared|worktree).",
+            "description": "Only when requested, delegate via tavcode, never provider-native agents. Delegates share the root parent and report there automatically.",
             "inputSchema": {
                 "type": "object",
                 "required": ["instance", "task"],
@@ -1760,7 +1772,7 @@ fn eager_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "delegate_status",
-            "description": "Read status and final report of a delegated child thread. Default returns final report only; set includeProcess=true for text-only process or includeTools=true to include tool calls/thinking.",
+            "description": "Only on explicit user request. Never poll or fetch after direct reports on your own. Default returns final report only; set includeProcess=true for text-only process or includeTools=true to include tool calls/thinking.",
             "inputSchema": {
                 "type": "object",
                 "required": ["threadId"],
@@ -1861,7 +1873,7 @@ fn deferred_tool_defs() -> Vec<(Value, &'static str)> {
         (
             json!({
                 "name": "thread_read",
-                "description": "Read a thread by ID (thr_...). Modes: 'status' (lightweight progress, no git/history), 'overview' (default; omits git changedFiles unless includeDiff=true), 'range' (paginated via afterSeq/nextSeq/hasMore). Default compacts text/tools; set full=true (e.g. afterSeq=seq-1, limit=1) for raw event.",
+                "description": "Never proactively read delegates after direct reports or poll without explicit user direction. Start with the latest 3 messages. Modes: 'status' (lightweight progress, no git/history), 'overview' (default; omits git changedFiles unless includeDiff=true), 'range' (paginated via afterSeq/nextSeq/hasMore). Default compacts text/tools; set full=true (e.g. afterSeq=seq-1, limit=1) for raw event.",
                 "inputSchema": {
                     "type": "object",
                     "required": ["threadId"],
