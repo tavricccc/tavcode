@@ -735,7 +735,7 @@ async fn search_auto_resume_maintenance_and_tunnel_api_roundtrip() {
     assert_eq!(stats.temp_uploads_count, 5);
 
     let cleaned = api.run_maintenance_cleanup(true, true, None).await.unwrap();
-    assert_eq!(cleaned.closed_idle_agent_sessions, 2);
+    assert_eq!(cleaned.idle_sessions_closed, 2);
 
     let tun = api.restart_tunnel().await.unwrap();
     assert!(tun.ok);

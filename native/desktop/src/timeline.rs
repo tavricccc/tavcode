@@ -325,8 +325,11 @@ pub fn merge_thread_event(events: &mut Vec<ThreadEvent>, incoming: ThreadEvent) 
                         .unwrap_or("");
                     format!("{prev}{delta_text}")
                 };
-                last.payload
-                    .insert("text".into(), Value::String(next_text));
+                // Electron history can store deltas under content, which event_text prefers.
+                if let Some(content) = last.payload.get_mut("content").filter(|v| v.is_string()) {
+                    *content = Value::String(next_text.clone());
+                }
+                last.payload.insert("text".into(), Value::String(next_text));
             }
         } else {
             let mut ev = incoming;
