@@ -8,6 +8,10 @@
 import fs from "node:fs";
 
 const args = process.argv.slice(2);
+if (args.includes("--no-sandbox")) {
+  process.stderr.write("Forbidden flag --no-sandbox detected\n");
+  process.exit(2);
+}
 const isDumpDom = args.includes("--dump-dom");
 const shotArg = args.find((a) => a.startsWith("--screenshot="));
 const fileUrl = args.find((a) => a.startsWith("file:///"));
@@ -17,6 +21,10 @@ if (!fileUrl) {
 }
 const htmlPath = fileUrl.replace(/^file:\/\/\//, "");
 const html = fs.readFileSync(htmlPath, "utf8");
+if (!html.includes("Content-Security-Policy")) {
+  process.stderr.write("Missing CSP meta tag\n");
+  process.exit(3);
+}
 
 if (isDumpDom) {
   // Verify theme base CSS and probe script were injected

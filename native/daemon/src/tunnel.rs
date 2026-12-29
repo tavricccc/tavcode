@@ -1,6 +1,7 @@
 use crate::db::DaemonStore;
 use serde::Serialize;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
@@ -23,6 +24,7 @@ struct TunnelInner {
 pub struct TunnelManager {
     store: Arc<DaemonStore>,
     inner: Mutex<TunnelInner>,
+    running_flag: AtomicBool,
 }
 
 impl TunnelManager {
@@ -34,7 +36,12 @@ impl TunnelManager {
                 last_error: None,
                 stopping: false,
             }),
+            running_flag: AtomicBool::new(false),
         }
+    }
+
+    pub fn is_running_fast(&self) -> bool {
+        self.running_flag.load(Ordering::Relaxed)
     }
 
     pub async fn get_status(&self) -> TunnelStatus {
@@ -51,6 +58,7 @@ impl TunnelManager {
         } else {
             false
         };
+        self.running_flag.store(running, Ordering::Relaxed);
         let pid = inner.child.as_ref().and_then(|c| c.id());
         TunnelStatus {
             running,
@@ -107,9 +115,11 @@ impl TunnelManager {
         match cmd.spawn() {
             Ok(child) => {
                 inner.child = Some(child);
+                self.running_flag.store(true, Ordering::Relaxed);
             }
             Err(e) => {
                 inner.last_error = Some(e.to_string());
+                self.running_flag.store(false, Ordering::Relaxed);
             }
         }
         drop(inner);
@@ -123,6 +133,7 @@ impl TunnelManager {
     pub async fn stop(&self) {
         let mut inner = self.inner.lock().await;
         inner.stopping = true;
+        self.running_flag.store(false, Ordering::Relaxed);
         if let Some(mut child) = inner.child.take() {
             let _ = child.kill().await;
         }

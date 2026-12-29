@@ -291,8 +291,8 @@ impl WebNotifications {
         dedup_window_ms: i64,
     ) -> Self {
         let mut initial = HashMap::new();
-        for t in store.list_threads(&Default::default()) {
-            initial.insert(t.id, t.status);
+        for (id, status) in store.list_thread_statuses() {
+            initial.insert(id, status);
         }
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(10))

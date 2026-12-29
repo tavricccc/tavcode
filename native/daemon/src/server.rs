@@ -46,7 +46,6 @@ use rand::RngCore;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -321,39 +320,36 @@ pub async fn start_daemon(options: DaemonServerOptions) -> Result<RunningDaemon,
         options.host.clone()
     };
 
-    // Only after binding port do we mark interrupted turns stopped
-    for status in [
-        ThreadStatus::Running,
-        ThreadStatus::NeedsApproval,
-        ThreadStatus::WaitingSubagent,
-    ] {
-        for thread in store.list_threads(&ThreadListFilter {
-            status: Some(status),
-            ..Default::default()
-        }) {
-            let _ = store.update_thread(
-                &thread.id,
-                ThreadPatch {
-                    status: Some(ThreadStatus::Stopped),
-                    unread: Some(true),
-                    ..Default::default()
-                },
-            );
-            let _ = store.append_event(
-                &thread.id,
-                "status_change",
-                json!({
-                    "status": "stopped",
-                    "reason": "背景服務重新啟動，上次的工作已中斷"
-                }),
-                None,
-            );
-        }
+    // Only after binding port do we mark interrupted turns stopped (single indexed query)
+    for tid in store.list_interrupted_thread_ids() {
+        let _ = store.update_thread(
+            &tid,
+            ThreadPatch {
+                status: Some(ThreadStatus::Stopped),
+                unread: Some(true),
+                ..Default::default()
+            },
+        );
+        let _ = store.append_event(
+            &tid,
+            "status_change",
+            json!({
+                "status": "stopped",
+                "reason": "背景服務重新啟動，上次的工作已中斷"
+            }),
+            None,
+        );
     }
 
     let _ = store.run_version_migration_if_needed();
     peers.set_port(actual_port);
     sessions.set_mcp_endpoint_url(format!("http://{local_host}:{actual_port}/mcp"));
+
+    // Warm the read-only SQLite connection pool asynchronously so cold startup is immediate
+    {
+        let s_warm = store.clone();
+        tokio::task::spawn_blocking(move || s_warm.warm_read_pool());
+    }
 
     if options.enable_background_timers {
         spawn_background_timers(state.clone());
@@ -716,10 +712,10 @@ async fn handle_health(State(state): State<Arc<AppState>>) -> Response {
 }
 
 async fn handle_bootstrap(State(state): State<Arc<AppState>>) -> Response {
-    let raw_projects = state.store.list_projects();
-    let mut projects = Vec::with_capacity(raw_projects.len());
-    let mut names = HashMap::new();
-    for mut p in raw_projects {
+    let core = state.store.load_bootstrap_core();
+    let mut projects = Vec::with_capacity(core.projects.len());
+    let mut names = HashMap::with_capacity(core.projects.len());
+    for mut p in core.projects {
         if let Some(ident) = state.git.identify_project(&p.path).await {
             p.name = ident.name;
             p.repo_key = Some(ident.repo_key);
@@ -727,29 +723,31 @@ async fn handle_bootstrap(State(state): State<Arc<AppState>>) -> Response {
         names.insert(p.id.clone(), p.name.clone());
         projects.push(p);
     }
-    let threads: Vec<Thread> = state
-        .store
-        .list_threads(&ThreadListFilter::default())
-        .into_iter()
-        .map(|mut t| {
-            if let Some(ref pid) = t.project_id {
-                if let Some(n) = names.get(pid) {
-                    t.project_name = Some(n.clone());
+    let threads: Vec<Thread> = if names.is_empty() {
+        core.threads
+    } else {
+        core.threads
+            .into_iter()
+            .map(|mut t| {
+                if let Some(ref pid) = t.project_id {
+                    if let Some(n) = names.get(pid) {
+                        t.project_name = Some(n.clone());
+                    }
                 }
-            }
-            t
-        })
-        .collect();
+                t
+            })
+            .collect()
+    };
     let snap = BootstrapSnapshot {
-        environment: state.peers.get_local_environment().await,
-        peers: state.peers.list_peers(),
+        environment: state.peers.get_local_environment_fast(),
+        peers: core.peers,
         settings: state.store.get_app_settings(),
-        instances: state.instances.list(),
+        instances: core.instances,
         runtimes: state.runtimes.list(),
         projects: Some(projects),
         threads,
-        usage: state.usage.list_cached(),
-        processes: state.tracker.list(),
+        usage: core.usage,
+        processes: core.processes,
     };
     Json(snap).into_response()
 }
@@ -1045,15 +1043,25 @@ async fn handle_thread_history(
             _ => return StatusCode::BAD_REQUEST.into_response(),
         },
     };
-    let mut page = state.store.get_thread_page(&id, before);
+    let mut page = state.store.get_thread_page_raw(&id, before);
     if before == i64::MAX {
         let live = state.sessions.get_live_turn_events(&id).await;
-        if !live.is_empty() {
-            page.events.extend(live);
+        for ev in live {
+            let payload_str =
+                serde_json::to_string(&ev.payload).unwrap_or_else(|_| "{}".to_string());
+            let raw = serde_json::value::RawValue::from_string(payload_str)
+                .unwrap_or_else(|_| serde_json::value::RawValue::from_string("{}".to_string()).unwrap());
+            page.events.push(crate::db::RawThreadEvent {
+                seq: ev.seq,
+                id: ev.id,
+                thread_id: ev.thread_id,
+                kind: ev.kind,
+                payload: raw,
+                created_at: ev.created_at,
+            });
         }
     }
 
-    let json_bytes = serde_json::to_vec(&page).unwrap_or_default();
     let accepts_gzip = headers
         .get(header::ACCEPT_ENCODING)
         .and_then(|v| v.to_str().ok())
@@ -1061,8 +1069,8 @@ async fn handle_thread_history(
         .unwrap_or(false);
 
     if accepts_gzip {
-        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
-        if encoder.write_all(&json_bytes).is_ok() {
+        let mut encoder = GzEncoder::new(Vec::with_capacity(4096), Compression::fast());
+        if serde_json::to_writer(&mut encoder, &page).is_ok() {
             if let Ok(compressed) = encoder.finish() {
                 return (
                     StatusCode::OK,
@@ -1079,6 +1087,7 @@ async fn handle_thread_history(
         }
     }
 
+    let json_bytes = serde_json::to_vec(&page).unwrap_or_default();
     (
         StatusCode::OK,
         [
@@ -1111,7 +1120,7 @@ async fn handle_thread_events(
         .get("offset")
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(0);
-    Json(state.store.get_thread_events(&id, after_seq, limit, offset)).into_response()
+    Json(state.store.get_thread_events_raw(&id, after_seq, limit, offset)).into_response()
 }
 
 async fn handle_send_message(

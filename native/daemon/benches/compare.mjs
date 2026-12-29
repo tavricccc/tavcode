@@ -67,6 +67,7 @@ async function seedDatabase(dataDir) {
   const store = new DaemonStore(path.join(dataDir, "tavcode.db"));
   const envId = store.getEnvironmentId();
   let targetThreadId = "";
+  let longThreadId = "";
   for (let t = 0; t < 40; t++) {
     const th = store.createThread({
       environmentId: envId,
@@ -83,7 +84,8 @@ async function seedDatabase(dataDir) {
       status: "idle",
     });
     if (t === 0) targetThreadId = th.id;
-    const turns = t === 0 ? 30 : 4;
+    if (t === 1) longThreadId = th.id;
+    const turns = t === 0 ? 30 : t === 1 ? 200 : 4;
     for (let i = 0; i < turns; i++) {
       store.appendEvent(th.id, "user_message", { content: `Question ${i} about performance optimization needle_${t}_${i}` });
       store.appendEvent(th.id, "tool_call", { toolCallId: `tc_${t}_${i}`, title: "Read file", status: "completed", output: "x".repeat(400) });
@@ -91,7 +93,7 @@ async function seedDatabase(dataDir) {
     }
   }
   store.close();
-  return targetThreadId;
+  return { targetThreadId, longThreadId };
 }
 
 function median(arr) {
@@ -100,11 +102,14 @@ function median(arr) {
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
-async function measureDaemon(label, command, args, seedDir, targetThreadId, rounds = 5) {
+async function measureDaemon(label, command, args, seedDir, ids, rounds = 5) {
+  const { targetThreadId, longThreadId } = ids;
   const startupTimes = [];
   let rssMb = 0;
   const bootstrapTimes = [];
   const historyTimes = [];
+  const longHistoryTimes = [];
+  const longEvents500Times = [];
   const searchTimes = [];
   const burstTimes = [];
   let summaryCheck = null;
@@ -191,6 +196,29 @@ async function measureDaemon(label, command, args, seedDir, targetThreadId, roun
         historyTimes.push(performance.now() - t0);
       }
 
+      // Measure long-thread history + gzip (200 turns / 600 events, 10 calls per round)
+      for (let i = 0; i < 10; i++) {
+        const t0 = performance.now();
+        const res = await fetch(`${url}/api/threads/${longThreadId}/history`, {
+          headers: { "Accept-Encoding": "gzip" },
+        });
+        assert.equal(res.ok, true, `${label} long history HTTP ${res.status}`);
+        assert.equal((res.headers.get("content-encoding") || "").toLowerCase(), "gzip");
+        const data = await res.json();
+        assert.equal(data.turns.length, 196);
+        longHistoryTimes.push(performance.now() - t0);
+      }
+
+      // Measure long-thread events page (500 events, 10 calls per round)
+      for (let i = 0; i < 10; i++) {
+        const t0 = performance.now();
+        const res = await fetch(`${url}/api/threads/${longThreadId}/events?limit=500`);
+        assert.equal(res.ok, true, `${label} long events HTTP ${res.status}`);
+        const data = await res.json();
+        assert.equal(data.length, 500);
+        longEvents500Times.push(performance.now() - t0);
+      }
+
       // Measure full-text search (10 calls per round)
       for (let i = 0; i < 10; i++) {
         const t0 = performance.now();
@@ -240,6 +268,8 @@ async function measureDaemon(label, command, args, seedDir, targetThreadId, roun
     rssMb,
     bootstrapMs: median(bootstrapTimes),
     historyGzipMs: median(historyTimes),
+    longHistoryGzipMs: median(longHistoryTimes),
+    longEvents500Ms: median(longEvents500Times),
     searchMs: median(searchTimes),
     burst20Ms: median(burstTimes),
   };
@@ -248,14 +278,14 @@ async function measureDaemon(label, command, args, seedDir, targetThreadId, roun
 async function main() {
   const seedDir = fs.mkdtempSync(path.join(os.tmpdir(), "tavcode-bench-seed-"));
   try {
-    console.log("Seeding identical benchmark SQLite database (40 threads, ~558 events)...");
-    const targetThreadId = await seedDatabase(seedDir);
+    console.log("Seeding identical benchmark SQLite database (40 threads, ~1146 events incl. 600-event long thread)...");
+    const ids = await seedDatabase(seedDir);
 
     console.log("Running 5 rounds on Node.js daemon...");
-    const nodeRes = await measureDaemon("node", process.execPath, [nodeEntry], seedDir, targetThreadId, 5);
+    const nodeRes = await measureDaemon("node", process.execPath, [nodeEntry], seedDir, ids, 5);
 
     console.log("Running 5 rounds on Rust daemon...");
-    const rustRes = await measureDaemon("rust", rustBin, [], seedDir, targetThreadId, 5);
+    const rustRes = await measureDaemon("rust", rustBin, [], seedDir, ids, 5);
 
     // Cross-daemon equivalence assertion
     assert.deepEqual(
@@ -274,6 +304,8 @@ async function main() {
       { Metric: "RSS Memory after bootstrap (MB)", Node: fmt(nodeRes.rssMb), Rust: fmt(rustRes.rssMb), Speedup: ratio(nodeRes.rssMb, rustRes.rssMb) },
       { Metric: "GET /api/bootstrap (ms)", Node: fmt(nodeRes.bootstrapMs), Rust: fmt(rustRes.bootstrapMs), Speedup: ratio(nodeRes.bootstrapMs, rustRes.bootstrapMs) },
       { Metric: "GET /api/threads/:id/history gzip (ms)", Node: fmt(nodeRes.historyGzipMs), Rust: fmt(rustRes.historyGzipMs), Speedup: ratio(nodeRes.historyGzipMs, rustRes.historyGzipMs) },
+      { Metric: "Long Thread (600 ev) history gzip (ms)", Node: fmt(nodeRes.longHistoryGzipMs), Rust: fmt(rustRes.longHistoryGzipMs), Speedup: ratio(nodeRes.longHistoryGzipMs, rustRes.longHistoryGzipMs) },
+      { Metric: "Long Thread (500 ev) /events (ms)", Node: fmt(nodeRes.longEvents500Ms), Rust: fmt(rustRes.longEvents500Ms), Speedup: ratio(nodeRes.longEvents500Ms, rustRes.longEvents500Ms) },
       { Metric: "GET /api/threads/search (ms)", Node: fmt(nodeRes.searchMs), Rust: fmt(rustRes.searchMs), Speedup: ratio(nodeRes.searchMs, rustRes.searchMs) },
       { Metric: "20x Concurrent Burst (ms)", Node: fmt(nodeRes.burst20Ms), Rust: fmt(rustRes.burst20Ms), Speedup: ratio(nodeRes.burst20Ms, rustRes.burst20Ms) },
     ]);

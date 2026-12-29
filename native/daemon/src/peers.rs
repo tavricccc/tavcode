@@ -71,8 +71,12 @@ impl PeerManager {
     }
 
     pub async fn get_local_environment(&self) -> EnvironmentPeer {
+        self.get_local_environment_fast()
+    }
+
+    pub fn get_local_environment_fast(&self) -> EnvironmentPeer {
         let settings = self.store.get_app_settings();
-        let tunnel_status = self.tunnel.get_status().await;
+        let tunnel_running = self.tunnel.is_running_fast();
         let port = self.port.load(Ordering::Relaxed);
         let mut urls = vec![format!("http://127.0.0.1:{port}")];
         if !settings.tunnel_hostname.is_empty() {
@@ -100,7 +104,7 @@ impl PeerManager {
             } else {
                 Some(settings.tunnel_hostname)
             },
-            tunnel_running: tunnel_status.running,
+            tunnel_running,
         }
     }
 

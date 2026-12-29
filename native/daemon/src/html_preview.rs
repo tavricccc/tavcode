@@ -242,7 +242,7 @@ fn find_headless_browser() -> Option<PathBuf> {
     None
 }
 
-async fn run_browser_cmd(browser: &Path, args: &[String]) -> Option<String> {
+async fn run_browser_cmd(browser: &Path, args: &[String]) -> Result<String, String> {
     #[cfg(windows)]
     let mut cmd = {
         let s = browser.to_string_lossy().to_ascii_lowercase();
@@ -273,9 +273,22 @@ async fn run_browser_cmd(browser: &Path, args: &[String]) -> Option<String> {
     }
     let out = tokio::time::timeout(std::time::Duration::from_secs(15), cmd.output())
         .await
-        .ok()?
-        .ok()?;
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+        .map_err(|_| "Headless browser preview timed out after 15s".to_string())?
+        .map_err(|e| format!("Failed to spawn headless browser: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let msg = stderr.trim().chars().take(240).collect::<String>();
+        return Err(format!(
+            "Headless browser exited with status {:?}{}",
+            out.status.code(),
+            if msg.is_empty() {
+                String::new()
+            } else {
+                format!(": {msg}")
+            }
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 pub async fn preview_html(
@@ -329,9 +342,14 @@ pub async fn preview_html(
 })();
 </script>"#;
 
+    let csp_meta = r#"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src data:;">"#;
     let full_doc = inject_into_html_head(
         &prepared,
-        &format!("{}\n{}", build_theme_base_css(appearance), probe_script),
+        &format!(
+            "{csp_meta}\n{}\n{}",
+            build_theme_base_css(appearance),
+            probe_script
+        ),
     );
     fs::write(&html_path, full_doc).map_err(|e| e.to_string())?;
     let file_url = format!("file:///{}", html_path.to_string_lossy().replace('\\', "/"));
@@ -343,41 +361,50 @@ pub async fn preview_html(
     let mut content_height: u64 = 420;
     let mut console_logs: Vec<String> = Vec::new();
 
+    // Keep browser default sandbox enabled; block outbound network via unreachable proxy + strict CSP.
     let dom_args = vec![
         "--headless=new".to_string(),
         user_data_arg.clone(),
         "--disable-gpu".to_string(),
-        "--no-sandbox".to_string(),
+        "--proxy-server=http://127.0.0.1:0".to_string(),
+        "--disable-background-networking".to_string(),
         "--hide-scrollbars".to_string(),
         format!("--window-size={width},900"),
         "--virtual-time-budget=2000".to_string(),
         "--dump-dom".to_string(),
         file_url.clone(),
     ];
-    if let Some(dom_stdout) = run_browser_cmd(&browser, &dom_args).await {
-        static META_RE: OnceLock<Regex> = OnceLock::new();
-        let meta_re = META_RE
-            .get_or_init(|| Regex::new(r#"(?i)id="tavcode-preview-meta"[^>]*content="([^"]+)""#).unwrap());
-        if let Some(cap) = meta_re.captures(&dom_stdout) {
-            if let Some(raw_meta) = cap.get(1) {
-                let decoded = raw_meta
-                    .as_str()
-                    .replace("&quot;", "\"")
-                    .replace("&amp;", "&")
-                    .replace("&lt;", "<")
-                    .replace("&gt;", ">");
-                if let Ok(parsed) = serde_json::from_str::<Value>(&decoded) {
-                    if let Some(h) = parsed.get("height").and_then(|v| v.as_f64()) {
-                        if h.is_finite() {
-                            content_height = (h.ceil() as u64).clamp(80, 2000);
-                        }
+    let dom_res = run_browser_cmd(&browser, &dom_args).await;
+    let dom_stdout = match dom_res {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            return Err(format!("html_preview DOM probe failed: {e}"));
+        }
+    };
+
+    static META_RE: OnceLock<Regex> = OnceLock::new();
+    let meta_re = META_RE
+        .get_or_init(|| Regex::new(r#"(?i)id="tavcode-preview-meta"[^>]*content="([^"]+)""#).unwrap());
+    if let Some(cap) = meta_re.captures(&dom_stdout) {
+        if let Some(raw_meta) = cap.get(1) {
+            let decoded = raw_meta
+                .as_str()
+                .replace("&quot;", "\"")
+                .replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">");
+            if let Ok(parsed) = serde_json::from_str::<Value>(&decoded) {
+                if let Some(h) = parsed.get("height").and_then(|v| v.as_f64()) {
+                    if h.is_finite() && h > 0.0 {
+                        content_height = (h.ceil() as u64).clamp(80, 2000);
                     }
-                    if let Some(arr) = parsed.get("console").and_then(|v| v.as_array()) {
-                        console_logs = arr
-                            .iter()
-                            .filter_map(|v| v.as_str().map(String::from))
-                            .collect();
-                    }
+                }
+                if let Some(arr) = parsed.get("console").and_then(|v| v.as_array()) {
+                    console_logs = arr
+                        .iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect();
                 }
             }
         }
@@ -387,23 +414,33 @@ pub async fn preview_html(
         "--headless=new".to_string(),
         user_data_arg,
         "--disable-gpu".to_string(),
-        "--no-sandbox".to_string(),
+        "--proxy-server=http://127.0.0.1:0".to_string(),
+        "--disable-background-networking".to_string(),
         "--hide-scrollbars".to_string(),
         format!("--window-size={width},{content_height}"),
         "--virtual-time-budget=2000".to_string(),
         format!("--screenshot={}", png_path.to_string_lossy()),
         file_url,
     ];
-    let _ = run_browser_cmd(&browser, &shot_args).await;
+    if let Err(e) = run_browser_cmd(&browser, &shot_args).await {
+        let _ = fs::remove_dir_all(&tmp_dir);
+        return Err(format!("html_preview screenshot failed: {e}"));
+    }
 
-    let png_base64 = fs::read(&png_path).ok().map(|b| STANDARD.encode(b));
+    let png_bytes = fs::read(&png_path).map_err(|_| {
+        let _ = fs::remove_dir_all(&tmp_dir);
+        "html_preview failed: headless browser did not produce a screenshot file".to_string()
+    })?;
     let _ = fs::remove_dir_all(&tmp_dir);
+    if png_bytes.len() < 8 || &png_bytes[0..8] != b"\x89PNG\r\n\x1a\n" {
+        return Err("html_preview failed: produced screenshot is not a valid PNG".to_string());
+    }
 
     Ok(HtmlPreviewResult {
         content_height,
         width,
         console: console_logs,
-        png_base64,
+        png_base64: Some(STANDARD.encode(png_bytes)),
         note: None,
     })
 }
