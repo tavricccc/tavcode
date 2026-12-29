@@ -424,16 +424,31 @@ impl ApiClient {
 
     pub async fn link_peer(
         &self,
-        peer_url: &str,
+        peer_url: Option<&str>,
         pairing_code: &str,
         name: Option<&str>,
     ) -> Result<EnvironmentPeer> {
-        let body = json!({
-            "url": peer_url,
+        let mut body = json!({
             "pairingCode": pairing_code,
-            "name": name,
         });
+        if let Some(u) = peer_url.map(str::trim).filter(|s| !s.is_empty()) {
+            body["url"] = json!(u);
+        }
+        if let Some(n) = name.map(str::trim).filter(|s| !s.is_empty()) {
+            body["name"] = json!(n);
+        }
         self.post_json("/api/peers/link", &body, None).await
+    }
+
+    pub async fn list_peers(&self, base: Option<&str>) -> Result<Vec<EnvironmentPeer>> {
+        let val: Value = self.get_json("/api/peers", base).await?;
+        if val.is_array() {
+            Ok(serde_json::from_value(val)?)
+        } else if let Some(peers) = val.get("peers") {
+            Ok(serde_json::from_value(peers.clone())?)
+        } else {
+            Ok(Vec::new())
+        }
     }
 
     pub async fn delete_peer(&self, peer_id: &str) -> Result<Value> {
@@ -665,7 +680,46 @@ impl ApiClient {
         Ok((bytes, content_type))
     }
 
-    // --- Providers, Runtimes, Usage, Processes, Settings ---
+    // --- Providers, Runtimes, Tools, Usage, Processes, Settings ---
+
+    pub async fn list_instances(&self, base: Option<&str>) -> Result<Vec<ProviderInstance>> {
+        self.get_json("/api/instances", base).await
+    }
+
+    pub async fn get_instance_storage(
+        &self,
+        id: &str,
+        base: Option<&str>,
+    ) -> Result<Vec<StorageLocation>> {
+        let path = format!("/api/instances/{}/storage", encode_segment(id));
+        self.get_json(&path, base).await
+    }
+
+    pub async fn refresh_instance(&self, id: &str, base: Option<&str>) -> Result<Value> {
+        let path = format!("/api/instances/{}/refresh", encode_segment(id));
+        self.post_empty(&path, base).await
+    }
+
+    pub async fn list_tools(&self, base: Option<&str>) -> Result<Vec<ToolInfo>> {
+        self.get_json("/api/tools", base).await
+    }
+
+    pub async fn install_tool(&self, id: &str, base: Option<&str>) -> Result<Vec<ToolInfo>> {
+        let path = format!("/api/tools/{}/install", encode_segment(id));
+        self.post_empty(&path, base).await
+    }
+
+    pub async fn list_runtimes(&self, base: Option<&str>) -> Result<Vec<AcpRuntimeInfo>> {
+        self.get_json("/api/runtimes", base).await
+    }
+
+    pub async fn list_processes(&self, base: Option<&str>) -> Result<Vec<TrackedProcess>> {
+        self.get_json("/api/processes", base).await
+    }
+
+    pub async fn get_settings(&self, base: Option<&str>) -> Result<AppSettings> {
+        self.get_json("/api/settings", base).await
+    }
 
     pub async fn update_instance(
         &self,
@@ -711,7 +765,29 @@ impl ApiClient {
         driver: DriverKind,
         base: Option<&str>,
     ) -> Result<AcpRuntimeInfo> {
-        let path = format!("/api/runtimes/{}/update", driver.as_str());
+        self.update_runtime_with_options(driver, false, false, base)
+            .await
+    }
+
+    pub async fn update_runtime_with_options(
+        &self,
+        driver: DriverKind,
+        install_node: bool,
+        background: bool,
+        base: Option<&str>,
+    ) -> Result<AcpRuntimeInfo> {
+        let mut params = Vec::new();
+        if install_node {
+            params.push("installNode=true");
+        }
+        if background {
+            params.push("background=true");
+        }
+        let path = if params.is_empty() {
+            format!("/api/runtimes/{}/update", driver.as_str())
+        } else {
+            format!("/api/runtimes/{}/update?{}", driver.as_str(), params.join("&"))
+        };
         self.post_empty(&path, base).await
     }
 
