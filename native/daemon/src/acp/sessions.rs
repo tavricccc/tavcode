@@ -629,6 +629,48 @@ impl SessionManager {
             return false;
         };
 
+        let mut thread = thread;
+        if let Some(path) = thread.worktree_path.as_deref().filter(|p| !Path::new(p).is_dir()) {
+            let result = self.git.recover_worktree(
+                Path::new(&thread.cwd), &self.paths.worktrees_dir, Path::new(path),
+                thread.branch.as_deref(), thread_id,
+            ).await;
+            let (worktree, branch) = match result {
+                Ok(pair) => pair,
+                Err(e) => {
+                    self.fail_turn(thread_id, &e).await;
+                    self.notify_parent_thread(&thread, "error", &e).await;
+                    return false;
+                }
+            };
+            let live = self.sessions.lock().await.remove(thread_id);
+            if let Some(live) = live {
+                live.client.dispose().await;
+            }
+            let fresh = thread.branch.as_deref() != Some(&branch);
+            let patch = ThreadPatch {
+                worktree_path: Some(Some(worktree.to_string_lossy().into_owned())),
+                branch: Some(Some(branch.clone())),
+                base_commit: if fresh { Some(self.git.get_head_commit(&worktree).await) } else { None },
+                ..Default::default()
+            };
+            let Some(updated) = self.store.update_thread(thread_id, patch) else { return false };
+            thread = updated;
+            self.emit_thread_upsert(thread.clone());
+            let message = if fresh {
+                format!("原工作目錄和分支已移除，已從專案 HEAD 建立獨立分支 {branch}。")
+            } else {
+                format!("原工作目錄已移除，已重新開啟分支 {branch}。")
+            };
+            let notice = self.store.append_event(thread_id, "system_notice", json!({"content": message}), None);
+            self.emit_thread_event(notice);
+        }
+        if thread.worktree_path.is_none() && !Path::new(&thread.cwd).is_dir() {
+            let reason = format!("找不到專案目錄：{}", thread.cwd);
+            self.fail_turn(thread_id, &reason).await;
+            self.notify_parent_thread(&thread, "error", &reason).await;
+            return false;
+        }
         let work_dir = thread
             .worktree_path
             .clone()

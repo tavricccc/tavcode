@@ -668,6 +668,36 @@ impl GitService {
         })
     }
 
+    /// Reopen a surviving branch without forcing it away from another checkout.
+    /// If cleanup also removed the branch, start a fresh isolated branch at HEAD.
+    pub async fn recover_worktree(
+        &self, repo: &Path, base: &Path, missing: &Path, branch: Option<&str>, id: &str,
+    ) -> Result<(PathBuf, String), String> {
+        if missing.parent() != Some(base) || missing.try_exists().map_err(|e| e.to_string())? {
+            return Err(format!("無法自動重建非託管工作目錄：{}", missing.display()));
+        }
+        if !repo.is_dir() || !self.is_git_repo(repo).await {
+            return Err(format!("找不到原始 Git 專案：{}", repo.display()));
+        }
+        if let Some(name) = branch.filter(|s| !s.is_empty() && !s.starts_with('-')) {
+            let reference = format!("refs/heads/{name}");
+            let (code, _, err) = self.run_git(repo, &["show-ref", "--verify", "--quiet", &reference], 5).await;
+            if code == 0 {
+                fs::create_dir_all(base).map_err(|e| e.to_string())?;
+                let path = base.join(generate_worktree_slug());
+                let (status, _, error) = self.run_git(repo, &["worktree", "add", &path.to_string_lossy(), name], 30).await;
+                if status != 0 {
+                    return Err(format!("無法重新開啟分支 {name}：{error}"));
+                }
+                return Ok((path, name.to_owned()));
+            }
+            if code != 1 {
+                return Err(format!("無法確認原分支：{err}"));
+            }
+        }
+        self.create_worktree(repo, base, id).await
+    }
+
     pub async fn create_worktree(
         &self,
         repo_dir: &Path,
