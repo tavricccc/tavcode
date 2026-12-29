@@ -94,7 +94,10 @@ export function timelineBlocks(events: ThreadEvent[], running: boolean) {
     } else {
       if (!isText) groupIndex = -1;
       const block: MessageBlock = { type: "event", event };
-      if (isText) report = kind === "assistant_message" && payload.stopReason === "end_turn" ? block : undefined;
+      // Older native replies have no stop reason. Only the last candidate
+      // survives subsequent tools, interruption and the running-turn check.
+      if (isText) report = kind === "assistant_message" && (payload.stopReason ?? "end_turn") === "end_turn"
+        ? block : undefined;
       blocks.push(block);
     }
   }

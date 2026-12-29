@@ -70,6 +70,20 @@ test("only a finished turn's final report gets actions", () => {
   assert.equal(timelineBlocks([...events, ...start], true)[2].final, true);
 });
 
+test("legacy replies have actions only after uninterrupted completion", () => {
+  const reply = event("assistant_message", "2", { content: "old reply" });
+  const events = [...start, reply];
+  assert.equal(timelineBlocks(events, false).at(-1).final, true);
+  assert.equal(timelineBlocks(events, true).at(-1).final, undefined);
+  assert.equal(timelineBlocks([...events, ...start], true)[2].final, true);
+  for (const next of [
+    event("tool_call", "3"), event("error", "3"), event("status_change", "3", { status: "stopped" }),
+    event("assistant_delta", "3"), event("assistant_message", "3", { stopReason: "cancelled" }),
+  ]) {
+    assert.equal(timelineBlocks([...events, next], false).some(block => block.final), false);
+  }
+});
+
 import { mergeEvent } from "./src/lib/mergeEvent.ts";
 
 test("ACP plan snapshots replace only the current plan and preserve pending prompts", () => {

@@ -706,17 +706,12 @@ pub fn build_timeline_blocks(events: &[ThreadEvent], running: bool) -> Vec<Timel
                 group_idx = None;
             }
             let new_idx = blocks.len();
-            if is_text
-                && kind == "assistant_message"
-                && event
-                    .payload
-                    .get("stopReason")
-                    .and_then(|v| v.as_str())
-                    == Some("end_turn")
-            {
-                report_idx = Some(new_idx);
-            } else if is_text {
-                report_idx = None;
+            if is_text {
+                // Older native replies omitted stopReason. Further work or an
+                // interruption still clears this candidate before the turn ends.
+                let reason = event.payload.get("stopReason").and_then(Value::as_str);
+                report_idx = (kind == "assistant_message" && matches!(reason, None | Some("end_turn")))
+                    .then_some(new_idx);
             }
             blocks.push(TimelineBlock::Event {
                 event: event.clone(),
@@ -1520,6 +1515,28 @@ mod tests {
                 .map(|m| m.into_iter().collect())
                 .unwrap_or_default(),
             created_at: "2026-12-29T13:55:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn only_finished_legacy_answers_get_actions() {
+        let reply = ev("a", "assistant_message", json!({"content":"old reply"}));
+        let has_actions = |events: &[ThreadEvent], running| {
+            build_timeline_blocks(events, running).iter().any(|block| {
+                matches!(block, TimelineBlock::Event { is_final: true, .. })
+            })
+        };
+        assert!(has_actions(std::slice::from_ref(&reply), false));
+        assert!(!has_actions(std::slice::from_ref(&reply), true));
+        assert!(has_actions(&[reply.clone(), ev("q", "user_message", json!({}))], true));
+        for next in [
+            ev("tool", "tool_call", json!({})),
+            ev("err", "error", json!({})),
+            ev("stop", "status_change", json!({"status":"stopped"})),
+            ev("stream", "assistant_delta", json!({"text":"partial"})),
+            ev("cancel", "assistant_message", json!({"stopReason":"cancelled"})),
+        ] {
+            assert!(!has_actions(&[reply.clone(), next], false));
         }
     }
 

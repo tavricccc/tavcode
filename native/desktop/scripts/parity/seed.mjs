@@ -80,7 +80,8 @@ export function roundToNextMinute(ms: number): number {
 
 You can inspect the full patch in the **Diff** panel on the right.` }, 100);
 event(main, "user_message", { content: "請用繁體中文簡短整理驗證結果。" }, 60);
-event(main, "assistant_message", { stopReason: "end_turn", content: `已完成驗證，**12 項測試全部通過**。
+// Legacy native history omitted stopReason on completed messages.
+event(main, "assistant_message", { content: `已完成驗證，**12 項測試全部通過**。
 
 | 情境 | 結果 |
 | --- | --- |
