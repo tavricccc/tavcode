@@ -402,9 +402,17 @@ async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate()
         .send().await.unwrap().error_for_status().unwrap();
     let child_after = wait_thread_status(&client, &daemon.url, child_id, &["idle"]).await;
     assert_eq!(child_after["totalSubagents"], 0);
-    let root_after: Value = client.get(format!("{}/api/threads/{thread_id}", daemon.url))
-        .send().await.unwrap().json().await.unwrap();
-    assert_eq!(root_after["totalSubagents"], 2);
+    // Wait for the sibling subagent spawned by child_id to finish while root is still stopped
+    let sub_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let root_after: Value = loop {
+        let r: Value = client.get(format!("{}/api/threads/{thread_id}", daemon.url))
+            .send().await.unwrap().json().await.unwrap();
+        if r["totalSubagents"] == 2 && r["activeSubagents"] == 0 {
+            break r;
+        }
+        assert!(tokio::time::Instant::now() < sub_deadline, "timed out waiting for sibling subagent");
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    };
     assert_eq!(root_after["status"], "stopped");
 
     // Resume, enqueue, then steer. The resumed history must never be emitted as a new answer.
@@ -425,12 +433,45 @@ async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate()
     let answers: Vec<_> = rows.iter().filter(|e| e.kind == "assistant_message")
         .filter_map(|e| e.payload["content"].as_str()).collect();
     assert!(!answers.iter().any(|s| s.contains("history-replay-only") || s.contains("cancel-me")));
-    assert!(answers[answers.len()-2].contains("now-first"));
-    assert!(answers.last().unwrap().contains("after-steer"));
+    assert!(
+        answers[answers.len() - 2].contains("now-first"),
+        "expected now-first at len-2, answers={answers:?}"
+    );
+    assert!(
+        answers.last().unwrap().contains("after-steer"),
+        "expected after-steer at last, answers={answers:?}"
+    );
     for (text,status) in [("cancel-me","cancelled"),("now-first","delivered"),("after-steer","delivered")] {
         let user = rows.iter().find(|e| e.kind == "user_message" && e.payload["content"] == text).unwrap();
         assert_eq!(rows.iter().filter(|e| e.payload["messageId"] == user.id && e.payload["status"] == status).count(), 1);
     }
+
+    // 9. Full-access mode auto-approves session/request_permission (including MCP tool prompts)
+    let before_approvals = rows.iter().filter(|e| e.kind == "approval_request").count();
+    client
+        .post(format!("{}/api/threads/{thread_id}/messages", daemon.url))
+        .json(&json!({ "content": "need_approval", "runtimeMode": "full-access" }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    wait_thread_status(&client, &daemon.url, &thread_id, &["idle"]).await;
+    let rows_full = daemon.state.store.get_thread_events(&thread_id, 0, 2000, 0);
+    assert_eq!(
+        rows_full.iter().filter(|e| e.kind == "approval_request").count(),
+        before_approvals,
+        "full-access must auto-approve without emitting approval_request"
+    );
+    assert!(
+        rows_full
+            .iter()
+            .rev()
+            .find(|e| e.kind == "assistant_message")
+            .and_then(|e| e.payload["content"].as_str())
+            .is_some_and(|s| s.contains("allow_once")),
+        "expected full-access permission auto-approval reply"
+    );
 
     daemon.close().await;
 }

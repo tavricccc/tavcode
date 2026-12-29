@@ -519,9 +519,11 @@ impl SessionManager {
             if busy {
                 let mut queues = self.queued_messages.lock();
                 let queue = queues.entry(thread_id.to_string()).or_default();
-                if let Some(live) = sessions.as_ref().and_then(|map| map.get(thread_id)).filter(|s| s.busy) {
+                if steer {
                     queue.insert(0, (event.id.clone(), input));
-                    live.client.session_cancel(&live.session_id);
+                    if let Some(live) = sessions.as_ref().and_then(|map| map.get(thread_id)).filter(|s| s.busy) {
+                        live.client.session_cancel(&live.session_id);
+                    }
                 } else {
                     queue.push((event.id.clone(), input));
                 }
@@ -619,7 +621,7 @@ impl SessionManager {
             return false;
         };
         let Some(instance) = self.instances.get(&thread.provider_instance_id) else {
-            self.fail_turn(thread_id, "Provider instance not found").await;
+            self.fail_turn(thread_id, "Provider instance not found", None).await;
             return false;
         };
 
@@ -632,7 +634,7 @@ impl SessionManager {
             let (worktree, branch) = match result {
                 Ok(pair) => pair,
                 Err(e) => {
-                    self.fail_turn(thread_id, &e).await;
+                    self.fail_turn(thread_id, &e, None).await;
                     self.notify_parent_thread(&thread, "error", &e).await;
                     return false;
                 }
@@ -661,7 +663,7 @@ impl SessionManager {
         }
         if thread.worktree_path.is_none() && !Path::new(&thread.cwd).is_dir() {
             let reason = format!("找不到專案目錄：{}", thread.cwd);
-            self.fail_turn(thread_id, &reason).await;
+            self.fail_turn(thread_id, &reason, None).await;
             self.notify_parent_thread(&thread, "error", &reason).await;
             return false;
         }
@@ -677,7 +679,10 @@ impl SessionManager {
             match self.ensure_live_session(&thread, &instance, &work_dir).await {
                 Ok(triple) => triple,
                 Err(e) => {
-                    self.fail_turn(thread_id, &e).await;
+                    if self.stopped_threads.lock().remove(thread_id) {
+                        return false;
+                    }
+                    self.fail_turn(thread_id, &e, None).await;
                     if let Some(updated) = self.store.get_thread(thread_id) {
                         self.notify_parent_thread(&updated, "error", &e).await;
                     }
@@ -799,21 +804,35 @@ impl SessionManager {
                 true
             }
             Err(err_msg) => {
-                if is_rate_limit_error(&err_msg) && self.store.get_app_settings().auto_resume_enabled
-                {
+                let rate_limited = is_rate_limit_error(&err_msg);
+                if rate_limited && self.store.get_app_settings().auto_resume_enabled {
+                    let had_output = !cleaned.is_empty()
+                        || self.store.get_latest_event_seq(thread_id) > turn_start_seq;
+                    let (resume_content, resume_attachments) = if had_output {
+                        ("請繼續未完成的工作".to_string(), None)
+                    } else if !input.content.trim().is_empty() || input.attachments.is_some() {
+                        (input.content.clone(), input.attachments.clone())
+                    } else {
+                        ("請繼續未完成的工作".to_string(), None)
+                    };
                     let resume_at = (Utc::now() + Duration::minutes(15))
                         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
                     let _ = self.queue_auto_resume(
                         thread_id,
-                        &input.content,
-                        input.attachments,
+                        &resume_content,
+                        resume_attachments,
                         Some("limit_reached"),
                         Some(&resume_at),
                         Some(&err_msg),
                     );
                 }
                 let _ = user_event_id;
-                self.fail_turn(thread_id, &err_msg).await;
+                self.fail_turn(
+                    thread_id,
+                    &err_msg,
+                    rate_limited.then_some("rate_limit"),
+                )
+                .await;
                 if let Some(updated) = self.store.get_thread(thread_id) {
                     self.notify_parent_thread(&updated, "error", &err_msg).await;
                 }
@@ -822,13 +841,12 @@ impl SessionManager {
         }
     }
 
-    async fn fail_turn(&self, thread_id: &str, message: &str) {
-        let ev = self.store.append_event(
-            thread_id,
-            "error",
-            json!({ "message": message }),
-            None,
-        );
+    async fn fail_turn(&self, thread_id: &str, message: &str, reason: Option<&str>) {
+        let mut payload = json!({ "message": message });
+        if let Some(r) = reason {
+            payload["reason"] = json!(r);
+        }
+        let ev = self.store.append_event(thread_id, "error", payload, None);
         self.emit_thread_event(ev);
         if let Some(updated) = self.store.update_thread(
             thread_id,
@@ -1196,6 +1214,38 @@ impl SessionManager {
                     .and_then(|v| v.as_array())
                     .cloned()
                     .unwrap_or_default();
+                let is_full_access = self
+                    .store
+                    .get_thread(thread_id)
+                    .is_some_and(|t| t.runtime_mode == RuntimeMode::FullAccess);
+                if is_full_access {
+                    let allow_opt = options
+                        .iter()
+                        .find(|o| o.get("kind").and_then(|v| v.as_str()) == Some("allow_always"))
+                        .or_else(|| {
+                            options
+                                .iter()
+                                .find(|o| o.get("kind").and_then(|v| v.as_str()) == Some("allow_once"))
+                        })
+                        .or_else(|| {
+                            options.iter().find(|o| {
+                                o.get("kind")
+                                    .and_then(|v| v.as_str())
+                                    .is_some_and(|k| k.starts_with("allow"))
+                            })
+                        })
+                        .and_then(|o| o.get("optionId").and_then(|v| v.as_str()))
+                        .map(String::from);
+                    let outcome = if let Some(oid) = allow_opt {
+                        json!({ "outcome": "selected", "optionId": oid })
+                    } else {
+                        json!({ "outcome": "cancelled" })
+                    };
+                    if let Some(live) = self.sessions.lock().await.get(thread_id) {
+                        live.client.respond_permission(rpc_id, outcome);
+                    }
+                    return;
+                }
                 {
                     let mut map = self.sessions.lock().await;
                     if let Some(s) = map.get_mut(thread_id) {
@@ -1800,7 +1850,8 @@ impl SessionManager {
         let Some(ar) = thread.auto_resume else {
             return Ok(Some(thread));
         };
-        let combined = ar
+        let reason = ar.reason.clone();
+        let mut combined = ar
             .items
             .iter()
             .map(|i| i.content.as_str())
@@ -1813,6 +1864,9 @@ impl SessionManager {
             .filter_map(|i| i.attachments)
             .flatten()
             .collect();
+        if combined.is_empty() && combined_attachments.is_empty() && reason == "limit_reached" {
+            combined = "請繼續未完成的工作".to_string();
+        }
         let _ = self.cancel_auto_resume(thread_id);
         if !combined.is_empty() || !combined_attachments.is_empty() {
             let _ = self
@@ -1865,8 +1919,21 @@ impl SessionManager {
 
     pub async fn run_due_auto_resumes(self: &Arc<Self>) {
         let now = Utc::now();
+        let global_enabled = self.store.get_app_settings().auto_resume_enabled;
         for thread in self.store.list_auto_resume_threads() {
             let Some(ref ar) = thread.auto_resume else { continue };
+            if ar.reason != "manual" && !global_enabled {
+                continue;
+            }
+            if ar.provider_instance_id != thread.provider_instance_id {
+                continue;
+            }
+            if matches!(
+                thread.status,
+                ThreadStatus::Running | ThreadStatus::WaitingSubagent | ThreadStatus::NeedsApproval
+            ) {
+                continue;
+            }
             if let Ok(dt) = DateTime::parse_from_rfc3339(&ar.resume_at) {
                 if dt.with_timezone(&Utc) <= now {
                     let _ = self.trigger_auto_resume_now(&thread.id).await;

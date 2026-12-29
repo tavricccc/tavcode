@@ -236,8 +236,15 @@ pub fn runtime_mode_candidates(mode: RuntimeMode) -> &'static [&'static str] {
 pub fn is_rate_limit_error(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     lower.contains("rate limit")
+        || lower.contains("rate_limit")
         || lower.contains("usage limit")
+        || lower.contains("usage_limit")
+        || lower.contains("limit reached")
+        || lower.contains("usage cap")
         || lower.contains("quota")
+        || lower.contains("out of credits")
+        || lower.contains("insufficient_quota")
+        || lower.contains("resource_exhausted")
         || lower.contains("too many requests")
         || lower.contains("429")
         || lower.contains("overloaded")
