@@ -1,6 +1,8 @@
 # tavcode for iPhone and iPad
 
-A GPUI app plus the iOS features the chat interface will need. The current screens only exercise those features; the shared chat interface replaces them later.
+The device build opens the same GPUI `TavcodeApp` as Windows. Without a saved remote host and a matching Keychain credential, it opens a local welcome screen with pairing instructions. Entering a pairing code on the phone is still pending.
+
+The simulator also contains a system test shell. Only the system and input tests launch it with `TAVCODE_PROBE`. `ClientTests` opens the normal app, checks the guide and back button, rotates the display and brings the app back to the foreground. Look for `client-*.png` in the iPhone and iPad screenshot artifacts.
 
 | Path | Contents |
 | --- | --- |
@@ -33,4 +35,4 @@ The version number and icon come from `apps/desktop`, like the Windows installer
 - The UIKit editor covers whatever GPUI draws in the same place. Hide it while a dialog or menu overlaps it.
 - Run `tavcode-ios-system` futures with `cx.spawn`. Running UIKit calls while GPUI is borrowed can call back into GPUI and panic.
 - Save state on `LifecycleEvent::Background`. iOS usually ends a suspended app without warning.
-- GPUI elements are invisible to UI tests. Mark tappable ones with `probe::frame`.
+- GPUI elements are invisible to UI tests. Use `probe::frame` only in the simulator test shell. Check the normal client through screenshots and gestures.

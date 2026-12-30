@@ -106,7 +106,7 @@ jobs:
         include:
           - name: iphone-shell
             device: iPhone 17
-            tests: UITests/ShellTests
+            tests: UITests/ClientTests UITests/ShellTests
           - name: iphone-system
             device: iPhone 17
             tests: UITests/SystemTests
@@ -118,7 +118,7 @@ jobs:
             tests: UITests/GpuiInputTests
           - name: ipad
             device: iPad (A16)
-            tests: UITests/ShellTests UITests/SystemTests/testShare
+            tests: UITests/ClientTests UITests/ShellTests UITests/SystemTests/testShare
     name: ${{ matrix.name }}
     runs-on: macos-26
     timeout-minutes: 45
