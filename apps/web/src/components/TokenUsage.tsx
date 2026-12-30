@@ -1,7 +1,7 @@
 import { useMemo, useState, type PointerEvent } from "react";
 import { Server, X } from "lucide-react";
 import {
-  costLabel, formatTokens, metricOf, summarizeTokens, TOKEN_COLORS, tokenParts, tokenTotal,
+  cacheHitLabel, costLabel, formatTokens, metricOf, summarizeTokens, TOKEN_COLORS, tokenParts, tokenTotal,
   type TokenBar, type TokenFocus, type TokenGroup, type TokenMetric, type TokenRank, type TokenSums,
 } from "../lib/tokens";
 import { useAppStore } from "../store/useAppStore";
@@ -14,7 +14,6 @@ const groups = [["model", "模型"], ["driver", "Agent"], ["account", "帳號"],
 const tipRows = 5;
 
 const color = (slot: number) => `var(--token-${slot})`;
-const percent = (part: number) => part > 0 && part < .01 ? "< 1%" : `${Math.round(part * 100)}%`;
 const amount = (sums: TokenSums, metric: TokenMetric) => metric === "cost" ? costLabel(sums) : formatTokens(tokenTotal(sums));
 
 function Segmented<T extends string | number>({ label, options, value, onChange }: {
@@ -101,12 +100,11 @@ function Ranking({ title, rows, metric, focused, onFocus }: {
 }) {
   const values = rows.map((r) => metricOf(r.sums, metric));
   const max = Math.max(...values) || 1;
-  const sum = values.reduce((a, b) => a + b, 0) || 1;
   return (
     <table className="token-ranking">
       <thead>
         <tr>
-          <th scope="col">{title}</th>
+          <th scope="col"><div>{title}<small>快取命中</small></div></th>
           {tokenParts.map(([label, key]) => <th key={key} scope="col" className="token-split">{label}</th>)}
           <th scope="col">合計</th>
           <th scope="col">估算</th>
@@ -119,7 +117,7 @@ function Ranking({ title, rows, metric, focused, onFocus }: {
               <button type="button" aria-pressed={focused === row.key}>
                 {row.driver ? <DriverIcon driver={row.driver} /> : <Server />}
                 <div>
-                  <span><b>{row.name}</b>{row.device && <small>{row.device}</small>}<small>{percent(values[i] / sum)}</small></span>
+                  <span><b>{row.name}</b>{row.device && <small>{row.device}</small>}<small>{cacheHitLabel(row.sums)}</small></span>
                   <i><i style={{ width: `max(2px, ${(values[i] / max) * 100}%)`, background: color(row.color) }} /></i>
                 </div>
               </button>

@@ -124,6 +124,15 @@ impl Sums {
         }
     }
 
+    /// The share of the prompt that came from the cache.
+    fn cache_hit_label(&self) -> String {
+        let prompt = self.input + self.cache_read + self.cache_write;
+        if prompt == 0 {
+            return "—".to_owned();
+        }
+        format!("{:.1}%", self.cache_read as f64 / prompt as f64 * 100.0)
+    }
+
     fn metric(&self, by_cost: bool) -> f64 {
         if by_cost { self.cost } else { self.total() as f64 }
     }
@@ -625,7 +634,6 @@ fn render_ranking(
     let value = |row: &Ranked| row.sums.metric(view.by_cost);
     let part_of = |whole: f64, row: &Ranked| if whole > 0.0 { (value(row) / whole) as f32 } else { 0.0 };
     let max = rows.first().map_or(0.0, value);
-    let sum: f64 = rows.iter().map(value).sum();
     let number = |text: String, strong: bool| {
         div()
             .w(px(84.0))
@@ -651,9 +659,17 @@ fn render_ranking(
                 .child(
                     div()
                         .flex_1()
-                        .text_size(px(15.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(group.ids().1),
+                        .pr(px(16.0))
+                        .flex()
+                        .items_end()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(15.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(group.ids().1),
+                        )
+                        .child(div().text_color(t.text_muted).child("快取命中")),
                 )
                 .when(split, |el| {
                     el.children(heads.map(|label| number(label.to_owned(), false)))
@@ -669,10 +685,6 @@ fn render_ranking(
                 .flex_col()
                 .children(rows.iter().enumerate().map(|(i, row)| {
                     let share = part_of(max, row);
-                    let percent = match part_of(sum, row) * 100.0 {
-                        n if n > 0.0 && n < 1.0 => "< 1%".to_owned(),
-                        n => format!("{n:.0}%"),
-                    };
                     let picked = focused == Some(&row.key);
                     let entry = (row.key.clone(), row.name.clone());
                     let small = |text: String| {
@@ -736,7 +748,7 @@ fn render_ranking(
                                                     el.child(small(device))
                                                 })
                                                 .child(div().flex_1())
-                                                .child(small(percent)),
+                                                .child(small(row.sums.cache_hit_label())),
                                         )
                                         .child(
                                             div()
@@ -806,6 +818,7 @@ mod tests {
         let week = summarize(&reports, "all", "all", &view(7));
         assert_eq!(week.all, Sums { input: 16, output: 16, cache_read: 32, cache_write: 0, cost: 16.0, unpriced: 0 });
         assert_eq!(week.all.cost_label(), "$16.00");
+        assert_eq!((week.all.cache_hit_label().as_str(), Sums::default().cache_hit_label().as_str()), ("66.7%", "—"));
         assert_eq!((week.bars.len(), week.active_days), (7, 2));
         assert_eq!((week.bars[0].key.as_str(), week.bars[0].sums.total()), ("2026-12-24", 20));
         // One model adds up over devices; the same folder path on two devices is two accounts.

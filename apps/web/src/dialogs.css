@@ -1604,6 +1604,7 @@
 .token-ranking :is(th, td):last-child { width: 96px; padding-right: 16px; }
 .token-ranking thead th { padding-bottom: 8px; color: var(--text-muted); font-size: 12px; vertical-align: bottom; }
 .token-ranking thead th:first-child { padding-left: 4px; color: var(--text); font-size: 15px; font-weight: 600; }
+.token-ranking thead th > div { display: flex; align-items: baseline; justify-content: space-between; padding-right: 16px; }
 .token-ranking tbody :is(th, td) { padding-block: 11px; background: var(--muted); }
 .token-ranking tbody th { padding-inline: 16px; }
 .token-ranking tbody tr + tr > * { border-top: 1px solid var(--border); }
@@ -1643,6 +1644,7 @@
   .token-parts:not(:has(> :nth-child(5))) { grid-template-columns: repeat(4, auto); }
   .token-ranking :is(th, td):not(:first-child) { width: 70px; }
   .token-ranking :is(th, td):last-child { width: 78px; padding-right: 14px; }
+  .token-ranking thead th > div { padding-right: 10px; }
   .token-ranking tbody th { padding-inline: 14px 10px; }
 }
 @media (max-width: 640px) {

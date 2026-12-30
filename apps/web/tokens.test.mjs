@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { costLabel, dayLabel, formatTokens, formatUsd, summarizeTokens, tokenTotal } from "./src/lib/tokens.ts";
+import { cacheHitLabel, costLabel, dayLabel, formatTokens, formatUsd, summarizeTokens, tokenTotal } from "./src/lib/tokens.ts";
 
 const row = (day, driver, source, account, model, n) => ({
   day, driver, source, account, model, input: n, output: n, cacheRead: n * 2, cacheWrite: 0, cost: model === "gpt" ? null : n,
@@ -61,4 +61,6 @@ test("token counts and dollars match the native app", () => {
   assert.deepEqual([0, 0.004, 1.5, 99.999, 1234.4, 1_234_567].map(formatUsd),
     ["$0.00", "< $0.01", "$1.50", "$100", "$1,234", "$1,234,567"]);
   assert.equal(dayLabel("2026-01-05"), "1/5");
+  assert.deepEqual([[10, 960, 30], [0, 0, 0]].map(([input, cacheRead, cacheWrite]) => cacheHitLabel({ input, cacheRead, cacheWrite })),
+    ["96.0%", "—"]);
 });

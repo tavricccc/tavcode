@@ -193,6 +193,12 @@ export function costLabel(sums: TokenSums) {
   return sums.unpriced > 0 && sums.unpriced === tokenTotal(sums) ? "—" : formatUsd(sums.cost);
 }
 
+/** The share of the prompt that came from the cache. */
+export function cacheHitLabel(sums: TokenSums) {
+  const prompt = sums.input + sums.cacheRead + sums.cacheWrite;
+  return prompt ? `${((sums.cacheRead / prompt) * 100).toFixed(1)}%` : "—";
+}
+
 export function dayLabel(day: string) {
   return day.slice(5).split("-").map(Number).join("/");
 }
