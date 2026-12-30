@@ -268,7 +268,7 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
 
     div()
         .w_full()
-        .min_h(px(ROW_HEIGHT))
+        .map(|row| if snippet.is_some() { row.min_h(px(ROW_HEIGHT)) } else { row.h(px(ROW_HEIGHT)) })
         .px(px(8.0))
         .pb(px(4.0))
         .child(
@@ -277,7 +277,7 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                 .relative()
                 .overflow_hidden()
                 .w_full()
-                .min_h(px(74.0))
+                .map(|card| if snippet.is_some() { card.min_h(px(74.0)) } else { card.h(px(74.0)) })
                 .px(px(12.0))
                 .py(px(8.0))
                 .rounded(px(t.radius(22.0)))
