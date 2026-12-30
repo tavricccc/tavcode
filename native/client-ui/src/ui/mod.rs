@@ -3414,12 +3414,31 @@ impl TavcodeApp {
             return;
         }
 
+        if let Some(answer) = platform().ask_microphone() {
+            cx.spawn(async move |this, cx| {
+                if answer.await {
+                    let _ = this.update(cx, |this, cx| this.record_for(target_key, cx));
+                }
+            })
+            .detach();
+            return;
+        }
+        self.record_for(target_key, cx);
+    }
+
+    fn record_for(&mut self, target_key: String, cx: &mut Context<Self>) {
+        if self.voice_recorder.is_some() {
+            return;
+        }
         self.voice_target_key = Some(target_key);
         self.voice_chunked = self.settings.voice_record_mode == "chunked";
         let seconds = self.settings.voice_segment_seconds;
         let limit = (self.voice_chunked || self.settings.voice_record_mode == "limit")
             .then_some(if seconds == 0 { 60 } else { seconds.clamp(5, 600) });
         self.start_recording(limit, cx);
+        if self.voice_recorder.is_none() {
+            self.voice_target_key = None;
+        }
         cx.notify();
     }
 
@@ -3434,10 +3453,8 @@ impl TavcodeApp {
                     let _ = weak.update(cx, |this, cx| this.finish_recording(repeat.then_some(secs), cx));
                 }));
             }
-            Err(e) => {
-                self.voice_state = VoiceState::Failed(e.to_string());
-                self.toast(format!("無法啟動麥克風：{e}"), true);
-            }
+            // Nothing was recorded, so there is nothing to retry or clear either.
+            Err(e) => self.toast(format!("無法啟動麥克風：{e}"), true),
         }
     }
 

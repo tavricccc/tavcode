@@ -23,13 +23,6 @@ pub fn microphone() -> Option<bool> {
     }
 }
 
-/// Asks for the microphone without waiting; read the answer with [`microphone`].
-#[allow(deprecated)]
-pub fn prompt_microphone() {
-    let block = RcBlock::new(|_: Bool| {});
-    unsafe { AVAudioSession::sharedInstance().requestRecordPermission(&block) }
-}
-
 /// Prompts on first use. After a refusal only the Settings app can grant it;
 /// see [`crate::url::open_settings`].
 pub async fn request(permission: Permission) -> Result<()> {

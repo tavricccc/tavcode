@@ -204,8 +204,13 @@ pub trait Platform: Send + Sync + 'static {
 
     // --- Recording and previews ---
 
-    /// Starts recording at once, for at most `limit` seconds. While the microphone permission is
-    /// still undecided, ask for it and return an error that tells the user to try again.
+    /// Asks for the microphone, and tells whether it was allowed. `None` when there is nothing to
+    /// ask, also after a refusal: [`Platform::start_recording`] then says what to do.
+    fn ask_microphone(&self) -> Option<LocalReply<bool>> {
+        None
+    }
+
+    /// Starts recording at once, for at most `limit` seconds.
     fn start_recording(&self, _limit: Option<u64>) -> Result<Box<dyn Recorder>> {
         unsupported()
     }

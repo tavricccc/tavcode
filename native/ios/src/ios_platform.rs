@@ -195,14 +195,15 @@ impl Platform for IosPlatform {
         Ok(())
     }
 
+    fn ask_microphone(&self) -> Option<LocalReply<bool>> {
+        permissions::microphone().is_none().then(|| -> LocalReply<bool> {
+            Box::pin(async { permissions::request(permissions::Permission::Microphone).await.is_ok() })
+        })
+    }
+
     fn start_recording(&self, limit: Option<u64>) -> Result<Box<dyn Recorder>> {
-        match permissions::microphone() {
-            Some(true) => {}
-            Some(false) => return Err(anyhow!("請到 iPhone 的「設定」允許 tavcode 使用麥克風")),
-            None => {
-                permissions::prompt_microphone();
-                return Err(anyhow!("允許使用麥克風後，再按一次"));
-            }
+        if permissions::microphone() != Some(true) {
+            return Err(anyhow!("請到 iPhone 的「設定」允許 tavcode 使用麥克風"));
         }
         let recorder = audio::Recorder::start(limit.map(Duration::from_secs)).map_err(|e| anyhow!("{e}"))?;
         Ok(Box::new(VoiceRecorder(recorder)))
