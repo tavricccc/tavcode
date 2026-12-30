@@ -79,6 +79,8 @@ pub struct PaintedTextNode {
     pub order: usize,
     pub text_len: usize,
     pub bounds: Bounds<Pixels>,
+    /// The part of the window it can be seen in.
+    pub clip: Bounds<Pixels>,
     pub layout: gpui::TextLayout,
 }
 
@@ -1460,6 +1462,7 @@ impl Element for RichParagraph {
             order,
             text_len: self.raw_text.len(),
             bounds,
+            clip: window.content_mask().bounds,
             layout: layout.clone(),
         });
 

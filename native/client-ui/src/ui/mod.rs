@@ -5065,7 +5065,12 @@ impl Render for TavcodeApp {
                 el
             })
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
-                if this.timeline_state.selection.borrow_mut().quote_at.take().is_some() {
+                let mut selection = this.timeline_state.selection.borrow_mut();
+                // A tap ends a selection made by touch, wherever it lands.
+                if selection.touch.is_active() {
+                    selection.clear();
+                    cx.notify();
+                } else if selection.quote_at.take().is_some() {
                     cx.notify();
                 }
             }))

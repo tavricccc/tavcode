@@ -113,6 +113,7 @@ impl TavcodeApp {
     }
 
     pub(super) fn push_subagent(&mut self, id: String) {
+        self.timeline_state.selection.borrow_mut().clear();
         self.phone.chat_open = true;
         self.drawer_open = false;
         self.floating_card = None;
@@ -138,6 +139,7 @@ impl TavcodeApp {
     }
 
     fn leave_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.timeline_state.selection.borrow_mut().clear();
         window.blur(cx);
         match page {
             Page::Modal => {

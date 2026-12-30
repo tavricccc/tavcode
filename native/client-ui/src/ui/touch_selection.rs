@@ -58,12 +58,13 @@ impl TextSelectionState {
         Some(SelectionEndpoint { order: node.order, byte_idx: byte_idx.min(node.text_len) })
     }
 
-    /// The left edge and the height of the line where one end of the selection is.
+    /// The left edge and the height of the line where one end of the selection is, if in view.
     fn caret_at(&self, end: SelectionEndpoint) -> Option<Bounds<Pixels>> {
         let nodes = &self.scopes.get(self.scope.as_deref()?)?.painted_nodes;
         let node = nodes.iter().find(|node| node.order == end.order)?;
         let at = node.layout.position_for_index(end.byte_idx)?;
-        Some(Bounds::new(at, size(px(2.0), node.layout.line_height())))
+        let line = Bounds::new(at, size(px(2.0), node.layout.line_height()));
+        node.clip.contains(&line.center()).then_some(line)
     }
 
     /// The word stays selected whichever way the finger goes.
@@ -83,7 +84,6 @@ impl TextSelectionState {
         });
         let Some((_, moved, kept, grab)) = nearest.min_by(|a, b| a.0.total_cmp(&b.0)) else { return false };
         (self.anchor, self.focus, self.touch.grab) = (kept, moved, Some(grab));
-        self.quote_at = None;
         true
     }
 
@@ -99,10 +99,19 @@ impl TextSelectionState {
         self.touch.word = None;
         self.touch.grab = None;
         self.refresh_selected_text();
-        self.quote_at = self
-            .normalized()
+    }
+
+    /// Keeps the menu beside the selected text while the page scrolls. Tells whether it moved.
+    fn place_menu(&mut self) -> bool {
+        if !self.touch.active {
+            return false;
+        }
+        let at = (!self.touch.is_moving())
+            .then(|| self.normalized())
+            .flatten()
             .and_then(|(start, end)| self.caret_at(start).or_else(|| self.caret_at(end)))
             .map(|line| line.origin);
+        std::mem::replace(&mut self.quote_at, at) != at
     }
 }
 
@@ -117,6 +126,10 @@ pub(super) fn render_handles(app: &TavcodeApp, cx: &mut Context<TavcodeApp>) -> 
     });
     canvas(|_, _, _| (), move |_, _, window, _| {
         paint_handles(&selection.borrow(), color, window);
+        if selection.borrow_mut().place_menu() {
+            let changed = changed.clone();
+            window.on_next_frame(move |_, cx| changed(cx));
+        }
         listen(selection, changed, window);
     })
     .absolute()
@@ -125,8 +138,7 @@ pub(super) fn render_handles(app: &TavcodeApp, cx: &mut Context<TavcodeApp>) -> 
 }
 
 fn paint_handles(selection: &TextSelectionState, color: Hsla, window: &mut Window) {
-    // Scrolling hides the menu, and the handles with it.
-    if !selection.touch.active || (selection.quote_at.is_none() && !selection.touch.is_moving()) {
+    if !selection.touch.active {
         return;
     }
     let Some((start, end)) = selection.normalized() else { return };
@@ -167,7 +179,7 @@ fn listen(selection: Rc<RefCell<TextSelectionState>>, changed: Rc<dyn Fn(&mut Ap
         let mut state = selection.borrow_mut();
         match event.phase {
             TouchPhase::Started => {
-                if !state.touch.active || state.quote_at.is_none() || !state.take_handle(event.start_position) {
+                if !state.touch.active || !state.take_handle(event.start_position) {
                     return;
                 }
                 window.prevent_default();
