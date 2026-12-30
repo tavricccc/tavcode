@@ -36,9 +36,10 @@ final class SystemTests: AppTestCase {
 
     func testPhotos() {
         let outcome = run("photos", timeout: 60) {
+            // The first picker on a new simulator takes long to load.
             let photo = self.app.images.matching(
                 NSPredicate(format: "identifier == 'PXGGridLayout-Info'")).firstMatch
-            XCTAssertTrue(photo.waitForExistence(timeout: 30))
+            XCTAssertTrue(photo.waitForExistence(timeout: 120))
             self.pause(2)
             self.screenshot("photo-picker")
             // The picker runs in another process, so its photos never count as hittable.
@@ -64,7 +65,15 @@ final class SystemTests: AppTestCase {
         XCTAssertEqual(saved, ["done", "完成"])
         let picked = run("files", timeout: 60) {
             let file = self.app.cells.matching(
-                NSPredicate(format: "label CONTAINS 'tavcode'")).firstMatch
+                NSPredicate(format: "label CONTAINS 'tavcode 測試'")).firstMatch
+            // It can open on the recent files, which a new simulator does not fill.
+            if !file.waitForExistence(timeout: 10) {
+                self.app.buttons.matching(
+                    NSPredicate(format: "label IN {'瀏覽', 'Browse'}")).firstMatch.tap()
+            }
+            let device = self.app.cells.matching(
+                NSPredicate(format: "label CONTAINS 'iPhone' OR label CONTAINS 'iPad'")).firstMatch
+            if !file.waitForExistence(timeout: 10), device.exists { device.tap() }
             XCTAssertTrue(file.waitForExistence(timeout: 30))
             self.pause(2)
             self.screenshot("file-picker")

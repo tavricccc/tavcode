@@ -52,6 +52,9 @@ pub fn frame(name: &str) -> AnyElement {
         |_, _, _, _| {},
     )
     .absolute()
+    // Without these it would start after the parent's padding and content.
+    .top_0()
+    .left_0()
     .size_full()
     .into_any_element()
 }

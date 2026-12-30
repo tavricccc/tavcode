@@ -22,10 +22,21 @@ class InputTests: AppTestCase {
     }
 
     /// The globe sits below the keyboard, outside its element.
-    private func nextKeyboard() {
+    /// Quick taps walk the list; a single one returns to the keyboard used before.
+    private func nextKeyboard(taps: Int = 1) {
         app.buttons.matching(
-            NSPredicate(format: "label IN {'下一個鍵盤', 'Next keyboard'}")).firstMatch.tap()
+            NSPredicate(format: "label IN {'下一個鍵盤', 'Next keyboard'}")).firstMatch
+            .tap(withNumberOfTaps: taps, numberOfTouches: 1)
+        // A new simulator explains the globe once, covering the keys.
+        let introduction = app.buttons.matching(
+            NSPredicate(format: "label IN {'繼續', 'Continue'}")).firstMatch
+        if introduction.waitForExistence(timeout: 2) { introduction.tap() }
         pause(1)
+    }
+
+    /// Pinyin has the Latin keys of the English keyboard and a Chinese return key.
+    private var isPinyin: Bool {
+        key("q").exists && keyboard.buttons["換行"].exists
     }
 
     private func switchKeyboard(until label: String) {
@@ -56,7 +67,7 @@ class InputTests: AppTestCase {
 
     func testZhuyinComposition() {
         switchKeyboard(until: "ㄋ")
-        type(["ㄋ", "ㄧ", "ˇ"])
+        type(["ㄋ", "ㄧ", "三聲、"])
         wait("composition") { self.flag("\(self.page).composing") }
         screenshot("\(page)-zhuyin-composing")
         print("composing text", content)
@@ -69,9 +80,8 @@ class InputTests: AppTestCase {
     }
 
     func testPinyinComposition() {
-        switchKeyboard(until: "ㄋ")
-        nextKeyboard()
-        XCTAssertFalse(key("ㄋ").exists)
+        for taps in 1...4 where !isPinyin { nextKeyboard(taps: taps) }
+        XCTAssertTrue(isPinyin, "no pinyin keyboard")
         print(keyboard.debugDescription)
         screenshot("\(page)-pinyin-keyboard")
         for letter in ["n", "i"] {
@@ -113,15 +123,15 @@ class InputTests: AppTestCase {
         type(["o", "k"])
         wait("text") { self.content.lowercased() == "ok" }
         point("start").tap()
-        pause(1)
-        XCTAssertEqual(numbers("\(page).selection"), [0, 0])
+        wait("the caret at the start") { self.numbers("\(self.page).selection") == [0, 0] }
+        let edits = number("gpui.edits")
         pressDelete()
         pause(1)
         XCTAssertEqual(content.lowercased(), "ok")
-        checkDeleteAtStart()
+        checkDeleteAtStart(editsBefore: edits)
     }
 
-    func checkDeleteAtStart() {
+    func checkDeleteAtStart(editsBefore: Double) {
         XCTAssertEqual(number("native.deletes_at_start"), 1)
     }
 
@@ -155,8 +165,8 @@ final class GpuiInputTests: InputTests {
 
     // GPUI 0.3 cannot report either of these; the tests record that, so an
     // upgrade that changes it shows up.
-    override func checkDeleteAtStart() {
-        XCTAssertEqual(number("gpui.edits"), 2)
+    override func checkDeleteAtStart(editsBefore: Double) {
+        XCTAssertEqual(number("gpui.edits"), editsBefore)
     }
 
     override func checkEditMenu(shown: Bool) {
