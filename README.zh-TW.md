@@ -111,7 +111,7 @@ Electron 版可在「設定 → 一般」檢查更新。自動更新預設開啟
 
 每輪對話底部會集中顯示圖片和工具回傳的快照。點開後可放大、下載原圖，用左右方向鍵或手機左右滑動換圖。按 Esc 會先關閉大圖。
 
-支援文字、程式碼、Markdown、靜態 HTML、CSV、TSV、PDF、瀏覽器可解碼的圖片與影音、ZIP 清單、Office Open XML 文字與試算表、OpenDocument 文字。HTML 預覽不執行腳本或載入外部資源。Office 預覽不保留原始排版。原生桌面版的 HTML 以圖片顯示，影片用系統播放器開啟。預覽上限 64 MiB，純文字顯示前 1 MiB，表格最多 500 列、100 欄。
+支援文字、程式碼、Markdown、靜態 HTML、CSV、TSV、PDF、瀏覽器可解碼的圖片與影音、ZIP 清單、Office Open XML 文字與試算表、OpenDocument 文字。HTML 預覽不執行腳本或載入外部資源。Office 預覽不保留原始排版。原生桌面版的 HTML 以圖片顯示，可播放 Windows 能解碼的影片。預覽上限 64 MiB，純文字顯示前 1 MiB，表格最多 500 列、100 欄。
 
 ## 進階文件
 
