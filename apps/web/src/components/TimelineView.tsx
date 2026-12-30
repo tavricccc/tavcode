@@ -658,10 +658,8 @@ function isTool(event: ThreadEvent) {
   return event.kind === "tool_call" || event.kind === "tool_update";
 }
 
-function WorkStepRow({ event: e, live, active }: { event: ThreadEvent; live?: boolean; active: boolean }) {
-  const autoOpen = active && isTool(e);
-  const [open, setOpen] = useState(autoOpen);
-  useEffect(() => setOpen(autoOpen), [autoOpen]);
+function WorkStepRow({ event: e, live }: { event: ThreadEvent; live?: boolean }) {
+  const [open, setOpen] = useState(false);
 
   if (e.kind === "form_request") return <div className="work-row"><Check className="work-icon" />已詢問問題</div>;
   if (e.kind === "plan") {
@@ -782,7 +780,7 @@ function WorkBatch({ events, liveId, active }: { events: ThreadEvent[]; liveId?:
       </button>
       <Disclosure open={open}>
         <div className="work-steps">
-          {events.map((event) => <WorkStepRow key={event.id} event={event} active={active} live={event.id === liveId} />)}
+          {events.map((event) => <WorkStepRow key={event.id} event={event} live={event.id === liveId} />)}
         </div>
       </Disclosure>
     </div>

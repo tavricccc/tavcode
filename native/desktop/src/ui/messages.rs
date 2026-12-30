@@ -2422,7 +2422,6 @@ fn render_work_batch(
                         app,
                         ev,
                         uid * 50 + si,
-                        active,
                         selection,
                         click_cb,
                         t,
@@ -2442,7 +2441,6 @@ fn render_work_step(
     app: &TavcodeApp,
     ev: &ThreadEvent,
     uid: usize,
-    active: bool,
     selection: &Rc<RefCell<TextSelectionState>>,
     click_cb: &ClickCallback,
     t: &ThemeTokens,
@@ -2619,7 +2617,7 @@ fn render_work_step(
     }
 
     let step_id = format!("step-{}", ev.id);
-    let open = active ^ app.timeline_state.expanded_steps.contains(&step_id);
+    let open = app.timeline_state.expanded_steps.contains(&step_id);
     let meta = extract_tool_meta(&ev.payload, open);
 
     if !meta.paths.is_empty() {
