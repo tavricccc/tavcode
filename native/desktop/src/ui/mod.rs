@@ -8,6 +8,7 @@ pub mod messages;
 pub mod modals;
 pub mod panes;
 pub mod parts;
+pub mod html_card;
 pub mod quick_look;
 pub mod sidebar;
 pub mod tokens;
@@ -157,6 +158,16 @@ pub enum QuickLookBody {
         gpui_image: Option<Arc<gpui::Image>>,
         dimensions: Option<(u32, u32)>,
     },
+    /// A page of a PDF, shown as an image.
+    Pdf {
+        bytes: Arc<Vec<u8>>,
+        page: u32,
+        pages: u32,
+        image: Arc<gpui::Image>,
+        dimensions: Option<(u32, u32)>,
+    },
+    Document(Arc<Vec<crate::document::Section>>),
+    Audio(Arc<crate::audio::AudioPlayer>),
     Unsupported {
         reason: String,
     },
@@ -195,6 +206,14 @@ pub struct ToastMessage {
 pub enum UiSignal {
     Tray(TrayAction),
     DaemonStopped(Result<(), String>),
+    HtmlShotLoaded {
+        key: String,
+        shot: html_card::HtmlShot,
+    },
+    PdfPageLoaded {
+        request_id: u64,
+        body: QuickLookBody,
+    },
     /// Drops expired toasts and refreshes relative times.
     Tick,
     BootstrapLoaded(Box<BootstrapSnapshot>),
@@ -449,6 +468,8 @@ pub struct TavcodeApp {
     pub find_input: Entity<TextInput>,
     pub ql_find_input: Entity<TextInput>,
     pub model_search_input: Entity<TextInput>,
+    /// Physical pixels per logical pixel of the window.
+    pub display_scale: f32,
     pub composer_input: Entity<TextInput>,
     pub composer_inputs: HashMap<String, Entity<TextInput>>,
     pub peer_url_input: Entity<TextInput>,
@@ -848,6 +869,7 @@ impl TavcodeApp {
             ql_find_input,
             model_search_input,
             composer_input,
+            display_scale: 1.0,
             composer_inputs: HashMap::new(),
             peer_url_input,
             peer_code_input,
@@ -1507,6 +1529,17 @@ impl TavcodeApp {
                 self.drawer_files_dir = dir;
                 self.drawer_files = entries;
             }
+            UiSignal::HtmlShotLoaded { key, shot } => {
+                // A closed file preview has already dropped its entry.
+                if let Some(slot) = self.timeline_state.html_shots.get_mut(&key) {
+                    *slot = shot;
+                }
+            }
+            UiSignal::PdfPageLoaded { request_id, body } => {
+                if let Some(ql) = self.quick_look.as_mut().filter(|ql| ql.request_id == request_id) {
+                    ql.body = body;
+                }
+            }
             UiSignal::GalleryImageLoaded { key, state } => {
                 self.timeline_state.gallery_images.insert(key, state);
             }
@@ -1580,7 +1613,15 @@ impl TavcodeApp {
                             ql.resolved_path.clear();
                             ql.capabilities = PreviewCapabilities::disabled(is_local);
                         }
+                        let html = match &body {
+                            QuickLookBody::TextFile { content, .. }
+                                if html_card::is_html_name(&ql.display_name) => Some(content.clone()),
+                            _ => None,
+                        };
                         ql.body = body;
+                        if let Some(html) = html {
+                            self.request_html_file(request_id, html);
+                        }
                     }
                 }
             }
@@ -2160,6 +2201,9 @@ impl TavcodeApp {
         // Save outgoing main thread's drawer state and restore incoming thread's state (per main thread)
         let prev_id = self.active_thread_id.clone();
         let prev_ql = self.quick_look.take();
+        if let Some(QuickLookBody::Audio(player)) = prev_ql.as_ref().map(|ql| &ql.body) {
+            player.pause();
+        }
         self.drawer_state
             .save_for(prev_id.as_deref(), self.drawer_open, prev_ql);
 
@@ -3816,11 +3860,24 @@ impl TavcodeApp {
                         return;
                     }
 
+                    let ext = entry.name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+                    if crate::audio::is_video(&ext) {
+                        send_ql(false, entry.parent_subpath, entry.path, entry.name,
+                            QuickLookBody::Unsupported { reason: "影片會用系統的播放器開啟。".into() });
+                        return;
+                    }
+
                     // Non-image file: read raw bytes via message-verified endpoint (supports external-to-workspace!)
                     match api
                         .get_file_bytes(&thread_id, event_id.as_deref(), &anchor_path, sub_opt, base.as_deref())
                         .await
                     {
+                        Ok((bytes, _)) if is_rich_file(&ext) => {
+                            let body = tokio::task::spawn_blocking(move || rich_preview(bytes, &ext))
+                                .await
+                                .unwrap_or_else(|e| QuickLookBody::Unsupported { reason: e.to_string() });
+                            send_ql(false, entry.parent_subpath, entry.path, entry.name, body);
+                        }
                         Ok((bytes, _mime)) => {
                             let is_binary = bytes.iter().take(4096).any(|&b| b == 0);
                             if is_binary {
@@ -3830,7 +3887,7 @@ impl TavcodeApp {
                                     entry.path,
                                     entry.name,
                                     QuickLookBody::Unsupported {
-                                        reason: "此檔案為二進位格式，不支援直接文字預覽。".to_string(),
+                                        reason: "這種檔案無法預覽。".to_string(),
                                     },
                                 );
                             } else {
@@ -3874,6 +3931,23 @@ impl TavcodeApp {
                     );
                 }
             }
+        });
+    }
+
+    pub fn turn_pdf_page(&mut self, step: i32) {
+        let Some(QuickLookState { request_id, body: QuickLookBody::Pdf { bytes, page, pages, .. }, .. }) =
+            &self.quick_look
+        else {
+            return;
+        };
+        let next = page.saturating_add_signed(step).min(pages.saturating_sub(1));
+        if next == *page {
+            return;
+        }
+        let (request_id, bytes, ui_tx) = (*request_id, bytes.clone(), self.ui_tx.clone());
+        self.rt.spawn_blocking(move || {
+            let body = pdf_body(bytes, next);
+            let _ = ui_tx.send(UiSignal::PdfPageLoaded { request_id, body });
         });
     }
 
@@ -4354,6 +4428,87 @@ fn reversing_a_sidebar_keeps_the_current_position() {
     assert!(!slide.running());
 }
 
+impl TavcodeApp {
+    /// The button that puts selected reply text into the composer.
+    fn render_quote_button(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        const WIDTH: f32 = 84.0;
+        let (at, (thread_id, quote)) = {
+            let selection = self.timeline_state.selection.borrow();
+            (selection.quote_at?, selection.quote()?)
+        };
+        let t = self.theme.clone();
+        let right = f32::from(window.viewport_size().width) - WIDTH - 8.0;
+        let left = (f32::from(at.x) - WIDTH / 2.0).clamp(8.0, right.max(8.0));
+        let y = f32::from(at.y);
+        let top = if y > 90.0 { y - 48.0 } else { y + 20.0 };
+        Some(
+            div()
+                .id("quote-selection")
+                .occlude()
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(WIDTH))
+                .h(px(34.0))
+                .rounded_full()
+                .bg(t.surface_overlay)
+                .border_1()
+                .border_color(t.border)
+                .shadow_md()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(6.0))
+                .text_size(px(13.0))
+                .text_color(t.text)
+                .cursor_pointer()
+                .hover(|s| s.bg(t.muted))
+                // On press: the press also hides the button, so a click would never finish.
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    let input = this.composer_input_for(Some(&thread_id), cx);
+                    input.update(cx, |input, cx| {
+                        let draft = input.text().to_string();
+                        let gap = if draft.is_empty() { "" } else { "\n\n" };
+                        input.set_text(format!("{draft}{gap}{quote}\n\n"), cx);
+                    });
+                    window.focus(&input.focus_handle(cx), cx);
+                    this.timeline_state.selection.borrow_mut().clear();
+                    cx.notify();
+                }))
+                .child(parts::icon("quote", 14.0, t.text_muted))
+                .child("引用")
+                .into_any_element(),
+        )
+    }
+}
+
+fn is_rich_file(ext: &str) -> bool {
+    ext == "pdf" || crate::document::is_supported(ext) || crate::audio::mime_for(ext).is_some()
+}
+
+/// Reads a PDF, office or audio file. A file that cannot be shown can still be opened elsewhere.
+fn rich_preview(bytes: Vec<u8>, ext: &str) -> QuickLookBody {
+    if ext == "pdf" {
+        return pdf_body(Arc::new(bytes), 0);
+    }
+    let body = match crate::audio::mime_for(ext) {
+        Some(mime) => crate::audio::AudioPlayer::open(&bytes, mime).map(|p| QuickLookBody::Audio(Arc::new(p))),
+        None => crate::document::sections(&bytes, ext).map(|s| QuickLookBody::Document(Arc::new(s))),
+    };
+    body.unwrap_or_else(|reason| QuickLookBody::Unsupported { reason })
+}
+
+fn pdf_body(bytes: Arc<Vec<u8>>, page: u32) -> QuickLookBody {
+    match crate::document::pdf_page(&bytes, page) {
+        Err(reason) => QuickLookBody::Unsupported { reason },
+        Ok((png, pages)) => match decode_gpui_image(&png, "image/png") {
+            (Some(image), dimensions) => QuickLookBody::Pdf { bytes, page, pages, image, dimensions },
+            _ => QuickLookBody::Unsupported { reason: "無法解碼這一頁".into() },
+        },
+    }
+}
+
 impl Render for TavcodeApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Record first-interactive ONLY after threads are actually rendered and presented on GPU
@@ -4380,6 +4535,7 @@ impl Render for TavcodeApp {
                 }
             });
         }
+        self.display_scale = window.scale_factor();
         let t = self.theme.clone();
         let now = Instant::now();
         let left = self.side_slide.sample(self.sidebar_open, now);
@@ -4392,6 +4548,7 @@ impl Render for TavcodeApp {
         let right_offset = (right - 1.0) * self.drawer_width_in(window);
         let row_menu = sidebar::render_row_menu(self, window, cx);
         let confirm_delete = self.confirm_delete.clone();
+        let quote = self.render_quote_button(window, cx);
 
         div()
             .id("tavcode-root")
@@ -4444,6 +4601,11 @@ impl Render for TavcodeApp {
             .on_action(cx.listener(Self::on_focus_prev_pane))
             .on_action(cx.listener(Self::on_focus_next_pane))
             .on_action(cx.listener(Self::on_copy_selection))
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                if this.timeline_state.selection.borrow_mut().quote_at.take().is_some() {
+                    cx.notify();
+                }
+            }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 if !ev.dragging() {
                     this.timeline_state.scrubbing = None;
@@ -4580,6 +4742,7 @@ impl Render for TavcodeApp {
                         )
                     }),
             )
+            .when_some(quote, |el, quote| el.child(quote))
             // 4. Settings / Usage Modal Overlay
             .when(!matches!(self.active_modal, ActiveModal::None), |el| {
                 el.child(modals::render_active_modal(self, window, cx))

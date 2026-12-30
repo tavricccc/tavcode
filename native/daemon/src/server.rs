@@ -620,6 +620,7 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/shutdown", post(handle_shutdown))
         .route("/api/fs/browse", get(handle_fs_browse))
         .route("/api/media", get(handle_media))
+        .route("/api/html-preview", post(handle_html_preview))
         .route("/api/themes", get(handle_list_themes))
         .route("/api/themes/import", post(handle_import_theme))
         .route("/api/themes/{id}", delete(handle_delete_theme))
@@ -2098,6 +2099,38 @@ async fn handle_media(Query(q): Query<HashMap<String, String>>) -> Response {
 
 async fn handle_list_themes(State(state): State<Arc<AppState>>) -> Response {
     Json(state.themes.list()).into_response()
+}
+
+#[derive(Deserialize)]
+struct HtmlPreviewRequest {
+    html: String,
+    width: Option<u64>,
+    scale: Option<f64>,
+    #[serde(default)]
+    dark: bool,
+    /// Set for a file of the user's. Leave out for a page an agent rendered.
+    #[serde(default)]
+    plain: bool,
+}
+
+/// Pictures of web pages, for the native app, which has no browser of its own.
+async fn handle_html_preview(Json(body): Json<HtmlPreviewRequest>) -> Response {
+    let page = crate::html_preview::PageOptions {
+        width: body.width.unwrap_or(728),
+        dark: body.dark,
+        scale: body.scale.unwrap_or(1.0),
+        max_height: 8000,
+        plain: body.plain,
+    };
+    match crate::html_preview::render_page(&body.html, page).await {
+        Ok(shot) => Json(json!({
+            "png": shot.png_base64,
+            "document": (!body.plain)
+                .then(|| crate::html_preview::themed_document(&body.html, body.dark)),
+        }))
+        .into_response(),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
 }
 
 async fn handle_import_theme(

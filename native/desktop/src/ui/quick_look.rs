@@ -5,6 +5,7 @@
 //! - Files: Markdown preview & CSV/TSV table (with `預覽`/`原始碼` toggle),
 //!   monospace source view (with TC fallback), line numbers, click/Shift+click line selection,
 //!   inline text search with match counter & prev/next auto-scroll jump, copy selected/all content.
+//! - PDF pages, office text and tables, HTML pages as pictures, and audio.
 //! - Images: smooth wheel zoom (`25%`–`600%`), click-drag pan, double-click fit ↔ 200%,
 //!   full-window Lightbox overlay, gallery prev/next counter, supports daemon files and data URLs.
 //! - Strict local-vs-remote security policy:
@@ -15,12 +16,16 @@ use crate::theme::{ThemeTokens, font_mono};
 use crate::ui::drawer::{DrawerTabKind, PreviewTarget};
 use crate::ui::messages::{render_markdown_document, rgba_alpha};
 use crate::ui::parts::{CAPTION_SPACE, TooltipExt, alpha, icon, icon_button};
+use crate::audio::{self, AudioPlayer};
+use crate::document::{MAX_COLUMNS, MAX_ROWS, Section, SectionContent};
+use crate::ui::html_card::{file_key, is_html_name, picture};
 use crate::ui::{QuickLookBody, TavcodeApp};
 use gpui::{
-    AnyElement, ClipboardItem, Context, CursorStyle, FontWeight, MouseButton, MouseDownEvent,
-    ObjectFit, ScrollEvent, SharedString, Window, div, img, prelude::*, px, rgb, rgba,
+    AnyElement, ClipboardItem, Context, CursorStyle, FontWeight, DispatchPhase, MouseButton,
+    MouseDownEvent, ObjectFit, ScrollEvent, SharedString, Window, canvas, div, img, prelude::*, px, rgb, rgba,
 };
 use std::collections::HashSet;
+use std::sync::Arc;
 
 // Keep short axes centred and never let a drag lose the picture off-screen.
 fn image_layout(
@@ -147,7 +152,8 @@ pub fn render_quick_look_lightbox(
         return div().into_any_element();
     };
     let (arc_img, dimensions) = match ql.body {
-        QuickLookBody::Image { gpui_image: Some(image), dimensions, .. } => (image, dimensions),
+        QuickLookBody::Image { gpui_image: Some(image), dimensions, .. }
+        | QuickLookBody::Pdf { image, dimensions, .. } => (image, dimensions),
         other => {
             let message = match other {
                 QuickLookBody::Loading => "讀取中…".to_string(),
@@ -528,7 +534,7 @@ pub(crate) fn render_quick_look_in_drawer(
         && !ql.resolved_path.is_empty()
         && !matches!(ql.body, QuickLookBody::Loading | QuickLookBody::Error(_));
     let can_go_back = ql.parent_subpath.is_some();
-    let is_image = !ql.is_folder && matches!(ql.body, QuickLookBody::Image { .. });
+    let is_image = !ql.is_folder && matches!(ql.body, QuickLookBody::Image { .. } | QuickLookBody::Pdf { .. });
     let is_text = !ql.is_folder && matches!(ql.body, QuickLookBody::TextFile { .. });
     let has_gallery = !ql.is_folder && ql.subpath.is_empty() && gallery.len() > 1;
     let is_data_url = ql.anchor_path.starts_with("data:")
@@ -550,7 +556,9 @@ pub(crate) fn render_quick_look_in_drawer(
     };
 
     let has_rich_toggle = is_text
-        && (is_markdown_name(&ql.display_name) || is_csv_or_tsv(&ql.display_name).is_some());
+        && (is_markdown_name(&ql.display_name)
+            || is_csv_or_tsv(&ql.display_name).is_some()
+            || is_html_name(&ql.display_name));
     let source_mode = app.drawer_state.ql_source_mode;
     let zoom = app.drawer_state.effective_ql_zoom();
     let zoom_pct = (zoom * 100.0).round() as u32;
@@ -559,6 +567,11 @@ pub(crate) fn render_quick_look_in_drawer(
 
     let full_text_for_copy = match &ql.body {
         QuickLookBody::TextFile { content, .. } => Some(content.clone()),
+        QuickLookBody::Document(sections) => Some(document_text(sections)),
+        _ => None,
+    };
+    let pdf_pages = match &ql.body {
+        QuickLookBody::Pdf { page, pages, .. } => Some((*page, *pages)),
         _ => None,
     };
     let path_for_copy = if ql.resolved_path.is_empty() {
@@ -655,6 +668,20 @@ pub(crate) fn render_quick_look_in_drawer(
                                     this.set_preview_gallery_index(next_i, cx);
                                 }),
                             ))
+                        })
+                        .when_some(pdf_pages, |el, (page, pages)| {
+                            el.child(icon_button("ql-pdf-prev", "chevron-left", "上一頁", 28.0, false, &t,
+                                cx.listener(|this, _, _, _| this.turn_pdf_page(-1)))
+                                .when(page == 0, |b| b.opacity(0.35)))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(t.text_muted)
+                                    .child(SharedString::from(format!("{} / {pages}", page + 1))),
+                            )
+                            .child(icon_button("ql-pdf-next", "chevron-right", "下一頁", 28.0, false, &t,
+                                cx.listener(|this, _, _, _| this.turn_pdf_page(1)))
+                                .when(page + 1 >= pages, |b| b.opacity(0.35)))
                         })
                         // Image zoom & lightbox controls
                         .when(is_image, |el| {
@@ -981,7 +1008,7 @@ pub(crate) fn render_quick_look_in_drawer(
             )
         })
         // .file-preview > article
-        .child(match ql.body {
+        .child(match show_pdf_as_image(ql.body) {
             QuickLookBody::Loading => div()
                 .flex_1()
                 .p(px(14.0))
@@ -1004,10 +1031,79 @@ pub(crate) fn render_quick_look_in_drawer(
                 .into_any_element(),
             QuickLookBody::Unsupported { reason } => div()
                 .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(14.0))
                 .p(px(14.0))
                 .text_color(t.text_muted)
                 .child(SharedString::from(reason))
+                .when(authorized && (caps.can_open_in_os || caps.can_download), |el| {
+                    el.child(
+                        div()
+                            .id("ql-open-elsewhere")
+                            .h(px(34.0))
+                            .px(px(16.0))
+                            .rounded_full()
+                            .bg(t.accent)
+                            .text_color(t.accent_foreground)
+                            .font_weight(FontWeight::MEDIUM)
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .hover(|s| s.opacity(0.9))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if caps.can_open_in_os {
+                                    this.quick_look_local_open();
+                                } else {
+                                    this.quick_look_remote_download();
+                                }
+                                cx.notify();
+                            }))
+                            .child(if caps.can_open_in_os { "以系統程式開啟" } else { "下載" }),
+                    )
+                })
                 .into_any_element(),
+            // Already turned into an image above.
+            QuickLookBody::Pdf { .. } => div().into_any_element(),
+            QuickLookBody::Document(sections) => div()
+                .id("ql-doc-scroll")
+                .track_scroll(&app.ql_scroll)
+                .flex_1()
+                .min_h_0()
+                .overflow_scroll()
+                .p(px(14.0))
+                .flex()
+                .flex_col()
+                .gap(px(18.0))
+                .children(sections.iter().map(|section| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .when(!section.title.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.text_muted)
+                                    .child(SharedString::from(section.title.clone())),
+                            )
+                        })
+                        .child(match &section.content {
+                            SectionContent::Rows(rows) => render_table(rows, &t),
+                            SectionContent::Text(text) => div()
+                                .text_size(px(13.5))
+                                .line_height(px(22.0))
+                                .children(text.lines().map(|line| {
+                                    div().min_h(px(22.0)).child(SharedString::from(line.to_owned()))
+                                }))
+                                .into_any_element(),
+                        })
+                }))
+                .into_any_element(),
+            QuickLookBody::Audio(player) => render_audio(player, &t, cx),
             QuickLookBody::Folder { entries, .. } => {
                 let root_name = ql
                     .anchor_path
@@ -1289,6 +1385,16 @@ pub(crate) fn render_quick_look_in_drawer(
                         .p(px(14.0))
                         .child(render_markdown_document(app, &content, "ql-md", &t, cx))
                         .into_any_element()
+                } else if !source_mode && is_html_name(&ql.display_name) {
+                    let shot = app.timeline_state.html_shots.get(&file_key(ql.request_id));
+                    div()
+                        .id("ql-html-scroll")
+                        .track_scroll(&app.ql_scroll)
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(picture(shot, app.display_scale, &t))
+                        .into_any_element()
                 } else if let Some(sep) =
                     (!source_mode).then(|| is_csv_or_tsv(&ql.display_name)).flatten()
                 {
@@ -1301,38 +1407,7 @@ pub(crate) fn render_quick_look_in_drawer(
                         .min_h_0()
                         .overflow_scroll()
                         .p(px(14.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(t.text_muted)
-                                .child("最多 500 列、100 欄"),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .border_t_1()
-                                .border_l_1()
-                                .border_color(t.border)
-                                .children(rows.into_iter().map(|row| {
-                                    div().flex().flex_row().children(row.into_iter().map(
-                                        |cell| {
-                                            div()
-                                                .min_w(px(80.0))
-                                                .px(px(10.0))
-                                                .py(px(5.0))
-                                                .border_r_1()
-                                                .border_b_1()
-                                                .border_color(t.border)
-                                                .text_size(px(12.5))
-                                                .child(SharedString::from(cell))
-                                        },
-                                    ))
-                                })),
-                        )
+                        .child(render_table(&rows, &t))
                         .into_any_element()
                 } else {
                     render_source_preview(
@@ -1348,6 +1423,173 @@ pub(crate) fn render_quick_look_in_drawer(
             }
         })
         .into_any_element()
+}
+
+/// A PDF page zooms and drags like any other picture.
+fn show_pdf_as_image(body: QuickLookBody) -> QuickLookBody {
+    match body {
+        QuickLookBody::Pdf { image, dimensions, .. } => QuickLookBody::Image {
+            mime_type: "image/png".into(),
+            bytes_len: 0,
+            raw_bytes: Arc::default(),
+            gpui_image: Some(image),
+            dimensions,
+        },
+        body => body,
+    }
+}
+
+fn document_text(sections: &[Section]) -> String {
+    let parts: Vec<String> = sections
+        .iter()
+        .map(|section| match &section.content {
+            SectionContent::Text(text) => text.clone(),
+            SectionContent::Rows(rows) => {
+                rows.iter().map(|row| row.join("\t")).collect::<Vec<_>>().join("\n")
+            }
+        })
+        .collect();
+    parts.join("\n\n")
+}
+
+/// Column widths that fit the text, in half-width characters: Chinese counts double.
+fn column_widths(rows: &[Vec<String>]) -> Vec<usize> {
+    let mut widths = vec![0; rows.iter().map(Vec::len).max().unwrap_or(0)];
+    for row in rows {
+        for (width, cell) in widths.iter_mut().zip(row) {
+            let line = |line: &str| line.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
+            *width = cell.lines().map(line).max().unwrap_or(0).max(*width);
+        }
+    }
+    widths
+}
+
+fn render_table(rows: &[Vec<String>], t: &ThemeTokens) -> AnyElement {
+    let widths: Vec<f32> =
+        column_widths(rows).into_iter().map(|w| (w as f32 * 7.2 + 22.0).clamp(56.0, 300.0)).collect();
+    div()
+        .flex()
+        .flex_col()
+        .items_start()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .border_t_1()
+                .border_l_1()
+                .border_color(t.border)
+                .children(rows.iter().map(|row| {
+                    div().flex().flex_row().children(widths.iter().enumerate().map(|(i, width)| {
+                        div()
+                            .w(px(*width))
+                            .flex_none()
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .border_r_1()
+                            .border_b_1()
+                            .border_color(t.border)
+                            .text_size(px(12.5))
+                            .child(SharedString::from(row.get(i).cloned().unwrap_or_default()))
+                    }))
+                })),
+        )
+        .when(rows.len() >= MAX_ROWS || widths.len() >= MAX_COLUMNS, |el| {
+            el.child(
+                div()
+                    .pt(px(8.0))
+                    .text_size(px(12.0))
+                    .text_color(t.text_muted)
+                    .child(SharedString::from(format!("只顯示前 {MAX_ROWS} 列、{MAX_COLUMNS} 欄"))),
+            )
+        })
+        .into_any_element()
+}
+
+fn render_audio(player: Arc<AudioPlayer>, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
+    let state = player.state();
+    let share = if state.duration > 0.0 { (state.position / state.duration).clamp(0.0, 1.0) } else { 0.0 };
+    let toggle = player.clone();
+    let time = |seconds: f32| {
+        div()
+            .w(px(40.0))
+            .flex_none()
+            .text_size(px(12.0))
+            .text_color(t.text_muted)
+            .child(SharedString::from(audio::clock(seconds)))
+    };
+    div()
+        .flex_1()
+        .flex()
+        .items_center()
+        .p(px(20.0))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .id("ql-audio-toggle")
+                        .size(px(44.0))
+                        .flex_none()
+                        .rounded_full()
+                        .bg(t.accent)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.9))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            toggle.toggle();
+                            cx.notify();
+                        }))
+                        .child(icon(if state.playing { "pause" } else { "play" }, 18.0, t.accent_foreground)),
+                )
+                .child(time(state.position).text_right())
+                .child(
+                    div()
+                        .id("ql-audio-track")
+                        .relative()
+                        .flex_1()
+                        .h(px(24.0))
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .child(
+                            div().w_full().h(px(4.0)).rounded_full().bg(t.muted).child(
+                                div().h_full().w(gpui::relative(share)).rounded_full().bg(t.accent),
+                            ),
+                        )
+                        .child(
+                            canvas(
+                                |_, _, _| (),
+                                move |bounds, _, window, _| {
+                                    if state.playing {
+                                        window.request_animation_frame();
+                                    }
+                                    let player = player.clone();
+                                    window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, _| {
+                                        if phase == DispatchPhase::Bubble && bounds.contains(&ev.position) {
+                                            player.seek((ev.position.x - bounds.left()) / bounds.size.width);
+                                            window.refresh();
+                                        }
+                                    });
+                                },
+                            )
+                            .absolute()
+                            .inset_0(),
+                        ),
+                )
+                .child(time(state.duration)),
+        )
+        .into_any_element()
+}
+
+#[test]
+fn table_columns_fit_their_widest_cell() {
+    let rows = vec![vec!["a".into(), "名稱".into()], vec!["abc".into()]];
+    assert_eq!(column_widths(&rows), [3, 4]);
 }
 
 fn render_source_preview(

@@ -33,6 +33,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Blend `a` into `b` with weight `ratio_a` in `[0.0, 1.0]`, matching CSS `color-mix(in srgb, a pct%, b)`.
 pub(super) fn mix_rgba(a: Rgba, b: Rgba, ratio_a: f32) -> Hsla {
@@ -90,6 +91,8 @@ pub struct TextSelectionState {
     pub down_claimed: bool,
     pending_click: Option<(ClickTarget, ClickCallback)>,
     pub selected_text: String,
+    /// Where the pointer finished selecting. Offers to quote there until the next click or scroll.
+    pub quote_at: Option<Point<Pixels>>,
     focus_handle: Option<gpui::FocusHandle>,
     building: String,
     query: String,
@@ -110,6 +113,7 @@ impl Default for TextSelectionState {
             down_claimed: false,
             pending_click: None,
             selected_text: String::new(),
+            quote_at: None,
             focus_handle: None,
             building: String::new(), query: String::new(), active_match: 0, hit_count: 0, jump: None,
             scopes: HashMap::new(),
@@ -226,7 +230,33 @@ impl TextSelectionState {
         self.selected_text = join_selected_segments(&slices);
     }
 
+    /// The conversation and the selection as a Markdown quote, with a few characters around it
+    /// so the agent can find the place.
+    pub fn quote(&self) -> Option<(String, String)> {
+        const AROUND: usize = 8;
+        let scope = self.scope.as_deref()?;
+        let thread_id = scope.strip_prefix("main:")?.to_owned();
+        let selected = self.selected_text.trim();
+        let (start, end) = self.normalized()?;
+        if selected.is_empty() {
+            return None;
+        }
+        let nodes = &self.scopes.get(scope)?.doc_nodes;
+        let text = |order| nodes.iter().find(|n| n.order == order).map_or("", |n| n.raw_text.as_ref());
+        let (first, last) = (text(start.order), text(end.order));
+        let before = &first[..clamp_char_boundary(first, start.byte_idx)];
+        let after = &last[clamp_char_boundary(last, end.byte_idx)..];
+        let skip = before.chars().count().saturating_sub(AROUND);
+        let before: String = before.chars().skip(skip).collect();
+        let after: String = after.chars().take(AROUND).collect();
+        let quote = format!("{}「{selected}」{}", before.trim_start(), after.trim_end())
+            .replace(['\u{00A0}', '\u{2009}', '\u{2060}'], "");
+        let quote: Vec<String> = quote.lines().map(|line| format!("> {line}")).collect();
+        Some((thread_id, quote.join("\n")))
+    }
+
     pub fn clear(&mut self) {
+        self.quote_at = None;
         self.scope = None;
         self.anchor = SelectionEndpoint::default();
         self.focus = SelectionEndpoint::default();
@@ -303,6 +333,49 @@ struct ParsedReply {
     streaming: bool,
     blocks: Vec<Block>,
     changed_at: Instant,
+    reveal: Reveal,
+}
+
+/// How much of a reply is on screen. Agents send text in lumps; this types it out evenly, and
+/// faster the further it is behind.
+#[derive(Clone, Copy)]
+struct Reveal {
+    /// Bytes of the text shown so far.
+    shown: usize,
+    /// Characters earned but not yet shown, below one.
+    owed: f32,
+    at: Instant,
+}
+
+impl Reveal {
+    const MIN_SPEED: f32 = 45.0;
+    /// Seconds to catch up with whatever is waiting.
+    const CATCH_UP: f32 = 0.4;
+
+    fn advance(self, text: &str, now: Instant) -> Self {
+        let rest = &text[self.shown..];
+        let waiting = rest.chars().count() as f32;
+        let seconds = now.saturating_duration_since(self.at).as_secs_f32();
+        let earned = self.owed + seconds * (waiting / Self::CATCH_UP).max(Self::MIN_SPEED);
+        if earned >= waiting {
+            return Self { shown: text.len(), owed: 0.0, at: now };
+        }
+        let step: usize = rest.graphemes(true).take(earned as usize).map(str::len).sum();
+        Self { shown: self.shown + step, owed: earned.fract(), at: now }
+    }
+}
+
+impl ParsedReply {
+    fn is_typing(&self) -> bool {
+        self.reveal.shown < self.text.len()
+    }
+}
+
+/// Whether an event is so new that its text should be typed out from the start.
+fn is_fresh(created_at: &str) -> bool {
+    chrono::DateTime::parse_from_rfc3339(created_at).is_ok_and(|at| {
+        (chrono::Utc::now().signed_duration_since(at)).num_milliseconds().abs() < 1500
+    })
 }
 
 /// The dot after the last word of a reply being written. It leaves once the text has been
@@ -365,22 +438,42 @@ struct ReplyCache {
 }
 
 impl ReplyCache {
-    fn get(&mut self, id: &str, text: &str, streaming: bool) -> Rc<ParsedReply> {
+    /// `fresh` types a reply out that was not seen before, instead of showing it at once.
+    fn get(&mut self, id: &str, text: &str, streaming: bool, fresh: bool, now: Instant) -> Rc<ParsedReply> {
+        let all = Reveal { shown: text.len(), owed: 0.0, at: now };
+        let reveal = match self.entries.get(id) {
+            Some(entry) if entry.text == text => {
+                if entry.streaming == streaming && !entry.is_typing() {
+                    return entry.clone();
+                }
+                entry.reveal.advance(text, now)
+            }
+            // More text. What is on screen stays, unless the agent rewrote it.
+            Some(entry) if text.starts_with(&entry.text[..entry.reveal.shown]) => {
+                let from = if entry.is_typing() { entry.reveal } else { Reveal { at: now, ..entry.reveal } };
+                from.advance(text, now)
+            }
+            None if fresh => Reveal { shown: 0, ..all },
+            _ => all,
+        };
         if let Some(entry) = self.entries.get(id) {
-            if entry.text == text && entry.streaming == streaming {
+            if entry.text == text && entry.streaming == streaming && entry.reveal.shown == reveal.shown {
+                // Not a whole character yet. Keep the parsed text, and the time already earned.
                 return entry.clone();
             }
         }
-        let blocks = if streaming {
-            parse_markdown(&stabilize_markdown(text))
+        let shown = &text[..reveal.shown];
+        let blocks = if streaming || reveal.shown < text.len() {
+            parse_markdown(&stabilize_markdown(shown))
         } else {
-            parse_markdown(text)
+            parse_markdown(shown)
         };
         let reply = Rc::new(ParsedReply {
             text: text.to_owned(),
             streaming,
             blocks,
-            changed_at: Instant::now(),
+            changed_at: now,
+            reveal,
         });
         if let Some(old) = self.entries.remove(id) {
             self.source_bytes -= old.text.len();
@@ -412,6 +505,7 @@ pub struct TimelineState {
     pub form_busy: HashSet<String>,
     pub selection: Rc<RefCell<TextSelectionState>>,
     pub gallery_images: HashMap<String, CachedGalleryImage>,
+    pub(crate) html_shots: HashMap<String, super::html_card::HtmlShot>,
     pub scrubbing: Option<String>,
     pub scrubber_hover: Option<(String, usize)>,
     pub scrubber_rails: Rc<RefCell<HashMap<String, ScrubberRail>>>,
@@ -438,6 +532,7 @@ impl Default for TimelineState {
             form_busy: HashSet::new(),
             selection: Rc::new(RefCell::new(TextSelectionState::default())),
             gallery_images: HashMap::new(),
+            html_shots: HashMap::new(),
             scrubbing: None,
             scrubber_hover: None,
             scrubber_rails: Rc::new(RefCell::new(HashMap::new())),
@@ -1276,6 +1371,7 @@ impl Element for RichParagraph {
                     sel.anchor = SelectionEndpoint { order, byte_idx: word.start };
                     sel.focus = SelectionEndpoint { order, byte_idx: word.end };
                     sel.dragging = false;
+                    sel.quote_at = Some(ev.position);
                     sel.down_pos = Some(ev.position);
                     sel.selected_text = text_str[word].replace(['\u{00A0}', '\u{2009}', '\u{2060}'], "");
                 } else {
@@ -1354,6 +1450,7 @@ impl Element for RichParagraph {
                         return;
                     } else {
                         sel.refresh_selected_text();
+                        sel.quote_at = Some(ev.position);
                         cx.notify(current_view);
                     }
                 }
@@ -1559,6 +1656,9 @@ fn render_timeline_inner(
         }
     }
     for ev in events.iter() {
+        if ev.kind == "html_render" {
+            app.ensure_html_card(ev);
+        }
         if ev.kind == "user_message" {
             if let Some(atts) = ev.payload.get("attachments").and_then(|v| v.as_array()) {
                 for att in atts {
@@ -1802,6 +1902,7 @@ fn render_timeline_inner(
                 .flex()
                 .flex_col()
                 .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                    this.timeline_state.selection.borrow_mut().quote_at = None;
                     let max_off = f32::from(sh_wheel.max_offset().y).max(0.0);
                     match ev.delta {
                         ScrollDelta::Lines(lines) => {
@@ -2995,6 +3096,7 @@ fn render_event_block(
             t,
             cx,
         )),
+        "html_render" => Some(super::html_card::render(app, event, t, cx)),
         "approval_request" => Some(render_approval_card(event, idx, selection, t, cx)),
         "secret_request" => {
             let rid = event
@@ -3348,9 +3450,15 @@ fn render_assistant_message(
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> AnyElement {
-    let reply = app.timeline_state.replies.borrow_mut().get(&event.id, event_text_ref(event), streaming);
+    let reply = app.timeline_state.replies.borrow_mut().get(
+        &event.id,
+        event_text_ref(event),
+        streaming,
+        is_fresh(&event.created_at),
+        Instant::now(),
+    );
     let blocks = &reply.blocks;
-    let dot = typing.then(|| TypingDot { changed_at: reply.changed_at, color: t.accent.into() });
+    let dot = (typing || reply.is_typing()).then(|| TypingDot { changed_at: reply.changed_at, color: t.accent.into() });
     let copy_key = format!("copy-msg-{}", event.id);
     let copied = app.timeline_state.is_copied(&copy_key);
     let clock = format_clock_time(&event.created_at);
@@ -3360,6 +3468,10 @@ fn render_assistant_message(
         .my(px(6.0))
         .flex()
         .flex_col()
+        .when(reply.is_typing(), |el| {
+            let next = |_, _, window: &mut Window, _: &mut App| window.request_animation_frame();
+            el.child(canvas(|_, _, _| (), next).absolute().size_0())
+        })
         .child(
             div()
                 .w_full()
@@ -4942,12 +5054,55 @@ impl TavcodeApp {
 #[test]
 fn repaints_reuse_replies_but_stream_changes_and_finalization_reparse() {
     let mut cache = ReplyCache::default();
-    let first = cache.get("one", "early", true);
-    assert!(Rc::ptr_eq(&first, &cache.get("one", "early", true)));
-    let next = cache.get("one", "updated", true);
+    let now = Instant::now();
+    let first = cache.get("one", "early", true, false, now);
+    assert!(Rc::ptr_eq(&first, &cache.get("one", "early", true, false, now)));
+    let next = cache.get("one", "updated", true, false, now);
     assert!(!Rc::ptr_eq(&first, &next));
-    assert!(!Rc::ptr_eq(&next, &cache.get("one", "updated", false)));
+    assert!(!Rc::ptr_eq(&next, &cache.get("one", "updated", false, false, now)));
     assert_eq!(cache.source_bytes, "updated".len());
+}
+
+#[test]
+fn replies_type_out_evenly_and_never_split_a_character() {
+    let mut cache = ReplyCache::default();
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let text = "👩‍👩‍👧 一二三四五六七八九十".repeat(20);
+    assert_eq!(cache.get("a", &text, true, true, start).reveal.shown, 0);
+    let mut last = 0;
+    for frame in 1..=40 {
+        let shown = cache.get("a", &text, true, false, at(frame * 16)).reveal.shown;
+        assert!(shown >= last && text.is_char_boundary(shown));
+        assert!(!text[shown..].starts_with('\u{200D}'));
+        last = shown;
+    }
+    assert!(last > 0 && last < text.len());
+    // The end of the turn does not drop the rest in at once, and slow frames still add up.
+    assert!(cache.get("a", &text, false, false, at(41 * 16)).is_typing());
+    let mut ms = 41 * 16;
+    while cache.get("a", &text, false, false, at(ms)).is_typing() {
+        ms += 2;
+        assert!(ms < 5000);
+    }
+    // A reply from before is shown whole. New text after a pause starts where it stopped.
+    assert!(!cache.get("b", "old", true, false, start).is_typing());
+    let more = cache.get("b", "old and new", true, false, at(60_000));
+    assert_eq!(more.reveal.shown, 3);
+}
+
+#[test]
+fn quotes_keep_a_little_context_and_prefix_every_line() {
+    let mut sel = TextSelectionState::default();
+    sel.push_doc_node("main:t1", 0, "前面有很多很多字，選這段".into(), "\n");
+    sel.push_doc_node("main:t1", 1, "還有這段，後面".into(), "\n");
+    sel.scope = Some("main:t1".into());
+    sel.anchor = SelectionEndpoint { order: 1, byte_idx: "還有這段".len() };
+    sel.focus = SelectionEndpoint { order: 0, byte_idx: "前面有很多很多字，".len() };
+    sel.refresh_selected_text();
+    let (thread, quote) = sel.quote().unwrap();
+    assert_eq!(thread, "t1");
+    assert_eq!(quote, "> 面有很多很多字，「選這段\n> 還有這段」，後面");
 }
 
 #[test]

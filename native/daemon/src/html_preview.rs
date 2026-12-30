@@ -298,12 +298,41 @@ pub async fn preview_html(
     appearance_opt: Option<&str>,
 ) -> Result<HtmlPreviewResult, String> {
     let prepared = load_and_prepare_html(path, html)?;
-    let width = width_opt.unwrap_or(728).clamp(240, 1600);
-    let appearance = if appearance_opt == Some("dark") {
-        "dark"
-    } else {
-        "light"
+    let page = PageOptions {
+        width: width_opt.unwrap_or(728),
+        dark: appearance_opt == Some("dark"),
+        scale: 1.0,
+        max_height: 2000,
+        plain: false,
     };
+    render_page(&prepared, page).await
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PageOptions {
+    pub width: u64,
+    pub dark: bool,
+    /// Pixels per CSS pixel, so the picture stays sharp on dense screens.
+    pub scale: f64,
+    pub max_height: u64,
+    /// A user's own file: shown as written, without the tavcode theme or its scripts.
+    pub plain: bool,
+}
+
+const CARD_CSP: &str = r#"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src data:;">"#;
+
+/// The page an agent rendered, themed and cut off from the network, for a real browser.
+pub fn themed_document(html: &str, dark: bool) -> String {
+    let theme = build_theme_base_css(if dark { "dark" } else { "light" });
+    inject_into_html_head(html, &format!("{CARD_CSP}\n{theme}"))
+}
+
+pub async fn render_page(prepared: &str, page: PageOptions) -> Result<HtmlPreviewResult, String> {
+    // Every picture starts a browser. A long conversation must not start them all at once.
+    static BROWSERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let _permit = BROWSERS.acquire().await.map_err(|e| e.to_string())?;
+    let width = page.width.clamp(240, 1600);
+    let scale = page.scale.clamp(1.0, 3.0);
 
     let Some(browser) = find_headless_browser() else {
         return Ok(HtmlPreviewResult {
@@ -320,8 +349,9 @@ pub async fn preview_html(
     let html_path = tmp_dir.join("preview.html");
     let png_path = tmp_dir.join("preview.png");
 
-    let probe_script = r#"<script data-tavcode-probe>
+    let probe_script = r#"<script data-tavcode-probe nonce="tavcode-probe">
 (function(){
+  var plain=PLAIN;
   var logs=[];
   ["log","warn","error"].forEach(function(k){
     var orig=console[k];
@@ -333,24 +363,27 @@ pub async fn preview_html(
   window.addEventListener("error",function(ev){logs.push("error: "+(ev.message||String(ev.error)));});
   function writeMeta(){
     var b=document.body;
-    var h=Math.ceil(b?b.getBoundingClientRect().height+16:document.documentElement.scrollHeight);
+    var h=Math.ceil(plain?document.documentElement.getBoundingClientRect().height:b?b.getBoundingClientRect().height+16:document.documentElement.scrollHeight);
     var m=document.getElementById("tavcode-preview-meta");
     if(!m){m=document.createElement("meta");m.id="tavcode-preview-meta";document.head.appendChild(m);}
     m.setAttribute("content",JSON.stringify({height:h,console:logs.slice(0,50)}));
   }
   window.addEventListener("load",function(){writeMeta();setTimeout(writeMeta,120);});
 })();
-</script>"#;
+</script>"#
+        .replace("PLAIN", if page.plain { "true" } else { "false" });
 
-    let csp_meta = r#"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src data:;">"#;
-    let full_doc = inject_into_html_head(
-        &prepared,
-        &format!(
-            "{csp_meta}\n{}\n{}",
-            build_theme_base_css(appearance),
-            probe_script
-        ),
-    );
+    let full_doc = if page.plain {
+        // A fresh nonce, so a script in the file cannot carry it.
+        let nonce = Uuid::new_v4().simple().to_string();
+        let probe = probe_script.replace("tavcode-probe\"", &format!("{nonce}\""));
+        let csp = format!(
+            r#"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{nonce}'; img-src data:; font-src data:;">"#
+        );
+        inject_into_html_head(prepared, &format!("{csp}\n{probe}"))
+    } else {
+        inject_into_html_head(&themed_document(prepared, page.dark), &probe_script)
+    };
     fs::write(&html_path, full_doc).map_err(|e| e.to_string())?;
     let file_url = format!("file:///{}", html_path.to_string_lossy().replace('\\', "/"));
 
@@ -397,7 +430,7 @@ pub async fn preview_html(
             if let Ok(parsed) = serde_json::from_str::<Value>(&decoded) {
                 if let Some(h) = parsed.get("height").and_then(|v| v.as_f64()) {
                     if h.is_finite() && h > 0.0 {
-                        content_height = (h.ceil() as u64).clamp(80, 2000);
+                        content_height = (h.ceil() as u64).clamp(80, page.max_height);
                     }
                 }
                 if let Some(arr) = parsed.get("console").and_then(|v| v.as_array()) {
@@ -418,6 +451,7 @@ pub async fn preview_html(
         "--disable-background-networking".to_string(),
         "--hide-scrollbars".to_string(),
         format!("--window-size={width},{content_height}"),
+        format!("--force-device-scale-factor={scale}"),
         "--virtual-time-budget=2000".to_string(),
         format!("--screenshot={}", png_path.to_string_lossy()),
         file_url,

@@ -854,6 +854,19 @@ impl ApiClient {
         self.get_json("/api/themes", base).await
     }
 
+    /// A picture of a web page, always from this computer's own daemon.
+    pub async fn html_preview(
+        &self,
+        html: &str,
+        width: u32,
+        scale: f32,
+        dark: bool,
+        plain: bool,
+    ) -> Result<HtmlPicture> {
+        let body = json!({ "html": html, "width": width, "scale": scale, "dark": dark, "plain": plain });
+        self.post_json("/api/html-preview", &body, None).await
+    }
+
     pub async fn delete_theme(&self, id: &str) -> Result<Value> {
         self.delete_json(&format!("/api/themes/{}", encode_segment(id)), None).await
     }
@@ -871,6 +884,13 @@ impl ApiClient {
         };
         self.post_empty(path, None).await
     }
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct HtmlPicture {
+    /// PNG as base64. None when this computer has no browser to draw with.
+    pub png: Option<String>,
+    pub document: Option<String>,
 }
 
 pub fn build_ws_url(base_url: &str, auth_token: Option<&str>) -> Result<String> {
