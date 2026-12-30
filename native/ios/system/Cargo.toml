@@ -1,0 +1,25 @@
+[package]
+name = "tavcode-ios-system"
+version = "0.1.0"
+edition = "2024"
+description = "iOS system features as plain Rust APIs, independent of GPUI and of other tavcode crates"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[target.'cfg(target_os = "ios")'.dependencies]
+block2 = "0.6"
+dispatch2 = "0.3"
+futures-channel = "0.3"
+objc2 = "0.6"
+objc2-av-foundation = "0.3.2"
+objc2-avf-audio = "0.3.2"
+objc2-core-audio-types = "0.3.2"
+objc2-core-foundation = "0.3.2"
+objc2-core-image = "0.3.2"
+objc2-foundation = "0.3.2"
+objc2-photos-ui = "0.3.2"
+objc2-quartz-core = "0.3.2"
+objc2-security = "0.3.2"
+objc2-ui-kit = { version = "0.3.2", features = ["objc2-uniform-type-identifiers"] }
+objc2-uniform-type-identifiers = "0.3.2"
+objc2-user-notifications = "0.3.2"
