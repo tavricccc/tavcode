@@ -6,8 +6,13 @@ description = "GPUI interface shared by the tavcode clients"
 license = "AGPL-3.0-or-later"
 publish = false
 
+[features]
+default = []
+dev-client = ["tavcode-ui-bundle/dev-client"]
+
 [dependencies]
 tavcode-client-core = { path = "../client-core" }
+tavcode-ui-bundle = { path = "../ui-bundle", default-features = false }
 anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
 futures-util = "0.3"

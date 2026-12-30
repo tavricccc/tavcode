@@ -18,6 +18,10 @@ path = "src/main.rs"
 name = "tavcode-setup"
 path = "src/setup.rs"
 
+[features]
+default = []
+dev-client = ["tavcode-client-ui/dev-client"]
+
 [dependencies]
 tavcode-client-core = { path = "../client-core" }
 tavcode-client-ui = { path = "../client-ui" }

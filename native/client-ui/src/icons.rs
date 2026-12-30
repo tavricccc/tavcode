@@ -14,10 +14,33 @@ fn icon_bytes(path: &str) -> Option<&'static [u8]> {
     ICONS.binary_search_by_key(&name, |(n, _)| n).ok().map(|i| ICONS[i].1)
 }
 
+use std::sync::{OnceLock, RwLock};
+
+static DYNAMIC_UI: OnceLock<RwLock<Option<crate::dynamic_ui::DynamicUi>>> = OnceLock::new();
+
 pub struct TavcodeAssets;
+
+impl TavcodeAssets {
+    /// Attaches the active dynamic UI runtime so bundle icons/images override embedded ones.
+    pub fn attach_dynamic_ui(ui: crate::dynamic_ui::DynamicUi) {
+        let cell = DYNAMIC_UI.get_or_init(|| RwLock::new(None));
+        if let Ok(mut guard) = cell.write() {
+            *guard = Some(ui);
+        }
+    }
+}
 
 impl AssetSource for TavcodeAssets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        if let Some(cell) = DYNAMIC_UI.get() {
+            if let Ok(guard) = cell.read() {
+                if let Some(ui) = guard.as_ref() {
+                    if let Some(bytes) = ui.asset(path) {
+                        return Ok(Some(bytes));
+                    }
+                }
+            }
+        }
         Ok(icon_bytes(path).map(Cow::Borrowed))
     }
 

@@ -204,6 +204,7 @@ pub struct ClickedEntry {
 
 pub enum UiSignal {
     Tray(TrayAction),
+    DynamicUiUpdated,
     DaemonStopped(Result<(), String>),
     HtmlShotLoaded {
         key: String,
@@ -537,6 +538,8 @@ pub struct TavcodeApp {
     pub paired_hosts: crate::pairing::PairedHostStore,
     pub offline_cache_active: bool,
     pub offline_cache_saved_at: Option<u64>,
+    pub dynamic_ui: crate::dynamic_ui::DynamicUi,
+    dynamic_ui_confirmed: bool,
 }
 
 const TOAST_LIFETIME: Duration = Duration::from_secs(4);
@@ -670,6 +673,22 @@ impl TavcodeApp {
         let rt_handle = rt.handle().clone();
         let (ws_tx, mut ws_rx) =
             spawn_daemon_socket(&rt_handle, daemon_cfg.base_url.clone(), daemon_cfg.auth_token.clone());
+
+        let dynamic_ui = crate::dynamic_ui::DynamicUi::start(platform().data_dir());
+        crate::icons::TavcodeAssets::attach_dynamic_ui(dynamic_ui.clone());
+        #[cfg(feature = "dev-client")]
+        dynamic_ui.spawn_dev_client_from_env(&rt, "tavcode-client".to_string());
+        {
+            let mut ui_changes = dynamic_ui.runtime().subscribe();
+            let ui_change_tx = ui_tx.clone();
+            rt.spawn(async move {
+                while ui_changes.changed().await.is_ok() {
+                    if ui_change_tx.send(UiSignal::DynamicUiUpdated).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
 
         // Forward WS events into UI channel
         let ws_forward_tx = ui_tx.clone();
@@ -951,6 +970,8 @@ impl TavcodeApp {
             paired_hosts: crate::pairing::PairedHostStore::load(&platform().data_dir()),
             offline_cache_active: false,
             offline_cache_saved_at: None,
+            dynamic_ui,
+            dynamic_ui_confirmed: false,
         };
 
         // This process owns one GPUI window. Suspend decorative frames while it
@@ -1564,6 +1585,10 @@ impl TavcodeApp {
     fn handle_signal(&mut self, signal: UiSignal, cx: &mut Context<Self>) {
         match signal {
             UiSignal::Tray(action) => self.handle_tray(action, cx),
+            UiSignal::DynamicUiUpdated => {
+                self.dynamic_ui_confirmed = false;
+                cx.notify();
+            }
             UiSignal::DaemonStopped(Ok(())) => self.quit(cx),
             UiSignal::DaemonStopped(Err(e)) => {
                 self.quitting = false;
@@ -4781,6 +4806,13 @@ impl TavcodeApp {
 
 impl Render for TavcodeApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.dynamic_ui_confirmed {
+            self.dynamic_ui_confirmed = true;
+            let dynamic_ui = self.dynamic_ui.clone();
+            window.on_next_frame(move |_window, _cx| {
+                dynamic_ui.confirm_shown();
+            });
+        }
         // Record first-interactive ONLY after threads are actually rendered and presented on GPU
         if !self.bench_frame_scheduled && !self.threads.is_empty() {
             self.bench_frame_scheduled = true;
