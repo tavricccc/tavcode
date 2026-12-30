@@ -1,23 +1,16 @@
 //! Plays one video file inside the preview. Windows decodes it and hands over each picture.
 
 use crate::audio::AudioPlayer;
-use gpui::{RenderImage, Window};
+use gpui::RenderImage;
 use std::sync::{Arc, Mutex};
-
-/// A video on another device is fetched whole, up to the same size as on the web.
-pub const MAX_REMOTE_BYTES: u64 = 64 * 1024 * 1024;
-
-pub enum VideoFile {
-    Local(String),
-    Bytes(Vec<u8>),
-}
+use tavcode_client_core::media::Playback;
+use tavcode_client_ui::platform::{self, VideoFile};
 
 type Picture = Arc<Mutex<Option<Arc<RenderImage>>>>;
 
 pub struct VideoPlayer {
-    pub sound: AudioPlayer,
+    sound: AudioPlayer,
     newest: Picture,
-    shown: Mutex<Option<Arc<RenderImage>>>,
 }
 
 impl std::fmt::Debug for VideoPlayer {
@@ -26,26 +19,30 @@ impl std::fmt::Debug for VideoPlayer {
     }
 }
 
-impl VideoPlayer {
-    /// The picture to draw now. The one it replaces gives its graphics memory back.
-    pub fn picture(&self, window: &mut Window) -> Option<Arc<RenderImage>> {
-        let newest = self.newest.lock().unwrap().clone();
-        let mut shown = self.shown.lock().unwrap();
-        if *shown != newest
-            && let Some(old) = std::mem::replace(&mut *shown, newest.clone())
-        {
-            let _ = window.drop_image(old);
-        }
-        newest
+impl platform::MediaPlayer for VideoPlayer {
+    fn toggle(&self) {
+        self.sound.toggle();
     }
-
-    #[cfg(not(windows))]
-    pub fn open(_file: VideoFile, _mime: &str) -> Result<Self, String> {
-        Err("這個平台不支援影片預覽".into())
+    fn pause(&self) {
+        self.sound.pause();
+    }
+    fn seek(&self, share: f32) {
+        self.sound.seek(share);
+    }
+    fn state(&self) -> Playback {
+        self.sound.state()
+    }
+    fn moving(&self) -> bool {
+        self.sound.moving()
     }
 }
 
-#[cfg(windows)]
+impl platform::VideoPlayer for VideoPlayer {
+    fn newest_picture(&self) -> Option<Arc<RenderImage>> {
+        self.newest.lock().unwrap().clone()
+    }
+}
+
 mod pictures {
     use super::*;
     use crate::audio::source_of;
@@ -103,7 +100,7 @@ mod pictures {
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
-            Ok(Self { sound, newest, shown: Mutex::new(None) })
+            Ok(Self { sound, newest })
         }
     }
 
@@ -211,9 +208,10 @@ mod pictures {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
+    use tavcode_client_ui::platform::MediaPlayer as _;
     use std::time::{Duration, Instant};
 
     /// Two seconds, 64×48: red, then blue.

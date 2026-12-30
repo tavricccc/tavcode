@@ -13,12 +13,12 @@ use std::{
     process::Command,
     time::Duration,
 };
-use tavcode_desktop::{
-    APP_VERSION,
+use tavcode_client_ui::{
     icons::{TavcodeAssets, brand_logo_image},
     theme::{ThemeTokens, font_sans},
     ui::parts::{icon, loader},
 };
+use tavcode_desktop::APP_VERSION;
 
 const CLOSE_SCRIPT: &str = include_str!("../scripts/close-for-update.ps1");
 

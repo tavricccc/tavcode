@@ -1,11 +1,11 @@
 //! Plays one audio file for the preview, through the decoders Windows ships.
 
-#[cfg(windows)]
 use std::{
     sync::Mutex,
     time::{Duration, Instant},
 };
-#[cfg(windows)]
+use tavcode_client_core::media::Playback;
+use tavcode_client_ui::platform::MediaPlayer as _;
 use windows::{
     Foundation::TimeSpan,
     Media::{
@@ -16,37 +16,6 @@ use windows::{
     core::HSTRING,
 };
 
-pub fn mime_for(ext: &str) -> Option<&'static str> {
-    Some(match ext {
-        "mp3" => "audio/mpeg",
-        "wav" => "audio/wav",
-        "m4a" | "aac" => "audio/mp4",
-        "flac" => "audio/flac",
-        "ogg" | "oga" | "opus" => "audio/ogg",
-        _ => return None,
-    })
-}
-
-pub fn video_mime_for(ext: &str) -> Option<&'static str> {
-    Some(match ext {
-        "mp4" | "m4v" => "video/mp4",
-        "webm" => "video/webm",
-        "mov" => "video/quicktime",
-        "mkv" => "video/x-matroska",
-        "avi" => "video/x-msvideo",
-        "ogv" => "video/ogg",
-        _ => return None,
-    })
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct Playback {
-    pub playing: bool,
-    pub position: f32,
-    pub duration: f32,
-}
-
-#[cfg(windows)]
 #[derive(Debug)]
 pub struct AudioPlayer {
     player: MediaPlayer,
@@ -54,7 +23,6 @@ pub struct AudioPlayer {
     touched: Mutex<Option<Instant>>,
 }
 
-#[cfg(windows)]
 pub(crate) fn source_of(bytes: &[u8], mime: &str) -> windows::core::Result<MediaSource> {
     let stream = InMemoryRandomAccessStream::new()?;
     let writer = DataWriter::CreateDataWriter(&stream)?;
@@ -65,7 +33,6 @@ pub(crate) fn source_of(bytes: &[u8], mime: &str) -> windows::core::Result<Media
     MediaSource::CreateFromStream(&stream, &HSTRING::from(mime))
 }
 
-#[cfg(windows)]
 impl AudioPlayer {
     const TICKS_PER_SECOND: f32 = 10_000_000.0;
 
@@ -98,33 +65,33 @@ impl AudioPlayer {
         Ok(player)
     }
 
-    pub fn toggle(&self) {
+    fn touch(&self) {
+        *self.touched.lock().unwrap() = Some(Instant::now());
+    }
+}
+
+impl tavcode_client_ui::platform::MediaPlayer for AudioPlayer {
+    fn toggle(&self) {
         self.touch();
         let _ = if self.state().playing { self.player.Pause() } else { self.player.Play() };
     }
 
-    pub fn pause(&self) {
+    fn pause(&self) {
         let _ = self.player.Pause();
     }
 
-    fn touch(&self) {
-        *self.touched.lock().unwrap() = Some(Instant::now());
-    }
-
-    /// Whether what is on screen is about to change.
-    pub fn moving(&self) -> bool {
+    fn moving(&self) -> bool {
         self.state().playing || self.touched.lock().unwrap().is_some_and(|at| at.elapsed() < Duration::from_secs(1))
     }
 
-    /// Jumps to a share of the length, from 0 to 1.
-    pub fn seek(&self, share: f32) {
+    fn seek(&self, share: f32) {
         self.touch();
         let at = self.state().duration * share.clamp(0.0, 1.0);
         let at = TimeSpan { Duration: (at * Self::TICKS_PER_SECOND) as i64 };
         let _ = self.player.PlaybackSession().and_then(|s| s.SetPosition(at));
     }
 
-    pub fn state(&self) -> Playback {
+    fn state(&self) -> Playback {
         let read = || -> windows::core::Result<Playback> {
             let session = self.player.PlaybackSession()?;
             Ok(Playback {
@@ -140,40 +107,13 @@ impl AudioPlayer {
     }
 }
 
-#[cfg(windows)]
 impl Drop for AudioPlayer {
     fn drop(&mut self) {
         let _ = self.player.Close();
     }
 }
 
-#[cfg(not(windows))]
-#[derive(Debug)]
-pub struct AudioPlayer;
-
-#[cfg(not(windows))]
-impl AudioPlayer {
-    pub fn open(_bytes: &[u8], _mime: &str) -> Result<Self, String> {
-        Err("這個平台不支援音訊預覽".into())
-    }
-    pub fn toggle(&self) {}
-    pub fn pause(&self) {}
-    pub fn seek(&self, _share: f32) {}
-    pub fn moving(&self) -> bool {
-        false
-    }
-    pub fn state(&self) -> Playback {
-        Playback::default()
-    }
-}
-
-/// `m:ss`
-pub fn clock(seconds: f32) -> String {
-    let seconds = seconds.max(0.0) as u32;
-    format!("{}:{:02}", seconds / 60, seconds % 60)
-}
-
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[test]
 fn reads_the_length_of_a_wav_and_seeks() {
     let samples = 8000u32 * 2;
@@ -210,5 +150,4 @@ fn reads_the_length_of_a_wav_and_seeks() {
     player.seek(0.75);
     std::thread::sleep(Duration::from_millis(200));
     assert!(player.state().position > 1.4, "{:?}", player.state());
-    assert_eq!(clock(75.4), "1:15");
 }

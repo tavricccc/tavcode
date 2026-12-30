@@ -11,7 +11,7 @@ const byExtension: Record<string, string> = Object.fromEntries(([
   ["file-code-2", "ts tsx js jsx mjs cjs rs py go c h cc cpp hpp cs java kt swift rb php lua vue svelte html htm css scss sql xml"],
 ] as const).flatMap(([icon, extensions]) => extensions.split(" ").map(extension => [extension, icon])));
 
-/** The Lucide icon for a file name. `file_icon` in native/desktop/src/icons.rs is the same list. */
+/** The Lucide icon for a file name. `file_icon` in native/client-core/src/file_icons.rs is the same list. */
 export function fileIconName(name: string): string {
   const dot = name.lastIndexOf(".");
   return (dot >= 0 && byExtension[name.slice(dot + 1).toLowerCase()]) || "file";

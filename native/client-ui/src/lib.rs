@@ -1,0 +1,14 @@
+//! The GPUI interface every tavcode client shares. What it needs from the system it runs on goes
+//! through [`platform`].
+
+pub mod icons;
+pub mod platform;
+pub mod text_input;
+pub mod theme;
+pub mod ui;
+pub mod video;
+
+use tavcode_client_core::{
+    api, connection, document, file_icons, file_ref, format, markdown, media, notice, project_paths, protocol,
+    timeline, ui_state, voice, ws,
+};

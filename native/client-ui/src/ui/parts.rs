@@ -1,0 +1,486 @@
+//! Small building blocks shared by every screen: icons, buttons, marks, chips and the window buttons.
+
+use crate::format::format_short_countdown;
+use crate::platform::{Feature, supports};
+use crate::theme::monogram_tone;
+use crate::icons::driver_mark_image;
+use crate::protocol::{DriverKind, Thread, ThreadStatus};
+use crate::theme::ThemeTokens;
+use crate::ui::TavcodeApp;
+use crate::ui::loader_shapes::SHAPES;
+use gpui::{
+    Animation, AnimationExt, AnyElement, App, ClickEvent, Div, ElementId, Font, FontFallbacks,
+    FontWeight, Hsla, MouseButton, PathBuilder, Rgba, SharedString, Stateful, Svg, Transformation,
+    Window, WindowControlArea, canvas, div, img, percentage, point, prelude::*, px, rgb, svg,
+};
+use std::time::Duration;
+
+/// Height of every top bar; the first 40px of the window double as its title bar.
+pub const BAR_HEIGHT: f32 = 40.0;
+/// Room the top-right bar leaves for the window buttons.
+pub fn caption_space() -> f32 {
+    if supports(Feature::WindowControls) { 142.0 } else { 0.0 }
+}
+const CAPTION_BUTTON: f32 = 46.0;
+
+pub fn alpha(color: Rgba, a: f32) -> Hsla {
+    let mut c: Hsla = color.into();
+    c.a = a;
+    c
+}
+
+/// CSS `color-mix(in srgb, a <share>, b)`.
+pub fn mix(a: Rgba, b: Rgba, share: f32) -> Rgba {
+    let m = |x: f32, y: f32| x * share + y * (1.0 - share);
+    Rgba { r: m(a.r, b.r), g: m(a.g, b.g), b: m(a.b, b.b), a: m(a.a, b.a) }
+}
+
+pub fn icon(name: &str, size: f32, color: impl Into<Hsla>) -> Svg {
+    svg()
+        .path(SharedString::from(format!("icons/{name}.svg")))
+        .size(px(size))
+        .flex_none()
+        .text_color(color.into())
+}
+
+struct Tooltip {
+    text: SharedString,
+    theme: ThemeTokens,
+}
+
+impl gpui::Render for Tooltip {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let t = &self.theme;
+        div().pt(px(6.0)).pl(px(4.0)).child(
+            div()
+                .max_w(px(420.0))
+                .px(px(9.0))
+                .py(px(4.0))
+                .rounded(px(8.0))
+                .bg(t.surface_overlay)
+                .border_1()
+                .border_color(t.border)
+                .text_color(t.text)
+                .text_size(px(12.0))
+                .child(self.text.clone()),
+        )
+    }
+}
+
+pub trait TooltipExt: StatefulInteractiveElement + Sized {
+    fn tip(self, text: impl Into<SharedString>, t: &ThemeTokens) -> Self {
+        let (text, theme) = (text.into(), t.clone());
+        self.tooltip(move |_, cx: &mut App| {
+            cx.new(|_| Tooltip { text: text.clone(), theme: theme.clone() }).into()
+        })
+    }
+}
+impl<E: StatefulInteractiveElement> TooltipExt for E {}
+
+/// Round icon button. `occlude` keeps it clickable where a bar is also the window's drag area.
+pub fn icon_button(
+    id: impl Into<ElementId>,
+    name: &str,
+    tip: impl Into<SharedString>,
+    size: f32,
+    pressed: bool,
+    t: &ThemeTokens,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .occlude()
+        .size(px(size))
+        .flex_none()
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .map(|s| if pressed { s.bg(t.accent_surface) } else { s.hover(|h| h.bg(t.hover_overlay())) })
+        .active(|s| s.opacity(0.72))
+        .on_click(on_click)
+        .tip(tip, t)
+        .child(icon(name, 16.0, if pressed { t.accent_surface_foreground } else { t.text_muted }))
+}
+
+/// 40px bar that moves the window when dragged and maximises it on double-click.
+pub fn title_bar() -> Div {
+    div()
+        .h(px(BAR_HEIGHT))
+        .flex_none()
+        .flex()
+        .items_center()
+        .window_control_area(WindowControlArea::Drag)
+}
+
+/// Minimise, maximise/restore and close, drawn over the top-right corner like Electron's overlay.
+pub fn caption_buttons(window: &Window, dark: bool) -> impl IntoElement {
+    let symbol = rgb(if dark { 0xEEEAF5 } else { 0x433F50 });
+    let glyph_font = Font {
+        family: "Segoe Fluent Icons".into(),
+        fallbacks: Some(FontFallbacks::from_fonts(vec!["Segoe MDL2 Assets".into()])),
+        ..Default::default()
+    };
+    let button = |id: &'static str, glyph: &'static str, area: WindowControlArea| {
+        div()
+            .id(id)
+            .occlude()
+            .w(px(CAPTION_BUTTON))
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .font(glyph_font.clone())
+            .text_size(px(10.0))
+            .text_color(symbol)
+            .window_control_area(area)
+            .map(|s| match area {
+                WindowControlArea::Close => s
+                    .hover(|h| h.bg(rgb(0xC42B1C)).text_color(rgb(0xFFFFFF)))
+                    .active(|h| h.bg(rgb(0xC83C31)).text_color(rgb(0xFFFFFF))),
+                _ => s
+                    .hover(|h| h.bg(alpha(symbol, 0.1)))
+                    .active(|h| h.bg(alpha(symbol, 0.06))),
+            })
+            .child(glyph)
+    };
+    let max = if window.is_maximized() { "\u{E923}" } else { "\u{E922}" };
+    div()
+        .absolute()
+        .top_0()
+        .right_0()
+        .h(px(BAR_HEIGHT))
+        .flex()
+        .child(button("window-min", "\u{E921}", WindowControlArea::Min))
+        .child(button("window-max", max, WindowControlArea::Max))
+        .child(button("window-close", "\u{E8BB}", WindowControlArea::Close))
+}
+
+/// Two-letter project badge, or a dashed bubble for a chat without a project.
+pub fn project_mark(thread: &Thread, t: &ThemeTokens, fallback_size: f32) -> AnyElement {
+    let mark: String = thread
+        .project_monogram
+        .as_deref()
+        .filter(|m| !m.is_empty())
+        .or(thread.project_name.as_deref())
+        .unwrap_or("")
+        .chars()
+        .take(2)
+        .collect::<String>()
+        .to_uppercase();
+    if mark.is_empty() {
+        return icon("message-square-dashed", fallback_size, t.text_muted).into_any_element();
+    }
+    let (bg, tone) = monogram_tone(&mark);
+    div()
+        .size(px(15.0))
+        .flex_none()
+        .rounded(px(4.0))
+        .bg(bg)
+        .text_color(if t.dark { mix(tone, rgb(0xFFFFFF), 0.45) } else { tone })
+        .text_size(px(8.0))
+        .line_height(px(15.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(mark)
+        .into_any_element()
+}
+
+pub fn driver_mark(driver: DriverKind, size: f32, t: &ThemeTokens) -> impl IntoElement {
+    img(driver_mark_image(driver, t.dark)).size(px(size)).flex_none()
+}
+
+impl TavcodeApp {
+    /// Provider logo. The badge tells accounts of one provider apart, so a single account has none.
+    pub fn provider_mark(&self, env_id: Option<&str>, driver: DriverKind, badge: &str, size: f32) -> Div {
+        let t = &self.theme;
+        let many = self.instances_for(env_id).iter().filter(|i| i.driver == driver).nth(1).is_some();
+        let badge = (many && !badge.is_empty()).then(|| badge.chars().take(3).collect::<String>());
+        div()
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .when(badge.is_some(), |s| s.mr(px(19.0)))
+            .child(driver_mark(driver, size, t))
+            .when_some(badge, |s, b| {
+                s.child(
+                    div()
+                        .absolute()
+                        .left(px(size * 0.68))
+                        .bottom(px(-4.0))
+                        .px(px(3.0))
+                        .rounded(px(4.0))
+                        .bg(t.secondary)
+                        .border_1()
+                        .border_color(t.surface)
+                        .text_color(t.text)
+                        .text_size(px(9.0))
+                        .line_height(px(11.0))
+                        .whitespace_nowrap()
+                        .child(b),
+                )
+            })
+    }
+
+    /// Status chip of a thread; `None` for a finished chat that was already read.
+    pub fn thread_state(&self, thread: &Thread, show_idle: bool) -> Option<AnyElement> {
+        let t = &self.theme;
+        let chip = |name: Option<&str>, label: String, tone: Tone| {
+            let (bg, fg) = tone.colors(t);
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(5.0))
+                .h(px(22.0))
+                .pl(px(6.0))
+                .pr(px(8.0))
+                .rounded_full()
+                .bg(bg)
+                .text_color(fg)
+                .text_size(px(11.5))
+                .line_height(px(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .whitespace_nowrap()
+                .child(match name {
+                    Some(n) => icon(n, 12.0, fg).into_any_element(),
+                    None => loader(SharedString::from(format!("loader-{}", thread.id)), 12.0, fg).into_any_element(),
+                })
+                .child(label)
+                .into_any_element()
+        };
+        if let Some(ar) = &thread.auto_resume {
+            let paused = ar.provider_instance_id != thread.provider_instance_id
+                || (ar.reason != "manual" && !self.auto_resume_for(Some(&thread.environment_id)));
+            if paused {
+                return Some(chip(Some("clock-3"), "已暫停".into(), Tone::Muted));
+            }
+            let queued = ar.retry_count.unwrap_or(0) == 0 && ar.reason != "limit_reached";
+            let (name, tone) = if queued { ("clock-3", Tone::Accent) } else { ("circle-alert", Tone::Error) };
+            return Some(chip(Some(name), format_short_countdown(&ar.resume_at, queued), tone));
+        }
+        let (name, label, tone) = match thread.status {
+            ThreadStatus::Running => (None, "執行中", Tone::Accent),
+            ThreadStatus::WaitingSubagent => (Some("clock-3"), "等待中", Tone::Muted),
+            ThreadStatus::NeedsApproval => (Some("shield-question"), "待核准", Tone::Warning),
+            ThreadStatus::Error => (Some("circle-alert"), "錯誤", Tone::Error),
+            ThreadStatus::Idle if !show_idle => return None,
+            ThreadStatus::Idle => (Some("circle-check"), "已完成", Tone::Success),
+            ThreadStatus::Stopped => (Some("circle-stop"), "已停止", Tone::Muted),
+        };
+        Some(chip(name, label.into(), tone))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Tone {
+    Accent,
+    Success,
+    Warning,
+    Error,
+    Muted,
+}
+
+impl Tone {
+    /// Background and text colours.
+    pub fn colors(self, t: &ThemeTokens) -> (Hsla, Rgba) {
+        match self {
+            Tone::Accent => (t.accent_surface.into(), t.accent_surface_foreground),
+            Tone::Success => (alpha(t.success, 0.14), t.success),
+            Tone::Warning => (alpha(t.warning, 0.14), t.warning),
+            Tone::Error => (alpha(t.error, 0.14), t.error),
+            Tone::Muted => (alpha(t.text, 0.07), t.text_muted),
+        }
+    }
+}
+
+/// Align decorative loops to the same 50 ms boundaries. GPUI can then paint
+/// a spinner, a waiting dot and the composer in one frame even on 144 Hz displays.
+pub(super) fn activity_animation(period: Duration) -> Animation {
+    let steps = (period.as_millis() / 50).max(1) as usize;
+    Animation::new(period).repeat_synced().with_steps(steps)
+}
+
+/// Morphing & spinning Material Design 3 Expressive loader (`md3e-loader-shape`).
+pub fn loader(id: impl Into<ElementId>, size: f32, color: impl Into<Hsla>) -> impl IntoElement {
+    let color: Hsla = color.into();
+    div().size(px(size)).flex_none().with_animation(
+        id,
+        activity_animation(Duration::from_millis(2800)),
+        move |el, delta| {
+            let phase = (delta * SHAPES.len() as f32) % SHAPES.len() as f32;
+            let a = (phase.floor() as usize) % SHAPES.len();
+            let b = (a + 1) % SHAPES.len();
+            // Smooth ease inside each morph quarter
+            let raw_t = phase.fract();
+            let t = raw_t * raw_t * (3.0 - 2.0 * raw_t);
+            let angle = delta * std::f32::consts::TAU;
+            let pulse = 1.0 - 0.06 * (delta * 8.0 * std::f32::consts::PI).sin().abs();
+            el.child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        let center = bounds.center();
+                        let w = f32::from(bounds.size.width) * pulse;
+                        let h = f32::from(bounds.size.height) * pulse;
+                        let (sin, cos) = angle.sin_cos();
+                        let mut path = PathBuilder::fill();
+                        for i in 0..SHAPES[a].len() {
+                            let (ax, ay) = SHAPES[a][i];
+                            let (bx, by) = SHAPES[b][i];
+                            let nx = (ax + (bx - ax) * t) / 100.0 - 0.5;
+                            let ny = (ay + (by - ay) * t) / 100.0 - 0.5;
+                            let rx = nx * cos - ny * sin;
+                            let ry = nx * sin + ny * cos;
+                            let pt = center + point(px(rx * w), px(ry * h));
+                            if i == 0 {
+                                path.move_to(pt);
+                            } else {
+                                path.line_to(pt);
+                            }
+                        }
+                        path.close();
+                        if let Ok(built) = path.build() {
+                            window.paint_path(built, color);
+                        }
+                    },
+                )
+                .size_full(),
+            )
+        },
+    )
+}
+
+/// Ease-out cubic curve matching MD3 Expressive spatial deceleration.
+pub fn ease_out_cubic(t: f32) -> f32 {
+    let inv = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - inv * inv * inv
+}
+
+/// Smoothly reveals an expanded disclosure body (opacity + gentle slide-down).
+pub fn disclosure_reveal(id: impl Into<ElementId>, content: impl IntoElement) -> AnyElement {
+    div()
+        .w_full()
+        .overflow_hidden()
+        .child(content)
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(200)),
+            |el, delta| {
+                let p = ease_out_cubic(delta);
+                el.opacity(0.2 + 0.8 * p).mt(px(-4.0 * (1.0 - p)))
+            },
+        )
+        .into_any_element()
+}
+
+/// Full size of the reply dot, and how long one breath takes (`.stream-dot`).
+pub const REPLY_DOT: f32 = 10.0;
+pub const REPLY_DOT_PULSE: Duration = Duration::from_millis(1400);
+
+/// Size of the reply dot at `phase` (0 to 1) of its breath.
+pub fn reply_dot_size(phase: f32) -> f32 {
+    let wave = 0.5 - 0.5 * (phase * std::f32::consts::TAU).cos();
+    REPLY_DOT * (0.82 + 0.18 * wave)
+}
+
+/// The breathing dot shown while a reply is awaited.
+pub fn reply_dot(id: impl Into<ElementId>, color: impl Into<Hsla>) -> AnyElement {
+    div()
+        .size(px(REPLY_DOT))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(div().flex_none().rounded_full().bg(color.into()).with_animation(
+            id,
+            activity_animation(REPLY_DOT_PULSE),
+            |el, phase| el.size(px(reply_dot_size(phase))),
+        ))
+        .into_any_element()
+}
+
+/// Rotating chevron icon (0° collapsed → 90° expanded) for collapsible headers.
+pub fn chevron_icon(open: bool, size: f32, color: impl Into<Hsla>) -> Svg {
+    icon("chevron-right", size, color).with_transformation(Transformation::rotate(percentage(
+        if open { 0.25 } else { 0.0 },
+    )))
+}
+
+/// Floating menu surface (`.popup`).
+pub fn popup(id: impl Into<ElementId>, t: &ThemeTokens) -> Stateful<Div> {
+    div()
+        .id(id)
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
+        .p(px(6.0))
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .rounded(px(t.radius(20.0)))
+        .bg(t.surface_overlay)
+        .text_color(t.text)
+        .text_size(px(14.0))
+        .shadow(vec![
+            gpui::BoxShadow {
+                color: alpha(rgb(0x171023), 0.17),
+                offset: gpui::point(px(0.0), px(8.0)),
+                blur_radius: px(26.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+            gpui::BoxShadow {
+                color: alpha(rgb(0x000000), 0.13),
+                offset: gpui::point(px(0.0), px(1.0)),
+                blur_radius: px(3.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+        ])
+}
+
+/// One row of a [`popup`].
+pub fn popup_row(
+    id: impl Into<ElementId>,
+    pressed: bool,
+    t: &ThemeTokens,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .w_full()
+        .px(px(10.0))
+        .py(px(6.0))
+        .flex()
+        .items_center()
+        .gap(px(9.0))
+        .rounded(px(t.radius(12.0)))
+        .line_height(px(21.0))
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .map(|s| {
+            if pressed {
+                s.bg(t.accent_surface).text_color(t.accent_surface_foreground)
+            } else {
+                s.hover(|h| h.bg(t.hover_overlay()))
+            }
+        })
+        .on_click(on_click)
+}
+
+/// Thin quota bar filled to `percent`.
+pub fn quota_track(percent: f64, height: f32, t: &ThemeTokens) -> Div {
+    div().w_full().h(px(height)).rounded(px(4.0)).bg(alpha(t.text, 0.09)).child(
+        div()
+            .h_full()
+            .rounded(px(4.0))
+            .w(gpui::relative((percent / 100.0).clamp(0.0, 1.0) as f32))
+            .bg(mix(t.accent, t.muted, 0.8)),
+    )
+}

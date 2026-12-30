@@ -19,6 +19,8 @@ $Forbidden = @(
     (Join-Path $RepoRootNorm "apps\web\dist"),
     (Join-Path $RepoRootNorm "apps\desktop"),
     (Join-Path $RepoRootNorm "native"),
+    (Join-Path $RepoRootNorm "native\client-core"),
+    (Join-Path $RepoRootNorm "native\client-ui"),
     (Join-Path $RepoRootNorm "native\desktop"),
     (Join-Path $RepoRootNorm "native\desktop\src"),
     (Join-Path $RepoRootNorm "native\daemon"),

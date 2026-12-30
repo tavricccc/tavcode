@@ -13,7 +13,7 @@ from fontTools.varLib import instancer
 
 ROOT = Path(__file__).resolve().parents[3]
 WEB_FONTS = ROOT / "apps/web/public/fonts"
-OUT = ROOT / "native/desktop/assets/fonts"
+OUT = ROOT / "native/client-ui/assets/fonts"
 FACE = re.compile(
     r"font-family: '(\w+)';.*?font-weight: (\d+)[^;]*;.*?url\(\./(files/[^)]+)\).*?unicode-range: ([^;]+);", re.S
 )
