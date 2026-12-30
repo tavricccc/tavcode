@@ -375,7 +375,7 @@ pub fn find_bare_paths(text: &str) -> Vec<(std::ops::Range<usize>, ParsedFileRef
         if rest[end..].chars().next().is_some_and(|next| !next.is_whitespace() && !"，。；）)".contains(next)) {
             continue;
         }
-        let token = token.trim_end_matches(['.', ',', ';']);
+        let token = crate::project_paths::trim_trailing_prose(token).trim_end_matches(['.', ',', ';']);
         if !bare_path_starts(token) {
             continue;
         }

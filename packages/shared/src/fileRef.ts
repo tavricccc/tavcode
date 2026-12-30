@@ -148,5 +148,23 @@ export const bareFilePattern =
 
 /** Trims trailing sentence punctuation from a bare regex match without breaking paths or line suffixes. */
 export function cleanBareFileMatch(raw: string): string {
-  return raw.replace(/[.,;，。；）)]+$/, "");
+  return trimTrailingProse(raw).replace(/[.,;，。；）)]+$/, "");
+}
+
+/**
+ * Drops Chinese prose typed right after a bare path, as in `C:/projects裡面所有專案`.
+ * Names that start in Chinese or keep an extension after it (`report報告.pdf`) stay whole.
+ * Keep in step with `trim_trailing_prose` in `native/project_paths.rs`.
+ */
+function trimTrailingProse(path: string): string {
+  const start = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1;
+  const name = path.slice(start);
+  for (const match of name.matchAll(/(?<=[a-z0-9])[\u3000-\u9fff\uf900-\ufaff\uff00-\uffef]/gi)) {
+    const head = name.slice(0, match.index);
+    const tail = name.slice(match.index);
+    if (!/\.[a-z0-9]/i.test(tail) && (/^[\x00-\x7f]*$/.test(head) || head.includes("."))) {
+      return path.slice(0, start + match.index);
+    }
+  }
+  return path;
 }

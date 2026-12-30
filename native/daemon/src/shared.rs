@@ -250,7 +250,7 @@ pub fn parse_codespan_file_ref(raw: &str) -> Option<ParsedFileRef> {
 }
 
 pub fn clean_bare_file_match(raw: &str) -> &str {
-    raw.trim_end_matches(|c| matches!(c, '.' | ',' | ';' | '，' | '。' | '；' | '）' | ')'))
+    crate::project_paths::trim_trailing_prose(raw).trim_end_matches(|c| matches!(c, '.' | ',' | ';' | '，' | '。' | '；' | '）' | ')'))
 }
 
 pub fn bare_file_matches(text: &str) -> Vec<String> {
