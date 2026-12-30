@@ -18,9 +18,9 @@ use crate::timeline::{
 };
 use crate::ui::drawer::PreviewTarget;
 use crate::ui::timeline_virtual::{
-    CODE_CHUNK_LINES, GlobalFindIndex, ListDiff, VirtualRow, VirtualRowSpec,
-    active_turn_for_scroll_top, collect_md_block_texts, diff_row_keys, row_key_hash,
-    spans_to_raw_text, split_code_lines,
+    GlobalFindIndex, ListDiff, VirtualRow, VirtualRowSpec,
+    active_turn_for_scroll_top, block_texts, collect_md_block_texts, diff_row_keys, row_key_hash, selectable,
+    spans_to_raw_text,
 };
 use crate::ui::{TavcodeApp, decode_gpui_image};
 use gpui::{
@@ -149,7 +149,7 @@ impl TextSelectionState {
     pub fn begin_virtual_scope_render(
         &mut self,
         scope: &str,
-        doc_texts: &[String],
+        doc_texts: &[SharedString],
         find_index: GlobalFindIndex,
         active_match: usize,
     ) {
@@ -166,7 +166,7 @@ impl TextSelectionState {
         for (order, text) in doc_texts.iter().enumerate() {
             store.doc_nodes.push(DocTextNode {
                 order,
-                raw_text: SharedString::from(text.clone()),
+                raw_text: text.clone(),
                 separator: "\n",
             });
         }
@@ -392,6 +392,8 @@ struct ParsedReply {
     text: String,
     streaming: bool,
     blocks: Vec<Block>,
+    /// What each block adds to the text index. Kept, as every redraw needs it for all replies.
+    texts: Vec<Vec<SharedString>>,
     changed_at: Instant,
     reveal: Reveal,
 }
@@ -493,18 +495,55 @@ fn ends_in_text(block: &Block) -> bool {
     }
 }
 
+/// Enough for every conversation but the very longest, which parses its oldest replies again.
+const CACHED_REPLIES: usize = 2048;
+const CACHED_REPLY_BYTES: usize = 16 * 1024 * 1024;
+
+/// A user message as the index and the turn list need it.
+struct UserText {
+    source: String,
+    line: String,
+    text: Option<SharedString>,
+}
+
+impl UserText {
+    fn new(source: &str) -> Self {
+        let spans = match parse_user_text(source).into_iter().next() {
+            Some(Block::Tight(spans)) | Some(Block::Paragraph(spans)) => spans,
+            _ => Vec::new(),
+        };
+        Self {
+            source: source.to_owned(),
+            line: clean_single_line(source),
+            text: (!source.is_empty()).then(|| spans_to_raw_text(&spans).into()),
+        }
+    }
+}
+
 #[derive(Default)]
 struct ReplyCache {
     reduce_motion: bool,
     entries: HashMap<String, Rc<ParsedReply>>,
     source_bytes: usize,
+    user_texts: HashMap<String, Rc<UserText>>,
 }
 
 impl ReplyCache {
+    fn user_text(&mut self, id: &str, source: &str) -> Rc<UserText> {
+        match self.user_texts.get(id) {
+            Some(known) if known.source == source => known.clone(),
+            _ => {
+                let text = Rc::new(UserText::new(source));
+                self.user_texts.insert(id.to_owned(), text.clone());
+                text
+            }
+        }
+    }
+
     /// `fresh` types a reply out that was not seen before, instead of showing it at once.
     fn get(&mut self, id: &str, text: &str, streaming: bool, fresh: bool, now: Instant) -> Rc<ParsedReply> {
         let all = Reveal { shown: text.len(), owed: 0.0, at: now };
-        let can_cache = self.entries.len() < 256 && self.source_bytes + text.len() <= 2 * 1024 * 1024;
+        let can_cache = self.entries.len() < CACHED_REPLIES && self.source_bytes + text.len() <= CACHED_REPLY_BYTES;
         let reveal = match self.entries.get(id) {
             _ if self.reduce_motion || (!can_cache && !self.entries.contains_key(id)) => all,
             Some(entry) if entry.text == text => {
@@ -536,6 +575,7 @@ impl ReplyCache {
         let reply = Rc::new(ParsedReply {
             text: text.to_owned(),
             streaming,
+            texts: blocks.iter().map(block_texts).collect(),
             blocks,
             changed_at: now,
             reveal,
@@ -544,7 +584,7 @@ impl ReplyCache {
             self.source_bytes -= old.text.len();
         }
         // Bound both long transcripts and very large single replies.
-        if self.entries.len() < 256 && self.source_bytes + text.len() <= 2 * 1024 * 1024 {
+        if self.entries.len() < CACHED_REPLIES && self.source_bytes + text.len() <= CACHED_REPLY_BYTES {
             self.entries.insert(id.to_owned(), reply.clone());
             self.source_bytes += text.len();
         }
@@ -1100,15 +1140,10 @@ impl RichParagraph {
 
     fn plain_selectable(
         id_str: String,
-        text: String,
+        raw_text: SharedString,
         t: &ThemeTokens,
         selection: Rc<RefCell<TextSelectionState>>,
     ) -> Self {
-        let raw_text = SharedString::from(if text.is_empty() {
-            " ".to_string()
-        } else {
-            text
-        });
         Self {
             id: ElementId::Name(SharedString::from(id_str.clone())),
             location: selection.borrow_mut().register(raw_text.clone()),
@@ -1582,6 +1617,34 @@ pub(super) struct TimelineContent {
     running: bool,
     blocks: Vec<TimelineBlock>,
     galleries: HashMap<String, Vec<TurnImage>>,
+    secret_status: HashMap<String, String>,
+    pending_forms: Vec<ThreadEvent>,
+    background_tasks: usize,
+}
+
+/// How each request for a secret was answered.
+fn secret_status(events: &[ThreadEvent]) -> HashMap<String, String> {
+    let field = |e: &ThreadEvent, name: &str| e.payload.get(name).and_then(|v| v.as_str()).map(str::to_owned);
+    events
+        .iter()
+        .filter(|e| e.kind == "secret_resolved")
+        .filter_map(|e| Some((field(e, "requestId")?, field(e, "status").unwrap_or_else(|| "submitted".into()))))
+        .collect()
+}
+
+/// Questions still waiting for an answer, in the order they were first asked.
+fn pending_forms(events: &[ThreadEvent]) -> Vec<ThreadEvent> {
+    let mut pending: Vec<(&str, &ThreadEvent)> = Vec::new();
+    for e in events {
+        let Some(id) = e.payload.get("requestId").and_then(|v| v.as_str()) else { continue };
+        match (e.kind.as_str(), pending.iter().position(|(known, _)| *known == id)) {
+            ("form_request", Some(at)) => pending[at].1 = e,
+            ("form_request", None) => pending.push((id, e)),
+            ("form_resolved", Some(at)) => drop(pending.remove(at)),
+            _ => {}
+        }
+    }
+    pending.into_iter().map(|(_, e)| e.clone()).collect()
 }
 
 struct VirtualRenderCtx {
@@ -1593,8 +1656,6 @@ struct VirtualRenderCtx {
     rows: Vec<VirtualRowSpec>,
     replies_by_event: HashMap<String, Rc<ParsedReply>>,
     live_id: Option<String>,
-    secret_status: HashMap<String, String>,
-    pending_forms: Vec<ThreadEvent>,
     events: Arc<Vec<ThreadEvent>>,
     selection: Rc<RefCell<TextSelectionState>>,
     click_cb: ClickCallback,
@@ -1618,8 +1679,9 @@ fn wrap_virtual_row(content: AnyElement, compact_mode: bool) -> AnyElement {
 fn render_assistant_code_chunk(
     app: &TavcodeApp,
     lang: &str,
-    full_code: &str,
-    chunk_text: String,
+    reply: &Rc<ParsedReply>,
+    md_block_idx: usize,
+    chunk_text: SharedString,
     uid: String,
     chunk_idx: usize,
     total_chunks: usize,
@@ -1634,7 +1696,7 @@ fn render_assistant_code_chunk(
     let r = px(t.radius(16.0));
     let copy_key = format!("code-{uid}");
     let copied = app.timeline_state.is_copied(&copy_key);
-    let copy_code = full_code.to_string();
+    let reply = reply.clone();
     let display_lang = if lang.is_empty() {
         "text".to_string()
     } else {
@@ -1678,7 +1740,9 @@ fn render_assistant_code_chunk(
                             .cursor_pointer()
                             .hover(|s| s.bg(t.hover_overlay()))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(copy_code.clone()));
+                                if let Some(Block::Code { text, .. }) = reply.blocks.get(md_block_idx) {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                                }
                                 this.timeline_state.mark_copied(copy_key.clone());
                                 cx.notify();
                             }))
@@ -1785,7 +1849,7 @@ fn render_virtual_row(
                     false,
                     ctx.live_id.as_deref() == Some(event.id.as_str()),
                     *block_idx,
-                    &ctx.secret_status,
+                    &ctx.content.secret_status,
                     &ctx.selection,
                     &ctx.click_cb,
                     t,
@@ -1859,26 +1923,24 @@ fn render_virtual_row(
             md_block_idx,
             chunk_idx,
             total_chunks,
-            line_start,
-            line_end,
             is_first_of_msg,
             is_last_of_msg,
         } => {
             let Some(reply) = ctx.replies_by_event.get(event_id) else {
                 return div().into_any_element();
             };
-            let Some(Block::Code { lang, text }) = reply.blocks.get(*md_block_idx) else {
+            let (Some(Block::Code { lang, .. }), Some(chunk_text)) = (
+                reply.blocks.get(*md_block_idx),
+                reply.texts.get(*md_block_idx).and_then(|chunks| chunks.get(*chunk_idx)),
+            ) else {
                 return div().into_any_element();
             };
-            let lines: Vec<&str> = text.split('\n').collect();
-            let start = (*line_start).min(lines.len());
-            let end = (*line_end).min(lines.len());
-            let chunk_text = lines[start..end].join("\n");
             let inner = render_assistant_code_chunk(
                 app,
-                &lang,
-                &text,
-                chunk_text,
+                lang,
+                reply,
+                *md_block_idx,
+                chunk_text.clone(),
                 format!("m-{block_idx}-{md_block_idx}"),
                 *chunk_idx,
                 *total_chunks,
@@ -1986,7 +2048,7 @@ fn render_virtual_row(
                     *timing,
                     *block_idx,
                     ctx.live_id.as_deref(),
-                    &ctx.secret_status,
+                    &ctx.content.secret_status,
                     &ctx.selection,
                     &ctx.click_cb,
                     t,
@@ -2017,9 +2079,9 @@ fn render_virtual_row(
             }
         }
         VirtualRow::PendingForms => {
-            if !ctx.pending_forms.is_empty() {
+            if !ctx.content.pending_forms.is_empty() {
                 let forms_el =
-                    super::forms::render_pending_forms(app, &ctx.thread, &ctx.pending_forms, t, cx);
+                    super::forms::render_pending_forms(app, &ctx.thread, &ctx.content.pending_forms, t, cx);
                 wrap_virtual_row(forms_el, compact)
             } else {
                 div().into_any_element()
@@ -2029,6 +2091,86 @@ fn render_virtual_row(
 
     ctx.selection.borrow_mut().set_virtual_cursor(&ctx.scope, None);
     element
+}
+
+/// Whether the steps of a batch are shown. Batches that run tools open by themselves.
+fn batch_open(app: &TavcodeApp, events: &[ThreadEvent], active: bool) -> bool {
+    let runs = active && events.iter().any(|ev| matches!(ev.kind.as_str(), "tool_call" | "tool_update"));
+    runs ^ events.first().is_some_and(|first| app.timeline_state.expanded_batches.contains(&first.id))
+}
+
+fn tool_body(meta: &crate::timeline::ToolMeta, ev: &ThreadEvent) -> SharedString {
+    let status = ev.payload.get("status").and_then(|v| v.as_str());
+    let body = match (meta.output_text.as_str(), meta.input_text.as_str(), status) {
+        ("", "", Some("completed")) => "（無輸出）",
+        ("", "", status) => status.unwrap_or("執行中…"),
+        ("", input, _) => input,
+        (output, ..) => output,
+    };
+    selectable(body.to_owned())
+}
+
+/// The selectable texts of an open work group, in the order `render_work_block` draws them.
+fn work_texts(
+    app: &TavcodeApp,
+    items: &[WorkItem],
+    active: bool,
+    live_id: Option<&str>,
+    reduce_motion: bool,
+    now: Instant,
+) -> Vec<SharedString> {
+    let mut texts = Vec::new();
+    for item in items {
+        match item {
+            WorkItem::Batch(events) if batch_open(app, events, active) => {
+                for ev in events {
+                    step_texts(app, ev, &mut texts);
+                }
+            }
+            WorkItem::Batch(_) => {}
+            WorkItem::Event(ev) => match ev.kind.as_str() {
+                "assistant_message" | "assistant_delta" => {
+                    let mut replies = app.timeline_state.replies.borrow_mut();
+                    replies.reduce_motion = reduce_motion;
+                    let streaming = live_id == Some(ev.id.as_str());
+                    let reply = replies.get(&ev.id, event_text_ref(ev), streaming, is_fresh(&ev.created_at), now);
+                    for block in &reply.blocks {
+                        collect_md_block_texts(block, &mut texts);
+                    }
+                }
+                "user_message" if ev.payload.get("source").and_then(|v| v.as_str()) != Some("subagent") => {
+                    let user = app.timeline_state.replies.borrow_mut().user_text(&ev.id, &event_text(ev));
+                    texts.extend(user.text.clone());
+                }
+                "approval_request" => {
+                    let description = approval_description_text(ev);
+                    if !description.is_empty() {
+                        texts.push(description.into());
+                    }
+                }
+                _ => {}
+            },
+        }
+    }
+    texts
+}
+
+fn step_texts(app: &TavcodeApp, ev: &ThreadEvent, texts: &mut Vec<SharedString>) {
+    if matches!(ev.kind.as_str(), "form_request" | "plan")
+        || !app.timeline_state.expanded_steps.contains(&format!("step-{}", ev.id))
+    {
+        return;
+    }
+    if ev.kind == "thinking_delta" {
+        for block in parse_markdown(event_text(ev).trim()) {
+            collect_md_block_texts(&block, texts);
+        }
+        return;
+    }
+    let meta = extract_tool_meta(&ev.payload, true);
+    if meta.paths.is_empty() && meta.has_details {
+        texts.push(tool_body(&meta, ev));
+    }
 }
 
 fn approval_description_text(event: &ThreadEvent) -> String {
@@ -2087,48 +2229,16 @@ fn render_timeline_inner(
                 running: is_running,
                 blocks: build_timeline_blocks(&events, is_running),
                 galleries: turn_images(&events),
+                secret_status: secret_status(&events),
+                pending_forms: pending_forms(&events),
+                background_tasks: background_tasks(&events).len(),
             })
         })
         .clone();
     let blocks = &content.blocks;
     let galleries = &content.galleries;
 
-    // Resolved secret requests
-    let mut secret_status: HashMap<String, String> = HashMap::new();
-    for e in events.iter() {
-        if e.kind == "secret_resolved" {
-            if let Some(rid) = e.payload.get("requestId").and_then(|v| v.as_str()) {
-                let st = e
-                    .payload
-                    .get("status")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("submitted");
-                secret_status.insert(rid.to_string(), st.to_string());
-            }
-        }
-    }
-
-    // Pending forms (unresolved form_request events)
-    let mut pending_form_order: Vec<String> = Vec::new();
-    let mut pending_form_map: HashMap<String, ThreadEvent> = HashMap::new();
-    for e in events.iter() {
-        if e.kind == "form_request" {
-            if let Some(rid) = e.payload.get("requestId").and_then(|v| v.as_str()) {
-                if !pending_form_map.contains_key(rid) {
-                    pending_form_order.push(rid.to_string());
-                }
-                pending_form_map.insert(rid.to_string(), e.clone());
-            }
-        } else if e.kind == "form_resolved" {
-            if let Some(rid) = e.payload.get("requestId").and_then(|v| v.as_str()) {
-                pending_form_map.remove(rid);
-            }
-        }
-    }
-    let pending_forms: Vec<ThreadEvent> = pending_form_order
-        .into_iter()
-        .filter_map(|id| pending_form_map.remove(&id))
-        .collect();
+    let pending_forms = &content.pending_forms;
 
     // Ensure gallery images & HTML cards are loaded asynchronously
     for imgs in galleries.values() {
@@ -2171,7 +2281,7 @@ fn render_timeline_inner(
     }
 
     if !pending_forms.is_empty() {
-        app.prepare_forms(&pending_forms, cx);
+        app.prepare_forms(pending_forms, cx);
     }
 
     let newest = if is_running {
@@ -2195,17 +2305,17 @@ fn render_timeline_inner(
     // Build virtualized rows + complete document text index (so off-screen selection and
     // global search work accurately without rendering off-screen GPUI elements).
     let mut rows: Vec<VirtualRowSpec> = Vec::with_capacity(blocks.len() * 2 + 6);
-    let mut doc_texts: Vec<String> = Vec::new();
+    let mut doc_texts: Vec<SharedString> = Vec::new();
     let mut order_to_row: Vec<usize> = Vec::new();
     let mut turn_stops: Vec<(usize, String, String)> = Vec::new();
     let mut replies_by_event: HashMap<String, Rc<ParsedReply>> = HashMap::new();
 
     let push_row = |rows: &mut Vec<VirtualRowSpec>,
-                    doc_texts: &mut Vec<String>,
+                    doc_texts: &mut Vec<SharedString>,
                     order_to_row: &mut Vec<usize>,
                     key: u64,
                     kind: VirtualRow,
-                    texts: Vec<String>| {
+                    texts: Vec<SharedString>| {
         let row_ix = rows.len();
         let start = doc_texts.len();
         for txt in texts {
@@ -2264,17 +2374,8 @@ fn render_timeline_inner(
                 if event.kind == "user_message"
                     && event.payload.get("source").and_then(|v| v.as_str()) != Some("subagent")
                 {
-                    let text = event_text(event);
-                    turn_stops.push((rows.len(), event.id.clone(), clean_single_line(&text)));
-                    let mut texts = Vec::new();
-                    if !text.is_empty() {
-                        let parsed = parse_user_text(&text);
-                        let spans = match parsed.into_iter().next() {
-                            Some(Block::Tight(s)) | Some(Block::Paragraph(s)) => s,
-                            _ => Vec::new(),
-                        };
-                        texts.push(spans_to_raw_text(&spans));
-                    }
+                    let user = app.timeline_state.replies.borrow_mut().user_text(&event.id, &event_text(event));
+                    turn_stops.push((rows.len(), event.id.clone(), user.line.clone()));
                     let pending = event
                         .payload
                         .get("pending")
@@ -2289,12 +2390,12 @@ fn render_timeline_inner(
                         &mut rows,
                         &mut doc_texts,
                         &mut order_to_row,
-                        row_key_hash(4, &(&event.id, text.len(), pending, cancelled)),
+                        row_key_hash(4, &(&event.id, user.source.len(), pending, cancelled)),
                         VirtualRow::EventBlock {
                             block_idx: bi,
                             is_final: *is_final,
                         },
-                        texts,
+                        user.text.iter().cloned().collect(),
                     );
                 } else if matches!(event.kind.as_str(), "assistant_message" | "assistant_delta") {
                     let streaming = live_id.as_deref() == Some(event.id.as_str());
@@ -2318,63 +2419,47 @@ fn render_timeline_inner(
                     for (md_idx, md_block) in reply.blocks.iter().enumerate() {
                         let is_first = md_idx == 0;
                         let is_last_block = md_idx + 1 == total_md;
-                        match md_block {
-                            Block::Code { lang, text } => {
-                                let chunks = split_code_lines(text, CODE_CHUNK_LINES);
-                                if chunks.len() > 1 {
-                                    let total_chunks = chunks.len();
-                                    let copied = app
-                                        .timeline_state
-                                        .is_copied(&format!("code-m-{bi}-{md_idx}"));
-                                    for (ci, (line_start, line_end, chunk_text)) in
-                                        chunks.into_iter().enumerate()
-                                    {
-                                        let selectable = if chunk_text.is_empty() {
-                                            " ".to_string()
-                                        } else {
-                                            chunk_text
-                                        };
-                                        let key = row_key_hash(
-                                            6,
-                                            &(
-                                                &event.id,
-                                                md_idx,
-                                                ci,
-                                                line_start,
-                                                line_end,
-                                                lang,
-                                                selectable.len(),
-                                                copied && ci == 0,
-                                            ),
-                                        );
-                                        push_row(
-                                            &mut rows,
-                                            &mut doc_texts,
-                                            &mut order_to_row,
-                                            key,
-                                            VirtualRow::AssistantCodeChunk {
-                                                block_idx: bi,
-                                                event_id: event.id.clone(),
-                                                md_block_idx: md_idx,
-                                                chunk_idx: ci,
-                                                total_chunks,
-                                                line_start,
-                                                line_end,
-                                                is_first_of_msg: is_first,
-                                                is_last_of_msg: is_last_block,
-                                            },
-                                            vec![selectable],
-                                        );
-                                    }
-                                    continue;
-                                }
+                        let texts = &reply.texts[md_idx];
+                        if let Block::Code { lang, .. } = md_block
+                            && texts.len() > 1
+                        {
+                            let total_chunks = texts.len();
+                            let copied =
+                                app.timeline_state.is_copied(&format!("code-m-{bi}-{md_idx}"));
+                            for (ci, chunk) in texts.iter().enumerate() {
+                                let key = row_key_hash(
+                                    6,
+                                    &(
+                                        &event.id,
+                                        md_idx,
+                                        ci,
+                                        ci + 1 == total_chunks,
+                                        lang,
+                                        chunk.len(),
+                                        copied && ci == 0,
+                                    ),
+                                );
+                                push_row(
+                                    &mut rows,
+                                    &mut doc_texts,
+                                    &mut order_to_row,
+                                    key,
+                                    VirtualRow::AssistantCodeChunk {
+                                        block_idx: bi,
+                                        event_id: event.id.clone(),
+                                        md_block_idx: md_idx,
+                                        chunk_idx: ci,
+                                        total_chunks,
+                                        is_first_of_msg: is_first,
+                                        is_last_of_msg: is_last_block,
+                                    },
+                                    vec![chunk.clone()],
+                                );
                             }
-                            _ => {}
+                            continue;
                         }
 
-                        let mut texts = Vec::new();
-                        collect_md_block_texts(md_block, &mut texts);
-                        let text_len: usize = texts.iter().map(String::len).sum();
+                        let text_len: usize = texts.iter().map(|text| text.len()).sum();
                         let key = row_key_hash(
                             5,
                             &(
@@ -2399,7 +2484,7 @@ fn render_timeline_inner(
                                 streaming,
                                 typing,
                             },
-                            texts,
+                            texts.clone(),
                         );
                     }
 
@@ -2456,7 +2541,7 @@ fn render_timeline_inner(
                         if event.kind == "approval_request" {
                             let desc = approval_description_text(event);
                             if !desc.is_empty() {
-                                texts.push(desc);
+                                texts.push(desc.into());
                             }
                         }
                         let resolved = event
@@ -2483,7 +2568,7 @@ fn render_timeline_inner(
                 id,
                 items,
                 active,
-                timing: _,
+                timing,
             } => {
                 let prev_active = app.timeline_state.work_last_active.insert(id.clone(), *active);
                 if prev_active == Some(true) && !*active {
@@ -2502,7 +2587,12 @@ fn render_timeline_inner(
                     }
                 }
                 let toggled = app.timeline_state.work_toggles.get(id).copied();
-                let open = toggled.unwrap_or(*active);
+                let open = !*timing || toggled.unwrap_or(*active);
+                let texts = if open {
+                    work_texts(app, items, *active, live_id.as_deref(), reduce_motion, now)
+                } else {
+                    Vec::new()
+                };
                 let mut open_steps_hash = 0usize;
                 if open {
                     for item in items {
@@ -2539,9 +2629,9 @@ fn render_timeline_inner(
                     &mut rows,
                     &mut doc_texts,
                     &mut order_to_row,
-                    row_key_hash(10, &(id, items.len(), *active, open, open_steps_hash)),
+                    row_key_hash(10, &(id, items.len(), *active, open, open_steps_hash, texts.iter().map(|t| t.len()).sum::<usize>())),
                     VirtualRow::WorkGroup { block_idx: bi },
-                    Vec::new(),
+                    texts,
                 );
             }
         }
@@ -2574,14 +2664,13 @@ fn render_timeline_inner(
         );
     }
 
-    let bg_tasks = background_tasks(&events);
-    if !bg_tasks.is_empty() {
+    if content.background_tasks > 0 {
         let details_open = app.timeline_state.bg_task_details_open.contains(&tid);
         push_row(
             &mut rows,
             &mut doc_texts,
             &mut order_to_row,
-            row_key_hash(13, &(bg_tasks.len(), details_open)),
+            row_key_hash(13, &(content.background_tasks, details_open)),
             VirtualRow::BackgroundTaskStrip,
             Vec::new(),
         );
@@ -2748,8 +2837,6 @@ fn render_timeline_inner(
         rows,
         replies_by_event,
         live_id,
-        secret_status,
-        pending_forms,
         events,
         selection,
         click_cb,
@@ -3162,8 +3249,7 @@ fn render_work_batch(
         .first()
         .map(|e| e.id.clone())
         .unwrap_or_else(|| format!("batch-{uid}"));
-    let auto_open = active && events.iter().any(|ev| matches!(ev.kind.as_str(), "tool_call" | "tool_update"));
-    let open = auto_open ^ app.timeline_state.expanded_batches.contains(&batch_id);
+    let open = batch_open(app, events, active);
     let summary = summarize_work_group(events);
     let first_non_think = events.iter().find(|e| e.kind != "thinking_delta");
     let icon_path = match first_non_think {
@@ -3485,15 +3571,6 @@ fn render_work_step(
     };
     let toggle_id = step_id.clone();
     let has_details = meta.has_details;
-    let status_fallback = if ev.payload.get("status").and_then(|v| v.as_str()) == Some("completed") {
-        "（無輸出）".to_string()
-    } else {
-        ev.payload
-            .get("status")
-            .and_then(|v| v.as_str())
-            .unwrap_or("執行中…")
-            .to_string()
-    };
 
     Some(
         div()
@@ -3534,7 +3611,7 @@ fn render_work_step(
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .child(SharedString::from(meta.label)),
+                            .child(SharedString::from(meta.label.clone())),
                     )
                     .when(meta.failed, |s| {
                         s.child(
@@ -3547,13 +3624,7 @@ fn render_work_step(
                     .when(has_details, |s| s.child(chevron_icon(open, 13.0, t.text_muted))),
             )
             .when(has_details && open, |el| {
-                let body_text = if !meta.output_text.is_empty() {
-                    meta.output_text
-                } else if !meta.input_text.is_empty() {
-                    meta.input_text
-                } else {
-                    status_fallback
-                };
+                let body_text = tool_body(&meta, ev);
                 let tool_box = div()
                     .ml(px(8.0))
                     .mt(px(2.0))
@@ -4543,7 +4614,7 @@ fn render_approval_card(
                     .text_color(t.code_foreground)
                     .child(RichParagraph::plain_selectable(
                         format!("appr-desc-{idx}"),
-                        description,
+                        description.into(),
                         t,
                         selection.clone(),
                     )),
@@ -5330,7 +5401,7 @@ fn render_md_block(
                         .whitespace_nowrap()
                         .child(RichParagraph::plain_selectable(
                             format!("code-txt-{uid}"),
-                            text.clone(),
+                            selectable(text.clone()),
                             t,
                             selection.clone(),
                         )),
@@ -5622,6 +5693,18 @@ impl TavcodeApp {
             }
         });
     }
+}
+
+#[test]
+fn long_code_is_indexed_in_the_pieces_it_is_drawn_in() {
+    let code = (0..200).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+    let source = format!("前言\n\n```\n{code}\n```\n\n結尾");
+    let mut cache = ReplyCache::default();
+    let reply = cache.get("a", &source, false, false, Instant::now());
+    let sizes: Vec<usize> = reply.texts.iter().map(Vec::len).collect();
+    assert_eq!(sizes, [1, 3, 1]);
+    let joined: Vec<&str> = reply.texts[1].iter().map(|text| text.as_ref()).collect();
+    assert_eq!(joined.join("\n"), code);
 }
 
 #[test]

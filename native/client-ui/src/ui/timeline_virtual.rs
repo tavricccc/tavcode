@@ -8,6 +8,7 @@
 
 use crate::markdown::{Block, Span, SpanKind};
 use crate::timeline::find_text_matches;
+use gpui::SharedString;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
@@ -47,8 +48,6 @@ pub enum VirtualRow {
         md_block_idx: usize,
         chunk_idx: usize,
         total_chunks: usize,
-        line_start: usize,
-        line_end: usize,
         is_first_of_msg: bool,
         is_last_of_msg: bool,
     },
@@ -91,7 +90,7 @@ pub struct GlobalFindIndex {
 
 impl GlobalFindIndex {
     pub fn build(
-        doc_texts: &[String],
+        doc_texts: &[SharedString],
         order_to_row: Vec<usize>,
         query: &str,
     ) -> Self {
@@ -202,21 +201,25 @@ pub fn diff_row_keys(old_keys: &[u64], new_keys: &[u64]) -> ListDiff {
 }
 
 /// Splits a code block's text into chunks of at most `max_lines` lines.
-/// Returns `(line_start, line_end, chunk_text)` tuples (0-based line indices).
-pub fn split_code_lines(text: &str, max_lines: usize) -> Vec<(usize, usize, String)> {
-    let cap = max_lines.max(1);
+pub fn split_code_lines(text: &str, max_lines: usize) -> Vec<SharedString> {
     let lines: Vec<&str> = text.split('\n').collect();
-    if lines.len() <= cap {
-        return vec![(0, lines.len(), text.to_string())];
+    lines.chunks(max_lines.max(1)).map(|chunk| selectable(chunk.join("\n"))).collect()
+}
+
+/// An empty paragraph still takes a line, so it is indexed as the space it is drawn as.
+pub fn selectable(text: String) -> SharedString {
+    if text.is_empty() { " ".into() } else { text.into() }
+}
+
+/// The texts of one Markdown block of a reply: one per row for a long code block, otherwise all
+/// of them in a single row.
+pub fn block_texts(block: &Block) -> Vec<SharedString> {
+    if let Block::Code { text, .. } = block {
+        return split_code_lines(text, CODE_CHUNK_LINES);
     }
-    let mut out = Vec::with_capacity(lines.len().div_ceil(cap));
-    let mut start = 0;
-    while start < lines.len() {
-        let end = (start + cap).min(lines.len());
-        out.push((start, end, lines[start..end].join("\n")));
-        start = end;
-    }
-    out
+    let mut texts = Vec::new();
+    collect_md_block_texts(block, &mut texts);
+    texts
 }
 
 /// Produces the EXACT raw text string that `RichParagraph::from_spans` registers
@@ -272,17 +275,13 @@ pub fn spans_to_raw_text(spans: &[Span]) -> String {
 }
 
 /// Extracts all selectable paragraph texts produced by `render_md_block` in exact render order.
-pub fn collect_md_block_texts(block: &Block, out: &mut Vec<String>) {
+pub fn collect_md_block_texts(block: &Block, out: &mut Vec<SharedString>) {
     match block {
         Block::Tight(spans) | Block::Paragraph(spans) | Block::Heading(_, spans) => {
-            out.push(spans_to_raw_text(spans));
+            out.push(spans_to_raw_text(spans).into());
         }
         Block::Code { text, .. } => {
-            out.push(if text.is_empty() {
-                " ".to_string()
-            } else {
-                text.clone()
-            });
+            out.push(selectable(text.clone()));
         }
         Block::Quote(inner) => {
             for b in inner {
@@ -298,11 +297,11 @@ pub fn collect_md_block_texts(block: &Block, out: &mut Vec<String>) {
         }
         Block::Table { head, rows } => {
             for cell in head {
-                out.push(spans_to_raw_text(cell));
+                out.push(spans_to_raw_text(cell).into());
             }
             for row in rows {
                 for cell in row {
-                    out.push(spans_to_raw_text(cell));
+                    out.push(spans_to_raw_text(cell).into());
                 }
             }
         }
@@ -351,12 +350,11 @@ mod tests {
         let full = lines.join("\n");
         let chunks = split_code_lines(&full, CODE_CHUNK_LINES);
         assert_eq!(chunks.len(), 3);
-        assert_eq!((chunks[0].0, chunks[0].1), (0, 80));
-        assert_eq!((chunks[1].0, chunks[1].1), (80, 160));
-        assert_eq!((chunks[2].0, chunks[2].1), (160, 205));
+        let lines_in = |i: usize| chunks[i].lines().count();
+        assert_eq!((lines_in(0), lines_in(1), lines_in(2)), (80, 80, 45));
         let rejoined = chunks
             .iter()
-            .map(|(_, _, s)| s.as_str())
+            .map(|s| s.as_ref())
             .collect::<Vec<_>>()
             .join("\n");
         assert_eq!(rejoined, full);
@@ -383,7 +381,7 @@ mod tests {
         for b in &blocks {
             match b {
                 Block::Code { text, .. } => {
-                    for (_, _, chunk) in split_code_lines(text, CODE_CHUNK_LINES) {
+                    for chunk in split_code_lines(text, CODE_CHUNK_LINES) {
                         let row_ix = virtual_rows;
                         virtual_rows += 1;
                         doc_texts.push(chunk);
