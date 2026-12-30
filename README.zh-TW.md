@@ -6,7 +6,7 @@
 
 視窗關掉也沒關係：`tavcode` 會在背景繼續幫你跑任務、遇到額度上限自動排隊續跑，真的需要你確認或回覆時才推播通知手機。
 
-[下載 Windows x64 安裝檔](https://github.com/tavricccc/tavcode/releases/latest)。原生版請選 `tavcode-native-win-x64-…exe`，沿用 Electron 版請選 `tavcode-Setup-…exe`。兩版共用安裝位置和對話資料庫。切換版本前，請等工作完成，再從系統匣選「結束並停止背景服務」。
+[下載 Windows x64 安裝檔](https://github.com/tavricccc/tavcode/releases/latest)。只提供以 Rust 建置的原生版。0.2.0 以後的 Electron 版會自動更新成原生版，並保留對話。自行執行安裝檔前，請等工作完成，再從系統匣選「結束並停止背景服務」。
 
 ![tavcode 桌面版工作區](./docs/screenshots/desktop-workspace.png)
 

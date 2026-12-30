@@ -6,7 +6,7 @@ One clean workspace for **Claude Code**, **Codex**, and **Antigravity** — acro
 
 Close the window whenever you want: `tavcode` runs a lightweight background service so your agents keep working, automatically resume after rate limits, and ping your phone only when they actually need you.
 
-[Download for Windows x64](https://github.com/tavricccc/tavcode/releases/latest). Choose `tavcode-native-win-x64-…exe` for the native desktop or `tavcode-Setup-…exe` to keep using Electron. Both use the same installation directory and conversation database. Finish active tasks and quit the app and background service from the tray before switching.
+[Download for Windows x64](https://github.com/tavricccc/tavcode/releases/latest). Releases contain only the native Rust app. Electron installs from 0.2.0 on update to it automatically and keep their conversations. Before running the installer yourself, finish active tasks and quit the app and background service from the tray.
 
 ![tavcode desktop workspace](./docs/screenshots/desktop-workspace.png)
 
@@ -101,7 +101,7 @@ To build the Electron installer, run the following command.
 npm run package:win
 ```
 
-The installer is saved to `release/tavcode Setup <version>.exe`. Packaging does not publish. For a stable GitHub release, increase the desktop version and upload the installer, its `.blockmap` and `latest.yml` from the same build.
+The installer is saved to `release/tavcode Setup <version>.exe`. Electron is paused and is no longer released. For a stable GitHub release, increase the version and upload the native installer and `latest.yml` from the same build in `release/native/`. Electron installs read `latest.yml` to update to the native app.
 
 The Electron app checks for updates at startup and every six hours by default. It downloads updates in the background and installs on full exit when no threads are active. Settings → General offers manual checks, restart and install, and an automatic update switch.
 
