@@ -1765,7 +1765,7 @@ fn eager_tool_schemas() -> Vec<Value> {
                     "thinkingLevel": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"] },
                     "runtimeMode": { "type": "string", "enum": ["approval-required", "auto-accept-edits", "auto", "full-access"] },
                     "isolation": { "type": "string", "enum": ["shared", "worktree"] },
-                    "environment": { "type": "string" }
+                    "environment": { "type": "string", "description": "Paired device ID or name. Omit for this device. Requires a cwd that exists there." }
                 },
                 "additionalProperties": false
             }
@@ -1845,7 +1845,7 @@ fn deferred_tool_defs() -> Vec<(Value, &'static str)> {
                         "runtimeMode": { "type": "string", "enum": ["approval-required", "auto-accept-edits", "auto", "full-access"] },
                         "cwd": { "type": "string" },
                         "isolation": { "type": "string", "enum": ["shared", "worktree"] },
-                        "environment": { "type": "string" }
+                        "environment": { "type": "string", "description": "Paired device ID or name. Omit for this device. Requires a cwd that exists there." }
                     },
                     "additionalProperties": false
                 }

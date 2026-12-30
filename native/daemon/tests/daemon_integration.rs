@@ -441,6 +441,58 @@ async fn test_bidirectional_peer_pairing() {
         .unwrap();
     assert_eq!(peers_b["peers"].as_array().unwrap().len(), 1);
 
+    // A folder of another device is refused before anything is saved here.
+    let instances: Value = client
+        .get(format!("{}/api/instances", daemon_a.url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let missing = dir_a.path().join("only-on-the-other-device");
+    let refused = client
+        .post(format!("{}/api/threads", daemon_a.url))
+        .json(&json!({ "cwd": missing, "providerInstanceId": instances[0]["id"] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status().as_u16(), 400);
+    let body: Value = refused.json().await.unwrap();
+    assert!(body["error"].as_str().unwrap().contains("沒有這個資料夾"), "{body}");
+    let snapshot = |url: String| async { reqwest::get(url).await.unwrap().json::<Value>().await.unwrap() };
+    let boot = snapshot(format!("{}/api/bootstrap", daemon_a.url)).await;
+    assert_eq!(boot["projects"].as_array().unwrap().len(), 0);
+
+    // A project whose folder is gone is reported as such, not offered as usable.
+    std::fs::create_dir(&missing).unwrap();
+    let env_a = daemon_a.state.store.get_environment_id();
+    daemon_a.state.store.ensure_project_for_cwd(&env_a, &missing.to_string_lossy());
+    let boot = snapshot(format!("{}/api/bootstrap", daemon_a.url)).await;
+    assert!(boot["projects"][0]["missing"].is_null());
+    std::fs::remove_dir(&missing).unwrap();
+    let boot = snapshot(format!("{}/api/bootstrap", daemon_a.url)).await;
+    assert_eq!(boot["projects"][0]["missing"], true);
+
+    // Work for another device needs a folder there. The caller's own is no substitute.
+    let env_b = daemon_b.state.store.get_environment_id();
+    let refused = daemon_a
+        .state
+        .peers
+        .forward_mcp_tool_call(&env_b, "thread_create", &json!({ "prompt": "hi" }))
+        .await;
+    assert!(refused.unwrap_err().contains("cwd is required"));
+
+    // A dead address must not hide the one that works.
+    let mut stored = daemon_a.state.store.get_peer(&env_b).unwrap();
+    stored.peer.urls = vec!["http://127.0.0.1:9".into(), daemon_b.url.clone()];
+    stored.peer.active_url = Some("http://127.0.0.1:9".into());
+    let stored = daemon_a.state.store.upsert_peer(&stored);
+    assert_eq!(stored.peer.urls.len(), 2);
+    let stored = daemon_a.state.store.get_peer(&env_b).unwrap();
+    let checked = daemon_a.state.peers.race_peer_health(&stored).await.unwrap();
+    assert_eq!(checked.active_url, Some(daemon_b.url.clone()));
+
     daemon_a.close().await;
     daemon_b.close().await;
 }

@@ -5,6 +5,7 @@ use crate::types::EnvironmentPeer;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::{Duration, Utc};
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use parking_lot::Mutex;
 use rand::RngCore;
 use serde::Serialize;
@@ -366,26 +367,44 @@ impl PeerManager {
         Ok(stored.peer)
     }
 
+    /// The address and version, when this device is the one that answers there.
+    async fn check_health(&self, url: &str, id: &str) -> Option<(String, Option<String>)> {
+        let resp = self
+            .http
+            .get(format!("{url}/api/health"))
+            .timeout(std::time::Duration::from_secs(4))
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let val = resp.json::<Value>().await.ok()?;
+        (val.get("environmentId").and_then(|v| v.as_str()) == Some(id)).then(|| {
+            let version = val.get("version").and_then(|v| v.as_str()).map(String::from);
+            (url.to_string(), version)
+        })
+    }
+
     pub async fn race_peer_health(&self, peer: &StoredPeer) -> Option<EnvironmentPeer> {
-        let mut winner: Option<(String, Option<String>)> = None;
-        for u in &peer.peer.urls {
-            if let Ok(resp) = self
-                .http
-                .get(format!("{u}/api/health"))
-                .timeout(std::time::Duration::from_secs(4))
-                .send()
-                .await
-            {
-                if resp.status().is_success() {
-                    if let Ok(val) = resp.json::<Value>().await {
-                        if val.get("environmentId").and_then(|v| v.as_str())
-                            == Some(peer.peer.id.as_str())
-                        {
-                            let ver = val.get("version").and_then(|v| v.as_str()).map(String::from);
-                            winner = Some((u.clone(), ver));
-                            break;
-                        }
-                    }
+        // Keep a working address. Only when it fails, take the first other one to answer.
+        let active = peer.peer.active_url.as_deref();
+        let mut winner = match active {
+            Some(url) => self.check_health(url, &peer.peer.id).await,
+            None => None,
+        };
+        if winner.is_none() {
+            let mut checks: FuturesUnordered<_> = peer
+                .peer
+                .urls
+                .iter()
+                .filter(|url| Some(url.as_str()) != active)
+                .map(|url| self.check_health(url, &peer.peer.id))
+                .collect();
+            while let Some(result) = checks.next().await {
+                if result.is_some() {
+                    winner = result;
+                    break;
                 }
             }
         }
@@ -418,6 +437,11 @@ impl PeerManager {
         tool_name: &str,
         args: &Value,
     ) -> Result<Value, String> {
+        let starts_work = matches!(tool_name, "thread_create" | "delegate_task");
+        if starts_work && args.get("cwd").and_then(|v| v.as_str()).is_none_or(|c| c.trim().is_empty()) {
+            // The caller's folder is on this device, so there is nothing to fall back to.
+            return Err("cwd is required for another device: use a folder that exists there".into());
+        }
         let peer = self
             .get_stored_peer(env_id_or_name)
             .ok_or_else(|| format!("Remote peer \"{env_id_or_name}\" not found"))?;

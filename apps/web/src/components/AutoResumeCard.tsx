@@ -1,7 +1,7 @@
 import type { Thread } from "@tavcode/shared";
 import { Clock3, Pencil, Play, X } from "lucide-react";
 import React, { useEffect, useState } from "react";
-import { appActions as act, autoResumeEnabled, useAppStore } from "../store/useAppStore";
+import { appActions as act, autoResumeEnabled, useProviderInstances } from "../store/useAppStore";
 import { useQuotaStandby } from "../lib/useQuotaStandby";
 import { scheduleKind, schedulePause } from "../lib/threadList";
 import { DriverIcon } from "./ProviderIcons";
@@ -40,12 +40,12 @@ export const AutoResumeCard: React.FC<{
   providerInstanceId?: string;
   environmentId?: string;
 }> = ({ thread, scopeId, providerInstanceId, environmentId }) => {
-  const { instances, instancesByEnv } = useAppStore();
   const ar = thread?.autoResume;
   const paused = thread ? pauseReason(thread) : undefined;
   const resolvedScopeId = scopeId ?? thread?.id ?? "new";
   const resolvedProviderId = thread?.providerInstanceId ?? providerInstanceId;
   const resolvedEnvId = thread?.environmentId ?? environmentId;
+  const envInstances = useProviderInstances(resolvedEnvId);
   const { resetAt: standbyResetAt, active: standbyActive } =
     useQuotaStandby(resolvedScopeId, ar ? undefined : resolvedProviderId, resolvedEnvId);
   const [busy, setBusy] = useState(false);
@@ -60,7 +60,6 @@ export const AutoResumeCard: React.FC<{
       })
     : "";
 
-  const envInstances = (resolvedEnvId ? instancesByEnv[resolvedEnvId] : undefined) ?? instances;
   const driver =
     thread?.providerDriver ??
     envInstances.find((p) => p.id === resolvedProviderId)?.driver ??

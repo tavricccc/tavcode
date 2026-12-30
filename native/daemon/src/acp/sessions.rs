@@ -316,6 +316,12 @@ impl SessionManager {
         if cwd.is_empty() {
             return Err("cwd is required".to_string());
         }
+        // Checked before anything is saved: a path of another device would
+        // otherwise fail later and stay behind as a project of this one.
+        if !tokio::fs::metadata(cwd).await.is_ok_and(|m| m.is_dir()) {
+            let device = self.store.get_app_settings().environment_name;
+            return Err(format!("「{device}」上沒有這個資料夾：{cwd}"));
+        }
         let instance = self
             .instances
             .get(&input.provider_instance_id)

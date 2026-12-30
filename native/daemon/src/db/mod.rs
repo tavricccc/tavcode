@@ -3376,6 +3376,7 @@ fn map_scheduled_task(r: &Row) -> rusqlite::Result<ScheduledTaskRecord> {
 fn map_project(r: &Row) -> rusqlite::Result<Project> {
     Ok(Project {
         repo_key: None,
+        missing: false,
         id: r.get(0)?,
         environment_id: r.get(1)?,
         name: r.get(2)?,

@@ -591,8 +591,38 @@ export const Composer: React.FC<ComposerProps> = ({
     if (!el || items.length === 0) return;
     el.focus();
     insertFileChipsAtRange(el, dropRange ?? savedRangeRef.current, items, loadMedia);
+    rememberUploads(items.map((item) => item.path));
     syncFromDom();
   };
+
+  // Uploaded files exist only on the device chosen at the time. Saved with the
+  // draft, because the device can also change while the draft is closed.
+  const uploadsKey = "draft-uploads:" + draftId;
+  const currentDevice = useRef(targetEnvId);
+  currentDevice.current = targetEnvId;
+  const savedUploads = (): { device?: string; paths: string[] } => {
+    try {
+      return JSON.parse(localStorage.getItem(uploadsKey) || "") as { device?: string; paths: string[] };
+    } catch {
+      return { paths: [] };
+    }
+  };
+  const rememberUploads = (paths: string[]) =>
+    localStorage.setItem(uploadsKey, JSON.stringify({ device: targetEnvId, paths: [...savedUploads().paths, ...paths] }));
+  useEffect(() => {
+    const { device, paths } = savedUploads();
+    if (!device || !targetEnvId || device === targetEnvId) return;
+    localStorage.removeItem(uploadsKey);
+    let removed = false;
+    for (const chip of editorRef.current?.querySelectorAll<HTMLElement>("[data-file]") ?? []) {
+      if (!paths.includes(chip.dataset.file!)) continue;
+      chip.remove();
+      removed = true;
+    }
+    if (!removed) return;
+    syncFromDom();
+    appActions.toast("已換執行裝置，請重新加入附件", "info");
+  }, [targetEnvId]);
 
   const uploadAndInsertFiles = async (fileList: FileList | File[], dropRange?: Range | null) => {
     const el = editorRef.current;
@@ -644,7 +674,14 @@ export const Composer: React.FC<ComposerProps> = ({
           );
           const saved = res.files[0];
           const cur = editorRef.current;
-          if (cur && saved && finalizeUploadingChip(cur, item.id, saved.path)) syncFromDom();
+          if (cur && currentDevice.current !== targetEnvId) {
+            removeUploadingChip(cur, item.id);
+            syncFromDom();
+            appActions.toast("已換執行裝置，請重新加入附件", "info");
+          } else if (cur && saved && finalizeUploadingChip(cur, item.id, saved.path)) {
+            rememberUploads([saved.path]);
+            syncFromDom();
+          }
         } catch (err) {
           const cur = editorRef.current;
           if (cur) {
@@ -809,6 +846,7 @@ export const Composer: React.FC<ComposerProps> = ({
         saveDraftAttachments(draftId, []);
         setText("");
         setAttachments([]);
+        localStorage.removeItem(uploadsKey);
         setMentionRange(null);
       }
     } finally {

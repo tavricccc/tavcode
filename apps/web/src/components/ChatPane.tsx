@@ -1,4 +1,4 @@
-import { collectProjectChoices } from "../lib/projectChoices";
+import { collectProjectChoices, locateProject } from "../lib/projectChoices";
 import { PendingForms } from "./PendingForms";
 import { backgroundTasks } from "../lib/backgroundTasks";
 import type { Thread } from "@tavcode/shared";
@@ -254,20 +254,14 @@ export function ChatPane({
   const projectChoices = useMemo(() => collectProjectChoices(projects, threads), [projects, threads]);
   const selectedProject = projectChoices.find((p) => p.locations.some((l) =>
     l.environmentId === effectiveEnvId && l.path === newThreadCwd));
-  const envOptions = devices.filter((d) => !selectedProject ||
-    selectedProject.locations.some((l) => l.environmentId === d.id));
   const deviceName = (d: typeof devices[number]) => d.name +
     (d.status !== "online" ? "（離線）" : d.isLocal && window.tavcodeDesktop ? "（本機）" : "");
   const device = devices.find((d) => d.id === effectiveEnvId);
   const effectiveEnvName = device ? deviceName(device) : "離線";
   const chooseProject = (project: typeof projectChoices[number], envId?: string) => {
-    const key = "device:" + project.key;
-    const preferred = envId || localStorage.getItem(key) || effectiveEnvId;
-    const online = project.locations.filter((l) =>
-      devices.some((d) => d.id === l.environmentId && d.status === "online"));
-    const location = online.find((l) => l.environmentId === preferred) ?? online[0] ?? project.locations[0];
-    localStorage.setItem(key, location.environmentId);
-    act.setNewThreadCwd(location.path, location.environmentId);
+    const location = locateProject(project.locations, envId || effectiveEnvId, (id) =>
+      devices.some((d) => d.id === id && d.status === "online"));
+    if (location) act.setNewThreadCwd(location.path, location.environmentId);
   };
   const activeFolderLabel = selectedProject?.name || newThreadCwd.split(/[\\/]/).filter(Boolean).pop() || "選擇專案或資料夾";
   const autoPull = localStorage.getItem("autoPull") !== "false";
@@ -562,14 +556,15 @@ export function ChatPane({
             {(!isMobile || devices.length > 1) && (
               <div className="cwd-env">
                 <Server />
-                {envOptions.length > 1 ? (
+                {devices.length > 1 ? (
                   <MdSelect
                     ariaLabel="執行裝置"
                     placement="top"
                     align="left"
                     value={effectiveEnvId}
-                    options={envOptions.map((env) => ({ value: env.id, label: deviceName(env), disabled: env.status !== "online" }))}
-                    onChange={(id) => selectedProject ? chooseProject(selectedProject, id) : act.setNewThreadCwd("", id)}
+                    options={devices.map((env) => ({ value: env.id, label: deviceName(env), disabled: env.status !== "online" }))}
+                    onChange={(id) => selectedProject?.locations.some((l) => l.environmentId === id)
+                      ? chooseProject(selectedProject, id) : act.setNewThreadCwd("", id)}
                   />
                 ) : (
                   <span className="truncate text-[13px]">{effectiveEnvName}</span>

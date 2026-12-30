@@ -194,6 +194,9 @@ pub struct AcpRuntimeInfo {
 pub struct Project {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repo_key: Option<String>,
+    /// The folder no longer exists on this device.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missing: bool,
     pub id: String,
     pub environment_id: String,
     pub name: String,

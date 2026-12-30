@@ -4,8 +4,6 @@ type Access = { id: string; urls: string[]; token: string };
 const storageKey = "tavcode.connections.v1";
 const primaryKey = "tavcode.entry";
 const defaultEntry = import.meta.env.VITE_TAVCODE_ENTRY || location.origin;
-const savedEntry = localStorage.getItem(primaryKey);
-let primary = savedEntry && savedEntry !== location.origin ? savedEntry : defaultEntry;
 function savedAccess(): Access[] {
   try {
     const items = JSON.parse(localStorage.getItem(storageKey) || "[]");
@@ -19,6 +17,10 @@ function savedAccess(): Access[] {
 }
 let access = savedAccess();
 const loopback = (url: string) => /^https?:\/\/(127\.0\.0\.1|localhost)(:|$)/.test(url);
+// A page served by a device belongs to that device. A saved entry only matters
+// for a page hosted elsewhere, or it would keep the app on another computer.
+const servedByDevice = loopback(location.origin) || access.some((a) => a.urls.includes(location.origin));
+let primary = (!servedByDevice && localStorage.getItem(primaryKey)) || defaultEntry;
 function usable(url: string) {
   return /^https?:\/\/[^/@?#]+$/.test(url) &&
     (!loopback(url) || loopback(location.origin)) &&
@@ -27,9 +29,13 @@ function usable(url: string) {
 
 export function entry() { return primary; }
 export function selectEntry(url: string) {
+  failOver(url);
+  localStorage.setItem(primaryKey, url);
+}
+/** Uses another device until the page is reopened, without making it the usual one. */
+export function failOver(url: string) {
   if (!usable(url)) throw new Error("無法使用此連線網址");
   primary = url;
-  localStorage.setItem(primaryKey, url);
 }
 
 export function authFor(origin: string) {

@@ -29,7 +29,7 @@ export const VoiceSection = ({ navigation }: { navigation: SettingsNavigation })
   const deviceOptions = useMemo(() => {
     const list: Array<{ value: string; label: string }> = [];
     if (localEnvironment) {
-      list.push({ value: localEnvironment.id, label: `${localEnvironment.name}（本機）` });
+      list.push({ value: localEnvironment.id, label: localEnvironment.name + (window.tavcodeDesktop ? "（本機）" : "") });
     }
     for (const p of peers) {
       if (p.isLocal) continue;

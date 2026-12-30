@@ -5,7 +5,8 @@ import { ThreadSurfaces } from "../lib/threadSurface";
 import { cacheHistory, cachedHistory, type HistoryPage } from "../lib/recentHistory";
 import { mergeThreadSnapshot, readThreadHistory, upsertSortedThread } from "../lib/threadSnapshot";
 import { mergeEvent } from "../lib/mergeEvent";
-import { alternative, entry, resolvePeers, selectEntry } from "../lib/connections";
+import { alternative, entry, failOver, resolvePeers, selectEntry } from "../lib/connections";
+import { fitSelection } from "../lib/draftSelection";
 import { withoutHistoryReplay } from "../lib/historyReplay";
 import {
   popMobileSubagent as popMobileSubagentNav,
@@ -663,16 +664,12 @@ function handleWsMessage(msg: WsServerMessage, sourceEnvId?: string) {
           instances: msg.instances,
           ...(localId ? { instancesByEnv: { ...state.instancesByEnv, [localId]: msg.instances } } : {}),
         });
-        if (!state.draftEnvironment || state.draftEnvironment === localId) {
-          ensureDraftSelection(msg.instances);
-        }
+        syncDraftSelection(localId);
       } else {
         setState({
           instancesByEnv: { ...state.instancesByEnv, [sourceEnvId]: msg.instances },
         });
-        if (state.draftEnvironment === sourceEnvId) {
-          ensureDraftSelection(msg.instances);
-        }
+        syncDraftSelection(sourceEnvId);
       }
       break;
     case "runtimes_updated":
@@ -708,22 +705,23 @@ function handleWsMessage(msg: WsServerMessage, sourceEnvId?: string) {
   }
 }
 
-function ensureDraftSelection(instances: ProviderInstance[]) {
-  if (state.draftSelection.providerInstanceId) {
-    const exists = instances.some((i) => i.id === state.draftSelection.providerInstanceId && i.enabled);
-    if (exists) return;
-  }
-  const first = instances.find((i) => i.enabled) ?? instances[0];
-  if (first) {
-    setState({
-      draftSelection: {
-        ...state.draftSelection,
-        providerInstanceId: first.id,
-        model: first.defaultModel || first.models?.[0]?.id || "",
-        thinkingLevel: first.models?.[0]?.defaultThinkingLevel || "medium",
-      },
-    });
-  }
+const NO_INSTANCES: ProviderInstance[] = [];
+
+/** Accounts of one device. Never those of another device while its own are still unknown. */
+function instancesFor(environmentId?: string): ProviderInstance[] {
+  return !environmentId || environmentId === state.localEnvironment?.id
+    ? state.instances
+    : state.instancesByEnv[environmentId] ?? NO_INSTANCES;
+}
+
+/** Keeps the new chat's account and model on its own device. `changed` skips updates of other devices. */
+function syncDraftSelection(changed?: string) {
+  const target = state.draftEnvironment || state.localEnvironment?.id;
+  if (changed && changed !== target) return;
+  const instances = instancesFor(target);
+  if (!instances.length) return;
+  const draftSelection = fitSelection(instances, state.draftSelection);
+  if (draftSelection !== state.draftSelection) setState({ draftSelection });
 }
 
 function applyActiveTheme(themeId: string, appearance: "light" | "dark" | "system") {
@@ -773,6 +771,11 @@ async function syncPeerConnections(peers: EnvironmentPeer[], refreshId?: string)
   }
   if (generation !== peerGeneration) return;
   setState({ peers });
+  const draftEnv = state.draftEnvironment;
+  if (draftEnv && draftEnv !== state.localEnvironment?.id && !peers.some((p) => p.id === draftEnv)) {
+    // The device was removed, and its folder means nothing on this one.
+    appActions.setNewThreadCwd("", state.localEnvironment?.id);
+  }
   const activeRemoteIds = new Set<string>();
 
   for (const peer of peers) {
@@ -809,9 +812,7 @@ async function syncPeerConnections(peers: EnvironmentPeer[], refreshId?: string)
         processes: mergedProcesses,
       });
       tryFulfillPendingNotificationTarget();
-      if (state.draftEnvironment === peer.id && remote.instances?.length) {
-        ensureDraftSelection(remote.instances);
-      }
+      syncDraftSelection(peer.id);
     } catch {
       if (generation !== peerGeneration) return;
       activeRemoteIds.delete(peer.id);
@@ -830,7 +831,9 @@ async function syncPeerConnections(peers: EnvironmentPeer[], refreshId?: string)
       const ps = new DaemonSocket({
         url: () => getWsUrl(baseUrl),
         onState: status => {
-          if (status === "connected" && ps.reconnected) void syncPeerConnections(state.peers, peer.id);
+          // Also after the first connection: updates between the snapshot and
+          // the subscription would otherwise never arrive.
+          if (status === "connected") void syncPeerConnections(state.peers, peer.id);
         },
         onMessage: (msg) => handleWsMessage(msg, peer.id),
       });
@@ -951,7 +954,7 @@ export const appActions = {
         const next = await alternative().catch(() => null);
         if (!next) throw error;
         const snapshot = await api.bootstrap(next);
-        selectEntry(next);
+        failOver(next);
         return snapshot;
       });
       if (window.tavcodeDesktop?.getAutoStart)
@@ -972,6 +975,7 @@ export const appActions = {
         needsPairing: false,
         error: null,
         localEnvironment: snap.environment,
+        draftEnvironment: state.draftEnvironment || snap.environment.id,
         peers: snap.peers.map((p) => ({ ...p, activeUrl: null, status: "offline" })),
         settings: { ...snap.settings, appearance: preferredAppearance, activeThemeId: preferredThemeId },
         instances: snap.instances,
@@ -984,7 +988,7 @@ export const appActions = {
       });
 
       applyActiveTheme(preferredThemeId, preferredAppearance);
-      ensureDraftSelection(snap.instances);
+      syncDraftSelection(snap.environment.id);
 
       const expectedUsageCount = snap.instances.filter((i) => i.enabled && i.showInUsage).length;
       if (snap.usage.length < expectedUsageCount || snap.usage.every((u) => !u.windows.length)) {
@@ -1038,7 +1042,7 @@ export const appActions = {
         if (socket?.connected) return;
         // Commit failover only after bootstrap succeeds. No old subscriptions
         // or pending requests may follow the socket to a different machine.
-        selectEntry(nextEntry);
+        failOver(nextEntry);
         ++peerGeneration;
         for (const id of eventLoads.keys()) stopWatching(id);
         for (const ps of peerSockets.values()) ps.dispose();
@@ -1055,6 +1059,7 @@ export const appActions = {
         needsPairing: false,
         error: null,
         localEnvironment: snap.environment,
+        draftEnvironment: state.draftEnvironment || snap.environment.id,
         peers: snap.peers.map(p => (!nextEntry && state.peers.find(old => old.id === p.id)) ||
           { ...p, activeUrl: null, status: "offline" }),
         settings: { ...snap.settings, appearance: state.settings.appearance, activeThemeId: state.activeThemeId },
@@ -1066,7 +1071,7 @@ export const appActions = {
         usage: [...snap.usage, ...state.usage.filter(keepRemote)],
         processes: [...snap.processes, ...state.processes.filter(keepRemote)],
       });
-      if (!state.draftEnvironment || state.draftEnvironment === snap.environment.id) ensureDraftSelection(snap.instances);
+      syncDraftSelection(snap.environment.id);
       if (nextEntry) connectPrimary();
       if (!tryFulfillPendingNotificationTarget() && recovering && !selectionGeneration) {
         const last = localStorage.getItem("lastThread");
@@ -1255,6 +1260,7 @@ export const appActions = {
       // Visiting a neighbour must not change the project or device of an open draft.
       ...(t && !paneIds.includes(null) ? { newThreadCwd: t.cwd, draftEnvironment: t.environmentId } : {}),
     });
+    syncDraftSelection();
     const watching = new Set([...paneIds, ...watchedSubagents()]);
     for (const id of watched) if (id && !watching.has(id)) stopWatching(id);
     if (switched) for (const id of watchedSubagents()) void appActions.loadThreadEvents(id);
@@ -1302,7 +1308,6 @@ export const appActions = {
   },
 
   setNewThreadCwd(cwd: string, draftEnvironment = state.draftEnvironment) {
-    const envChanged = draftEnvironment !== state.draftEnvironment;
     setState({ newThreadCwd: cwd, draftEnvironment });
     localStorage.setItem("draftEnvironment", draftEnvironment);
     try {
@@ -1310,16 +1315,7 @@ export const appActions = {
     } catch {
       // ignore
     }
-    if (envChanged) {
-      const localId = state.localEnvironment?.id;
-      const targetInstances =
-        !draftEnvironment || draftEnvironment === localId
-          ? state.instances
-          : (state.instancesByEnv[draftEnvironment] ?? []);
-      if (targetInstances.length) {
-        ensureDraftSelection(targetInstances);
-      }
-    }
+    syncDraftSelection();
   },
 
   setDraftSelection(patch: Partial<DraftModelSelection>) {
@@ -1373,21 +1369,13 @@ export const appActions = {
     const baseUrl = remoteUrl ?? entry();
     try {
       if (remoteUrl === "offline://device") throw new Error("執行裝置離線，請重新選擇");
-      let providerInstanceId = sel.providerInstanceId;
       if (remoteUrl && params.environmentId) {
         const [health, instances] = await Promise.all([api.health(baseUrl), api.listInstances(baseUrl)]);
         if (health.environmentId !== params.environmentId) throw new Error("執行裝置不符");
         setState({ instancesByEnv: { ...state.instancesByEnv, [params.environmentId]: instances } });
-        const directMatch = instances.find((i) => i.enabled && i.id === providerInstanceId);
-        if (directMatch) {
-          providerInstanceId = directMatch.id;
-        } else {
-          const local = state.instances.find((i) => i.id === providerInstanceId);
-          const matches = instances.filter((i) => i.enabled && i.driver === local?.driver);
-          const match =
-            matches.find((i) => i.name === local?.name) ?? (matches.length === 1 ? matches[0] : undefined);
-          if (!match) throw new Error("目標電腦沒有相符的服務供應商");
-          providerInstanceId = match.id;
+        if (fitSelection(instances, sel) !== sel) {
+          syncDraftSelection(params.environmentId);
+          throw new Error("這台電腦沒有剛才選的模型，請重新選擇後再送出");
         }
       }
       if (selectionGeneration === selection) appActions.setNewThreadCwd(cwd, params.environmentId);
@@ -1397,7 +1385,7 @@ export const appActions = {
           cwd,
           environmentId: params.environmentId,
           isolation: params.isolation ?? "shared",
-          providerInstanceId,
+          providerInstanceId: sel.providerInstanceId,
           model: sel.model || undefined,
           thinkingLevel: sel.thinkingLevel,
           runtimeMode: sel.runtimeMode,
@@ -1635,7 +1623,7 @@ export const appActions = {
       const thread = state.threads.find(t => t.id === threadId);
       if (!thread) return false;
       const inst = patch.providerInstanceId
-        ? (state.instancesByEnv[thread.environmentId] ?? state.instances).find((i) => i.id === patch.providerInstanceId)
+        ? instancesFor(thread.environmentId).find((i) => i.id === patch.providerInstanceId)
         : undefined;
       const optimistic: Thread = {
         ...thread,
@@ -2012,9 +2000,7 @@ export const appActions = {
         if (!baseUrl || baseUrl === "offline://device") return;
         const remoteInstances = await api.listInstances(baseUrl);
         setState({ instancesByEnv: { ...state.instancesByEnv, [environmentId]: remoteInstances } });
-        if (state.draftEnvironment === environmentId) {
-          ensureDraftSelection(remoteInstances);
-        }
+        syncDraftSelection(environmentId);
         return;
       }
       const instances = await api.listInstances();
@@ -2022,9 +2008,7 @@ export const appActions = {
         instances,
         ...(localId ? { instancesByEnv: { ...state.instancesByEnv, [localId]: instances } } : {}),
       });
-      if (!state.draftEnvironment || state.draftEnvironment === localId) {
-        ensureDraftSelection(instances);
-      }
+      syncDraftSelection(localId);
     } catch {
       // ignore
     }
@@ -2137,11 +2121,7 @@ export function useAppStore(): StoreState {
 }
 
 export function useProviderInstances(environmentId?: string) {
-  return useSyncExternalStore(subscribeAll, () =>
-    environmentId && environmentId !== state.localEnvironment?.id
-      ? state.instancesByEnv[environmentId] ?? state.instances
-      : state.instances,
-  );
+  return useSyncExternalStore(subscribeAll, () => instancesFor(environmentId));
 }
 
 export function useAutoResumeEnabled(environmentId: string) {

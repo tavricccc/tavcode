@@ -460,9 +460,11 @@ fn spawn_background_timers(state: Arc<AppState>) {
             if stored.is_empty() {
                 continue;
             }
-            for p in &stored {
-                let _ = st_30.peers.race_peer_health(p).await;
-            }
+            // One unreachable device must not delay the status of the others.
+            futures_util::future::join_all(
+                stored.iter().map(|p| st_30.peers.race_peer_health(p)),
+            )
+            .await;
             st_30.broadcast(&WsServerMessage::PeersUpdated {
                 peers: st_30.peers.list_peers(),
             });
@@ -777,6 +779,7 @@ async fn handle_bootstrap(State(state): State<Arc<AppState>>) -> Response {
         if crate::project_paths::is_managed_worktree(&p.path) {
             continue;
         }
+        p.missing = !tokio::fs::metadata(&p.path).await.is_ok_and(|m| m.is_dir());
         if let Some(ident) = state.git.identify_project(&p.path).await {
             p.name = ident.name;
             p.repo_key = Some(ident.repo_key);

@@ -66,6 +66,8 @@ export interface AcpRuntimeInfo {
 
 export interface Project {
   repoKey?: string;
+  /** The folder no longer exists on its device. */
+  missing?: boolean;
   id: string;
   environmentId: string;
   name: string;
