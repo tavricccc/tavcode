@@ -15,6 +15,7 @@ pub mod peers;
 pub mod html_card;
 pub mod quick_look;
 pub mod sidebar;
+pub(crate) mod timeline_virtual;
 pub mod tokens;
 
 use crate::api::ApiClient;

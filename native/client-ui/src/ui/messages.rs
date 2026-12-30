@@ -17,14 +17,20 @@ use crate::timeline::{
     join_selected_segments, summarize_work_group, turn_images,
 };
 use crate::ui::drawer::PreviewTarget;
+use crate::ui::timeline_virtual::{
+    CODE_CHUNK_LINES, GlobalFindIndex, ListDiff, VirtualRow, VirtualRowSpec,
+    active_turn_for_scroll_top, collect_md_block_texts, diff_row_keys, row_key_hash,
+    spans_to_raw_text, split_code_lines,
+};
 use crate::ui::{TavcodeApp, decode_gpui_image};
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle,
-    DispatchPhase, Element, ElementId, FontStyle, FontWeight, GlobalElementId, HighlightStyle,
-    Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, Rgba, ScrollDelta,
-    ScrollEvent, ScrollHandle, SharedString, StrikethroughStyle, StyledText, TextAlign, TextRun,
-    UnderlineStyle, Window, canvas, div, fill, img, point, prelude::*, px, relative, svg,
+    DispatchPhase, Element, ElementId, FollowMode, FontStyle, FontWeight, GlobalElementId,
+    HighlightStyle, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId,
+    ListAlignment, ListOffset, ListScrollEvent, ListState, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, Rgba, ScrollHandle, SharedString,
+    StrikethroughStyle, StyledText, TextAlign, TextRun, UnderlineStyle, Window, canvas, div, fill,
+    img, list, point, prelude::*, px, relative, svg,
 };
 use serde_json::Value;
 use std::cell::RefCell;
@@ -99,6 +105,8 @@ pub struct TextSelectionState {
     active_match: usize,
     hit_count: usize,
     jump: Option<ScrollHandle>,
+    virtual_cursor: Option<usize>,
+    global_find: GlobalFindIndex,
     pub scopes: HashMap<String, ScopeTextStore>,
 }
 
@@ -116,6 +124,8 @@ impl Default for TextSelectionState {
             quote_at: None,
             focus_handle: None,
             building: String::new(), query: String::new(), active_match: 0, hit_count: 0, jump: None,
+            virtual_cursor: None,
+            global_find: GlobalFindIndex::default(),
             scopes: HashMap::new(),
         }
     }
@@ -127,13 +137,63 @@ impl TextSelectionState {
         self.query.clear();
         self.hit_count = 0;
         self.jump = None;
+        self.virtual_cursor = None;
+        self.global_find = GlobalFindIndex::default();
         let store = self.scopes.entry(scope.to_string()).or_default();
         store.doc_nodes.clear();
         store.painted_nodes.clear();
     }
 
+    /// Prepares a virtualized timeline scope whose complete `doc_nodes` and global search
+    /// index have already been built for the entire conversation (including off-screen rows).
+    pub fn begin_virtual_scope_render(
+        &mut self,
+        scope: &str,
+        doc_texts: &[String],
+        find_index: GlobalFindIndex,
+        active_match: usize,
+    ) {
+        self.building = scope.to_owned();
+        self.query = find_index.query.clone();
+        self.active_match = active_match;
+        self.hit_count = find_index.total_hits;
+        self.jump = None;
+        self.virtual_cursor = None;
+        self.global_find = find_index;
+        let store = self.scopes.entry(scope.to_string()).or_default();
+        store.doc_nodes.clear();
+        store.doc_nodes.reserve(doc_texts.len());
+        for (order, text) in doc_texts.iter().enumerate() {
+            store.doc_nodes.push(DocTextNode {
+                order,
+                raw_text: SharedString::from(text.clone()),
+                separator: "\n",
+            });
+        }
+        store.painted_nodes.clear();
+    }
+
+    pub fn set_virtual_cursor(&mut self, scope: &str, cursor: Option<usize>) {
+        if cursor.is_some() {
+            self.building = scope.to_owned();
+        }
+        self.virtual_cursor = cursor;
+    }
+
     fn register(&mut self, text: SharedString) -> ParagraphLocation {
         let scope = self.building.clone();
+        if let Some(order) = self.virtual_cursor {
+            self.virtual_cursor = Some(order + 1);
+            let hits = find_text_matches(&text, &self.query);
+            let active = self.global_find.local_active(order, hits.len(), self.active_match);
+            return ParagraphLocation {
+                scope,
+                order,
+                hits,
+                active,
+                jump: None,
+            };
+        }
         let order = self.scopes.entry(scope.clone()).or_default().doc_nodes.len();
         let hits = find_text_matches(&text, &self.query);
         let active = self.active_match.checked_sub(self.hit_count).filter(|i| *i < hits.len());
@@ -492,10 +552,17 @@ impl ReplyCache {
     }
 }
 
+pub struct VirtualListEntry {
+    pub state: ListState,
+    pub row_keys: Vec<u64>,
+    pub last_visible_end: usize,
+}
+
 pub struct TimelineState {
     replies: RefCell<ReplyCache>,
     pub main_scrolls: HashMap<String, ScrollHandle>,
     pub subagent_scrolls: HashMap<String, ScrollHandle>,
+    pub virtual_lists: HashMap<String, VirtualListEntry>,
     pub follow_states: HashMap<String, ScrollFollowState>,
     pub find_results: HashMap<String, FindResultSnapshot>,
     pub last_find_jump_nonce: HashMap<String, u64>,
@@ -521,6 +588,7 @@ impl Default for TimelineState {
             replies: RefCell::default(),
             main_scrolls: HashMap::new(),
             subagent_scrolls: HashMap::new(),
+            virtual_lists: HashMap::new(),
             follow_states: HashMap::new(),
             find_results: HashMap::new(),
             last_find_jump_nonce: HashMap::new(),
@@ -628,7 +696,7 @@ impl TimelineState {
         st.allow_long_glide = true;
     }
 
-    /// Maps a window Y coordinate to a continuous interpolated turn scroll position.
+    /// Maps a window Y coordinate to a virtualized turn row and scrolls directly to it.
     pub fn scrub_to_y(&mut self, thread_id: &str, y: Pixels) -> bool {
         let Some(rail) = self.scrubber_rails.borrow().get(thread_id).cloned() else {
             return false;
@@ -637,29 +705,20 @@ impl TimelineState {
         if n < 2 {
             return false;
         }
-        let sh = self.scroll_for(thread_id, false);
         let top = f32::from(rail.bounds.top()) + 4.0;
         let span = (f32::from(rail.bounds.size.height) - 8.0).max(1.0);
         let float_idx = turn_at_position(f32::from(y) - top, span, n);
-        let lo = (float_idx.floor() as usize).min(n - 1);
-        let hi = (float_idx.ceil() as usize).min(n - 1);
-        let frac = float_idx - lo as f32;
         let nearest = (float_idx.round() as usize).min(n - 1);
-
-        let max_off = f32::from(sh.max_offset().y).max(0.0);
-        let vp_top = f32::from(sh.bounds().top());
-        let stop_top = |idx: usize| -> f32 {
-            let row_ix = rail.turn_rows[idx];
-            if let Some(b) = sh.bounds_for_item(row_ix) {
-                // GPUI stores child layout bounds before applying the scroll offset.
-                (f32::from(b.top()) - vp_top - 12.0).clamp(0.0, max_off)
-            } else {
-                (idx as f32 / (n - 1) as f32) * max_off
-            }
-        };
-        let target = stop_top(lo) + (stop_top(hi) - stop_top(lo)) * frac;
+        let target_row = rail.turn_rows[nearest];
         let scope = Self::scope_key(thread_id, false);
-        self.set_smooth_target(&scope, target);
+        self.cancel_follow_and_glide(&scope);
+        if let Some(entry) = self.virtual_lists.get(&scope) {
+            entry.state.pause_following_tail();
+            entry.state.scroll_to(ListOffset {
+                item_ix: target_row,
+                offset_in_item: px(0.0),
+            });
+        }
         self.scrubber_hover = Some((thread_id.to_string(), nearest));
         true
     }
@@ -677,6 +736,8 @@ impl TimelineState {
         let sub_scope = Self::scope_key(thread_id, true);
         self.main_scrolls.remove(thread_id);
         self.subagent_scrolls.remove(thread_id);
+        self.virtual_lists.remove(&main_scope);
+        self.virtual_lists.remove(&sub_scope);
         self.follow_states.remove(&main_scope);
         self.follow_states.remove(&sub_scope);
         self.find_results.remove(&main_scope);
@@ -1523,6 +1584,467 @@ pub(super) struct TimelineContent {
     galleries: HashMap<String, Vec<TurnImage>>,
 }
 
+struct VirtualRenderCtx {
+    thread: Thread,
+    compact: bool,
+    scope: String,
+    t: ThemeTokens,
+    content: Arc<TimelineContent>,
+    rows: Vec<VirtualRowSpec>,
+    replies_by_event: HashMap<String, Rc<ParsedReply>>,
+    live_id: Option<String>,
+    secret_status: HashMap<String, String>,
+    pending_forms: Vec<ThreadEvent>,
+    events: Arc<Vec<ThreadEvent>>,
+    selection: Rc<RefCell<TextSelectionState>>,
+    click_cb: ClickCallback,
+    reduce_motion: bool,
+}
+
+fn wrap_virtual_row(content: AnyElement, compact_mode: bool) -> AnyElement {
+    div()
+        .w_full()
+        .px(px(if compact_mode { 13.0 } else { 27.0 }))
+        .child(
+            div()
+                .w_full()
+                .when(!compact_mode, |s| s.max_w(px(720.0)).mx_auto())
+                .px(px(4.0))
+                .child(content),
+        )
+        .into_any_element()
+}
+
+fn render_assistant_code_chunk(
+    app: &TavcodeApp,
+    lang: &str,
+    full_code: &str,
+    chunk_text: String,
+    uid: String,
+    chunk_idx: usize,
+    total_chunks: usize,
+    is_first_of_msg: bool,
+    is_last_of_msg: bool,
+    selection: &Rc<RefCell<TextSelectionState>>,
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+) -> AnyElement {
+    let is_first = chunk_idx == 0;
+    let is_last = chunk_idx + 1 == total_chunks;
+    let r = px(t.radius(16.0));
+    let copy_key = format!("code-{uid}");
+    let copied = app.timeline_state.is_copied(&copy_key);
+    let copy_code = full_code.to_string();
+    let display_lang = if lang.is_empty() {
+        "text".to_string()
+    } else {
+        lang.to_string()
+    };
+
+    div()
+        .w_full()
+        .when(is_first_of_msg && is_first, |s| s.mt(px(6.0)))
+        .when(is_last_of_msg && is_last, |s| s.mb(px(6.0)))
+        .when(is_first, |s| s.mt(px(4.0)).rounded_t(r).border_t_1())
+        .when(is_last, |s| s.mb(px(4.0)).rounded_b(r).border_b_1())
+        .border_l_1()
+        .border_r_1()
+        .border_color(t.border)
+        .bg(t.code_background)
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .when(is_first, |el| {
+            el.child(
+                div()
+                    .px(px(14.0))
+                    .py(px(7.0))
+                    .bg(mix_rgba(t.code_background, t.muted, 0.85))
+                    .border_b_1()
+                    .border_color(t.border)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .font_family(FONT_MONO)
+                    .text_size(px(11.5))
+                    .text_color(t.text_muted)
+                    .child(SharedString::from(display_lang))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("copy-code-{uid}")))
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(t.hover_overlay()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy_code.clone()));
+                                this.timeline_state.mark_copied(copy_key.clone());
+                                cx.notify();
+                            }))
+                            .child(if copied { "已複製" } else { "複製" }),
+                    ),
+            )
+        })
+        .child(
+            div()
+                .id(SharedString::from(format!("code-scroll-{uid}-c{chunk_idx}")))
+                .w_full()
+                .overflow_x_scroll()
+                .px(px(14.0))
+                .when(is_first, |s| s.pt(px(12.0)))
+                .when(is_last, |s| s.pb(px(12.0)))
+                .font_family(FONT_MONO)
+                .text_size(px(12.5))
+                .line_height(px(20.25))
+                .text_color(t.code_foreground)
+                .whitespace_nowrap()
+                .child(RichParagraph::plain_selectable(
+                    format!("code-txt-{uid}-c{chunk_idx}"),
+                    chunk_text,
+                    t,
+                    selection.clone(),
+                )),
+        )
+        .into_any_element()
+}
+
+fn render_virtual_row(
+    app: &mut TavcodeApp,
+    ctx: &VirtualRenderCtx,
+    ix: usize,
+    cx: &mut Context<TavcodeApp>,
+) -> AnyElement {
+    let Some(spec) = ctx.rows.get(ix) else {
+        return div().into_any_element();
+    };
+    let t = &ctx.t;
+    let compact = ctx.compact;
+
+    ctx.selection
+        .borrow_mut()
+        .set_virtual_cursor(&ctx.scope, Some(spec.doc_order_start));
+
+    let element = match &spec.kind {
+        VirtualRow::TopPadding => div().h(px(16.0)).w_full().flex_none().into_any_element(),
+        VirtualRow::BottomPadding => div().h(px(36.0)).w_full().flex_none().into_any_element(),
+        VirtualRow::OlderHistory { before } => {
+            let tid = ctx.thread.id.clone();
+            let loading = app.loading_history.contains_key(&tid);
+            let target = tid;
+            let target_scope = ctx.scope.clone();
+            let before = *before;
+            div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .flex_none()
+                .pb(px(8.0))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("older-history-{}", ctx.scope)))
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .rounded_full()
+                        .text_size(px(13.0))
+                        .text_color(t.text_muted)
+                        .when(!loading, |el| {
+                            el.cursor_pointer()
+                                .hover(|s| s.bg(t.muted))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.timeline_state.cancel_follow_and_glide(&target_scope);
+                                    if let Some(entry) =
+                                        this.timeline_state.virtual_lists.get(&target_scope)
+                                    {
+                                        entry.state.pause_following_tail();
+                                    }
+                                    this.request_history(target.clone(), Some(before));
+                                    cx.notify();
+                                }))
+                        })
+                        .child(if loading { "載入中…" } else { "載入更早的訊息" }),
+                )
+                .into_any_element()
+        }
+        VirtualRow::TurnGallery { block_idx, key } => {
+            if let Some(imgs) = ctx.content.galleries.get(key) {
+                wrap_virtual_row(render_turn_gallery(app, imgs, *block_idx, t, cx), compact)
+            } else {
+                div().into_any_element()
+            }
+        }
+        VirtualRow::EventBlock {
+            block_idx,
+            is_final,
+        } => {
+            if let Some(TimelineBlock::Event { event, .. }) = ctx.content.blocks.get(*block_idx) {
+                let el = render_event_block(
+                    app,
+                    event,
+                    *is_final,
+                    false,
+                    ctx.live_id.as_deref() == Some(event.id.as_str()),
+                    *block_idx,
+                    &ctx.secret_status,
+                    &ctx.selection,
+                    &ctx.click_cb,
+                    t,
+                    cx,
+                );
+                el.map(|inner| wrap_virtual_row(inner, compact))
+                    .unwrap_or_else(|| div().into_any_element())
+            } else {
+                div().into_any_element()
+            }
+        }
+        VirtualRow::AssistantMdBlock {
+            block_idx,
+            event_id,
+            md_block_idx,
+            is_first,
+            is_last_block,
+            streaming: _,
+            typing,
+        } => {
+            let Some(reply) = ctx.replies_by_event.get(event_id) else {
+                return div().into_any_element();
+            };
+            let Some(md_block) = reply.blocks.get(*md_block_idx) else {
+                return div().into_any_element();
+            };
+            let dot = (!ctx.reduce_motion && (*typing || reply.is_typing())).then(|| TypingDot {
+                changed_at: reply.changed_at,
+                color: t.accent.into(),
+            });
+            let inner = div()
+                .w_full()
+                .when(*is_first, |s| s.mt(px(6.0)))
+                .when(!*is_last_block, |s| s.mb(px(5.0)))
+                .when(*is_last_block, |s| s.mb(px(2.0)))
+                .text_size(px(14.25))
+                .line_height(px(22.8))
+                .text_color(t.text)
+                .flex()
+                .flex_col()
+                .when(
+                    *is_first
+                        && (reply.is_typing()
+                            || dot.is_some_and(|d| TypingDot::opacity(d.changed_at.elapsed()) > 0.)),
+                    |el| {
+                        el.child(div().absolute().size_0().with_animation(
+                            SharedString::from(format!("reveal-{event_id}")),
+                            activity_animation(REPLY_DOT_PULSE),
+                            |el, _| el,
+                        ))
+                    },
+                )
+                .child(render_md_block(
+                    app,
+                    md_block,
+                    format!("m-{block_idx}-{md_block_idx}"),
+                    Some(event_id.clone()),
+                    0,
+                    dot.filter(|_| *is_last_block),
+                    &ctx.selection,
+                    &ctx.click_cb,
+                    t,
+                    cx,
+                ))
+                .into_any_element();
+            wrap_virtual_row(inner, compact)
+        }
+        VirtualRow::AssistantCodeChunk {
+            block_idx,
+            event_id,
+            md_block_idx,
+            chunk_idx,
+            total_chunks,
+            line_start,
+            line_end,
+            is_first_of_msg,
+            is_last_of_msg,
+        } => {
+            let Some(reply) = ctx.replies_by_event.get(event_id) else {
+                return div().into_any_element();
+            };
+            let Some(Block::Code { lang, text }) = reply.blocks.get(*md_block_idx) else {
+                return div().into_any_element();
+            };
+            let lines: Vec<&str> = text.split('\n').collect();
+            let start = (*line_start).min(lines.len());
+            let end = (*line_end).min(lines.len());
+            let chunk_text = lines[start..end].join("\n");
+            let inner = render_assistant_code_chunk(
+                app,
+                &lang,
+                &text,
+                chunk_text,
+                format!("m-{block_idx}-{md_block_idx}"),
+                *chunk_idx,
+                *total_chunks,
+                *is_first_of_msg,
+                *is_last_of_msg,
+                &ctx.selection,
+                t,
+                cx,
+            );
+            wrap_virtual_row(inner, compact)
+        }
+        VirtualRow::AssistantTypingTail {
+            block_idx: _,
+            event_id,
+        } => {
+            let Some(reply) = ctx.replies_by_event.get(event_id) else {
+                return div().into_any_element();
+            };
+            let dot = TypingDot {
+                changed_at: reply.changed_at,
+                color: t.accent.into(),
+            };
+            let paint = move |bounds: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
+                let left = bounds.left() + px(REPLY_DOT * 0.5);
+                dot.paint(point(left, bounds.top()), bounds.size.height, window);
+            };
+            wrap_virtual_row(
+                canvas(|_, _, _| (), paint)
+                    .w_full()
+                    .h(px(22.8))
+                    .into_any_element(),
+                compact,
+            )
+        }
+        VirtualRow::AssistantFooter {
+            block_idx,
+            event_id,
+        } => {
+            let Some(reply) = ctx.replies_by_event.get(event_id) else {
+                return div().into_any_element();
+            };
+            let created_at = match ctx.content.blocks.get(*block_idx) {
+                Some(TimelineBlock::Event { event, .. }) => event.created_at.as_str(),
+                _ => "",
+            };
+            let copy_key = format!("copy-msg-{event_id}");
+            let copied = app.timeline_state.is_copied(&copy_key);
+            let clock = format_clock_time(created_at);
+            let text_for_copy = reply.clone();
+            let ck = copy_key.clone();
+            let footer = div()
+                .mt(px(4.0))
+                .mb(px(6.0))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .text_size(px(12.5))
+                .text_color(t.text_muted)
+                .child(
+                    div()
+                        .id(SharedString::from(format!("copy-reply-{block_idx}")))
+                        .px(px(4.0))
+                        .py(px(2.0))
+                        .rounded(px(4.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(t.hover_overlay()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                text_for_copy.text.clone(),
+                            ));
+                            this.timeline_state.mark_copied(ck.clone());
+                            cx.notify();
+                        }))
+                        .child(
+                            svg()
+                                .path(if copied {
+                                    "icons/check.svg"
+                                } else {
+                                    "icons/copy.svg"
+                                })
+                                .size(px(12.0))
+                                .text_color(t.text_muted),
+                        ),
+                )
+                .when(!clock.is_empty(), |s| s.child(SharedString::from(clock)))
+                .into_any_element();
+            wrap_virtual_row(footer, compact)
+        }
+        VirtualRow::WorkGroup { block_idx } => {
+            if let Some(TimelineBlock::Work {
+                id,
+                items,
+                active,
+                timing,
+            }) = ctx.content.blocks.get(*block_idx)
+            {
+                let el = render_work_block(
+                    app,
+                    id,
+                    items,
+                    *active,
+                    *timing,
+                    *block_idx,
+                    ctx.live_id.as_deref(),
+                    &ctx.secret_status,
+                    &ctx.selection,
+                    &ctx.click_cb,
+                    t,
+                    cx,
+                );
+                wrap_virtual_row(el, compact)
+            } else {
+                div().into_any_element()
+            }
+        }
+        VirtualRow::WaitingDot => wrap_virtual_row(
+            div()
+                .py(px(8.0))
+                .child(reply_dot(
+                    SharedString::from(format!("wait-dot-{}", ctx.thread.id)),
+                    t.accent,
+                ))
+                .into_any_element(),
+            compact,
+        ),
+        VirtualRow::BackgroundTaskStrip => {
+            if let Some(strip) =
+                render_background_task_strip(app, &ctx.thread, &ctx.events, t, cx)
+            {
+                wrap_virtual_row(strip, compact)
+            } else {
+                div().into_any_element()
+            }
+        }
+        VirtualRow::PendingForms => {
+            if !ctx.pending_forms.is_empty() {
+                let forms_el =
+                    super::forms::render_pending_forms(app, &ctx.thread, &ctx.pending_forms, t, cx);
+                wrap_virtual_row(forms_el, compact)
+            } else {
+                div().into_any_element()
+            }
+        }
+    };
+
+    ctx.selection.borrow_mut().set_virtual_cursor(&ctx.scope, None);
+    element
+}
+
+fn approval_description_text(event: &ThreadEvent) -> String {
+    let p = &event.payload;
+    let tool = p.get("toolCall").and_then(|v| v.as_object());
+    p.get("description")
+        .or_else(|| p.get("command"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .or_else(|| {
+            tool.and_then(|m| m.get("rawInput"))
+                .and_then(|v| serde_json::to_string_pretty(v).ok())
+        })
+        .unwrap_or_default()
+}
+
 fn render_timeline_inner(
     app: &mut TavcodeApp,
     thread: &Thread,
@@ -1533,64 +2055,12 @@ fn render_timeline_inner(
     let tid = thread.id.clone();
     let scroll_handle = app.timeline_state.scroll_for(&tid, compact);
     let scope = TimelineState::scope_key(&tid, compact);
-    let searching = !compact && app.find.as_ref().is_some_and(|f| f.thread_id == tid && !f.query.trim().is_empty());
+    let searching = !compact
+        && app
+            .find
+            .as_ref()
+            .is_some_and(|f| f.thread_id == tid && !f.query.trim().is_empty());
     let follow = !searching && app.timeline_state.is_following_scope(&scope);
-    let st = app.timeline_state.follow_states.entry(scope.clone()).or_default();
-    let mut needs_scroll_frame = false;
-    if follow {
-        let max_y = f32::from(scroll_handle.max_offset().y).max(0.0);
-        let cur_y = -f32::from(scroll_handle.offset().y);
-        let remaining = max_y - cur_y;
-        if Instant::now() < st.instant_until || remaining <= 1.0 {
-            scroll_handle.scroll_to_bottom();
-            st.gliding = false;
-            st.allow_long_glide = false;
-        } else {
-            let mut cur = cur_y;
-            let vp_h = f32::from(scroll_handle.bounds().size.height).max(200.0);
-            if st.allow_long_glide && remaining > vp_h * 1.8 {
-                cur = (max_y - vp_h * 1.8).max(cur);
-                st.allow_long_glide = false;
-            }
-            let step = (max_y - cur) * 0.26;
-            let next = (cur + step.max(1.2)).min(max_y);
-            let offset = scroll_handle.offset();
-            scroll_handle.set_offset(point(offset.x, -px(next)));
-            needs_scroll_frame = true;
-        }
-    } else if let Some(target_y) = st.smooth_target {
-        let max_y = f32::from(scroll_handle.max_offset().y).max(0.0);
-        let clamped = target_y.clamp(0.0, max_y);
-        let cur_y = -f32::from(scroll_handle.offset().y);
-        let diff = clamped - cur_y;
-        let offset = scroll_handle.offset();
-        if diff.abs() <= 0.75 {
-            scroll_handle.set_offset(point(offset.x, -px(clamped)));
-            st.smooth_target = None;
-            st.gliding = false;
-        } else {
-            let next = cur_y + diff * 0.28;
-            scroll_handle.set_offset(point(offset.x, -px(next)));
-            needs_scroll_frame = true;
-        }
-    } else {
-        st.gliding = false;
-    }
-    if needs_scroll_frame && !st.gliding {
-        st.gliding = true;
-        let scope_tick = scope.clone();
-        let view = cx.entity().downgrade();
-        cx.spawn(async move |_, cx| {
-            cx.background_executor().timer(Duration::from_millis(14)).await;
-            let _ = view.update(cx, |this, cx| {
-                if let Some(s) = this.timeline_state.follow_states.get_mut(&scope_tick) {
-                    s.gliding = false;
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
 
     let events = app
         .events_by_thread
@@ -1602,14 +2072,24 @@ fn render_timeline_inner(
         ThreadStatus::Running | ThreadStatus::WaitingSubagent | ThreadStatus::NeedsApproval
     );
 
-    if app.blocks_cache.get(&tid).is_some_and(|cached| cached.running != is_running) {
+    if app
+        .blocks_cache
+        .get(&tid)
+        .is_some_and(|cached| cached.running != is_running)
+    {
         app.blocks_cache.remove(&tid);
     }
-    let content = app.blocks_cache.entry(tid.clone()).or_insert_with(|| Arc::new(TimelineContent {
-        running: is_running,
-        blocks: build_timeline_blocks(&events, is_running),
-        galleries: turn_images(&events),
-    })).clone();
+    let content = app
+        .blocks_cache
+        .entry(tid.clone())
+        .or_insert_with(|| {
+            Arc::new(TimelineContent {
+                running: is_running,
+                blocks: build_timeline_blocks(&events, is_running),
+                galleries: turn_images(&events),
+            })
+        })
+        .clone();
     let blocks = &content.blocks;
     let galleries = &content.galleries;
 
@@ -1650,7 +2130,7 @@ fn render_timeline_inner(
         .filter_map(|id| pending_form_map.remove(&id))
         .collect();
 
-    // Ensure any needed remote/local file gallery images & user-bubble image attachments are fetched asynchronously
+    // Ensure gallery images & HTML cards are loaded asynchronously
     for imgs in galleries.values() {
         for gi in imgs {
             if gi.data_url.is_none() || gi.named {
@@ -1690,6 +2170,10 @@ fn render_timeline_inner(
         }
     }
 
+    if !pending_forms.is_empty() {
+        app.prepare_forms(&pending_forms, cx);
+    }
+
     let newest = if is_running {
         events.iter().rev().find(|e| {
             !(e.kind == "user_message"
@@ -1705,203 +2189,573 @@ fn render_timeline_inner(
         .filter(|e| e.kind == "assistant_delta" || e.kind == "thinking_delta")
         .map(|e| e.id.clone());
 
-    // Build flat list of direct scroll items (so ScrollHandle::scroll_to_top_of_item works for TurnsScrubber!)
-    let mut rows: Vec<AnyElement> = Vec::with_capacity(blocks.len() + 4);
-    let mut turn_stops: Vec<(usize, String, String)> = Vec::new(); // (row_ix, event_id, preview_text)
+    let reduce_motion = cx.reduce_motion();
+    let now = Instant::now();
 
-    let wrap_row = |content: AnyElement, compact_mode: bool| -> AnyElement {
-        div()
-            .w_full()
-            .px(px(if compact_mode { 13.0 } else { 27.0 }))
-            .child(
-                div()
-                    .w_full()
-                    .when(!compact_mode, |s| s.max_w(px(720.0)).mx_auto())
-                    .px(px(4.0))
-                    .child(content),
-            )
-            .into_any_element()
+    // Build virtualized rows + complete document text index (so off-screen selection and
+    // global search work accurately without rendering off-screen GPUI elements).
+    let mut rows: Vec<VirtualRowSpec> = Vec::with_capacity(blocks.len() * 2 + 6);
+    let mut doc_texts: Vec<String> = Vec::new();
+    let mut order_to_row: Vec<usize> = Vec::new();
+    let mut turn_stops: Vec<(usize, String, String)> = Vec::new();
+    let mut replies_by_event: HashMap<String, Rc<ParsedReply>> = HashMap::new();
+
+    let push_row = |rows: &mut Vec<VirtualRowSpec>,
+                    doc_texts: &mut Vec<String>,
+                    order_to_row: &mut Vec<usize>,
+                    key: u64,
+                    kind: VirtualRow,
+                    texts: Vec<String>| {
+        let row_ix = rows.len();
+        let start = doc_texts.len();
+        for txt in texts {
+            doc_texts.push(txt);
+            order_to_row.push(row_ix);
+        }
+        rows.push(VirtualRowSpec {
+            key,
+            doc_order_start: start,
+            kind,
+        });
     };
 
-    // Top stream padding (16px)
-    rows.push(div().h(px(16.0)).w_full().flex_none().into_any_element());
+    // 1. Top stream padding (16px)
+    push_row(
+        &mut rows,
+        &mut doc_texts,
+        &mut order_to_row,
+        row_key_hash(1, &0u8),
+        VirtualRow::TopPadding,
+        Vec::new(),
+    );
 
+    // 2. Older history button
     if let Some(&before) = app.history_before.get(&tid).filter(|&&seq| seq > 0) {
         let loading = app.loading_history.contains_key(&tid);
-        let target = tid.clone();
-        let target_scope = scope.clone();
-        rows.push(div().w_full().flex().justify_center().flex_none().pb(px(8.0))
-            .child(div().id(SharedString::from(format!("older-history-{scope}")))
-                .px(px(12.0)).py(px(6.0)).rounded_full()
-                .text_size(px(13.0)).text_color(t.text_muted)
-                .when(!loading, |el| el.cursor_pointer().hover(|s| s.bg(t.muted))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.timeline_state.cancel_follow_and_glide(&target_scope);
-                        this.request_history(target.clone(), Some(before));
-                        cx.notify();
-                    })))
-                .child(if loading { "載入中…" } else { "載入更早的訊息" }))
-            .into_any_element());
+        push_row(
+            &mut rows,
+            &mut doc_texts,
+            &mut order_to_row,
+            row_key_hash(2, &(before, loading)),
+            VirtualRow::OlderHistory { before },
+            Vec::new(),
+        );
     }
 
-    let click_cb = make_rich_click_cb(cx);
-    let selection = app.timeline_state.selection.clone();
-    selection.borrow_mut().focus_handle = Some(app.focus_handle.clone());
-
-    let find = app.find.as_ref().filter(|f| !compact && f.thread_id == tid && !f.query.trim().is_empty()).cloned();
-    selection.borrow_mut().begin_scope_render(&scope);
-    if let Some(f) = &find {
-        let mut sel = selection.borrow_mut();
-        sel.query = f.query.clone();
-        sel.active_match = f.match_index;
-        if !app.timeline_state.find_results.get(&scope).is_some_and(|prev| prev.query == f.query && prev.index == f.match_index && prev.count > 0) {
-            sel.jump = Some(scroll_handle.clone());
-            app.timeline_state.cancel_follow_and_glide(&scope);
-        }
-    } else {
-        app.timeline_state.find_results.remove(&scope);
-    }
+    // 3. Timeline blocks (splitting assistant replies into individual Markdown blocks and
+    //    chunking long code blocks so scrolling only builds visible rows)
     for (bi, block) in blocks.iter().enumerate() {
         match block {
             TimelineBlock::Event { event, is_final } => {
                 if let Some(imgs) = galleries.get(&event.id) {
-                    let g = render_turn_gallery(app, imgs, bi, t, cx);
-                    rows.push(wrap_row(g, compact));
+                    push_row(
+                        &mut rows,
+                        &mut doc_texts,
+                        &mut order_to_row,
+                        row_key_hash(3, &(&event.id, imgs.len())),
+                        VirtualRow::TurnGallery {
+                            block_idx: bi,
+                            key: event.id.clone(),
+                        },
+                        Vec::new(),
+                    );
                 }
+
                 if event.kind == "user_message"
                     && event.payload.get("source").and_then(|v| v.as_str()) != Some("subagent")
                 {
-                    turn_stops.push((rows.len(), event.id.clone(), clean_single_line(&event_text(event))));
-                }
-                let el = render_event_block(
-                    app,
-                    event,
-                    *is_final,
-                    false,
-                    live_id.as_deref() == Some(event.id.as_str()),
-                    bi,
-                    &secret_status,
-                    &selection,
-                    &click_cb,
-                    t,
-                    cx,
-                );
-                if let Some(el) = el {
-                    rows.push(wrap_row(el, compact));
+                    let text = event_text(event);
+                    turn_stops.push((rows.len(), event.id.clone(), clean_single_line(&text)));
+                    let mut texts = Vec::new();
+                    if !text.is_empty() {
+                        let parsed = parse_user_text(&text);
+                        let spans = match parsed.into_iter().next() {
+                            Some(Block::Tight(s)) | Some(Block::Paragraph(s)) => s,
+                            _ => Vec::new(),
+                        };
+                        texts.push(spans_to_raw_text(&spans));
+                    }
+                    let pending = event
+                        .payload
+                        .get("pending")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    let cancelled = event
+                        .payload
+                        .get("cancelled")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    push_row(
+                        &mut rows,
+                        &mut doc_texts,
+                        &mut order_to_row,
+                        row_key_hash(4, &(&event.id, text.len(), pending, cancelled)),
+                        VirtualRow::EventBlock {
+                            block_idx: bi,
+                            is_final: *is_final,
+                        },
+                        texts,
+                    );
+                } else if matches!(event.kind.as_str(), "assistant_message" | "assistant_delta") {
+                    let streaming = live_id.as_deref() == Some(event.id.as_str());
+                    let typing = streaming;
+                    let reply = {
+                        let mut replies = app.timeline_state.replies.borrow_mut();
+                        replies.reduce_motion = reduce_motion;
+                        replies.get(
+                            &event.id,
+                            event_text_ref(event),
+                            streaming,
+                            is_fresh(&event.created_at),
+                            now,
+                        )
+                    };
+                    let total_md = reply.blocks.len();
+                    let show_dot = !reduce_motion && (typing || reply.is_typing());
+                    let needs_tail_dot =
+                        show_dot && !reply.blocks.last().is_some_and(ends_in_text);
+
+                    for (md_idx, md_block) in reply.blocks.iter().enumerate() {
+                        let is_first = md_idx == 0;
+                        let is_last_block = md_idx + 1 == total_md;
+                        match md_block {
+                            Block::Code { lang, text } => {
+                                let chunks = split_code_lines(text, CODE_CHUNK_LINES);
+                                if chunks.len() > 1 {
+                                    let total_chunks = chunks.len();
+                                    let copied = app
+                                        .timeline_state
+                                        .is_copied(&format!("code-m-{bi}-{md_idx}"));
+                                    for (ci, (line_start, line_end, chunk_text)) in
+                                        chunks.into_iter().enumerate()
+                                    {
+                                        let selectable = if chunk_text.is_empty() {
+                                            " ".to_string()
+                                        } else {
+                                            chunk_text
+                                        };
+                                        let key = row_key_hash(
+                                            6,
+                                            &(
+                                                &event.id,
+                                                md_idx,
+                                                ci,
+                                                line_start,
+                                                line_end,
+                                                lang,
+                                                selectable.len(),
+                                                copied && ci == 0,
+                                            ),
+                                        );
+                                        push_row(
+                                            &mut rows,
+                                            &mut doc_texts,
+                                            &mut order_to_row,
+                                            key,
+                                            VirtualRow::AssistantCodeChunk {
+                                                block_idx: bi,
+                                                event_id: event.id.clone(),
+                                                md_block_idx: md_idx,
+                                                chunk_idx: ci,
+                                                total_chunks,
+                                                line_start,
+                                                line_end,
+                                                is_first_of_msg: is_first,
+                                                is_last_of_msg: is_last_block,
+                                            },
+                                            vec![selectable],
+                                        );
+                                    }
+                                    continue;
+                                }
+                            }
+                            _ => {}
+                        }
+
+                        let mut texts = Vec::new();
+                        collect_md_block_texts(md_block, &mut texts);
+                        let text_len: usize = texts.iter().map(String::len).sum();
+                        let key = row_key_hash(
+                            5,
+                            &(
+                                &event.id,
+                                md_idx,
+                                text_len,
+                                is_last_block && show_dot,
+                                reply.reveal.shown,
+                            ),
+                        );
+                        push_row(
+                            &mut rows,
+                            &mut doc_texts,
+                            &mut order_to_row,
+                            key,
+                            VirtualRow::AssistantMdBlock {
+                                block_idx: bi,
+                                event_id: event.id.clone(),
+                                md_block_idx: md_idx,
+                                is_first,
+                                is_last_block,
+                                streaming,
+                                typing,
+                            },
+                            texts,
+                        );
+                    }
+
+                    if needs_tail_dot {
+                        push_row(
+                            &mut rows,
+                            &mut doc_texts,
+                            &mut order_to_row,
+                            row_key_hash(7, &(&event.id, total_md)),
+                            VirtualRow::AssistantTypingTail {
+                                block_idx: bi,
+                                event_id: event.id.clone(),
+                            },
+                            Vec::new(),
+                        );
+                    }
+
+                    if *is_final {
+                        let copied = app
+                            .timeline_state
+                            .is_copied(&format!("copy-msg-{}", event.id));
+                        push_row(
+                            &mut rows,
+                            &mut doc_texts,
+                            &mut order_to_row,
+                            row_key_hash(8, &(&event.id, copied)),
+                            VirtualRow::AssistantFooter {
+                                block_idx: bi,
+                                event_id: event.id.clone(),
+                            },
+                            Vec::new(),
+                        );
+                    }
+
+                    replies_by_event.insert(event.id.clone(), reply);
+                } else {
+                    let is_visible_event = match event.kind.as_str() {
+                        "user_message" => false,
+                        "status_change" => {
+                            event.payload.get("status").and_then(|v| v.as_str()) == Some("stopped")
+                        }
+                        "html_render"
+                        | "approval_request"
+                        | "secret_request"
+                        | "context_compacted"
+                        | "error"
+                        | "system_notice"
+                        | "subagent_spawned"
+                        | "subagent_completed" => true,
+                        _ => false,
+                    };
+                    if is_visible_event {
+                        let mut texts = Vec::new();
+                        if event.kind == "approval_request" {
+                            let desc = approval_description_text(event);
+                            if !desc.is_empty() {
+                                texts.push(desc);
+                            }
+                        }
+                        let resolved = event
+                            .payload
+                            .get("resolved")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        let expanded = app.timeline_state.expanded_alerts.contains(&event.id);
+                        push_row(
+                            &mut rows,
+                            &mut doc_texts,
+                            &mut order_to_row,
+                            row_key_hash(9, &(&event.id, resolved, expanded, texts.len())),
+                            VirtualRow::EventBlock {
+                                block_idx: bi,
+                                is_final: *is_final,
+                            },
+                            texts,
+                        );
+                    }
                 }
             }
             TimelineBlock::Work {
                 id,
                 items,
                 active,
-                timing,
+                timing: _,
             } => {
-                {
-                    let prev_active = app.timeline_state.work_last_active.insert(id.clone(), *active);
-                    if prev_active == Some(true) && !*active {
-                        // Auto-collapse cleanly when work transitions from active ("處理中") to done ("已處理")
-                        app.timeline_state.work_toggles.remove(id);
-                        for item in items {
-                            if let WorkItem::Batch(events) = item {
-                                if let Some(first) = events.first() {
-                                    app.timeline_state.expanded_batches.remove(&first.id);
+                let prev_active = app.timeline_state.work_last_active.insert(id.clone(), *active);
+                if prev_active == Some(true) && !*active {
+                    app.timeline_state.work_toggles.remove(id);
+                    for item in items {
+                        if let WorkItem::Batch(batch_events) = item {
+                            if let Some(first) = batch_events.first() {
+                                app.timeline_state.expanded_batches.remove(&first.id);
+                            }
+                            for ev in batch_events {
+                                app.timeline_state
+                                    .expanded_steps
+                                    .remove(&format!("step-{}", ev.id));
+                            }
+                        }
+                    }
+                }
+                let toggled = app.timeline_state.work_toggles.get(id).copied();
+                let open = toggled.unwrap_or(*active);
+                let mut open_steps_hash = 0usize;
+                if open {
+                    for item in items {
+                        match item {
+                            WorkItem::Event(ev) => {
+                                if app
+                                    .timeline_state
+                                    .expanded_steps
+                                    .contains(&format!("step-{}", ev.id))
+                                {
+                                    open_steps_hash = open_steps_hash.wrapping_add(1);
                                 }
-                                for event in events {
-                                    app.timeline_state.expanded_steps.remove(&format!("step-{}", event.id));
+                            }
+                            WorkItem::Batch(evs) => {
+                                if evs.first().is_some_and(|e| {
+                                    app.timeline_state.expanded_batches.contains(&e.id)
+                                }) {
+                                    open_steps_hash = open_steps_hash.wrapping_add(17);
+                                }
+                                for ev in evs {
+                                    if app
+                                        .timeline_state
+                                        .expanded_steps
+                                        .contains(&format!("step-{}", ev.id))
+                                    {
+                                        open_steps_hash = open_steps_hash.wrapping_add(3);
+                                    }
                                 }
                             }
                         }
                     }
                 }
-                let el = render_work_block(
-                    app,
-                    id,
-                    items,
-                    *active,
-                    *timing,
-                    bi,
-                    live_id.as_deref(),
-                    &secret_status,
-                    &selection,
-                    &click_cb,
-                    t,
-                    cx,
+                push_row(
+                    &mut rows,
+                    &mut doc_texts,
+                    &mut order_to_row,
+                    row_key_hash(10, &(id, items.len(), *active, open, open_steps_hash)),
+                    VirtualRow::WorkGroup { block_idx: bi },
+                    Vec::new(),
                 );
-                rows.push(wrap_row(el, compact));
             }
         }
     }
 
     if let Some(imgs) = galleries.get("") {
-        let g = render_turn_gallery(app, imgs, 9999, t, cx);
-        rows.push(wrap_row(g, compact));
+        push_row(
+            &mut rows,
+            &mut doc_texts,
+            &mut order_to_row,
+            row_key_hash(11, &imgs.len()),
+            VirtualRow::TurnGallery {
+                block_idx: 9999,
+                key: String::new(),
+            },
+            Vec::new(),
+        );
     }
 
-    // Waiting dot when running and last event is user_message
     if thread.status == ThreadStatus::Running
         && newest.is_some_and(|e| e.kind == "user_message")
     {
-        rows.push(wrap_row(
-            div()
-                .py(px(8.0))
-                .child(reply_dot(SharedString::from(format!("wait-dot-{tid}")), t.accent))
-                .into_any_element(),
-            compact,
-        ));
+        push_row(
+            &mut rows,
+            &mut doc_texts,
+            &mut order_to_row,
+            row_key_hash(12, &tid),
+            VirtualRow::WaitingDot,
+            Vec::new(),
+        );
     }
 
-    // Active background task strip (matching ChatPane.tsx BackgroundTaskStrip)
-    if let Some(strip) = render_background_task_strip(app, thread, &events, t, cx) {
-        rows.push(wrap_row(strip, compact));
+    let bg_tasks = background_tasks(&events);
+    if !bg_tasks.is_empty() {
+        let details_open = app.timeline_state.bg_task_details_open.contains(&tid);
+        push_row(
+            &mut rows,
+            &mut doc_texts,
+            &mut order_to_row,
+            row_key_hash(13, &(bg_tasks.len(), details_open)),
+            VirtualRow::BackgroundTaskStrip,
+            Vec::new(),
+        );
     }
 
-    // Pending interactive forms (rendered at bottom of conversation stream right above composer)
     if !pending_forms.is_empty() {
-        app.prepare_forms(&pending_forms, cx);
-        let forms_el = super::forms::render_pending_forms(app, thread, &pending_forms, t, cx);
-        rows.push(wrap_row(forms_el, compact));
+        push_row(
+            &mut rows,
+            &mut doc_texts,
+            &mut order_to_row,
+            row_key_hash(14, &pending_forms.len()),
+            VirtualRow::PendingForms,
+            Vec::new(),
+        );
     }
 
     // Bottom stream padding (36px)
-    rows.push(div().h(px(36.0)).w_full().flex_none().into_any_element());
+    push_row(
+        &mut rows,
+        &mut doc_texts,
+        &mut order_to_row,
+        row_key_hash(15, &0u8),
+        VirtualRow::BottomPadding,
+        Vec::new(),
+    );
 
-    // Determine whether user is scrolled away from bottom (to show floating Jump-to-Latest button)
-    if let Some(f) = find {
-        let count = selection.borrow().hit_count;
-        app.timeline_state.find_results.insert(scope.clone(), FindResultSnapshot {
-            query: f.query, count, index: f.match_index,
+    // 4. Global search indexing & off-screen jump target
+    let find = app
+        .find
+        .as_ref()
+        .filter(|f| !compact && f.thread_id == tid && !f.query.trim().is_empty())
+        .cloned();
+    let find_index = if let Some(f) = &find {
+        GlobalFindIndex::build(&doc_texts, order_to_row, &f.query)
+    } else {
+        GlobalFindIndex::default()
+    };
+
+    let mut pending_find_jump_row: Option<usize> = None;
+    if let Some(f) = &find {
+        let needs_jump = !app.timeline_state.find_results.get(&scope).is_some_and(|prev| {
+            prev.query == f.query && prev.index == f.match_index && prev.count > 0
         });
+        if needs_jump {
+            app.timeline_state.cancel_follow_and_glide(&scope);
+            pending_find_jump_row = find_index.row_for_match(f.match_index);
+        }
+        app.timeline_state.find_results.insert(
+            scope.clone(),
+            FindResultSnapshot {
+                query: f.query.clone(),
+                count: find_index.total_hits,
+                index: f.match_index,
+            },
+        );
+    } else {
+        app.timeline_state.find_results.remove(&scope);
     }
-    let max_y = f32::from(scroll_handle.max_offset().y);
-    let cur_y = -f32::from(scroll_handle.offset().y);
-    let show_jump = !follow && max_y > 24.0 && (max_y - cur_y) > 24.0;
 
-    // Active turn index for TurnsScrubber: pinned to bottom -> last turn; else viewport 55% marker
-    let active_turn_idx = if follow || turn_stops.is_empty() {
-        turn_stops.len().saturating_sub(1)
-    } else {
-        let vp = scroll_handle.bounds();
-        let scroll_off_y = scroll_handle.offset().y;
-        let marker = vp.top() + vp.size.height * 0.55;
-        turn_stops
-            .iter()
-            .rposition(|(row_ix, _, _)| {
-                scroll_handle
-                    .bounds_for_item(*row_ix)
-                    .is_some_and(|b| b.top() + scroll_off_y < marker)
-            })
-            .unwrap_or(0)
-    };
+    // Populate complete document text store BEFORE gpui::list renders visible items
+    let selection = app.timeline_state.selection.clone();
+    selection.borrow_mut().focus_handle = Some(app.focus_handle.clone());
+    selection.borrow_mut().begin_virtual_scope_render(
+        &scope,
+        &doc_texts,
+        find_index,
+        find.as_ref().map_or(0, |f| f.match_index),
+    );
 
-    let tid_wheel = scope.clone();
-    let sh_wheel = scroll_handle.clone();
+    // 5. Synchronize GPUI ListState with minimal diffing
+    let new_keys: Vec<u64> = rows.iter().map(|r| r.key).collect();
+    let scope_for_scroll = scope.clone();
+    let view_for_scroll = cx.entity().downgrade();
+    let entry = app
+        .timeline_state
+        .virtual_lists
+        .entry(scope.clone())
+        .or_insert_with(|| {
+            let state = ListState::new(0, ListAlignment::Top, px(360.0));
+            state.set_follow_mode(FollowMode::Tail);
+            state.set_scroll_handler(move |ev: &ListScrollEvent, _, cx| {
+                let is_following = ev.is_following_tail;
+                let vis_end = ev.visible_range.end;
+                let _ = view_for_scroll.update(cx, |this, cx| {
+                    this.timeline_state.selection.borrow_mut().quote_at = None;
+                    if let Some(entry) = this.timeline_state.virtual_lists.get_mut(&scope_for_scroll)
+                    {
+                        entry.last_visible_end = vis_end;
+                    }
+                    let st = this
+                        .timeline_state
+                        .follow_states
+                        .entry(scope_for_scroll.clone())
+                        .or_default();
+                    if st.following != is_following {
+                        st.following = is_following;
+                        cx.notify();
+                    }
+                });
+            });
+            VirtualListEntry {
+                state,
+                row_keys: Vec::new(),
+                last_visible_end: 0,
+            }
+        });
+
+    match diff_row_keys(&entry.row_keys, &new_keys) {
+        ListDiff::Noop => {}
+        ListDiff::Remeasure(range) => {
+            entry.state.remeasure_items(range);
+            entry.row_keys = new_keys;
+        }
+        ListDiff::Splice {
+            old_range,
+            new_count,
+        } => {
+            entry.state.splice(old_range, new_count);
+            entry.row_keys = new_keys;
+        }
+        ListDiff::Reset(count) => {
+            entry.state.reset(count);
+            entry.row_keys = new_keys;
+        }
+    }
+
+    let list_state = entry.state.clone();
+    let last_visible_end = entry.last_visible_end;
+
+    if let Some(target_row) = pending_find_jump_row {
+        list_state.pause_following_tail();
+        list_state.scroll_to_reveal_item(target_row);
+    } else if follow {
+        if !list_state.is_following_tail() {
+            list_state.set_follow_mode(FollowMode::Tail);
+        }
+        list_state.scroll_to_end();
+    }
+
+    let row_count = rows.len();
+    let show_jump = !follow
+        && row_count > 2
+        && (list_state.is_scrolled_to_end() == Some(false)
+            || (last_visible_end > 0 && last_visible_end < row_count));
+
+    let turn_row_indices: Vec<usize> = turn_stops.iter().map(|(r, _, _)| *r).collect();
+    let active_turn_idx = active_turn_for_scroll_top(
+        &turn_row_indices,
+        list_state.logical_scroll_top().item_ix,
+        follow,
+    );
+
     let tid_jump = tid.clone();
+    let scope_jump = scope.clone();
+    let list_state_jump = list_state.clone();
 
-    let scroll_id = if compact {
-        SharedString::from(format!("sub-scroll-{}", thread.id))
-    } else {
-        SharedString::from(format!("chat-scroll-{tid}"))
-    };
+    let click_cb = make_rich_click_cb(cx);
+    let render_ctx = Rc::new(VirtualRenderCtx {
+        thread: thread.clone(),
+        compact,
+        scope: scope.clone(),
+        t: t.clone(),
+        content,
+        rows,
+        replies_by_event,
+        live_id,
+        secret_status,
+        pending_forms,
+        events,
+        selection,
+        click_cb,
+        reduce_motion,
+    });
+    let view_entity = cx.entity().clone();
 
     div()
         .flex_1()
@@ -1911,70 +2765,28 @@ fn render_timeline_inner(
         .flex()
         .flex_col()
         .child(
-            div()
-                .id(scroll_id)
-                .track_scroll(&scroll_handle)
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
-                    this.timeline_state.selection.borrow_mut().quote_at = None;
-                    let max_off = f32::from(sh_wheel.max_offset().y).max(0.0);
-                    match ev.delta {
-                        ScrollDelta::Lines(lines) => {
-                            let dy = lines.y * 56.0;
-                            if dy.abs() < 0.1 {
-                                return;
-                            }
-                            cx.stop_propagation();
-                            let cur_off = -f32::from(sh_wheel.offset().y);
-                            let st = this
-                                .timeline_state
-                                .follow_states
-                                .entry(tid_wheel.clone())
-                                .or_default();
-                            let base = st.smooth_target.unwrap_or(cur_off);
-                            let next = (base - dy).clamp(0.0, max_off);
-                            if dy > 0.5 {
-                                st.following = false;
-                                st.smooth_target = Some(next);
-                            } else if max_off <= 2.0 || (max_off - next) <= 18.0 {
-                                st.following = true;
-                                st.smooth_target = None;
-                                st.instant_until = Instant::now();
-                            } else {
-                                st.following = false;
-                                st.smooth_target = Some(next);
-                            }
-                            cx.notify();
-                        }
-                        ScrollDelta::Pixels(delta) => {
-                            let dy = f32::from(delta.y);
-                            if dy > 0.5 {
-                                this.timeline_state.cancel_follow_and_glide(&tid_wheel);
-                                cx.notify();
-                            } else if dy < -0.5 {
-                                let cur_off = -f32::from(sh_wheel.offset().y);
-                                if max_off <= 2.0 || (max_off - cur_off) <= 24.0 {
-                                    this.timeline_state.set_following_scope(&tid_wheel, true, false);
-                                    cx.notify();
-                                }
-                            }
-                        }
-                    }
-                }))
-                .children(rows),
+            list(list_state, move |ix, _window, cx| {
+                let ctx = render_ctx.clone();
+                view_entity.update(cx, |app, cx| render_virtual_row(app, &ctx, ix, cx))
+            })
+            .flex_1()
+            .min_h_0()
+            .w_full(),
         )
         // Fade only the scroll edge. The last line stays above this overlay at rest.
-        .child(div().absolute().bottom_0().left_0().w_full().h(px(32.0))
-            .bg(gpui::linear_gradient(
-                180.0,
-                gpui::linear_color_stop(Rgba { a: 0.0, ..t.canvas }, 0.0),
-                gpui::linear_color_stop(t.canvas, 1.0),
-            )))
+        .child(
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .w_full()
+                .h(px(32.0))
+                .bg(gpui::linear_gradient(
+                    180.0,
+                    gpui::linear_color_stop(Rgba { a: 0.0, ..t.canvas }, 0.0),
+                    gpui::linear_color_stop(t.canvas, 1.0),
+                )),
+        )
         // Floating Jump-to-Latest circular button (.jump-latest)
         .when(show_jump, |el| {
             el.child(
@@ -1997,13 +2809,17 @@ fn render_timeline_inner(
                     .cursor_pointer()
                     .hover(|s| s.bg(t.accent_surface))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.timeline_state.set_following_scope(&scope, true, false);
-                        if let Some(st) = this.timeline_state.follow_states.get_mut(&scope) {
-                            st.allow_long_glide = true;
-                        }
+                        this.timeline_state.set_following_scope(&scope_jump, true, false);
+                        list_state_jump.set_follow_mode(FollowMode::Tail);
+                        list_state_jump.scroll_to_end();
                         cx.notify();
                     }))
-                    .child(svg().path("icons/arrow-down.svg").size(px(17.0)).text_color(t.text))
+                    .child(
+                        svg()
+                            .path("icons/arrow-down.svg")
+                            .size(px(17.0))
+                            .text_color(t.text),
+                    )
                     .with_animation(
                         SharedString::from(format!("jump-in-{tid_jump}")),
                         Animation::new(Duration::from_millis(180)),
