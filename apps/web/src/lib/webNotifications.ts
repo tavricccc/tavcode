@@ -185,6 +185,13 @@ export class WebNotificationDeduper {
     }
   }
 
+  /** A question also makes the conversation wait. Its own notification already said so. */
+  askedRecently(threadId: string, environmentId?: string): boolean {
+    const prefix = `${environmentId ?? ""}:${threadId}:form_request`;
+    const now = this.now();
+    return [...this.recent].some(([key, sentAt]) => key.startsWith(prefix) && now - sentAt < this.dedupWindowMs);
+  }
+
   shouldEmit(threadId: string, kind: WebNotificationKind, environmentId?: string, dedupId?: string): boolean {
     const timestamp = this.now();
     const key = dedupId

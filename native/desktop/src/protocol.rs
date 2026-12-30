@@ -1037,6 +1037,12 @@ pub enum WsServerMessage {
         #[serde(rename = "threadId")]
         thread_id: String,
     },
+    FormRequested {
+        #[serde(rename = "threadId")]
+        thread_id: String,
+        #[serde(rename = "requestId")]
+        request_id: String,
+    },
     InstancesUpdated {
         instances: Vec<ProviderInstance>,
     },

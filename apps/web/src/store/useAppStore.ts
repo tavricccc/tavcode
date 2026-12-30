@@ -568,6 +568,23 @@ function resolveRemoteEnvironmentName(environmentId: string | undefined): string
   return state.peers.find((p) => p.id === environmentId)?.name;
 }
 
+function notifyQuestion(threadId: string, requestId: string, sourceEnvId?: string) {
+  if (!state.settings.notificationsEnabled || window.tavcodeDesktop) return;
+  const envId = sourceEnvId ?? state.localEnvironment?.id;
+  const thread = findThreadForTarget(threadId, envId) ?? findThreadForTarget(threadId);
+  const environmentId = thread?.environmentId ?? envId;
+  void showLocalWebNotification({
+    threadId,
+    environmentId,
+    environmentName: resolveRemoteEnvironmentName(environmentId),
+    threadTitle: thread?.title,
+    body: "有問題等你回答",
+    kind: "form_request",
+    dedupId: requestId,
+    onOpenThread: (id, targetEnvId) => appActions.openThreadFromNotification(id, targetEnvId),
+  });
+}
+
 function findThreadForTarget(threadId: string, environmentId?: string): Thread | undefined {
   if (environmentId) {
     return state.threads.find((t) => t.id === threadId && t.environmentId === environmentId);
@@ -611,7 +628,9 @@ function handleWsMessage(msg: WsServerMessage, sourceEnvId?: string) {
         const notice = resolveThreadNotification(previous?.status, t, state.settings, {
           preview: msg.reply ?? latestReplyPreview(t.id),
         });
-        if (notice) {
+        const alreadyAsked = notice?.kind === "needs_approval" &&
+          localNotificationDeduper.askedRecently(t.id, t.environmentId);
+        if (notice && !alreadyAsked) {
           if (window.tavcodeDesktop) {
             if (!document.hasFocus()) {
               void window.tavcodeDesktop.showNotification(t.title, notice.body);
@@ -647,27 +666,13 @@ function handleWsMessage(msg: WsServerMessage, sourceEnvId?: string) {
           upsertThread({ ...target, status: "stopped" });
         }
       }
-      if (
-        msg.event.kind === "form_request" &&
-        state.settings.notificationsEnabled &&
-        !window.tavcodeDesktop
-      ) {
-        const envId = sourceEnvId ?? state.localEnvironment?.id;
-        const thread = findThreadForTarget(msg.event.threadId, envId) ?? findThreadForTarget(msg.event.threadId);
-        const requestId = typeof msg.event.payload?.requestId === "string" && msg.event.payload.requestId
-          ? msg.event.payload.requestId
-          : msg.event.id;
-        void showLocalWebNotification({
-          threadId: msg.event.threadId,
-          environmentId: thread?.environmentId ?? envId,
-          environmentName: resolveRemoteEnvironmentName(thread?.environmentId ?? envId),
-          threadTitle: thread?.title,
-          body: "有問題等你回答",
-          kind: "form_request",
-          dedupId: requestId,
-          onOpenThread: (id, targetEnvId) => appActions.openThreadFromNotification(id, targetEnvId),
-        });
+      if (msg.event.kind === "form_request") {
+        const requestId = msg.event.payload?.requestId;
+        notifyQuestion(msg.event.threadId, typeof requestId === "string" && requestId ? requestId : msg.event.id, sourceEnvId);
       }
+      break;
+    case "form_requested":
+      notifyQuestion(msg.threadId, msg.requestId, sourceEnvId);
       break;
     case "instances_updated":
       if (!sourceEnvId) {

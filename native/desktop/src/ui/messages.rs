@@ -502,9 +502,7 @@ pub struct TimelineState {
     pub expanded_steps: HashSet<String>,
     pub expanded_alerts: HashSet<String>,
     pub copied_at: HashMap<String, Instant>,
-    pub form_values: HashMap<String, HashMap<String, Value>>,
-    pub form_note_open: HashSet<String>,
-    pub form_busy: HashSet<String>,
+    pub forms: super::forms::FormState,
     pub selection: Rc<RefCell<TextSelectionState>>,
     pub gallery_images: HashMap<String, CachedGalleryImage>,
     pub(crate) html_shots: HashMap<String, super::html_card::HtmlShot>,
@@ -529,9 +527,7 @@ impl Default for TimelineState {
             expanded_steps: HashSet::new(),
             expanded_alerts: HashSet::new(),
             copied_at: HashMap::new(),
-            form_values: HashMap::new(),
-            form_note_open: HashSet::new(),
-            form_busy: HashSet::new(),
+            forms: Default::default(),
             selection: Rc::new(RefCell::new(TextSelectionState::default())),
             gallery_images: HashMap::new(),
             html_shots: HashMap::new(),
@@ -1842,7 +1838,8 @@ fn render_timeline_inner(
 
     // Pending interactive forms (rendered at bottom of conversation stream right above composer)
     if !pending_forms.is_empty() {
-        let forms_el = render_pending_forms(app, thread, &pending_forms, t, cx);
+        app.prepare_forms(&pending_forms, cx);
+        let forms_el = super::forms::render_pending_forms(app, thread, &pending_forms, t, cx);
         rows.push(wrap_row(forms_el, compact));
     }
 
@@ -4322,318 +4319,6 @@ fn render_background_task_strip(
 }
 
 // ---------------------------------------------------------------------------
-// PendingForms (matching apps/web/src/components/PendingForms.tsx)
-// ---------------------------------------------------------------------------
-
-fn render_pending_forms(
-    app: &TavcodeApp,
-    thread: &Thread,
-    forms: &[ThreadEvent],
-    t: &ThemeTokens,
-    cx: &mut Context<TavcodeApp>,
-) -> AnyElement {
-    div()
-        .w_full()
-        .mt(px(12.0))
-        .rounded(px(t.radius(20.0)))
-        .border_1()
-        .border_color(t.border)
-        .bg(t.canvas)
-        .text_size(px(14.0))
-        .flex()
-        .flex_col()
-        .overflow_hidden()
-        .children(forms.iter().enumerate().map(|(fi, ev)| {
-            let req_id = ev
-                .payload
-                .get("requestId")
-                .and_then(|v| v.as_str())
-                .unwrap_or(&ev.id)
-                .to_string();
-            let fields = ev
-                .payload
-                .get("fields")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default();
-            let values = app
-                .timeline_state
-                .form_values
-                .get(&req_id)
-                .cloned()
-                .unwrap_or_default();
-            let busy = app.timeline_state.form_busy.contains(&req_id);
-            let has_answer = !values.is_empty();
-
-            let tid_acc = thread.id.clone();
-            let tid_dec = thread.id.clone();
-            let tid_can = thread.id.clone();
-            let env_acc = thread.environment_id.clone();
-            let env_dec = thread.environment_id.clone();
-            let env_can = thread.environment_id.clone();
-            let rid_acc = req_id.clone();
-            let rid_dec = req_id.clone();
-            let rid_can = req_id.clone();
-
-            div()
-                .when(fi > 0, |s| s.border_t_1().border_color(t.border))
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .px(px(12.0))
-                        .pt(px(14.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.0))
-                        .children(fields.iter().enumerate().map(|(fld_i, field)| {
-                            let fid = field
-                                .get("id")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("")
-                                .to_string();
-                            let title = field
-                                .get("title")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("")
-                                .to_string();
-                            let required = field
-                                .get("required")
-                                .and_then(|v| v.as_bool())
-                                .unwrap_or(false);
-                            let options = field
-                                .get("options")
-                                .and_then(|v| v.as_array())
-                                .cloned()
-                                .unwrap_or_default();
-                            let is_note = !required && options.is_empty() && fid.ends_with("_note");
-                            if is_note {
-                                let note_key = format!("{req_id}:{fid}");
-                                let note_open =
-                                    app.timeline_state.form_note_open.contains(&note_key);
-                                let nk = note_key.clone();
-                                return div()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(format!("fnote-{fi}-{fld_i}")))
-                                            .px(px(4.0))
-                                            .py(px(8.0))
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6.0))
-                                            .text_size(px(13.0))
-                                            .text_color(t.text_muted)
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if !this.timeline_state.form_note_open.remove(&nk) {
-                                                    this.timeline_state
-                                                        .form_note_open
-                                                        .insert(nk.clone());
-                                                }
-                                                cx.notify();
-                                            }))
-                                            .child(
-                                                svg()
-                                                    .path("icons/message-square-plus.svg")
-                                                    .size(px(15.0))
-                                                    .text_color(t.text_muted),
-                                            )
-                                            .child("補充或自訂回答"),
-                                    )
-                                    .when(note_open, |s| {
-                                        s.child(
-                                            div()
-                                                .px(px(10.0))
-                                                .py(px(8.0))
-                                                .mb(px(6.0))
-                                                .rounded(px(t.radius(12.0)))
-                                                .bg(t.muted)
-                                                .text_size(px(13.0))
-                                                .text_color(t.text_muted)
-                                                .child("（可在下方對話框補充）"),
-                                        )
-                                    })
-                                    .into_any_element();
-                            }
-
-                            let selected_val = values
-                                .get(&fid)
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("");
-                            div()
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .px(px(4.0))
-                                        .pb(px(9.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(t.text)
-                                        .child(SharedString::from(title)),
-                                )
-                                .children(options.into_iter().enumerate().map(|(oi, opt)| {
-                                    let val = opt
-                                        .get("value")
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or("")
-                                        .to_string();
-                                    let label = opt
-                                        .get("label")
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or(&val)
-                                        .to_string();
-                                    let desc = opt
-                                        .get("description")
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or("")
-                                        .to_string();
-                                    let checked = selected_val == val;
-                                    let rid_c = req_id.clone();
-                                    let fid_c = fid.clone();
-                                    let val_c = val.clone();
-                                    div()
-                                        .id(SharedString::from(format!("fopt-{fi}-{fld_i}-{oi}")))
-                                        .min_h(px(40.0))
-                                        .px(px(12.0))
-                                        .py(px(8.0))
-                                        .mb(px(4.0))
-                                        .rounded(px(t.radius(12.0)))
-                                        .bg(if checked { t.accent_surface } else { t.muted })
-                                        .text_color(if checked {
-                                            t.accent_surface_foreground
-                                        } else {
-                                            t.text
-                                        })
-                                        .when(checked, |s| s.border_1().border_color(t.accent))
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(px(8.0))
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.timeline_state
-                                                .form_values
-                                                .entry(rid_c.clone())
-                                                .or_default()
-                                                .insert(fid_c.clone(), Value::String(val_c.clone()));
-                                            cx.notify();
-                                        }))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .flex()
-                                                .flex_col()
-                                                .child(SharedString::from(label))
-                                                .when(!desc.is_empty(), |d| {
-                                                    d.child(
-                                                        div()
-                                                            .text_size(px(12.5))
-                                                            .text_color(t.text_muted)
-                                                            .child(SharedString::from(desc)),
-                                                    )
-                                                }),
-                                        )
-                                        .when(checked, |c| {
-                                            c.child(
-                                                svg()
-                                                    .path("icons/check.svg")
-                                                    .size(px(16.0))
-                                                    .text_color(t.accent_surface_foreground),
-                                            )
-                                        })
-                                }))
-                                .into_any_element()
-                        })),
-                )
-                .child(
-                    div()
-                        .px(px(12.0))
-                        .pt(px(6.0))
-                        .pb(px(10.0))
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("form-dec-{fi}")))
-                                .px(px(16.0))
-                                .py(px(8.0))
-                                .rounded(px(t.radius(20.0)))
-                                .text_color(t.text_muted)
-                                .cursor_pointer()
-                                .hover(|s| s.bg(t.hover_overlay()))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.submit_form_reply(
-                                        tid_dec.clone(),
-                                        env_dec.clone(),
-                                        rid_dec.clone(),
-                                        "decline",
-                                        None,
-                                        cx,
-                                    );
-                                }))
-                                .child("婉拒"),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("form-can-{fi}")))
-                                .px(px(16.0))
-                                .py(px(8.0))
-                                .rounded(px(t.radius(20.0)))
-                                .text_color(t.text_muted)
-                                .cursor_pointer()
-                                .hover(|s| s.bg(t.hover_overlay()))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.submit_form_reply(
-                                        tid_can.clone(),
-                                        env_can.clone(),
-                                        rid_can.clone(),
-                                        "cancel",
-                                        None,
-                                        cx,
-                                    );
-                                }))
-                                .child("取消"),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("form-acc-{fi}")))
-                                .px(px(16.0))
-                                .py(px(8.0))
-                                .rounded(px(t.radius(20.0)))
-                                .bg(t.accent)
-                                .text_color(t.accent_foreground)
-                                .when(busy || !has_answer, |s| s.opacity(0.45))
-                                .when(!busy && has_answer, |s| {
-                                    s.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                                        let vals = this
-                                            .timeline_state
-                                            .form_values
-                                            .get(&rid_acc)
-                                            .cloned()
-                                            .unwrap_or_default();
-                                        this.submit_form_reply(
-                                            tid_acc.clone(),
-                                            env_acc.clone(),
-                                            rid_acc.clone(),
-                                            "accept",
-                                            Some(vals),
-                                            cx,
-                                        );
-                                    }))
-                                })
-                                .child(if busy { "送出中…" } else { "送出回答" }),
-                        ),
-                )
-        }))
-        .into_any_element()
-}
-
-// ---------------------------------------------------------------------------
 // Markdown Block Renderer (reusable by timeline AND Quick Look Markdown preview)
 // ---------------------------------------------------------------------------
 
@@ -4986,14 +4671,14 @@ impl TavcodeApp {
         content: Option<HashMap<String, Value>>,
         cx: &mut Context<Self>,
     ) {
-        self.timeline_state.form_busy.insert(request_id.clone());
+        self.timeline_state.forms.busy.insert(request_id.clone());
         cx.notify();
         let api = self.api.clone();
         let ui_tx = self.ui_tx.clone();
         let base = match self.base_url_for_env(&env_id) {
             Ok(b) => b,
             Err(err) => {
-                self.timeline_state.form_busy.remove(&request_id);
+                self.timeline_state.forms.busy.remove(&request_id);
                 self.toast(err, true);
                 cx.notify();
                 return;
@@ -5006,10 +4691,7 @@ impl TavcodeApp {
         };
         self.rt.spawn(async move {
             if let Err(e) = api.answer_form(&thread_id, &reply, base.as_deref()).await {
-                let _ = ui_tx.send(crate::ui::UiSignal::Toast {
-                    text: format!("回覆表單失敗：{e}"),
-                    is_error: true,
-                });
+                let _ = ui_tx.send(crate::ui::UiSignal::FormReplyFailed(request_id, e.to_string()));
             }
         });
     }

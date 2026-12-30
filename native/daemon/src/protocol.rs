@@ -157,6 +157,13 @@ pub enum WsServerMessage {
     ThreadEvent {
         event: ThreadEvent,
     },
+    /// A question in a conversation the client does not follow, so it can still announce it.
+    FormRequested {
+        #[serde(rename = "threadId")]
+        thread_id: String,
+        #[serde(rename = "requestId")]
+        request_id: String,
+    },
     ThreadResync {
         #[serde(rename = "threadId")]
         thread_id: String,

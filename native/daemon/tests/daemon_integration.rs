@@ -338,6 +338,12 @@ async fn test_web_notifications_full_parity() {
     tokio::time::sleep(std::time::Duration::from_millis(40)).await;
     assert_eq!(sent.lock().len(), 3);
 
+    // The wait a question causes does not replace it with "等待核准"
+    notif.changed(&mk_thread("thr-1", None, ThreadStatus::Running));
+    notif.changed(&mk_thread("thr-1", None, ThreadStatus::NeedsApproval));
+    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    assert_eq!(sent.lock().len(), 3);
+
     // A finished conversation sends its title and final reply, to push and to open clients
     store.update_app_settings(&json!({ "onlyNotifyWhenNeedsYou": false }));
     let record = store.create_thread(CreateThreadRecordInput {

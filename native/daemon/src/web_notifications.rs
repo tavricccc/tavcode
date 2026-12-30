@@ -397,6 +397,16 @@ impl WebNotifications {
             .retain(|k, _| k != &exact && !k.starts_with(&prefix));
     }
 
+    /// A question also makes the conversation wait. Its own notification already said so.
+    fn asked_recently(&self, thread_id: &str) -> bool {
+        let prefix = format!("{thread_id}:{}", WebPushKind::FormRequest.as_str());
+        let now = (self.clock)();
+        self.recent_sends
+            .lock()
+            .iter()
+            .any(|(key, sent_at)| key.starts_with(&prefix) && now - sent_at < self.dedup_window_ms)
+    }
+
     /// Sends what the new status calls for, and returns the reply of a conversation that finished.
     pub fn changed(&self, thread: &Thread) -> Option<String> {
         let previous = {
@@ -412,7 +422,7 @@ impl WebNotifications {
         if previous == Some(ThreadStatus::Error) {
             self.clear_dedup(&thread.id, WebPushKind::Error);
         }
-        if thread.status == ThreadStatus::NeedsApproval {
+        if thread.status == ThreadStatus::NeedsApproval && !self.asked_recently(&thread.id) {
             self.send(&thread.id, "等待核准", WebPushKind::NeedsApproval, None);
         }
         if thread.status == ThreadStatus::Error {

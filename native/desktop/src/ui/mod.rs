@@ -2,6 +2,7 @@ pub mod chat;
 pub mod composer;
 pub mod context_card;
 pub mod drawer;
+mod forms;
 pub mod header;
 pub mod loader_shapes;
 pub mod messages;
@@ -219,6 +220,8 @@ pub enum UiSignal {
     Tick,
     BootstrapLoaded(Box<BootstrapSnapshot>),
     BootstrapError(String),
+    /// A form answer did not arrive, so it can be sent again.
+    FormReplyFailed(String, String),
     WsEvent(WsEvent),
     HistoryLoaded {
         thread_id: String,
@@ -361,6 +364,8 @@ pub struct TavcodeApp {
     // Domain state
     /// The daemon environment we are directly connected to (local OR directly connected remote).
     pub primary_environment: Option<EnvironmentPeer>,
+    /// Questions already announced, by request, with their conversation and when they came in.
+    asked: HashMap<String, (String, Instant)>,
     /// Populated ONLY when `primary_environment` is a verified local loopback daemon (`is_local == true`).
     /// Used strictly for deciding local OS file/folder capabilities.
     pub local_environment: Option<EnvironmentPeer>,
@@ -782,6 +787,7 @@ impl TavcodeApp {
             dark_mode: false,
             theme_id: "default".to_string(),
             primary_environment: None,
+            asked: HashMap::new(),
             local_environment: None,
             peers: Vec::new(),
             settings: AppSettings::default(),
@@ -1101,12 +1107,40 @@ impl TavcodeApp {
     fn notify_status(&mut self, thread: &Thread, reply: Option<String>, cx: &mut Context<Self>) {
         let previous = self.threads.iter().find(|t| t.id == thread.id).map(|t| t.status);
         let Some(body) = crate::notify::notice(previous, thread, &self.settings, reply) else { return };
+        // A question also makes the conversation wait, which its own notification already said.
+        if thread.status == ThreadStatus::NeedsApproval
+            && self.asked.values().any(|(id, at)| *id == thread.id && at.elapsed() < Duration::from_secs(5))
+        {
+            return;
+        }
+        self.show_notice(thread, &body, cx);
+    }
+
+    /// Says once that an agent asked a question.
+    fn notify_question(&mut self, thread_id: &str, request_id: &str, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let asked = self.asked.insert(request_id.to_owned(), (thread_id.to_owned(), now));
+        if asked.is_some() || !self.settings.notifications_enabled {
+            return;
+        }
+        if let Some(thread) = self.threads.iter().find(|t| t.id == thread_id).cloned() {
+            self.show_notice(&thread, "有問題等你回答", cx);
+        }
+    }
+
+    fn show_notice(&self, thread: &Thread, body: &str, cx: &mut Context<Self>) {
         if cx.active_window().is_some() {
             return;
         }
+        let local = self.primary_environment.as_ref().is_none_or(|env| env.id == thread.environment_id);
+        let device = self.peers.iter().find(|p| !local && p.id == thread.environment_id);
+        let title = match device {
+            Some(device) => format!("{} · {}", thread.title, device.name),
+            None => thread.title.clone(),
+        };
         let (tx, id) = (self.ui_tx.clone(), thread.id.clone());
         let open = move || drop(tx.send(UiSignal::OpenThread(id.clone())));
-        if let Err(e) = crate::notify::show(&thread.title, &body, open) {
+        if let Err(e) = crate::notify::show(&title, body, open) {
             eprintln!("could not show a notification: {e}");
         }
     }
@@ -1149,6 +1183,9 @@ impl TavcodeApp {
         self.model_search_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         self.composer_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         for inp in self.composer_inputs.values() {
+            inp.update(cx, |i, _| i.set_colors(t, p, a, sel));
+        }
+        for inp in self.timeline_state.forms.inputs() {
             inp.update(cx, |i, _| i.set_colors(t, p, a, sel));
         }
         self.peer_url_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
@@ -1554,6 +1591,10 @@ impl TavcodeApp {
                         self.select_thread(id, cx);
                     }
                 }
+            }
+            UiSignal::FormReplyFailed(request_id, error) => {
+                self.timeline_state.forms.busy.remove(&request_id);
+                self.toast(format!("回覆表單失敗：{error}"), true);
             }
             UiSignal::BootstrapError(err) => {
                 self.daemon_error = Some(err);
@@ -2007,9 +2048,21 @@ impl TavcodeApp {
                 }
             }
             WsServerMessage::ThreadEvent { event } => {
+                if event.kind == "form_request" {
+                    let id = event.payload.get("requestId").and_then(|v| v.as_str()).unwrap_or(&event.id);
+                    self.notify_question(&event.thread_id, id, cx);
+                }
+                if event.kind == "form_resolved" {
+                    if let Some(id) = event.payload.get("requestId").and_then(|v| v.as_str()) {
+                        self.timeline_state.forms.forget(id);
+                    }
+                }
                 self.blocks_cache.remove(&event.thread_id);
                 let entry = self.events_by_thread.entry(event.thread_id.clone()).or_default();
                 merge_thread_event(Arc::make_mut(entry), event);
+            }
+            WsServerMessage::FormRequested { thread_id, request_id } => {
+                self.notify_question(&thread_id, &request_id, cx);
             }
             WsServerMessage::ThreadResync { thread_id } => {
                 self.fetch_thread_history(thread_id);

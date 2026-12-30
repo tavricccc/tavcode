@@ -212,6 +212,16 @@ impl AppState {
             self.notifications
                 .notify_form_request(&event.thread_id, req_id);
         }
+        let question = (event.kind == "form_request")
+            .then(|| {
+                let request_id = event.payload.get("requestId").and_then(|v| v.as_str());
+                serde_json::to_string(&WsServerMessage::FormRequested {
+                    thread_id: event.thread_id.clone(),
+                    request_id: request_id.unwrap_or(&event.id).to_owned(),
+                })
+                .ok()
+            })
+            .flatten();
         let mut payload: Option<String> = None;
         let clients = self.ws_clients.lock();
         for entry in clients.values() {
@@ -224,6 +234,8 @@ impl AppState {
                     })
                     .unwrap_or_default()
                 });
+                let _ = entry.tx.send(text.clone());
+            } else if let Some(text) = &question {
                 let _ = entry.tx.send(text.clone());
             }
         }

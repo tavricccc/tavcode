@@ -543,6 +543,7 @@ fn peer_signal(source: &str, link_id: u64, event: WsEvent) -> Option<UiSignal> {
             WsServerMessage::ThreadUpsert { ref thread, .. } if thread.environment_id != source => return None,
             WsServerMessage::ThreadUpsert { .. }
             | WsServerMessage::ThreadEvent { .. }
+            | WsServerMessage::FormRequested { .. }
             | WsServerMessage::ThreadDeleted { .. }
             | WsServerMessage::ThreadResync { .. } => UiSignal::WsEvent(WsEvent::Message(message)),
             _ => return None,
