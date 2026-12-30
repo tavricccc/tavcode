@@ -120,13 +120,31 @@ pub struct AppState {
     pub mcp: Arc<McpServer>,
     pub web_dist_dir: Option<PathBuf>,
     pub stopping: AtomicBool,
-    pub pending_writes: AtomicUsize,
+    pending_writes: Mutex<usize>,
     pub shutdown_notify: Notify,
     ws_clients: Mutex<HashMap<u64, WsClientEntry>>,
     next_ws_id: AtomicUsize,
 }
 
+// A disconnected client can drop its handler at any await point.
+struct PendingWrite<'a>(&'a Mutex<usize>);
+
+impl Drop for PendingWrite<'_> {
+    fn drop(&mut self) {
+        *self.0.lock() -= 1;
+    }
+}
+
 impl AppState {
+    fn begin_write(&self) -> Option<PendingWrite<'_>> {
+        let mut count = self.pending_writes.lock();
+        if self.stopping.load(Ordering::SeqCst) {
+            return None;
+        }
+        *count += 1;
+        Some(PendingWrite(&self.pending_writes))
+    }
+
     pub fn broadcast(&self, msg: &WsServerMessage) {
         if let WsServerMessage::ThreadDeleted { thread_id } = msg {
             self.notifications.removed(thread_id);
@@ -276,7 +294,7 @@ pub async fn start_daemon(options: DaemonServerOptions) -> Result<RunningDaemon,
         mcp,
         web_dist_dir: options.web_dist_dir.clone(),
         stopping: AtomicBool::new(false),
-        pending_writes: AtomicUsize::new(0),
+        pending_writes: Mutex::new(0),
         shutdown_notify: Notify::new(),
         ws_clients: Mutex::new(HashMap::new()),
         next_ws_id: AtomicUsize::new(1),
@@ -422,6 +440,7 @@ fn spawn_background_timers(state: Arc<AppState>) {
                 break;
             }
             st_15.tracker.scan().await;
+            let Some(_write) = st_15.begin_write() else { break };
             st_15.sessions.run_due_scheduled_tasks().await;
             st_15.sessions.run_due_auto_resumes().await;
         }
@@ -655,24 +674,13 @@ async fn auth_and_guard_middleware(
             .into_response();
     }
 
-    if state.stopping.load(Ordering::Relaxed) {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": "背景服務正在停止" })),
-        )
-            .into_response();
-    }
-
     let track_write = !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS)
         && path_lower != "/api/shutdown";
-    if track_write {
-        state.pending_writes.fetch_add(1, Ordering::Relaxed);
+    let write = track_write.then(|| state.begin_write()).flatten();
+    if (track_write && write.is_none()) || state.stopping.load(Ordering::SeqCst) {
+        return err_json(StatusCode::SERVICE_UNAVAILABLE, "背景服務正在停止");
     }
-    let resp = next.run(req).await;
-    if track_write {
-        state.pending_writes.fetch_sub(1, Ordering::Relaxed);
-    }
-    resp
+    next.run(req).await
 }
 
 fn err_json(status: StatusCode, msg: impl Into<String>) -> Response {
@@ -1992,6 +2000,8 @@ async fn handle_shutdown(
             "Shutdown is only allowed from localhost",
         );
     }
+    // No new work may start between the idle check and closing admission.
+    let pending = state.pending_writes.lock();
     if q.get("forUpdate").map(|s| s.as_str()) == Some("1") {
         let has_active = [
             ThreadStatus::Running,
@@ -2009,7 +2019,7 @@ async fn handle_shutdown(
                 })
                 .is_empty()
         });
-        if state.pending_writes.load(Ordering::Relaxed) > 0 || has_active {
+        if *pending > 0 || has_active {
             return err_json(StatusCode::CONFLICT, "工作進行中");
         }
     }
