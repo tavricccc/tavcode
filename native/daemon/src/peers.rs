@@ -2,6 +2,7 @@ use crate::db::{now_iso, DaemonStore, StoredPeer};
 use crate::protocol::{PairingBundle, APP_VERSION};
 use crate::tunnel::TunnelManager;
 use crate::types::EnvironmentPeer;
+use crate::web_notifications::WebPushPayload;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::{Duration, Utc};
@@ -125,13 +126,79 @@ impl PeerManager {
             .find(|p| p.peer.id == id_or_name || p.peer.name.to_ascii_lowercase() == lower)
     }
 
-    pub fn delete_peer(&self, id: &str) -> bool {
+    /// Pairing is mutual, so the other device forgets this one too, unless it was the one that asked.
+    pub fn delete_peer(&self, id: &str, tell_peer: bool) -> bool {
+        let peer = self.store.get_peer(id);
         let deleted = self.store.delete_peer(id);
         if deleted {
-            self.store.set_kv(&format!("access:{id}"), &"");
+            for key in ["access", "announced", "remoteName"] {
+                self.store.set_kv(&format!("{key}:{id}"), &"");
+            }
             self.notify();
+            if let Some((peer, token)) = peer.filter(|_| tell_peer).and_then(|p| Some((p.peer, p.token?))) {
+                let (http, local) = (self.http.clone(), self.store.get_environment_id());
+                tokio::spawn(async move {
+                    for url in reach_order(&peer) {
+                        let request = http.delete(format!("{url}/api/peers/{local}?notify=0")).bearer_auth(&token);
+                        if request.send().await.is_ok_and(|r| r.status().is_success()) {
+                            break;
+                        }
+                    }
+                });
+            }
         }
         deleted
+    }
+
+    /// Follows a rename on the other device, but keeps a name that was typed here.
+    fn follow_name(&self, peer: &mut EnvironmentPeer, name: &str) {
+        let key = format!("remoteName:{}", peer.id);
+        let known = self.store.get_kv::<String>(&key, String::new());
+        if name.is_empty() || known == name {
+            return;
+        }
+        if known == peer.name {
+            peer.name = name.to_string();
+        }
+        self.store.set_kv(&key, &name);
+    }
+
+    /// Checks one device, and tells it when this one has a new name or address.
+    pub async fn refresh_peer(&self, peer: &StoredPeer) {
+        let Some(current) = self.race_peer_health(peer).await else { return };
+        let (Some(url), Some(token)) = (current.active_url, peer.token.as_ref()) else { return };
+        let local = self.get_local_environment_fast();
+        let urls: Vec<String> = local.urls.into_iter().filter(|u| !u.contains("127.0.0.1")).collect();
+        // Without an address of its own there is nothing the other device could use.
+        if urls.is_empty() {
+            return;
+        }
+        let key = format!("announced:{}", peer.peer.id);
+        let state = format!("{}\n{}", local.name, urls.join("\n"));
+        if self.store.get_kv::<String>(&key, String::new()) == state {
+            return;
+        }
+        let request = self.http.post(format!("{url}/api/peers/confirm")).bearer_auth(token).json(&json!({
+            "id": local.id,
+            "name": local.name,
+            "urls": urls,
+            "token": self.issue_access(&peer.peer.id),
+        }));
+        if request.send().await.is_ok_and(|r| r.status().is_success()) {
+            self.store.set_kv(&key, &state);
+        }
+    }
+
+    /// Hands a notification to the paired devices, for the phones that are subscribed there.
+    pub fn relay_push(&self, payload: &WebPushPayload) {
+        for peer in self.store.list_peers() {
+            let (Some(url), Some(token)) = (peer.peer.active_url, peer.token) else { continue };
+            let request = self.http.post(format!("{url}/api/push/relay")).bearer_auth(token).json(payload);
+            tokio::spawn(async move {
+                // A device with an older version has no such address. That is fine.
+                let _ = request.send().await;
+            });
+        }
     }
 
     pub fn issue_access(&self, id: &str) -> String {
@@ -166,19 +233,34 @@ impl PeerManager {
             .cloned()
             .collect();
         let ts = now_iso();
+        let peer = match self.store.get_peer(id) {
+            // An update from a paired device. Keep the address in use, it may only be known here.
+            Some(StoredPeer { peer: mut known, .. }) => {
+                self.follow_name(&mut known, name);
+                known.urls = clean_urls;
+                if let Some(active) = known.active_url.clone().filter(|url| !known.urls.contains(url)) {
+                    known.urls.push(active);
+                }
+                known
+            }
+            None => {
+                self.store.set_kv(&format!("remoteName:{id}"), &name);
+                EnvironmentPeer {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                    is_local: false,
+                    urls: clean_urls,
+                    active_url: None,
+                    status: "offline".to_string(),
+                    version: None,
+                    last_seen_at: Some(ts.clone()),
+                    tunnel_hostname: None,
+                    tunnel_running: false,
+                }
+            }
+        };
         self.store.upsert_peer(&StoredPeer {
-            peer: EnvironmentPeer {
-                id: id.to_string(),
-                name: name.to_string(),
-                is_local: false,
-                urls: clean_urls,
-                active_url: None,
-                status: "offline".to_string(),
-                version: Some(DAEMON_VERSION.to_string()),
-                last_seen_at: Some(ts.clone()),
-                tunnel_hostname: None,
-                tunnel_running: false,
-            },
+            peer,
             token: Some(token.to_string()),
             created_at: ts.clone(),
             updated_at: ts,
@@ -247,11 +329,14 @@ impl PeerManager {
         let mut seen = HashSet::new();
         let clean_urls: Vec<String> = urls
             .into_iter()
-            .map(|u| u.trim().trim_end_matches('/').to_string())
+            .map(|u| {
+                let url = u.trim().trim_end_matches('/');
+                if url.is_empty() || url.contains("://") { url.to_string() } else { format!("https://{url}") }
+            })
             .filter(|u| is_valid_peer_url(u) && seen.insert(u.clone()))
             .collect();
         if clean_urls.is_empty() {
-            return Err("At least one valid HTTP/HTTPS URL is required to link a peer".to_string());
+            return Err("請輸入另一台電腦的主機網址".to_string());
         }
         let local = self.get_local_environment().await;
 
@@ -345,6 +430,7 @@ impl PeerManager {
             .and_then(|v| v.as_str())
             .unwrap_or(remote_token);
 
+        self.store.set_kv(&format!("remoteName:{env_id}"), &env_name);
         let ts = now_iso();
         let stored = self.store.upsert_peer(&StoredPeer {
             peer: EnvironmentPeer {
@@ -367,8 +453,8 @@ impl PeerManager {
         Ok(stored.peer)
     }
 
-    /// The address and version, when this device is the one that answers there.
-    async fn check_health(&self, url: &str, id: &str) -> Option<(String, Option<String>)> {
+    /// The address, version and name, when this device is the one that answers there.
+    async fn check_health(&self, url: &str, id: &str) -> Option<(String, Option<String>, String)> {
         let resp = self
             .http
             .get(format!("{url}/api/health"))
@@ -381,8 +467,8 @@ impl PeerManager {
         }
         let val = resp.json::<Value>().await.ok()?;
         (val.get("environmentId").and_then(|v| v.as_str()) == Some(id)).then(|| {
-            let version = val.get("version").and_then(|v| v.as_str()).map(String::from);
-            (url.to_string(), version)
+            let text = |key: &str| val.get(key).and_then(|v| v.as_str()).map(String::from);
+            (url.to_string(), text("version"), text("environmentName").unwrap_or_default())
         })
     }
 
@@ -417,7 +503,8 @@ impl PeerManager {
             return Some(current.peer);
         }
         let mut next = current.clone();
-        if let Some((url, ver)) = winner {
+        if let Some((url, ver, name)) = winner {
+            self.follow_name(&mut next.peer, &name);
             next.peer.active_url = Some(url);
             next.peer.status = "online".to_string();
             if ver.is_some() {
@@ -488,6 +575,13 @@ impl PeerManager {
         }
         Ok(rpc.get("result").cloned().unwrap_or(Value::Null))
     }
+}
+
+/// Every known address, the one in use first.
+fn reach_order(peer: &EnvironmentPeer) -> Vec<String> {
+    let mut urls: Vec<String> = peer.active_url.iter().cloned().collect();
+    urls.extend(peer.urls.iter().filter(|u| Some(*u) != peer.active_url.as_ref()).cloned());
+    urls
 }
 
 fn is_valid_peer_url(raw: &str) -> bool {

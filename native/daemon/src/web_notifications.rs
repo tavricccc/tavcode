@@ -309,6 +309,7 @@ pub struct WebNotifications {
     states: Mutex<HashMap<String, ThreadStatus>>,
     recent_sends: Mutex<HashMap<String, i64>>,
     http: reqwest::Client,
+    relay: Mutex<Option<Arc<dyn Fn(&WebPushPayload) + Send + Sync>>>,
     custom_sender: Option<CustomPushSender>,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     dedup_window_ms: i64,
@@ -343,6 +344,7 @@ impl WebNotifications {
             states: Mutex::new(initial),
             recent_sends: Mutex::new(HashMap::new()),
             http,
+            relay: Mutex::new(None),
             custom_sender,
             clock,
             dedup_window_ms,
@@ -465,11 +467,6 @@ impl WebNotifications {
         if !settings.notifications_enabled {
             return;
         }
-        let subs = self.subscriptions();
-        if subs.is_empty() {
-            return;
-        }
-
         let timestamp = (self.clock)();
         let dedup_key = match dedup_id {
             Some(id) if !id.is_empty() => format!("{thread_id}:{}:{id}", kind.as_str()),
@@ -489,7 +486,7 @@ impl WebNotifications {
         }
 
         let environment_id = self.store.get_environment_id();
-        let payload = serde_json::to_string(&WebPushPayload {
+        let payload = WebPushPayload {
             title: self.store.get_thread(thread_id).map(|t| t.title),
             thread_id: thread_id.to_string(),
             body: body.to_string(),
@@ -497,8 +494,41 @@ impl WebNotifications {
             kind,
             tag: format!("tavcode:{environment_id}:{thread_id}"),
             timestamp,
-        })
-        .unwrap_or_default();
+        };
+        if let Some(relay) = self.relay.lock().clone() {
+            relay(&payload);
+        }
+        self.deliver(&payload);
+    }
+
+    /// A browser can only subscribe to one device. The other paired devices hand their
+    /// notifications to that one with this callback.
+    pub fn set_relay(&self, relay: Arc<dyn Fn(&WebPushPayload) + Send + Sync>) {
+        *self.relay.lock() = Some(relay);
+    }
+
+    /// Notification of a paired device, for the browsers subscribed to this one.
+    pub fn deliver_relayed(&self, mut payload: WebPushPayload, device: &str) {
+        let settings = self.store.get_app_settings();
+        if !settings.notifications_enabled
+            || (settings.only_notify_when_needs_you && payload.kind == WebPushKind::Completed)
+        {
+            return;
+        }
+        payload.title = Some(match payload.title.filter(|t| !t.is_empty()) {
+            Some(title) => format!("{title} · {device}"),
+            None => device.to_string(),
+        });
+        self.deliver(&payload);
+    }
+
+    fn deliver(&self, payload: &WebPushPayload) {
+        let subs = self.subscriptions();
+        if subs.is_empty() {
+            return;
+        }
+        let settings = self.store.get_app_settings();
+        let payload = serde_json::to_string(payload).unwrap_or_default();
 
         let env_subj = std::env::var("TAVCODE_VAPID_SUBJECT").ok();
         let subject = resolve_vapid_subject(

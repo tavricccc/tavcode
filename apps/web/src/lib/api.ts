@@ -324,10 +324,7 @@ export const api = {
     }),
 
   // Peers & Tunnel
-  listPeers: async (baseUrl?: string): Promise<EnvironmentPeer[]> => {
-    const data = await requestJson<EnvironmentPeer[] | { peers: EnvironmentPeer[] }>("/api/peers", { baseUrl });
-    return Array.isArray(data) ? data : data.peers ?? [];
-  },
+  listPeers: () => requestJson<{ local: EnvironmentPeer; peers: EnvironmentPeer[] }>("/api/peers"),
   generatePairCode: () =>
     requestJson<PairingBundle>("/api/peers/pair-code", { method: "POST" }),
   redeemPairCode: async (pairingCode: string) => {
@@ -346,7 +343,7 @@ export const api = {
   deletePeer: (id: string) =>
     requestJson<{ ok: boolean }>(`/api/peers/${encodeURIComponent(id)}`, { method: "DELETE" }),
   restartTunnel: () =>
-    requestJson<{ ok: boolean; running?: boolean; hostname?: string }>("/api/tunnel/restart", {
+    requestJson<{ running?: boolean; hostname?: string; error?: string }>("/api/tunnel/restart", {
       method: "POST",
     }),
 

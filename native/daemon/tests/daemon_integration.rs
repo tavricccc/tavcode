@@ -498,6 +498,69 @@ async fn test_bidirectional_peer_pairing() {
 }
 
 #[tokio::test]
+async fn test_paired_devices_follow_changes_and_removal() {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let (dir_a, dir_b) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let daemon_a = start_daemon(isolated_options(&dir_a)).await.unwrap();
+    let daemon_b = start_daemon(isolated_options(&dir_b)).await.unwrap();
+    let (store_a, store_b) = (&daemon_a.state.store, &daemon_b.state.store);
+    let (env_a, env_b) = (store_a.get_environment_id(), store_b.get_environment_id());
+    let bundle = daemon_b.state.peers.create_pairing_bundle().await;
+    daemon_a.state.peers.link_remote_peer(vec![daemon_b.url.clone()], &bundle.pairing_code, None, None).await.unwrap();
+    // B only knows the public addresses of A. This test has none, so give it the local one.
+    let mut a_at_b = store_b.get_peer(&env_a).unwrap();
+    a_at_b.peer.urls = vec![daemon_a.url.clone()];
+    store_b.upsert_peer(&a_at_b);
+
+    // A new name and address reach the other device, which keeps the address that works.
+    store_b.update_app_settings(&json!({ "environmentName": "書房", "tunnelHostname": "b.example.com" }));
+    daemon_b.state.peers.refresh_peer(&store_b.get_peer(&env_a).unwrap()).await;
+    let b_at_a = store_a.get_peer(&env_b).unwrap().peer;
+    assert_eq!(b_at_a.name, "書房");
+    assert_eq!(b_at_a.urls, ["https://b.example.com".to_string(), daemon_b.url.clone()]);
+    assert_eq!((b_at_a.status.as_str(), b_at_a.active_url), ("online", Some(daemon_b.url.clone())));
+
+    // A name typed on this device stays.
+    let mut named = store_a.get_peer(&env_b).unwrap();
+    named.peer.name = "我的筆電".into();
+    store_a.upsert_peer(&named);
+    store_b.update_app_settings(&json!({ "environmentName": "客廳" }));
+    daemon_a.state.peers.refresh_peer(&store_a.get_peer(&env_b).unwrap()).await;
+    assert_eq!(store_a.get_peer(&env_b).unwrap().peer.name, "我的筆電");
+
+    // Only a paired device can hand over notifications.
+    let client = reqwest::Client::new();
+    let relay = |env: String| client.post(format!("{}/api/push/relay", daemon_a.url)).json(&json!({
+        "threadId": "thr_1", "body": "已完成", "environmentId": env, "kind": "completed", "tag": "t", "timestamp": 1
+    })).send();
+    assert_eq!(relay(env_b.clone()).await.unwrap().status().as_u16(), 200);
+    assert_eq!(relay("env_unknown".into()).await.unwrap().status().as_u16(), 403);
+
+    // Removing a device ends its live connection and the pairing on both sides.
+    let token = daemon_a.state.peers.issue_access(&env_b);
+    let mut request = format!("{}/ws?token={token}", daemon_a.url.replace("http", "ws")).into_client_request().unwrap();
+    request.headers_mut().insert("x-forwarded-for", "203.0.113.5".parse().unwrap());
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    assert!(socket.next().await.unwrap().unwrap().is_text());
+    let removed = client.delete(format!("{}/api/peers/{env_b}", daemon_a.url)).send().await.unwrap();
+    assert!(removed.status().is_success());
+    let closed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while let Some(Ok(message)) = socket.next().await {
+            if message.is_close() { break; }
+        }
+    });
+    closed.await.expect("the removed device kept its connection");
+    for _ in 0..50 {
+        if store_b.get_peer(&env_a).is_none() { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(store_b.get_peer(&env_a).is_none());
+
+    daemon_a.close().await;
+    daemon_b.close().await;
+}
+
+#[tokio::test]
 async fn test_files_security_paths_and_message_refs() {
     // Path parsing checks (Win/POSIX, spaces, Chinese, percent-encoding, extensionless, folders, reject URLs)
     assert!(parse_file_ref("https://example.com/foo.png", "").is_none());

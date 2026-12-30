@@ -21,6 +21,36 @@ struct TunnelInner {
     stopping: bool,
 }
 
+/// Windows keeps child processes running after their parent is killed. This job is closed
+/// by the system together with the daemon, and ends the tunnel with it. Otherwise the
+/// tunnel would stay open with nobody left to turn it off.
+#[cfg(windows)]
+fn end_with_daemon(child: &Child) {
+    use std::sync::LazyLock;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    // Kept as a number, since raw handles are not `Sync`. Never closed on purpose.
+    static JOB: LazyLock<usize> = LazyLock::new(|| unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            std::ptr::from_ref(&info).cast(),
+            std::mem::size_of_val(&info) as u32,
+        );
+        job as usize
+    });
+    if let Some(process) = child.raw_handle() {
+        if unsafe { AssignProcessToJobObject(*JOB as _, process as _) } == 0 {
+            eprintln!("[tunnel] could not tie cloudflared to the daemon: {}", std::io::Error::last_os_error());
+        }
+    }
+}
+
 pub struct TunnelManager {
     store: Arc<DaemonStore>,
     inner: Mutex<TunnelInner>,
@@ -88,18 +118,21 @@ impl TunnelManager {
             .unwrap_or_else(|| self.store.get_tunnel_token());
         if token.is_empty() {
             self.inner.lock().await.last_error =
-                Some("Cloudflare tunnel token is not configured".to_string());
+                Some("尚未設定 Tunnel Token".to_string());
             return self.get_status().await;
         }
 
         let Ok(bin) = which::which("cloudflared") else {
             self.inner.lock().await.last_error =
-                Some("cloudflared binary not found on PATH".to_string());
+                Some("這台電腦找不到 cloudflared，請先安裝".to_string());
             return self.get_status().await;
         };
 
         let mut cmd = Command::new(bin);
-        cmd.args(["tunnel", "run", "--token", &token])
+        // Other programs can read a command line, but not the environment of a process.
+        cmd.args(["tunnel", "run"])
+            .env("TUNNEL_TOKEN", &token)
+            .kill_on_drop(true)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -114,6 +147,8 @@ impl TunnelManager {
         inner.last_error = None;
         match cmd.spawn() {
             Ok(child) => {
+                #[cfg(windows)]
+                end_with_daemon(&child);
                 inner.child = Some(child);
                 self.running_flag.store(true, Ordering::Relaxed);
             }
@@ -126,8 +161,29 @@ impl TunnelManager {
         self.get_status().await
     }
 
+    /// Starts the tunnel again when it ended by itself.
+    pub async fn keep_running(&self) {
+        let ended = {
+            let mut inner = self.inner.lock().await;
+            !inner.stopping && inner.child.as_mut().is_some_and(|c| !matches!(c.try_wait(), Ok(None)))
+        };
+        if ended {
+            self.start_if_configured().await;
+        }
+    }
+
     pub async fn restart(&self) -> TunnelStatus {
-        self.start_if_configured().await
+        let status = self.start_if_configured().await;
+        if !status.running {
+            return status;
+        }
+        // A wrong token makes it quit right after a start that looked fine.
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        let mut status = self.get_status().await;
+        if !status.running {
+            status.error = Some("cloudflared 啟動後隨即結束，請確認 Token".to_string());
+        }
+        status
     }
 
     pub async fn stop(&self) {

@@ -1,6 +1,6 @@
 use crate::acp::sessions::{SessionCallbacks, SessionManager};
 use crate::auth::{
-    client_grant, is_authorized_request, is_direct_local_request, SESSION_COOKIE_NAME,
+    accepts_token, client_grant, extract_auth_token, is_authorized_request, is_direct_local_request, SESSION_COOKIE_NAME,
 };
 use crate::clipboard::{mime_type_for_path, read_local_clipboard_files};
 use crate::db::{now_iso, DaemonStore, ThreadListFilter, ThreadPatch};
@@ -29,7 +29,7 @@ use crate::tunnel::TunnelManager;
 use crate::types::*;
 use crate::usage::UsageProbeService;
 use crate::voice::transcribe_audio_with_gemini;
-use crate::web_notifications::{valid_subscription, PushSubscription, WebNotifications};
+use crate::web_notifications::{valid_subscription, PushSubscription, WebNotifications, WebPushPayload};
 use axum::body::Body;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as AxumPath, Query, Request, State};
@@ -100,6 +100,9 @@ struct WsClientEntry {
     tx: mpsc::UnboundedSender<String>,
     subscribed_threads: HashSet<String>,
     explicit_subscriptions: bool,
+    /// The key the client came in with. None on this computer itself.
+    token: Option<String>,
+    revoked: Arc<tokio::sync::Notify>,
 }
 
 pub struct AppState {
@@ -156,6 +159,17 @@ impl AppState {
         for entry in clients.values() {
             let _ = entry.tx.send(payload.clone());
         }
+    }
+
+    /// Ends the live connections of a device that was just removed.
+    fn drop_revoked_clients(&self) {
+        self.ws_clients.lock().retain(|_, client| {
+            let keep = client.token.as_deref().is_none_or(|t| accepts_token(&self.store, t));
+            if !keep {
+                client.revoked.notify_one();
+            }
+            keep
+        });
     }
 
     pub fn broadcast_thread_event(&self, event: &ThreadEvent) {
@@ -333,6 +347,8 @@ pub async fn start_daemon(options: DaemonServerOptions) -> Result<RunningDaemon,
         peers.set_on_peers_updated(Arc::new(move |list| {
             st.broadcast(&WsServerMessage::PeersUpdated { peers: list });
         }));
+        let relay = peers.clone();
+        state.notifications.set_relay(Arc::new(move |payload| relay.relay_push(payload)));
     }
     {
         let st1 = state.clone();
@@ -426,7 +442,11 @@ fn spawn_background_timers(state: Arc<AppState>) {
     tokio::spawn(async move {
         let _ = st_init.runtimes.check_all().await;
         let _ = st_init.usage.refresh_all().await;
-        let _ = st_init.tunnel.start_if_configured().await;
+    });
+    // Other devices reach this one only through the tunnel, so it waits for nothing.
+    let st_tunnel = state.clone();
+    tokio::spawn(async move {
+        let _ = st_tunnel.tunnel.start_if_configured().await;
     });
 
     // Scheduler + Auto-resume + Process scan every 15s
@@ -456,13 +476,14 @@ fn spawn_background_timers(state: Arc<AppState>) {
             if st_30.stopping.load(Ordering::Relaxed) {
                 break;
             }
+            st_30.tunnel.keep_running().await;
             let stored = st_30.store.list_peers();
             if stored.is_empty() {
                 continue;
             }
             // One unreachable device must not delay the status of the others.
             futures_util::future::join_all(
-                stored.iter().map(|p| st_30.peers.race_peer_health(p)),
+                stored.iter().map(|p| st_30.peers.refresh_peer(p)),
             )
             .await;
             st_30.broadcast(&WsServerMessage::PeersUpdated {
@@ -544,6 +565,7 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/ws", get(handle_ws))
         .route("/api/push/key", get(handle_push_key))
         .route("/api/push", post(handle_push_post))
+        .route("/api/push/relay", post(handle_push_relay))
         .route("/api/health", get(handle_health))
         .route("/api/bootstrap", get(handle_bootstrap))
         .route(
@@ -755,6 +777,17 @@ async fn handle_push_post(
         .iter()
         .any(|s| s.endpoint == ep);
     Json(json!({ "enabled": enabled })).into_response()
+}
+
+async fn handle_push_relay(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<WebPushPayload>,
+) -> Response {
+    let Some(peer) = state.store.get_peer(&payload.environment_id) else {
+        return err_json(StatusCode::FORBIDDEN, "尚未配對的裝置");
+    };
+    state.notifications.deliver_relayed(payload, &peer.peer.name);
+    Json(json!({ "ok": true })).into_response()
 }
 
 async fn handle_health(State(state): State<Arc<AppState>>) -> Response {
@@ -1887,8 +1920,10 @@ async fn handle_link_peer(
 async fn handle_delete_peer(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
+    Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    if state.peers.delete_peer(&id) {
+    if state.peers.delete_peer(&id, q.get("notify").map(String::as_str) != Some("0")) {
+        state.drop_revoked_clients();
         Json(json!({ "ok": true })).into_response()
     } else {
         err_json(StatusCode::NOT_FOUND, "Peer not found")
@@ -1980,6 +2015,9 @@ async fn handle_patch_settings(
     let updated = state.store.update_app_settings(&body);
     if body.get("agentIdleShutdownMinutes").is_some() {
         state.sessions.idle_changed.notify_one();
+    }
+    if body.get("tunnelEnabled").and_then(Value::as_bool) == Some(false) {
+        state.tunnel.stop().await;
     }
     state.broadcast(&WsServerMessage::SettingsUpdated {
         settings: updated.clone(),
@@ -2247,8 +2285,13 @@ async fn handle_ws(
     }
     let explicit_subs = q.get("subscriptions").map(|s| s.as_str()) == Some("explicit");
     let last_event_seq = q.get("lastEventSeq").and_then(|s| s.parse::<i64>().ok());
+    let token = if is_direct_local_request(&headers, remote_addr) || !state.store.get_app_settings().remote_auth_enabled {
+        None
+    } else {
+        extract_auth_token(&headers, &uri)
+    };
     ws.on_upgrade(move |socket| {
-        ws_connection_loop(socket, state, explicit_subs, last_event_seq)
+        ws_connection_loop(socket, state, explicit_subs, last_event_seq, token)
     })
 }
 
@@ -2257,7 +2300,9 @@ async fn ws_connection_loop(
     state: Arc<AppState>,
     explicit_subscriptions: bool,
     last_event_seq: Option<i64>,
+    token: Option<String>,
 ) {
+    let revoked = Arc::new(tokio::sync::Notify::new());
     let client_id = state.next_ws_id.fetch_add(1, Ordering::Relaxed) as u64;
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     {
@@ -2267,6 +2312,8 @@ async fn ws_connection_loop(
                 tx: tx.clone(),
                 subscribed_threads: HashSet::new(),
                 explicit_subscriptions,
+                token,
+                revoked: revoked.clone(),
             },
         );
     }
@@ -2299,7 +2346,14 @@ async fn ws_connection_loop(
         }
     });
 
-    while let Some(Ok(msg)) = ws_stream.next().await {
+    loop {
+        let msg = tokio::select! {
+            _ = revoked.notified() => break,
+            next = ws_stream.next() => match next {
+                Some(Ok(msg)) => msg,
+                _ => break,
+            },
+        };
         match msg {
             Message::Text(text) => {
                 let Ok(client_msg) = serde_json::from_str::<WsClientMessage>(&text) else {

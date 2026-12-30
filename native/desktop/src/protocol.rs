@@ -530,6 +530,8 @@ pub struct TunnelRestartResponse {
     pub running: Option<bool>,
     #[serde(default)]
     pub hostname: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

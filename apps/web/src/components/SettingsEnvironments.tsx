@@ -40,12 +40,26 @@ export const EnvironmentsSection = ({ navigation }: { navigation: SettingsNaviga
         ...(tunnelToken.trim() ? { tunnelToken: tunnelToken.trim() } : {}),
       });
       setSavedHostname(tunnelHostname);
-      await api.restartTunnel();
+      const status = await api.restartTunnel();
       setTunnelToken("");
       await appActions.refreshPeers();
-      appActions.toast("已重啟 Cloudflare Tunnel", "success");
+      if (status.running === false) throw new Error(status.error || "Tunnel 未啟動");
+      appActions.toast("已啟動 Cloudflare Tunnel", "success");
     } catch (err) {
       appActions.toast(err instanceof Error ? err.message : "啟動 Tunnel 失敗", "error");
+    } finally {
+      setTunnelBusy(false);
+    }
+  };
+
+  const handleStopTunnel = async () => {
+    if (!(await confirmAction("停用後，其他裝置會連不上這台電腦", "停用"))) return;
+    setTunnelBusy(true);
+    try {
+      await api.patchSettings({ tunnelEnabled: false });
+      await appActions.refreshPeers();
+    } catch (err) {
+      appActions.toast(err instanceof Error ? err.message : "停用 Tunnel 失敗", "error");
     } finally {
       setTunnelBusy(false);
     }
@@ -64,14 +78,10 @@ export const EnvironmentsSection = ({ navigation }: { navigation: SettingsNaviga
   };
 
   const handleLinkPeer = async () => {
-    if (!pairCode.trim()) {
-      appActions.toast("請輸入配對碼", "error");
-      return;
-    }
     setLinkBusy(true);
     try {
       await api.linkPeer({
-        url: pairUrl.trim() || undefined,
+        url: pairUrl.trim(),
         pairingCode: pairCode.trim(),
         name: pairName.trim() || undefined,
       });
@@ -168,7 +178,7 @@ export const EnvironmentsSection = ({ navigation }: { navigation: SettingsNaviga
           value={pairUrl}
           onChange={(e) => setPairUrl(e.target.value)}
           aria-label="主機網址"
-          placeholder="主機網址（選填）"
+          placeholder="主機網址"
           className="md-input"
         />
         <input
@@ -191,7 +201,7 @@ export const EnvironmentsSection = ({ navigation }: { navigation: SettingsNaviga
           <button
             type="button"
             data-slot="button"
-            disabled={linkBusy || !pairCode.trim()}
+            disabled={linkBusy || !pairCode.trim() || !pairUrl.trim()}
             onClick={() => void handleLinkPeer()}
             className="md-btn md-btn-filled"
           >
@@ -306,7 +316,18 @@ export const EnvironmentsSection = ({ navigation }: { navigation: SettingsNaviga
           </label>
         </div>
 
-        <div className="flex justify-end">
+        <div className="flex justify-end gap-2">
+          {localEnvironment?.tunnelRunning && (
+            <button
+              type="button"
+              data-slot="button"
+              disabled={tunnelBusy}
+              onClick={() => void handleStopTunnel()}
+              className="md-btn"
+            >
+              停用
+            </button>
+          )}
           <button
             type="button"
             data-slot="button"
