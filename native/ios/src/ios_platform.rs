@@ -139,6 +139,10 @@ impl Platform for IosPlatform {
         dir
     }
 
+    fn frame_drawn(&self) {
+        tavcode_ios_system::frame_rate::boost();
+    }
+
     fn open_url(&self, url: &str) -> Result<()> {
         tavcode_ios_system::url::open_web(url).map_err(|e| anyhow!("{e}"))
     }

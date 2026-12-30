@@ -4917,6 +4917,7 @@ impl TavcodeApp {
 
 impl Render for TavcodeApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::platform::platform().frame_drawn();
         if !self.dynamic_ui_confirmed {
             self.dynamic_ui_confirmed = true;
             let dynamic_ui = self.dynamic_ui.clone();

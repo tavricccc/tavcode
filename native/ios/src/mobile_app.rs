@@ -11,7 +11,7 @@ use tavcode_client_ui::{
     text_input::register_input_keybindings,
     ui::{TavcodeApp, register_app_keybindings},
 };
-use tavcode_ios_system::files;
+use tavcode_ios_system::{files, frame_rate};
 
 use crate::ios_platform::{IosPlatform, watch_notifications};
 
@@ -43,6 +43,9 @@ pub fn run() {
                 .add_fonts(tavcode_client_ui::theme::embedded_fonts())
             {
                 eprintln!("Failed to register client fonts: {error}");
+            }
+            if let Err(error) = frame_rate::install() {
+                eprintln!("the screen stays at 60 Hz: {error}");
             }
             watch_notifications(cx);
             register_input_keybindings(cx);

@@ -113,6 +113,10 @@ pub trait Platform: Send + Sync + 'static {
     /// Where drafts and preferences are kept. The interface creates it when needed.
     fn data_dir(&self) -> PathBuf;
 
+    /// Called for every frame the interface draws, so a screen with a variable refresh rate can
+    /// go faster while something moves.
+    fn frame_drawn(&self) {}
+
     // --- Opening things elsewhere ---
 
     /// Opens a link in the browser. Call [`open_web_url`] instead, which checks the address.

@@ -295,12 +295,29 @@ pub(super) fn render_list(
             .children(threads.iter().map(|thread| render_row(app, thread, t, cx)))
             .into_any_element()
     } else {
+        let row_height = app.dynamic_ui.snapshot().components.sidebar.get(app.size_class).row_height;
+        // `uniform_list` leaves out the rows that only show in its bottom padding, which here is
+        // the part behind the dock. They hang below the last row it asks for.
+        let behind = (f32::from(end) / row_height).ceil() as usize;
         uniform_list(
             "thread-list",
             threads.len(),
             cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                 let t = this.theme.clone();
-                range.map(|ix| render_row(this, &threads[ix], &t, cx)).collect()
+                let more = range.end..(range.end + behind).min(threads.len());
+                let mut rows: Vec<_> = range.map(|ix| render_row(this, &threads[ix], &t, cx)).collect();
+                // A single row is the list measuring its height.
+                if rows.len() > 1 && let Some(last) = rows.pop() {
+                    let more: Vec<_> = more.map(|ix| render_row(this, &threads[ix], &t, cx)).collect();
+                    rows.push(
+                        div()
+                            .relative()
+                            .child(last)
+                            .child(div().absolute().top(gpui::relative(1.0)).left_0().w_full().children(more))
+                            .into_any_element(),
+                    );
+                }
+                rows
             }),
         )
         .size_full()

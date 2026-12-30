@@ -26,6 +26,9 @@
 	<string>0</string>
 	<key>CFBundleVersion</key>
 	<string>0</string>
+	<!-- Lets an iPhone with a 120 Hz screen go above 60 Hz. -->
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UIDeviceFamily</key>

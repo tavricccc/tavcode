@@ -14,6 +14,7 @@
 pub mod audio;
 mod error;
 pub mod files;
+pub mod frame_rate;
 pub mod haptics;
 pub mod keyboard;
 pub mod keychain;
