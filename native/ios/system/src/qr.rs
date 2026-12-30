@@ -206,7 +206,7 @@ impl Scanner {
             );
             UIButton::systemButtonWithPrimaryAction(Some(&action), mtm)
         };
-        cancel.setTintColor(Some(&UIColor::whiteColor()));
+        unsafe { cancel.setTintColor(Some(&UIColor::whiteColor())) };
 
         let this = Self::alloc(mtm).set_ivars(ScannerState {
             reply,

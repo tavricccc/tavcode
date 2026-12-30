@@ -3,10 +3,11 @@
 use std::time::Duration;
 
 use futures_channel::mpsc::{UnboundedReceiver, unbounded};
+use objc2::msg_send;
 use objc2_core_foundation::CGRect;
 use objc2_foundation::{NSNotification, NSNumber, NSValue};
 use objc2_ui_kit::{
-    NSValueUIGeometryExtensions, UICoordinateSpace, UIKeyboardAnimationDurationUserInfoKey,
+    NSValueUIGeometryExtensions, UIKeyboardAnimationDurationUserInfoKey,
     UIKeyboardFrameEndUserInfoKey, UIKeyboardWillChangeFrameNotification,
     UIKeyboardWillHideNotification,
 };
@@ -80,7 +81,9 @@ fn duration(notification: &NSNotification) -> Duration {
 fn covered_height(frame: CGRect) -> Option<f32> {
     let window = key_window(main_thread().ok()?).ok()?;
     let bounds = window.bounds();
-    let frame = window.convertRect_fromCoordinateSpace(frame, &window.screen().coordinateSpace());
+    let screen = window.screen().coordinateSpace();
+    let frame: CGRect =
+        unsafe { msg_send![&*window, convertRect: frame, fromCoordinateSpace: &*screen] };
     let overlaps = frame.origin.x < bounds.size.width && frame.origin.x + frame.size.width > 0.;
     let docked = frame.origin.y + frame.size.height >= bounds.size.height - 1.;
     (overlaps && docked).then(|| (bounds.size.height - frame.origin.y).max(0.) as f32)

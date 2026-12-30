@@ -181,7 +181,7 @@ impl TextView {
         self.input
             .setFont(Some(&UIFont::systemFontOfSize(style.font_size.into())));
         self.input.setTextColor(Some(&color(style.text)));
-        self.input.setTintColor(Some(&color(style.accent)));
+        unsafe { self.input.setTintColor(Some(&color(style.accent))) };
     }
 
     pub fn set_autocorrect(&self, enabled: bool) {
