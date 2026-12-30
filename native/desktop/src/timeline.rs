@@ -626,7 +626,6 @@ pub fn build_timeline_blocks(events: &[ThreadEvent], running: bool) -> Vec<Timel
     let mut group_idx: Option<usize> = None;
     let mut has_turn = false;
     let mut first_batch = true;
-    let mut output_started = false;
     let mut active_turn_work_idx: Option<usize> = None;
 
     let pairs = subagent_pairs(events);
@@ -665,7 +664,6 @@ pub fn build_timeline_blocks(events: &[ThreadEvent], running: bool) -> Vec<Timel
             has_turn = true;
             group_idx = None;
             first_batch = true;
-            output_started = false;
             active_turn_work_idx = None;
             if kind == "user_message"
                 && event
@@ -693,18 +691,12 @@ pub fn build_timeline_blocks(events: &[ThreadEvent], running: bool) -> Vec<Timel
         if is_work || kind == "error" || status_stopped {
             report_idx = None;
         }
-        if is_work {
-            output_started = false;
-        }
         // A completed run has one standalone result, even with work expanded.
         if kind == "subagent_spawned" && pairs.contains_key(&index) {
             continue;
         }
 
         let is_text = matches!(kind, "assistant_delta" | "assistant_message");
-        if is_text {
-            output_started = true;
-        }
         if kind == "status_change" && !status_stopped {
             continue;
         }
@@ -785,9 +777,9 @@ pub fn build_timeline_blocks(events: &[ThreadEvent], running: bool) -> Vec<Timel
         }
     }
 
-    if running && !output_started {
-        if let Some(idx) = active_turn_work_idx {
-            if let Some(TimelineBlock::Work { active, .. }) = blocks.get_mut(idx) {
+    if let Some(first) = active_turn_work_idx.filter(|_| running) {
+        for block in &mut blocks[first..] {
+            if let TimelineBlock::Work { active, .. } = block {
                 *active = true;
             }
         }
@@ -1668,6 +1660,20 @@ mod tests {
                 .map(|m| m.into_iter().collect())
                 .unwrap_or_default(),
             created_at: "2026-12-29T13:55:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn tools_stay_open_through_progress_and_final_stream() {
+        let events = [
+            ev("a", "tool_call", json!({"status":"completed"})),
+            ev("b", "assistant_message", json!({})),
+            ev("c", "tool_call", json!({})),
+            ev("d", "assistant_delta", json!({})),
+        ];
+        for running in [true, false] {
+            let blocks = build_timeline_blocks(&events, running);
+            assert!(matches!(&blocks[0], TimelineBlock::Work { active, .. } if *active == running));
         }
     }
 

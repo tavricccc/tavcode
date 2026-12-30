@@ -5,6 +5,14 @@ import { timelineBlocks } from "./src/lib/timelineBlocks.ts";
 const event = (kind, createdAt, payload = {}) => ({ kind, createdAt, payload });
 const start = [event("user_message", "0"), event("tool_call", "1")];
 
+test("all tool batches in the current turn stay active until the reply finishes", () => {
+  const events = [...start, event("user_message", "2"), event("tool_call", "3", { status: "completed" }),
+    event("system_notice", "4"), event("tool_call", "5"), event("assistant_delta", "6")];
+  const active = running => timelineBlocks(events, running).filter(b => b.type === "work").map(b => b.active);
+  assert.deepEqual(active(true), [false, true, true]);
+  assert.deepEqual(active(false), [false, false, false]);
+});
+
 test("streaming pauses timing and further tools resume the same turn", () => {
   const progress = [...start, event("assistant_delta", "3")];
   assert.deepEqual(timelineBlocks(progress, true)[1].timing, { start: "0", end: "3", live: false });

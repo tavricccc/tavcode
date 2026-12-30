@@ -52,6 +52,7 @@ export function timelineBlocks(events: ThreadEvent[], running: boolean) {
   let report: MessageBlock | undefined;
   let turn: Turn | undefined;
   let firstBatch = true;
+  let turnStart = 0;
   let groupIndex = -1;
   let outputStarted = false;
   const pairs = subagentPairs(events);
@@ -70,6 +71,7 @@ export function timelineBlocks(events: ThreadEvent[], running: boolean) {
       turn = { start: createdAt, end: createdAt, live: false };
       groupIndex = -1;
       firstBatch = true;
+      turnStart = blocks.length;
       outputStarted = false;
       if (kind === "user_message" && payload.source === "subagent") {
         continue;
@@ -137,8 +139,8 @@ export function timelineBlocks(events: ThreadEvent[], running: boolean) {
   }
   if (!running && report) report.final = true;
   if (turn) turn.live = running && !outputStarted;
-  for (const block of blocks) {
-    if (block.type === "work" && block.timing) block.active = running && block.timing === turn;
+  for (const [index, block] of blocks.entries()) {
+    if (block.type === "work") block.active = running && index >= turnStart;
   }
   return blocks;
 }

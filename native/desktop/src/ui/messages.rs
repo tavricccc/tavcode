@@ -1787,11 +1787,21 @@ fn render_timeline_inner(
                 active,
                 timing,
             } => {
-                if *timing {
+                {
                     let prev_active = app.timeline_state.work_last_active.insert(id.clone(), *active);
                     if prev_active == Some(true) && !*active {
                         // Auto-collapse cleanly when work transitions from active ("處理中") to done ("已處理")
                         app.timeline_state.work_toggles.remove(id);
+                        for item in items {
+                            if let WorkItem::Batch(events) = item {
+                                if let Some(first) = events.first() {
+                                    app.timeline_state.expanded_batches.remove(&first.id);
+                                }
+                                for event in events {
+                                    app.timeline_state.expanded_steps.remove(&format!("step-{}", event.id));
+                                }
+                            }
+                        }
                     }
                 }
                 let el = render_work_block(
@@ -2217,8 +2227,8 @@ fn render_work_block(
                 WorkItem::Batch(evs) => Some(render_work_batch(
                     app,
                     evs,
+                    active,
                     idx * 100 + ii,
-                    live_id,
                     selection,
                     click_cb,
                     t,
@@ -2323,8 +2333,8 @@ fn render_work_block(
 fn render_work_batch(
     app: &TavcodeApp,
     events: &[ThreadEvent],
+    active: bool,
     uid: usize,
-    live_id: Option<&str>,
     selection: &Rc<RefCell<TextSelectionState>>,
     click_cb: &ClickCallback,
     t: &ThemeTokens,
@@ -2334,7 +2344,8 @@ fn render_work_batch(
         .first()
         .map(|e| e.id.clone())
         .unwrap_or_else(|| format!("batch-{uid}"));
-    let open = app.timeline_state.expanded_batches.contains(&batch_id);
+    let auto_open = active && events.iter().any(|ev| matches!(ev.kind.as_str(), "tool_call" | "tool_update"));
+    let open = auto_open ^ app.timeline_state.expanded_batches.contains(&batch_id);
     let summary = summarize_work_group(events);
     let first_non_think = events.iter().find(|e| e.kind != "thinking_delta");
     let icon_path = match first_non_think {
@@ -2402,7 +2413,7 @@ fn render_work_batch(
                         app,
                         ev,
                         uid * 50 + si,
-                        live_id == Some(ev.id.as_str()),
+                        active,
                         selection,
                         click_cb,
                         t,
@@ -2422,7 +2433,7 @@ fn render_work_step(
     app: &TavcodeApp,
     ev: &ThreadEvent,
     uid: usize,
-    _live: bool,
+    active: bool,
     selection: &Rc<RefCell<TextSelectionState>>,
     click_cb: &ClickCallback,
     t: &ThemeTokens,
@@ -2599,7 +2610,7 @@ fn render_work_step(
     }
 
     let step_id = format!("step-{}", ev.id);
-    let open = app.timeline_state.expanded_steps.contains(&step_id);
+    let open = active ^ app.timeline_state.expanded_steps.contains(&step_id);
     let meta = extract_tool_meta(&ev.payload, open);
 
     if !meta.paths.is_empty() {
@@ -2762,6 +2773,9 @@ fn render_work_step(
                     })
                     .child(
                         div()
+                            .id(SharedString::from(format!("tool-output-{}", ev.id)))
+                            .max_h(px(280.0))
+                            .overflow_y_scroll()
                             .px(px(10.0))
                             .py(px(6.0))
                             .font_family(FONT_MONO)

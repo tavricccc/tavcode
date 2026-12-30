@@ -654,8 +654,14 @@ function summarizeWorkGroup(events: ThreadEvent[]): string {
   return parts.join("、");
 }
 
-function WorkStepRow({ event: e, live }: { event: ThreadEvent; live?: boolean }) {
-  const [open, setOpen] = useState(false);
+function isTool(event: ThreadEvent) {
+  return event.kind === "tool_call" || event.kind === "tool_update";
+}
+
+function WorkStepRow({ event: e, live, active }: { event: ThreadEvent; live?: boolean; active: boolean }) {
+  const autoOpen = active && isTool(e);
+  const [open, setOpen] = useState(autoOpen);
+  useEffect(() => setOpen(autoOpen), [autoOpen]);
 
   if (e.kind === "form_request") return <div className="work-row"><Check className="work-icon" />已詢問問題</div>;
   if (e.kind === "plan") {
@@ -760,8 +766,10 @@ function WorkStepRow({ event: e, live }: { event: ThreadEvent; live?: boolean })
   );
 }
 
-function WorkBatch({ events, liveId }: { events: ThreadEvent[]; liveId?: string }) {
-  const [open, setOpen] = useState(false);
+function WorkBatch({ events, liveId, active }: { events: ThreadEvent[]; liveId?: string; active: boolean }) {
+  const autoOpen = active && events.some(isTool);
+  const [open, setOpen] = useState(autoOpen);
+  useEffect(() => setOpen(autoOpen), [autoOpen]);
   const summary = useMemo(() => summarizeWorkGroup(events), [events]);
   const tool = events.find((event) => event.kind !== "thinking_delta");
   const Icon = tool?.kind === "plan" ? ListChecks : tool ? (extractToolMeta(tool.payload).category === "command" ? Terminal : Hammer) : Brain;
@@ -774,7 +782,7 @@ function WorkBatch({ events, liveId }: { events: ThreadEvent[]; liveId?: string 
       </button>
       <Disclosure open={open}>
         <div className="work-steps">
-          {events.map((event) => <WorkStepRow key={event.id} event={event} live={event.id === liveId} />)}
+          {events.map((event) => <WorkStepRow key={event.id} event={event} active={active} live={event.id === liveId} />)}
         </div>
       </Disclosure>
     </div>
@@ -1439,7 +1447,7 @@ export function TimelineView({
               {renderMessage(block.event, block.final, false)}
             </React.Fragment>;
             const items = block.items.map((item) => item.type === "batch"
-              ? <WorkBatch key={item.events[0].id} events={item.events} liveId={liveId} />
+              ? <WorkBatch key={item.events[0].id} events={item.events} active={Boolean(block.active)} liveId={liveId} />
               : renderMessage(item.event, false, true));
             return block.timing
               ? <WorkGroup key={block.id} active={Boolean(block.active)}>{items}</WorkGroup>
