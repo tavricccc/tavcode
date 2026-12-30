@@ -319,6 +319,30 @@ fn image_positions_survive_unicode_and_typing() {
     assert_eq!(found, [("【附件 1】", 1), ("【附件 23】", 23)]);
 }
 
+#[gpui::test]
+fn double_tap_selects_a_word(cx: &mut gpui::TestAppContext) {
+    let (input, cx) = cx.add_window_view(|_, cx| {
+        let mut input = TextInput::new(cx, "", true);
+        input.set_text("hello world", cx);
+        input
+    });
+    cx.run_until_parked();
+    let mut tap = |id| {
+        for phase in [gpui::TouchPhase::Started, gpui::TouchPhase::Ended] {
+            cx.simulate_event(gpui::TouchEvent {
+                id: gpui::TouchId(id),
+                phase,
+                position: point(px(3.0), px(8.0)),
+                predicted_position: None,
+                force: None,
+            });
+        }
+        cx.read_entity(&input, |input, _| input.selected_range.clone())
+    };
+    assert_eq!(tap(1), 0..0);
+    assert_eq!(tap(2), 0..5);
+}
+
 #[test]
 fn ime_composition_guard_blocks_submit_during_and_right_after_commit() {
     assert!(should_block_submit_for_ime(true, None));
@@ -1301,13 +1325,10 @@ impl Render for TextInput {
         .on_mouse_move(cx.listener(Self::on_mouse_move))
         .on_scroll(cx.listener(Self::on_wheel))
         .id("text-entry")
-        .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
-            if !matches!(event, gpui::ClickEvent::Touch(_)) { return; }
-            window.focus(&this.focus_handle, cx);
-            if !this.is_composing() {
-                this.move_to(this.index_for_mouse(event.position()), cx);
-                window.notify_text_selection_changed(&this.focus_handle);
-            }
+        // GPUI turns taps into mouse clicks. The press has already moved the
+        // caret; the system keyboard has to hear about it and may be hidden.
+        .on_click(cx.listener(|this, _, window, _| {
+            window.notify_text_selection_changed(&this.focus_handle);
             window.request_virtual_keyboard();
         }))
         .child(InputTextElement { input: cx.entity() })
