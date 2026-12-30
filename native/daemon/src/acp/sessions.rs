@@ -181,6 +181,7 @@ pub struct SessionManager {
     mcp_tokens: Arc<Mutex<HashMap<String, String>>>,
     stopped_threads: Arc<Mutex<HashSet<String>>>,
     active_turns: Arc<Mutex<HashSet<String>>>,
+    pub(crate) idle_changed: tokio::sync::Notify,
     /// Threads resumed before their reset time because quota looked available.
     early_resumes: Mutex<HashSet<String>>,
 }
@@ -219,6 +220,7 @@ impl SessionManager {
             mcp_tokens: Arc::new(Mutex::new(HashMap::new())),
             stopped_threads: Arc::new(Mutex::new(HashSet::new())),
             active_turns: Arc::new(Mutex::new(HashSet::new())),
+            idle_changed: Default::default(),
             early_resumes: Mutex::new(HashSet::new()),
         }
     }
@@ -638,6 +640,7 @@ impl SessionManager {
             }
             input = next_input;
         }
+        self.idle_changed.notify_one();
     }
 
     fn prompt_blocks(&self, thread: &Thread, input: &SendMessageInput, intro: bool, caps: &PromptCapabilities) -> Vec<Value> {
@@ -2169,27 +2172,37 @@ impl SessionManager {
     }
 
     pub async fn close_idle_sessions_now(&self) -> u64 {
-        self.release_idle(std::time::Duration::ZERO).await
+        self.release_idle(std::time::Duration::ZERO).await.0
     }
 
-    pub async fn check_idle_sessions(&self) {
+    pub async fn check_idle_sessions(&self) -> Option<std::time::Instant> {
         let minutes = self.store.get_app_settings().agent_idle_shutdown_minutes;
-        if minutes > 0 {
-            self.release_idle(std::time::Duration::from_secs(minutes.saturating_mul(60))).await;
-        }
+        if minutes == 0 { return None; }
+        self.release_idle(std::time::Duration::from_secs(minutes.saturating_mul(60))).await.1
     }
 
-    async fn release_idle(&self, cutoff: std::time::Duration) -> u64 {
+    async fn release_idle(&self, cutoff: std::time::Duration) -> (u64, Option<std::time::Instant>) {
+        let mut next = None;
         let expired: Vec<_> = {
             let mut sessions = self.sessions.lock().await;
             // busy is false during session configuration and between queued turns.
             let active = self.active_turns.lock();
             let secrets = self.pending_secrets.lock();
-            let ids: Vec<_> = sessions.iter().filter(|(id, s)| {
-                !s.busy && !active.contains(*id) && !secrets.contains_key(*id)
-                    && s.pending_approvals.is_empty() && s.pending_forms.is_empty()
-                    && s.last_activity.elapsed() >= cutoff
-            }).map(|(id, _)| id.clone()).collect();
+            let now = std::time::Instant::now();
+            let mut ids = Vec::new();
+            for (id, s) in sessions.iter() {
+                if s.busy || active.contains(id) || secrets.contains_key(id)
+                    || !s.pending_approvals.is_empty() || !s.pending_forms.is_empty()
+                {
+                    continue;
+                }
+                let Some(deadline) = s.last_activity.checked_add(cutoff) else { continue };
+                if deadline <= now {
+                    ids.push(id.clone());
+                } else if next.is_none_or(|t| deadline < t) {
+                    next = Some(deadline);
+                }
+            }
             let mut tokens = self.mcp_tokens.lock();
             ids.into_iter().filter_map(|id| {
                 tokens.retain(|_, owner| owner != &id);
@@ -2203,7 +2216,7 @@ impl SessionManager {
             }
             session.client.dispose().await;
         }
-        count
+        (count, next)
     }
 
     pub async fn shutdown_all(&self) {

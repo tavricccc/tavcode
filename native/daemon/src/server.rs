@@ -469,18 +469,22 @@ fn spawn_background_timers(state: Arc<AppState>) {
         }
     });
 
-    // Idle sessions & auto-compact check every 60s
+    // Keep one timer for the earliest idle session. The minute tick also
+    // rechecks sessions that were previously waiting for a form or secret.
     let st_60 = state.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
         tick.tick().await;
-        loop {
-            tick.tick().await;
-            if st_60.stopping.load(Ordering::Relaxed) {
-                break;
+        while !st_60.stopping.load(Ordering::Relaxed) {
+            let deadline = st_60.sessions.check_idle_sessions().await;
+            tokio::select! {
+                _ = st_60.sessions.idle_changed.notified() => {},
+                _ = async {
+                    if let Some(at) = deadline { tokio::time::sleep_until(at.into()).await; }
+                }, if deadline.is_some() => {},
+                _ = tick.tick() => { st_60.sessions.check_auto_compact().await; },
+                _ = st_60.shutdown_notify.notified() => break,
             }
-            st_60.sessions.check_auto_compact().await;
-            st_60.sessions.check_idle_sessions().await;
         }
     });
 
@@ -1971,6 +1975,9 @@ async fn handle_patch_settings(
         }
     }
     let updated = state.store.update_app_settings(&body);
+    if body.get("agentIdleShutdownMinutes").is_some() {
+        state.sessions.idle_changed.notify_one();
+    }
     state.broadcast(&WsServerMessage::SettingsUpdated {
         settings: updated.clone(),
     });
