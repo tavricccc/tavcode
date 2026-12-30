@@ -9,7 +9,7 @@ import { formatInlineFileToken } from "./src/lib/composerDom.ts";
 import { responseBlob } from "./src/lib/responseBlob.ts";
 import { createStreamParser, renderMarkdown, renderTextWithThreadRefs } from "./src/lib/markdown.ts";
 import { stabilizeMarkdown } from "./src/lib/streamMarkdown.ts";
-import { getPreviewCapabilities, unsupportedPreviewHint } from "./src/lib/previewPolicy.ts";
+import { getPreviewCapabilities, isUnpreviewableName, unsupportedPreviewHint } from "./src/lib/previewPolicy.ts";
 
 test("preview limits apply to actual bytes even without a reliable length header", async () => {
   for (const headers of [{}, {"Content-Length":"1"}, {"Content-Length":"100"}]) {
@@ -256,4 +256,9 @@ test("file links carry the Lucide icon of their type", () => {
   const html = renderMarkdown("[a](C:/x/a.PNG) [b](C:/x/main.rs) [c](C:/x/dir/) [d](C:/x/Makefile)", true);
   const icons = [...html.matchAll(/class="file-icon" data-icon="([^"]+)"/g)].map(match => match[1]);
   assert.deepEqual(icons, ["file-image", "file-code-2", "folder", "file"]);
+});
+
+test("programs and archives are never previewed", () => {
+  for (const name of ["Setup.EXE", "backup.7z", "old.doc"]) assert.equal(isUnpreviewableName(name), true);
+  for (const name of ["report.pdf", "exe", "Makefile", "run.ps1", "files.zip"]) assert.equal(isUnpreviewableName(name), false);
 });

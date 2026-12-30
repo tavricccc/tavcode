@@ -1045,7 +1045,7 @@ pub(crate) fn render_quick_look_in_drawer(
                 .p(px(14.0))
                 .text_color(t.text_muted)
                 .child(SharedString::from(reason))
-                .when(authorized && (caps.can_open_in_os || caps.can_download), |el| {
+                .when(authorized && (caps.can_reveal_in_explorer || caps.can_download), |el| {
                     el.child(
                         div()
                             .id("ql-open-elsewhere")
@@ -1060,14 +1060,14 @@ pub(crate) fn render_quick_look_in_drawer(
                             .cursor_pointer()
                             .hover(|s| s.opacity(0.9))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if caps.can_open_in_os {
-                                    this.quick_look_local_open();
+                                if caps.can_reveal_in_explorer {
+                                    this.quick_look_local_reveal();
                                 } else {
                                     this.quick_look_remote_download();
                                 }
                                 cx.notify();
                             }))
-                            .child(if caps.can_open_in_os { "以系統程式開啟" } else { "下載" }),
+                            .child(if caps.can_reveal_in_explorer { "在檔案總管中顯示" } else { "下載" }),
                     )
                 })
                 .into_any_element(),

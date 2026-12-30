@@ -110,6 +110,44 @@ impl PreviewCapabilities {
     }
 }
 
+/// What a click on a file or folder of the conversation does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClickAction {
+    Preview,
+    OpenFolder,
+    Reveal,
+    Download,
+    /// A folder of another device has nothing to open here.
+    Nothing,
+}
+
+impl ClickAction {
+    pub fn for_entry(is_folder: bool, previewable: bool, is_local_device: bool) -> Self {
+        match (is_folder, is_local_device) {
+            (true, true) => Self::OpenFolder,
+            (true, false) => Self::Nothing,
+            (false, _) if previewable => Self::Preview,
+            (false, true) => Self::Reveal,
+            (false, false) => Self::Download,
+        }
+    }
+}
+
+/// Programs, archives and other binary formats no preview can show.
+/// Keep in step with `UNPREVIEWABLE` in `apps/web/src/lib/previewPolicy.ts`.
+const UNPREVIEWABLE_EXTS: &[&str] = &[
+    "exe", "msi", "msix", "appx", "com", "scr", "dll", "sys", "lnk", "app", "pkg", "dmg", "deb", "rpm",
+    "appimage", "apk", "ipa", "so", "dylib", "lib", "a", "o", "obj", "pdb", "class", "jar", "wasm", "pyc",
+    "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "zst", "cab", "iso", "img", "bin", "dat",
+    "doc", "xls", "ppt", "db", "sqlite", "sqlite3", "ttf", "otf", "woff", "woff2",
+    "psd", "ai", "blend", "wmv", "flv",
+];
+
+pub fn is_unpreviewable_name(name: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(_, ext)| UNPREVIEWABLE_EXTS.contains(&ext.to_ascii_lowercase().as_str()))
+}
+
 const KNOWN_EXTENSIONLESS_FILES: &[&str] = &[
     "makefile",
     "dockerfile",
@@ -553,6 +591,19 @@ mod tests {
         assert!(resolve_within_workspace("C:/repo", "../secret.txt").is_none());
         assert!(resolve_within_workspace("C:/repo", "src/../../etc/passwd").is_none());
         assert!(resolve_within_workspace("C:/repo", "src/main.rs").is_some());
+    }
+
+    #[test]
+    fn click_action_never_previews_folders_or_binaries() {
+        assert_eq!(ClickAction::for_entry(true, false, true), ClickAction::OpenFolder);
+        assert_eq!(ClickAction::for_entry(true, false, false), ClickAction::Nothing);
+        assert_eq!(ClickAction::for_entry(false, true, true), ClickAction::Preview);
+        assert_eq!(ClickAction::for_entry(false, true, false), ClickAction::Preview);
+        assert_eq!(ClickAction::for_entry(false, false, true), ClickAction::Reveal);
+        assert_eq!(ClickAction::for_entry(false, false, false), ClickAction::Download);
+        assert!(is_unpreviewable_name("Setup.EXE"));
+        assert!(!is_unpreviewable_name("report.pdf"));
+        assert!(!is_unpreviewable_name("Makefile"));
     }
 
     #[test]

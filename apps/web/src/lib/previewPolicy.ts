@@ -62,6 +62,22 @@ export function getPreviewCapabilities(input: PreviewCapabilitiesInput): Preview
   };
 }
 
+/**
+ * Programs, archives and other binary formats no preview can show.
+ * Keep in step with `UNPREVIEWABLE_EXTS` in `native/desktop/src/file_ref.rs`.
+ * The browser also cannot play mkv and avi, which the native app can.
+ */
+const UNPREVIEWABLE = new Set((
+  "exe msi msix appx com scr dll sys lnk app pkg dmg deb rpm " +
+  "appimage apk ipa so dylib lib a o obj pdb class jar wasm pyc " +
+  "7z rar tar gz tgz bz2 xz zst cab iso img bin dat " +
+  "doc xls ppt db sqlite sqlite3 ttf otf woff woff2 " +
+  "psd ai blend wmv flv mkv avi"
+).split(" "));
+
+export const isUnpreviewableName = (name: string) =>
+  name.includes(".") && UNPREVIEWABLE.has(name.slice(name.lastIndexOf(".") + 1).toLowerCase());
+
 export function unsupportedPreviewHint(caps: PreviewCapabilities): string {
   if (caps.canOpenInOs || caps.canRevealInExplorer) {
     return "請改用上方「開啟」或「在檔案總管中顯示」";

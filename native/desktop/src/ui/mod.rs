@@ -19,7 +19,9 @@ pub mod tokens;
 
 use crate::api::ApiClient;
 use crate::daemon::{DaemonConfig, ensure_daemon_started, stop_local_daemon, write_pid_file};
-use crate::file_ref::{ParsedFileRef, PreviewCapabilities, RefKind, resolve_within_workspace};
+use crate::file_ref::{
+    ClickAction, ParsedFileRef, PreviewCapabilities, RefKind, is_unpreviewable_name, resolve_within_workspace,
+};
 use crate::protocol::*;
 use crate::system::{
     DraftAttachments, TrayAction, TrayController, UiState, WindowState, desktop_data_dir, get_auto_start, hide_window,
@@ -192,6 +194,14 @@ impl ToastMessage {
     }
 }
 
+/// What the owning device says about a clicked path.
+#[derive(Debug, Clone)]
+pub struct ClickedEntry {
+    path: String,
+    is_folder: bool,
+    previewable: bool,
+}
+
 pub enum UiSignal {
     Tray(TrayAction),
     DaemonStopped(Result<(), String>),
@@ -232,6 +242,13 @@ pub enum UiSignal {
     GalleryImageLoaded {
         key: String,
         state: messages::CachedGalleryImage,
+    },
+    EntryClicked {
+        request_id: u64,
+        thread_id: String,
+        event_id: Option<String>,
+        file_ref: ParsedFileRef,
+        entry: Result<ClickedEntry, String>,
     },
     QuickLookLoaded {
         request_id: u64,
@@ -1741,6 +1758,12 @@ impl TavcodeApp {
             }
             UiSignal::GalleryImageLoaded { key, state } => {
                 self.timeline_state.gallery_images.insert(key, state);
+            }
+            UiSignal::EntryClicked { request_id, thread_id, event_id, file_ref, entry } => {
+                // A later click or preview replaces this one.
+                if self.next_quick_look_req_id == request_id.wrapping_add(1) {
+                    self.open_clicked_entry(thread_id, event_id, file_ref, entry, cx);
+                }
             }
             UiSignal::QuickLookLoaded {
                 request_id,
@@ -3557,9 +3580,8 @@ impl TavcodeApp {
         });
     }
 
-    /// Open the in-place Quick Look preview inside `SurfaceDrawer` for any agent-mentioned folder,
-    /// file, or image. Never opens a blank `file://` page, never auto-executes, and always routes
-    /// through the thread's owning device API!
+    /// Handles a click on a file or folder of the conversation. The path text alone cannot tell a
+    /// folder from a file, so the owning device is asked before anything opens.
     pub fn open_quick_look(
         &mut self,
         file_ref: ParsedFileRef,
@@ -3569,10 +3591,88 @@ impl TavcodeApp {
         let Some(thread) = self.active_thread().cloned() else {
             return;
         };
-        if !self.modal_state.file_preview && file_ref.kind == RefKind::File {
-            self.open_without_preview(&thread, file_ref, event_id);
+        if file_ref.kind == RefKind::Image {
+            self.show_quick_look(thread.id, file_ref, event_id, cx);
             return;
         }
+        let is_local = self.is_local_env(&thread.environment_id);
+        let base = self.base_url_for_env(&thread.environment_id);
+        let request_id = self.next_quick_look_req_id;
+        self.next_quick_look_req_id = request_id.wrapping_add(1);
+        let (api, ui_tx) = (self.api.clone(), self.ui_tx.clone());
+        self.rt.spawn(async move {
+            let entry = match base {
+                Ok(base) => api
+                    .inspect_entry(&thread.id, event_id.as_deref(), &file_ref.path, None, base.as_deref())
+                    .await
+                    .map_err(|e| format!("無法開啟：{e}")),
+                Err(err) => Err(err),
+            };
+            let entry = entry.map(|entry| ClickedEntry {
+                is_folder: entry.kind == "directory",
+                previewable: entry.is_image.unwrap_or(false)
+                    || !(is_unpreviewable_name(&entry.name)
+                        || (is_local && is_unknown_binary(&entry.path))),
+                path: entry.path,
+            });
+            let _ = ui_tx.send(UiSignal::EntryClicked {
+                request_id,
+                thread_id: thread.id,
+                event_id,
+                file_ref,
+                entry,
+            });
+        });
+    }
+
+    fn is_local_env(&self, env_id: &str) -> bool {
+        self.local_environment.as_ref().is_some_and(|e| !e.id.is_empty() && e.id == env_id)
+    }
+
+    fn open_clicked_entry(
+        &mut self,
+        thread_id: String,
+        event_id: Option<String>,
+        file_ref: ParsedFileRef,
+        entry: Result<ClickedEntry, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(env_id) = self.active_thread().filter(|t| t.id == thread_id).map(|t| t.environment_id.clone())
+        else {
+            return;
+        };
+        let is_local = self.is_local_env(&env_id);
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(_) if !is_local && file_ref.kind == RefKind::Folder => return,
+            Err(err) => return self.toast(err, true),
+        };
+        let previewable = entry.previewable && self.modal_state.file_preview;
+        let opened = match ClickAction::for_entry(entry.is_folder, previewable, is_local) {
+            ClickAction::Preview => {
+                self.show_quick_look(thread_id, file_ref, event_id, cx);
+                Ok(())
+            }
+            ClickAction::OpenFolder => open_local_folder_in_explorer(&entry.path).map_err(|e| e.to_string()),
+            ClickAction::Reveal => reveal_local_file_in_explorer(&entry.path).map_err(|e| e.to_string()),
+            ClickAction::Download => self
+                .base_url_for_env(&env_id)
+                .map(|base| self.download_file(thread_id, event_id, file_ref.path, None, file_ref.name, base)),
+            ClickAction::Nothing => Ok(()),
+        };
+        if let Err(err) = opened {
+            self.toast(err, true);
+        }
+    }
+
+    /// Opens the preview tab of the drawer.
+    fn show_quick_look(
+        &mut self,
+        thread_id: String,
+        file_ref: ParsedFileRef,
+        event_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.drawer_open = true;
         self.drawer_state.reset_quick_look_view(true);
         self.drawer_state.ql_source_mode = file_ref.line.is_some();
@@ -3580,7 +3680,7 @@ impl TavcodeApp {
             id: "preview".to_string(),
             kind: drawer::DrawerTabKind::Preview {
                 gallery: vec![drawer::PreviewTarget {
-                    thread_id: thread.id.clone(),
+                    thread_id: thread_id.clone(),
                     event_id: event_id.clone(),
                     path: file_ref.path.clone(),
                     name: file_ref.name.clone(),
@@ -3592,27 +3692,7 @@ impl TavcodeApp {
             },
             title: file_ref.name.clone(),
         });
-        self.open_quick_look_in_drawer_for_thread(Some(thread.id), file_ref, event_id, cx);
-    }
-
-    /// Shows a file of this computer in the file explorer and downloads one of another device.
-    fn open_without_preview(&mut self, thread: &Thread, file: ParsedFileRef, event_id: Option<String>) {
-        let local = self.local_environment.as_ref().is_some_and(|e| !e.id.is_empty() && e.id == thread.environment_id);
-        if !local {
-            match self.base_url_for_env(&thread.environment_id) {
-                Ok(base) => self.download_file(thread.id.clone(), event_id, file.path, None, file.name, base),
-                Err(err) => self.toast(err, true),
-            }
-            return;
-        }
-        let cwd = thread.worktree_path.as_deref().unwrap_or(&thread.cwd);
-        let shown = match resolve_within_workspace(cwd, &file.path) {
-            Some(path) => reveal_local_file_in_explorer(&path.to_string_lossy()).map_err(|e| e.to_string()),
-            None => Err("路徑超出安全範圍".to_string()),
-        };
-        if let Err(error) = shown {
-            self.toast(error, true);
-        }
+        self.open_quick_look_in_drawer_for_thread(Some(thread_id), file_ref, event_id, cx);
     }
 
     pub(crate) fn open_quick_look_data_url(
@@ -4569,6 +4649,17 @@ impl TavcodeApp {
                 .into_any_element(),
         )
     }
+}
+
+/// Whether a file of this computer is binary and of no type the preview reads.
+fn is_unknown_binary(path: &str) -> bool {
+    use std::io::Read;
+    let ext = path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    if is_rich_file(&ext) || crate::audio::video_mime_for(&ext).is_some() {
+        return false;
+    }
+    let mut head = Vec::new();
+    std::fs::File::open(path).is_ok_and(|file| file.take(4096).read_to_end(&mut head).is_ok()) && head.contains(&0)
 }
 
 fn is_rich_file(ext: &str) -> bool {

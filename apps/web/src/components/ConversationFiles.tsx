@@ -5,7 +5,7 @@ import type { FileRefKind, ThreadEntryResponse } from "@tavcode/shared";
 import { appActions, useAppStore } from "../store/useAppStore";
 import { inspectEntry, readFile } from "../lib/readFile";
 import { fileName, previewEnabled, type ConversationFile } from "../lib/conversationFiles";
-import { getPreviewCapabilities, type PreviewCapabilities } from "../lib/previewPolicy";
+import { getPreviewCapabilities, isUnpreviewableName, type PreviewCapabilities } from "../lib/previewPolicy";
 import { copyText, isImagePath } from "../lib/format";
 import { parseFileRef } from "@tavcode/shared";
 import type { OpenGallery } from "./useImagePreview";
@@ -215,11 +215,13 @@ export function useFileMenu(threadId: string, _zoom: OpenGallery, tree = false) 
   const [at, setAt] = useState<{ file: ConversationFile; x: number; y: number }>();
   const press = useRef<{ timer: number; x: number; y: number } | null>(null);
   const suppress = useRef(0);
+  const lastOpen = useRef(0);
   const cancel = () => {
     if (press.current) clearTimeout(press.current.timer);
     press.current = null;
   };
   useEffect(() => {
+    lastOpen.current++;
     setAt(undefined);
     return cancel;
   }, [threadId]);
@@ -241,18 +243,35 @@ export function useFileMenu(threadId: string, _zoom: OpenGallery, tree = false) 
     file.kind === "folder" || (!file.src && !file.line && parseFileRef(file.path)?.kind === "folder");
 
   const open = async (file: ConversationFile) => {
+    const request = ++lastOpen.current;
     if (isImage(file)) {
       const group = galleryGroups.get(file) ?? [file];
       const idx = group.indexOf(file);
       appActions.openPreview(file, group, idx >= 0 ? idx : 0);
-    } else if (previewEnabled() || isFolderHint(file)) {
-      appActions.openPreview(file);
-    } else {
-      const dev = resolveFileDevice(file, false);
-      if (dev.revealInExplorer) dev.revealInExplorer();
-      else if (dev.caps.canDownload) await download(file);
-      else appActions.openPreview(file);
+      return;
     }
+    // The path text alone cannot tell a folder from a file, so ask the owning device first.
+    let entry: ThreadEntryResponse;
+    try {
+      entry = await inspectEntry(file, resolveFileDevice(file, false).base || undefined);
+    } catch (err) {
+      if (request !== lastOpen.current) return;
+      if (isFolderHint(file) && !resolveFileDevice(file, true).openFolderInExplorer) return;
+      throw err;
+    }
+    if (request !== lastOpen.current) return;
+    if (entry.kind === "directory") {
+      // Only the desktop app can open a folder, and only one of its own computer.
+      resolveFileDevice(file, true).openFolderInExplorer?.(entry.path);
+      return;
+    }
+    if (entry.isImage || (previewEnabled() && !isUnpreviewableName(entry.name))) {
+      appActions.openPreview(file);
+      return;
+    }
+    const dev = resolveFileDevice(file, false);
+    if (dev.revealInExplorer) dev.revealInExplorer(entry.path);
+    else await download(file, undefined, false);
   };
 
   const handlers: React.HTMLAttributes<HTMLDivElement> = {
@@ -299,7 +318,7 @@ export function useFileMenu(threadId: string, _zoom: OpenGallery, tree = false) 
         ) : folderHint ? (
           <button role="menuitem" onClick={() => appActions.openPreview(file)}><PanelRight />預覽資料夾</button>
         ) : (
-          previewEnabled() && <button role="menuitem" onClick={() => appActions.openPreview(file)}><PanelRight />預覽檔案</button>
+          previewEnabled() && !isUnpreviewableName(fileName(file)) && <button role="menuitem" onClick={() => appActions.openPreview(file)}><PanelRight />預覽檔案</button>
         )}
         {dev.openInOs && (
           <button role="menuitem" onClick={() => dev.openInOs?.()}><ExternalLink />開啟</button>
