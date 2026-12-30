@@ -8,6 +8,7 @@ pub mod messages;
 pub mod modals;
 pub mod panes;
 pub mod parts;
+pub mod peers;
 pub mod html_card;
 pub mod quick_look;
 pub mod sidebar;
@@ -292,9 +293,27 @@ pub enum UiSignal {
         sync_gen: u64,
         peer_id: String,
         active_url: String,
-        threads: Vec<Thread>,
-        usage: Vec<ProviderUsageSnapshot>,
-        processes: Vec<TrackedProcess>,
+        snapshot: Box<BootstrapSnapshot>,
+        before: peers::ThreadVersions,
+    },
+    PeerSyncDone {
+        sync_gen: u64,
+        origins: HashSet<String>,
+    },
+    PeerConnection {
+        peer_id: String,
+        link_id: u64,
+        connected: bool,
+    },
+    PeerInstances(String, Vec<ProviderInstance>),
+    PeerAutoResume(String, bool),
+    PrimaryRefreshed {
+        snapshot: Box<BootstrapSnapshot>,
+        before: peers::ThreadVersions,
+    },
+    FolderBrowsed {
+        seq: u64,
+        result: Result<DirListing, String>,
     },
     PeerOffline {
         sync_gen: u64,
@@ -321,7 +340,15 @@ pub struct TavcodeApp {
     pub daemon_cfg: DaemonConfig,
     pub api: ApiClient,
     pub ws_tx: Option<mpsc::UnboundedSender<WsCommand>>,
-    pub peer_ws_txs: HashMap<String, mpsc::UnboundedSender<WsCommand>>,
+    pub peer_links: HashMap<String, peers::PeerLink>,
+    pub peers_to_refresh: HashSet<String>,
+    pub next_link_id: u64,
+    pub peer_instances: HashMap<String, Vec<ProviderInstance>>,
+    pub peer_auto_resume: HashMap<String, bool>,
+    pub folder_browse: Option<peers::FolderBrowse>,
+    pub folder_browse_seq: u64,
+    /// The direct connection dropped, so updates may have been missed.
+    pub primary_was_lost: bool,
     pub ui_tx: mpsc::UnboundedSender<UiSignal>,
     pub tray: Option<TrayController>,
     pub window: gpui::AnyWindowHandle,
@@ -739,7 +766,14 @@ impl TavcodeApp {
             daemon_cfg,
             api,
             ws_tx: Some(ws_tx),
-            peer_ws_txs: HashMap::new(),
+            peer_links: HashMap::new(),
+            peers_to_refresh: HashSet::new(),
+            next_link_id: 0,
+            peer_instances: HashMap::new(),
+            peer_auto_resume: HashMap::new(),
+            folder_browse: None,
+            folder_browse_seq: 0,
+            primary_was_lost: false,
             ui_tx,
             tray,
             window: window.window_handle(),
@@ -1014,15 +1048,23 @@ impl TavcodeApp {
         }
     }
 
-    pub fn refresh_models(&mut self, instance: String, cx: &mut Context<Self>) {
+    pub fn refresh_models(&mut self, instance: String, env_id: Option<&str>, cx: &mut Context<Self>) {
         if self.discovering_models.is_some() {
             return;
         }
+        let base = match env_id.map_or(Ok(None), |id| self.base_url_for_env(id)) {
+            Ok(base) => base,
+            Err(error) => {
+                self.toast(error, true);
+                cx.notify();
+                return;
+            }
+        };
         self.discovering_models = Some(instance.clone());
         let (api, tx) = (self.api.clone(), self.ui_tx.clone());
         self.rt.spawn(async move {
             // The list itself arrives with the updated accounts.
-            let result = api.discover_models(&instance, "", None).await;
+            let result = api.discover_models(&instance, "", base.as_deref()).await;
             let _ = tx.send(UiSignal::ModelsDiscovered(result.map(drop).map_err(|e| e.to_string())));
         });
         cx.notify();
@@ -1458,14 +1500,7 @@ impl TavcodeApp {
                 if let ActiveModal::Settings(sec) = self.active_modal {
                     modals::on_open_settings_section(self, sec, cx);
                 }
-                if self.selected_provider_instance_id.is_none() {
-                    if let Some(inst) = self.instances.first() {
-                        self.selected_provider_instance_id = Some(inst.id.clone());
-                        if let Some(m) = &inst.default_model {
-                            self.selected_model = m.clone();
-                        }
-                    }
-                }
+                self.sync_draft_selection();
 
                 // Auto-select first top-level thread if none selected
                 if self.active_thread_id.is_none() {
@@ -1475,9 +1510,6 @@ impl TavcodeApp {
                         .find(|t| t.parent_thread_id.is_none() && !t.settled)
                         .or_else(|| self.threads.first())
                     {
-                        if !first.cwd.is_empty() {
-                            self.new_thread_cwd = first.cwd.clone();
-                        }
                         let id = first.id.clone();
                         self.select_thread(id, cx);
                     }
@@ -1492,6 +1524,14 @@ impl TavcodeApp {
                         tray.set_daemon_online(s == WsConnectionState::Connected);
                     }
                     self.ws_state = s;
+                    if s == WsConnectionState::Disconnected {
+                        self.primary_was_lost = true;
+                    } else if s == WsConnectionState::Connected
+                        && std::mem::take(&mut self.primary_was_lost)
+                        && self.primary_environment.is_some()
+                    {
+                        self.refresh_primary();
+                    }
                 }
                 WsEvent::Message(msg) => self.handle_ws_message(msg, cx),
             },
@@ -1723,13 +1763,13 @@ impl TavcodeApp {
                 self.toast("已儲存供應商設定", false);
             }
             UiSignal::PeerProcesses(id, processes) => {
-                if self.peer_ws_txs.contains_key(&id) {
+                if self.peer_links.contains_key(&id) {
                     self.processes.retain(|row| row.environment_id != id);
                     self.processes.extend(processes.into_iter().filter(|row| row.environment_id == id));
                 }
             }
             UiSignal::PeerUsage(id, usage) => {
-                if self.peer_ws_txs.contains_key(&id) {
+                if self.peer_links.contains_key(&id) {
                     self.usage.retain(|row| row.environment_id != id);
                     self.usage.extend(usage.into_iter().filter(|row| row.environment_id == id));
                 }
@@ -1795,118 +1835,39 @@ impl TavcodeApp {
                 self.toast("已產生配對碼", false);
             }
             UiSignal::PeerLinked(peer) => {
-                self.peers.retain(|p| p.id != peer.id);
-                self.peers.push(*peer);
                 self.peer_url_input.update(cx, |i, cx| i.clear(cx));
                 self.peer_code_input.update(cx, |i, cx| i.clear(cx));
                 self.toast("已成功配對遠端裝置", false);
-                self.sync_peer_connections();
+                self.handle_peer_linked(*peer);
             }
             UiSignal::PeerRemoved(id) => {
-                self.peer_sync_gen = self.peer_sync_gen.wrapping_add(1);
-                if let Some(old_tx) = self.peer_ws_txs.remove(&id) {
-                    let _ = old_tx.send(WsCommand::Shutdown);
-                }
-                if let Some(removed) = self.peers.iter().find(|p| p.id == id) {
-                    if let Some(u) = &removed.active_url {
-                        self.api.remove_origin_token(u);
-                    }
-                    for u in &removed.urls {
-                        self.api.remove_origin_token(u);
-                    }
-                }
-                self.peers.retain(|p| p.id != id);
-                self.threads.retain(|t| t.environment_id != id);
-                self.usage.retain(|u| u.environment_id != id);
-                self.processes.retain(|p| p.environment_id != id);
-                if let Some(active_id) = &self.active_thread_id {
-                    if !self.threads.iter().any(|t| &t.id == active_id) {
-                        self.active_thread_id = None;
-                        self.quick_look = None;
-                    }
-                }
+                self.forget_peer(&id, cx);
                 self.toast("已移除裝置", false);
+                self.sync_peer_connections();
             }
-            UiSignal::PeerSnapshotLoaded {
-                sync_gen,
-                peer_id,
-                active_url,
-                threads,
-                usage,
-                processes,
-            } => {
-                if sync_gen != self.peer_sync_gen {
-                    return;
-                }
-                let Some(peer) = self.peers.iter_mut().find(|p| p.id == peer_id) else {
-                    return;
-                };
-                peer.active_url = Some(active_url.clone());
-                peer.status = "online".to_string();
-                self.threads.retain(|t| t.environment_id != peer_id);
-                self.threads.extend(threads);
-                self.usage.retain(|u| u.environment_id != peer_id);
-                self.usage.extend(usage);
-                self.processes.retain(|p| p.environment_id != peer_id);
-                self.processes.extend(processes);
-
-                // Establish a dedicated per-peer WebSocket for live remote thread streaming
-                if let Some(old_tx) = self.peer_ws_txs.remove(&peer_id) {
-                    let _ = old_tx.send(WsCommand::Shutdown);
-                }
-                let tok = self.api.token_for_url(&active_url);
-                let (ptx, mut prx) =
-                    spawn_daemon_socket(self.rt.handle(), active_url, tok);
-                let fwd = self.ui_tx.clone();
-                let source = peer_id.clone();
-                self.rt.spawn(async move {
-                    while let Some(ev) = prx.recv().await {
-                        let signal = match ev {
-                            WsEvent::Message(WsServerMessage::UsageUpdated { usage }) =>
-                                UiSignal::PeerUsage(source.clone(), usage),
-                            // A paired device must never replace the primary device's
-                            // settings, account list, peer list or connection status.
-                            WsEvent::Message(msg @ (WsServerMessage::ThreadEvent { .. }
-                                | WsServerMessage::ThreadDeleted { .. }
-                                | WsServerMessage::ThreadResync { .. })) => UiSignal::WsEvent(WsEvent::Message(msg)),
-                            WsEvent::Message(WsServerMessage::ThreadUpsert { thread, reply })
-                                if thread.environment_id == source =>
-                                UiSignal::WsEvent(WsEvent::Message(WsServerMessage::ThreadUpsert { thread, reply })),
-                            WsEvent::Message(WsServerMessage::ProcessesUpdated { processes }) =>
-                                UiSignal::PeerProcesses(source.clone(), processes),
-                            _ => continue,
-                        };
-                        if fwd.send(signal).is_err() {
-                            break;
-                        }
-                    }
-                });
-                // A replacement socket has no subscriptions, including for panes
-                // that stayed open throughout a device refresh.
-                for thread in self.threads.iter().filter(|t| t.environment_id == peer_id) {
-                    if let Some(events) = self.events_by_thread.get(&thread.id) {
-                        let _ = ptx.send(WsCommand::SubscribeThread {
-                            thread_id: thread.id.clone(),
-                            after_seq: events.iter().map(|e| e.seq).max().unwrap_or(0),
-                        });
-                    }
-                }
-                self.peer_ws_txs.insert(peer_id, ptx);
+            UiSignal::PeerSnapshotLoaded { sync_gen, peer_id, active_url, snapshot, before } => {
+                self.handle_peer_snapshot(sync_gen, peer_id, active_url, *snapshot, &before, cx);
             }
-            UiSignal::PeerOffline { sync_gen, peer_id } => {
-                if sync_gen != self.peer_sync_gen {
-                    return;
-                }
-                if let Some(old_tx) = self.peer_ws_txs.remove(&peer_id) {
-                    let _ = old_tx.send(WsCommand::Shutdown);
-                }
-                if let Some(peer) = self.peers.iter_mut().find(|p| p.id == peer_id) {
-                    if let Some(old_url) = peer.active_url.take() {
-                        self.api.remove_origin_token(&old_url);
-                    }
-                    peer.status = "offline".to_string();
+            UiSignal::PeerOffline { sync_gen, peer_id } => self.handle_peer_offline(sync_gen, &peer_id),
+            UiSignal::PeerSyncDone { sync_gen, origins } => self.handle_peer_sync_done(sync_gen, &origins),
+            UiSignal::PeerConnection { peer_id, link_id, connected } => {
+                self.handle_peer_connection(peer_id, link_id, connected);
+            }
+            UiSignal::PeerInstances(id, instances) => {
+                if self.peer_links.contains_key(&id) {
+                    self.peer_instances.insert(id, instances);
+                    self.sync_draft_selection();
                 }
             }
+            UiSignal::PeerAutoResume(id, enabled) => {
+                if self.peer_links.contains_key(&id) {
+                    self.peer_auto_resume.insert(id, enabled);
+                }
+            }
+            UiSignal::PrimaryRefreshed { snapshot, before } => {
+                self.handle_primary_refreshed(*snapshot, &before, cx);
+            }
+            UiSignal::FolderBrowsed { seq, result } => self.handle_folder_browsed(seq, result),
             UiSignal::RuntimeUpdated(info) => {
                 if let Some(slot) = self.runtimes.iter_mut().find(|r| r.driver == info.driver) {
                     *slot = info;
@@ -2003,7 +1964,10 @@ impl TavcodeApp {
             WsServerMessage::ThreadResync { thread_id } => {
                 self.fetch_thread_history(thread_id);
             }
-            WsServerMessage::InstancesUpdated { instances } => self.instances = instances,
+            WsServerMessage::InstancesUpdated { instances } => {
+                self.instances = instances;
+                self.sync_draft_selection();
+            }
             WsServerMessage::RuntimesUpdated { runtimes } => self.runtimes = runtimes,
             WsServerMessage::UsageUpdated { usage } => self.replace_primary_usage(usage),
             WsServerMessage::ProcessesUpdated { processes } => {
@@ -2015,8 +1979,7 @@ impl TavcodeApp {
                 }
             }
             WsServerMessage::PeersUpdated { peers } => {
-                self.peers = peers;
-                self.sync_peer_connections();
+                self.handle_peers_updated(peers, cx);
             }
             WsServerMessage::SettingsUpdated { settings } => {
                 if settings.agent_idle_shutdown_minutes != self.settings.agent_idle_shutdown_minutes {
@@ -2066,106 +2029,6 @@ impl TavcodeApp {
             return Err(format!("裝置「{}」目前已離線，無法連線", peer.name));
         }
         Err("無法辨認來源裝置或該裝置已被移除，已中止請求以避免誤觸本機".to_string())
-    }
-
-    /// Fetch `/api/peers/connections` from the primary daemon, verify each peer's
-    /// `environmentId` via unauthenticated `/api/health` BEFORE attaching any Bearer token,
-    /// purge expired/removed origin tokens, and load remote peer snapshots guarded by generation.
-    pub fn sync_peer_connections(&mut self) {
-        self.peer_sync_gen = self.peer_sync_gen.wrapping_add(1);
-        let sync_gen = self.peer_sync_gen;
-        let api = self.api.clone();
-        let ui_tx = self.ui_tx.clone();
-        let peers = self.peers.clone();
-        let primary_origin = crate::api::origin_of(api.base_url());
-        let primary_env_id = self.primary_environment.as_ref().map(|e| e.id.clone());
-
-        self.rt.spawn(async move {
-            let mut grants_by_id: HashMap<String, PeerConnectionGrant> = HashMap::new();
-            if let Ok(grants) = api.get_peer_connections().await {
-                for g in grants {
-                    grants_by_id.insert(g.id.clone(), g);
-                }
-            }
-
-            let mut verified_origins: HashSet<String> = HashSet::new();
-
-            for peer in peers {
-                if peer.is_local || primary_env_id.as_deref() == Some(peer.id.as_str()) {
-                    continue;
-                }
-                let grant = grants_by_id.get(&peer.id);
-                let mut candidates = Vec::new();
-                if let Some(active) = &peer.active_url {
-                    if !active.trim().is_empty() {
-                        candidates.push(active.clone());
-                    }
-                }
-                for u in &peer.urls {
-                    if !candidates.contains(u) {
-                        candidates.push(u.clone());
-                    }
-                }
-                if let Some(g) = grant {
-                    for u in &g.urls {
-                        if !candidates.contains(u) {
-                            candidates.push(u.clone());
-                        }
-                    }
-                }
-
-                // Step 1: Probe WITHOUT credentials to verify `environmentId == peer.id`
-                let mut active_url: Option<String> = None;
-                for url in candidates {
-                    if crate::api::origin_of(&url) == primary_origin {
-                        continue;
-                    }
-                    if let Ok(verified) = api.probe_peer_url(&peer.id, &url).await {
-                        active_url = Some(verified);
-                        break;
-                    }
-                }
-
-                let Some(base_url) = active_url else {
-                    let _ = ui_tx.send(UiSignal::PeerOffline { sync_gen, peer_id: peer.id });
-                    continue;
-                };
-
-                // Step 2: ONLY AFTER identity is verified, attach the origin-scoped Bearer token
-                if let Some(g) = grant {
-                    if !g.token.trim().is_empty() {
-                        api.set_origin_token(&base_url, g.token.clone());
-                    }
-                }
-                if let Some(orig) = crate::api::origin_of(&base_url) {
-                    verified_origins.insert(orig);
-                }
-
-                // Step 3: Fetch remote bootstrap and verify environmentId again
-                match api.bootstrap(Some(&base_url)).await {
-                    Ok(remote) if remote.environment.id == peer.id => {
-                        let _ = ui_tx.send(UiSignal::PeerSnapshotLoaded {
-                            sync_gen,
-                            peer_id: peer.id,
-                            active_url: base_url,
-                            threads: remote.threads,
-                            usage: remote.usage,
-                            processes: remote.processes,
-                        });
-                    }
-                    _ => {
-                        api.remove_origin_token(&base_url);
-                        if let Some(orig) = crate::api::origin_of(&base_url) {
-                            verified_origins.remove(&orig);
-                        }
-                        let _ = ui_tx.send(UiSignal::PeerOffline { sync_gen, peer_id: peer.id });
-                    }
-                }
-            }
-
-            // Step 4: Purge any expired or removed peer tokens
-            api.retain_verified_origins(&verified_origins);
-        });
     }
 
     pub fn filtered_threads(&self) -> Vec<Thread> {
@@ -2229,7 +2092,7 @@ impl TavcodeApp {
         {
             return self.ws_tx.as_ref();
         }
-        self.peer_ws_txs.get(env_id)
+        self.peer_links.get(env_id).map(|link| &link.tx)
     }
 
     pub fn focus_pane(&mut self, id: panes::PaneId, cx: &mut Context<Self>) {
@@ -2255,13 +2118,23 @@ impl TavcodeApp {
         if let Some(tid) = &id { self.timeline_state.set_following(tid, true); }
         if let Some(thread_id) = id {
             let mut target_env_id: Option<String> = None;
+            // Visiting a neighbour must not change the device, folder or model of an open draft,
+            // nor of a closed one whose files are already on its device.
+            let draft_follows = !self.has_open_draft() && self.attachments_for("new").is_empty();
+            let mut draft_target = None;
             if let Some(t) = self.threads.iter_mut().find(|t| t.id == thread_id) {
                 t.unread = false;
                 target_env_id = Some(t.environment_id.clone());
-                self.selected_provider_instance_id = Some(t.provider_instance_id.clone());
-                self.selected_model = t.model.clone();
-                self.selected_thinking = t.thinking_level;
-                self.selected_runtime_mode = t.runtime_mode;
+                if draft_follows {
+                    self.selected_provider_instance_id = Some(t.provider_instance_id.clone());
+                    self.selected_model = t.model.clone();
+                    self.selected_thinking = t.thinking_level;
+                    self.selected_runtime_mode = t.runtime_mode;
+                    draft_target = Some((t.environment_id.clone(), t.cwd.clone()));
+                }
+            }
+            if let Some((env_id, cwd)) = draft_target {
+                self.set_draft_target(env_id, cwd, cx);
             }
             if !self.events_by_thread.contains_key(&thread_id) {
                 self.fetch_thread_history(thread_id.clone());
@@ -2740,10 +2613,14 @@ impl TavcodeApp {
             if let Some(rm) = runtime_mode {
                 patch.insert("runtimeMode".into(), json!(rm));
             }
+            let env = self.threads.iter().find(|t| t.id == tid).map(|t| t.environment_id.clone());
+            let account = provider_instance_id.as_ref().and_then(|pid| {
+                self.instances_for(env.as_deref()).iter().find(|i| i.id == *pid).cloned()
+            });
             if let Some(thr) = self.threads.iter_mut().find(|t| t.id == tid) {
                 if let Some(ref pid) = provider_instance_id {
                     thr.provider_instance_id = pid.clone();
-                    if let Some(inst) = self.instances.iter().find(|i| i.id == *pid) {
+                    if let Some(inst) = &account {
                         thr.provider_driver = inst.driver;
                         thr.provider_instance_name = inst.display_name.clone();
                         thr.provider_badge = inst.badge.clone();
@@ -2771,7 +2648,7 @@ impl TavcodeApp {
                     });
                 }
             }
-            if self.active_thread_id.as_deref() == Some(tid) {
+            if self.active_thread_id.as_deref() == Some(tid) && !self.has_open_draft() {
                 if let Some(pid) = provider_instance_id {
                     self.selected_provider_instance_id = Some(pid);
                 }
@@ -2821,13 +2698,13 @@ impl TavcodeApp {
         if let Some(thr) = thread {
             if let Some(ar) = &thr.auto_resume {
                 if ar.provider_instance_id == thr.provider_instance_id
-                    && (ar.reason == "manual" || self.settings.auto_resume_enabled)
+                    && (ar.reason == "manual" || self.auto_resume_for(Some(&thr.environment_id)))
                 {
                     return true;
                 }
             }
         }
-        self.settings.auto_resume_enabled
+        self.auto_resume_for(environment_id)
             && self
                 .quota_exhausted_reset_at(provider_instance_id, environment_id)
                 .is_some()
@@ -2908,10 +2785,12 @@ impl TavcodeApp {
                 .as_ref()
                 .filter(|ar| {
                     ar.provider_instance_id == thread.provider_instance_id
-                        && (ar.reason == "manual" || self.settings.auto_resume_enabled)
+                        && (ar.reason == "manual" || self.auto_resume_for(Some(&thread.environment_id)))
                 })
                 .map(|ar| ar.resume_at.clone());
-            let standby_reset = if active_schedule_reset.is_none() && self.settings.auto_resume_enabled {
+            let standby_reset = if active_schedule_reset.is_none()
+                && self.auto_resume_for(Some(&thread.environment_id))
+            {
                 self.quota_exhausted_reset_at(
                     Some(&thread.provider_instance_id),
                     Some(&thread.environment_id),
@@ -2998,19 +2877,22 @@ impl TavcodeApp {
                 }
             });
         } else {
+            let env_id = self.draft_env().map(str::to_string);
+            let accounts = self.instances_for(env_id.as_deref());
             let Some(inst_id) = self
                 .selected_provider_instance_id
                 .clone()
-                .or_else(|| self.instances.first().map(|i| i.id.clone()))
+                .filter(|id| accounts.iter().any(|i| i.enabled && i.id == *id))
             else {
-                self.toast("請先在設定中新增服務供應商", true);
+                self.toast("執行裝置上沒有可用的服務供應商", true);
                 cx.notify();
                 return;
             };
-            let env_id = self
-                .draft_env_id
-                .clone()
-                .or_else(|| self.primary_environment.as_ref().map(|e| e.id.clone()));
+            if self.new_thread_cwd.trim().is_empty() {
+                self.toast("請先選擇專案或資料夾", true);
+                cx.notify();
+                return;
+            }
             let base = match env_id.as_deref().map(|eid| self.base_url_for_env(eid)) {
                 Some(Ok(b)) => b,
                 Some(Err(err)) => {
@@ -3021,7 +2903,7 @@ impl TavcodeApp {
                 None => None,
             };
             self.sending.insert(target_key.clone());
-            let standby_reset = if self.settings.auto_resume_enabled {
+            let standby_reset = if self.auto_resume_for(env_id.as_deref()) {
                 self.quota_exhausted_reset_at(Some(&inst_id), env_id.as_deref())
             } else {
                 None
@@ -4128,13 +4010,6 @@ impl TavcodeApp {
         });
     }
 
-    pub fn pick_new_thread_folder(&mut self, cx: &mut Context<Self>) {
-        if let Some(dir) = pick_directory() {
-            self.new_thread_cwd = dir;
-            cx.notify();
-        }
-    }
-
     pub fn persist_appearance(&mut self, appearance: &str, theme_id: &str, cx: &mut Context<Self>) {
         let dark = appearance == "dark";
         self.settings.appearance = appearance.to_string();
@@ -4163,12 +4038,12 @@ impl TavcodeApp {
         }
         self.modal_state.tokens_refreshing = true;
         self.token_reports.retain(|id, _| {
-            self.peer_ws_txs.contains_key(id)
+            self.peer_links.contains_key(id)
                 || self.primary_environment.as_ref().is_some_and(|env| env.id == *id)
         });
         let mut devices = vec![None];
         devices.extend(
-            self.peer_ws_txs.keys().filter_map(|id| self.base_url_for_env(id).ok()?).map(Some),
+            self.peer_links.keys().filter_map(|id| self.base_url_for_env(id).ok()?).map(Some),
         );
         let api = self.api.clone();
         let ui_tx = self.ui_tx.clone();
@@ -4191,7 +4066,7 @@ impl TavcodeApp {
     pub fn refresh_usage_now(&self) {
         let api = self.api.clone();
         let ui_tx = self.ui_tx.clone();
-        let peers: Vec<_> = self.peer_ws_txs.keys().filter_map(|id| {
+        let peers: Vec<_> = self.peer_links.keys().filter_map(|id| {
             let base = self.base_url_for_env(id).ok()??;
             Some((id.clone(), base))
         }).collect();
@@ -4347,6 +4222,7 @@ impl TavcodeApp {
             self.model_picker_target = None;
         } else if self.project_menu_open {
             self.project_menu_open = false;
+            self.folder_browse = None;
         } else if self.filter_open {
             self.filter_open = false;
         } else if self.floating_card.is_some() {

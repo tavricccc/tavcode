@@ -51,11 +51,11 @@ fn command_source<'a>(app: &'a TavcodeApp, target: Option<&Thread>) -> &'a [Valu
     if let Some(thr) = target {
         return menu(thr).unwrap_or_default();
     }
-    let env = app.draft_env_id.as_ref().or_else(|| app.primary_environment.as_ref().map(|e| &e.id));
-    let provider = app.selected_provider_instance_id.as_ref().or_else(|| app.instances.first().map(|i| &i.id));
+    let env = app.draft_env();
+    let provider = app.selected_provider_instance_id.as_ref();
     app.threads.iter()
         .filter(|thr| thr.cwd == app.new_thread_cwd && thr.worktree_path.is_none()
-            && Some(&thr.environment_id) == env && Some(&thr.provider_instance_id) == provider)
+            && Some(thr.environment_id.as_str()) == env && Some(&thr.provider_instance_id) == provider)
         .filter_map(|thr| menu(thr).map(|items| (&thr.updated_at, items)))
         .max_by_key(|(time, _)| *time)
         .map(|(_, items)| items)
@@ -520,10 +520,10 @@ fn render_composer_box(
             app.selected_thinking,
         )
     };
+    let env_id = thread.map(|thr| thr.environment_id.as_str()).or_else(|| app.draft_env());
     let current_inst = inst_id
         .as_deref()
-        .and_then(|id| app.instances.iter().find(|i| i.id == id))
-        .or_else(|| app.instances.first());
+        .and_then(|id| app.instances_for(env_id).iter().find(|i| i.id == id));
     let driver = current_inst
         .map(|i| i.driver)
         .or_else(|| thread.map(|thr| thr.provider_driver))
@@ -843,7 +843,7 @@ fn render_composer_box(
                                     }
                                     cx.notify();
                                 }))
-                                .child(app.provider_mark(driver, badge, 15.0))
+                                .child(app.provider_mark(env_id, driver, badge, 15.0))
                                 .child(
                                     div()
                                         .min_w_0()
@@ -923,7 +923,7 @@ fn render_composer_box(
                         .when(!is_running || can_send, |el| {
                             let env_opt = thread
                                 .map(|thr| thr.environment_id.as_str())
-                                .or(app.draft_env_id.as_deref());
+                                .or_else(|| app.draft_env());
                             let scheduled_send = app.will_schedule_send(thread, inst_id.as_deref(), env_opt);
                             let bg: gpui::Hsla = if can_send {
                                 t.accent.into()
@@ -996,8 +996,11 @@ fn render_model_picker_popover(
         )
     };
 
+    let env_id = thread
+        .map(|thr| thr.environment_id.clone())
+        .or_else(|| app.draft_env().map(str::to_string));
     let providers: Vec<ProviderInstance> = app
-        .instances
+        .instances_for(env_id.as_deref())
         .iter()
         .filter(|i| i.enabled)
         .cloned()
@@ -1047,6 +1050,7 @@ fn render_model_picker_popover(
             ]
         });
 
+    let manage_env = env_id.clone();
     let narrow = pane_width < 640.0;
     let width = if narrow { (pane_width - 36.0).max(360.0) } else { 590.0 };
 
@@ -1104,15 +1108,18 @@ fn render_model_picker_popover(
                             }))
                             .h(px(36.0))
                             .text_size(px(12.5))
-                            .child(app.provider_mark(inst.driver, &inst.badge, 16.0))
+                            .child(app.provider_mark(env_id.as_deref(), inst.driver, &inst.badge, 16.0))
                             .child(div().min_w_0().truncate().child(SharedString::from(inst.display_name.clone())))
                         }))
                         .child(div().flex_1())
                         .child(
-                            popup_row("mp-manage", false, t, cx.listener(|this, _, _, cx| {
+                            popup_row("mp-manage", false, t, cx.listener(move |this, _, _, cx| {
                                 this.model_picker_open = false;
                                 this.model_picker_target = None;
                                 this.active_modal = ActiveModal::Settings(SettingsSection::Providers);
+                                if let Some(id) = &manage_env {
+                                    crate::ui::modals::settings::providers::select_provider_device(this, id.clone(), cx);
+                                }
                                 cx.notify();
                             }))
                             .h(px(36.0))
@@ -1146,6 +1153,7 @@ fn render_model_picker_popover(
                                 .child(div().flex_1().min_w_0().child(app.model_search_input.clone()))
                                 .when_some(rail.clone(), |el, id| {
                                     let busy = app.discovering_models.is_some();
+                                    let refresh_env = env_id.clone();
                                     el.child(
                                         icon_button(
                                             "mp-refresh",
@@ -1155,7 +1163,7 @@ fn render_model_picker_popover(
                                             false,
                                             t,
                                             cx.listener(move |this, _, _, cx| {
-                                                this.refresh_models(id.clone(), cx);
+                                                this.refresh_models(id.clone(), refresh_env.as_deref(), cx);
                                             }),
                                         )
                                         .when(busy, |s| s.opacity(0.5)),
@@ -1243,7 +1251,7 @@ fn render_model_picker_popover(
                                                     }
                                                 }))
                                                 .when(rail.is_none(), |s| {
-                                                    s.child(app.provider_mark(inst.driver, &inst.badge, 14.0))
+                                                    s.child(app.provider_mark(env_id.as_deref(), inst.driver, &inst.badge, 14.0))
                                                 })
                                                 .child(div().flex_1().min_w_0().truncate().child(SharedString::from(m.label)))
                                                 .when(is_cur, |s| s.child(icon("check", 13.0, t.accent_surface_foreground))),
@@ -1447,7 +1455,7 @@ fn render_composer_autocomplete(
                         cx.notify();
                     }))
                     .text_size(px(12.5))
-                    .child(app.provider_mark(thr.provider_driver, &thr.provider_badge, 13.0))
+                    .child(app.provider_mark(Some(&thr.environment_id), thr.provider_driver, &thr.provider_badge, 13.0))
                     .child(
                         div()
                             .flex_1()
@@ -1477,11 +1485,10 @@ pub fn render_auto_resume_card(
 ) -> AnyElement {
     let provider_id = thread
         .map(|thr| thr.provider_instance_id.as_str())
-        .or(app.selected_provider_instance_id.as_deref())
-        .or_else(|| app.instances.first().map(|i| i.id.as_str()));
+        .or(app.selected_provider_instance_id.as_deref());
     let env_id = thread
         .map(|thr| thr.environment_id.as_str())
-        .or(app.draft_env_id.as_deref());
+        .or_else(|| app.draft_env());
 
     if let Some(thr) = thread {
         if let Some(ar) = &thr.auto_resume {
@@ -1491,7 +1498,7 @@ pub fn render_auto_resume_card(
             let switched_provider = ar.provider_instance_id != thr.provider_instance_id;
             let is_continue = ar.reason == "limit_reached";
             let paused = switched_provider
-                || (ar.reason != "manual" && !app.settings.auto_resume_enabled);
+                || (ar.reason != "manual" && !app.auto_resume_for(env_id));
             let heading = if switched_provider {
                 "已切換供應商 · 排程已暫停"
             } else if paused {
@@ -1679,7 +1686,7 @@ pub fn render_auto_resume_card(
     }
 
     // Standby banner when the selected provider's quota is exhausted and auto-resume is enabled
-    if app.settings.auto_resume_enabled {
+    if app.auto_resume_for(env_id) {
         if let Some(reset_at) = app.quota_exhausted_reset_at(provider_id, env_id) {
             let clock = crate::timeline::format_clock_time(&reset_at);
             let hint = if clock.is_empty() {

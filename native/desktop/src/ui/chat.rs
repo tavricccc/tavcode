@@ -265,6 +265,73 @@ fn render_find_bar(
         ))
 }
 
+/// Folders of the chosen device, for when the system dialog of this computer cannot help.
+fn render_folder_browser(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> impl IntoElement {
+    let browse = app.folder_browse.as_ref();
+    let env_id = browse.map(|b| b.env_id.clone()).unwrap_or_default();
+    let listing = browse.and_then(|b| b.listing.clone());
+    let error = browse.and_then(|b| b.error.clone());
+    let folder_row = |id: gpui::ElementId, dir: String, cx: &mut Context<TavcodeApp>| {
+        let env_id = env_id.clone();
+        popup_row(id, false, t, cx.listener(move |this, _, _, cx| {
+            this.browse_folder(env_id.clone(), dir.clone(), cx);
+        }))
+    };
+    let mut list = popup("folder-browser", t)
+        .absolute()
+        .top(px(44.0))
+        .left_0()
+        .w(px(400.0))
+        .max_h(px(340.0))
+        .overflow_y_scroll()
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            this.project_menu_open = false;
+            this.folder_browse = None;
+            cx.notify();
+        }));
+    if let Some(listing) = listing {
+        let (choose_env, choose_dir) = (env_id.clone(), listing.dir.clone());
+        list = list.child(
+            popup_row("folder-choose", true, t, cx.listener(move |this, _, _, cx| {
+                this.project_menu_open = false;
+                this.set_draft_target(choose_env.clone(), choose_dir.clone(), cx);
+            }))
+            .child(icon("check", 14.0, t.accent_surface_foreground))
+            .child(div().min_w_0().truncate().child(SharedString::from(format!(
+                "使用「{}」", crate::ui::peers::folder_name(&listing.dir)
+            )))),
+        );
+        if let Some(parent) = listing.parent {
+            list = list.child(
+                folder_row("folder-up".into(), parent, cx)
+                    .child(icon("arrow-up", 14.0, t.text_muted))
+                    .child("上一層"),
+            );
+        } else {
+            for (i, root) in listing.roots.into_iter().enumerate().filter(|(_, r)| *r != listing.dir) {
+                list = list.child(
+                    folder_row(("folder-root", i).into(), root.clone(), cx)
+                        .child(icon(if i == 0 { "house" } else { "server" }, 14.0, t.text_muted))
+                        .child(div().min_w_0().truncate().child(SharedString::from(root))),
+                );
+            }
+        }
+        for (i, entry) in listing.entries.into_iter().enumerate() {
+            list = list.child(
+                folder_row(("folder-entry", i).into(), entry.path, cx)
+                    .child(icon("folder", 14.0, t.text_muted))
+                    .child(div().min_w_0().truncate().child(SharedString::from(entry.name))),
+            );
+        }
+    } else if error.is_none() {
+        list = list.child(div().p(px(10.0)).text_color(t.text_muted).child("讀取資料夾中…"));
+    }
+    if let Some(error) = error {
+        list = list.child(div().p(px(10.0)).text_color(t.error).child(SharedString::from(error)));
+    }
+    deferred(list).with_priority(3)
+}
+
 fn render_new_chat_view(
     app: &mut TavcodeApp,
     pane_width: f32,
@@ -274,11 +341,7 @@ fn render_new_chat_view(
     let cwd_display = app.new_thread_cwd.clone();
     let worktree = app.new_thread_worktree;
     let envs = app.environments();
-    let effective_env_id = app
-        .draft_env_id
-        .clone()
-        .or_else(|| app.primary_environment.as_ref().map(|e| e.id.clone()))
-        .unwrap_or_default();
+    let effective_env_id = app.draft_env().unwrap_or_default().to_string();
     let is_local_draft = app
         .local_environment
         .as_ref()
@@ -289,7 +352,10 @@ fn render_new_chat_view(
         .map(|(_, name)| name.clone())
         .or_else(|| app.primary_environment.as_ref().map(|e| e.name.clone()))
         .unwrap_or_else(|| "Workstation".to_string());
-    let env_name = if is_local_draft {
+    let offline = app.base_url_for_env(&effective_env_id).is_err();
+    let env_name = if offline && !effective_env_id.is_empty() {
+        format!("{base_env_name}（離線）")
+    } else if is_local_draft {
         format!("{base_env_name}（本機）")
     } else {
         base_env_name
@@ -298,7 +364,7 @@ fn render_new_chat_view(
     // Collect known project choices from bootstrap projects + thread cwds
     let mut project_choices: Vec<(String, String, String)> = Vec::new();
     for p in &app.projects {
-        if is_managed_worktree(&p.path) {
+        if p.missing || is_managed_worktree(&p.path) {
             continue;
         }
         if !project_choices.iter().any(|(_, path, eid)| path == &p.path && eid == &p.environment_id) {
@@ -306,7 +372,12 @@ fn render_new_chat_view(
         }
     }
     for thr in &app.threads {
-        if thr.worktree_path.is_none() && !thr.cwd.is_empty() && !is_managed_worktree(&thr.cwd) {
+        // An old chat must not bring back a folder that is gone from its device.
+        let missing = app
+            .projects
+            .iter()
+            .any(|p| p.missing && p.path == thr.cwd && p.environment_id == thr.environment_id);
+        if thr.worktree_path.is_none() && !thr.cwd.is_empty() && !missing && !is_managed_worktree(&thr.cwd) {
             if !project_choices
                 .iter()
                 .any(|(_, path, eid)| path == &thr.cwd && eid == &thr.environment_id)
@@ -341,6 +412,7 @@ fn render_new_chat_view(
 
     let has_projects = !project_choices.is_empty();
     let multi_env = envs.len() > 1;
+    let can_switch = app.online_devices().iter().any(|id| *id != effective_env_id);
     let pad_x = if pane_width < 610.0 { 13.0 } else { 27.0 };
 
     div()
@@ -399,8 +471,9 @@ fn render_new_chat_view(
                                 .hover(|s| s.bg(t.hover_overlay()))
                                 .tip(if cwd_display.is_empty() { "選擇專案或資料夾".to_string() } else { cwd_display.clone() }, t)
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if has_projects {
+                                    if has_projects || this.project_menu_open {
                                         this.project_menu_open = !this.project_menu_open;
+                                        this.folder_browse = None;
                                         cx.notify();
                                     } else {
                                         this.pick_new_thread_folder(cx);
@@ -421,19 +494,11 @@ fn render_new_chat_view(
                                 .items_center()
                                 .gap(px(6.0))
                                 .text_color(t.text_muted)
-                                .when(multi_env, |el| {
-                                    let env_ids: Vec<String> = envs.iter().map(|(id, _)| id.clone()).collect();
-                                    let cur = effective_env_id.clone();
+                                .when(can_switch, |el| {
                                     el.cursor_pointer()
                                         .hover(|s| s.bg(t.hover_overlay()))
                                         .tip("點擊切換執行裝置", t)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(pos) = env_ids.iter().position(|id| id == &cur) {
-                                                let next = &env_ids[(pos + 1) % env_ids.len()];
-                                                this.draft_env_id = Some(next.clone());
-                                                cx.notify();
-                                            }
-                                        }))
+                                        .on_click(cx.listener(|this, _, _, cx| this.switch_draft_device(cx)))
                                 })
                                 .child(icon("server", 14.0, t.text_muted))
                                 .child(div().max_w(px(180.0)).truncate().child(SharedString::from(env_name))),
@@ -473,9 +538,13 @@ fn render_new_chat_view(
                                 .child("新 Worktree"),
                         )
                         // Project menu popover
-                        .when(app.project_menu_open, |el| {
+                        .when(app.project_menu_open && app.folder_browse.is_some(), |el| {
+                            el.child(render_folder_browser(app, t, cx))
+                        })
+                        .when(app.project_menu_open && app.folder_browse.is_none(), |el| {
                             let choices = project_choices.clone();
                             let cur_cwd = cwd_display.clone();
+                            let cur_env = effective_env_id.clone();
                             let t2 = t.clone();
                             el.child(
                                 deferred(
@@ -499,7 +568,11 @@ fn render_new_chat_view(
                                                 .child("專案清單"),
                                         )
                                         .children(choices.into_iter().enumerate().map(|(i, (name, path, eid))| {
-                                            let selected = path == cur_cwd;
+                                            let selected = path == cur_cwd && eid == cur_env;
+                                            let place = match envs.iter().find(|(id, _)| *id == eid) {
+                                                Some((_, device)) if multi_env => format!("{device} · {path}"),
+                                                _ => path.clone(),
+                                            };
                                             let p_click = path.clone();
                                             let e_click = eid.clone();
                                             popup_row(
@@ -507,10 +580,8 @@ fn render_new_chat_view(
                                                 selected,
                                                 &t2,
                                                 cx.listener(move |this, _, _, cx| {
-                                                    this.new_thread_cwd = p_click.clone();
-                                                    this.draft_env_id = Some(e_click.clone());
                                                     this.project_menu_open = false;
-                                                    cx.notify();
+                                                    this.set_draft_target(e_click.clone(), p_click.clone(), cx);
                                                 }),
                                             )
                                             .child(icon("folder", 14.0, t2.text_muted))
@@ -522,7 +593,7 @@ fn render_new_chat_view(
                                                     .truncate()
                                                     .text_size(px(11.5))
                                                     .text_color(t2.text_muted)
-                                                    .child(SharedString::from(path)),
+                                                    .child(SharedString::from(place)),
                                             )
                                         }))
                                         .child(div().h(px(1.0)).mx(px(8.0)).my(px(4.0)).bg(t2.border))
@@ -532,7 +603,6 @@ fn render_new_chat_view(
                                                 false,
                                                 &t2,
                                                 cx.listener(|this, _, _, cx| {
-                                                    this.project_menu_open = false;
                                                     this.pick_new_thread_folder(cx);
                                                 }),
                                             )

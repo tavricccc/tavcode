@@ -60,7 +60,7 @@ pub fn fetch_instance_storage(app: &mut TavcodeApp, device_id: &str, instance_id
     });
 }
 
-fn select_provider_device(app: &mut TavcodeApp, env_id: String, cx: &mut Context<TavcodeApp>) {
+pub fn select_provider_device(app: &mut TavcodeApp, env_id: String, cx: &mut Context<TavcodeApp>) {
     app.modal_state.provider_device_id = env_id.clone();
     app.modal_state.provider_detail = None;
     app.modal_state.remote_error.clear();

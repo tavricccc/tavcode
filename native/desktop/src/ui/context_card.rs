@@ -402,7 +402,7 @@ pub fn render_context_card(
                                     .flex()
                                     .flex_none()
                                     .items_center()
-                                    .child(app.provider_mark(sub.provider_driver, &sub.provider_badge, 15.0))
+                                    .child(app.provider_mark(Some(&sub.environment_id), sub.provider_driver, &sub.provider_badge, 15.0))
                                     .child(
                                         div()
                                             .absolute()

@@ -345,7 +345,7 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                         })
                         .when(thread.diff_added > 0, |el| el.child(count("+", thread.diff_added, t.success)))
                         .when(thread.diff_removed > 0, |el| el.child(count("−", thread.diff_removed, t.error)))
-                        .child(app.provider_mark(thread.provider_driver, &thread.provider_badge, 14.0)),
+                        .child(app.provider_mark(Some(&thread.environment_id), thread.provider_driver, &thread.provider_badge, 14.0)),
                 ),
         )
         .into_any_element()

@@ -161,6 +161,9 @@ pub struct AcpRuntimeInfo {
 pub struct Project {
     #[serde(default)]
     pub repo_key: Option<String>,
+    /// The folder no longer exists on its device.
+    #[serde(default)]
+    pub missing: bool,
     pub id: String,
     pub environment_id: String,
     pub name: String,
@@ -170,6 +173,23 @@ pub struct Project {
     pub created_at: String,
     #[serde(default)]
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DirListing {
+    pub dir: String,
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub roots: Vec<String>,
+    #[serde(default)]
+    pub entries: Vec<DirListingEntry>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DirListingEntry {
+    pub name: String,
+    pub path: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

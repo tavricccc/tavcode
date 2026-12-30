@@ -81,10 +81,16 @@ pub fn spawn_daemon_socket(
             let mut hello_received = false;
             let mut ping_interval = tokio::time::interval(Duration::from_secs(25));
             ping_interval.tick().await; // consume initial immediate tick
+            let mut last_received = tokio::time::Instant::now();
 
             loop {
                 tokio::select! {
                     _ = ping_interval.tick() => {
+                        // Every ping is answered. Silence means the other computer sleeps or
+                        // changed networks, which the system may not report for a long time.
+                        if last_received.elapsed() > Duration::from_secs(60) {
+                            break;
+                        }
                         if hello_received {
                             if let Ok(txt) = serde_json::to_string(&WsClientMessage::Ping) {
                                 if sink.send(Message::Text(txt.into())).await.is_err() {
@@ -127,6 +133,7 @@ pub fn spawn_daemon_socket(
                         }
                     }
                     incoming = stream.next() => {
+                        last_received = tokio::time::Instant::now();
                         match incoming {
                             Some(Ok(Message::Text(text))) => {
                                 let parsed: WsServerMessage = match serde_json::from_str(&text) {

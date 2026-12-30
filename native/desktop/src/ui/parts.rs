@@ -191,9 +191,9 @@ pub fn driver_mark(driver: DriverKind, size: f32, t: &ThemeTokens) -> impl IntoE
 
 impl TavcodeApp {
     /// Provider logo. The badge tells accounts of one provider apart, so a single account has none.
-    pub fn provider_mark(&self, driver: DriverKind, badge: &str, size: f32) -> Div {
+    pub fn provider_mark(&self, env_id: Option<&str>, driver: DriverKind, badge: &str, size: f32) -> Div {
         let t = &self.theme;
-        let many = self.instances.iter().filter(|i| i.driver == driver).nth(1).is_some();
+        let many = self.instances_for(env_id).iter().filter(|i| i.driver == driver).nth(1).is_some();
         let badge = (many && !badge.is_empty()).then(|| badge.chars().take(3).collect::<String>());
         div()
             .relative()
@@ -251,7 +251,7 @@ impl TavcodeApp {
         };
         if let Some(ar) = &thread.auto_resume {
             let paused = ar.provider_instance_id != thread.provider_instance_id
-                || (ar.reason != "manual" && !self.settings.auto_resume_enabled);
+                || (ar.reason != "manual" && !self.auto_resume_for(Some(&thread.environment_id)));
             if paused {
                 return Some(chip(Some("clock-3"), "已暫停".into(), Tone::Muted));
             }

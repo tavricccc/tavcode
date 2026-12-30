@@ -1692,7 +1692,7 @@ fn render_subagent_live_view(
                         this.open_surface_kind(SurfaceTab::Subagents, cx);
                     }),
                 ))
-                .child(app.provider_mark(child.provider_driver, &child.provider_badge, 15.0))
+                .child(app.provider_mark(Some(&child.environment_id), child.provider_driver, &child.provider_badge, 15.0))
                 .child(
                     div()
                         .id("live-copy-id")

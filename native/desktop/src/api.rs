@@ -1,6 +1,7 @@
 //! Async HTTP client for the tavcode daemon REST API.
 //! Supports per-device routing (`base_url`) for multi-device peers and Bearer auth.
 
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use crate::protocol::*;
 use anyhow::{Context, Result, anyhow};
 use reqwest::Client;
@@ -420,6 +421,7 @@ impl ApiClient {
             .http
             .get(&health_url)
             .header("Accept", "application/json")
+            .timeout(Duration::from_secs(6))
             .send()
             .await
             .with_context(|| format!("GET {health_url}"))?;
@@ -431,6 +433,33 @@ impl ApiClient {
             ));
         }
         Ok(cleaned)
+    }
+
+    /// Keeps the preferred address while it works, else takes the first other one to answer.
+    pub async fn find_peer_url(
+        &self,
+        env_id: &str,
+        preferred: Option<&String>,
+        others: impl IntoIterator<Item = &String>,
+    ) -> Option<String> {
+        if let Some(url) = preferred {
+            if let Ok(url) = self.probe_peer_url(env_id, url).await {
+                return Some(url);
+            }
+        }
+        let mut probes: FuturesUnordered<_> =
+            others.into_iter().map(|url| self.probe_peer_url(env_id, url)).collect();
+        while let Some(result) = probes.next().await {
+            if let Ok(url) = result {
+                return Some(url);
+            }
+        }
+        None
+    }
+
+    pub async fn browse_dirs(&self, dir: &str, base: Option<&str>) -> Result<DirListing> {
+        let query: String = url::form_urlencoded::byte_serialize(dir.as_bytes()).collect();
+        self.get_json(&format!("/api/fs/browse?dir={query}"), base).await
     }
 
     pub async fn link_peer(
