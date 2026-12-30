@@ -2310,11 +2310,10 @@ impl SessionManager {
     }
 
     pub async fn shutdown_all(&self) {
-        let all: Vec<LiveSession> = {
-            let mut map = self.sessions.lock().await;
-            map.drain().map(|(_, v)| v).collect()
-        };
-        for s in all {
+        let all: Vec<(String, LiveSession)> = self.sessions.lock().await.drain().collect();
+        for (thread_id, mut s) in all {
+            // What was already on screen must still be there after a restart.
+            self.flush_stream(&thread_id, &mut s, Some("error"));
             if let Some(pid) = s.client.pid() {
                 self.tracker.unregister_session_root(pid);
             }

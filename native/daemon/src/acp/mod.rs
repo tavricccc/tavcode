@@ -458,7 +458,7 @@ impl AcpClient {
         {
             let mut map = self.pending.lock();
             for (_, tx) in map.drain() {
-                let _ = tx.send(Err("ACP client disposed".to_string()));
+                let _ = tx.send(Err("代理程式已關閉，這次回答沒有完成".to_string()));
             }
         }
         if let Some(pid) = self.pid {
