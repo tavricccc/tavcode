@@ -13,6 +13,51 @@ use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 
 #[tokio::test]
+async fn paired_socket_checks_identity_before_authorization_and_stops_on_rejection() {
+    use std::time::Duration;
+    use tavcode_client_core::ws::spawn_socket;
+    for identity_matches in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let token = Some("test-credential".to_string());
+        let api = ApiClient::new(&base, token.clone());
+        let (_commands, mut events) = spawn_socket(
+            &tokio::runtime::Handle::current(),
+            base,
+            token,
+            Some((api, "expected".into())),
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let id = if identity_matches { "expected" } else { "other" };
+            let health = json!({"ok": true, "environmentId": id}).to_string();
+            for (path, status, body) in [
+                ("/api/health", "200 OK", health.as_str()),
+                ("/api/peers", "401 Unauthorized", "{}"),
+            ] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = String::new();
+                while !request.ends_with("\r\n\r\n") {
+                    request.push(stream.read_u8().await.unwrap() as char);
+                }
+                assert!(request.starts_with(&format!("GET {path} ")));
+                assert_eq!(request.contains("test-credential"), path == "/api/peers");
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+                if !identity_matches {
+                    break;
+                }
+            }
+            assert!(matches!(events.recv().await, Some(WsEvent::State(WsConnectionState::Connecting))));
+            assert!(matches!(events.recv().await, Some(WsEvent::PairingRejected)));
+            assert!(events.recv().await.is_none());
+        }).await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn rest_api_bootstrap_threads_and_files_roundtrip() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

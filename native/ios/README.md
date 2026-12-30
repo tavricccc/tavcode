@@ -1,6 +1,6 @@
 # tavcode for iPhone and iPad
 
-The device build opens the same GPUI `TavcodeApp` as Windows. Without a saved remote host and a matching Keychain credential, it opens a local welcome screen with pairing instructions. Entering a pairing code on the phone is still pending.
+The device build opens the same GPUI `TavcodeApp` as Windows. First launch shows the pairing form. Subsequent launches restore the remote connection from Keychain and open the shared conversation list. The phone never starts a local daemon.
 
 The simulator also contains a system test shell. Only the system and input tests launch it with `TAVCODE_PROBE`. `ClientTests` opens the normal app, checks the guide and back button, rotates the display and brings the app back to the foreground. Look for `client-*.png` in the iPhone and iPad screenshot artifacts.
 
