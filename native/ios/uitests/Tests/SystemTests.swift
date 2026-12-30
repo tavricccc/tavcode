@@ -1,0 +1,91 @@
+import XCTest
+
+final class SystemTests: AppTestCase {
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        open("system")
+    }
+
+    func testFeaturesWithoutDialogs() {
+        for feature in ["keychain", "decode_qr", "images", "haptics", "audio"] {
+            XCTAssertEqual(run(feature).first, "done", feature)
+        }
+        // The simulator has no camera: these must fail politely.
+        for feature in ["camera", "scan"] {
+            XCTAssertEqual(run(feature).first, "failed", feature)
+        }
+        screenshot("system-results")
+    }
+
+    func testNotification() {
+        let outcome = run("notify", timeout: 30) {
+            let alert = self.springboard.alerts.firstMatch
+            if alert.waitForExistence(timeout: 10) {
+                self.screenshot("notification-permission")
+                alert.buttons.element(boundBy: 1).tap()
+            }
+        }
+        XCTAssertEqual(outcome, ["done", "已送出"])
+        let banner = springboard.otherElements["NotificationShortLookView"].firstMatch
+        XCTAssertTrue(banner.waitForExistence(timeout: 10))
+        screenshot("notification-banner")
+        banner.tap()
+        wait("the tap") { self.text("notification_tap") == "thread-sample" }
+    }
+
+    func testPhotos() {
+        let outcome = run("photos", timeout: 60) {
+            let photo = self.app.images.matching(
+                NSPredicate(format: "identifier == 'PXGGridLayout-Info'")).firstMatch
+            XCTAssertTrue(photo.waitForExistence(timeout: 30))
+            self.pause(2)
+            self.screenshot("photo-picker")
+            photo.tap()
+            self.app.buttons.matching(
+                NSPredicate(format: "label IN {'加入', '完成', 'Add'}")).firstMatch.tap()
+        }
+        XCTAssertEqual(outcome.first, "done")
+        XCTAssertNotEqual(outcome.last, "已取消")
+        screenshot("photo-result")
+    }
+
+    func testSaveThenPickFile() {
+        let saved = run("save", timeout: 60) {
+            let save = self.app.buttons.matching(
+                NSPredicate(format: "label IN {'儲存', 'Save', '移動', 'Move'}")).firstMatch
+            XCTAssertTrue(save.waitForExistence(timeout: 30))
+            self.pause(2)
+            self.screenshot("save-dialog")
+            save.tap()
+        }
+        XCTAssertEqual(saved, ["done", "完成"])
+        let picked = run("files", timeout: 60) {
+            let file = self.app.cells.matching(
+                NSPredicate(format: "label CONTAINS 'tavcode'")).firstMatch
+            XCTAssertTrue(file.waitForExistence(timeout: 30))
+            self.pause(2)
+            self.screenshot("file-picker")
+            file.tap()
+            let open = self.app.buttons.matching(
+                NSPredicate(format: "label IN {'打開', '開啟', 'Open'}")).firstMatch
+            if open.waitForExistence(timeout: 5) { open.tap() }
+        }
+        XCTAssertEqual(picked.first, "done")
+        XCTAssertTrue(picked.last?.contains("tavcode") ?? false, picked.description)
+        screenshot("file-result")
+    }
+
+    func testShare() {
+        point("share").tap()
+        let sheet = app.otherElements["ActivityListView"].firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 30))
+        pause(2)
+        screenshot("share-sheet")
+    }
+
+    func testOpenURL() {
+        XCTAssertEqual(run("url"), ["done", "完成"])
+        let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 20))
+    }
+}

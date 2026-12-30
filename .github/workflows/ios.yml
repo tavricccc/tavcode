@@ -1,0 +1,96 @@
+name: iOS
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - native/ios/**
+      - .github/workflows/ios.yml
+      - apps/desktop/build/icon.png
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: 1.100.1
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kind: device
+            target: aarch64-apple-ios
+          - kind: simulator
+            target: aarch64-apple-ios-sim
+    name: ${{ matrix.kind }}
+    runs-on: macos-26
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: native/ios
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up toolchain
+        id: tools
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target ${{ matrix.target }}
+          rustup default "$RUST_VERSION"
+          echo "xcode=$(xcodebuild -version | awk '{print $NF}' | paste -sd- -)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore dependencies
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            native/ios/target
+          key: ios-${{ runner.arch }}-${{ matrix.target }}-rust${{ env.RUST_VERSION }}-xcode${{ steps.tools.outputs.xcode }}-${{ hashFiles('native/ios/Cargo.lock', 'native/ios/Cargo.toml') }}
+
+      - name: Build
+        run: scripts/package.sh ${{ matrix.kind }}
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+
+      - name: Save dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            native/ios/target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      - name: Upload IPA
+        if: matrix.kind == 'device'
+        uses: actions/upload-artifact@v7
+        with:
+          name: tavcode-ios-unsigned-ipa
+          path: native/ios/build/device/tavcode-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Test on iPhone
+        if: matrix.kind == 'simulator'
+        run: scripts/simulator-test.sh iphone "iPhone 17"
+
+      - name: Test on iPad
+        if: matrix.kind == 'simulator' && !cancelled()
+        run: scripts/simulator-test.sh ipad "iPad (A16)" UITests/ShellTests UITests/SystemTests/testShare
+
+      - name: Upload screenshots
+        if: matrix.kind == 'simulator' && !cancelled()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tavcode-ios-screenshots
+          path: native/ios/build/screenshots
