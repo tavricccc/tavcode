@@ -622,6 +622,7 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/media", get(handle_media))
         .route("/api/themes", get(handle_list_themes))
         .route("/api/themes/import", post(handle_import_theme))
+        .route("/api/themes/{id}", delete(handle_delete_theme))
         .fallback(handle_static_fallback)
         .layer(middleware::from_fn_with_state(state.clone(), auth_and_guard_middleware))
         .layer(DefaultBodyLimit::max(105 * 1024 * 1024))
@@ -2108,6 +2109,16 @@ async fn handle_import_theme(
     match state.themes.import_theme(payload, id_override) {
         Ok(rec) => (StatusCode::CREATED, Json(rec)).into_response(),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn handle_delete_theme(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match state.themes.remove(&id) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
 

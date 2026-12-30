@@ -89,6 +89,8 @@ pub struct DrawerState {
 
     // Quick Look view toggles & interactive lightbox/search/selection state
     pub ql_source_mode: bool,
+    /// Long lines run off the side instead of wrapping.
+    pub ql_no_wrap: bool,
     pub ql_zoomed: bool,
     pub ql_zoom: f32,
     pub ql_pan_x: f32,

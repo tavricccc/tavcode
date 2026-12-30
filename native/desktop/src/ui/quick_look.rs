@@ -730,6 +730,20 @@ pub(crate) fn render_quick_look_in_drawer(
                                 }),
                             ))
                         })
+                        .when(is_text && (source_mode || !has_rich_toggle), |el| {
+                            el.child(icon_button(
+                                "ql-wrap",
+                                "wrap-text",
+                                "自動換行",
+                                28.0,
+                                !app.drawer_state.ql_no_wrap,
+                                &t,
+                                cx.listener(|this, _, _, cx| {
+                                    this.drawer_state.ql_no_wrap = !this.drawer_state.ql_no_wrap;
+                                    cx.notify();
+                                }),
+                            ))
+                        })
                         // Text file: copy selected lines or full content
                         .when_some(full_text_for_copy, |el, full_text| {
                             let label = match selected_count {
@@ -1377,6 +1391,7 @@ fn render_source_preview(
             .collect()
     };
     let out_of_range = hi_start > total_lines && total_lines > 0;
+    let no_wrap = app.drawer_state.ql_no_wrap;
     let sel_range = app.drawer_state.ql_selected_lines.map(|(a, b)| (a.min(b), a.max(b)));
 
     div()
@@ -1474,7 +1489,7 @@ fn render_source_preview(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .whitespace_nowrap()
+                        .when(no_wrap, |s| s.whitespace_nowrap())
                         .text_color(t.text)
                         .child(SharedString::from(if line_str.is_empty() {
                             " ".to_string()

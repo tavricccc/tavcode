@@ -82,6 +82,15 @@ impl ThemeManager {
         self.list().into_iter().find(|t| t.id == id)
     }
 
+    /// Removes an imported theme. One that is already gone counts as removed.
+    pub fn remove(&self, id: &str) -> Result<(), String> {
+        let file = self.themes_dir.join(format!("{}.json", slugify_theme_id(id)));
+        match fs::remove_file(file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        }
+    }
+
     pub fn import_theme(
         &self,
         input: &Value,

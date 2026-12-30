@@ -1137,7 +1137,24 @@ fn render_model_picker_popover(
                                 .gap(px(6.0))
                                 .text_size(px(13.0))
                                 .child(icon("search", 14.0, t.text_muted))
-                                .child(app.model_search_input.clone()),
+                                .child(div().flex_1().min_w_0().child(app.model_search_input.clone()))
+                                .when_some(rail.clone(), |el, id| {
+                                    let busy = app.discovering_models.is_some();
+                                    el.child(
+                                        icon_button(
+                                            "mp-refresh",
+                                            "refresh-cw",
+                                            "重新整理模型",
+                                            26.0,
+                                            false,
+                                            t,
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.refresh_models(id.clone(), cx);
+                                            }),
+                                        )
+                                        .when(busy, |s| s.opacity(0.5)),
+                                    )
+                                }),
                         )
                         .child(
                             div()
@@ -1153,6 +1170,8 @@ fn render_model_picker_popover(
                                         "請先到「管理」新增或啟用供應商"
                                     } else if !query.is_empty() {
                                         "查無模型"
+                                    } else if app.discovering_models.is_some() {
+                                        "讀取模型中…"
                                     } else if rail.is_some() {
                                         "尚未取得模型"
                                     } else {
@@ -1238,6 +1257,7 @@ fn render_model_picker_popover(
                                                     if !this.favorite_models.remove(&fav_key) {
                                                         this.favorite_models.insert(fav_key.clone());
                                                     }
+                                                    this.save_ui_state_soon(cx);
                                                     cx.notify();
                                                 }))
                                                 .child(icon(

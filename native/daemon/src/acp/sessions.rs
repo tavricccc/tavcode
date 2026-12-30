@@ -1158,8 +1158,17 @@ impl SessionManager {
                         self.flush_stream(thread_id, s, None);
                     }
                     if let Some(kind) = kind {
-                        let text = update.pointer("/content/text").and_then(Value::as_str).unwrap_or("");
-                        if !s.busy || text.is_empty() { return; }
+                        let content = &update["content"];
+                        let text = match content["type"].as_str() {
+                            Some("image") => save_agent_image(content),
+                            _ => content["text"].as_str().unwrap_or("").to_owned(),
+                        };
+                        // Adapter banners arrive as one complete chunk.
+                        let banner = kind == "assistant_delta"
+                            && !text.trim().is_empty()
+                            && strip_agent_notices(&text).is_empty();
+                        if !s.busy || text.is_empty() || banner { return; }
+                        let text = text.as_str();
                         let stream = s.stream.get_or_insert_with(|| {
                             let id = format!("evt_{}", &Uuid::new_v4().simple().to_string()[..12]);
                             ThreadEvent {
@@ -2418,6 +2427,34 @@ fn is_embeddable_text_mime(mime: &str) -> bool {
                 | "application/x-sh"
                 | "image/svg+xml"
         )
+}
+
+/// Keeps an image from the agent beside the uploads and returns the Markdown that shows it.
+fn save_agent_image(content: &Value) -> String {
+    let save = || -> Result<String, String> {
+        let data = content["data"].as_str().ok_or("no data")?;
+        let bytes = STANDARD.decode(data).map_err(|e| e.to_string())?;
+        let extension = match content["mimeType"].as_str().unwrap_or("image/png") {
+            "image/jpeg" => "jpg",
+            "image/gif" => "gif",
+            "image/webp" => "webp",
+            "image/svg+xml" => "svg",
+            _ => "png",
+        };
+        let folder = &Uuid::new_v4().simple().to_string()[..12];
+        let dir = crate::maintenance::get_temp_uploads_dir().join(folder);
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let file = dir.join(format!("agent-image.{extension}"));
+        std::fs::write(&file, bytes).map_err(|e| e.to_string())?;
+        Ok(file.to_string_lossy().replace('\\', "/"))
+    };
+    match save() {
+        Ok(path) => format!("\n\n![image]({path})\n\n"),
+        Err(e) => {
+            eprintln!("[tavcode-daemon] could not save an image from the agent: {e}");
+            "\n\n（無法儲存代理傳來的圖片）\n\n".to_owned()
+        }
+    }
 }
 
 fn build_attachment_blocks(

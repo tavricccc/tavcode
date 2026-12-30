@@ -4,6 +4,7 @@ pub mod file_ref;
 pub mod format;
 pub mod icons;
 pub mod markdown;
+pub mod notify;
 pub mod protocol;
 pub mod system;
 pub mod text_input;

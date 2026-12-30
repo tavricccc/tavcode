@@ -74,6 +74,28 @@ pub fn save_window_state(data_dir: &Path, state: &WindowState) {
     }
 }
 
+/// What the user left behind when the window closed.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UiState {
+    pub favorite_models: std::collections::BTreeSet<String>,
+    /// Unsent text by conversation; the new conversation page has an empty key.
+    pub drafts: std::collections::BTreeMap<String, String>,
+}
+
+pub fn load_ui_state(data_dir: &Path) -> UiState {
+    let raw = std::fs::read_to_string(data_dir.join("ui-state.json"));
+    raw.ok().and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default()
+}
+
+pub fn save_ui_state(data_dir: &Path, state: &UiState) -> std::io::Result<()> {
+    std::fs::create_dir_all(data_dir)?;
+    // Written aside first, so a crash cannot leave half a file.
+    let part = data_dir.join("ui-state.json.part");
+    std::fs::write(&part, serde_json::to_vec_pretty(state)?)?;
+    std::fs::rename(part, data_dir.join("ui-state.json"))
+}
+
 // --- Windows single instance ---
 
 /// Holds the per-user lock. A second launch signals `show` and exits, so the running window comes forward.
@@ -157,11 +179,14 @@ impl Drop for SingleInstanceGuard {
     }
 }
 
+/// Windows application id, also set on the installer's shortcuts.
+pub const APP_ID: &str = "dev.tav.tavcode";
+
 /// Groups taskbar buttons and notifications under the same id as the Electron build.
 pub fn set_app_user_model_id() {
     #[cfg(windows)]
     unsafe {
-        windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(wide("dev.tav.tavcode").as_ptr());
+        windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(wide(APP_ID).as_ptr());
     }
 }
 

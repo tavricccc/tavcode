@@ -758,7 +758,7 @@ impl ApiClient {
         id: &str,
         cwd: &str,
         base: Option<&str>,
-    ) -> Result<Vec<ProviderModelInfo>> {
+    ) -> Result<Value> {
         let path = format!("/api/instances/{}/models", encode_segment(id));
         self.post_json(&path, &json!({ "cwd": cwd }), base).await
     }
@@ -852,6 +852,10 @@ impl ApiClient {
 
     pub async fn list_themes(&self, base: Option<&str>) -> Result<Vec<Value>> {
         self.get_json("/api/themes", base).await
+    }
+
+    pub async fn delete_theme(&self, id: &str) -> Result<Value> {
+        self.delete_json(&format!("/api/themes/{}", encode_segment(id)), None).await
     }
 
     pub async fn import_theme(&self, id: &str, theme: &ThemeJsonV1) -> Result<Value> {

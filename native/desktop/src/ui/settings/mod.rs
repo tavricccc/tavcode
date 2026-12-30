@@ -32,6 +32,7 @@ pub enum ConfirmActionKind {
     ClearVoiceApiKey { target_env_id: Option<String> },
     KillProcess { id: String, env_id: String },
     KillOrphans,
+    RemoveTheme { id: String },
 }
 
 #[derive(Debug, Clone)]
@@ -1261,6 +1262,7 @@ fn execute_confirmed_action(
     cx: &mut Context<TavcodeApp>,
 ) {
     match action {
+        ConfirmActionKind::RemoveTheme { id } => app.remove_custom_theme(id, cx),
         ConfirmActionKind::DeleteProvider { id, base_url } => {
             providers::delete_provider_confirmed(app, id, base_url);
         }

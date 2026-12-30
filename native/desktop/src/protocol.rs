@@ -49,10 +49,10 @@ pub enum RuntimeMode {
 impl RuntimeMode {
     pub fn label(&self) -> &'static str {
         match self {
-            RuntimeMode::ApprovalRequired => "每次確認",
-            RuntimeMode::AutoAcceptEdits => "自動接受編輯",
+            RuntimeMode::ApprovalRequired => "逐次核准",
+            RuntimeMode::AutoAcceptEdits => "自動允許編輯",
             RuntimeMode::Auto => "自動執行",
-            RuntimeMode::FullAccess => "完全存取",
+            RuntimeMode::FullAccess => "完整存取",
         }
     }
 }

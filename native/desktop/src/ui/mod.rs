@@ -17,10 +17,10 @@ use crate::daemon::{DaemonConfig, ensure_daemon_started, stop_local_daemon, writ
 use crate::file_ref::{ParsedFileRef, PreviewCapabilities, RefKind, resolve_within_workspace};
 use crate::protocol::*;
 use crate::system::{
-    TrayAction, TrayController, WindowState, desktop_data_dir, get_auto_start, hide_window,
+    TrayAction, TrayController, UiState, WindowState, desktop_data_dir, get_auto_start, hide_window,
     open_local_file_with_os, open_local_folder_in_explorer, open_local_in_editor, open_web_url,
     pick_attachment_files, pick_directory, reveal_local_file_in_explorer, save_remote_download,
-    save_window_state, set_auto_start, show_window,
+    load_ui_state, save_ui_state, save_window_state, set_auto_start, show_window,
 };
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::{ThemeTokens, font_sans};
@@ -33,7 +33,7 @@ use gpui::{
     UniformListScrollHandle, Window, actions, div, point, prelude::*, px, rgba,
 };
 use serde_json::json;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -254,6 +254,10 @@ pub enum UiSignal {
     UsageRefreshed(Vec<ProviderUsageSnapshot>),
     UsageRefreshFailed(String),
     PeerUsage(String, Vec<ProviderUsageSnapshot>),
+    /// A clicked notification.
+    OpenThread(String),
+    ModelsDiscovered(Result<(), String>),
+    ThemeRemoved(Result<(), String>),
     TokenUsage(TokenUsageReport),
     TokenUsageDone(Option<String>),
     PeerProcesses(String, Vec<TrackedProcess>),
@@ -354,6 +358,11 @@ pub struct TavcodeApp {
     pub model_picker_target: Option<String>,
     pub model_picker_rail: Option<String>,
     pub favorite_models: HashSet<String>,
+    /// Unsent text from the last run, until its input box is opened again.
+    unopened_drafts: BTreeMap<String, String>,
+    ui_state_change: u64,
+    /// The account whose models are being read.
+    pub discovering_models: Option<String>,
     pub filter_open: bool,
     pub project_menu_open: bool,
     pub row_menu: Option<(Point<Pixels>, String)>,
@@ -579,6 +588,10 @@ impl TavcodeApp {
         .detach();
 
         Self::wire_composer_input(&composer_input, None, cx);
+        let mut ui_state = load_ui_state(&desktop_data_dir());
+        if let Some(text) = ui_state.drafts.remove("") {
+            composer_input.update(cx, |i, cx| i.set_text(text, cx));
+        }
 
         // Spawn daemon WebSocket on Tokio
         let rt_handle = rt.handle().clone();
@@ -750,7 +763,10 @@ impl TavcodeApp {
             model_picker_open: false,
             model_picker_target: None,
             model_picker_rail: None,
-            favorite_models: HashSet::new(),
+            favorite_models: ui_state.favorite_models.into_iter().collect(),
+            unopened_drafts: ui_state.drafts,
+            ui_state_change: 0,
+            discovering_models: None,
             filter_open: false,
             project_menu_open: false,
             row_menu: None,
@@ -884,6 +900,7 @@ impl TavcodeApp {
                 this.autocomplete_dismissed = false;
                 this.autocomplete_index = 0;
                 this.autocomplete_scroll.scroll_to_item(0);
+                this.save_ui_state_soon(cx);
                 cx.notify();
             }
             TextInputEvent::Submitted(text) => {
@@ -930,8 +947,88 @@ impl TavcodeApp {
         let (t, p, a) = (self.theme.text, self.theme.placeholder, self.theme.accent);
         inp.update(cx, |i, _| i.set_colors(t, p, a, sel));
         Self::wire_composer_input(&inp, Some(tid.to_string()), cx);
+        if let Some(text) = self.unopened_drafts.remove(tid) {
+            inp.update(cx, |i, cx| i.set_text(text, cx));
+        }
         self.composer_inputs.insert(tid.to_string(), inp.clone());
         inp
+    }
+
+    /// Keeps favourites and unsent text for the next start, once typing pauses.
+    pub fn save_ui_state_soon(&mut self, cx: &mut Context<Self>) {
+        self.ui_state_change += 1;
+        let change = self.ui_state_change;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(500)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.ui_state_change == change {
+                    this.save_ui_state(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn save_ui_state(&mut self, cx: &mut Context<Self>) {
+        let mut drafts = self.unopened_drafts.clone();
+        let open = self.composer_inputs.iter().map(|(id, input)| (id.as_str(), input));
+        for (id, input) in open.chain([("", &self.composer_input)]) {
+            let text = input.read(cx).text();
+            if !text.trim().is_empty() {
+                drafts.insert(id.to_owned(), text.to_owned());
+            }
+        }
+        let favorite_models = self.favorite_models.iter().cloned().collect();
+        if let Err(e) = save_ui_state(&desktop_data_dir(), &UiState { favorite_models, drafts }) {
+            self.toast(format!("無法保存草稿與收藏：{e}"), true);
+        }
+    }
+
+    pub fn refresh_models(&mut self, instance: String, cx: &mut Context<Self>) {
+        if self.discovering_models.is_some() {
+            return;
+        }
+        self.discovering_models = Some(instance.clone());
+        let (api, tx) = (self.api.clone(), self.ui_tx.clone());
+        self.rt.spawn(async move {
+            // The list itself arrives with the updated accounts.
+            let result = api.discover_models(&instance, "", None).await;
+            let _ = tx.send(UiSignal::ModelsDiscovered(result.map(drop).map_err(|e| e.to_string())));
+        });
+        cx.notify();
+    }
+
+    pub fn remove_custom_theme(&mut self, id: String, cx: &mut Context<Self>) {
+        self.custom_themes.retain(|(known, _)| *known != id);
+        if self.theme_id == id {
+            let mode = if self.dark_mode { "dark" } else { "light" };
+            self.persist_appearance(mode, "default", cx);
+        }
+        let (api, tx) = (self.api.clone(), self.ui_tx.clone());
+        self.rt.spawn(async move {
+            let result = api.delete_theme(&id).await;
+            let _ = tx.send(UiSignal::ThemeRemoved(result.map(drop).map_err(|e| e.to_string())));
+        });
+    }
+
+    fn notify_status(&mut self, thread: &Thread, cx: &mut Context<Self>) {
+        let previous = self.threads.iter().find(|t| t.id == thread.id).map(|t| t.status);
+        let reply = || {
+            let events = self.events_by_thread.get(&thread.id)?;
+            let last = events.iter().rev().find(|e| e.kind == "assistant_message")?;
+            let text = crate::timeline::clean_single_line(&crate::timeline::event_text(last));
+            let text = text.replace(['*', '`', '#'], "");
+            (!text.trim().is_empty()).then(|| text.trim().chars().take(160).collect())
+        };
+        let Some(body) = crate::notify::notice(previous, thread, &self.settings, reply) else { return };
+        if cx.active_window().is_some() {
+            return;
+        }
+        let (tx, id) = (self.ui_tx.clone(), thread.id.clone());
+        let open = move || drop(tx.send(UiSignal::OpenThread(id.clone())));
+        if let Err(e) = crate::notify::show(&thread.title, &body, open) {
+            eprintln!("could not show a notification: {e}");
+        }
     }
 
     pub fn composer_input_existing(&self, target_thread_id: Option<&str>) -> Option<&Entity<TextInput>> {
@@ -1115,14 +1212,10 @@ impl TavcodeApp {
         }
         match serde_json::from_str::<ThemeJsonV1>(&raw) {
             Ok(theme_json) => {
-                let id = format!(
-                    "custom/{}",
-                    theme_json
-                        .name
-                        .chars()
-                        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
-                        .collect::<String>()
-                );
+                // The daemon files themes under this kind of name, so use the same one here.
+                let name = format!("custom-{}", theme_json.name.to_lowercase());
+                let words = name.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+                let id = words.filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-");
                 self.custom_themes.retain(|(k, _)| k != &id);
                 self.custom_themes.push((id.clone(), theme_json.clone()));
                 self.theme_json_input.update(cx, |i, cx| i.clear(cx));
@@ -1345,7 +1438,7 @@ impl TavcodeApp {
                     }
                     self.ws_state = s;
                 }
-                WsEvent::Message(msg) => self.handle_ws_message(msg),
+                WsEvent::Message(msg) => self.handle_ws_message(msg, cx),
             },
             UiSignal::HistoryLoaded { thread_id, requested_before, result } => {
                 // A resync or thread deletion supersedes an outstanding older page.
@@ -1567,6 +1660,25 @@ impl TavcodeApp {
                     self.usage.extend(usage.into_iter().filter(|row| row.environment_id == id));
                 }
             }
+            UiSignal::OpenThread(id) => {
+                self.show_main_window(cx);
+                if self.threads.iter().any(|t| t.id == id) {
+                    self.active_modal = ActiveModal::None;
+                    self.select_thread(id, cx);
+                }
+            }
+            UiSignal::ModelsDiscovered(result) => {
+                self.discovering_models = None;
+                if let Err(error) = result {
+                    self.toast(format!("讀取模型失敗：{error}"), true);
+                }
+            }
+            UiSignal::ThemeRemoved(result) => {
+                if let Err(error) = result {
+                    self.toast(format!("移除主題失敗：{error}"), true);
+                    self.fetch_custom_themes();
+                }
+            }
             UiSignal::TokenUsage(report) => {
                 self.token_reports.insert(report.environment_id.clone(), report);
             }
@@ -1785,9 +1897,10 @@ impl TavcodeApp {
         }
     }
 
-    fn handle_ws_message(&mut self, msg: WsServerMessage) {
+    fn handle_ws_message(&mut self, msg: WsServerMessage, cx: &mut Context<Self>) {
         match msg {
             WsServerMessage::ThreadUpsert { thread } => {
+                self.notify_status(&thread, cx);
                 self.upsert_thread(thread);
             }
             WsServerMessage::ThreadDeleted { thread_id } => {
@@ -1798,6 +1911,8 @@ impl TavcodeApp {
                 self.blocks_cache.remove(&thread_id);
                 self.drawer_state.forget(&thread_id);
                 self.composer_inputs.remove(&thread_id);
+                self.unopened_drafts.remove(&thread_id);
+                self.save_ui_state_soon(cx);
                 self.pending_attachments_by_key.remove(&thread_id);
                 let focus = self.active_thread_id.clone();
                 let next = self.layout.retain(&focus, |p| p.as_deref() != Some(thread_id.as_str()));

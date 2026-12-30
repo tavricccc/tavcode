@@ -3,9 +3,10 @@
 use crate::protocol::ThemeJsonV1;
 use crate::theme::{BUILTIN_PALETTES, ThemeTokens, parse_hex_color, with_hue_u32};
 use crate::ui::modals::settings::{
-    BtnVariant, render_md_btn, render_md_icon_btn, render_md_segmented, render_setting_group,
+    BtnVariant, ConfirmActionKind, PendingConfirm, render_md_btn, render_md_icon_btn, render_md_segmented, render_setting_group,
     render_setting_row,
 };
+use crate::ui::parts::icon_button;
 use crate::ui::{TavcodeApp, UiSignal};
 use gpui::{AnyElement, Context, FontWeight, Rgba, SharedString, div, prelude::*, px, rgb, svg};
 
@@ -268,6 +269,7 @@ fn render_theme_card(
     cx: &mut Context<TavcodeApp>,
 ) -> impl IntoElement {
     let tid = id.clone();
+    let removed = name.clone();
     div()
         .id(SharedString::from(format!("theme-card-{idx}")))
         .flex_1()
@@ -340,6 +342,25 @@ fn render_theme_card(
                     .size(px(16.0))
                     .text_color(t.accent),
             )
+        })
+        .when(!id.starts_with("default"), |s| {
+            s.child(icon_button(
+                SharedString::from(format!("theme-remove-{idx}")),
+                "trash-2",
+                "移除主題",
+                28.0,
+                false,
+                t,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.modal_state.confirm = Some(PendingConfirm {
+                        message: format!("移除主題「{removed}」？"),
+                        confirm_label: "移除".to_string(),
+                        action: ConfirmActionKind::RemoveTheme { id: id.clone() },
+                    });
+                    cx.notify();
+                }),
+            ))
         })
 }
 
