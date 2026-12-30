@@ -3239,7 +3239,10 @@ impl TavcodeApp {
         cx.spawn(async move |this, cx| {
             let picked = picked.await;
             if !picked.is_empty() {
-                let _ = this.update(cx, |this, cx| this.upload_local_paths_for_target(target_thread_id, picked, cx));
+                let _ = this.update(cx, |this, cx| {
+                    this.upload_local_paths_for_target(target_thread_id, picked, cx);
+                    cx.notify();
+                });
             }
         })
         .detach();

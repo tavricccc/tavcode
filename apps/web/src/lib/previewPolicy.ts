@@ -64,7 +64,7 @@ export function getPreviewCapabilities(input: PreviewCapabilitiesInput): Preview
 
 /**
  * Programs, archives and other binary formats no preview can show.
- * Keep in step with `UNPREVIEWABLE_EXTS` in `native/desktop/src/file_ref.rs`.
+ * Keep in step with `UNPREVIEWABLE_EXTS` in `native/client-core/src/file_ref.rs`.
  * The browser also cannot play mkv and avi, which the native app can.
  */
 const UNPREVIEWABLE = new Set((

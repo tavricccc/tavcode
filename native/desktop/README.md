@@ -35,14 +35,20 @@
 
 - `Cargo.toml` / `Cargo.lock` — 獨立 Cargo 專案，產出執行檔 `tavcode` (`tavcode.exe`)，授權 `AGPL-3.0-or-later`。
 - `.cargo/config.toml` — 精簡建置設定（`debug = false`、`incremental = false`、`strip = "symbols"`、`_LINK_=/DEBUG:NONE`）。
-- `src/`
-  - `protocol.rs`, `api.rs`, `ws.rs` — REST & WebSocket 協定客戶端（依 origin 隔離 Bearer Token，絕不把本機 token 送到遠端 peer）；支援 `/api/threads/:id/messages/:eventId/entry` 與 `/api/threads/:id/entry`（含 `path` + `subpath`）、form/secret 回覆、配對碼與遠端裝置管理、附件上傳與語音轉寫。
-  - `daemon.rs` — 原生 `tavcode-daemon.exe` 探索、無黑窗背景啟動、健康檢查與安全停機（不自動退回 Node）；以 `url::Url` 嚴格驗證 loopback。
-  - `file_ref.rs` — 跨平台路徑／資料夾／檔案／圖片／`file://` URI 解析、行號提取、工作區逃逸防護與本機／遠端權限矩陣。
-  - `voice.rs` — Windows 原生 WinMM 麥克風錄音（點一下開始／再點一下結束並送轉寫、失敗保留音訊可重試、不自動錄音）與自動化測試用合成 WAV 產生器。
-  - `theme.rs`, `icons.rs`, `text_input.rs`, `markdown.rs`, `timeline.rs` — MD3 Expressive 主題與 OKLCH 5 色盤、內嵌 SVG 向量圖示、IME 原生輸入框、原生 Markdown 與時間軸分組。
-  - `system.rs` — 視窗幾何記憶、Windows 單一實例鎖、登入自動啟動（`HKCU\...\Run --background`）、系統列選單、安全本機檔案總管開啟／顯示與遠端下載。
-  - `ui/` — 三欄式主工作區（側邊欄 `uniform_list` 虛擬化列表、主對話串與浮動輸入框、右側不重疊 ContextCard 與 SurfaceDrawer）、原地 Quick Look 預覽、設定視窗與用量視窗。
+- `../client-core/` — 不依賴 GPUI 的共用邏輯
+  - `protocol.rs`, `api.rs`, `ws.rs`, `connection.rs` — REST 與 WebSocket 客戶端（依 origin 隔離 Bearer Token，絕不把本機 token 送到遠端裝置）、連線設定與 loopback 驗證。
+  - `timeline.rs`, `markdown.rs`, `file_ref.rs`, `format.rs`, `document.rs` — 時間軸分組、Markdown、檔案路徑解析與權限、顯示格式、Office 文件讀取。
+  - `ui_state.rs`, `notice.rs`, `media.rs`, `voice.rs`, `file_icons.rs` — 草稿保存、通知文字、影音格式、語音輸入狀態、檔案圖示對照。
+- `../client-ui/` — 共用的 GPUI 介面，字型與圖示在 `assets/`
+  - `ui/` — 側邊欄、對話、輸入框、資訊卡、預覽、設定與用量。
+  - `theme.rs`, `icons.rs`, `text_input.rs`, `video.rs` — 主題、圖示、輸入框、影片畫面。
+  - `platform.rs` — 介面需要的系統功能。各平台外殼實作 `Platform`，開視窗前呼叫 `platform::install`。
+- `src/` — Windows 外殼
+  - `main.rs`, `setup.rs` — 桌面程式與安裝程式的進入點。
+  - `platform.rs` — 桌面版的 `Platform` 實作。
+  - `daemon.rs` — 尋找、啟動與停止原生 `tavcode-daemon.exe`（不自動退回 Node）。
+  - `system.rs`, `update.rs` — 視窗位置、單一實例、登入自動啟動、系統匣、檔案總管、檔案對話框與更新。
+  - `audio.rs`, `video.rs`, `pdf.rs`, `voice.rs`, `notify.rs` — 以 Windows 內建功能播放影音、繪製 PDF、錄音與通知。
 - `scripts/`
   - `build.ps1` — 建置精簡 Release 版 `tavcode.exe`。
   - `package.ps1` — 組合獨立可攜目錄（`tavcode.exe` + 同目錄 `tavcode-daemon.exe` + 圖示）。
@@ -53,6 +59,8 @@
 
 ```powershell
 # 1. 單元與協定整合測試（含跨來源 token 隔離、/entry subpath 下鑽、合成 WAV 重試轉寫、搜尋／續跑／維護／Tunnel 協定）
+cargo test --manifest-path native/client-core/Cargo.toml
+cargo test --manifest-path native/client-ui/Cargo.toml
 cargo test --manifest-path native/desktop/Cargo.toml
 
 # 2. 建置精簡 Release 執行檔

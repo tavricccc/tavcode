@@ -4,7 +4,9 @@
 
 | 位置 | 內容 | 狀態 |
 | --- | --- | --- |
-| `native/desktop` | 原生桌面版（Rust + GPUI） | 開發中 |
+| `native/client-core` | 各平台共用的協定、連線與對話邏輯，不依賴 GPUI | 開發中 |
+| `native/client-ui` | 各平台共用的 GPUI 介面，平台差異集中在 `platform` 模組 | 開發中 |
+| `native/desktop` | Windows 桌面外殼：啟動、視窗、系統匣、更新與安裝 | 開發中 |
 | `native/daemon` | 原生背景服務（Rust） | 開發中 |
 | `apps/web` | 網頁版與手機 PWA，也會打包進原生版 | 開發中 |
 | `packages/shared` | 網頁版用的共用型別 | 開發中 |
@@ -12,6 +14,7 @@
 
 - 暫停的部分不加功能、不修介面、不補齊原生版的新功能。只有使用者明確要求時才改。
 - 使用者看得到的改動要同時考慮原生桌面版和網頁版。只做一邊時，在回報中說明。
+- `client-core` 和 `client-ui` 要能為 iOS 編譯。只有桌面能用的套件放在 `native/desktop`，介面要用到時先在 `platform` 加方法。
 - 網頁版接的是原生背景服務。新的 API 寫在 `native/daemon`，舊背景服務回 404 時，網頁版要能正常顯示。
 
 ## 發布

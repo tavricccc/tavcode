@@ -118,7 +118,7 @@ function barOf(day: string, days: number) {
 
 export const metricOf = (sums: TokenSums, metric: TokenMetric) => metric === "cost" ? sums.cost : tokenTotal(sums);
 
-/** Same rules as `summarize` in `native/desktop/src/ui/tokens.rs`. */
+/** Same rules as `summarize` in `native/client-ui/src/ui/tokens.rs`. */
 export function summarizeTokens(reports: TokenUsageReport[], query: TokenQuery) {
   const { group, metric, focus, picked } = query;
   const shown = reports.filter((r) => query.device === "all" || r.environmentId === query.device);

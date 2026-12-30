@@ -214,7 +214,10 @@ impl TavcodeApp {
             let picked = crate::platform::platform().pick_folder();
             cx.spawn(async move |this, cx| {
                 if let Some(dir) = picked.await {
-                    let _ = this.update(cx, |this, cx| this.set_draft_target(env_id, dir, cx));
+                    let _ = this.update(cx, |this, cx| {
+                        this.set_draft_target(env_id, dir, cx);
+                        cx.notify();
+                    });
                 }
             })
             .detach();
