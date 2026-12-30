@@ -2169,56 +2169,41 @@ impl SessionManager {
     }
 
     pub async fn close_idle_sessions_now(&self) -> u64 {
-        let mut to_close = Vec::new();
-        {
-            let mut map = self.sessions.lock().await;
-            let keys: Vec<String> = map
-                .iter()
-                .filter(|(_, s)| !s.busy)
-                .map(|(k, _)| k.clone())
-                .collect();
-            for k in keys {
-                if let Some(s) = map.remove(&k) {
-                    to_close.push(s);
-                }
-            }
-        }
-        let count = to_close.len() as u64;
-        for s in to_close {
-            if let Some(pid) = s.client.pid() {
-                self.tracker.unregister_session_root(pid);
-            }
-            s.client.dispose().await;
-        }
-        count
+        self.release_idle(std::time::Duration::ZERO).await
     }
 
     pub async fn check_idle_sessions(&self) {
-        let idle_mins = self.store.get_app_settings().agent_idle_shutdown_minutes;
-        if idle_mins == 0 {
-            return;
+        let minutes = self.store.get_app_settings().agent_idle_shutdown_minutes;
+        if minutes > 0 {
+            self.release_idle(std::time::Duration::from_secs(minutes.saturating_mul(60))).await;
         }
-        let cutoff = std::time::Duration::from_secs(idle_mins * 60);
-        let mut expired = Vec::new();
-        {
-            let mut map = self.sessions.lock().await;
-            let keys: Vec<String> = map
-                .iter()
-                .filter(|(_, s)| !s.busy && s.last_activity.elapsed() >= cutoff)
-                .map(|(k, _)| k.clone())
-                .collect();
-            for k in keys {
-                if let Some(s) = map.remove(&k) {
-                    expired.push(s);
-                }
-            }
-        }
-        for s in expired {
-            if let Some(pid) = s.client.pid() {
+    }
+
+    async fn release_idle(&self, cutoff: std::time::Duration) -> u64 {
+        let expired: Vec<_> = {
+            let mut sessions = self.sessions.lock().await;
+            // busy is false during session configuration and between queued turns.
+            let active = self.active_turns.lock();
+            let secrets = self.pending_secrets.lock();
+            let ids: Vec<_> = sessions.iter().filter(|(id, s)| {
+                !s.busy && !active.contains(*id) && !secrets.contains_key(*id)
+                    && s.pending_approvals.is_empty() && s.pending_forms.is_empty()
+                    && s.last_activity.elapsed() >= cutoff
+            }).map(|(id, _)| id.clone()).collect();
+            let mut tokens = self.mcp_tokens.lock();
+            ids.into_iter().filter_map(|id| {
+                tokens.retain(|_, owner| owner != &id);
+                sessions.remove(&id)
+            }).collect()
+        };
+        let count = expired.len() as u64;
+        for session in expired {
+            if let Some(pid) = session.client.pid() {
                 self.tracker.unregister_session_root(pid);
             }
-            s.client.dispose().await;
+            session.client.dispose().await;
         }
+        count
     }
 
     pub async fn shutdown_all(&self) {

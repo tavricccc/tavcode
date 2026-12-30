@@ -63,6 +63,16 @@ async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate()
     let client = reqwest::Client::new();
     let node_bin = which::which("node").expect("node binary required for mock ACP fixture");
 
+    for minutes in [json!(-1), json!(0.5), json!(10081), json!("15"), json!(0), json!(7)] {
+        let response = client.patch(format!("{}/api/settings", daemon.url))
+            .json(&json!({"agentIdleShutdownMinutes": minutes})).send().await.unwrap();
+        if matches!(minutes.as_u64(), Some(0..=10080)) {
+            assert_eq!(response.json::<Value>().await.unwrap()["agentIdleShutdownMinutes"], minutes);
+        } else {
+            assert_eq!(response.status(), 400);
+        }
+    }
+
     // 1. Create a provider instance backed by our isolated local mock ACP script
     let inst_resp = client
         .post(format!("{}/api/instances", daemon.url))
@@ -424,6 +434,9 @@ async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate()
         .await
         .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    // Only the completed child is idle. The parent must survive cleanup.
+    assert_eq!(sessions.close_idle_sessions_now().await, 1);
+    assert!(sessions.get_active_thread_ids().await.contains(&thread_id));
     let draft: Value = client.post(format!("{}/api/threads/{thread_id}/messages", daemon.url))
         .json(&json!({"content":"edit me","mode":"queue","attachments":[
             {"path":"photo.png","mimeType":"image/png","name":"photo.png"}

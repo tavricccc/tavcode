@@ -414,7 +414,12 @@ export const GeneralSection = ({ navigation }: { navigation: SettingsNavigation 
   const { settings } = useAppStore();
   const [pull, setPull] = useState(() => localStorage.getItem("autoPull") !== "false");
   const [envName, setEnvName] = useState(settings.environmentName);
-  useSettingsEdit(navigation, envName !== settings.environmentName);
+  const savedIdle = String(settings.agentIdleShutdownMinutes ?? 60);
+  const [idle, setIdle] = useState(savedIdle);
+  const validIdle = /^\d+$/.test(idle) && Number(idle) <= 10080;
+  const editing = envName !== settings.environmentName || idle !== savedIdle;
+  useSettingsEdit(navigation, editing);
+  useEffect(() => setIdle(savedIdle), [savedIdle]);
 
   useEffect(() => {
     setEnvName(settings.environmentName);
@@ -428,7 +433,7 @@ export const GeneralSection = ({ navigation }: { navigation: SettingsNavigation 
         : 7;
 
   return (
-    <div className="general" data-defer-reload={envName !== settings.environmentName || undefined}>
+    <div className="general" data-defer-reload={editing || undefined}>
       <h3>工作環境</h3>
       <div>
         <RowField label="自動拉取" description="新對話首次送出時自動更新目前分支">
@@ -481,22 +486,32 @@ export const GeneralSection = ({ navigation }: { navigation: SettingsNavigation 
       <div>
         <RowField
           label="代理閒置自動關閉"
-          description="閒置達指定時間結束背景代理程序以釋放記憶體，下次發訊會自動還原工作階段"
+          description={validIdle ? "工作結束後釋放記憶體。輸入 0 停用，預設 60 分鐘。" : "請輸入 0 到 10080 的整數"}
         >
-          <MdSelect
-            ariaLabel="代理閒置自動關閉"
-            className="md-select-field"
-            value={String(settings.agentIdleShutdownMinutes ?? 60)}
-            options={[
-              { value: "0", label: "關閉" },
-              { value: "15", label: "15 分鐘" },
-              { value: "30", label: "30 分鐘" },
-              { value: "60", label: "1 小時（預設）" },
-              { value: "120", label: "2 小時" },
-              { value: "240", label: "4 小時" },
-            ]}
-            onChange={(v) => void appActions.updateSettings({ agentIdleShutdownMinutes: Number(v) })}
-          />
+          <div className="flex items-center gap-2">
+            <input
+              aria-label="代理閒置自動關閉分鐘數"
+              type="text"
+              inputMode="numeric"
+              aria-invalid={!validIdle}
+              className="h-8 w-20 rounded-(--pill) px-3 text-[12.5px]"
+              value={idle}
+              onChange={(e) => setIdle(e.target.value)}
+            />
+            分鐘
+            {validIdle && idle !== savedIdle && (
+              <button
+                type="button"
+                data-slot="button"
+                className="h-8 rounded-(--pill) px-3 text-[12px] font-medium"
+                style={{ background: "var(--accent)", color: "var(--accent-foreground)" }}
+                onClick={() => {
+                  setIdle(String(Number(idle)));
+                  void appActions.updateSettings({ agentIdleShutdownMinutes: Number(idle) });
+                }}
+              >儲存</button>
+            )}
+          </div>
         </RowField>
 
         <RowField

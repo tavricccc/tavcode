@@ -149,6 +149,7 @@ pub struct ModalState {
 
     // General preferences state
     pub general_env_name_input: Entity<TextInput>,
+    pub idle_minutes_input: Entity<TextInput>,
     pub auto_pull: bool,
     pub file_preview: bool,
     pub maintenance_cleaning: bool,
@@ -226,6 +227,7 @@ impl ModalState {
             .unwrap_or_default();
         let settings_search_input = cx.new(|cx| TextInput::new(cx, "搜尋設定", false));
         let general_env_name_input = cx.new(|cx| TextInput::new(cx, "機器名稱", false));
+        let idle_minutes_input = cx.new(|cx| TextInput::new(cx, "分鐘", false));
         let voice_base_url_input = cx.new(|cx| TextInput::new(cx, "留空使用 Gemini 預設網址", false));
         let voice_api_key_input = cx.new(|cx| TextInput::new(cx, "AIza...", false));
         let voice_model_input = cx.new(|cx| TextInput::new(cx, "gemini-2.5-flash", false));
@@ -249,6 +251,7 @@ impl ModalState {
         // Notify on edits in inputs that drive conditional buttons
         for inp in [
             &general_env_name_input,
+            &idle_minutes_input,
             &voice_base_url_input,
             &voice_api_key_input,
             &voice_model_input,
@@ -277,6 +280,7 @@ impl ModalState {
             usage_refreshing: false,
             tokens_refreshing: false,
             general_env_name_input,
+            idle_minutes_input,
             auto_pull: prefs["autoPull"].as_bool().unwrap_or(true),
             file_preview: prefs["filePreview"].as_bool().unwrap_or(true),
             maintenance_cleaning: false,
@@ -329,6 +333,7 @@ impl ModalState {
     pub fn sync_colors(&self, t: Rgba, p: Rgba, a: Rgba, sel: Hsla, cx: &mut Context<TavcodeApp>) {
         self.settings_search_input.update(cx, |i, _| i.set_colors(t, p, a, sel));
         self.general_env_name_input.update(cx, |i, _| i.set_colors(t, p, a, sel));
+        self.idle_minutes_input.update(cx, |i, _| i.set_colors(t, p, a, sel));
         self.voice_base_url_input.update(cx, |i, _| i.set_colors(t, p, a, sel));
         self.voice_api_key_input.update(cx, |i, _| i.set_colors(t, p, a, sel));
         self.voice_model_input.update(cx, |i, _| i.set_colors(t, p, a, sel));
@@ -386,6 +391,8 @@ pub fn sync_settings_inputs(app: &mut TavcodeApp, cx: &mut Context<TavcodeApp>) 
     if app.modal_state.voice_target_env_id.is_empty() {
         app.modal_state.voice_target_env_id = local_id.clone();
     }
+    let minutes = app.settings.agent_idle_shutdown_minutes.to_string();
+    app.modal_state.idle_minutes_input.update(cx, |i, cx| i.set_text(minutes, cx));
     let env_name = app.settings.environment_name.clone();
     app.modal_state
         .general_env_name_input
@@ -406,6 +413,8 @@ pub fn on_open_settings_section(
     }
     match section {
         SettingsSection::General => {
+            let minutes = app.settings.agent_idle_shutdown_minutes.to_string();
+            app.modal_state.idle_minutes_input.update(cx, |i, cx| i.set_text(minutes, cx));
             let env_name = app.settings.environment_name.clone();
             app.modal_state
                 .general_env_name_input

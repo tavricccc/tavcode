@@ -47,11 +47,8 @@ pub fn render_general_section(
         s.default_editor.as_str()
     };
 
-    let idle_shutdown = if s.agent_idle_shutdown_minutes == 0 && !s.environment_name.is_empty() {
-        "0".to_string()
-    } else {
-        s.agent_idle_shutdown_minutes.to_string()
-    };
+    let minutes = app.modal_state.idle_minutes_input.read(cx).text().trim()
+        .parse::<u32>().ok().filter(|n| *n <= 10080);
     let auto_compact_idle = s.auto_compact_idle_minutes.to_string();
     let auto_compact_min = s.auto_compact_min_tokens.to_string();
     let worktree_days = s.auto_clean_worktree_days.to_string();
@@ -190,32 +187,23 @@ pub fn render_general_section(
         .child(render_setting_group(vec![
             render_setting_row(
                 "代理閒置自動關閉",
-                Some(SharedString::from(
-                    "閒置達指定時間結束背景代理程序以釋放記憶體，下次發訊會自動還原工作階段",
-                )),
-                render_md_select(
-                    app,
-                    "gen-idle-shutdown",
-                    vec![
-                        SelectOption::new("0", "關閉"),
-                        SelectOption::new("15", "15 分鐘"),
-                        SelectOption::new("30", "30 分鐘"),
-                        SelectOption::new("60", "1 小時（預設）"),
-                        SelectOption::new("120", "2 小時"),
-                        SelectOption::new("240", "4 小時"),
-                    ],
-                    &idle_shutdown,
-                    true,
-                    t,
-                    cx,
-                    |this, v, cx| {
-                        let n: u32 = v.parse().unwrap_or(60);
-                        this.settings.agent_idle_shutdown_minutes = n;
-                        patch_local_setting(this, json!({ "agentIdleShutdownMinutes": n }));
-                        cx.notify();
-                    },
-                )
-                .into_any_element(),
+                Some(SharedString::from(if minutes.is_none() {
+                    "請輸入 0 到 10080 的整數"
+                } else {
+                    "工作結束後釋放記憶體。輸入 0 停用，預設 60 分鐘。"
+                })),
+                div().flex().items_center().gap(px(8.0))
+                    .child(render_pill_input(app.modal_state.idle_minutes_input.clone(), Some(82.0), t))
+                    .child("分鐘")
+                    .when_some(minutes.filter(|n| *n != s.agent_idle_shutdown_minutes), |el, n| {
+                        el.child(render_md_btn(
+                            "gen-save-idle", "儲存", None, BtnVariant::Filled, true, false, t,
+                            cx.listener(move |this, _, _, _| {
+                                patch_local_setting(this, json!({ "agentIdleShutdownMinutes": n }));
+                            }),
+                        ))
+                    })
+                    .into_any_element(),
                 true,
                 false,
                 t,

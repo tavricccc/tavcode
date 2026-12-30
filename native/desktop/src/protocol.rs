@@ -721,7 +721,7 @@ impl Default for AppSettings {
             auto_resume_enabled: true,
             auto_clean_merged_worktrees: false,
             auto_clean_worktree_days: 7,
-            agent_idle_shutdown_minutes: 15,
+            agent_idle_shutdown_minutes: 60,
             compact_completed_turns: false,
             auto_clean_temp_uploads_hours: 24,
             voice_base_url: String::new(),

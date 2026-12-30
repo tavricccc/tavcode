@@ -81,12 +81,15 @@ rl.on("line", async (line) => {
     return;
   }
 
-  if (msg.method === "session/new") {
+  if (msg.method === "session/new" || msg.method === "session/load") {
     const servers = msg.params?.mcpServers ?? [];
     if (servers[0]?.url) {
       mcpUrl = servers[0].url;
       mcpAuth = servers[0].headers?.find((h) => h.name.toLowerCase() === "authorization")?.value ?? null;
     }
+  }
+
+  if (msg.method === "session/new") {
     send({
       jsonrpc: "2.0",
       id: msg.id,

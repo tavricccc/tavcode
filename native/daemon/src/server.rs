@@ -1957,6 +1957,11 @@ async fn handle_patch_settings(
     State(state): State<Arc<AppState>>,
     Json(body): Json<Value>,
 ) -> Response {
+    if let Some(value) = body.get("agentIdleShutdownMinutes") {
+        if !matches!(value.as_u64(), Some(0..=10080)) {
+            return err_json(StatusCode::BAD_REQUEST, "閒置時間須為 0 到 10080 的整數（分鐘）");
+        }
+    }
     let updated = state.store.update_app_settings(&body);
     state.broadcast(&WsServerMessage::SettingsUpdated {
         settings: updated.clone(),
