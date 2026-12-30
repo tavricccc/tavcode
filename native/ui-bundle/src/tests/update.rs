@@ -214,7 +214,7 @@ async fn older_releases_are_refused_even_after_going_back() {
     device.install(&ui, 900002, 40).await;
     device.install(&ui, 900003, 41).await;
     device.publish(900002, 40);
-    assert!(matches!(device.check(&ui).await, Err(UiError::Downgrade { offered: 2, highest: 3 })));
+    assert!(matches!(device.check(&ui).await, Err(UiError::Downgrade { offered: 900002, highest: 900003 })));
 
     // Going back on the device is allowed and does not lower the bar for downloads.
     ui.roll_back().unwrap();

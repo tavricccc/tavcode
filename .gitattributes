@@ -1,0 +1,4 @@
+# Signed and hashed byte for byte, so every system has to check out the same bytes.
+native/ui-bundle/bundle/** text=auto eol=lf
+native/ui-bundle/bundle.lock text eol=lf
+native/ui-bundle/schema/** text eol=lf
