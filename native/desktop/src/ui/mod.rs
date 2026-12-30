@@ -2030,7 +2030,13 @@ impl TavcodeApp {
         }
     }
 
-    fn upsert_thread(&mut self, thread: Thread) {
+    fn upsert_thread(&mut self, mut thread: Thread) {
+        // Live updates carry the folder name. A repository goes by its own name everywhere.
+        let project = self.projects.iter()
+            .find(|p| p.environment_id == thread.environment_id && Some(&p.id) == thread.project_id.as_ref());
+        if let Some(project) = project.filter(|p| p.repo_key.is_some()) {
+            thread.project_name = Some(project.name.clone());
+        }
         if let Some(slot) = self.threads.iter_mut().find(|t| t.id == thread.id) {
             // A slow answer to an earlier request must not undo a newer update.
             if slot.updated_at <= thread.updated_at {
@@ -4243,7 +4249,9 @@ impl TavcodeApp {
     }
 
     fn on_close_overlay(&mut self, _: &CloseOverlay, _w: &mut Window, cx: &mut Context<Self>) {
-        if self.drawer_state.ql_lightbox_open {
+        if self.modal_state.confirm.is_some() {
+            self.modal_state.confirm = None;
+        } else if self.drawer_state.ql_lightbox_open {
             self.drawer_state.ql_lightbox_open = false;
             self.ql_reset_zoom();
         } else if self.confirm_delete.is_some() {
@@ -4701,6 +4709,10 @@ impl Render for TavcodeApp {
             // 4. Settings / Usage Modal Overlay
             .when(!matches!(self.active_modal, ActiveModal::None), |el| {
                 el.child(modals::render_active_modal(self, window, cx))
+            })
+            // Closing the app asks here too, with or without an open dialog.
+            .when_some(self.modal_state.confirm.clone(), |el, confirm| {
+                el.child(modals::settings::render_confirm_overlay(&confirm, &t, cx))
             })
             // 5. Full-Window Quick Look Image Lightbox Overlay (zoom, drag-pan, gallery nav)
             .when(self.drawer_state.ql_lightbox_open && self.quick_look.is_some(), |el| {

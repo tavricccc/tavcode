@@ -17,7 +17,7 @@ use gpui::{
     AnimationExt, AnyElement, BoxShadow, Context, FontWeight, MouseButton, SharedString, Window,
     div, point, prelude::*, px, rgba, svg,
 };
-use settings::{ProviderDetail, render_confirm_overlay};
+use settings::ProviderDetail;
 
 struct NavPage {
     id: &'static str,
@@ -114,9 +114,6 @@ pub fn render_active_modal(
             ActiveModal::Settings(section) => render_settings_dialog(app, *section, &t, window, cx),
             ActiveModal::Usage => usage::render_usage_dialog(app, &t, window, cx),
             ActiveModal::None => div().into_any_element(),
-        })
-        .when_some(app.modal_state.confirm.as_ref(), |el, confirm| {
-            el.child(render_confirm_overlay(confirm, &t, cx))
         })
         .with_animation(
             "modal-backdrop-enter",
