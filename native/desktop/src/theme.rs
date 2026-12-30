@@ -5,9 +5,6 @@ use crate::protocol::ThemeJsonV1;
 use gpui::{Font, FontFallbacks, Hsla, Rgba, rgb};
 use std::borrow::Cow;
 
-#[cfg(windows)]
-pub const FONT_SANS: &str = "Segoe UI";
-#[cfg(not(windows))]
 pub const FONT_SANS: &str = "SweiInter";
 pub const FONT_MONO: &str = "JetBrains Mono";
 
@@ -38,15 +35,11 @@ pub fn font_mono() -> Font {
     }
 }
 
-/// DirectWrite copies memory fonts. Use installed UI and CJK faces on Windows
-/// instead of keeping two resident copies of three full CJK weights.
+/// The faces the web app ships. CSS maps 500 to Medium and everything heavier to the bold face (weight 600 here).
 pub fn embedded_fonts() -> Vec<Cow<'static, [u8]>> {
     vec![
-        #[cfg(not(windows))]
         Cow::Borrowed(include_bytes!("../assets/fonts/SweiInter-400.ttf")),
-        #[cfg(not(windows))]
         Cow::Borrowed(include_bytes!("../assets/fonts/SweiInter-500.ttf")),
-        #[cfg(not(windows))]
         Cow::Borrowed(include_bytes!("../assets/fonts/SweiInter-600.ttf")),
         Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-400.ttf")),
         Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-700.ttf")),
