@@ -427,6 +427,23 @@ async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate()
         .unwrap();
     assert!(cleared["autoResume"].is_null());
 
+    // 7b. A quota notice sent as reply text schedules the same way, at the time it names.
+    client.post(format!("{}/api/threads/{thread_id}/messages", daemon.url))
+        .json(&json!({ "content": "quota_notice" }))
+        .send().await.unwrap().error_for_status().unwrap();
+    let noticed = wait_thread_status(&client, &daemon.url, &thread_id, &["error", "idle"]).await;
+    assert_eq!(noticed["status"], "error");
+    assert_eq!(noticed["autoResume"]["reason"], "limit_reached");
+    assert_eq!(noticed["autoResume"]["items"][0]["content"], "quota_notice");
+    let resume_at = chrono::DateTime::parse_from_rfc3339(noticed["autoResume"]["resumeAt"].as_str().unwrap()).unwrap();
+    let wait = (resume_at.to_utc() - chrono::Utc::now()).num_seconds();
+    assert!((500..=557).contains(&wait), "resumes in {wait}s");
+    let rows = store.get_thread_events(&thread_id, 0, 2000, 0);
+    let notices: Vec<_> = rows.iter().filter(|e| e.payload.to_string().contains("Individual quota reached")).collect();
+    assert_eq!(notices.len(), 1);
+    assert_eq!((notices[0].kind.as_str(), &notices[0].payload["reason"]), ("error", &json!("rate_limit")));
+    sessions.cancel_auto_resume(&thread_id);
+
     // 8. Stop running turn -> verify it stays "stopped" (not overwritten to "error") and preserves partial text
     client
         .post(format!("{}/api/threads/{thread_id}/messages", daemon.url))

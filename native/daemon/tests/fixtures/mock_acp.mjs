@@ -258,6 +258,13 @@ rl.on("line", async (line) => {
       return;
     }
 
+    if (text === "quota_notice") {
+      sessionUpdate(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text",
+        text: "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 9m17s.\n" } });
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      return;
+    }
+
     if (text === "need_approval") {
       const resp = await requestClient("session/request_permission", {
         sessionId,

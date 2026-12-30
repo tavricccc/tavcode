@@ -1,5 +1,8 @@
 use crate::types::{ProviderModelInfo, RuntimeMode, ThinkingLevel};
+use chrono::Duration;
+use regex::Regex;
 use serde_json::{json, Value};
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone)]
 pub struct ContextUsagePatch {
@@ -249,6 +252,48 @@ pub fn is_rate_limit_error(message: &str) -> bool {
         || lower.contains("429")
         || lower.contains("overloaded")
         || lower.contains("額度")
+}
+
+/// Antigravity reports an exhausted quota as a final line of reply text and ends the
+/// turn normally. Only that exact shape counts, so replies about quotas never match.
+pub fn trailing_quota_notice(text: &str) -> Option<&str> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"(?i)^⚠\u{FE0F}?\s*[\w ]*quota (?:reached|exceeded|exhausted)\..*\bresets in (?:\d+[dhms])+\.?$").unwrap()
+    });
+    let line = text.trim_end().lines().next_back()?.trim();
+    re.is_match(line).then(|| line.trim_start_matches(['⚠', '\u{FE0F}']).trim_start())
+}
+
+/// Reads the wait from "Resets in 4h7m3s".
+pub fn quota_reset_delay(message: &str) -> Option<Duration> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"(?i)\bresets in (?:(\d{1,3})d)?(?:(\d{1,4})h)?(?:(\d{1,5})m)?(?:(\d{1,6})s)?").unwrap()
+    });
+    let parts = re.captures(message)?;
+    let seconds: i64 = [86_400, 3_600, 60, 1].iter().enumerate()
+        .filter_map(|(i, unit)| Some(parts.get(i + 1)?.as_str().parse::<i64>().ok()? * unit))
+        .sum();
+    (seconds > 0).then(|| Duration::seconds(seconds))
+}
+
+#[test]
+fn reads_quota_notices_sent_as_reply_text() {
+    let notice = "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4h7m3s.";
+    assert_eq!(trailing_quota_notice(&format!("\n⚠ {notice}\n")), Some(notice));
+    assert_eq!(trailing_quota_notice(&format!("Working on it.\n⚠ {notice}\n")), Some(notice));
+    assert_eq!(quota_reset_delay(notice), Some(Duration::seconds(4 * 3_600 + 7 * 60 + 3)));
+    assert_eq!(quota_reset_delay("Resets in 9m17s."), Some(Duration::seconds(557)));
+    assert_eq!(quota_reset_delay("429 rate limit exceeded, retry later"), None);
+    for reply in [
+        format!("⚠ {notice}\nThat line means the quota ran out."),
+        format!("The log says: ⚠ {notice}"),
+        "⚠ The quota page still needs a test.".into(),
+        String::new(),
+    ] {
+        assert_eq!(trailing_quota_notice(&reply), None, "{reply}");
+    }
 }
 
 pub fn build_mcp_http_server(url: &str, token: &str) -> Value {

@@ -1,5 +1,5 @@
 use crate::acp::options::{
-    build_mcp_http_server, extract_context_usage, is_rate_limit_error, parse_session_options,
+    build_mcp_http_server, extract_context_usage, is_rate_limit_error, parse_session_options, quota_reset_delay, trailing_quota_notice,
     runtime_mode_candidates, ParsedSessionOptions,
 };
 use crate::acp::{AcpClient, AcpEvent};
@@ -780,7 +780,7 @@ impl SessionManager {
         // is picked up after the first poll has written the original prompt.
         let mut can_steer = prompt_caps.steering;
         steer_ready.notify_one();
-        let prompt_res = loop {
+        let mut prompt_res = loop {
             tokio::select! {
                 biased;
                 result = &mut prompt => break result,
@@ -824,6 +824,14 @@ impl SessionManager {
 
         // Flush & finalize turn buffers
         let was_stopped = self.stopped_threads.lock().remove(thread_id);
+        if let (false, Ok(_), Some(s)) = (was_stopped, &prompt_res, self.sessions.lock().await.get_mut(thread_id)) {
+            if let Some(notice) = trailing_quota_notice(&s.assistant_buffer).map(str::to_owned) {
+                // The notice is a failure, not work the agent did.
+                let end = s.assistant_buffer.trim_end().rfind('\n').unwrap_or(0);
+                s.assistant_buffer.truncate(end);
+                prompt_res = Err(notice);
+            }
+        }
         let stop_reason = match &prompt_res {
             _ if was_stopped => "cancelled",
             Ok(result) => result["stopReason"].as_str().unwrap_or("end_turn"),
@@ -899,7 +907,7 @@ impl SessionManager {
                 if rate_limited && self.store.get_app_settings().auto_resume_enabled {
                     // Command announcements, thoughts and incoming queue entries are not
                     // evidence that the agent received or acted on the original request.
-                    self.schedule_interrupted_turn(&thread, input, used_tool || !cleaned.is_empty(), &err_msg);
+                    self.schedule_interrupted_turn(&thread, input, used_tool || !cleaned.trim().is_empty(), &err_msg);
                 }
                 self.fail_turn(
                     thread_id,
@@ -1262,6 +1270,14 @@ impl SessionManager {
                             && strip_agent_notices(&text).is_empty();
                         if !s.busy || text.is_empty() || banner { return; }
                         let text = text.as_str();
+                        // Shown as the turn's error instead of as part of the answer.
+                        if kind == "assistant_delta" && text.trim().lines().count() == 1
+                            && trailing_quota_notice(text).is_some()
+                        {
+                            s.assistant_buffer.push('\n');
+                            s.assistant_buffer.push_str(text);
+                            return;
+                        }
                         let stream = s.stream.get_or_insert_with(|| {
                             let id = format!("evt_{}", &Uuid::new_v4().simple().to_string()[..12]);
                             ThreadEvent {
@@ -1898,8 +1914,10 @@ impl SessionManager {
         let snapshots = self.store.list_usage_snapshots();
         let snap = snapshots.iter().find(|s| s.provider_instance_id == thread.provider_instance_id);
         let now = Utc::now();
-        let resume_at = exhausted_reset_at(snap, now.timestamp_millis(), &thread.model).unwrap_or_else(||
-            (now + Duration::minutes(15)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+        let after = |delay: Duration| (now + delay).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let resume_at = quota_reset_delay(error).map(after)
+            .or_else(|| exhausted_reset_at(snap, now.timestamp_millis(), &thread.model))
+            .unwrap_or_else(|| after(Duration::minutes(15)));
         let ts = now_iso();
         let retry = if worked || (input.content.trim().is_empty() && input.attachments.as_ref().is_none_or(Vec::is_empty)) {
             ("請繼續未完成的工作".to_owned(), None)
