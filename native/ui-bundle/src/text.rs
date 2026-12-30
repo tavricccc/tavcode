@@ -70,6 +70,19 @@ model! {
         pub delete: Arc<str>,
     }
 
+    pub struct PhoneText {
+        pub threads: Arc<str>,
+        pub settings: Arc<str>,
+        pub new_thread: Arc<str>,
+        pub all_status: Arc<str>,
+        pub filter_usage: Arc<str>,
+        pub details: Arc<str>,
+        pub favorites: Arc<str>,
+        pub choose_project: Arc<str>,
+        pub choose_folder: Arc<str>,
+        pub choose_device: Arc<str>,
+    }
+
     pub struct StatusText {
         pub running: Arc<str>,
         pub waiting: Arc<str>,
@@ -86,5 +99,6 @@ model! {
         pub sidebar: SidebarText,
         pub thread_menu: ThreadMenuText,
         pub status: StatusText,
+        pub phone: PhoneText,
     }
 }

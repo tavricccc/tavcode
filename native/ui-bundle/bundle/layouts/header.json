@@ -21,6 +21,7 @@
   "compact": {
     "leading": [
       "BackButton",
+      "ProjectMark",
       "ThreadTitle"
     ],
     "trailing": [

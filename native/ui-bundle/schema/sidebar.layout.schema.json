@@ -18,6 +18,7 @@
     },
     "SidebarLayout": {
       "additionalProperties": false,
+      "description": "`compact` is the home page of a phone: `header` is its title, `toolbar` the buttons beside it and\n`footer` the dock.",
       "properties": {
         "footer": {
           "items": {
@@ -41,7 +42,7 @@
           "type": "array"
         },
         "rowTop": {
-          "description": "Lines above and below the title of each conversation.",
+          "description": "Lines above and below the title of each conversation. The title has a line of its own unless\n`rowTop` contains it.",
           "items": {
             "$ref": "#/$defs/ThreadRowItem"
           },
@@ -69,9 +70,11 @@
       "enum": [
         "ProjectMark",
         "ProjectName",
+        "ThreadTitle",
         "StatusChip",
         "RelativeTime",
         "DeviceIcon",
+        "DeviceName",
         "Place",
         "SubagentCount",
         "DiffStats",
@@ -84,7 +87,7 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "A version for phones and one for everything wider. In component files `compact` lists only what\ndiffers from `regular`.",
+  "description": "A version for phones and upright tablets, and one for everything wider. In component files `compact` lists only what\ndiffers from `regular`.",
   "properties": {
     "$schema": {
       "type": "string"

@@ -30,8 +30,8 @@ items!(SidebarItem("sidebar") {
 });
 
 items!(ThreadRowItem("threadRow") {
-    ProjectMark, ProjectName, StatusChip, RelativeTime, DeviceIcon, Place, SubagentCount, DiffStats,
-    ProviderMark,
+    ProjectMark, ProjectName, ThreadTitle, StatusChip, RelativeTime, DeviceIcon, DeviceName, Place,
+    SubagentCount, DiffStats, ProviderMark,
 });
 
 items!(ThreadMenuItem("threadMenu") { OpenBeside, ToggleSettled, CopyThreadId, DeleteThread });
@@ -56,6 +56,8 @@ model! {
         pub trailing: Vec<HeaderItem>,
     }
 
+    /// `compact` is the home page of a phone: `header` is its title, `toolbar` the buttons beside it and
+    /// `footer` the dock.
     pub struct SidebarLayout {
         #[schemars(length(max = 12))]
         pub header: Vec<SidebarItem>,
@@ -63,7 +65,8 @@ model! {
         pub toolbar: Vec<SidebarItem>,
         #[schemars(length(max = 12))]
         pub footer: Vec<SidebarItem>,
-        /// Lines above and below the title of each conversation.
+        /// Lines above and below the title of each conversation. The title has a line of its own unless
+        /// `rowTop` contains it.
         #[schemars(length(max = 12))]
         pub row_top: Vec<ThreadRowItem>,
         #[schemars(length(max = 12))]

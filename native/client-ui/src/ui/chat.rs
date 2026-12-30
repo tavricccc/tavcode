@@ -2,15 +2,16 @@
 //! responsive floating ContextCard, shared Composer, and New Chat view.
 
 use crate::protocol::Thread;
-use crate::ui::projects::collect_project_choices;
+use crate::ui::projects::{ProjectChoice, collect_project_choices};
 use crate::theme::ThemeTokens;
 use crate::ui::composer::{render_composer_box_with_pet, render_composer_zone};
 use crate::ui::header::render_chat_header;
 use crate::ui::messages::render_thread_timeline;
 use crate::ui::panes::PaneId;
-use crate::ui::parts::{TooltipExt, alpha, icon, icon_button, popup, popup_row};
+use crate::ui::parts::{TooltipExt, alpha, dropdown, icon, icon_button, popup_row};
+use crate::ui::phone::sheet::{Sheet, SheetHandle};
 use crate::ui::{TavcodeApp, context_card};
-use gpui::{Context, FontWeight, SharedString, Window, deferred, div, prelude::*, px};
+use gpui::{AnyElement, Context, FontWeight, SharedString, Window, div, prelude::*, px};
 
 /// Per-pane geometry and focus metadata passed from `panes::render_workspace`.
 #[derive(Debug, Clone)]
@@ -43,6 +44,7 @@ pub fn render_chat_pane(
         .and_then(|id| app.threads.iter().find(|thr| thr.id == id))
         .cloned();
     let room = pane.has_room();
+    let phone = app.phone.active();
     let card_visible = thread.is_some()
         && if room {
             app.context_card_open
@@ -134,7 +136,7 @@ pub fn render_chat_pane(
                                 el.child(render_find_bar(app, &f, &t, cx))
                             })
                             // Narrow-pane backdrop to dismiss floating ContextCard
-                            .when(card_visible && !room, |el| {
+                            .when(card_visible && !room && !phone, |el| {
                                 el.child(
                                     div()
                                         .id("floating-card-backdrop")
@@ -151,8 +153,19 @@ pub fn render_chat_pane(
                                         })),
                                 )
                             })
+                            .when(card_visible && phone, |el| {
+                                let close = cx.listener(|this: &mut TavcodeApp, _: &(), _, cx| {
+                                    this.floating_card = None;
+                                    cx.notify();
+                                });
+                                el.child(
+                                    Sheet::new("details-sheet", SheetHandle::default(), &t, move |window, cx| close(&(), window, cx))
+                                        .title(t.ui.text.phone.details.to_string())
+                                        .child(context_card::render_context_card(app, &thr, false, window, cx)),
+                                )
+                            })
                             // Floating top-right ContextCard
-                            .when(card_visible, |el| {
+                            .when(card_visible && !phone, |el| {
                                 let card = div().absolute().top(px(11.0)).right(px(15.0)).child(
                                     context_card::render_context_card(app, &thr, !room, window, cx),
                                 );
@@ -247,8 +260,17 @@ fn render_find_bar(
         ))
 }
 
+fn close_project_menu(app: &mut TavcodeApp) {
+    app.project_menu_open = false;
+    app.folder_browse = None;
+}
+
+fn close_device_menu(app: &mut TavcodeApp) {
+    app.device_menu_open = false;
+}
+
 /// Folders of the chosen device, for when the system dialog of this computer cannot help.
-fn render_folder_browser(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> impl IntoElement {
+fn folder_rows(app: &TavcodeApp, sheet: &SheetHandle, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> Vec<AnyElement> {
     let browse = app.folder_browse.as_ref();
     let env_id = browse.map(|b| b.env_id.clone()).unwrap_or_default();
     let listing = browse.and_then(|b| b.listing.clone());
@@ -259,31 +281,21 @@ fn render_folder_browser(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<Tav
             this.browse_folder(env_id.clone(), dir.clone(), cx);
         }))
     };
-    let mut list = popup("folder-browser", t)
-        .absolute()
-        .top(px(44.0))
-        .left_0()
-        .w(px(400.0))
-        .max_h(px(340.0))
-        .overflow_y_scroll()
-        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-            this.project_menu_open = false;
-            this.folder_browse = None;
-            cx.notify();
-        }));
+    let mut list = Vec::new();
     // The path can be typed, and home and the drives are one click away from any folder.
     let roots = listing.as_ref().map(|l| l.roots.clone()).unwrap_or_default();
     let current = listing.as_ref().map(|l| l.dir.clone()).unwrap_or_default();
-    list = list.child(
+    list.push(
         div()
             .mb(px(4.0))
             .px(px(10.0))
             .py(px(6.0))
             .rounded(px(t.radius(12.0)))
             .bg(t.muted)
-            .child(app.folder_path_input.clone()),
+            .child(app.folder_path_input.clone())
+            .into_any_element(),
     );
-    list = list.child(div().flex().flex_wrap().gap(px(4.0)).mb(px(4.0)).children(
+    list.push(div().flex().flex_wrap().gap(px(4.0)).mb(px(4.0)).children(
         roots.into_iter().enumerate().map(|(i, root)| {
             let env_id = env_id.clone();
             let selected = root == current;
@@ -309,40 +321,44 @@ fn render_folder_browser(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<Tav
                 .when(i == 0, |s| s.child(icon("house", 12.0, t.text_muted)))
                 .child(if label.is_empty() { "/".to_owned() } else { label })
         }),
-    ));
+    ).into_any_element());
     if let Some(listing) = listing {
         let (choose_env, choose_dir) = (env_id.clone(), listing.dir.clone());
-        list = list.child(
-            popup_row("folder-choose", true, t, cx.listener(move |this, _, _, cx| {
-                this.project_menu_open = false;
+        let sheet = sheet.clone();
+        list.push(
+            popup_row("folder-choose", true, t, cx.listener(move |this, _, window, cx| {
+                this.dismiss(&sheet, close_project_menu, window);
                 this.set_draft_target(choose_env.clone(), choose_dir.clone(), cx);
             }))
             .child(icon("check", 14.0, t.accent_surface_foreground))
             .child(div().min_w_0().truncate().child(SharedString::from(format!(
                 "使用「{}」", crate::ui::peers::folder_name(&listing.dir)
-            )))),
+            ))))
+            .into_any_element(),
         );
         if let Some(parent) = listing.parent {
-            list = list.child(
+            list.push(
                 folder_row("folder-up".into(), parent, cx)
                     .child(icon("arrow-up", 14.0, t.text_muted))
-                    .child("上一層"),
+                    .child("上一層")
+                    .into_any_element(),
             );
         }
         for (i, entry) in listing.entries.into_iter().enumerate() {
-            list = list.child(
+            list.push(
                 folder_row(("folder-entry", i).into(), entry.path, cx)
                     .child(icon("folder", 14.0, t.text_muted))
-                    .child(div().min_w_0().truncate().child(SharedString::from(entry.name))),
+                    .child(div().min_w_0().truncate().child(SharedString::from(entry.name)))
+                    .into_any_element(),
             );
         }
     } else if error.is_none() {
-        list = list.child(div().p(px(10.0)).text_color(t.text_muted).child("讀取資料夾中…"));
+        list.push(div().p(px(10.0)).text_color(t.text_muted).child("讀取資料夾中…").into_any_element());
     }
     if let Some(error) = error {
-        list = list.child(div().p(px(10.0)).text_color(t.error).child(SharedString::from(error)));
+        list.push(div().p(px(10.0)).text_color(t.error).child(SharedString::from(error)).into_any_element());
     }
-    deferred(list).with_priority(3)
+    list
 }
 
 fn render_device_menu(
@@ -351,38 +367,96 @@ fn render_device_menu(
     current: &str,
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
-) -> impl IntoElement {
+) -> AnyElement {
     let online = app.online_devices();
+    let sheet = SheetHandle::default();
     let rows = devices.iter().enumerate().map(|(i, (id, name))| {
         let here = app.local_environment.as_ref().is_some_and(|e| e.id == *id);
         let reachable = online.contains(id);
         let note = if !reachable { "（離線）" } else if here { "（本機）" } else { "" };
-        let (id, selected) = (id.clone(), id == current);
-        popup_row(("draft-device", i), selected, t, cx.listener(move |this, _, _, cx| {
+        let (id, selected, sheet) = (id.clone(), id == current, sheet.clone());
+        popup_row(("draft-device", i), selected, t, cx.listener(move |this, _, window, cx| {
             if reachable {
-                this.device_menu_open = false;
+                this.dismiss(&sheet, close_device_menu, window);
                 this.switch_draft_device(&id, cx);
             }
         }))
         .when(!reachable, |s| s.opacity(0.45))
         .child(icon("server", 14.0, t.text_muted))
         .child(div().min_w_0().truncate().child(SharedString::from(format!("{name}{note}"))))
-    });
-    deferred(
-        popup("device-menu", t)
-            .absolute()
-            .top(px(36.0))
-            .left_0()
-            .w(px(240.0))
-            .max_h(px(280.0))
-            .overflow_y_scroll()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.device_menu_open = false;
-                cx.notify();
-            }))
-            .children(rows),
+        .into_any_element()
+    }).collect();
+    dropdown(
+        app,
+        "device-menu",
+        t.ui.text.phone.choose_device.to_string(),
+        sheet,
+        close_device_menu,
+        |menu| menu.absolute().top(px(36.0)).left_0().w(px(240.0)).max_h(px(280.0)).overflow_y_scroll(),
+        rows,
+        t,
+        cx,
     )
-    .with_priority(3)
+}
+
+/// Projects of all devices, or the folders of one.
+fn render_project_menu(app: &TavcodeApp, choices: &[ProjectChoice], env_id: &str, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
+    let sheet = SheetHandle::default();
+    let labels = &t.ui.text.phone;
+    let browsing = app.folder_browse.is_some();
+    let rows = if browsing {
+        folder_rows(app, &sheet, t, cx)
+    } else {
+        let (envs, online) = (app.environments(), app.online_devices());
+        let mut rows = Vec::new();
+        if !app.phone.active() {
+            rows.push(div().px(px(10.0)).py(px(4.0)).text_size(px(11.0)).text_color(t.text_muted).child("專案清單").into_any_element());
+        }
+        rows.extend(choices.iter().enumerate().map(|(i, choice)| {
+            let selected = choice.is_at(env_id, &app.new_thread_cwd);
+            let target = choice.locate(env_id, &online).cloned();
+            let sheet = sheet.clone();
+            popup_row(("proj-choice", i), selected, t, cx.listener(move |this, _, window, cx| {
+                this.dismiss(&sheet, close_project_menu, window);
+                if let Some((env, path)) = target.clone() {
+                    this.set_draft_target(env, path, cx);
+                }
+            }))
+            .child(icon("folder", 14.0, t.text_muted))
+            .child(div().min_w_0().truncate().child(SharedString::from(choice.name.clone())))
+            .child(
+                div()
+                    .ml_auto()
+                    .max_w(px(150.0))
+                    .truncate()
+                    .text_size(px(11.5))
+                    .text_color(t.text_muted)
+                    .child(SharedString::from(choice.place(&envs))),
+            )
+            .into_any_element()
+        }));
+        rows.push(div().h(px(1.0)).mx(px(8.0)).my(px(4.0)).bg(t.border).into_any_element());
+        rows.push(
+            popup_row("proj-browse", false, t, cx.listener(|this, _, _, cx| this.pick_new_thread_folder(cx)))
+                .text_color(t.accent)
+                .child(icon("folder-open", 14.0, t.accent))
+                .child("瀏覽其他資料夾…")
+                .into_any_element(),
+        );
+        rows
+    };
+    let (width, height) = if browsing { (400.0, 340.0) } else { (360.0, 280.0) };
+    dropdown(
+        app,
+        "project-menu",
+        if browsing { &labels.choose_folder } else { &labels.choose_project }.to_string(),
+        sheet,
+        close_project_menu,
+        |menu| menu.absolute().top(px(44.0)).left_0().w(px(width)).max_h(px(height)).overflow_y_scroll(),
+        rows,
+        t,
+        cx,
+    )
 }
 
 fn render_new_chat_view(
@@ -422,11 +496,136 @@ fn render_new_chat_view(
     };
 
     let has_projects = !project_choices.is_empty();
-    let online = app.online_devices();
     let devices = app.devices();
     let can_switch = devices.len() > 1;
     let pad_x = if pane_width < 610.0 { 13.0 } else { 27.0 };
 
+    let phone = app.phone.active();
+    let chip = if phone { t.ui.components.phone.chip_height } else { 28.0 };
+    // Working directory, device and worktree (`.cwd`)
+    let target = div()
+        .relative()
+        .map(|s| if phone { s.mb(px(8.0)) } else { s.mt(px(12.0)).px(px(8.0)).py(px(6.0)).rounded(px(t.radius(24.0))).bg(t.muted) })
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(px(6.0))
+        .text_size(px(13.0))
+        // Project / folder selector trigger
+        .child(
+            div()
+                .id("btn-pick-cwd")
+                .map(|s| if phone { s.flex_1().min_w(px(155.0)).bg(t.muted) } else { s.max_w(px(320.0)) })
+                .h(px(chip))
+                .px(px(10.0))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .text_color(t.text)
+                .cursor_pointer()
+                .hover(|s| s.bg(t.hover_overlay()))
+                .tip(if cwd_display.is_empty() { "選擇專案或資料夾".to_string() } else { cwd_display.clone() }, t)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if has_projects || this.project_menu_open {
+                        this.project_menu_open = !this.project_menu_open;
+                        this.folder_browse = None;
+                        cx.notify();
+                    } else {
+                        this.pick_new_thread_folder(cx);
+                    }
+                }))
+                .child(icon("folder-open", 15.0, t.text_muted))
+                .child(div().min_w_0().truncate().child(SharedString::from(folder_label)))
+                .child(icon("chevron-down", 13.0, alpha(t.text_muted, 0.7))),
+        )
+        // Execution device indicator / switcher
+        .when(!phone || can_switch, |el| el.child(div().relative().child(
+            div()
+                .id("btn-draft-env")
+                .h(px(chip))
+                .px(px(8.0))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .text_color(t.text_muted)
+                .when(phone, |s| s.bg(t.muted))
+                .when(can_switch, |el| {
+                    el.cursor_pointer()
+                        .hover(|s| s.bg(t.hover_overlay()))
+                        .tip("執行裝置", t)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.device_menu_open = !this.device_menu_open;
+                            cx.notify();
+                        }))
+                })
+                .child(icon("server", 14.0, t.text_muted))
+                .child(div().max_w(px(if phone { 90.0 } else { 180.0 })).truncate().child(SharedString::from(env_name)))
+                .when(can_switch, |el| {
+                    el.child(icon("chevron-down", 13.0, alpha(t.text_muted, 0.7)))
+                }),
+            )
+            .when(app.device_menu_open, |el| {
+                el.child(render_device_menu(app, &devices, &effective_env_id, t, cx))
+            }),
+        ))
+        // Git Worktree toggle
+        .child(
+            div()
+                .id("btn-toggle-worktree")
+                .h(px(chip))
+                .px(px(10.0))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .cursor_pointer()
+                .map(|s| {
+                    if worktree {
+                        s.bg(t.accent_surface).text_color(t.accent_surface_foreground)
+                    } else {
+                        s.text_color(t.text_muted).when(phone, |s| s.bg(t.muted)).hover(|h| h.bg(t.hover_overlay()))
+                    }
+                })
+                .tip("自動建立獨立的 Git Worktree", t)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.new_thread_worktree = !this.new_thread_worktree;
+                    cx.notify();
+                }))
+                .child(icon(
+                    "git-branch",
+                    14.0,
+                    if worktree {
+                        t.accent_surface_foreground
+                    } else {
+                        t.text_muted
+                    },
+                ))
+                .child(if phone { "Worktree" } else { "新 Worktree" }),
+        )
+        .when(app.project_menu_open, |el| {
+            el.child(render_project_menu(app, &project_choices, &effective_env_id, t, cx))
+        });
+
+    if phone {
+        let composer = t.ui.components.composer.get(app.size_class);
+        return div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_end()
+            .px(px(composer.outer_padding_x))
+            .pb(px(composer.outer_padding_bottom))
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(composer.max_width))
+                    .child(target)
+                    .child(render_composer_box_with_pet(app, None, pane_width, t, cx)),
+            );
+    }
     div()
         .flex_1()
         .size_full()
@@ -453,185 +652,6 @@ fn render_new_chat_view(
                         .child("新對話"),
                 )
                 .child(render_composer_box_with_pet(app, None, pane_width, t, cx))
-                // Working directory, device, & worktree bar (`.cwd`)
-                .child(
-                    div()
-                        .relative()
-                        .mt(px(12.0))
-                        .px(px(8.0))
-                        .py(px(6.0))
-                        .rounded(px(t.radius(24.0)))
-                        .bg(t.muted)
-                        .flex()
-                        .items_center()
-                        .flex_wrap()
-                        .gap(px(6.0))
-                        .text_size(px(13.0))
-                        // Project / folder selector trigger
-                        .child(
-                            div()
-                                .id("btn-pick-cwd")
-                                .max_w(px(320.0))
-                                .h(px(28.0))
-                                .px(px(10.0))
-                                .rounded_full()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .text_color(t.text)
-                                .cursor_pointer()
-                                .hover(|s| s.bg(t.hover_overlay()))
-                                .tip(if cwd_display.is_empty() { "選擇專案或資料夾".to_string() } else { cwd_display.clone() }, t)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if has_projects || this.project_menu_open {
-                                        this.project_menu_open = !this.project_menu_open;
-                                        this.folder_browse = None;
-                                        cx.notify();
-                                    } else {
-                                        this.pick_new_thread_folder(cx);
-                                    }
-                                }))
-                                .child(icon("folder-open", 15.0, t.text_muted))
-                                .child(div().min_w_0().truncate().child(SharedString::from(folder_label)))
-                                .child(icon("chevron-down", 13.0, alpha(t.text_muted, 0.7))),
-                        )
-                        // Execution device indicator / switcher
-                        .child(div().relative().child(
-                            div()
-                                .id("btn-draft-env")
-                                .h(px(28.0))
-                                .px(px(8.0))
-                                .rounded_full()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .text_color(t.text_muted)
-                                .when(can_switch, |el| {
-                                    el.cursor_pointer()
-                                        .hover(|s| s.bg(t.hover_overlay()))
-                                        .tip("執行裝置", t)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.device_menu_open = !this.device_menu_open;
-                                            cx.notify();
-                                        }))
-                                })
-                                .child(icon("server", 14.0, t.text_muted))
-                                .child(div().max_w(px(180.0)).truncate().child(SharedString::from(env_name)))
-                                .when(can_switch, |el| {
-                                    el.child(icon("chevron-down", 13.0, alpha(t.text_muted, 0.7)))
-                                }),
-                            )
-                            .when(app.device_menu_open, |el| {
-                                el.child(render_device_menu(app, &devices, &effective_env_id, t, cx))
-                            }),
-                        )
-                        // Git Worktree toggle
-                        .child(
-                            div()
-                                .id("btn-toggle-worktree")
-                                .h(px(28.0))
-                                .px(px(10.0))
-                                .rounded_full()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .cursor_pointer()
-                                .map(|s| {
-                                    if worktree {
-                                        s.bg(t.accent_surface).text_color(t.accent_surface_foreground)
-                                    } else {
-                                        s.text_color(t.text_muted).hover(|h| h.bg(t.hover_overlay()))
-                                    }
-                                })
-                                .tip("自動建立獨立的 Git Worktree", t)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.new_thread_worktree = !this.new_thread_worktree;
-                                    cx.notify();
-                                }))
-                                .child(icon(
-                                    "git-branch",
-                                    14.0,
-                                    if worktree {
-                                        t.accent_surface_foreground
-                                    } else {
-                                        t.text_muted
-                                    },
-                                ))
-                                .child("新 Worktree"),
-                        )
-                        // Project menu popover
-                        .when(app.project_menu_open && app.folder_browse.is_some(), |el| {
-                            el.child(render_folder_browser(app, t, cx))
-                        })
-                        .when(app.project_menu_open && app.folder_browse.is_none(), |el| {
-                            let choices = project_choices.clone();
-                            let t2 = t.clone();
-                            el.child(
-                                deferred(
-                                    popup("project-menu", &t2)
-                                        .absolute()
-                                        .top(px(44.0))
-                                        .left_0()
-                                        .w(px(360.0))
-                                        .max_h(px(280.0))
-                                        .overflow_y_scroll()
-                                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                                            this.project_menu_open = false;
-                                            cx.notify();
-                                        }))
-                                        .child(
-                                            div()
-                                                .px(px(10.0))
-                                                .py(px(4.0))
-                                                .text_size(px(11.0))
-                                                .text_color(t2.text_muted)
-                                                .child("專案清單"),
-                                        )
-                                        .children(choices.into_iter().enumerate().map(|(i, choice)| {
-                                            let selected = choice.is_at(&effective_env_id, &cwd_display);
-                                            let place = choice.place(&envs);
-                                            let target = choice.locate(&effective_env_id, &online).cloned();
-                                            popup_row(
-                                                ("proj-choice", i),
-                                                selected,
-                                                &t2,
-                                                cx.listener(move |this, _, _, cx| {
-                                                    this.project_menu_open = false;
-                                                    if let Some((env, path)) = target.clone() {
-                                                        this.set_draft_target(env, path, cx);
-                                                    }
-                                                }),
-                                            )
-                                            .child(icon("folder", 14.0, t2.text_muted))
-                                            .child(div().min_w_0().truncate().child(SharedString::from(choice.name)))
-                                            .child(
-                                                div()
-                                                    .ml_auto()
-                                                    .max_w(px(150.0))
-                                                    .truncate()
-                                                    .text_size(px(11.5))
-                                                    .text_color(t2.text_muted)
-                                                    .child(SharedString::from(place)),
-                                            )
-                                        }))
-                                        .child(div().h(px(1.0)).mx(px(8.0)).my(px(4.0)).bg(t2.border))
-                                        .child(
-                                            popup_row(
-                                                "proj-browse",
-                                                false,
-                                                &t2,
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.pick_new_thread_folder(cx);
-                                                }),
-                                            )
-                                            .text_color(t2.accent)
-                                            .child(icon("folder-open", 14.0, t2.accent))
-                                            .child("瀏覽其他資料夾…"),
-                                        ),
-                                )
-                                .with_priority(3),
-                            )
-                        }),
-                ),
+                .child(target),
         )
 }

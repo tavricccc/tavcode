@@ -4,7 +4,7 @@ use crate::tokens::{ColorToken, ShadowToken, SizeClass, model};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-/// A version for phones and one for everything wider. In component files `compact` lists only what
+/// A version for phones and upright tablets, and one for everything wider. In component files `compact` lists only what
 /// differs from `regular`.
 #[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -15,7 +15,7 @@ pub struct Responsive<T> {
 
 impl<T> Responsive<T> {
     pub fn get(&self, size: SizeClass) -> &T {
-        if size == SizeClass::Compact { &self.compact } else { &self.regular }
+        if matches!(size, SizeClass::Compact | SizeClass::Medium) { &self.compact } else { &self.regular }
     }
 }
 
@@ -243,6 +243,51 @@ model! {
         pub toast_radius: f32 [0.0, 48.0],
         pub toast_font_size: f32 [9.0, 24.0],
     }
+
+    /// Pages, the dock and bottom sheets, which replace the panels beside the conversation on
+    /// phones and upright tablets.
+    pub struct PhoneStyle {
+        /// Space at both sides of a page.
+        pub page_padding_x: f32 [0.0, 48.0],
+        pub top_padding_y: f32 [0.0, 32.0],
+        /// The round buttons at the top right.
+        pub top_button_size: f32 [28.0, 64.0],
+        pub top_icon_size: f32 [10.0, 40.0],
+        pub chip_height: f32 [24.0, 64.0],
+        pub chip_padding_x: f32 [0.0, 32.0],
+        pub chip_font_size: f32 [10.0, 24.0],
+        pub dock_margin_x: f32 [0.0, 80.0],
+        pub dock_margin_bottom: f32 [0.0, 80.0],
+        pub dock_height: f32 [40.0, 96.0],
+        pub dock_gap: f32 [0.0, 48.0],
+        pub dock_inset: f32 [0.0, 16.0],
+        pub dock_icon_size: f32 [12.0, 40.0],
+        /// Widest the dock gets; it is centered beyond that.
+        pub dock_max_width: f32 [240.0, 1200.0],
+        /// Bar with the back button of a page that slid in.
+        pub bar_height: f32 [36.0, 80.0],
+        pub bar_font_size: f32 [10.0, 28.0],
+        /// How far the page below moves aside, as a share of the width, and how much of it stays visible.
+        pub pushed_share: f32 [0.0, 1.0],
+        pub pushed_opacity: f32 [0.0, 1.0],
+        pub list_row_height: f32 [36.0, 96.0],
+        pub list_font_size: f32 [10.0, 28.0],
+        pub list_radius: f32 [0.0, 48.0],
+        pub list_group_gap: f32 [0.0, 64.0],
+        pub sheet_radius: f32 [0.0, 48.0],
+        /// Widest a sheet gets; it is centered beyond that.
+        pub sheet_max_width: f32 [280.0, 2000.0],
+        /// Darkness of the page behind a sheet.
+        pub sheet_shade: f32 [0.0, 1.0],
+        pub sheet_title_font_size: f32 [10.0, 28.0],
+        pub sheet_row_height: f32 [36.0, 96.0],
+        pub sheet_row_padding_x: f32 [0.0, 48.0],
+        pub sheet_row_radius: f32 [0.0, 48.0],
+        pub sheet_font_size: f32 [10.0, 28.0],
+        /// Share of the screen the model picker takes.
+        pub model_sheet_share: f32 [0.3, 1.0],
+        pub model_sheet_max_height: f32 [240.0, 2000.0],
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -255,4 +300,5 @@ pub struct Components {
     pub controls: Responsive<ControlStyle>,
     pub settings: Responsive<SettingsStyle>,
     pub workspace: Responsive<WorkspaceStyle>,
+    pub phone: PhoneStyle,
 }

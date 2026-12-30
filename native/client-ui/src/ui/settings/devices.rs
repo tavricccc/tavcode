@@ -629,7 +629,23 @@ pub fn render_devices_section(
                     )
                 }),
         )
+        .when(app.remote.connected, |el| el.child(render_unpair(app, t, cx)))
         .into_any_element()
+}
+
+/// Forgets the computer this app was paired with. The second press confirms.
+fn render_unpair(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> impl IntoElement + use<> {
+    let asked = app.remote.confirm_forget;
+    div().flex().child(render_md_btn(
+        "unpair",
+        if asked { "確認解除配對" } else { "解除配對" },
+        None,
+        BtnVariant::Danger,
+        false,
+        false,
+        t,
+        cx.listener(|this, _, _, cx| this.forget_pairing(cx)),
+    ))
 }
 
 fn render_qr_widget(value: &str, size: f32) -> AnyElement {

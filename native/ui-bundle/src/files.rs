@@ -75,6 +75,7 @@ pub(crate) const KNOWN_FILES: &[&str] = &[
     "components/controls.json",
     "components/settings.json",
     "components/workspace.json",
+    "components/phone.json",
     "layouts/composer.json",
     "layouts/header.json",
     "layouts/sidebar.json",

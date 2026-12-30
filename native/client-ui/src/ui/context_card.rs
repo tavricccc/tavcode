@@ -76,24 +76,30 @@ pub fn render_context_card(
 
     let snap = app.dynamic_ui.snapshot();
     let style = snap.components.workspace.get(app.size_class);
+    let in_sheet = app.phone.active();
+    let row_height = if in_sheet { t.ui.components.phone.sheet_row_height } else { 32.0 };
     let mut card = div()
         .id("context-card")
-        .occlude()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .on_scroll(|_, _, cx| cx.stop_propagation())
-        .on_click(|_, _, cx| cx.stop_propagation())
-        .w(px(style.context_card_width))
-        .max_h(px(style.context_card_max_height))
-        .overflow_y_scroll()
+        .map(|el| if in_sheet {
+            el.w_full()
+        } else {
+            el.occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .w(px(style.context_card_width))
+                .max_h(px(style.context_card_max_height))
+                .overflow_y_scroll()
+                .rounded(px(t.radius(style.context_card_radius)))
+                .bg(t.muted)
+        })
         .flex_none()
-        .rounded(px(t.radius(style.context_card_radius)))
-        .bg(t.muted)
         .text_color(t.secondary_foreground)
         .text_size(px(style.context_card_font_size))
         .flex()
         .flex_col()
-        .when(floating, |el| {
+        .when(floating && !in_sheet, |el| {
             el.shadow(t.shadow(tavcode_ui_bundle::ShadowToken::FloatingCard))
         });
 
@@ -124,7 +130,7 @@ pub fn render_context_card(
             section(has_section)
                 .child(
                     div()
-                        .h(px(32.0))
+                        .h(px(row_height))
                         .px(px(10.0))
                         .flex()
                         .items_center()
@@ -162,7 +168,7 @@ pub fn render_context_card(
             .child(
                 div()
                     .id("ctx-open-files")
-                    .h(px(32.0))
+                    .h(px(row_height))
                     .px(px(10.0))
                     .rounded(px(t.radius(12.0)))
                     .flex()
@@ -183,7 +189,7 @@ pub fn render_context_card(
                 el.child(
                     div()
                         .id("ctx-open-local-folder")
-                        .h(px(32.0))
+                        .h(px(row_height))
                         .px(px(10.0))
                         .rounded(px(t.radius(12.0)))
                         .flex()
@@ -202,7 +208,7 @@ pub fn render_context_card(
                 .child(
                     div()
                         .id("ctx-open-editor")
-                        .h(px(32.0))
+                        .h(px(row_height))
                         .px(px(10.0))
                         .rounded(px(t.radius(12.0)))
                         .flex()
@@ -233,7 +239,7 @@ pub fn render_context_card(
             section(has_section)
                 .child(
                     div()
-                        .h(px(32.0))
+                        .h(px(row_height))
                         .px(px(10.0))
                         .flex()
                         .items_center()
@@ -244,7 +250,7 @@ pub fn render_context_card(
                 .child(
                     div()
                         .id("ctx-open-diff")
-                        .h(px(32.0))
+                        .h(px(row_height))
                         .px(px(10.0))
                         .rounded(px(t.radius(12.0)))
                         .flex()
@@ -290,7 +296,7 @@ pub fn render_context_card(
             section(has_section).child(
                 div()
                     .id("ctx-bg-tasks")
-                    .h(px(32.0))
+                    .h(px(row_height))
                     .px(px(10.0))
                     .rounded(px(t.radius(12.0)))
                     .flex()
@@ -330,7 +336,7 @@ pub fn render_context_card(
                                 .id("ctx-toggle-subagents")
                                 .flex_1()
                                 .min_w_0()
-                                .h(px(32.0))
+                                .h(px(row_height))
                                 .px(px(10.0))
                                 .rounded(px(t.radius(12.0)))
                                 .flex()
@@ -363,7 +369,7 @@ pub fn render_context_card(
                                     this.floating_card = None;
                                     this.open_surface(SurfaceTab::Subagents, cx);
                                 }))
-                                .child(icon("panel-right", 15.0, t.text_muted)),
+                                .child(icon(if in_sheet { "layers" } else { "panel-right" }, 15.0, t.text_muted)),
                         ),
                 )
                 .when(expanded, |el| {
@@ -380,7 +386,7 @@ pub fn render_context_card(
                         };
                         div()
                             .id(("ctx-sub", i))
-                            .h(px(32.0))
+                            .h(px(row_height))
                             .px(px(10.0))
                             .rounded(px(t.radius(12.0)))
                             .flex()
@@ -443,7 +449,7 @@ pub fn render_context_card(
             .child(
                 div()
                     .id("ctx-open-usage")
-                    .h(px(32.0))
+                    .h(px(row_height))
                     .px(px(10.0))
                     .rounded(px(t.radius(12.0)))
                     .flex()

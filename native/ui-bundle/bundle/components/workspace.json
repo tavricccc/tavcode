@@ -26,6 +26,7 @@
     "maxPanes": 1,
     "drawerMinWidth": 320,
     "drawerExpandedShare": 1,
-    "findBarHeight": 44
+    "findBarHeight": 44,
+    "contextCardFontSize": 15
   }
 }

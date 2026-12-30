@@ -99,6 +99,42 @@
       },
       "type": "object"
     },
+    "PhoneText": {
+      "additionalProperties": false,
+      "properties": {
+        "allStatus": {
+          "type": "string"
+        },
+        "chooseDevice": {
+          "type": "string"
+        },
+        "chooseFolder": {
+          "type": "string"
+        },
+        "chooseProject": {
+          "type": "string"
+        },
+        "details": {
+          "type": "string"
+        },
+        "favorites": {
+          "type": "string"
+        },
+        "filterUsage": {
+          "type": "string"
+        },
+        "newThread": {
+          "type": "string"
+        },
+        "settings": {
+          "type": "string"
+        },
+        "threads": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "SidebarText": {
       "additionalProperties": false,
       "properties": {
@@ -225,6 +261,9 @@
     },
     "header": {
       "$ref": "#/$defs/HeaderText"
+    },
+    "phone": {
+      "$ref": "#/$defs/PhoneText"
     },
     "sidebar": {
       "$ref": "#/$defs/SidebarText"

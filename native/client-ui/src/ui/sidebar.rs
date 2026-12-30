@@ -5,7 +5,8 @@ use crate::icons::brand_logo_image;
 use crate::protocol::Thread;
 use crate::theme::ThemeTokens;
 use crate::ui::panes::ThreadDrag;
-use crate::ui::parts::{TooltipExt, icon, icon_button, long_press_area, popup, popup_row, project_mark, title_bar};
+use crate::ui::parts::{TooltipExt, dropdown, icon, icon_button, long_press_area, popup, popup_row, project_mark, title_bar};
+use crate::ui::phone::sheet::SheetHandle;
 use crate::ui::{ActiveModal, SettingsSection, TavcodeApp};
 use gpui::{
     AnyElement, ClickEvent, ClipboardItem, Context, FontWeight, MouseButton, MouseDownEvent,
@@ -17,9 +18,6 @@ use tavcode_ui_bundle::{SidebarItem, ThreadMenuItem, ThreadRowItem};
 impl TavcodeApp {
     /// Sidebar width after the limits the web app sets for the window size.
     pub fn sidebar_width_in(&self, window: &Window) -> f32 {
-        if self.responsive_spec(window).overlay {
-            return (f32::from(window.viewport_size().width) * 0.87).min(360.0);
-        }
         self.clamp_sidebar_width(self.sidebar_width, window)
     }
 
@@ -65,6 +63,7 @@ impl TavcodeApp {
         self.active_modal = ActiveModal::None;
         self.quick_look = None;
         self.show_in_focused_pane(None, cx);
+        self.show_chat();
     }
 }
 
@@ -110,13 +109,7 @@ pub fn render_sidebar(app: &mut TavcodeApp, window: &mut Window, cx: &mut Contex
                 .children(toolbar)
                 .when(app.filter_open, |el| el.child(deferred(render_filter(app, &t, cx)).with_priority(2))),
         )
-        .child(render_list(app, threads, has_query, &t, cx))
-        .when(app.remote.connected, |el| {
-            el.child(div().id("forget-host").h(px(44.0)).flex_none().flex().items_center()
-                .justify_center().text_size(px(14.0)).text_color(t.text_muted)
-                .on_click(cx.listener(|this, _, _, cx| this.forget_pairing(cx)))
-                .child(if app.remote.confirm_forget { "確認解除配對" } else { "解除配對" }))
-        })
+        .child(render_list(app, threads, has_query, px(12.0), &t, cx))
         .when(!footer.is_empty(), |el| {
             el.child(
                 div()
@@ -132,14 +125,14 @@ pub fn render_sidebar(app: &mut TavcodeApp, window: &mut Window, cx: &mut Contex
 }
 
 /// One part of the header, the toolbar or the footer. The bundle decides where each one goes.
-fn render_part(app: &TavcodeApp, item: SidebarItem, has_query: bool, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
+pub(super) fn render_part(app: &TavcodeApp, item: SidebarItem, has_query: bool, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
     let snap = app.dynamic_ui.snapshot();
     let style = snap.components.sidebar.get(app.size_class);
     let labels = &snap.text.sidebar;
     let size = style.footer_button_size;
     match item {
         SidebarItem::CollapseButton => {
-            icon_button("sidebar-collapse", "panel-left", labels.collapse.to_string(), 28.0_f32.max(app.touch_target()), false, t, cx.listener(|this, _, _, cx| {
+            icon_button("sidebar-collapse", "panel-left", labels.collapse.to_string(), 28.0, false, t, cx.listener(|this, _, _, cx| {
                 this.sidebar_open = false;
                 cx.notify();
             }))
@@ -202,13 +195,7 @@ fn render_part(app: &TavcodeApp, item: SidebarItem, has_query: bool, t: &ThemeTo
                 .cursor_pointer()
                 .hover(|s| s.opacity(0.92))
                 .active(|s| s.opacity(0.72))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    if this.responsive_spec(window).overlay {
-                        this.sidebar_open = false;
-                        window.blur(cx);
-                    }
-                    this.start_new_chat(cx);
-                }))
+                .on_click(cx.listener(|this, _, _, cx| this.start_new_chat(cx)))
                 .tip(labels.new_thread.to_string(), t)
                 .child(icon("square-pen", 16.0, t.accent_foreground))
             .into_any_element()
@@ -245,10 +232,12 @@ fn render_part(app: &TavcodeApp, item: SidebarItem, has_query: bool, t: &ThemeTo
     }
 }
 
-fn render_list(
+/// `end` is the space after the last conversation.
+pub(super) fn render_list(
     app: &TavcodeApp,
     threads: Vec<Thread>,
     has_query: bool,
+    end: gpui::Pixels,
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> AnyElement {
@@ -302,7 +291,7 @@ fn render_list(
             .size_full()
             .overflow_y_scroll()
             .pt(px(2.0))
-            .pb(px(12.0))
+            .pb(end)
             .children(threads.iter().map(|thread| render_row(app, thread, t, cx)))
             .into_any_element()
     } else {
@@ -316,7 +305,7 @@ fn render_list(
         )
         .size_full()
         .pt(px(2.0))
-        .pb(px(12.0))
+        .pb(end)
         .track_scroll(&app.sidebar_scroll)
         .into_any_element()
     };
@@ -338,8 +327,10 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
     let snap = app.dynamic_ui.snapshot();
     let style = snap.components.sidebar.get(app.size_class);
     let layout = snap.layouts.sidebar.get(app.size_class);
-    let active = app.active_thread_id.as_deref() == Some(thread.id.as_str());
-    let in_pane = !active && app.layout.panes.iter().any(|p| p.as_deref() == Some(thread.id.as_str()));
+    // A phone lists conversations on a page of their own, so none of them is the open one.
+    let active = !app.phone.active() && app.active_thread_id.as_deref() == Some(thread.id.as_str());
+    let one_line = layout.row_top.contains(&ThreadRowItem::ThreadTitle);
+    let in_pane = !active && !app.phone.active() && app.layout.panes.iter().any(|p| p.as_deref() == Some(thread.id.as_str()));
     let show_device = app.environments().len() > 1 || app.filter_env.is_some();
     let color = if active { t.accent_surface_foreground } else { t.sidebar_muted_foreground };
     let project = thread.project_name.clone().filter(|p| !p.is_empty()).unwrap_or_else(|| snap.text.header.no_project.to_string());
@@ -361,10 +352,31 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
     let count = |sign: &str, n: i64, c: gpui::Rgba| {
         div().flex_none().text_color(c).child(format!("{sign}{}", format_compact_count(n)))
     };
+    let title = || {
+        div()
+            .min_w_0()
+            .text_size(px(style.row_title_font_size))
+            .line_height(px(style.row_title_line_height))
+            .font_weight(match (active || thread.unread, one_line) {
+                (true, _) => FontWeight::SEMIBOLD,
+                (false, true) => FontWeight::MEDIUM,
+                (false, false) => FontWeight::NORMAL,
+            })
+            .opacity(app.title_opacity(&thread.id))
+            .truncate()
+            .child(crate::format::single_line_title(&thread.title))
+    };
     let part = |item: ThreadRowItem| -> Option<AnyElement> {
         Some(match item {
             ThreadRowItem::ProjectMark => project_mark(thread, t, 13.0),
             ThreadRowItem::ProjectName => div().flex_1().min_w_0().truncate().child(project.clone()).into_any_element(),
+            ThreadRowItem::ThreadTitle => title().flex_1().text_color(t.text).into_any_element(),
+            ThreadRowItem::DeviceName => {
+                if !show_device {
+                    return None;
+                }
+                div().flex_none().max_w(gpui::relative(0.4)).truncate().child(thread.environment_name.clone()).into_any_element()
+            }
             ThreadRowItem::StatusChip => app.thread_state(thread, thread.unread)?,
             ThreadRowItem::RelativeTime => {
                 if thread.auto_resume.is_some() {
@@ -444,10 +456,7 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                     if ev.modifiers().shift {
                         this.open_beside(Some(click_id.clone()), window, cx);
                     } else {
-                        if this.responsive_spec(window).overlay {
-                            this.sidebar_open = false;
-                            window.blur(cx);
-                        }
+                        window.blur(cx);
                         this.select_thread(click_id.clone(), cx);
                     }
                 }))
@@ -456,16 +465,14 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                     cx.notify();
                 }))
                 .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
-                .child(line().children(layout.row_top.iter().filter_map(|item| part(*item))))
+                // Rows without space between them are told apart by a line.
+                .when(style.row_gap == 0.0, |s| s.border_b_1().border_color(crate::ui::parts::alpha(t.border, 0.65)))
                 .child(
-                    div()
-                        .text_size(px(style.row_title_font_size))
-                        .line_height(px(style.row_title_line_height))
-                        .font_weight(if active || thread.unread { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-                        .opacity(app.title_opacity(&thread.id))
-                        .truncate()
-                        .child(crate::format::single_line_title(&thread.title)),
+                    line()
+                        .when(one_line, |el| el.h(px(style.row_title_line_height)))
+                        .children(layout.row_top.iter().filter_map(|item| part(*item))),
                 )
+                .when(!one_line, |el| el.child(title()))
                 .when_some(snippet, |el, snippet| {
                     el.child(
                         div()
@@ -477,7 +484,12 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                             .child(snippet.replace('\n', " ")),
                     )
                 })
-                .child(line().children(layout.row_bottom.iter().filter_map(|item| part(*item))))
+                .child(
+                    line()
+                        // In line with the title, past the project mark.
+                        .when(one_line, |el| el.pl(px(15.0 + style.row_detail_gap)))
+                        .children(layout.row_bottom.iter().filter_map(|item| part(*item))),
+                )
                 .child(long_press_area(move |at, _, cx| {
                     let _ = press.update(cx, |this, cx| {
                         this.row_menu = Some((at, press_id.clone()));
@@ -578,8 +590,9 @@ pub fn render_row_menu(app: &TavcodeApp, window: &Window, cx: &mut Context<Tavco
     let can_split = app.pane_capacity(window) > 1 && !app.layout.panes.contains(&Some(id.clone()));
     let settled = thread.settled;
     let mark = |name: &str| icon(name, menu.icon_size, t.text);
+    let sheet = SheetHandle::default();
     let rows: Vec<AnyElement> = snap.layouts.menus.thread.iter().filter_map(|item| {
-        let id = id.clone();
+        let (id, sheet) = (id.clone(), sheet.clone());
         Some(match item {
             ThreadMenuItem::OpenBeside => {
                 if !can_split {
@@ -594,16 +607,16 @@ pub fn render_row_menu(app: &TavcodeApp, window: &Window, cx: &mut Context<Tavco
                 .child(labels.open_beside.to_string())
                 .into_any_element()
             }
-            ThreadMenuItem::ToggleSettled => popup_row("menu-settle", false, t, cx.listener(move |this, _, _, cx| {
-                this.row_menu = None;
+            ThreadMenuItem::ToggleSettled => popup_row("menu-settle", false, t, cx.listener(move |this, _, window, cx| {
+                this.dismiss(&sheet, close_row_menu, window);
                 this.set_settled(&id, !settled);
                 cx.notify();
             }))
             .child(mark(if settled { "archive-restore" } else { "archive" }))
             .child(if settled { labels.unsettle.to_string() } else { labels.settle.to_string() })
             .into_any_element(),
-            ThreadMenuItem::CopyThreadId => popup_row("menu-copy", false, t, cx.listener(move |this, _, _, cx| {
-                this.row_menu = None;
+            ThreadMenuItem::CopyThreadId => popup_row("menu-copy", false, t, cx.listener(move |this, _, window, cx| {
+                this.dismiss(&sheet, close_row_menu, window);
                 cx.write_to_clipboard(ClipboardItem::new_string(id.clone()));
                 this.toast("已複製對話 ID", false);
                 cx.notify();
@@ -613,8 +626,8 @@ pub fn render_row_menu(app: &TavcodeApp, window: &Window, cx: &mut Context<Tavco
             .into_any_element(),
             ThreadMenuItem::DeleteThread => {
                 let title = thread.title.clone();
-                popup_row("menu-delete", false, t, cx.listener(move |this, _, _, cx| {
-                    this.row_menu = None;
+                popup_row("menu-delete", false, t, cx.listener(move |this, _, window, cx| {
+                    this.dismiss(&sheet, close_row_menu, window);
                     this.confirm_delete = Some((id.clone(), title.clone()));
                     cx.notify();
                 }))
@@ -628,16 +641,11 @@ pub fn render_row_menu(app: &TavcodeApp, window: &Window, cx: &mut Context<Tavco
     let count = rows.len() as f32;
     let row_height = menu.row_line_height + menu.row_padding_y * 2.0;
     let height = count * row_height + (count - 1.0).max(0.0) * menu.gap + menu.padding * 2.0;
-    Some(
-        popup("row-menu", t)
-            .absolute()
-            .left(at.x.min(size.width - px(menu.thread_menu_width)).max(px(0.0)))
-            .top(at.y.min(size.height - px(height)).max(px(0.0)))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.row_menu = None;
-                cx.notify();
-            }))
-            .children(rows)
-            .into_any_element(),
-    )
+    let left = at.x.min(size.width - px(menu.thread_menu_width)).max(px(0.0));
+    let top = at.y.min(size.height - px(height)).max(px(0.0));
+    Some(dropdown(app, "row-menu", crate::format::single_line_title(&thread.title), sheet, close_row_menu, |menu| menu.absolute().left(left).top(top), rows, t, cx))
+}
+
+fn close_row_menu(app: &mut TavcodeApp) {
+    app.row_menu = None;
 }

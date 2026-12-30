@@ -15,6 +15,7 @@ use crate::timeline::{
 };
 use crate::ui::messages::{render_compact_timeline, rgba_alpha};
 use crate::ui::parts::{TooltipExt, caption_space, icon, icon_button, title_bar};
+use crate::ui::phone::sheet::SheetHandle;
 use crate::ui::quick_look::render_quick_look_in_drawer;
 use crate::ui::{QuickLookState, SurfaceTab, TavcodeApp};
 use gpui::{
@@ -22,6 +23,8 @@ use gpui::{
     prelude::*, px, rgba, svg,
 };
 use std::collections::{HashMap, HashSet};
+
+pub const PREVIEW_TAB: &str = "preview";
 
 #[derive(Debug, Clone)]
 pub struct PreviewTarget {
@@ -72,6 +75,8 @@ pub struct DrawerState {
     /// `Some("")` means panel chooser (`.launch`); `Some(id)` selects a tab; `None` means no tab.
     pub active_tab_id: Option<String>,
     pub expanded: bool,
+    /// The preview was opened from another tab, not straight from a conversation.
+    pub preview_from_panel: bool,
 
     // Diff panel state (per thread)
     pub diff_files: HashMap<String, Vec<DiffFileSummary>>,
@@ -235,8 +240,7 @@ impl TavcodeApp {
         let spec = self.responsive_spec(window);
         let vp_w = f32::from(window.viewport_size().width);
         if spec.overlay {
-            let insets = window.insets().effective();
-            return (vp_w - f32::from(insets.left + insets.right)).clamp(0.0, 420.0);
+            return vp_w.min(self.dynamic_ui.snapshot().components.phone.sheet_max_width);
         }
         let snap = self.dynamic_ui.snapshot();
         let style = snap.components.workspace.get(self.size_class);
@@ -260,6 +264,34 @@ impl TavcodeApp {
             && self.active_thread().is_some()
     }
 
+    /// Opens the panel where it was left.
+    pub fn show_drawer(&mut self, cx: &mut Context<Self>) {
+        if self.phone.active() && self.drawer_state.active_tab().is_none() {
+            let changed = self.active_thread().is_some_and(|t| t.diff_added > 0 || t.diff_removed > 0);
+            self.open_surface_kind(if changed { SurfaceTab::Diff } else { SurfaceTab::Files }, cx);
+            return;
+        }
+        self.drawer_open = true;
+        self.refresh_drawer_data();
+        cx.notify();
+    }
+
+    /// Opens the panel for a preview and remembers what going back from it leads to.
+    pub(super) fn show_drawer_for_preview(&mut self) {
+        let previewing = self.drawer_state.active_tab_id.as_deref() == Some(PREVIEW_TAB);
+        if !(self.drawer_open && previewing) {
+            self.drawer_state.preview_from_panel = self.drawer_open;
+        }
+        self.drawer_open = true;
+    }
+
+    /// Drops the preview. `true` when its tab was the last one.
+    pub(super) fn close_preview(&mut self) -> bool {
+        self.quick_look = None;
+        self.drawer_state.reset_quick_look_view(true);
+        !self.drawer_state.close_tab(PREVIEW_TAB)
+    }
+
     pub fn open_surface_kind(&mut self, kind: SurfaceTab, cx: &mut Context<Self>) {
         let (id, tab_kind, title) = match kind {
             SurfaceTab::Files => ("files", DrawerTabKind::Files, "檔案"),
@@ -278,7 +310,16 @@ impl TavcodeApp {
         cx.notify();
     }
 
+    /// Opens a child conversation: a tab of the panel, or a page of its own on a phone.
     pub fn open_subagent_tab(&mut self, child_id: String, cx: &mut Context<Self>) {
+        if !self.events_by_thread.contains_key(&child_id) {
+            self.fetch_thread_history(child_id.clone());
+        }
+        if self.phone.active() {
+            self.push_subagent(child_id);
+            cx.notify();
+            return;
+        }
         let title = self
             .threads
             .iter()
@@ -300,9 +341,6 @@ impl TavcodeApp {
             },
             title,
         });
-        if !self.events_by_thread.contains_key(&child_id) {
-            self.fetch_thread_history(child_id);
-        }
         cx.notify();
     }
 
@@ -316,11 +354,11 @@ impl TavcodeApp {
             return;
         };
         let keep_lightbox = self.drawer_state.ql_lightbox_open;
-        self.drawer_open = true;
+        self.show_drawer_for_preview();
         self.drawer_state.reset_quick_look_view(!keep_lightbox);
         self.drawer_state.ql_source_mode = target.line.is_some();
         self.drawer_state.ensure_tab(DrawerTab {
-            id: "preview".to_string(),
+            id: PREVIEW_TAB.to_string(),
             kind: DrawerTabKind::Preview {
                 gallery,
                 index,
@@ -471,7 +509,7 @@ pub fn render_surface_drawer(
         }
     }
 
-    let body = render_drawer_body(app, parent.as_ref(), active_tab.as_ref(), width, &t, window, cx);
+    let body = render_drawer_body(app, parent.as_ref(), active_tab.as_ref(), width, None, &t, window, cx);
 
     div()
         .w(px(width))
@@ -548,13 +586,8 @@ pub fn render_surface_drawer(
                                     MouseButton::Middle,
                                     cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
-                                        if !this.drawer_state.close_tab(&tid_mid) {
-                                            this.drawer_open = false;
-                                        }
-                                        if tid_mid == "preview" {
-                                            this.quick_look = None;
-                                            this.drawer_state.reset_quick_look_view(true);
-                                        }
+                                        let last = if tid_mid == PREVIEW_TAB { this.close_preview() } else { !this.drawer_state.close_tab(&tid_mid) };
+                                        this.drawer_open &= !last;
                                         cx.notify();
                                     }),
                                 )
@@ -607,13 +640,8 @@ pub fn render_surface_drawer(
                                             .hover(|s| s.bg(t.hover_overlay()))
                                             .tip("關閉分頁", &t)
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                if !this.drawer_state.close_tab(&tid_close) {
-                                                    this.drawer_open = false;
-                                                }
-                                                if tid_close == "preview" {
-                                                    this.quick_look = None;
-                                                    this.drawer_state.reset_quick_look_view(true);
-                                                }
+                                                let last = if tid_close == PREVIEW_TAB { this.close_preview() } else { !this.drawer_state.close_tab(&tid_close) };
+                                                this.drawer_open &= !last;
                                                 cx.notify();
                                             }))
                                             .child(icon(
@@ -694,18 +722,87 @@ pub fn render_surface_drawer(
         )
 }
 
+/// The panel in the sheet of a phone: its four lists as one switch, or a preview.
+pub(super) fn render_surface_sheet(
+    app: &mut TavcodeApp,
+    sheet: &SheetHandle,
+    window: &mut Window,
+    cx: &mut Context<TavcodeApp>,
+) -> AnyElement {
+    let t = app.theme.clone();
+    let style = &t.ui.components.phone;
+    let parent = app.active_thread().cloned();
+    let tab = app.drawer_state.active_tab().cloned();
+    let width = app.drawer_width_in(window);
+    let current = tab.as_ref().and_then(|tab| match tab.kind {
+        DrawerTabKind::Files => Some(SurfaceTab::Files),
+        DrawerTabKind::Diff => Some(SurfaceTab::Diff),
+        DrawerTabKind::Tasks => Some(SurfaceTab::Tasks),
+        DrawerTabKind::Subagents | DrawerTabKind::Subagent { .. } => Some(SurfaceTab::Subagents),
+        DrawerTabKind::Preview { .. } => None,
+    });
+    let body = render_drawer_body(app, parent.as_ref(), tab.as_ref(), width, Some(sheet), &t, window, cx);
+    let close = sheet.clone();
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .when_some(current, |el, current| {
+            el.child(
+                div()
+                    .flex_none()
+                    .px(px(10.0))
+                    .pb(px(8.0))
+                    .border_b_1()
+                    .border_color(t.border)
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div().flex_1().min_w_0().p(px(2.0)).rounded_full().bg(t.muted).flex().gap(px(2.0)).children(
+                            LAUNCHER.iter().map(|&(kind, label, key, _)| {
+                                let picked = kind == current;
+                                div()
+                                    .id(key)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h(px(38.0))
+                                    .rounded_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .cursor_pointer()
+                                    .map(|s| if picked { s.bg(t.canvas).text_color(t.text) } else { s.text_color(t.text_muted) })
+                                    .on_click(cx.listener(move |this, _, _, cx| this.open_surface_kind(kind, cx)))
+                                    .child(label)
+                            }),
+                        ),
+                    )
+                    .child(icon_button("surface-close", "x", "關閉面板", style.top_button_size, false, &t, move |_, window, _| {
+                        close.close(window);
+                    })),
+            )
+        })
+        .child(div().flex_1().min_h_0().w_full().flex().flex_col().overflow_hidden().child(body))
+        .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_drawer_body(
     app: &mut TavcodeApp,
     parent: Option<&Thread>,
     active_tab: Option<&DrawerTab>,
     drawer_width: f32,
+    sheet: Option<&SheetHandle>,
     t: &ThemeTokens,
     window: &mut Window,
     cx: &mut Context<TavcodeApp>,
 ) -> AnyElement {
     if let Some(tab) = active_tab {
         if let DrawerTabKind::Preview { gallery, index } = &tab.kind {
-            return render_quick_look_in_drawer(app, gallery, *index, window, cx);
+            return render_quick_look_in_drawer(app, gallery, *index, sheet, window, cx);
         }
     }
 

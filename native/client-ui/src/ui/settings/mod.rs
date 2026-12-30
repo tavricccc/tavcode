@@ -12,6 +12,8 @@ pub mod voice;
 use crate::protocol::*;
 use crate::text_input::TextInput;
 use crate::theme::ThemeTokens;
+use crate::ui::parts::icon;
+use crate::ui::phone::sheet::{Sheet, SheetHandle, sheet_row, sheet_rows};
 use crate::ui::{ActiveModal, SettingsSection, TavcodeApp, UiSignal};
 use gpui::{
     AnyElement, Context, Entity, FontWeight, Hsla, MouseButton, Rgba, SharedString,
@@ -950,6 +952,15 @@ impl SelectOption {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectLook {
+    Plain,
+    /// Filled, for settings rows.
+    Field,
+    /// A filter on a phone.
+    Chip,
+}
+
 /// Interactive dropdown matching `.md-select` and `.md-select-field` in `workspace.css`.
 pub fn render_md_select(
     app: &TavcodeApp,
@@ -961,6 +972,22 @@ pub fn render_md_select(
     cx: &mut Context<TavcodeApp>,
     on_select: impl Fn(&mut TavcodeApp, String, &mut Context<TavcodeApp>) + Clone + 'static,
 ) -> impl IntoElement {
+    let look = if field_style { SelectLook::Field } else { SelectLook::Plain };
+    render_select(app, select_id, options, selected, look, t, cx, on_select)
+}
+
+pub fn render_select(
+    app: &TavcodeApp,
+    select_id: &'static str,
+    options: Vec<SelectOption>,
+    selected: &str,
+    look: SelectLook,
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+    on_select: impl Fn(&mut TavcodeApp, String, &mut Context<TavcodeApp>) + Clone + 'static,
+) -> gpui::Div {
+    let field_style = look == SelectLook::Field;
+    let phone = &t.ui.components.phone;
     let is_open = app.modal_state.open_select == Some(select_id);
     let current_label = options
         .iter()
@@ -968,18 +995,24 @@ pub fn render_md_select(
         .map(|o| o.label.clone())
         .unwrap_or_else(|| selected.to_string());
     let c = t.controls();
-    let h = if field_style { c.field_height } else { c.select_height };
+    let h = match look {
+        SelectLook::Plain => c.select_height,
+        SelectLook::Field => c.field_height,
+        SelectLook::Chip => phone.chip_height,
+    };
 
     div()
         .relative()
         .flex()
         .items_center()
+        .when(look == SelectLook::Chip, |s| s.flex_none())
         .child(
             div()
                 .id(SharedString::from(format!("sel-trig-{select_id}")))
                 .h(px(h))
                 .when(field_style, |s| s.min_w(px(180.0)).px(px(12.0)).bg(t.canvas))
-                .when(!field_style, |s| s.px(px(10.0)))
+                .when(look == SelectLook::Plain, |s| s.px(px(10.0)))
+                .when(look == SelectLook::Chip, |s| s.px(px(phone.chip_padding_x)).bg(t.muted))
                 .rounded(px(999.0))
                 .flex()
                 .items_center()
@@ -1007,7 +1040,32 @@ pub fn render_md_select(
                         .text_color(t.text_muted),
                 ),
         )
-        .when(is_open, |el| {
+        .when(is_open && app.phone.active(), |el| {
+            let sheet = SheetHandle::default();
+            let close = cx.listener(move |this: &mut TavcodeApp, _: &(), _, cx| {
+                // Another one may have opened in the meantime.
+                if this.modal_state.open_select == Some(select_id) {
+                    this.modal_state.open_select = None;
+                }
+                cx.notify();
+            });
+            let rows: Vec<_> = options.iter().enumerate().map(|(i, option)| {
+                let picked = option.value == selected;
+                let (value, on_select, sheet) = (option.value.clone(), on_select.clone(), sheet.clone());
+                sheet_row(("select-option", i), None, picked, t, cx.listener(move |this, _, window, cx| {
+                    on_select(this, value.clone(), cx);
+                    sheet.close(window);
+                }))
+                .child(div().flex_1().min_w_0().child(SharedString::from(option.label.clone())))
+                .when(picked, |s| s.child(icon("check", 18.0, t.accent_surface_foreground)))
+                .into_any_element()
+            }).collect();
+            el.child(
+                Sheet::new(format!("select-sheet-{select_id}"), sheet, t, move |window, cx| close(&(), window, cx))
+                    .child(sheet_rows(rows)),
+            )
+        })
+        .when(is_open && !app.phone.active(), |el| {
             let selected_owned = selected.to_string();
             let t_menu = t.clone();
             el.child(

@@ -721,6 +721,13 @@ impl TimelineState {
         self.set_following_scope(&scope, follow, follow);
     }
 
+    /// Shows the end of a conversation, in the pane and in the side panel.
+    pub fn follow_newest(&mut self, thread_id: &str) {
+        for compact in [false, true] {
+            self.set_following_scope(&Self::scope_key(thread_id, compact), true, false);
+        }
+    }
+
     pub fn cancel_follow_and_glide(&mut self, scope: &str) {
         let st = self.follow_states.entry(scope.to_string()).or_default();
         st.following = false;

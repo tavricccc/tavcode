@@ -19,11 +19,14 @@ pub mod parts;
 pub mod peers;
 pub mod html_card;
 pub mod quick_look;
+pub mod phone;
 pub mod responsive;
 pub mod sidebar;
+mod slide;
 pub(crate) mod timeline_virtual;
 pub mod tokens;
 
+use slide::Slide;
 use crate::api::ApiClient;
 use crate::connection::DaemonConfig;
 use crate::file_ref::{
@@ -359,6 +362,9 @@ pub enum UiSignal {
     },
 }
 
+/// Above every menu, dialog and sheet.
+const TOAST_PRIORITY: usize = 90;
+
 pub struct TavcodeApp {
     pub rt: Arc<tokio::runtime::Runtime>,
     pub daemon_cfg: DaemonConfig,
@@ -417,6 +423,7 @@ pub struct TavcodeApp {
     pub first_pane: usize,
     pub pane_drop: Option<(panes::PaneId, bool)>,
     pub resizing_pane: Option<usize>,
+    phone: phone::PhoneState,
     side_slide: Slide,
     drawer_slide: Slide,
     pub sidebar_open: bool,
@@ -863,8 +870,9 @@ impl TavcodeApp {
             first_pane: 0,
             pane_drop: None,
             resizing_pane: None,
-            side_slide: Slide::new(true),
-            drawer_slide: Slide::new(false),
+            phone: phone::PhoneState::default(),
+            side_slide: Slide::new(1.0),
+            drawer_slide: Slide::new(0.0),
             sidebar_open: true,
             sidebar_width: dynamic_ui.snapshot().components.sidebar.regular.width,
             context_card_open: true,
@@ -1715,7 +1723,7 @@ impl TavcodeApp {
                         .or_else(|| self.threads.first())
                     {
                         let id = first.id.clone();
-                        self.select_thread(id, cx);
+                        self.show_in_focused_pane(Some(id), cx);
                     }
                 }
                 self.save_offline(true);
@@ -1927,6 +1935,7 @@ impl TavcodeApp {
                 if self.layout.index(&None).is_some() {
                     self.layout.select(&None, &Some(id.clone()));
                     self.focus_pane(Some(id), cx);
+                    self.show_chat();
                 } else {
                     self.select_thread(id, cx);
                 }
@@ -2298,7 +2307,7 @@ impl TavcodeApp {
 
     /// Tells the thread's device that its reply was seen, so every other device shows it read too.
     fn mark_viewed_read(&mut self, window: &Window) {
-        if !window.is_window_active() || !matches!(self.active_modal, ActiveModal::None) {
+        if !window.is_window_active() || !matches!(self.active_modal, ActiveModal::None) || !self.thread_in_sight() {
             return;
         }
         let Some(thread) = self.active_thread().filter(|t| t.unread) else { return };
@@ -2494,6 +2503,7 @@ impl TavcodeApp {
 
     pub fn select_thread(&mut self, thread_id: String, cx: &mut Context<Self>) {
         self.show_in_focused_pane(Some(thread_id), cx);
+        self.show_chat();
     }
 
     pub fn set_settled(&mut self, thread_id: &str, settled: bool) {
@@ -3126,6 +3136,8 @@ impl TavcodeApp {
                 }
             };
             self.sending.insert(target_key.clone());
+            // Whoever sends wants to see the message and its reply, wherever they had scrolled to.
+            self.timeline_state.follow_newest(&tid);
             let active_schedule_reset = thread
                 .auto_resume
                 .as_ref()
@@ -3776,11 +3788,11 @@ impl TavcodeApp {
         event_id: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        self.drawer_open = true;
+        self.show_drawer_for_preview();
         self.drawer_state.reset_quick_look_view(true);
         self.drawer_state.ql_source_mode = file_ref.line.is_some();
         self.drawer_state.ensure_tab(drawer::DrawerTab {
-            id: "preview".to_string(),
+            id: drawer::PREVIEW_TAB.to_string(),
             kind: drawer::DrawerTabKind::Preview {
                 gallery: vec![drawer::PreviewTarget {
                     thread_id: thread_id.clone(),
@@ -4699,48 +4711,6 @@ impl TavcodeApp {
     }
 }
 
-struct Slide {
-    from: f32,
-    target: f32,
-    start: Instant,
-}
-
-impl Slide {
-    fn new(open: bool) -> Self {
-        let target = if open { 1.0 } else { 0.0 };
-        Self { from: target, target, start: Instant::now() }
-    }
-
-    fn running(&self) -> bool {
-        self.from != self.target
-    }
-
-    fn sample(&mut self, open: bool, now: Instant) -> f32 {
-        let progress = (now.duration_since(self.start).as_secs_f32() / 0.34).min(1.0);
-        let value = self.target + (self.from - self.target) * (1.0 - progress).powi(3);
-        let target = if open { 1.0 } else { 0.0 };
-        if target != self.target || progress == 1.0 {
-            self.from = value;
-            self.start = now;
-            self.target = target;
-        }
-        value
-    }
-}
-
-#[test]
-fn reversing_a_sidebar_keeps_the_current_position() {
-    let mut slide = Slide::new(false);
-    let start = Instant::now();
-    assert_eq!(slide.sample(true, start), 0.0);
-    let mid = start + Duration::from_millis(100);
-    let value = slide.sample(true, mid);
-    assert!(value > 0.0 && value < 1.0);
-    assert_eq!(slide.sample(false, mid), value);
-    assert_eq!(slide.sample(false, mid + Duration::from_millis(350)), 0.0);
-    assert!(!slide.running());
-}
-
 impl TavcodeApp {
     /// The button that puts selected reply text into the composer.
     fn render_quote_button(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
@@ -4859,23 +4829,8 @@ impl TavcodeApp {
         if matches!(self.size_class, SizeClass::Compact | SizeClass::Medium) { 42.0 } else { 0.0 }
     }
 
-    /// The iOS edge swipe. Closes whatever is on top, then shows the conversation list.
-    fn on_back(&mut self, event: &gpui::BackGestureEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.phase != gpui::BackGesturePhase::Committed {
-            return;
-        }
-        let spec = self.responsive_spec(window);
-        if self.has_overlay() {
-            self.on_close_overlay(&CloseOverlay, window, cx);
-        } else if spec.overlay && self.drawer_open {
-            self.drawer_open = false;
-        } else if spec.overlay && !self.sidebar_open {
-            self.sidebar_open = true;
-        }
-        cx.notify();
-    }
-
-    fn has_overlay(&self) -> bool {
+    /// Something lies over the page or the panels: a menu, a dialog, a picker.
+    fn covers_page(&self) -> bool {
         self.modal_state.confirm.is_some()
             || self.drawer_state.ql_lightbox_open
             || self.confirm_delete.is_some()
@@ -4887,7 +4842,8 @@ impl TavcodeApp {
             || self.filter_open
             || self.floating_card.is_some()
             || self.find.is_some()
-            || !matches!(self.active_modal, ActiveModal::None)
+            || self.modal_state.open_select.is_some()
+            || self.modal_state.open_sheet.is_some()
     }
 
     #[cfg(feature = "dev-client")]
@@ -4919,6 +4875,8 @@ impl Render for TavcodeApp {
         }
         let snap = self.dynamic_ui.snapshot();
         let workspace = snap.components.workspace.get(self.size_class);
+        self.set_phone_layout(spec.overlay);
+        phone::sheet::begin_frame();
         let insets = window.insets().effective();
         self.usable_height = f32::from(window.viewport_size().height - insets.top - insets.bottom);
         if let Some(reason) = self.remote.reset.take() {
@@ -4983,15 +4941,13 @@ impl Render for TavcodeApp {
         div()
             .id("tavcode-root")
             .size_full()
-            .pt(insets.top)
-            .pb(insets.bottom)
-            .pl(insets.left)
-            .pr(insets.right)
+            // On a phone every page has its own space around it, so its color reaches the edges.
+            .when(!spec.overlay, |el| el.pt(insets.top).pb(insets.bottom).pl(insets.left).pr(insets.right))
             .relative()
             .flex()
             .flex_row()
             .overflow_hidden()
-            .bg(t.sidebar)
+            .bg(if spec.overlay { t.canvas } else { t.sidebar })
             .text_color(t.text)
             .font(font_sans())
             .text_size(px(14.0))
@@ -5049,7 +5005,6 @@ impl Render for TavcodeApp {
                 let el = el.on_action(cx.listener(Self::on_cycle_viewport_preset));
                 el
             })
-            .on_back_gesture(cx.listener(Self::on_back))
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
                 if this.timeline_state.selection.borrow_mut().quote_at.take().is_some() {
                     cx.notify();
@@ -5110,7 +5065,8 @@ impl Render for TavcodeApp {
                     cx.notify();
                 }
             }))
-            // 1. Left Sidebar (persistent on Expanded/Wide; overlay drawer on Compact/Medium)
+            .when(spec.overlay, |el| el.child(self.render_phone(window, cx)))
+            // 1. Left Sidebar
             .when(with_side && !spec.overlay, |el| {
                 el.child(
                     div()
@@ -5143,7 +5099,7 @@ impl Render for TavcodeApp {
                 )
             })
             // 2. Main Conversation Workspace (rounded left corners 27px when persistent sidebar is open)
-            .child(
+            .when(!spec.overlay, |el| el.child(
                 div()
                     .flex_1()
                     .min_w_0()
@@ -5151,7 +5107,7 @@ impl Render for TavcodeApp {
                     .flex()
                     .flex_row()
                     .bg(t.canvas)
-                    .when(with_side && !spec.overlay, |el| {
+                    .when(with_side, |el| {
                         el.rounded_tl(px(t.radius(workspace.radius)))
                             .rounded_bl(px(t.radius(workspace.radius)))
                     })
@@ -5175,8 +5131,8 @@ impl Render for TavcodeApp {
                                     .child(panes::render_workspace(self, window, cx)),
                             ),
                     )
-                    // 3. Right Surface Drawer (persistent on Expanded/Wide; overlay on Compact/Medium)
-                    .when(with_drawer && !spec.overlay, |el| {
+                    // 3. Right Surface Drawer
+                    .when(with_drawer, |el| {
                         el.child(
                             div()
                                 .mr(px(right_offset))
@@ -5206,69 +5162,11 @@ impl Render for TavcodeApp {
                                         })),
                                 ),
                         )
-                    })
-                    .when(with_drawer && spec.overlay, |el| {
-                        el.child(
-                            div()
-                                .id("drawer-overlay-backdrop")
-                                .occlude()
-                                .absolute()
-                                .inset_0()
-                                .bg(if self.dark_mode { rgba(0x00000080) } else { rgba(0x00000044) })
-                                .flex()
-                                .justify_end()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.drawer_open = false;
-                                    cx.notify();
-                                }))
-                                .child(
-                                    div()
-                                        .id("drawer-overlay-panel")
-                                        .h_full()
-                                        .bg(t.canvas)
-                                        .border_l_1()
-                                        .border_color(t.border)
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                        .on_click(|_, _, cx| cx.stop_propagation())
-                                        .child(drawer::render_surface_drawer(self, window, cx)),
-                                ),
-                        )
                     }),
-            )
-            // Mobile / Compact overlay sidebar
-            .when(with_side && spec.overlay, |el| {
-                el.child(
-                    div()
-                        .id("sidebar-overlay-backdrop")
-                        .occlude()
-                        .absolute()
-                        .inset_0()
-                        .pt(insets.top)
-                        .pb(insets.bottom)
-                        .pl(insets.left)
-                        .bg(if self.dark_mode { rgba(0x00000080) } else { rgba(0x00000044) })
-                        .flex()
-                        .justify_start()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.sidebar_open = false;
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .id("sidebar-overlay-panel")
-                                .h_full()
-                                .bg(t.sidebar)
-                                .border_r_1()
-                                .border_color(t.border)
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(|_, _, cx| cx.stop_propagation())
-                                .child(sidebar::render_sidebar(self, window, cx)),
-                        ),
-                )
-            })
+            ))
             .when_some(quote, |el, quote| el.child(quote))
             // 4. Settings / Usage Modal Overlay
-            .when(!matches!(self.active_modal, ActiveModal::None), |el| {
+            .when(!spec.overlay && !matches!(self.active_modal, ActiveModal::None), |el| {
                 el.child(modals::render_active_modal(self, window, cx))
             })
             // Closing the app asks here too, with or without an open dialog.
@@ -5378,11 +5276,16 @@ impl Render for TavcodeApp {
             })
             // 8. Toast Notifications
             .when(!self.toasts.is_empty(), |el| {
-                el.child(
-                    div()
+                // Below the bar on a phone, where the composer and the dock have the other end.
+                let place = if self.phone.active() {
+                    let below = self.theme.ui.components.phone.bar_height + workspace.toast_margin;
+                    div().left_0().right_0().px(px(workspace.toast_margin)).top(insets.top + px(below)).items_center()
+                } else {
+                    div().bottom(insets.bottom + px(workspace.toast_margin)).right(insets.right + px(workspace.toast_margin))
+                };
+                el.child(gpui::deferred(
+                    place
                         .absolute()
-                        .bottom(insets.bottom + px(workspace.toast_margin))
-                        .right(insets.right + px(workspace.toast_margin))
                         .flex()
                         .flex_col()
                         .gap(px(workspace.toast_gap))
@@ -5401,7 +5304,7 @@ impl Render for TavcodeApp {
                             let id = SharedString::from(format!("toast-in-{i}-{}", toast.key()));
                             parts::enter(shown, id, &t.motion().toast)
                         })),
-                )
+                ).with_priority(TOAST_PRIORITY))
             })
             // 9. Window buttons overlaid in top-right 40px titlebar
             .when(supports(Feature::WindowControls), |el| {

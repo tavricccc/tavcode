@@ -13,6 +13,7 @@
 //!   * Remote device (`!is_local_device`): offers Download for files and NEVER opens a local path.
 
 use crate::theme::{ThemeTokens, font_mono};
+use crate::ui::phone::sheet::SheetHandle;
 use crate::ui::drawer::{DrawerTabKind, PreviewTarget};
 use crate::ui::messages::{render_markdown_document, rgba_alpha};
 use crate::ui::parts::{TooltipExt, alpha, caption_space, icon, icon_button};
@@ -515,6 +516,7 @@ pub(crate) fn render_quick_look_in_drawer(
     app: &TavcodeApp,
     gallery: &[PreviewTarget],
     gallery_index: usize,
+    sheet: Option<&SheetHandle>,
     window: &mut Window,
     cx: &mut Context<TavcodeApp>,
 ) -> AnyElement {
@@ -614,6 +616,16 @@ pub(crate) fn render_quick_look_in_drawer(
                             this.quick_look_go_back(cx);
                         }),
                     ))
+                })
+                .when_some(sheet.filter(|_| !can_go_back).cloned(), |el, sheet| {
+                    el.child(icon_button("ql-leave", "arrow-left", "返回", t.ui.components.phone.top_button_size, false, &t,
+                        cx.listener(move |this, _, window, cx| {
+                            if this.drawer_state.preview_from_panel && !this.close_preview() {
+                                cx.notify();
+                            } else {
+                                sheet.close(window);
+                            }
+                        })))
                 })
                 .child(
                     div()

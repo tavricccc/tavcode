@@ -8,10 +8,11 @@ use crate::protocol::{DriverKind, Thread, ThreadStatus};
 use crate::theme::ThemeTokens;
 use crate::ui::TavcodeApp;
 use crate::ui::loader_shapes::SHAPES;
+use crate::ui::phone::sheet::{Sheet, SheetHandle, sheet_rows};
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, ClickEvent, Div, ElementId, Font, FontFallbacks,
+    Animation, AnimationExt, AnyElement, App, ClickEvent, Context, Div, ElementId, Font, FontFallbacks,
     FontWeight, Hsla, MouseButton, PathBuilder, Rgba, SharedString, Stateful, Svg, Transformation,
-    Window, WindowControlArea, canvas, div, img, percentage, point, prelude::*, px, rgb, svg,
+    Window, WindowControlArea, canvas, deferred, div, img, percentage, point, prelude::*, px, rgb, svg,
 };
 use std::time::Duration;
 use tavcode_ui_bundle::Entrance;
@@ -477,6 +478,49 @@ pub fn popup_row(
             }
         })
         .on_click(on_click)
+}
+
+/// Rows to choose from: a menu beside its button, or a sheet on a phone. `close` drops the state that
+/// shows it, and rows that end the choice call [`TavcodeApp::dismiss`].
+#[allow(clippy::too_many_arguments)]
+pub fn dropdown(
+    app: &TavcodeApp,
+    id: &'static str,
+    title: impl Into<SharedString>,
+    sheet: SheetHandle,
+    close: fn(&mut TavcodeApp),
+    place: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
+    rows: Vec<AnyElement>,
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+) -> AnyElement {
+    if app.phone.active() {
+        let clear = cx.listener(move |this: &mut TavcodeApp, _: &(), _, cx| {
+            close(this);
+            cx.notify();
+        });
+        return Sheet::new(id, sheet, t, move |window, cx| clear(&(), window, cx))
+            .title(title)
+            .child(sheet_rows(rows))
+            .into_any_element();
+    }
+    deferred(place(popup(id, t)).on_mouse_down_out(cx.listener(move |this, _, _, cx| {
+        close(this);
+        cx.notify();
+    })).children(rows))
+    .with_priority(3)
+    .into_any_element()
+}
+
+impl TavcodeApp {
+    /// Closes a [`dropdown`] from one of its rows.
+    pub fn dismiss(&mut self, sheet: &SheetHandle, close: fn(&mut Self), window: &mut Window) {
+        if self.phone.active() {
+            sheet.close(window);
+        } else {
+            close(self);
+        }
+    }
 }
 
 /// Thin quota bar filled to `percent`.

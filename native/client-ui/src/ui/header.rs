@@ -72,17 +72,16 @@ pub(super) fn render_chat_header(
     // Each part owns its behaviour. The bundle only decides where it goes.
     let part = |item: HeaderItem| -> Option<AnyElement> {
         Some(match item {
-            // A phone returns to the conversation list, which is the same panel.
-            HeaderItem::SidebarButton | HeaderItem::BackButton => {
+            HeaderItem::BackButton => {
+                icon_button("page-back", "arrow-left", labels.back.to_string(), size, false, t,
+                    cx.listener(|this, _, window, cx| this.phone_back(window, cx)))
+                .into_any_element()
+            }
+            HeaderItem::SidebarButton => {
                 if app.sidebar_open || !first {
                     return None;
                 }
-                let (name, tip) = if item == HeaderItem::BackButton {
-                    ("arrow-left", &labels.back)
-                } else {
-                    ("panel-left", &labels.open_sidebar)
-                };
-                icon_button("sidebar-open", name, tip.to_string(), size, false, t, cx.listener(|this, _, _, cx| {
+                icon_button("sidebar-open", "panel-left", labels.open_sidebar.to_string(), size, false, t, cx.listener(|this, _, _, cx| {
                     this.sidebar_open = true;
                     cx.notify();
                 }))
@@ -111,7 +110,12 @@ pub(super) fn render_chat_header(
                     .into_any_element()
             }
             HeaderItem::ThreadTitle => {
-                let thread = thread?;
+                let Some(thread) = thread else {
+                    // A wide pane names the new conversation above its composer.
+                    return app.phone.active().then(|| {
+                        div().min_w_0().px(px(style.title_padding_x)).truncate().child(t.ui.text.phone.new_thread.to_string()).into_any_element()
+                    });
+                };
                 let id = thread.id.clone();
                 div()
                     .id("thread-title")
@@ -277,13 +281,13 @@ pub(super) fn render_chat_header(
                 .into_any_element()
             }
             HeaderItem::DrawerButton => {
-                if !pane.last || app.drawer_open {
+                // The panel belongs to the main conversation, and a phone has nothing to show without one.
+                let phone = app.phone.active();
+                if !pane.last || app.drawer_open || (phone && (thread.is_none() || pane.id != app.active_thread_id)) {
                     return None;
                 }
-                icon_button("open-drawer", "panel-right", labels.open_drawer.to_string(), size, false, t, cx.listener(|this, _, _, cx| {
-                    this.drawer_open = true;
-                    this.refresh_drawer_data();
-                    cx.notify();
+                icon_button("open-drawer", if phone { "layers" } else { "panel-right" }, labels.open_drawer.to_string(), size, false, t, cx.listener(|this, _, _, cx| {
+                    this.show_drawer(cx);
                 }))
                 .into_any_element()
             }

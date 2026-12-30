@@ -10,6 +10,7 @@ use crate::text_input::MenuKey;
 use crate::protocol::ThreadEvent;
 use serde_json::Value;
 use crate::theme::ThemeTokens;
+use crate::ui::phone::sheet::{Sheet, SheetHandle, SheetHeight};
 use crate::ui::parts::{TooltipExt, activity_animation, alpha, icon, icon_button, loader, mix, popup, popup_row};
 use crate::ui::{SettingsSection, SurfaceTab, TavcodeApp, composer_key};
 use gpui::{
@@ -965,7 +966,7 @@ fn render_model_picker_popover(
     pane_width: f32,
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
-) -> impl IntoElement {
+) -> AnyElement {
     let target_tid = thread.map(|thr| thr.id.clone());
     let (cur_inst_id, cur_model, cur_thinking, cur_mode) = if let Some(thr) = thread {
         (
@@ -1042,30 +1043,22 @@ fn render_model_picker_popover(
     let style = t.ui.components.model_picker.get(app.size_class);
     let composer = t.ui.components.composer.get(app.size_class);
     // Without room for a third column the thinking levels become a line of their own.
-    let narrow = pane_width < style.width + 50.0;
+    let narrow = app.phone.active() || pane_width < style.width + 50.0;
     let gap = if pane_width < composer.narrow_below { composer.outer_padding_x_narrow } else { composer.outer_padding_x };
     let width = if narrow { (pane_width - gap * 2.0).max(280.0) } else { style.width };
     let font = px(style.font_size);
 
-    popup("model-picker-popover", t)
-        .p_0()
-        .gap_0()
-        .absolute()
-        .bottom(px(54.0))
-        .right(px(if narrow { 0.0 } else { 44.0 }))
-        .w(px(width))
-        .h(px(style.height))
-        .max_h(px((app.usable_height - 180.0).max(200.0)))
-        .rounded(px(t.radius(style.radius)))
-        .bg(t.color(style.background))
-        .border_1()
-        .border_color(t.border)
-        .overflow_hidden()
-        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-            this.model_picker_open = false;
-            this.model_picker_target = None;
-            cx.notify();
-        }))
+    let phone = app.phone.active();
+    let title = match &rail {
+        Some(id) => providers.iter().find(|i| i.id == *id).map(|i| i.display_name.clone()).unwrap_or_default(),
+        None => t.ui.text.phone.favorites.to_string(),
+    };
+    let sheet = SheetHandle::default();
+    let manage_sheet = sheet.clone();
+    let content = div()
+        .size_full()
+        .flex()
+        .flex_col()
         .child(
             div()
                 .flex_1()
@@ -1107,9 +1100,8 @@ fn render_model_picker_popover(
                         }))
                         .child(div().flex_1())
                         .child(
-                            popup_row("mp-manage", false, t, cx.listener(move |this, _, _, cx| {
-                                this.model_picker_open = false;
-                                this.model_picker_target = None;
+                            popup_row("mp-manage", false, t, cx.listener(move |this, _, window, cx| {
+                                this.dismiss(&manage_sheet, close_model_picker, window);
                                 this.open_settings(SettingsSection::Providers, cx);
                                 if let Some(id) = &manage_env {
                                     crate::ui::modals::settings::providers::select_provider_device(this, id.clone(), cx);
@@ -1202,6 +1194,7 @@ fn render_model_picker_popover(
                                     let mid = m.id.clone();
                                     let tid = target_tid.clone();
                                     let fav_key = key.clone();
+                                    let row_sheet = sheet.clone();
                                     let has_levels = m.thinking_levels.as_ref().is_some_and(|l| !l.is_empty());
                                     let next_think = m.default_thinking_level;
                                     div()
@@ -1230,7 +1223,7 @@ fn render_model_picker_popover(
                                                 .items_center()
                                                 .gap(px(6.0))
                                                 .cursor_pointer()
-                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                .on_click(cx.listener(move |this, _, window, cx| {
                                                     this.update_thread_model(
                                                         tid.as_deref(),
                                                         Some(iid.clone()),
@@ -1240,8 +1233,7 @@ fn render_model_picker_popover(
                                                         cx,
                                                     );
                                                     if !has_levels {
-                                                        this.model_picker_open = false;
-                                                        this.model_picker_target = None;
+                                                        this.dismiss(&row_sheet, close_model_picker, window);
                                                     }
                                                 }))
                                                 .when(rail.is_none(), |s| {
@@ -1306,10 +1298,10 @@ fn render_model_picker_popover(
                             .children(thinking_levels.into_iter().enumerate().map(|(i, lvl)| {
                                 let is_sel = cur_thinking == lvl;
                                 let tid_c = target_tid.clone();
-                                popup_row(("mp-think", i), is_sel, t, cx.listener(move |this, _, _, cx| {
+                                let level_sheet = sheet.clone();
+                                popup_row(("mp-think", i), is_sel, t, cx.listener(move |this, _, window, cx| {
                                     this.update_thread_model(tid_c.as_deref(), None, None, Some(lvl), None, cx);
-                                    this.model_picker_open = false;
-                                    this.model_picker_target = None;
+                                    this.dismiss(&level_sheet, close_model_picker, window);
                                 }))
                                 .h(px(style.row_height))
                                 .text_size(font)
@@ -1337,7 +1329,46 @@ fn render_model_picker_popover(
             (mode.label().into(), cur_mode == mode, cx.listener(move |this: &mut TavcodeApp, _: &gpui::ClickEvent, _, cx| {
                 this.update_thread_model(tid.as_deref(), None, None, None, Some(mode), cx);
             }))
-        })))
+        })));
+
+    if phone {
+        let look = &t.ui.components.phone;
+        let height = (app.usable_height * look.model_sheet_share).min(look.model_sheet_max_height);
+        let close = cx.listener(|this: &mut TavcodeApp, _: &(), _, cx| {
+            close_model_picker(this);
+            cx.notify();
+        });
+        return Sheet::new("model-sheet", sheet.clone(), t, move |window, cx| close(&(), window, cx))
+            .title(title)
+            .height(SheetHeight::Fixed(height))
+            .child(content)
+            .into_any_element();
+    }
+    popup("model-picker-popover", t)
+        .p_0()
+        .gap_0()
+        .absolute()
+        .bottom(px(54.0))
+        .right(px(if narrow { 0.0 } else { 44.0 }))
+        .w(px(width))
+        .h(px(style.height))
+        .max_h(px((app.usable_height - 180.0).max(200.0)))
+        .rounded(px(t.radius(style.radius)))
+        .bg(t.color(style.background))
+        .border_1()
+        .border_color(t.border)
+        .overflow_hidden()
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            close_model_picker(this);
+            cx.notify();
+        }))
+        .child(content)
+        .into_any_element()
+}
+
+fn close_model_picker(app: &mut TavcodeApp) {
+    app.model_picker_open = false;
+    app.model_picker_target = None;
 }
 
 /// A line of choices with one picked. It scrolls sideways when they do not fit.

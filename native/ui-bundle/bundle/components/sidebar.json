@@ -41,15 +41,21 @@
     "background": "canvas",
     "maxWidth": 1200,
     "maxShare": 1,
-    "headerPaddingLeft": 16,
-    "headerPaddingRight": 16,
     "brandFontSize": 19,
-    "toolbarMarginX": 16,
     "searchBackground": "muted",
     "searchHeight": 42,
     "searchPaddingX": 14,
     "searchFontSize": 16,
-    "filterButtonSize": 42,
-    "rowTitleFontSize": 15
+    "rowHeight": 60,
+    "rowGap": 0,
+    "rowMarginX": 0,
+    "rowPaddingX": 16,
+    "rowRadius": 0,
+    "rowTitleFontSize": 15,
+    "rowTitleLineHeight": 22,
+    "rowDetailFontSize": 12.5,
+    "rowDetailLineHeight": 19,
+    "rowDetailGap": 8,
+    "listFadeHeight": 0
   }
 }

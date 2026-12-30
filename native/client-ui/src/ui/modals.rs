@@ -123,22 +123,52 @@ pub fn render_active_modal(
 
 /// What the settings dialog shows.
 #[derive(Clone, PartialEq)]
-enum Open {
+pub enum Open {
     Section(SettingsSection),
     /// A page of the UI bundle.
     Page(Arc<str>),
 }
 
-struct NavItem {
-    open: Open,
-    id: SharedString,
-    label: SharedString,
-    icon: SharedString,
-    group: &'static str,
+impl Open {
+    /// `None` when it is not a settings page.
+    pub fn of(modal: &ActiveModal) -> Option<Self> {
+        match modal {
+            ActiveModal::Settings(section) => Some(Self::Section(*section)),
+            ActiveModal::Page(id) => Some(Self::Page(id.clone())),
+            ActiveModal::Usage | ActiveModal::None => None,
+        }
+    }
+
+    pub fn title(&self, app: &TavcodeApp) -> SharedString {
+        match self {
+            Self::Section(section) => SETTINGS_PAGES.iter().find(|p| p.section == *section).map_or("", |p| p.label).into(),
+            Self::Page(id) => app.dynamic_ui.snapshot().page(id).map(|p| p.title.clone()).unwrap_or_default().into(),
+        }
+    }
+
+    /// Keeps the scroll position of one page apart from that of another.
+    pub fn key(&self) -> SharedString {
+        match self {
+            Self::Section(section) => SETTINGS_PAGES.iter().find(|p| p.section == *section).map_or("", |p| p.id).into(),
+            Self::Page(id) => SharedString::from(id.to_string()),
+        }
+    }
+
+    pub fn is_providers(&self) -> bool {
+        *self == Self::Section(SettingsSection::Providers)
+    }
+}
+
+pub struct NavItem {
+    pub open: Open,
+    pub id: SharedString,
+    pub label: SharedString,
+    pub icon: SharedString,
+    pub group: &'static str,
 }
 
 /// The fixed pages, then the ones the UI bundle adds.
-fn nav_items(app: &TavcodeApp) -> Vec<NavItem> {
+pub fn nav_items(app: &TavcodeApp) -> Vec<NavItem> {
     let query = app.modal_state.settings_search_query.trim().to_lowercase();
     let found = |text: String| query.is_empty() || text.to_lowercase().contains(&query);
     let fixed = SETTINGS_PAGES.iter().filter(|p| found(format!("{}{}{}", p.label, p.terms, p.id))).map(|p| NavItem {
@@ -162,7 +192,7 @@ fn nav_items(app: &TavcodeApp) -> Vec<NavItem> {
 }
 
 /// Opens a settings page, unless it would lose edits.
-fn go(app: &mut TavcodeApp, to: &Open, cx: &mut Context<TavcodeApp>) {
+pub fn go(app: &mut TavcodeApp, to: &Open, cx: &mut Context<TavcodeApp>) {
     match to {
         Open::Section(section) => app.open_settings(*section, cx),
         Open::Page(id) => app.open_page(id.clone(), cx),
@@ -175,8 +205,20 @@ pub fn dialog_frame(t: &ThemeTokens, window: &Window) -> (f32, f32, f32) {
     let (view, insets) = (window.viewport_size(), window.insets().effective());
     let width = f32::from(view.width - insets.left - insets.right) * d.max_width_share;
     let height = f32::from(view.height - insets.top - insets.bottom) * d.max_height_share;
-    let full = t.size == tavcode_ui_bundle::SizeClass::Compact;
-    (if full { width } else { width.min(d.width) }, if full { height } else { height.min(d.height) }, t.radius(d.radius))
+    (width.min(d.width), height.min(d.height), t.radius(d.radius))
+}
+
+/// The content of a settings page, without what surrounds it.
+pub fn render_section(app: &TavcodeApp, open: Open, t: &ThemeTokens, window: &mut Window, cx: &mut Context<TavcodeApp>) -> AnyElement {
+    match open {
+        Open::Page(id) => bundle_page::render_page(app, &id, t, cx).into_any_element(),
+        Open::Section(SettingsSection::General) => settings::general::render_general_section(app, t, cx).into_any_element(),
+        Open::Section(SettingsSection::Appearance) => bundle_page::render_page(app, "settings.appearance", t, cx).into_any_element(),
+        Open::Section(SettingsSection::Voice) => settings::voice::render_voice_section(app, t, window, cx).into_any_element(),
+        Open::Section(SettingsSection::Providers) => settings::providers::render_providers_section(app, t, cx).into_any_element(),
+        Open::Section(SettingsSection::Devices) => settings::devices::render_devices_section(app, t, cx).into_any_element(),
+        Open::Section(SettingsSection::Processes) => settings::processes::render_processes_section(app, t, cx).into_any_element(),
+    }
 }
 
 fn render_settings_dialog(
@@ -186,16 +228,11 @@ fn render_settings_dialog(
     window: &mut Window,
     cx: &mut Context<TavcodeApp>,
 ) -> AnyElement {
-    let is_mobile = app.responsive_spec(window).overlay;
     let (dialog_w, dialog_h, modal_radius) = dialog_frame(t, window);
-    let snap = app.dynamic_ui.snapshot();
-    let section_title: SharedString = match &open {
-        Open::Section(section) => SETTINGS_PAGES.iter().find(|p| p.section == *section).map_or("", |p| p.label).into(),
-        Open::Page(id) => snap.page(id).map(|p| p.title.clone()).unwrap_or_default().into(),
-    };
+    let section_title = open.title(app);
     let items = nav_items(app);
 
-    let detail_title = if open == Open::Section(SettingsSection::Providers) {
+    let detail_title = if open.is_providers() {
         app.modal_state.provider_detail.as_ref().map(|d| match d {
             ProviderDetail::Account { title, .. } | ProviderDetail::Runtime { title, .. } => {
                 title.clone()
@@ -205,7 +242,6 @@ fn render_settings_dialog(
         None
     };
 
-    let (mobile_items, items) = if is_mobile { (items, Vec::new()) } else { (Vec::new(), items) };
     let no_match = items.is_empty();
 
     div()
@@ -219,8 +255,7 @@ fn render_settings_dialog(
         .shadow(t.shadow(t.dialog().shadow))
         .overflow_hidden()
         .flex()
-        .when(is_mobile, |el| el.flex_col())
-        .when(!is_mobile, |el| el.flex_row())
+        .flex_row()
         .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
             if this.modal_state.open_select.is_some() {
                 this.modal_state.open_select = None;
@@ -229,54 +264,8 @@ fn render_settings_dialog(
             cx.stop_propagation();
         }))
         .on_click(|_, _, cx| cx.stop_propagation())
-        // Mobile top horizontal tab strip (replaces 235px left rail on Compact/Medium)
-        .when(is_mobile, |el| {
-            el.child(
-                div()
-                    .id("settings-mobile-nav")
-                    .flex_none()
-                    .w_full()
-                    .bg(t.sidebar)
-                    .border_b_1()
-                    .border_color(t.border)
-                    .px(px(10.0))
-                    .py(px(8.0))
-                    .flex()
-                    .flex_row()
-                    .overflow_x_scroll()
-                    .gap(px(6.0))
-                    .children(mobile_items.into_iter().map(|page| {
-                        let active = page.open == open;
-                        let target = page.open.clone();
-                        div()
-                            .id(SharedString::from(format!("settings-mobile-nav-{}", page.id)))
-                            .flex_none()
-                            .min_h(px(44.0))
-                            .px(px(10.0))
-                            .py(px(6.0))
-                            .rounded_full()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .text_size(px(13.0))
-                            .cursor_pointer()
-                            .when(active, |s| {
-                                s.bg(t.accent_surface)
-                                    .text_color(t.accent_surface_foreground)
-                            })
-                            .when(!active, |s| {
-                                s.text_color(t.text_muted)
-                                    .hover(|h| h.bg(t.hover_overlay()).text_color(t.text))
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                go(this, &target, cx);
-                            }))
-                            .child(page.label)
-                    })),
-            )
-        })
-        // Left navigation rail: 235px on Expanded/Wide only
-        .when(!is_mobile, |el| el.child(
+        // Left navigation rail
+        .child(
             div()
                 .w(px(t.dialog().nav_width))
                 .flex_none()
@@ -398,7 +387,7 @@ fn render_settings_dialog(
                                         .child(page.label),
                                 )
                         })),
-                )),
+                ),
         )
         // Right content area
         .child(
@@ -406,7 +395,7 @@ fn render_settings_dialog(
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
-                .when(!is_mobile, |el| el.h_full())
+                .h_full()
                 .rounded_tr(px(modal_radius))
                 .rounded_br(px(modal_radius))
                 .bg(t.canvas)
@@ -478,7 +467,7 @@ fn render_settings_dialog(
                             div()
                                 .id("settings-close")
                                 .ml_auto()
-                                .size(px(app.touch_target().max(30.0)))
+                                .size(px(30.0))
                                 .rounded(px(999.0))
                                 .flex()
                                 .flex_none()
@@ -499,33 +488,13 @@ fn render_settings_dialog(
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .p(px(if is_mobile { 12.0 } else { 24.0 }))
+                        .p(px(24.0))
                         .child(
                             div()
                                 .w_full()
                                 .max_w(px(828.0))
                                 .mx_auto()
-                                .child(match open {
-                                    Open::Page(id) => bundle_page::render_page(app, &id, t, cx),
-                                    Open::Section(SettingsSection::General) => {
-                                        settings::general::render_general_section(app, t, cx)
-                                    }
-                                    Open::Section(SettingsSection::Appearance) => {
-                                        bundle_page::render_page(app, "settings.appearance", t, cx)
-                                    }
-                                    Open::Section(SettingsSection::Voice) => {
-                                        settings::voice::render_voice_section(app, t, window, cx)
-                                    }
-                                    Open::Section(SettingsSection::Providers) => {
-                                        settings::providers::render_providers_section(app, t, cx)
-                                    }
-                                    Open::Section(SettingsSection::Devices) => {
-                                        settings::devices::render_devices_section(app, t, cx)
-                                    }
-                                    Open::Section(SettingsSection::Processes) => {
-                                        settings::processes::render_processes_section(app, t, cx)
-                                    }
-                                }),
+                                .child(render_section(app, open, t, window, cx)),
                         ),
                 ),
         )

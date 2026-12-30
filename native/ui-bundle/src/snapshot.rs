@@ -114,6 +114,7 @@ pub(crate) fn compile(files: &BundleFiles) -> Result<(UiSnapshot, BTreeSet<Strin
     let controls = c.responsive("components/controls.json");
     let settings = c.responsive("components/settings.json");
     let workspace = c.responsive("components/workspace.json");
+    let phone = c.partial("components/phone.json");
     let composer_layout = c.whole("layouts/composer.json", Responsive::<crate::layouts::ComposerLayout>::issues);
     let header_layout = c.whole("layouts/header.json", Responsive::<crate::layouts::HeaderLayout>::issues);
     let sidebar_layout = c.whole("layouts/sidebar.json", Responsive::<crate::layouts::SidebarLayout>::issues);
@@ -158,6 +159,7 @@ pub(crate) fn compile(files: &BundleFiles) -> Result<(UiSnapshot, BTreeSet<Strin
                 controls: controls?,
                 settings: settings?,
                 workspace: workspace?,
+                phone: phone?,
             },
             layouts: Layouts {
                 composer: composer_layout?,
@@ -320,6 +322,7 @@ pub fn schemas() -> BTreeMap<String, Value> {
         ("controls.style", partial::<Responsive<c::ControlStyle>>()),
         ("settings.style", partial::<Responsive<c::SettingsStyle>>()),
         ("workspace.style", partial::<Responsive<c::WorkspaceStyle>>()),
+        ("phone.style", partial::<c::PhoneStyle>()),
         ("composer.layout", json::schema_of::<Responsive<l::ComposerLayout>>()),
         ("header.layout", json::schema_of::<Responsive<l::HeaderLayout>>()),
         ("sidebar.layout", json::schema_of::<Responsive<l::SidebarLayout>>()),

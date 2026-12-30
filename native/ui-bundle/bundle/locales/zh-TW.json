@@ -70,5 +70,17 @@
     "done": "已完成",
     "stopped": "已停止",
     "paused": "已暫停"
+  },
+  "phone": {
+    "threads": "對話",
+    "settings": "設定",
+    "newThread": "新對話",
+    "allStatus": "全部狀態",
+    "filterUsage": "篩選用量",
+    "details": "對話資訊",
+    "favorites": "收藏",
+    "chooseProject": "選擇專案",
+    "chooseFolder": "選擇資料夾",
+    "chooseDevice": "執行裝置"
   }
 }

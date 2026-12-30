@@ -17,7 +17,7 @@
     "threadMenuWidth": 180
   },
   "compact": {
-    "rowPaddingY": 11,
+    "rowPaddingY": 13,
     "fontSize": 15
   }
 }

@@ -32,29 +32,27 @@
   },
   "compact": {
     "header": [
-      "CollapseButton",
       "Brand"
     ],
     "toolbar": [
-      "SearchField",
-      "FilterButton",
-      "NewThreadButton"
+      "AppearanceButton",
+      "SearchField"
     ],
     "footer": [
-      "SettingsButton",
-      "ProcessesButton",
       "UsageButton",
-      "AppearanceButton"
+      "SettingsButton",
+      "NewThreadButton"
     ],
     "rowTop": [
       "ProjectMark",
-      "ProjectName",
-      "StatusChip",
+      "ThreadTitle",
       "RelativeTime"
     ],
     "rowBottom": [
+      "ProjectName",
       "DeviceIcon",
-      "Place",
+      "DeviceName",
+      "StatusChip",
       "SubagentCount",
       "DiffStats",
       "ProviderMark"

@@ -6,6 +6,7 @@ use crate::ui::modals::settings::{
     render_setting_group, render_setting_row, render_switch,
 };
 use crate::ui::parts::{icon, icon_button};
+use crate::ui::phone::sheet::{Sheet, SheetHandle};
 use crate::ui::{SettingsSection, TavcodeApp};
 use gpui::{
     AnyElement, Context, Div, FontWeight, MouseButton, ObjectFit, SharedString, Window, div, img, prelude::*, px,
@@ -39,6 +40,18 @@ pub fn render_sheet(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeA
         this.modal_state.open_sheet = None;
         cx.notify();
     });
+    if app.phone.active() {
+        let clear = cx.listener(|this: &mut TavcodeApp, _: &(), _, cx| {
+            this.modal_state.open_sheet = None;
+            cx.notify();
+        });
+        return Some(
+            Sheet::new(format!("page-sheet-{}", sheet.id), SheetHandle::default(), t, move |window, cx| clear(&(), window, cx))
+                .title(sheet.title.to_string())
+                .child(div().w_full().p(px(16.0)).flex().flex_col().gap(px(12.0)).children(children))
+                .into_any_element(),
+        );
+    }
     Some(
         div()
             .id("page-sheet-backdrop")

@@ -2,18 +2,21 @@
 //! `apps/web/src/lib/usage.ts`, and `apps/web/src/dialogs.css`.
 
 use crate::format::remaining_percent;
-use crate::ui::parts::driver_mark;
+use crate::ui::parts::{driver_mark, icon_button};
 use crate::protocol::{DriverKind, ProviderUsageSnapshot, UsageWindow};
 use crate::theme::ThemeTokens;
 use crate::ui::modals::settings::{
-    SelectOption, mix_color, render_md_btn, render_md_segmented, render_md_select, with_alpha, BtnVariant,
+    BtnVariant, SelectLook, SelectOption, mix_color, render_md_btn, render_md_segmented, render_select, with_alpha,
 };
 use crate::ui::{ActiveModal, TavcodeApp};
 use chrono::{DateTime, Utc};
 use gpui::{
     AnyElement, Context, FontWeight, MouseButton, SharedString, Window, div,
-    prelude::*, px, svg,
+    prelude::*, px,
 };
+
+/// Below this width the name of an account stands above its quotas.
+const NARROW: f32 = 560.0;
 
 const USAGE_DRIVERS: [DriverKind; 3] = [DriverKind::Codex, DriverKind::Claude, DriverKind::Antigravity];
 
@@ -37,17 +40,8 @@ pub(crate) fn exhausted_reset_at(
         .map(|(_, raw)| raw.clone())
 }
 
-pub fn render_usage_dialog(
-    app: &TavcodeApp,
-    t: &ThemeTokens,
-    window: &mut Window,
-    cx: &mut Context<TavcodeApp>,
-) -> AnyElement {
-    let (dialog_w, dialog_h, radius) = super::dialog_frame(t, window);
-    let button = app.touch_target().max(30.0);
-    let now = Utc::now();
-
-    // Collect devices in exact web order: localEnvironment, peers, usage snapshots
+/// Devices with accounts, in the order of the web version.
+fn usage_devices(app: &TavcodeApp) -> Vec<(String, String)> {
     let mut devices: Vec<(String, String)> = Vec::new();
     let mut push_device = |id: &str, name: &str| {
         if id.is_empty() {
@@ -68,49 +62,135 @@ pub fn render_usage_dialog(
     for u in &app.usage {
         push_device(&u.environment_id, &u.environment_name);
     }
+    devices
+}
 
+fn refreshing(app: &TavcodeApp) -> bool {
+    if app.usage_tokens_open { app.modal_state.tokens_refreshing } else { app.modal_state.usage_refreshing }
+}
+
+/// Switches between quota and tokens.
+pub fn render_usage_tabs(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
+    render_md_segmented(
+        "usage-tab",
+        &[("quota", "剩餘額度"), ("tokens", "Token")],
+        if app.usage_tokens_open { "tokens" } else { "quota" },
+        Some(t.muted),
+        t,
+        cx,
+        |this, tab, cx| {
+            this.usage_tokens_open = tab == "tokens";
+            if this.usage_tokens_open {
+                this.refresh_token_usage();
+            }
+            cx.notify();
+        },
+    )
+    .into_any_element()
+}
+
+pub fn render_usage_refresh(app: &TavcodeApp, size: f32, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> impl IntoElement + use<> {
+    icon_button("usage-refresh-btn", "rotate-cw", "重新整理", size, false, t, cx.listener(|this, _, _, cx| {
+        if this.usage_tokens_open {
+            this.refresh_token_usage();
+        } else if !this.modal_state.usage_refreshing {
+            this.modal_state.usage_refreshing = true;
+            this.refresh_usage_now();
+        }
+        cx.notify();
+    }))
+    .when(refreshing(app), |s| s.opacity(0.55))
+}
+
+pub fn render_usage_filters(app: &TavcodeApp, look: SelectLook, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> Vec<gpui::Div> {
+    let devices = usage_devices(app);
+    let mut filters = Vec::new();
+    if devices.len() > 1 || app.usage_env_filter != "all" {
+        let mut options = vec![SelectOption::new("all", "所有裝置")];
+        options.extend(devices.into_iter().map(|(id, name)| SelectOption::new(id, name)));
+        filters.push(render_select(app, "usage-env-select", options, &app.usage_env_filter, look, t, cx, |this, val, cx| {
+            this.usage_env_filter = val;
+            cx.notify();
+        }));
+    }
+    let mut options = vec![SelectOption::new("all", "所有供應商")];
+    options.extend(USAGE_DRIVERS.iter().map(|driver| SelectOption::new(driver.as_str(), driver.label())));
+    filters.push(render_select(app, "usage-driver-select", options, &app.usage_driver_filter, look, t, cx, |this, val, cx| {
+        this.usage_driver_filter = val;
+        cx.notify();
+    }));
+    filters
+}
+
+/// `width` is the room it has, which decides how the charts are laid out.
+pub fn render_usage_body(app: &TavcodeApp, width: f32, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
+    if app.usage_tokens_open {
+        return crate::ui::tokens::render_token_usage(app, width, t, cx).into_any_element();
+    }
+    let now = Utc::now();
     let env_filter = app.usage_env_filter.as_str();
     let driver_filter = app.usage_driver_filter.as_str();
     let filtered = env_filter != "all" || driver_filter != "all";
-
-    let mut device_options = vec![SelectOption::new("all", "所有裝置")];
-    for (id, name) in &devices {
-        device_options.push(SelectOption::new(id.clone(), name.clone()));
-    }
-
-    let driver_options = vec![
-        SelectOption::new("all", "所有供應商"),
-        SelectOption::new("codex", "Codex"),
-        SelectOption::new("claude", "Claude"),
-        SelectOption::new("antigravity", "Antigravity"),
-    ];
-
-    let groups: Vec<(DriverKind, Vec<ProviderUsageSnapshot>)> = USAGE_DRIVERS
-        .iter()
-        .copied()
-        .filter(|d| driver_filter == "all" || driver_filter == d.as_str())
+    let show_env_name = env_filter == "all" && usage_devices(app).len() > 1;
+    let groups: Vec<_> = USAGE_DRIVERS
+        .into_iter()
+        .filter(|driver| driver_filter == "all" || driver_filter == driver.as_str())
         .filter_map(|driver| {
             let accounts: Vec<ProviderUsageSnapshot> = app
                 .usage
                 .iter()
-                .filter(|u| {
-                    u.driver == driver && (env_filter == "all" || u.environment_id == env_filter)
-                })
+                .filter(|u| u.driver == driver && (env_filter == "all" || u.environment_id == env_filter))
                 .cloned()
                 .collect();
-            if accounts.is_empty() {
-                None
-            } else {
-                Some((driver, accounts))
-            }
+            (!accounts.is_empty()).then(|| render_usage_group(driver, &accounts, show_env_name, width < NARROW, now, t))
         })
         .collect();
+    if groups.is_empty() {
+        return div()
+            .py(px(28.0))
+            .px(px(10.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(12.0))
+            .text_size(px(13.0))
+            .text_color(t.text_muted)
+            .child(if refreshing(app) {
+                "讀取用量中…"
+            } else if filtered {
+                "沒有符合篩選條件的帳號"
+            } else {
+                "尚無用量資料"
+            })
+            .when(filtered, |f| {
+                f.child(render_md_btn(
+                    "usage-clear-filters",
+                    "清除篩選",
+                    None,
+                    BtnVariant::Tonal,
+                    false,
+                    false,
+                    t,
+                    cx.listener(|this, _, _, cx| {
+                        this.usage_env_filter = "all".to_string();
+                        this.usage_driver_filter = "all".to_string();
+                        cx.notify();
+                    }),
+                ))
+            })
+            .into_any_element();
+    }
+    div().w_full().flex().flex_col().gap(px(22.0)).children(groups).into_any_element()
+}
 
-    let show_env_select = devices.len() > 1 || env_filter != "all";
-    let show_env_name = devices.len() > 1 && env_filter == "all";
-    let tokens = app.usage_tokens_open;
-    let refreshing =
-        if tokens { app.modal_state.tokens_refreshing } else { app.modal_state.usage_refreshing };
+pub fn render_usage_dialog(
+    app: &TavcodeApp,
+    t: &ThemeTokens,
+    window: &mut Window,
+    cx: &mut Context<TavcodeApp>,
+) -> AnyElement {
+    let (dialog_w, dialog_h, radius) = super::dialog_frame(t, window);
+    let button = app.touch_target().max(30.0);
 
     div()
         .id("usage-dialog")
@@ -132,7 +212,6 @@ pub fn render_usage_dialog(
             cx.stop_propagation();
         }))
         .on_click(|_, _, cx| cx.stop_propagation())
-        // Header: min-height 48px, padding 0 15px 0 20px, gap 10px, font-weight 500
         .child(
             div()
                 .min_h(px(48.0))
@@ -145,158 +224,24 @@ pub fn render_usage_dialog(
                 .gap(px(10.0))
                 .text_size(px(14.0))
                 .font_weight(FontWeight::MEDIUM)
-                .child(render_md_segmented(
-                    "usage-tab",
-                    &[("quota", "剩餘額度"), ("tokens", "Token")],
-                    if tokens { "tokens" } else { "quota" },
-                    Some(t.muted),
-                    t,
-                    cx,
-                    |this, tab, cx| {
-                        this.usage_tokens_open = tab == "tokens";
-                        if this.usage_tokens_open {
-                            this.refresh_token_usage();
-                        }
-                        cx.notify();
-                    },
-                ))
-                .when(show_env_select, |el| {
-                    el.child(render_md_select(
-                        app,
-                        "usage-env-select",
-                        device_options,
-                        env_filter,
-                        false,
-                        t,
-                        cx,
-                        |this, val, cx| {
-                            this.usage_env_filter = val;
-                            cx.notify();
-                        },
-                    ))
-                })
-                .child(render_md_select(
-                    app,
-                    "usage-driver-select",
-                    driver_options,
-                    driver_filter,
-                    false,
-                    t,
-                    cx,
-                    |this, val, cx| {
-                        this.usage_driver_filter = val;
-                        cx.notify();
-                    },
-                ))
-                // Refresh button pushed to right (`margin-left: auto`)
-                .child(
-                    div()
-                        .id("usage-refresh-btn")
-                        .ml_auto()
-                        .size(px(button))
-                        .rounded(px(999.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(!refreshing, |s| {
-                            s.cursor_pointer().hover(|h| h.bg(t.hover_overlay()))
-                        })
-                        .when(refreshing, |s| s.opacity(0.55))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if this.usage_tokens_open {
-                                this.refresh_token_usage();
-                            } else if !this.modal_state.usage_refreshing {
-                                this.modal_state.usage_refreshing = true;
-                                this.refresh_usage_now();
-                            }
-                            cx.notify();
-                        }))
-                        .child(
-                            svg()
-                                .path(crate::icons::svg_path("icons/rotate-cw.svg"))
-                                .size(px(16.0))
-                                .text_color(t.text),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("usage-close-btn")
-                        .size(px(button))
-                        .rounded(px(999.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(t.hover_overlay()))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.modal_state.open_select = None;
-                            this.active_modal = ActiveModal::None;
-                            cx.notify();
-                        }))
-                        .child(svg().path(crate::icons::svg_path("icons/x.svg")).size(px(16.0)).text_color(t.text)),
-                ),
+                .child(render_usage_tabs(app, t, cx))
+                .children(render_usage_filters(app, SelectLook::Plain, t, cx))
+                .child(div().flex_1())
+                .child(render_usage_refresh(app, button, t, cx))
+                .child(icon_button("usage-close-btn", "x", "關閉", button, false, t, cx.listener(|this, _, _, cx| {
+                    this.modal_state.open_select = None;
+                    this.active_modal = ActiveModal::None;
+                    cx.notify();
+                }))),
         )
-        // Scrollable section -> centered article (max-width: 958px)
         .child(
             div()
                 .id("usage-body-scroll")
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .p(px(if app.touch_target() > 0.0 { 12.0 } else { 24.0 }))
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(px(958.0))
-                        .mx_auto()
-                        .flex()
-                        .flex_col()
-                        .gap(px(22.0))
-                        .when(tokens, |el| {
-                            el.child(crate::ui::tokens::render_token_usage(app, dialog_w, t, cx))
-                        })
-                        .when(!tokens && groups.is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .py(px(28.0))
-                                    .px(px(10.0))
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .gap(px(12.0))
-                                    .text_size(px(13.0))
-                                    .text_color(t.text_muted)
-                                    .child(if refreshing {
-                                        "讀取用量中…"
-                                    } else if filtered {
-                                        "沒有符合篩選條件的帳號"
-                                    } else {
-                                        "尚無用量資料"
-                                    })
-                                    .when(filtered, |f| {
-                                        f.child(render_md_btn(
-                                            "usage-clear-filters",
-                                            "清除篩選",
-                                            None,
-                                            BtnVariant::Tonal,
-                                            false,
-                                            false,
-                                            t,
-                                            cx.listener(|this, _, _, cx| {
-                                                this.usage_env_filter = "all".to_string();
-                                                this.usage_driver_filter = "all".to_string();
-                                                cx.notify();
-                                            }),
-                                        ))
-                                    }),
-                            )
-                        })
-                        .when(!tokens, |el| {
-                            el.children(groups.into_iter().map(|(driver, accounts)| {
-                                render_usage_group(driver, &accounts, show_env_name, now, t)
-                            }))
-                        }),
-                ),
+                .p(px(24.0))
+                .child(div().w_full().max_w(px(958.0)).mx_auto().child(render_usage_body(app, dialog_w, t, cx))),
         )
         .into_any_element()
 }
@@ -305,6 +250,7 @@ fn render_usage_group(
     driver: DriverKind,
     accounts: &[ProviderUsageSnapshot],
     show_env_name: bool,
+    narrow: bool,
     now: DateTime<Utc>,
     t: &ThemeTokens,
 ) -> AnyElement {
@@ -340,12 +286,11 @@ fn render_usage_group(
                         .when(idx > 0, |s| s.border_t_1().border_color(t.border))
                         .py(px(14.0))
                         .flex()
-                        .items_center()
-                        .gap(px(20.0))
+                        .map(|s| if narrow { s.flex_col().gap(px(10.0)) } else { s.items_center().gap(px(20.0)) })
                         // .usage-name: width 22%, font-size 14px, font-weight 500
                         .child(
                             div()
-                                .w(gpui::relative(0.22))
+                                .when(!narrow, |s| s.w(gpui::relative(0.22)))
                                 .flex_none()
                                 .flex()
                                 .flex_col()
@@ -369,8 +314,7 @@ fn render_usage_group(
                         // .usage-windows or .usage-unavailable
                         .child(if !acct.windows.is_empty() {
                             div()
-                                .flex_1()
-                                .min_w_0()
+                                .map(|s| if narrow { s.w_full() } else { s.flex_1().min_w_0() })
                                 .flex()
                                 .flex_row()
                                 .flex_wrap()
