@@ -195,6 +195,28 @@ export interface ProviderUsageSnapshot {
   checkedAt: string;
 }
 
+export interface TokenUsageRow {
+  day: string;
+  driver: DriverKind;
+  source: string;
+  account: string;
+  model: string;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  /** Estimated dollars at public API prices. Null for a model without one. */
+  cost: number | null;
+}
+
+/** One device's tokens per day, account and model. */
+export interface TokenUsageReport {
+  environmentId: string;
+  environmentName: string;
+  today: string;
+  rows: TokenUsageRow[];
+}
+
 export interface TrackedProcess {
   id: string;
   environmentId: string;

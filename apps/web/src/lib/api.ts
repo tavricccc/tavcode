@@ -14,6 +14,7 @@ import type {
   PairingBundle,
   ProviderInstance,
   ProviderUsageSnapshot,
+  TokenUsageReport,
   SendMessageInput,
   ThemeJsonV1,
   Thread,
@@ -303,6 +304,11 @@ export const api = {
   getUsage: (baseUrl?: string) => requestJson<ProviderUsageSnapshot[]>("/api/usage", { baseUrl }),
   refreshUsage: (baseUrl?: string) =>
     requestJson<ProviderUsageSnapshot[]>("/api/usage/refresh", { method: "POST", baseUrl }),
+  tokenUsage: (days: number, baseUrl?: string) =>
+    requestJson<TokenUsageReport>(`/api/usage/tokens?days=${days}`, { baseUrl }),
+  /** Reads the logs again first. The first time on a device can take minutes. */
+  refreshTokenUsage: (days: number, baseUrl?: string) =>
+    requestJson<TokenUsageReport>(`/api/usage/tokens/refresh?days=${days}`, { method: "POST", baseUrl }),
 
   // Processes
   listProcesses: (baseUrl?: string) => requestJson<TrackedProcess[]>("/api/processes", { baseUrl }),

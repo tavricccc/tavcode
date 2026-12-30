@@ -30,6 +30,7 @@ import type {
   Project,
   ProviderInstance,
   ProviderUsageSnapshot,
+  TokenUsageReport,
   RuntimeMode,
   ThinkingLevel,
   Thread,
@@ -38,6 +39,7 @@ import type {
   WsServerMessage,
 } from "@tavcode/shared";
 import { api, getWsUrl } from "../lib/api";
+import { TOKEN_DAYS } from "../lib/tokens";
 import { DaemonSocket, type WsConnectionState } from "../lib/daemonSocket";
 import {
   applyTheme,
@@ -97,6 +99,8 @@ interface StoreState extends ChatLayout {
   projects: Project[];
   threads: Thread[];
   usage: ProviderUsageSnapshot[];
+  /** Token statistics by device id, read when the page is opened. */
+  tokenReports: Record<string, TokenUsageReport>;
   processes: TrackedProcess[];
 
   /** Cached per-thread event arrays, updated incrementally to avoid unrelated re-renders. */
@@ -249,6 +253,7 @@ let state: StoreState = {
   projects: [],
   threads: [],
   usage: [],
+  tokenReports: {},
   processes: [],
 
   eventsByThread: {},
@@ -1965,6 +1970,28 @@ export const appActions = {
     } catch (err) {
       pushToast(err instanceof Error ? err.message : "重新整理額度失敗", "error");
     }
+  },
+
+  async refreshTokenUsage() {
+    const onlinePeers = state.peers.filter((p) => !p.isLocal && p.status === "online" && p.activeUrl);
+    const online = new Set([state.localEnvironment?.id, ...onlinePeers.map((p) => p.id)]);
+    setState({
+      tokenReports: Object.fromEntries(Object.entries(state.tokenReports).filter(([id]) => online.has(id))),
+    });
+    const keep = (report: TokenUsageReport) =>
+      setState({ tokenReports: { ...state.tokenReports, [report.environmentId]: report } });
+    // Show what each device already counted, then what it finds in newer logs.
+    const results = await Promise.allSettled(
+      [undefined, ...onlinePeers.map((p) => p.activeUrl!.replace(/\/$/, ""))].map(async (base) => {
+        keep(await api.tokenUsage(TOKEN_DAYS, base));
+        keep(await api.refreshTokenUsage(TOKEN_DAYS, base));
+      }),
+    );
+    const failed = results.find((r) => r.status === "rejected");
+    if (!failed) return;
+    const outdated = (failed.reason as { status?: number }).status === 404;
+    pushToast(outdated ? "有裝置的 tavcode 版本太舊，沒有算進 Token 統計"
+      : failed.reason instanceof Error ? failed.reason.message : "讀取 Token 統計失敗", "error");
   },
 
   async redeemPairingCode(code: string) {

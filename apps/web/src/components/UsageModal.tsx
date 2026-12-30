@@ -8,6 +8,7 @@ import { Disclosure } from "./Disclosure";
 import { DriverIcon } from "./ProviderIcons";
 import { MdSelect } from "./MdSelect";
 import { Md3eLoader } from "./Md3eLoader";
+import { TokenUsage } from "./TokenUsage";
 
 function Quota({ window: w, now }: { window: UsageWindow; now: number }) {
   const remaining = remainingPercent(w.usedPercent);
@@ -54,7 +55,9 @@ export function UsageModal({ exiting = false, mobile = false, active = true, onB
   const [environment, setEnvironment] = useState("all");
   const [driverFilter, setDriverFilter] = useState("all");
   const [filterOpen, setFilterOpen] = useState(false);
+  const [tab, setTab] = useState<"quota" | "tokens">("quota");
   const [refreshing, setRefreshing] = useState(false);
+  const [countingTokens, setCountingTokens] = useState(false);
   const [now, tick] = useState(Date.now);
   useEffect(() => {
     if (!active) return;
@@ -63,6 +66,22 @@ export function UsageModal({ exiting = false, mobile = false, active = true, onB
     return () => clearInterval(timer);
   }, [active]);
   if (!active) return null;
+
+  const countTokens = async () => {
+    if (countingTokens) return;
+    setCountingTokens(true);
+    await appActions.refreshTokenUsage().finally(() => setCountingTokens(false));
+  };
+  const tabs = (
+    <div className="md-segmented" role="group" aria-label="用量">
+      <button type="button" aria-pressed={tab === "quota"} onClick={() => setTab("quota")}>剩餘額度</button>
+      <button type="button" aria-pressed={tab === "tokens"} onClick={() => {
+        setTab("tokens");
+        if (tab !== "tokens") void countTokens();
+      }}>Token</button>
+    </div>
+  );
+  const busy = tab === "tokens" ? countingTokens : refreshing;
 
   const devices = new Map<string, string>();
   if (localEnvironment) devices.set(localEnvironment.id, localEnvironment.name);
@@ -83,7 +102,8 @@ export function UsageModal({ exiting = false, mobile = false, active = true, onB
     </>
   );
   const refresh = (
-    <button disabled={refreshing} title="重新整理用量" aria-label="重新整理用量" onClick={async () => {
+    <button disabled={busy} title="重新整理用量" aria-label="重新整理用量" onClick={async () => {
+      if (tab === "tokens") return countTokens();
       setRefreshing(true);
       try {
         await appActions.refreshUsage();
@@ -92,11 +112,13 @@ export function UsageModal({ exiting = false, mobile = false, active = true, onB
         setRefreshing(false);
       }
     }}>
-      {refreshing ? <Md3eLoader size={16} /> : <RefreshCw />}
+      {busy ? <Md3eLoader size={16} /> : <RefreshCw />}
     </button>
   );
 
-  const body = (
+  const body = tab === "tokens" ? (
+    <TokenUsage environment={environment} driver={driverFilter} loading={countingTokens} />
+  ) : (
     <div className="usage-groups">
       {!groups.length && (
         <div className="empty">
@@ -137,7 +159,7 @@ export function UsageModal({ exiting = false, mobile = false, active = true, onB
     <div className="m-page">
       <header className="m-top">
         {onBack && <button className="m-return" aria-label="返回對話" onClick={onBack}><ArrowLeft /></button>}
-        <h1 className="mr-auto">剩餘額度</h1>
+        <div className="mr-auto">{tabs}</div>
         <div className="m-top-pill">
           {refresh}
           <button aria-label="篩選用量" aria-expanded={filterOpen} aria-pressed={filterOpen || filtered}
@@ -156,7 +178,7 @@ export function UsageModal({ exiting = false, mobile = false, active = true, onB
     }}>
       <div role="dialog" aria-label="用量" className="dialog usage" data-slot="dialog-popup" data-state={state}>
         <header>
-          剩餘額度<span>/</span>
+          {tabs}
           {filters}
           {refresh}
           <button title="關閉用量" onClick={appActions.closeUsage}><X /></button>
