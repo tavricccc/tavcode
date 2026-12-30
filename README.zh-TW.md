@@ -6,7 +6,7 @@
 
 視窗關掉也沒關係：`tavcode` 會在背景繼續幫你跑任務、遇到額度上限自動排隊續跑，真的需要你確認或回覆時才推播通知手機。
 
-[下載 Windows x64 安裝檔](https://github.com/tavricccc/tavcode/releases/latest)。只提供以 Rust 建置的原生版。0.2.0 以後的 Electron 版會自動更新成原生版，並保留對話。自行執行安裝檔前，請等工作完成，再從系統匣選「結束並停止背景服務」。
+[下載 Windows x64 安裝檔](https://github.com/tavricccc/tavcode/releases/latest)。只提供以 Rust 建置的原生版。0.2.0 以後的 Electron 版會自動更新成原生版，並保留對話。原生更新程式會等工作完成，再自動關閉背景服務與系統匣。
 
 ![tavcode 桌面版工作區](./docs/screenshots/desktop-workspace.png)
 
@@ -93,7 +93,7 @@ npm test
 
 ### 打包 Windows 安裝檔
 
-在 PowerShell 執行 `./native/desktop/scripts/installer.ps1` 可建置[原生桌面版](./native/desktop/README.md)，安裝檔會輸出到 `release/native/`。可在「設定 → 一般」檢查 GitHub 上的原生版本，找到新版後前往下載。
+在 PowerShell 執行 `./native/desktop/scripts/installer.ps1` 可建置[原生桌面版](./native/desktop/README.md)，安裝檔會輸出到 `release/native/`。可在「設定 → 一般」檢查 GitHub 上的原生版本，找到新版後按「更新並重啟」。GPUI 安裝程式會驗證安裝檔，再透過 NSIS 靜默安裝，沿用原有捷徑和解除安裝紀錄。
 
 如需建置 Electron 版，請執行下列指令。
 

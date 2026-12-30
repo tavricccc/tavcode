@@ -4,13 +4,20 @@
 
 ## Windows 原地升級
 
-在專案根目錄執行 `./native/desktop/scripts/installer.ps1`，會建置原生可攜版，再用既有 NSIS 流程產生 `release/native/tavcode-native-win-x64-<版本>.exe`。若已確認可攜版是本次要交付的內容，可加上 `-UseExistingBundle` 直接打包。
+在「設定 → 一般 → 應用程式更新」檢查版本。按「更新並重啟」後會下載官方 Windows x64 安裝檔，比對 GitHub 的 SHA-256 和檔案大小，再開啟 Rust + GPUI 更新視窗。可攜版請從發布頁下載。自訂檢查來源只供測試，不能用來指定要執行的檔案。
 
-安裝程式與 Electron 共用應用程式識別碼，沿用原安裝位置和捷徑。請等工作結束，從系統匣選「結束並停止背景服務」，再執行安裝程式。原生版沿用 `~/.tavcode`，不會匯入 Electron 本機儲存的收藏模型和上次開啟的對話位置。
+更新程式會核對本機背景服務的執行檔路徑和連接埠。對話執行中、等待核准或正在寫入時，更新會等候並重試，可以取消。閒置後先讓背景服務安全退出，再通知桌面版連同系統匣一起關閉。舊原生版沒有退出通知，會在確認背景服務已停止後嘗試關閉視窗，仍留在系統匣才結束該安裝的桌面程序。無法確認服務身分時，請先從系統匣結束程式與背景服務再重試。
+
+在專案根目錄執行 `./native/desktop/scripts/installer.ps1`，會產生 `release/native/tavcode-native-win-x64-<版本>.exe` 和對應的 `latest.yml`。可加 `-UseExistingBundle` 打包已確認的可攜版，或用 `-OutputDir release/native/preview` 隔離測試檔。外層 GPUI 程式驗證內嵌安裝檔後，以靜默模式執行 NSIS，沿用 Electron 的應用程式識別碼、安裝位置、捷徑和解除安裝紀錄。原生版沿用 `~/.tavcode`。發布時須同時上傳外層安裝檔與同次建置的 `latest.yml`。
+
+可用安裝檔的 `--verify` 或 `--verify-ui` 驗證內嵌檔案，兩者都不執行安裝。使用 PowerShell 7 執行 `./native/desktop/scripts/test-update-close.ps1 -CheckIdleTimer` 會啟動隔離的程式副本和模擬代理，測試核准等待、閒置釋放、接續對話與系統匣退出。
 
 在本機使用 `./native/desktop/scripts/update-running-native.ps1` 可套用已建好的原生可攜版。更新程式會確認連接埠由這份安裝的背景服務使用，等所有對話閒置，再請背景服務檢查待寫入資料並安全停止。若還原失敗，備份位置會記在 `%LOCALAPPDATA%\tavcode-native-update.log`。
 
 ## 對話操作
+
+- 「即時引導」會使用代理在連線時宣告的 `_session/steering` 能力。代理不支援或要求新回合時，引導訊息依送出順序排在一般排隊訊息前。按停止才會主動取消當前工作。
+- 「設定 → 一般 → 代理閒置自動關閉」可輸入 1 至 10080 分鐘，預設 60，輸入 0 停用。進行中的對話、待核准、表單及機密輸入會保留。下次送出時會嘗試載入原工作階段，實際支援取決於代理。
 
 - 在輸入框鍵入 `/` 可查看帳號提供的指令和本機捷徑。用上下鍵選取，Enter 或 Tab 插入指令，Esc 關閉。供應商指令可再加參數後送出，與捷徑同名時優先。新對話沿用同裝置、同專案、同帳號已載入的指令。
 - 在時間軸頂端按「載入更早的訊息」可往前翻頁。用向下箭頭回到最新訊息。
@@ -86,4 +93,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./native/desktop/scripts
 ## 已知限制與邊界說明
 
 1. **自訂 T3 Theme CSS**：原生 GPUI 非 DOM 環境，已支援從 daemon 載入與匯入 T3 Theme JSON v1、顏色 token、深淺色與 `--round` 圓角倍數，但不執行任意 DOM/CSS 選擇器規則。
-2. 「設定 → 一般 → 檢查更新」會查詢 GitHub 上的最新正式版，僅比對符合系統與處理器架構的原生安裝檔。找到新版後，按「前往下載」開啟發布頁。原生版需要手動安裝。
+2. Windows 使用系統介面字型和中文字型，程式碼沿用 JetBrains Mono。裝飾動畫共用每秒 20 格的更新節奏，視窗不可見時暫停。
+
+### 量測桌面資源
+
+使用 PowerShell 7 執行 `./native/desktop/scripts/benchmark.ps1 -NativeIdleSeconds 8 -Runs 3`，加上 `-WithActiveAgent` 可測量模擬代理等待回覆的畫面。用 `-NativeBinary` 指定比較版本。每次以全新目錄建立 10 個對話，預熱 2 秒，回報工作集、私用記憶體、CPU 和 GPU 3D 引擎每秒使用的毫秒數。只計算桌面主程序，不含背景服務或代理。

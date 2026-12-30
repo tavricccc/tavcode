@@ -599,6 +599,7 @@ async fn native_update_checker_rejects_electron_assets_and_verifies_local_mock_f
             name: "tavcode-Setup-0.9.0.exe".to_string(),
             browser_download_url: "http://127.0.0.1:1/electron.exe".to_string(),
             size: 90_000_000,
+            digest: None,
         }],
     };
     let res = evaluate_native_release("0.2.0", &electron_only, "windows", "x86_64");
@@ -612,6 +613,7 @@ async fn native_update_checker_rejects_electron_assets_and_verifies_local_mock_f
         name: "tavcode-native-win-x64-0.3.0.exe".into(),
         browser_download_url: "https://example.org/native.exe".into(),
         size: 49_000_000,
+        digest: None,
     });
     let update = evaluate_native_release("0.2.0", &mixed, "windows", "x86_64");
     assert_eq!(update.stage, "available");

@@ -521,20 +521,15 @@ pub fn render_general_section(
             Some(SharedString::from(update_desc)),
             render_md_btn(
                 "gen-check-update",
-                if update_stage == "available" { "前往下載" } else { "檢查更新" },
+                match update_stage { "available" => "更新並重啟", "downloading" => "下載中", _ => "檢查更新" },
                 None,
                 BtnVariant::Tonal,
                 true,
-                update_stage == "checking",
+                matches!(update_stage, "checking" | "downloading"),
                 t,
                 cx.listener(|this, _, _, cx| {
                     if this.update_state.stage == "available" {
-                        if let Err(err) = crate::system::open_web_url(
-                            "https://github.com/tavricccc/tavcode/releases/latest",
-                        ) {
-                            this.toast(err.to_string(), true);
-                            cx.notify();
-                        }
+                        this.install_update(cx);
                     } else {
                         this.check_for_updates_now(cx);
                     }

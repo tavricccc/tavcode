@@ -1279,7 +1279,7 @@ impl TavcodeApp {
         let url = std::env::var("TAVCODE_UPDATE_FEED_URL")
             .ok()
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "https://api.github.com/repos/tavricccc/tavcode/releases/latest".into());
+            .unwrap_or_else(|| crate::update::FEED.into());
 
         self.rt.spawn(async move {
             let res = crate::system::check_native_release_feed(&url, &cur_ver).await;
@@ -1303,6 +1303,28 @@ impl TavcodeApp {
                 percent: None,
                 message: Some(msg),
             }));
+        });
+    }
+
+    pub fn install_update(&mut self, cx: &mut Context<Self>) {
+        let Some(version) = self.update_state.next.clone() else { return };
+        self.update_state.stage = "downloading".into();
+        self.update_state.message = Some(format!("正在下載並驗證 v{version}…"));
+        cx.notify();
+        let mut state = self.update_state.clone();
+        let tx = self.ui_tx.clone();
+        self.rt.spawn(async move {
+            match crate::update::download_and_launch(&version).await {
+                Ok(()) => {
+                    state.stage = "idle".into();
+                    state.message = Some("已開啟更新程式，工作完成後會自動重新啟動。".into());
+                }
+                Err(err) => {
+                    state.stage = "error".into();
+                    state.message = Some(format!("更新失敗：{err}"));
+                }
+            }
+            let _ = tx.send(UiSignal::UpdateChecked(state));
         });
     }
 

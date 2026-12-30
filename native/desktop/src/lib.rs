@@ -15,6 +15,7 @@ pub mod text_input;
 pub mod theme;
 pub mod timeline;
 pub mod ui;
+pub mod update;
 pub mod voice;
 pub mod ws;
 

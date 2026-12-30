@@ -469,6 +469,8 @@ pub struct ReleaseAssetInfo {
     pub name: String,
     pub browser_download_url: String,
     #[serde(default)]
+    pub digest: Option<String>,
+    #[serde(default)]
     pub size: u64,
 }
 

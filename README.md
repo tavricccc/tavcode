@@ -6,7 +6,7 @@ One clean workspace for **Claude Code**, **Codex**, and **Antigravity** — acro
 
 Close the window whenever you want: `tavcode` runs a lightweight background service so your agents keep working, automatically resume after rate limits, and ping your phone only when they actually need you.
 
-[Download for Windows x64](https://github.com/tavricccc/tavcode/releases/latest). Releases contain only the native Rust app. Electron installs from 0.2.0 on update to it automatically and keep their conversations. Before running the installer yourself, finish active tasks and quit the app and background service from the tray.
+[Download for Windows x64](https://github.com/tavricccc/tavcode/releases/latest). Releases contain only the native Rust app. Electron installs from 0.2.0 on update to it automatically and keep their conversations. The native updater waits for active work to finish, then closes the background service and tray app.
 
 ![tavcode desktop workspace](./docs/screenshots/desktop-workspace.png)
 
@@ -93,7 +93,7 @@ npm test
 
 ### Build the Windows Installer
 
-Run `./native/desktop/scripts/installer.ps1` in PowerShell to build the [native desktop](./native/desktop/README.md). The installer is written to `release/native/`. Settings → General checks GitHub for native releases and links to the download page.
+Run `./native/desktop/scripts/installer.ps1` in PowerShell to build the [native desktop](./native/desktop/README.md). The installer is written to `release/native/`. Use Settings → General to check GitHub, download a verified native update and restart when idle. The GPUI installer uses silent NSIS for Windows registration and compatibility with existing installations.
 
 To build the Electron installer, run the following command.
 
