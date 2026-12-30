@@ -164,21 +164,22 @@ impl TavcodeApp {
     }
 
     /// Moves the new chat to the next online device, to the same project when it is there too.
-    pub fn switch_draft_device(&mut self, cx: &mut Context<Self>) {
-        let devices = self.online_devices();
+    pub fn switch_draft_device(&mut self, next: &str, cx: &mut Context<Self>) {
         let current = self.draft_env().unwrap_or_default().to_string();
-        let next = match devices.iter().position(|id| *id == current) {
-            Some(pos) => devices[(pos + 1) % devices.len()].clone(),
-            None => match devices.first() {
-                Some(id) => id.clone(),
-                None => return,
-            },
-        };
-        if next == current {
-            return;
+        if next != current {
+            let cwd = project_on(&self.projects, (&current, &self.new_thread_cwd), next).unwrap_or_default();
+            self.set_draft_target(next.to_string(), cwd, cx);
         }
-        let cwd = project_on(&self.projects, (&current, &self.new_thread_cwd), &next).unwrap_or_default();
-        self.set_draft_target(next, cwd, cx);
+        cx.notify();
+    }
+
+    /// The directly connected device and the paired ones, by id and name.
+    pub fn devices(&self) -> Vec<(String, String)> {
+        self.primary_environment
+            .iter()
+            .chain(self.peers.iter().filter(|p| !p.is_local))
+            .map(|e| (e.id.clone(), e.name.clone()))
+            .collect()
     }
 
     pub fn online_devices(&self) -> Vec<String> {
@@ -222,6 +223,17 @@ impl TavcodeApp {
     }
 
     pub fn browse_folder(&mut self, env_id: String, dir: String, cx: &mut Context<Self>) {
+        self.open_folder(env_id, dir, false, cx);
+    }
+
+    /// Goes to a folder that was typed, and says so when there is none.
+    pub fn browse_typed_folder(&mut self, dir: String, cx: &mut Context<Self>) {
+        if let Some(env_id) = self.folder_browse.as_ref().map(|b| b.env_id.clone()) {
+            self.open_folder(env_id, dir, true, cx);
+        }
+    }
+
+    fn open_folder(&mut self, env_id: String, dir: String, typed: bool, cx: &mut Context<Self>) {
         self.folder_browse_seq += 1;
         let seq = self.folder_browse_seq;
         let listing = self
@@ -236,17 +248,19 @@ impl TavcodeApp {
         let Ok(base) = base else { return };
         let (api, tx) = (self.api.clone(), self.ui_tx.clone());
         self.rt.spawn(async move {
-            let result = api.browse_dirs(&dir, base.as_deref()).await.map_err(|e| e.to_string());
+            let result = api.browse_dirs(&dir, typed, base.as_deref()).await.map_err(|e| e.to_string());
             let _ = tx.send(UiSignal::FolderBrowsed { seq, result });
         });
     }
 
-    pub fn handle_folder_browsed(&mut self, seq: u64, result: Result<DirListing, String>) {
+    pub fn handle_folder_browsed(&mut self, seq: u64, result: Result<DirListing, String>, cx: &mut Context<Self>) {
         let Some(browse) = self.folder_browse.as_mut().filter(|b| b.seq == seq) else { return };
         match result {
             Ok(listing) => {
-                browse.listing = Some(listing);
                 browse.error = None;
+                let dir = listing.dir.clone();
+                browse.listing = Some(listing);
+                self.folder_path_input.update(cx, |input, cx| input.set_text(dir, cx));
             }
             Err(error) => browse.error = Some(format!("無法讀取資料夾：{error}")),
         }

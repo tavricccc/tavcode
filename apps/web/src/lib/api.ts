@@ -466,8 +466,9 @@ export const api = {
     }),
 
   // Filesystem & Media
-  browseDirectories: (dir?: string, baseUrl?: string) => {
-    const qs = dir ? `?dir=${encodeURIComponent(dir)}` : "";
+  /** `typed` asks for an error instead of the home folder when there is no such folder. */
+  browseDirectories: (dir?: string, baseUrl?: string, typed = false) => {
+    const qs = dir ? `?dir=${encodeURIComponent(dir)}${typed ? "&strict=true" : ""}` : "";
     return requestJson<BrowseDirResponse>(`/api/fs/browse${qs}`, { baseUrl });
   },
 

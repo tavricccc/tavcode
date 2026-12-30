@@ -457,9 +457,11 @@ impl ApiClient {
         None
     }
 
-    pub async fn browse_dirs(&self, dir: &str, base: Option<&str>) -> Result<DirListing> {
+    /// `typed` asks for an error instead of the home folder when there is no such folder.
+    pub async fn browse_dirs(&self, dir: &str, typed: bool, base: Option<&str>) -> Result<DirListing> {
         let query: String = url::form_urlencoded::byte_serialize(dir.as_bytes()).collect();
-        self.get_json(&format!("/api/fs/browse?dir={query}"), base).await
+        let strict = if typed { "&strict=true" } else { "" };
+        self.get_json(&format!("/api/fs/browse?dir={query}{strict}"), base).await
     }
 
     pub async fn link_peer(

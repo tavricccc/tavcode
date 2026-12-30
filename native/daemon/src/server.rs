@@ -2144,13 +2144,18 @@ async fn handle_shutdown(
 
 async fn handle_fs_browse(Query(q): Query<HashMap<String, String>>) -> Response {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-    let raw_dir = q.get("dir").map(|s| s.trim()).unwrap_or("");
+    // Paths copied from the file explorer come in quotes.
+    let raw_dir = q.get("dir").map(|s| s.trim().trim_matches('"')).unwrap_or("");
     let mut target = if raw_dir.is_empty() {
         home.clone()
     } else {
-        PathBuf::from(raw_dir)
+        PathBuf::from(crate::project_paths::expand_shell_path(raw_dir))
     };
     if !target.is_dir() {
+        // Someone who typed a path wants to know, not to end up somewhere else.
+        if q.get("strict").is_some_and(|v| v == "true") {
+            return err_json(StatusCode::NOT_FOUND, "找不到這個資料夾");
+        }
         target = home.clone();
     }
     let parent = target.parent().map(|p| p.to_string_lossy().into_owned());

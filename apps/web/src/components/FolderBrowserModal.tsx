@@ -43,13 +43,13 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
   const activeEnvName = activeDevice ? deviceLabel(activeDevice) : environmentName;
 
   const request = useRef(0);
-  const browse = async (target?: string, envId = selectedEnvId) => {
+  const browse = async (target?: string, envId = selectedEnvId, typed = false) => {
     const current = ++request.current;
     setLoading(true);
     setError("");
     try {
       const baseUrl = appActions.getPeerBaseUrl(envId || undefined);
-      const res = await api.browseDirectories(target, baseUrl);
+      const res = await api.browseDirectories(target, baseUrl, typed);
       if (current !== request.current) return;
       setData(res);
       setManualPath(res.dir);
@@ -164,7 +164,7 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
           className="folder-path-form"
           onSubmit={(e) => {
             e.preventDefault();
-            void browse(manualPath.trim() || undefined);
+            void browse(manualPath.trim() || undefined, selectedEnvId, true);
           }}
         >
           <input
@@ -222,7 +222,7 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
         className="folder-confirm"
         disabled={loading || !manualPath.trim()}
         onClick={() => {
-          if (pendingPath || !data) return void browse(manualPath.trim());
+          if (pendingPath || !data) return void browse(manualPath.trim(), selectedEnvId, true);
           onSelect(data.dir, selectedEnvId || undefined);
           onClose();
         }}

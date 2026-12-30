@@ -3,6 +3,7 @@ pub mod composer;
 pub mod context_card;
 pub mod drawer;
 mod forms;
+mod projects;
 pub mod header;
 pub mod loader_shapes;
 pub mod messages;
@@ -418,6 +419,7 @@ pub struct TavcodeApp {
     pub discovering_models: Option<String>,
     pub filter_open: bool,
     pub project_menu_open: bool,
+    pub device_menu_open: bool,
     pub row_menu: Option<(Point<Pixels>, String)>,
     pub confirm_delete: Option<(String, String)>,
     pub find: Option<FindState>,
@@ -508,6 +510,7 @@ pub struct TavcodeApp {
     pub composer_inputs: HashMap<String, Entity<TextInput>>,
     pub peer_url_input: Entity<TextInput>,
     pub peer_code_input: Entity<TextInput>,
+    pub folder_path_input: Entity<TextInput>,
     pub secret_input: Entity<TextInput>,
     pub prov_display_name_input: Entity<TextInput>,
     pub prov_name_input: Entity<TextInput>,
@@ -565,6 +568,13 @@ impl TavcodeApp {
         let composer_input =
             cx.new(|cx| TextInput::new(cx, "輸入訊息，/ 開啟指令，@ 引用對話", true));
         let peer_url_input = cx.new(|cx| TextInput::new(cx, "https://your-peer.example 或 http://192.168.1.10:4380", false));
+        let folder_path_input = cx.new(|cx| TextInput::new(cx, "輸入路徑後按 Enter 前往", false));
+        cx.subscribe(&folder_path_input, |this, _, ev: &TextInputEvent, cx| {
+            if let TextInputEvent::Submitted(path) = ev {
+                this.browse_typed_folder(path.trim().to_string(), cx);
+            }
+        })
+        .detach();
         let peer_code_input = cx.new(|cx| TextInput::new(cx, "輸入配對碼", false));
         let secret_input = cx.new(|cx| TextInput::new(cx, "輸入密鑰（不會寫入對話紀錄）", false));
         let prov_display_name_input = cx.new(|cx| TextInput::new(cx, "例如 工作帳號", false));
@@ -833,6 +843,7 @@ impl TavcodeApp {
             discovering_models: None,
             filter_open: false,
             project_menu_open: false,
+            device_menu_open: false,
             row_menu: None,
             confirm_delete: None,
             find: None,
@@ -916,6 +927,7 @@ impl TavcodeApp {
             composer_inputs: HashMap::new(),
             peer_url_input,
             peer_code_input,
+            folder_path_input,
             secret_input,
             prov_display_name_input,
             prov_name_input,
@@ -1198,6 +1210,7 @@ impl TavcodeApp {
         }
         self.peer_url_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         self.peer_code_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
+        self.folder_path_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         self.secret_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         self.prov_display_name_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         self.prov_name_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
@@ -1979,7 +1992,7 @@ impl TavcodeApp {
             UiSignal::PrimaryRefreshed { snapshot, before } => {
                 self.handle_primary_refreshed(*snapshot, &before, cx);
             }
-            UiSignal::FolderBrowsed { seq, result } => self.handle_folder_browsed(seq, result),
+            UiSignal::FolderBrowsed { seq, result } => self.handle_folder_browsed(seq, result, cx),
             UiSignal::RuntimeUpdated(info) => {
                 if let Some(slot) = self.runtimes.iter_mut().find(|r| r.driver == info.driver) {
                     *slot = info;
@@ -4402,6 +4415,8 @@ impl TavcodeApp {
         } else if self.model_picker_open || self.model_picker_target.is_some() {
             self.model_picker_open = false;
             self.model_picker_target = None;
+        } else if self.device_menu_open {
+            self.device_menu_open = false;
         } else if self.project_menu_open {
             self.project_menu_open = false;
             self.folder_browse = None;

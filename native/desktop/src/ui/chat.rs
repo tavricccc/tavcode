@@ -2,7 +2,7 @@
 //! responsive floating ContextCard, shared Composer, and New Chat view.
 
 use crate::protocol::Thread;
-use crate::project_paths::is_managed_worktree;
+use crate::ui::projects::collect_project_choices;
 use crate::theme::ThemeTokens;
 use crate::ui::composer::{render_composer_box_with_pet, render_composer_zone};
 use crate::ui::header::render_chat_header;
@@ -289,6 +289,45 @@ fn render_folder_browser(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<Tav
             this.folder_browse = None;
             cx.notify();
         }));
+    // The path can be typed, and home and the drives are one click away from any folder.
+    let roots = listing.as_ref().map(|l| l.roots.clone()).unwrap_or_default();
+    let current = listing.as_ref().map(|l| l.dir.clone()).unwrap_or_default();
+    list = list.child(
+        div()
+            .mb(px(4.0))
+            .px(px(10.0))
+            .py(px(6.0))
+            .rounded(px(t.radius(12.0)))
+            .bg(t.muted)
+            .child(app.folder_path_input.clone()),
+    );
+    list = list.child(div().flex().flex_wrap().gap(px(4.0)).mb(px(4.0)).children(
+        roots.into_iter().enumerate().map(|(i, root)| {
+            let env_id = env_id.clone();
+            let selected = root == current;
+            let label = if i == 0 { "家目錄".to_owned() } else { root.trim_end_matches('\\').to_owned() };
+            div()
+                .id(("folder-root", i))
+                .h(px(26.0))
+                .px(px(10.0))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .text_size(px(12.0))
+                .cursor_pointer()
+                .map(|s| if selected {
+                    s.bg(t.accent_surface).text_color(t.accent_surface_foreground)
+                } else {
+                    s.bg(t.muted).text_color(t.text).hover(|h| h.bg(t.hover_overlay()))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.browse_folder(env_id.clone(), root.clone(), cx);
+                }))
+                .when(i == 0, |s| s.child(icon("house", 12.0, t.text_muted)))
+                .child(if label.is_empty() { "/".to_owned() } else { label })
+        }),
+    ));
     if let Some(listing) = listing {
         let (choose_env, choose_dir) = (env_id.clone(), listing.dir.clone());
         list = list.child(
@@ -307,14 +346,6 @@ fn render_folder_browser(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<Tav
                     .child(icon("arrow-up", 14.0, t.text_muted))
                     .child("上一層"),
             );
-        } else {
-            for (i, root) in listing.roots.into_iter().enumerate().filter(|(_, r)| *r != listing.dir) {
-                list = list.child(
-                    folder_row(("folder-root", i).into(), root.clone(), cx)
-                        .child(icon(if i == 0 { "house" } else { "server" }, 14.0, t.text_muted))
-                        .child(div().min_w_0().truncate().child(SharedString::from(root))),
-                );
-            }
         }
         for (i, entry) in listing.entries.into_iter().enumerate() {
             list = list.child(
@@ -330,6 +361,46 @@ fn render_folder_browser(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<Tav
         list = list.child(div().p(px(10.0)).text_color(t.error).child(SharedString::from(error)));
     }
     deferred(list).with_priority(3)
+}
+
+fn render_device_menu(
+    app: &TavcodeApp,
+    devices: &[(String, String)],
+    current: &str,
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+) -> impl IntoElement {
+    let online = app.online_devices();
+    let rows = devices.iter().enumerate().map(|(i, (id, name))| {
+        let here = app.local_environment.as_ref().is_some_and(|e| e.id == *id);
+        let reachable = online.contains(id);
+        let note = if !reachable { "（離線）" } else if here { "（本機）" } else { "" };
+        let (id, selected) = (id.clone(), id == current);
+        popup_row(("draft-device", i), selected, t, cx.listener(move |this, _, _, cx| {
+            if reachable {
+                this.device_menu_open = false;
+                this.switch_draft_device(&id, cx);
+            }
+        }))
+        .when(!reachable, |s| s.opacity(0.45))
+        .child(icon("server", 14.0, t.text_muted))
+        .child(div().min_w_0().truncate().child(SharedString::from(format!("{name}{note}"))))
+    });
+    deferred(
+        popup("device-menu", t)
+            .absolute()
+            .top(px(36.0))
+            .left_0()
+            .w(px(240.0))
+            .max_h(px(280.0))
+            .overflow_y_scroll()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.device_menu_open = false;
+                cx.notify();
+            }))
+            .children(rows),
+    )
+    .with_priority(3)
 }
 
 fn render_new_chat_view(
@@ -361,58 +432,17 @@ fn render_new_chat_view(
         base_env_name
     };
 
-    // Collect known project choices from bootstrap projects + thread cwds
-    let mut project_choices: Vec<(String, String, String)> = Vec::new();
-    for p in &app.projects {
-        if p.missing || is_managed_worktree(&p.path) {
-            continue;
-        }
-        if !project_choices.iter().any(|(_, path, eid)| path == &p.path && eid == &p.environment_id) {
-            project_choices.push((p.name.clone(), p.path.clone(), p.environment_id.clone()));
-        }
-    }
-    for thr in &app.threads {
-        // An old chat must not bring back a folder that is gone from its device.
-        let missing = app
-            .projects
-            .iter()
-            .any(|p| p.missing && p.path == thr.cwd && p.environment_id == thr.environment_id);
-        if thr.worktree_path.is_none() && !thr.cwd.is_empty() && !missing && !is_managed_worktree(&thr.cwd) {
-            if !project_choices
-                .iter()
-                .any(|(_, path, eid)| path == &thr.cwd && eid == &thr.environment_id)
-            {
-                let name = thr
-                    .project_name
-                    .clone()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| {
-                        thr.cwd
-                            .rsplit(['\\', '/'])
-                            .find(|s| !s.is_empty())
-                            .unwrap_or(&thr.cwd)
-                            .to_string()
-                    });
-                project_choices.push((name, thr.cwd.clone(), thr.environment_id.clone()));
-            }
-        }
-    }
-
-    let folder_label = project_choices
-        .iter()
-        .find(|(_, p, eid)| p == &cwd_display && (effective_env_id.is_empty() || eid == &effective_env_id))
-        .map(|(n, _, _)| n.clone())
-        .unwrap_or_else(|| {
-            cwd_display
-                .rsplit(['\\', '/'])
-                .find(|s| !s.is_empty())
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| "選擇專案或資料夾".to_string())
-        });
+    let project_choices = collect_project_choices(&app.projects, &app.threads);
+    let folder_label = match project_choices.iter().find(|c| c.is_at(&effective_env_id, &cwd_display)) {
+        Some(choice) => choice.name.clone(),
+        None if cwd_display.is_empty() => "選擇專案或資料夾".to_string(),
+        None => crate::ui::peers::folder_name(&cwd_display),
+    };
 
     let has_projects = !project_choices.is_empty();
-    let multi_env = envs.len() > 1;
-    let can_switch = app.online_devices().iter().any(|id| *id != effective_env_id);
+    let online = app.online_devices();
+    let devices = app.devices();
+    let can_switch = devices.len() > 1;
     let pad_x = if pane_width < 610.0 { 13.0 } else { 27.0 };
 
     div()
@@ -484,7 +514,7 @@ fn render_new_chat_view(
                                 .child(icon("chevron-down", 13.0, alpha(t.text_muted, 0.7))),
                         )
                         // Execution device indicator / switcher
-                        .child(
+                        .child(div().relative().child(
                             div()
                                 .id("btn-draft-env")
                                 .h(px(28.0))
@@ -497,11 +527,21 @@ fn render_new_chat_view(
                                 .when(can_switch, |el| {
                                     el.cursor_pointer()
                                         .hover(|s| s.bg(t.hover_overlay()))
-                                        .tip("點擊切換執行裝置", t)
-                                        .on_click(cx.listener(|this, _, _, cx| this.switch_draft_device(cx)))
+                                        .tip("執行裝置", t)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.device_menu_open = !this.device_menu_open;
+                                            cx.notify();
+                                        }))
                                 })
                                 .child(icon("server", 14.0, t.text_muted))
-                                .child(div().max_w(px(180.0)).truncate().child(SharedString::from(env_name))),
+                                .child(div().max_w(px(180.0)).truncate().child(SharedString::from(env_name)))
+                                .when(can_switch, |el| {
+                                    el.child(icon("chevron-down", 13.0, alpha(t.text_muted, 0.7)))
+                                }),
+                            )
+                            .when(app.device_menu_open, |el| {
+                                el.child(render_device_menu(app, &devices, &effective_env_id, t, cx))
+                            }),
                         )
                         // Git Worktree toggle
                         .child(
@@ -543,8 +583,6 @@ fn render_new_chat_view(
                         })
                         .when(app.project_menu_open && app.folder_browse.is_none(), |el| {
                             let choices = project_choices.clone();
-                            let cur_cwd = cwd_display.clone();
-                            let cur_env = effective_env_id.clone();
                             let t2 = t.clone();
                             el.child(
                                 deferred(
@@ -567,25 +605,23 @@ fn render_new_chat_view(
                                                 .text_color(t2.text_muted)
                                                 .child("專案清單"),
                                         )
-                                        .children(choices.into_iter().enumerate().map(|(i, (name, path, eid))| {
-                                            let selected = path == cur_cwd && eid == cur_env;
-                                            let place = match envs.iter().find(|(id, _)| *id == eid) {
-                                                Some((_, device)) if multi_env => format!("{device} · {path}"),
-                                                _ => path.clone(),
-                                            };
-                                            let p_click = path.clone();
-                                            let e_click = eid.clone();
+                                        .children(choices.into_iter().enumerate().map(|(i, choice)| {
+                                            let selected = choice.is_at(&effective_env_id, &cwd_display);
+                                            let place = choice.place(&envs);
+                                            let target = choice.locate(&effective_env_id, &online).cloned();
                                             popup_row(
                                                 ("proj-choice", i),
                                                 selected,
                                                 &t2,
                                                 cx.listener(move |this, _, _, cx| {
                                                     this.project_menu_open = false;
-                                                    this.set_draft_target(e_click.clone(), p_click.clone(), cx);
+                                                    if let Some((env, path)) = target.clone() {
+                                                        this.set_draft_target(env, path, cx);
+                                                    }
                                                 }),
                                             )
                                             .child(icon("folder", 14.0, t2.text_muted))
-                                            .child(div().min_w_0().truncate().child(SharedString::from(name)))
+                                            .child(div().min_w_0().truncate().child(SharedString::from(choice.name)))
                                             .child(
                                                 div()
                                                     .ml_auto()
