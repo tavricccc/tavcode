@@ -172,7 +172,7 @@ impl GpuiField {
         .into_iter()
         .filter(|run| run.len > 0)
         .collect();
-        let lines = window
+        let shaped = window
             .text_system()
             .shape_text(
                 SharedString::from(self.text.clone()),
@@ -183,7 +183,7 @@ impl GpuiField {
             )
             .unwrap_or_default();
         let mut start = 0;
-        let lines = lines
+        let lines = shaped
             .into_iter()
             .map(|line| {
                 let entry = (start, line);

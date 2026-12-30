@@ -7,7 +7,7 @@ use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
-    runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject},
+    runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject},
 };
 use objc2_foundation::{NSArray, NSDictionary, NSError, NSString};
 use objc2_user_notifications::{
@@ -123,7 +123,7 @@ pub async fn post(notification: Notification) -> Result<()> {
         &[&*NSString::from_str(&notification.payload)],
     );
     // SAFETY: a dictionary of strings is a valid property list.
-    unsafe { content.setUserInfo(info.cast_unchecked::<AnyObject, AnyObject>()) };
+    unsafe { content.setUserInfo(&Retained::cast_unchecked::<NSDictionary>(info)) };
     let trigger = (!notification.delay.is_zero()).then(|| {
         UNTimeIntervalNotificationTrigger::triggerWithTimeInterval_repeats(
             notification.delay.as_secs_f64(),
