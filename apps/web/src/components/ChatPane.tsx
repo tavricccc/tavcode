@@ -1,3 +1,4 @@
+import { collectProjectChoices } from "../lib/projectChoices";
 import { PendingForms } from "./PendingForms";
 import { backgroundTasks } from "../lib/backgroundTasks";
 import type { Thread } from "@tavcode/shared";
@@ -250,21 +251,7 @@ export function ChatPane({
 
   const effectiveEnvId = draftEnvironment || localEnvironment?.id || "";
   const devices = [...(localEnvironment ? [localEnvironment] : []), ...peers.filter((p) => !p.isLocal)];
-  const projectChoices = useMemo(() => {
-    type Location = { environmentId: string; path: string };
-    const groups = new Map<string, { key: string; name: string; path: string; locations: Location[] }>();
-    const entries = [...projects, ...threads.filter((t) => !t.worktreePath && t.cwd &&
-      !projects.some((p) => p.environmentId === t.environmentId && p.path === t.cwd))
-      .map((t) => ({ environmentId: t.environmentId, path: t.cwd, name: t.projectName || t.cwd, repoKey: undefined }))];
-    for (const p of entries) {
-      const key = p.repoKey || JSON.stringify([p.environmentId, p.path]);
-      const group = groups.get(key) ?? { key, name: p.name, path: p.path, locations: [] as Location[] };
-      if (!group.locations.some((l) => l.environmentId === p.environmentId && l.path === p.path))
-        group.locations.push(p);
-      groups.set(key, group);
-    }
-    return [...groups.values()];
-  }, [projects, threads]);
+  const projectChoices = useMemo(() => collectProjectChoices(projects, threads), [projects, threads]);
   const selectedProject = projectChoices.find((p) => p.locations.some((l) =>
     l.environmentId === effectiveEnvId && l.path === newThreadCwd));
   const envOptions = devices.filter((d) => !selectedProject ||

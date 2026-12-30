@@ -322,7 +322,10 @@ impl SessionManager {
 
         let project = if let Some(ref pid) = input.project_id {
             self.store.get_project(pid)
-        } else if input.parent_thread_id.is_none() {
+        } else if input.parent_thread_id.is_none()
+            && !crate::project_paths::is_managed_worktree(cwd)
+            && !Path::new(cwd).starts_with(&self.paths.worktrees_dir)
+        {
             Some(self.store.ensure_project_for_cwd(&env_id, cwd))
         } else {
             None

@@ -2,6 +2,7 @@
 //! responsive floating ContextCard, shared Composer, and New Chat view.
 
 use crate::protocol::Thread;
+use crate::project_paths::is_managed_worktree;
 use crate::theme::ThemeTokens;
 use crate::ui::composer::{render_composer_box_with_pet, render_composer_zone};
 use crate::ui::header::render_chat_header;
@@ -297,12 +298,15 @@ fn render_new_chat_view(
     // Collect known project choices from bootstrap projects + thread cwds
     let mut project_choices: Vec<(String, String, String)> = Vec::new();
     for p in &app.projects {
+        if is_managed_worktree(&p.path) {
+            continue;
+        }
         if !project_choices.iter().any(|(_, path, eid)| path == &p.path && eid == &p.environment_id) {
             project_choices.push((p.name.clone(), p.path.clone(), p.environment_id.clone()));
         }
     }
     for thr in &app.threads {
-        if thr.worktree_path.is_none() && !thr.cwd.is_empty() {
+        if thr.worktree_path.is_none() && !thr.cwd.is_empty() && !is_managed_worktree(&thr.cwd) {
             if !project_choices
                 .iter()
                 .any(|(_, path, eid)| path == &thr.cwd && eid == &thr.environment_id)

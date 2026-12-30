@@ -762,6 +762,9 @@ async fn handle_bootstrap(State(state): State<Arc<AppState>>) -> Response {
     let mut projects = Vec::with_capacity(core.projects.len());
     let mut names = HashMap::with_capacity(core.projects.len());
     for mut p in core.projects {
+        if crate::project_paths::is_managed_worktree(&p.path) {
+            continue;
+        }
         if let Some(ident) = state.git.identify_project(&p.path).await {
             p.name = ident.name;
             p.repo_key = Some(ident.repo_key);

@@ -12,6 +12,8 @@ pub mod message_file;
 pub mod paths;
 pub mod peers;
 pub mod processes;
+#[path = "../../project_paths.rs"]
+mod project_paths;
 pub mod protocol;
 pub mod runtimes;
 pub mod scheduler;
