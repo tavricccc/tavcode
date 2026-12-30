@@ -26,7 +26,8 @@ final class SystemTests: AppTestCase {
             }
         }
         XCTAssertEqual(outcome, ["done", "已送出"])
-        let banner = springboard.otherElements["NotificationShortLookView"].firstMatch
+        let banner = springboard.descendants(matching: .any)
+            .matching(identifier: "NotificationShortLookView").firstMatch
         XCTAssertTrue(banner.waitForExistence(timeout: 10))
         screenshot("notification-banner")
         banner.tap()
@@ -40,7 +41,8 @@ final class SystemTests: AppTestCase {
             XCTAssertTrue(photo.waitForExistence(timeout: 30))
             self.pause(2)
             self.screenshot("photo-picker")
-            photo.tap()
+            // The picker runs in another process, so its photos never count as hittable.
+            photo.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             self.app.buttons.matching(
                 NSPredicate(format: "label IN {'加入', '完成', 'Add'}")).firstMatch.tap()
         }
@@ -51,9 +53,10 @@ final class SystemTests: AppTestCase {
 
     func testSaveThenPickFile() {
         let saved = run("save", timeout: 60) {
+            // The first dialog on a new simulator takes long to load.
             let save = self.app.buttons.matching(
                 NSPredicate(format: "label IN {'儲存', 'Save', '移動', 'Move'}")).firstMatch
-            XCTAssertTrue(save.waitForExistence(timeout: 30))
+            XCTAssertTrue(save.waitForExistence(timeout: 120))
             self.pause(2)
             self.screenshot("save-dialog")
             save.tap()

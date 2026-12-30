@@ -16,15 +16,22 @@ class InputTests: AppTestCase {
     private var content: String { text("\(page).text") }
     private var keyboard: XCUIElement { app.keyboards.firstMatch }
 
-    private func key(_ label: String) -> XCUIElement { keyboard.keys[label] }
+    /// Letters are shown in upper case while shift is on.
+    private func key(_ label: String) -> XCUIElement {
+        keyboard.keys.matching(NSPredicate(format: "label ==[c] %@", label)).firstMatch
+    }
+
+    /// The globe sits below the keyboard, outside its element.
+    private func nextKeyboard() {
+        app.buttons.matching(
+            NSPredicate(format: "label IN {'下一個鍵盤', 'Next keyboard'}")).firstMatch.tap()
+        pause(1)
+    }
 
     private func switchKeyboard(until label: String) {
         for _ in 0..<4 {
             if key(label).waitForExistence(timeout: 2) { return }
-            let globe = keyboard.buttons.matching(
-                NSPredicate(format: "label IN {'下一個鍵盤', 'Next keyboard'}")).firstMatch
-            globe.tap()
-            pause(1)
+            nextKeyboard()
         }
         XCTFail("no keyboard has the key \(label)")
     }
@@ -63,15 +70,12 @@ class InputTests: AppTestCase {
 
     func testPinyinComposition() {
         switchKeyboard(until: "ㄋ")
-        for _ in 0..<3 where !key("空格").exists && !key("選定").exists || key("ㄋ").exists {
-            keyboard.buttons.matching(
-                NSPredicate(format: "label IN {'下一個鍵盤', 'Next keyboard'}")).firstMatch.tap()
-            pause(1)
-        }
+        nextKeyboard()
+        XCTAssertFalse(key("ㄋ").exists)
         print(keyboard.debugDescription)
         screenshot("\(page)-pinyin-keyboard")
         for letter in ["n", "i"] {
-            (key(letter).exists ? key(letter) : key(letter.uppercased())).tap()
+            key(letter).tap()
             pause(0.2)
         }
         wait("composition") { self.flag("\(self.page).composing") }
