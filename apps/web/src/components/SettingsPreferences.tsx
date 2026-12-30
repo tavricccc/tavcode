@@ -1,6 +1,6 @@
 import { type SettingsNavigation, useSettingsEdit } from "./useSettingsNavigation";
 import { previewEnabled } from "../lib/conversationFiles";
-import { Check, RefreshCw, Trash2, Upload } from "lucide-react";
+import { Check, RotateCw, Trash2, Upload } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { AppSettings, MaintenanceStats, UpdateState, VoiceRecordMode } from "@tavcode/shared";
 import { api } from "../lib/api";
@@ -718,7 +718,7 @@ export const AppearanceSection: React.FC = () => {
               className="md-btn md-btn-icon"
               title="重新載入主題"
             >
-              <RefreshCw className="h-3.5 w-3.5" />
+              <RotateCw className="h-3.5 w-3.5" />
             </button>
             <input
               ref={fileRef}

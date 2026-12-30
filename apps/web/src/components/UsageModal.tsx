@@ -1,5 +1,5 @@
 import type { ProviderUsageSnapshot, UsageWindow } from "@tavcode/shared";
-import { ArrowLeft, ListFilter, RefreshCw, X } from "lucide-react";
+import { ArrowLeft, ListFilter, RotateCw, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { formatResetCountdown } from "../lib/format";
 import { accountLabel, drivers, remainingPercent, usageGroups, windowLabel } from "../lib/usage";
@@ -112,7 +112,7 @@ export function UsageModal({ exiting = false, mobile = false, active = true, onB
         setRefreshing(false);
       }
     }}>
-      {busy ? <Md3eLoader size={16} /> : <RefreshCw />}
+      {busy ? <Md3eLoader size={16} /> : <RotateCw />}
     </button>
   );
 

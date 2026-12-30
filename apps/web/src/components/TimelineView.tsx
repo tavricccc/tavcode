@@ -24,7 +24,7 @@ import {
   ListChecks,
   Maximize2,
   Minimize2,
-  RefreshCw,
+  RotateCw,
   Search,
   ShieldAlert,
   ShieldQuestion,
@@ -390,7 +390,7 @@ const HtmlRenderFrame: React.FC<{ event: ThreadEvent }> = ({ event }) => {
         <div className="html-preview-bar">
           <span className="truncate">{title}</span>
           <button type="button" title="重新載入" onClick={() => setReloadKey((k) => k + 1)}>
-            <RefreshCw />
+            <RotateCw />
           </button>
           <button type="button" title="全螢幕檢視" onClick={() => setFullscreen(true)}>
             <Maximize2 />
@@ -1080,7 +1080,7 @@ const Message = React.memo(function Message({
     case "error":
     case "system_notice": {
       if (p.resumeAt && e.kind === "system_notice") {
-        return <div className="turn-notice"><RefreshCw size={14} />{text}</div>;
+        return <div className="turn-notice"><RotateCw size={14} />{text}</div>;
       }
       const turnLimit = p.reason === "max_tokens" || p.reason === "max_turn_requests";
       const refusal = p.reason === "refusal";

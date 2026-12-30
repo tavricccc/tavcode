@@ -1,5 +1,5 @@
 import type { RuntimeMode, ThinkingLevel } from "@tavcode/shared";
-import { ChevronDown, Check, Settings, RefreshCw, Search, Shield, Star } from "lucide-react";
+import { ChevronDown, Check, Settings, RotateCw, Search, Shield, Star } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { runtimeModeLabel, thinkingLabel } from "../lib/format";
 import { appActions, useAppStore } from "../store/useAppStore";
@@ -189,7 +189,7 @@ export function ModelPicker({
           onClose={() => setOpen(false)}
           headerRight={rail && (
             <button type="button" className="bs-icon-btn" aria-label="重新整理模型" disabled={!!busy} onClick={() => void load(rail)}>
-              {busy ? <Md3eLoader size={15} /> : <RefreshCw />}
+              {busy ? <Md3eLoader size={15} /> : <RotateCw />}
             </button>
           )}
           footer={
@@ -356,7 +356,7 @@ export function ModelPicker({
                   disabled={!!busy}
                   onClick={() => void load(rail)}
                 >
-                  {busy ? <Md3eLoader size={14} /> : <RefreshCw />}
+                  {busy ? <Md3eLoader size={14} /> : <RotateCw />}
                 </button>
               )}
               {!!selected?.thinkingLevels?.length && (

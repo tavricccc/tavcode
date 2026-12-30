@@ -7,7 +7,7 @@ import {
   Download,
   LogIn,
   Plus,
-  RefreshCw,
+  RotateCw,
   Trash2,
   X,
 } from "lucide-react";
@@ -497,7 +497,7 @@ function ProviderDevice({ navigation, environmentId, targetBaseUrl, localInstanc
               }
             }}
           >
-            {refreshing || remoteLoading ? <Md3eLoader size={16} /> : <RefreshCw />}
+            {refreshing || remoteLoading ? <Md3eLoader size={16} /> : <RotateCw />}
           </button>
           <button className="md-btn md-btn-tonal" data-entry="new" disabled={unavailable} onClick={() => openAccount()}>
             <Plus /> 新增供應商
@@ -833,7 +833,7 @@ function ProviderDevice({ navigation, environmentId, targetBaseUrl, localInstanc
             </div>
             <button className="md-btn md-btn-icon" title="檢查更新" aria-label="檢查更新"
               onClick={() => void handleRuntimeAction(runtime.driver, "check")}>
-              {busy ? <Md3eLoader size={16} /> : <RefreshCw />}
+              {busy ? <Md3eLoader size={16} /> : <RotateCw />}
             </button>
             {!needsNode && runtime.driver !== "antigravity" && (!runtime.installedVersion || runtime.status === "error" ||
               (runtime.latestVersion && runtime.latestVersion !== runtime.installedVersion)) && (

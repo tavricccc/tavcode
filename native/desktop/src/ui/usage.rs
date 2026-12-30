@@ -221,7 +221,7 @@ pub fn render_usage_dialog(
                         }))
                         .child(
                             svg()
-                                .path("icons/refresh-cw.svg")
+                                .path("icons/rotate-cw.svg")
                                 .size(px(16.0))
                                 .text_color(t.text),
                         ),

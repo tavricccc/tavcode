@@ -1,4 +1,4 @@
-import { ArrowUp, Check, ChevronRight, Folder, FolderOpen, Home, RefreshCw, Server, X } from "lucide-react";
+import { ArrowUp, Check, ChevronRight, Folder, FolderOpen, Home, RotateCw, Server, X } from "lucide-react";
 import React, { useEffect, useRef, useState } from "react";
 import { api, type BrowseDirResponse } from "../lib/api";
 import { useIsMobile } from "../lib/useIsMobile";
@@ -249,7 +249,7 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
             title="重新整理"
             onClick={() => void browse(manualPath.trim() || data?.dir || undefined)}
           >
-            {loading ? <Md3eLoader size={15} /> : <RefreshCw />}
+            {loading ? <Md3eLoader size={15} /> : <RotateCw />}
           </button>
         }
         footer={footerContent}
@@ -298,7 +298,7 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
             title="重新整理"
             onClick={() => void browse(manualPath.trim() || data?.dir || undefined)}
           >
-            {loading ? <Md3eLoader size={14} /> : <RefreshCw />}
+            {loading ? <Md3eLoader size={14} /> : <RotateCw />}
           </button>
           <button type="button" title="關閉" onClick={onClose}>
             <X />

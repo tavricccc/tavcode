@@ -340,7 +340,7 @@ impl Render for Setup {
                                 .on_click(cx.listener(|ui, _, _, cx| ui.start(cx)))
                                 .child(icon(
                                     if self.update {
-                                        "refresh-cw"
+                                        "rotate-cw"
                                     } else {
                                         "download"
                                     },

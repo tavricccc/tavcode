@@ -3160,7 +3160,7 @@ fn render_event_block(
         "error" | "system_notice" => {
             let text = event_text(event);
             if event.kind == "system_notice" && event.payload.contains_key("resumeAt") {
-                return Some(render_turn_notice("icons/refresh-cw.svg", text, t));
+                return Some(render_turn_notice("icons/rotate-cw.svg", text, t));
             }
             let reason = event
                 .payload

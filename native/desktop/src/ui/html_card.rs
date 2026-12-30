@@ -194,7 +194,7 @@ pub(super) fn render(
                 )
                 .when(!matches!(shot, Some(HtmlShot::Loading) | None), |el| {
                     let event = event.clone();
-                    el.child(icon_button(id("reload"), "refresh-cw", "重新載入", 28.0, false, t,
+                    el.child(icon_button(id("reload"), "rotate-cw", "重新載入", 28.0, false, t,
                         cx.listener(move |this, _, _, cx| {
                             let key = this.card_key(&event);
                             this.timeline_state.html_shots.remove(&key);

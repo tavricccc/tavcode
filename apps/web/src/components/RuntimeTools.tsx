@@ -1,4 +1,4 @@
-import { Copy, Download, RefreshCw, Terminal } from "lucide-react";
+import { Copy, Download, RotateCw, Terminal } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type { ProviderInstance, StorageLocation, ToolInfo } from "@tavcode/shared";
 import { api } from "../lib/api";
@@ -66,7 +66,7 @@ export function RuntimeTools({ tools, onInstall }: { tools: ToolInfo[]; onInstal
             {tool.status === "installing" && <Md3eLoader size={16} />}
             {(tool.status === "missing" || tool.status === "error") && (
               <button type="button" className="md-btn md-btn-tonal" onClick={() => onInstall(tool.id)}>
-                {tool.status === "error" ? <><RefreshCw /> 重試</> : <><Download /> 安裝</>}
+                {tool.status === "error" ? <><RotateCw /> 重試</> : <><Download /> 安裝</>}
               </button>
             )}
           </div>

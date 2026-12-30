@@ -15,7 +15,7 @@ import {
   Maximize2,
   Minimize2,
   Plus,
-  RefreshCw,
+  RotateCw,
   SquareArrowRight,
   SquareDot,
   SquareMinus,
@@ -306,7 +306,7 @@ const DiffSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
           className="flex h-7 w-7 items-center justify-center rounded-(--pill) hover:bg-black/5 dark:hover:bg-white/10"
           title="重新整理變更"
         >
-          {loading ? <Md3eLoader size={14} /> : <RefreshCw className="h-3.5 w-3.5" />}
+          {loading ? <Md3eLoader size={14} /> : <RotateCw className="h-3.5 w-3.5" />}
         </button>
       </div>
 

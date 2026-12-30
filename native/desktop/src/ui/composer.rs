@@ -1099,7 +1099,7 @@ fn render_model_picker_popover(
                                     el.child(
                                         icon_button(
                                             "mp-refresh",
-                                            "refresh-cw",
+                                            "rotate-cw",
                                             "重新整理模型",
                                             26.0,
                                             false,

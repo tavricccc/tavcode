@@ -362,7 +362,7 @@ pub fn render_providers_section(
                             .gap(px(10.0))
                             .child(render_md_icon_btn(
                                 "prov-refresh-btn",
-                                "icons/refresh-cw.svg",
+                                "icons/rotate-cw.svg",
                                 BtnVariant::Secondary,
                                 false,
                                 app.modal_state.provider_refreshing
@@ -871,7 +871,7 @@ fn render_tool_row(
             "error" => render_md_btn(
                 SharedString::from(format!("tool-retry-{idx}")),
                 "重試",
-                Some("icons/refresh-cw.svg"),
+                Some("icons/rotate-cw.svg"),
                 BtnVariant::Tonal,
                 true,
                 false,
@@ -1723,7 +1723,7 @@ fn render_runtime_detail(
                 )
                 .child(render_md_icon_btn(
                     "rt-detail-check",
-                    "icons/refresh-cw.svg",
+                    "icons/rotate-cw.svg",
                     BtnVariant::Secondary,
                     false,
                     unavailable || busy || saving,

@@ -242,7 +242,7 @@ pub fn render_processes_section(
                         })
                         .child(render_md_icon_btn(
                             "proc-refresh-btn",
-                            "icons/refresh-cw.svg",
+                            "icons/rotate-cw.svg",
                             BtnVariant::Secondary,
                             false,
                             app.modal_state.process_refreshing,

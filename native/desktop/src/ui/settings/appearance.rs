@@ -152,7 +152,7 @@ pub fn render_appearance_section(
                                 .gap(px(8.0))
                                 .child(render_md_icon_btn(
                                     "app-refresh-themes",
-                                    "icons/refresh-cw.svg",
+                                    "icons/rotate-cw.svg",
                                     BtnVariant::Secondary,
                                     false,
                                     false,

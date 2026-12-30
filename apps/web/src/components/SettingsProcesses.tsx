@@ -1,5 +1,5 @@
 import { confirmAction } from "./confirmAction";
-import { Bot, ChevronRight, CircleAlert, Clock3, Folder, RefreshCw } from "lucide-react";
+import { Bot, ChevronRight, CircleAlert, Clock3, Folder, RotateCw } from "lucide-react";
 import { groupProcesses, type ProcessGrouping } from "../lib/processGroups";
 import { DriverIcon } from "./ProviderIcons";
 import { Md3eLoader } from "./Md3eLoader";
@@ -78,7 +78,7 @@ export const ProcessesSection: React.FC = () => {
             className="md-btn md-btn-icon"
             title="重新整理"
           >
-            {refreshing ? <Md3eLoader size={14} /> : <RefreshCw className="h-3.5 w-3.5" />}
+            {refreshing ? <Md3eLoader size={14} /> : <RotateCw className="h-3.5 w-3.5" />}
           </button>
           {orphanCount > 0 && (
             <button
