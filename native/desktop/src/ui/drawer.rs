@@ -244,6 +244,13 @@ impl TavcodeApp {
         }
     }
 
+    pub fn launcher_visible(&self) -> bool {
+        self.drawer_open
+            && matches!(self.active_modal, super::ActiveModal::None)
+            && self.drawer_state.active_tab().is_none()
+            && self.active_thread().is_some()
+    }
+
     pub fn open_surface_kind(&mut self, kind: SurfaceTab, cx: &mut Context<Self>) {
         let (id, tab_kind, title) = match kind {
             SurfaceTab::Files => ("files", DrawerTabKind::Files, "檔案"),
@@ -724,14 +731,19 @@ fn render_drawer_body(
     }
 }
 
-fn render_launcher(t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
-    let items: &[(SurfaceTab, &str, &str, &str)] = &[
-        (SurfaceTab::Files, "檔案", "F", "icons/files.svg"),
-        (SurfaceTab::Diff, "變更", "D", "icons/file-diff.svg"),
-        (SurfaceTab::Tasks, "背景作業", "B", "icons/activity.svg"),
-        (SurfaceTab::Subagents, "子代理", "A", "icons/bot.svg"),
-    ];
+const LAUNCHER: [(SurfaceTab, &str, &str, &str); 4] = [
+    (SurfaceTab::Files, "檔案", "F", "icons/files.svg"),
+    (SurfaceTab::Diff, "變更", "D", "icons/file-diff.svg"),
+    (SurfaceTab::Tasks, "背景作業", "B", "icons/activity.svg"),
+    (SurfaceTab::Subagents, "子代理", "A", "icons/bot.svg"),
+];
 
+/// The panel a single key opens while the list of panels shows.
+pub fn launcher_key(key: &str) -> Option<SurfaceTab> {
+    LAUNCHER.iter().find(|(_, _, hint, _)| hint.eq_ignore_ascii_case(key)).map(|(kind, ..)| *kind)
+}
+
+fn render_launcher(t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
     div()
         .flex_1()
         .w_full()
@@ -757,7 +769,7 @@ fn render_launcher(t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement 
                         .text_color(t.text)
                         .child("開啟面板"),
                 )
-                .children(items.iter().enumerate().map(|(i, (kind, label, key, icon))| {
+                .children(LAUNCHER.iter().enumerate().map(|(i, (kind, label, key, icon))| {
                     let k = *kind;
                     div()
                         .id(SharedString::from(format!("launch-item-{i}")))

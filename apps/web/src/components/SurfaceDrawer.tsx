@@ -489,6 +489,37 @@ const panels = [
   ["tasks", "背景作業", "B", Activity],
   ["subagents", "子代理", "A", Bot],
 ] as const;
+
+function Launcher() {
+  const { settingsOpen, usageOpen } = useAppStore();
+  useEffect(() => {
+    if (settingsOpen || usageOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.isComposing) return;
+      const at = e.target;
+      if (at instanceof HTMLElement && (at.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(at.tagName))) return;
+      const panel = panels.find(([, , key]) => key.toLowerCase() === e.key.toLowerCase());
+      if (!panel) return;
+      e.preventDefault();
+      appActions.openSurface(panel[0]);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [settingsOpen, usageOpen]);
+  return (
+    <div className="launch">
+      <h3>開啟面板</h3>
+      {panels.map(([kind, title, key, Icon]) => (
+        <button key={kind} aria-keyshortcuts={key} onClick={() => appActions.openSurface(kind)}>
+          <Icon />
+          {title}
+          <kbd>{key}</kbd>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function SurfaceDrawer({ isMobileSheet = false }: { isMobileSheet?: boolean }) {
   const {
     surfaceTabs,
@@ -625,16 +656,7 @@ export function SurfaceDrawer({ isMobileSheet = false }: { isMobileSheet?: boole
       ) : !parent ? (
         <p className="empty">請先選擇對話</p>
       ) : !effectiveKind ? (
-        <div className="launch">
-          <h3>開啟面板</h3>
-          {panels.map(([kind, title, key, Icon]) => (
-            <button key={kind} onClick={() => appActions.openSurface(kind)}>
-              <Icon />
-              {title}
-              <kbd>{key}</kbd>
-            </button>
-          ))}
-        </div>
+        <Launcher />
       ) : effectiveKind === "tasks" ? (
         <div className="min-h-0 flex-1 overflow-auto p-3" key={parent.id}>
           <TaskList threadId={parent.id} />

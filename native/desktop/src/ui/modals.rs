@@ -6,6 +6,7 @@ pub mod settings;
 #[path = "usage.rs"]
 pub mod usage;
 
+use settings::leave::Leave;
 pub use settings::{
     ModalSignal, ModalState, handle_modal_signal, on_escape, on_open_settings_section,
     sync_settings_inputs,
@@ -105,10 +106,7 @@ pub fn render_active_modal(
         .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
         .on_scroll(|_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(|this, _, _, cx| {
-            this.modal_state.open_select = None;
-            this.modal_state.provider_detail = None;
-            this.active_modal = ActiveModal::None;
-            cx.notify();
+            this.leave_settings(Leave::Close, cx);
         }))
         .child(match &app.active_modal {
             ActiveModal::Settings(section) => render_settings_dialog(app, *section, &t, window, cx),
@@ -297,9 +295,7 @@ fn render_settings_dialog(
                                             })
                                         })
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.active_modal = ActiveModal::Settings(target);
-                                            on_open_settings_section(this, target, cx);
-                                            cx.notify();
+                                            this.open_settings(target, cx);
                                         }))
                                         .child(
                                             svg()
@@ -361,9 +357,7 @@ fn render_settings_dialog(
                                         .cursor_pointer()
                                         .hover(|s| s.bg(t.hover_overlay()).text_color(t.text))
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            this.modal_state.provider_detail = None;
-                                            this.modal_state.open_select = None;
-                                            cx.notify();
+                                            this.leave_settings(Leave::ProviderList, cx);
                                         }))
                                         .child(
                                             svg()
@@ -405,10 +399,7 @@ fn render_settings_dialog(
                                 .cursor_pointer()
                                 .hover(|s| s.bg(t.hover_overlay()))
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.modal_state.open_select = None;
-                                    this.modal_state.provider_detail = None;
-                                    this.active_modal = ActiveModal::None;
-                                    cx.notify();
+                                    this.leave_settings(Leave::Close, cx);
                                 }))
                                 .child(svg().path("icons/x.svg").size(px(16.0)).text_color(t.text)),
                         ),

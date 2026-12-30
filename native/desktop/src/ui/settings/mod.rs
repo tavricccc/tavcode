@@ -3,6 +3,7 @@
 pub mod appearance;
 pub mod devices;
 pub mod general;
+pub mod leave;
 pub mod processes;
 pub mod providers;
 pub mod qr;
@@ -34,6 +35,7 @@ pub enum ConfirmActionKind {
     KillOrphans,
     RemoveTheme { id: String },
     QuitApp,
+    LeaveSettings(leave::Leave),
     StopTunnel,
 }
 
@@ -174,6 +176,8 @@ pub struct ModalState {
     pub provider_device_id: String,
     pub provider_detail: Option<ProviderDetail>,
     pub provider_draft: ProviderDraftState,
+    /// The account form as last opened or saved.
+    pub provider_draft_saved: String,
     pub prov_config_dir_input: Entity<TextInput>,
     pub prov_account_dir_input: Entity<TextInput>,
     pub prov_command_input: Entity<TextInput>,
@@ -304,6 +308,7 @@ impl ModalState {
             provider_device_id: String::new(),
             provider_detail: None,
             provider_draft: ProviderDraftState::default(),
+            provider_draft_saved: String::new(),
             prov_config_dir_input,
             prov_account_dir_input,
             prov_command_input,
@@ -469,8 +474,7 @@ pub fn on_escape(app: &mut TavcodeApp, cx: &mut Context<TavcodeApp>) -> bool {
     if matches!(app.active_modal, ActiveModal::Settings(SettingsSection::Providers))
         && app.modal_state.provider_detail.is_some()
     {
-        app.modal_state.provider_detail = None;
-        cx.notify();
+        app.leave_settings(leave::Leave::ProviderList, cx);
         return true;
     }
     false
@@ -594,6 +598,8 @@ pub fn handle_modal_signal(
             }
             if close_detail {
                 app.modal_state.provider_detail = None;
+            } else {
+                app.modal_state.provider_draft_saved = leave::provider_draft_text(app, cx);
             }
             app.toast(message, false);
         }
@@ -1288,6 +1294,7 @@ fn execute_confirmed_action(
 ) {
     match action {
         ConfirmActionKind::RemoveTheme { id } => app.remove_custom_theme(id, cx),
+        ConfirmActionKind::LeaveSettings(to) => leave::leave_now(app, to, cx),
         ConfirmActionKind::StopTunnel => devices::stop_tunnel(app),
         ConfirmActionKind::QuitApp => app.handle_tray(crate::system::TrayAction::QuitAndStopDaemon, cx),
         ConfirmActionKind::DeleteProvider { id, base_url } => {

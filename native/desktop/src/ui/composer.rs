@@ -10,7 +10,7 @@ use crate::protocol::ThreadEvent;
 use serde_json::Value;
 use crate::theme::ThemeTokens;
 use crate::ui::parts::{TooltipExt, activity_animation, alpha, icon, icon_button, loader, mix, popup, popup_row};
-use crate::ui::{ActiveModal, SettingsSection, SurfaceTab, TavcodeApp, composer_key};
+use crate::ui::{SettingsSection, SurfaceTab, TavcodeApp, composer_key};
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, ExternalPaths, Focusable, FontWeight, PathBuilder, Rgba,
     SharedString, Transformation, canvas, deferred, div, percentage, point, prelude::*, px, rgb,
@@ -1058,7 +1058,7 @@ fn render_model_picker_popover(
                             popup_row("mp-manage", false, t, cx.listener(move |this, _, _, cx| {
                                 this.model_picker_open = false;
                                 this.model_picker_target = None;
-                                this.active_modal = ActiveModal::Settings(SettingsSection::Providers);
+                                this.open_settings(SettingsSection::Providers, cx);
                                 if let Some(id) = &manage_env {
                                     crate::ui::modals::settings::providers::select_provider_device(this, id.clone(), cx);
                                 }

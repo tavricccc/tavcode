@@ -258,6 +258,7 @@ fn open_account_detail(
             title: "新增供應商".to_string(),
         });
     }
+    app.modal_state.provider_draft_saved = super::leave::provider_draft_text(app, cx);
     cx.notify();
 }
 

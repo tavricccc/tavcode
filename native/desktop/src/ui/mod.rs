@@ -3218,7 +3218,7 @@ impl TavcodeApp {
         }
 
         if !self.settings.has_voice_api_key && self.settings.voice_base_url.is_empty() {
-            self.active_modal = ActiveModal::Settings(SettingsSection::Voice);
+            self.open_settings(SettingsSection::Voice, cx);
             self.toast("請先在「設定 → 語音輸入」設定語音 API 金鑰或端點", false);
             cx.notify();
             return;
@@ -4189,9 +4189,7 @@ impl TavcodeApp {
     }
 
     fn on_open_settings(&mut self, _: &OpenSettings, _w: &mut Window, cx: &mut Context<Self>) {
-        self.active_modal = ActiveModal::Settings(SettingsSection::General);
-        modals::on_open_settings_section(self, SettingsSection::General, cx);
-        cx.notify();
+        self.open_settings(SettingsSection::General, cx);
     }
 
     pub fn toggle_ql_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4322,7 +4320,7 @@ impl TavcodeApp {
             self.find = None;
         } else if !matches!(self.active_modal, ActiveModal::None) {
             if !modals::on_escape(self, cx) {
-                self.active_modal = ActiveModal::None;
+                self.leave_settings(modals::settings::leave::Leave::Close, cx);
             }
         } else {
             self.autocomplete_dismissed = true;
@@ -4569,7 +4567,16 @@ impl Render for TavcodeApp {
             .font(font_sans())
             .text_size(px(14.0))
             .track_focus(&self.focus_handle(cx))
-            .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                // Only while nothing is being typed anywhere.
+                let idle = window.focused(cx).is_none_or(|focused| focused == this.focus_handle);
+                if idle && !ev.keystroke.modifiers.modified() && this.launcher_visible() {
+                    if let Some(kind) = drawer::launcher_key(&ev.keystroke.key) {
+                        this.open_surface_kind(kind, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
                 if !this.drawer_state.ql_lightbox_open || ev.keystroke.modifiers.control
                     || ev.keystroke.modifiers.alt || ev.keystroke.modifiers.platform {
                     return;
