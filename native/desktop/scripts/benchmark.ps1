@@ -1,10 +1,13 @@
 param(
     [int]$Runs = 5,
-    [string]$OutDir = ""
+    [string]$OutDir = "",
+    [ValidateRange(0, 3600)][int]$NativeIdleSeconds = 0,
+    [string]$NativeBinary = ""
 )
 $ErrorActionPreference = "Stop"
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..\..")
 $SrcNativeExe = Join-Path $RepoRoot "native\desktop\target\release\tavcode.exe"
+if ($NativeBinary) { $SrcNativeExe = $NativeBinary }
 $SrcDaemonExe = Join-Path $RepoRoot "native\daemon\target\release\tavcode-daemon.exe"
 $ElectronExe = Join-Path $RepoRoot "node_modules\electron\dist\electron.exe"
 $ElectronScript = Join-Path $PSScriptRoot "electron_bench.cjs"
@@ -12,7 +15,7 @@ $WebDistDir = Join-Path $RepoRoot "apps\web\dist"
 
 if (-not (Test-Path $SrcNativeExe)) { throw "Missing $SrcNativeExe; run ./native/desktop/scripts/build.ps1 first." }
 if (-not (Test-Path $SrcDaemonExe)) { throw "Missing $SrcDaemonExe; build native/daemon release first." }
-if (-not (Test-Path $ElectronExe)) { throw "Missing $ElectronExe; install workspace dependencies first." }
+if (!$NativeIdleSeconds -and -not (Test-Path $ElectronExe)) { throw "Missing $ElectronExe; install workspace dependencies first." }
 if (-not (Test-Path (Join-Path $WebDistDir "index.html"))) { throw "Missing $WebDistDir\index.html; build apps/web first." }
 
 if (-not $OutDir) {
@@ -40,7 +43,7 @@ function Median([double[]]$arr) {
     $s = $arr | Sort-Object
     $n = $s.Count
     if ($n -eq 0) { return 0 }
-    if ($n % 2 -eq 1) { return $s[[int]($n / 2)] }
+    if ($n % 2 -eq 1) { return $s[[math]::Floor($n / 2)] }
     return [math]::Round(($s[$n/2 - 1] + $s[$n/2]) / 2.0, 2)
 }
 
@@ -93,6 +96,7 @@ try {
         } | ConvertTo-Json)
     }
 
+    $idleCpu = @(); $idleWs = @(); $idlePrivate = @()
     $nativeWall = @(); $nativeInternal = @(); $nativeRss = @()
     $nativeRt = @(); $nativeWin = @(); $nativeBoot = @()
     $electronWall = @(); $electronInternal = @(); $electronRss = @(); $electronProcs = @()
@@ -121,6 +125,21 @@ try {
             $p.Refresh()
             $rss = [math]::Round($p.WorkingSet64 / 1MB, 1)
             $j = Get-Content $nOut -Raw | ConvertFrom-Json
+            if ($NativeIdleSeconds) {
+                Start-Sleep -Seconds 2
+                $p.Refresh()
+                $initial = $p.TotalProcessorTime
+                $timer = [Diagnostics.Stopwatch]::StartNew()
+                Start-Sleep -Seconds $NativeIdleSeconds
+                $p.Refresh()
+                if ($p.HasExited) { throw "Native app exited during idle sampling" }
+                $cpu = [math]::Round(($p.TotalProcessorTime - $initial).TotalMilliseconds / $timer.Elapsed.TotalSeconds, 2)
+                $idleCpu += $cpu
+                $idleWs += [math]::Round($p.WorkingSet64 / 1MB, 2)
+                $idlePrivate += [math]::Round($p.PrivateMemorySize64 / 1MB, 2)
+                Write-Host "RUN $r idle CPU $cpu ms/s, WS $($idleWs[-1]) MiB, private $($idlePrivate[-1]) MiB"
+                continue
+            }
             $nativeWall += [math]::Round($sw.Elapsed.TotalMilliseconds, 2)
             $nativeInternal += [double]$j.interactive_ms
             $nativeRss += $rss
@@ -163,6 +182,16 @@ try {
         }
     }
 
+    if ($NativeIdleSeconds) {
+        [ordered]@{
+            runs = $Runs
+            seconds_per_run = $NativeIdleSeconds
+            cpu_ms_per_second = Median $idleCpu
+            working_set_mib = Median $idleWs
+            private_mib = Median $idlePrivate
+        } | ConvertTo-Json
+        return
+    }
     $summary = [ordered]@{
         runs = $Runs
         daemon = "tavcode-daemon.exe (isolated temp copy)"

@@ -361,7 +361,12 @@ fn render_mochi_pet(id: SharedString, running: bool, app: &TavcodeApp) -> impl I
     let body_edge = mix(body_mid, t.accent, 0.66);
     let eye_color = t.accent_surface_foreground;
     let shadow_color = alpha(rgb(0x432064), 0.12);
-    let period = Duration::from_millis(if running { 1600 } else { 2800 });
+    // A single idle greeting avoids redrawing the whole workspace at display refresh rate.
+    let motion = if running {
+        Animation::new(Duration::from_millis(1600)).repeat()
+    } else {
+        Animation::new(Duration::from_millis(1100))
+    };
 
     div()
         .absolute()
@@ -369,7 +374,7 @@ fn render_mochi_pet(id: SharedString, running: bool, app: &TavcodeApp) -> impl I
         .right(px(38.0))
         .w(px(46.0))
         .h(px(32.0))
-        .with_animation(id, Animation::new(period).repeat(), move |el, delta| {
+        .with_animation(id, motion, move |el, delta| {
             let phase = (delta * std::f32::consts::TAU).sin() * 0.5 + 0.5;
             let (dy, sx, sy) = if running {
                 let hop = if delta < 0.36 {
