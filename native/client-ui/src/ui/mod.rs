@@ -439,6 +439,10 @@ pub struct TavcodeApp {
     pub active_modal: ActiveModal,
     pub model_picker_open: bool,
     pub model_picker_target: Option<String>,
+    /// The composer whose attachment menu is open.
+    attach_menu: Option<String>,
+    /// The conversation list while its scroll grip is held.
+    list_grip: Option<sidebar::ListGrip>,
     pub model_picker_rail: Option<String>,
     pub favorite_models: HashSet<String>,
     /// Unsent text from the last run, until its input box is opened again.
@@ -513,6 +517,8 @@ pub struct TavcodeApp {
     voice_chunked: bool,
     voice_generation: u64,
     pub voice_state: VoiceState,
+    /// When the recording began, over all its segments.
+    voice_started: Option<Instant>,
     pub voice_target_key: Option<String>,
     pub voice_recorder: Option<Box<dyn Recorder>>,
     pub last_voice_wav: Option<Arc<Vec<u8>>>,
@@ -886,6 +892,8 @@ impl TavcodeApp {
             active_modal: initial_modal,
             model_picker_open: false,
             model_picker_target: None,
+            attach_menu: None,
+            list_grip: None,
             model_picker_rail: None,
             favorite_models: ui_state.favorite_models.into_iter().collect(),
             unopened_drafts: ui_state.drafts,
@@ -952,6 +960,7 @@ impl TavcodeApp {
             maintenance_stats: None,
             active_pair_bundle: None,
             voice_timer: None,
+            voice_started: None,
             voice_queue: Default::default(),
             voice_chunked: false,
             voice_generation: 0,
@@ -3433,6 +3442,7 @@ impl TavcodeApp {
             return;
         }
         self.voice_target_key = Some(target_key);
+        self.voice_started = Some(Instant::now());
         self.voice_chunked = self.settings.voice_record_mode == "chunked";
         let seconds = self.settings.voice_segment_seconds;
         let limit = (self.voice_chunked || self.settings.voice_record_mode == "limit")

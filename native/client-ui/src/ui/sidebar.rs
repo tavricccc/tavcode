@@ -5,7 +5,7 @@ use crate::icons::brand_logo_image;
 use crate::protocol::Thread;
 use crate::theme::ThemeTokens;
 use crate::ui::panes::ThreadDrag;
-use crate::ui::parts::{TooltipExt, dropdown, icon, icon_button, long_press_area, popup, popup_row, project_mark, title_bar};
+use crate::ui::parts::{TooltipExt, alpha, drag_area, dropdown, fade_in, icon, icon_button, long_press_area, popup, popup_row, project_mark, title_bar};
 use crate::ui::phone::sheet::SheetHandle;
 use crate::ui::{ActiveModal, SettingsSection, TavcodeApp};
 use gpui::{
@@ -13,6 +13,7 @@ use gpui::{
     SharedString, Window, deferred, div, img, linear_color_stop, linear_gradient, prelude::*, px,
     uniform_list,
 };
+use std::rc::Rc;
 use tavcode_ui_bundle::{SidebarItem, ThreadMenuItem, ThreadRowItem};
 
 impl TavcodeApp {
@@ -283,6 +284,8 @@ pub(super) fn render_list(
             .into_any_element();
     }
 
+    let threads = Rc::new(threads);
+    let grip = render_grip(app, &threads, end, t, cx);
     // Matched text makes a row taller, and `uniform_list` needs equal heights.
     let snippets = has_query && threads.iter().any(|t| app.search_matches.contains_key(&t.id));
     let list = if snippets {
@@ -332,12 +335,126 @@ pub(super) fn render_list(
     let clear = gpui::Rgba { a: 0.0, ..background };
     frame
         .child(list)
+        .children(grip.filter(|_| !snippets))
         .child(div().absolute().bottom_0().left_0().w_full().h(px(style.list_fade_height)).bg(linear_gradient(
             180.0,
             linear_color_stop(clear, 0.0),
             linear_color_stop(background, 1.0),
         )))
         .into_any_element()
+}
+
+/// The scroll grip of the conversation list while it is held.
+pub(super) struct ListGrip {
+    /// Where on the grip it is held.
+    at: f32,
+    /// The conversation beside it.
+    row: usize,
+}
+
+const GRIP_HEIGHT: f32 = 52.0;
+
+/// Where the grip is and how far it can go.
+struct GripTrack {
+    top: f32,
+    travel: f32,
+    /// How far the list is scrolled, of how much it can.
+    scrolled: f32,
+    range: f32,
+    row_height: f32,
+}
+
+impl GripTrack {
+    /// Nothing until the list has been drawn once, or when all of it fits.
+    fn of(app: &TavcodeApp, rows: usize, end: gpui::Pixels) -> Option<Self> {
+        let scroll = app.sidebar_scroll.0.borrow();
+        let size = scroll.last_item_size?;
+        let range = f32::from(size.contents.height - size.item.height);
+        let bounds = scroll.base_handle.bounds();
+        let travel = f32::from(bounds.size.height - end) - 5.0 - GRIP_HEIGHT;
+        (range > 0.0 && travel > 0.0 && rows > 0).then(|| Self {
+            top: f32::from(bounds.top()) + 5.0,
+            travel,
+            scrolled: f32::from(-scroll.base_handle.offset().y).clamp(0.0, range),
+            range,
+            row_height: f32::from(size.contents.height) / rows as f32,
+        })
+    }
+
+    fn grip(&self) -> f32 {
+        self.scrolled / self.range * self.travel
+    }
+}
+
+/// A grip that scrolls the whole list with one drag and names the conversation beside it (`.thread-grip`).
+fn render_grip(app: &TavcodeApp, threads: &Rc<Vec<Thread>>, end: gpui::Pixels, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> Option<AnyElement> {
+    let rows = threads.len();
+    let track = GripTrack::of(app, rows, end)?;
+    let held = app.list_grip.as_ref();
+    let title = held.and_then(|grip| threads.get(grip.row)).map(|thread| crate::format::single_line_title(&thread.title));
+    let view = cx.entity().downgrade();
+    Some(
+        div()
+            .absolute()
+            .right_0()
+            .top(px(5.0 + track.grip()))
+            .w(px(22.0))
+            .h(px(GRIP_HEIGHT))
+            .child(
+                div()
+                    .absolute()
+                    .right(px(3.0))
+                    .rounded_full()
+                    .map(|bar| {
+                        if held.is_some() {
+                            bar.top(px(2.0)).bottom(px(2.0)).w(px(7.0)).bg(t.accent)
+                        } else {
+                            bar.top(px(5.0)).bottom(px(5.0)).w(px(4.0)).bg(alpha(t.text_muted, 0.38))
+                        }
+                    }),
+            )
+            .when_some(title, |el, title| {
+                let label = div()
+                    .absolute()
+                    .right(px(28.0))
+                    .top(px(GRIP_HEIGHT / 2.0 - 19.0))
+                    .w(px(230.0))
+                    .flex()
+                    .justify_end()
+                    .child(
+                        div()
+                            .max_w_full()
+                            .h(px(38.0))
+                            .px(px(14.0))
+                            .rounded_full()
+                            .bg(t.surface_overlay)
+                            .border_1()
+                            .border_color(t.border)
+                            .shadow(t.shadow(tavcode_ui_bundle::ShadowToken::Menu))
+                            .flex()
+                            .items_center()
+                            .text_size(px(14.0))
+                            .child(div().min_w_0().truncate().child(title)),
+                    );
+                el.child(fade_in(label, "grip-label"))
+            })
+            .child(drag_area("list-grip".into(), move |step, _, cx| {
+                let _ = view.update(cx, |app, cx| {
+                    let y = f32::from(step.position.y);
+                    if matches!(step.phase, gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled) {
+                        app.list_grip = None;
+                    } else if let Some(track) = GripTrack::of(app, rows, end) {
+                        let at = app.list_grip.as_ref().map_or(y - track.top - track.grip(), |grip| grip.at);
+                        let scrolled = ((y - track.top - at) / track.travel).clamp(0.0, 1.0) * track.range;
+                        let row = ((y - track.top + scrolled) / track.row_height).max(0.0) as usize;
+                        app.list_grip = Some(ListGrip { at, row: row.min(rows - 1) });
+                        app.sidebar_scroll.0.borrow().base_handle.set_offset(gpui::point(px(0.0), px(-scrolled)));
+                    }
+                    cx.notify();
+                });
+            }))
+            .into_any_element(),
+    )
 }
 
 fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
@@ -535,7 +652,7 @@ fn render_filter(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeApp>
             .map(|s| if on { s.bg(t.accent).border_color(t.accent) } else { s.border_color(t.text_muted) })
             .when(on, |s| s.child(icon("check", 12.0, t.accent_foreground)))
     };
-    popup("filter-popup", t)
+    let filter = popup("filter-popup", t)
         .absolute()
         .top(px(toolbar.search_height + 7.0))
         .right_0()
@@ -592,7 +709,8 @@ fn render_filter(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeApp>
                 }))
                 .child(labels.reset_filters.to_string()),
             )
-        })
+        });
+    fade_in(filter, "filter-popup-in")
 }
 
 /// Menu of a conversation, opened with a right click or a long press and drawn above everything else.

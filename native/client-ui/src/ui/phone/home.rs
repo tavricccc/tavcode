@@ -4,7 +4,7 @@ use super::{PhoneTab, button_pill, chip_line, page_body, page_frame, top_bar};
 use crate::theme::ThemeTokens;
 use crate::ui::modals;
 use crate::ui::modals::settings::{SelectLook, SelectOption, render_select};
-use crate::ui::parts::{alpha, icon, icon_button, tap_while_gliding};
+use crate::ui::parts::{alpha, fade_in, icon, icon_button, tap_while_gliding};
 use crate::ui::{TavcodeApp, sidebar};
 use gpui::{AnyElement, Context, Focusable, FontWeight, Window, div, prelude::*, px};
 use std::time::Instant;
@@ -38,14 +38,13 @@ impl TavcodeApp {
         page_frame()
             .child(top_bar(t).children(title).child(div().flex_1()).when(!buttons.is_empty(), |el| el.child(button_pill(t).children(buttons))).child(tap_while_gliding()))
             .when(searching, |el| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .mx(px(snap.components.phone.page_padding_x))
-                        .mb(px(8.0))
-                        .child(sidebar::render_part(self, SidebarItem::SearchField, has_query, t, cx)),
-                )
+                let field = div()
+                    .flex_none()
+                    .flex()
+                    .mx(px(snap.components.phone.page_padding_x))
+                    .mb(px(8.0))
+                    .child(sidebar::render_part(self, SidebarItem::SearchField, has_query, t, cx));
+                el.child(fade_in(field, "home-search-in"))
             })
             .child(self.render_thread_filters(t, cx))
             .child(sidebar::render_list(self, threads, has_query, window.insets().effective().bottom + px(self.dock_space()), t, cx))

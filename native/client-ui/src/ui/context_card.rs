@@ -351,7 +351,7 @@ pub fn render_context_card(
                                 .child(icon("bot", 15.0, t.text_muted))
                                 .child(div().flex_1().child("子代理"))
                                 .child(div().text_color(t.text_muted).child(SharedString::from(count_str)))
-                                .child(chevron_icon(expanded, 14.0, alpha(t.text_muted, 0.65))),
+                                .child(chevron_icon(SharedString::from(format!("ctx-subs-chevron-{}", thread.id)), expanded, 14.0, alpha(t.text_muted, 0.65))),
                         )
                         .child(
                             div()
@@ -479,6 +479,7 @@ pub fn render_context_card(
                     })
                     .child(
                         div().ml_auto().child(chevron_icon(
+                            "ctx-limits-chevron",
                             has_windows && limits_open,
                             14.0,
                             alpha(t.text_muted, 0.65),

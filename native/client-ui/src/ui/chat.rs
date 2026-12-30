@@ -118,6 +118,7 @@ pub fn render_chat_pane(
                 .relative()
                 .map(|container| {
                     if let Some(thr) = thread.clone() {
+                        let narrow = pane.width < app.dynamic_ui.snapshot().components.composer.get(app.size_class).narrow_below;
                         container
                             .child(
                                 div()
@@ -128,7 +129,7 @@ pub fn render_chat_pane(
                                     .pr(px(reserve_right))
                                     .flex()
                                     .flex_col()
-                                    .child(render_thread_timeline(app, &thr, &t, cx))
+                                    .child(render_thread_timeline(app, &thr, narrow, &t, cx))
                                     .child(render_composer_zone(app, Some(&thr), pane.width, &t, cx)),
                             )
                             // In-thread find overlay (Ctrl+F)
@@ -194,7 +195,7 @@ fn render_find_bar(
         format!("{} / {total}", (find.match_index % total) + 1)
     };
 
-    div()
+    let bar = div()
         .id("in-thread-find")
         .occlude()
         .absolute()
@@ -257,7 +258,8 @@ fn render_find_bar(
                 this.find = None;
                 cx.notify();
             }),
-        ))
+        ));
+    crate::ui::parts::enter(bar, "find-in", &t.motion().stream_notice)
 }
 
 fn close_project_menu(app: &mut TavcodeApp) {

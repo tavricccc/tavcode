@@ -96,6 +96,11 @@ impl ThemeTokens {
         (base_px * self.round).max(0.0)
     }
 
+    /// Whether measures of the phone layout apply.
+    pub fn is_compact(&self) -> bool {
+        self.size == SizeClass::Compact
+    }
+
     pub fn hover_overlay(&self) -> Hsla {
         let mut c: Hsla = self.text.into();
         c.a = 0.06;

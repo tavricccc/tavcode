@@ -11,7 +11,7 @@ use crate::protocol::ThreadEvent;
 use serde_json::Value;
 use crate::theme::ThemeTokens;
 use crate::ui::phone::sheet::{Sheet, SheetHandle, SheetHeight};
-use crate::ui::parts::{TooltipExt, activity_animation, alpha, icon, icon_button, loader, mix, popup, popup_row, tap_while_gliding};
+use crate::ui::parts::{TooltipExt, activity_animation, alpha, dropdown, fade_in, icon, icon_button, loader, mix, popup, popup_row, tap_while_gliding};
 use crate::ui::{SettingsSection, SurfaceTab, TavcodeApp, composer_key};
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, ExternalPaths, Focusable, FontWeight, PathBuilder, Rgba,
@@ -35,6 +35,9 @@ struct SlashCommand {
     description: String,
     local: bool,
 }
+
+/// Width of the button that retries a failed transcription.
+const RETRY_WIDTH: f32 = 66.0;
 
 fn announcement<'a>(events: &'a [ThreadEvent], thread: &Thread) -> Option<&'a [Value]> {
     let event = events.iter().rev().find(|e| {
@@ -324,7 +327,14 @@ pub fn render_composer_box_with_pet(
     let snap = app.dynamic_ui.snapshot();
     let style = snap.components.composer.get(app.size_class);
     let menu_open = ac.is_some();
-    input.update(cx, |i, _| i.set_menu_open(menu_open));
+    let hint = &snap.text.composer.placeholder;
+    // A phone has no room for the part about shortcuts.
+    let hint = if app.phone.active() { hint.split('，').next().unwrap_or(hint) } else { hint }.to_string();
+    input.update(cx, |i, _| {
+        i.set_menu_open(menu_open);
+        i.set_placeholder(hint);
+    });
+    let attach_open = app.attach_menu.as_deref() == Some(key.as_str());
 
     div()
         .w_full()
@@ -332,7 +342,7 @@ pub fn render_composer_box_with_pet(
         // The bar with folder and worktree has that place on the page of a new conversation.
         .when(style.show_pet && !(app.phone.active() && thread.is_none()), |el| el.child(render_mochi_pet(SharedString::from(format!("mochi-{key}")), is_running, app)))
         .child(render_auto_resume_card(app, thread, t, cx))
-        .child(render_composer_box(app, thread, &key, input, &text, is_running, t, cx))
+        .child(render_composer_box(app, thread, &key, input, &text, is_running, pane_width, t, cx))
         .when_some(ac, |el, kind| {
             el.child(
                 deferred(render_composer_autocomplete(
@@ -345,6 +355,7 @@ pub fn render_composer_box_with_pet(
                 .with_priority(3),
             )
         })
+        .when(attach_open, |el| el.child(render_attach_menu(app, thread.map(|thr| thr.id.clone()), t, cx)))
         .when(picker_open, |el| {
             el.child(
                 deferred(render_model_picker_popover(
@@ -357,6 +368,27 @@ pub fn render_composer_box_with_pet(
                 .with_priority(4),
             )
         })
+}
+
+fn close_attach_menu(app: &mut TavcodeApp) {
+    app.attach_menu = None;
+}
+
+/// Where to take an attachment from, on systems that keep photos apart from files.
+fn render_attach_menu(app: &TavcodeApp, target: Option<String>, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
+    let sheet = SheetHandle::default();
+    let rows = [("image", "照片圖庫", true), ("folder", "選擇檔案", false)].into_iter().map(|(symbol, label, photos)| {
+        let (target, sheet) = (target.clone(), sheet.clone());
+        popup_row(("attach-from", usize::from(photos)), false, t, cx.listener(move |this, _, window, cx| {
+            this.dismiss(&sheet, close_attach_menu, window);
+            this.pick_attachments(target.clone(), photos, cx);
+        }))
+        .child(icon(symbol, 16.0, t.text_muted))
+        .child(label)
+        .into_any_element()
+    }).collect();
+    let title = app.dynamic_ui.snapshot().text.composer.attach.to_string();
+    dropdown(app, "attach-menu", title, sheet, close_attach_menu, |menu| menu.absolute().bottom(px(54.0)).left(px(8.0)).w(px(200.0)), rows, t, cx)
 }
 
 /// Pure vector Mochi pet matching `apps/web/src/workspace.css` `[data-chat-composer-form]::before/::after`.
@@ -506,11 +538,13 @@ fn render_composer_box(
     input: gpui::Entity<crate::text_input::TextInput>,
     text: &str,
     is_running: bool,
+    pane_width: f32,
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> impl IntoElement {
     let snap = app.dynamic_ui.snapshot();
     let style = snap.components.composer.get(app.size_class);
+    let phone = app.phone.active();
     let layout = snap.layouts.composer.get(app.size_class);
     let labels = &snap.text.composer;
     let uploading = app.attachments_for(key).iter().any(|(id, file)| {
@@ -570,6 +604,35 @@ fn render_composer_box(
         || (app.voice_target_key.is_none() && app.active_thread_id == target_id_opt);
     let recording = voice_for_here && matches!(app.voice_state, crate::voice::VoiceState::Recording);
     let voice_active = voice_for_here && !matches!(app.voice_state, crate::voice::VoiceState::Idle);
+
+    let failed = voice_for_here && matches!(app.voice_state, crate::voice::VoiceState::Failed(_));
+    let transcribing = voice_for_here && matches!(app.voice_state, crate::voice::VoiceState::Transcribing);
+    let choosing_mode = is_running && can_send;
+
+    // A reply on a phone is one row until the text needs a second line (`.mobile-entry[data-reply]`).
+    let one_row = phone && thread.is_some() && {
+        let button = style.voice_button_size;
+        let mut taken = style.attachment_button_size + button;
+        if choosing_mode {
+            taken += button * 2.0 + 6.0;
+        }
+        if supports(Feature::Recording) {
+            taken += if failed { RETRY_WIDTH } else { button };
+        }
+        if recording || failed {
+            taken += style.cancel_recording_button_size.min(button);
+        }
+        if is_running && !recording {
+            taken += style.send_button_size;
+        }
+        if !is_running || can_send {
+            taken += style.send_button_size;
+        }
+        let pad_x = if pane_width < style.narrow_below { style.outer_padding_x_narrow } else { style.outer_padding_x };
+        // Seven gaps at most, and a letter to spare because the width is measured a frame late.
+        let room = pane_width - pad_x * 2.0 - style.controls_padding * 2.0 - taken - style.controls_gap * 7.0 - style.editor_font_size;
+        room >= 36.0 && f32::from(input.read(cx).line_width()) <= room
+    };
 
     let drop_target = target_id_opt.clone();
     // Each part owns its state and behaviour. The bundle only decides where it goes.
@@ -653,11 +716,16 @@ fn render_composer_box(
             }
             ComposerItem::DraftEditor => {
                 div()
-                    .w_full()
-                    .px(px(style.editor_padding_x))
-                    .pt(px(style.editor_padding_top))
-                    .pb(px(style.editor_padding_bottom))
-                    .min_h(px(style.editor_min_height))
+                    .map(|el| {
+                        if one_row {
+                            return el.flex_1().min_w_0().px(px(4.0));
+                        }
+                        el.w_full()
+                            .px(px(style.editor_padding_x))
+                            .pt(px(style.editor_padding_top))
+                            .pb(px(style.editor_padding_bottom))
+                            .min_h(px(style.editor_min_height))
+                    })
                     .text_size(px(style.editor_font_size))
                     .line_height(px(style.editor_line_height))
                     .child(input.clone())
@@ -665,41 +733,59 @@ fn render_composer_box(
             }
             ComposerItem::AttachmentButton => {
                 let attach_target = target_id_opt.clone();
-                let photo_target = target_id_opt.clone();
-                div()
-                    .flex_none()
-                    .flex()
-                    .gap(px(style.leading_gap))
-                    .child(icon_button(
+                let menu_key = key.to_string();
+                icon_button(
                     SharedString::from(format!("attach-{key}")),
                     "paperclip",
                     labels.attach.to_string(),
                     style.attachment_button_size,
                     false,
                     t,
-                    cx.listener(move |this, _, _, cx| {
-                        this.attach_files_for_target(attach_target.clone(), cx);
+                    cx.listener(move |this, _, window, cx| {
+                        if crate::platform::platform().has_photo_picker() {
+                            window.blur(cx);
+                            this.attach_menu = Some(menu_key.clone());
+                            cx.notify();
+                        } else {
+                            this.attach_files_for_target(attach_target.clone(), cx);
+                        }
                     }),
-                    ))
-                    .when(crate::platform::platform().has_photo_picker(), |el| {
-                        el.child(icon_button(
-                        SharedString::from(format!("photo-{key}")), "image", "照片圖庫",
-                        style.attachment_button_size, false, t,
-                        cx.listener(move |this, _, _, cx| {
-                            this.pick_attachments(photo_target.clone(), true, cx);
-                        }),
-                        ))
-                    })
-                    .into_any_element()
+                )
+                .into_any_element()
             }
             ComposerItem::SendModeToggle => {
-                if !(is_running && can_send) {
+                if !choosing_mode {
                     return None;
                 }
                 let is_steer = app.send_mode_for(key) != "queue";
-                let key_steer = key.to_string();
-                let key_queue = key.to_string();
-                div()
+                let choice = |mode: &'static str, picked: bool, symbol: &str, label: String, hint: String| {
+                    let key = key.to_string();
+                    div()
+                        .id(SharedString::from(format!("mode-{mode}-{key}")))
+                        .tip(hint, t)
+                        .rounded_full()
+                        .cursor_pointer()
+                        .map(|s| {
+                            if picked {
+                                s.bg(t.accent_surface).text_color(t.accent_surface_foreground)
+                            } else {
+                                s.text_color(t.text_muted).hover(|h| h.bg(t.hover_overlay()))
+                            }
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_send_mode_for(&key, mode);
+                            cx.notify();
+                        }))
+                        .map(|s| {
+                            if !phone {
+                                return s.px(px(8.0)).py(px(3.0)).child(label);
+                            }
+                            let color = if picked { t.accent_surface_foreground } else { t.text_muted };
+                            s.w(px(style.voice_button_size)).h(px(28.0)).flex().items_center().justify_center().child(icon(symbol, 16.0, color))
+                        })
+                };
+                let toggle = div()
+                    .flex_none()
                     .p(px(2.0))
                     .rounded_full()
                     .bg(t.canvas)
@@ -707,48 +793,9 @@ fn render_composer_box(
                     .items_center()
                     .gap(px(2.0))
                     .text_size(px(style.send_mode_font_size))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("mode-steer-{key}")))
-                            .tip(labels.steer_hint.to_string(), t)
-                            .px(px(8.0))
-                            .py(px(3.0))
-                            .rounded_full()
-                            .cursor_pointer()
-                            .map(|s| {
-                                if is_steer {
-                                    s.bg(t.accent_surface).text_color(t.accent_surface_foreground)
-                                } else {
-                                    s.text_color(t.text_muted).hover(|h| h.bg(t.hover_overlay()))
-                                }
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.set_send_mode_for(&key_steer, "steer");
-                                cx.notify();
-                            }))
-                            .child(labels.steer.to_string()),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("mode-queue-{key}")))
-                            .px(px(8.0))
-                            .py(px(3.0))
-                            .rounded_full()
-                            .cursor_pointer()
-                            .map(|s| {
-                                if !is_steer {
-                                    s.bg(t.accent_surface).text_color(t.accent_surface_foreground)
-                                } else {
-                                    s.text_color(t.text_muted).hover(|h| h.bg(t.hover_overlay()))
-                                }
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.set_send_mode_for(&key_queue, "queue");
-                                cx.notify();
-                            }))
-                            .child(labels.queue.to_string()),
-                    )
-                .into_any_element()
+                    .child(choice("steer", is_steer, "corner-up-right", labels.steer.to_string(), labels.steer_hint.to_string()))
+                    .child(choice("queue", !is_steer, "list-plus", labels.queue.to_string(), labels.queue.to_string()));
+                fade_in(toggle, SharedString::from(format!("mode-in-{key}")))
             }
             ComposerItem::ModelPicker => {
                 let picker_key = key.to_string();
@@ -762,7 +809,8 @@ fn render_composer_box(
                     .rounded_full()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(px(if phone { 3.0 } else { 6.0 }))
+                    .when(phone, |s| s.flex_none().justify_center().min_w(px(style.voice_button_size)))
                     .cursor_pointer()
                     .hover(|s| s.bg(t.hover_overlay()))
                     .active(|s| s.opacity(0.72))
@@ -785,26 +833,35 @@ fn render_composer_box(
                         cx.notify();
                     }))
                     .child(app.provider_mark(env_id, driver, badge, 15.0))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(style.model_picker_font_size))
-                            .text_color(t.secondary_foreground)
-                            .child(SharedString::from(model_label)),
-                    )
+                    // A phone shows the name in the sheet this opens.
+                    .when(!phone, |s| {
+                        s.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(style.model_picker_font_size))
+                                .text_color(t.secondary_foreground)
+                                .child(SharedString::from(model_label)),
+                        )
+                    })
+                    .when(phone && !(one_row && choosing_mode), |s| s.child(icon("chevron-down", 13.0, t.text_muted)))
                 .into_any_element()
             }
             ComposerItem::CancelRecordingButton => {
-                if !recording {
+                if !recording && !failed {
                     return None;
                 }
-                icon_button(
-                SharedString::from(format!("cancel-recording-{key}")),
-                "x", labels.voice_cancel.to_string(), style.cancel_recording_button_size, false, t,
-                cx.listener(|this, _, _, cx| this.cancel_recording(cx)),
-                )
-                .into_any_element()
+                let size = if phone { style.voice_button_size } else { style.cancel_recording_button_size };
+                let cancel = icon_button(
+                    SharedString::from(format!("cancel-recording-{key}")),
+                    "x",
+                    if failed { labels.voice_clear.to_string() } else { labels.voice_cancel.to_string() },
+                    size,
+                    false,
+                    t,
+                    cx.listener(move |this, _, _, cx| if failed { this.clear_voice_error(cx) } else { this.cancel_recording(cx) }),
+                );
+                fade_in(cancel, SharedString::from(format!("cancel-recording-in-{key}")))
             }
             ComposerItem::StopButton => {
                 if !is_running || recording {
@@ -861,17 +918,97 @@ fn render_composer_box(
                 if !supports(Feature::Recording) {
                     return None;
                 }
+                let size = style.voice_button_size;
+                if failed {
+                    let retry = div()
+                        .id(SharedString::from(format!("voice-retry-{key}")))
+                        .flex_none()
+                        .h(px(size))
+                        .w(px(RETRY_WIDTH))
+                        .rounded_full()
+                        .bg(t.accent_surface)
+                        .text_color(t.accent_surface_foreground)
+                        .text_size(px(12.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(5.0))
+                        .cursor_pointer()
+                        .active(|s| s.opacity(0.72))
+                        .on_click(cx.listener(|this, _, _, cx| this.retry_voice_transcription(cx)))
+                        .child(icon("rotate-cw", 14.0, t.accent_surface_foreground))
+                        .child(labels.voice_retry.to_string());
+                    return Some(fade_in(retry, SharedString::from(format!("voice-retry-in-{key}"))));
+                }
+                if transcribing {
+                    return Some(
+                        div()
+                            .size(px(size))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(loader(SharedString::from(format!("voice-busy-{key}")), 14.0, t.accent))
+                            .into_any_element(),
+                    );
+                }
                 let mic_target = target_id_opt.clone();
-                icon_button(
-                SharedString::from(format!("mic-{key}")),
-                "mic",
-                if voice_active { labels.voice_stop.to_string() } else { labels.voice_start.to_string() },
-                style.voice_button_size,
-                recording,
-                t,
-                cx.listener(move |this, _, _, cx| {
+                let toggle = cx.listener(move |this: &mut TavcodeApp, _: &gpui::ClickEvent, _, cx| {
                     this.handle_mic_click_for_target(mic_target.clone(), cx);
-                }),
+                });
+                if recording {
+                    let seconds = app.voice_started.map_or(0, |at| at.elapsed().as_secs());
+                    let stop = div()
+                        .id(SharedString::from(format!("mic-{key}")))
+                        .flex_none()
+                        .h(px(size))
+                        .min_w(px(size))
+                        .when(!phone, |s| s.px(px(10.0)))
+                        .rounded_full()
+                        .bg(alpha(t.error, 0.14))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(5.0))
+                        .cursor_pointer()
+                        .active(|s| s.opacity(0.72))
+                        .tip(labels.voice_stop.to_string(), t)
+                        .on_click(toggle)
+                        .child(div().size(px(17.0)).flex().items_center().justify_center().child(
+                            div().rounded_full().flex_none().with_animation(
+                                SharedString::from(format!("voice-dot-{key}")),
+                                activity_animation(Duration::from_millis(1300)),
+                                {
+                                    let color = t.error;
+                                    move |el, phase| {
+                                        // A dot with a ring that spreads and fades (`ar-breathe`).
+                                        let wave = 0.5 - 0.5 * (phase * std::f32::consts::TAU).cos();
+                                        el.p(px(5.0 * wave)).bg(alpha(color, 0.4 * (1.0 - wave))).child(
+                                            div().size(px(7.0)).rounded_full().bg(alpha(color, 0.85 + 0.15 * wave)),
+                                        )
+                                    }
+                                },
+                            ),
+                        ))
+                        .when(!phone, |s| {
+                            s.child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.error)
+                                    .child(format!("{}:{:02}", seconds / 60, seconds % 60)),
+                            )
+                        });
+                    return Some(fade_in(stop, SharedString::from(format!("voice-stop-in-{key}"))));
+                }
+                icon_button(
+                    SharedString::from(format!("mic-{key}")),
+                    "mic",
+                    labels.voice_start.to_string(),
+                    size,
+                    false,
+                    t,
+                    toggle,
                 )
                 .into_any_element()
             }
@@ -931,19 +1068,34 @@ fn render_composer_box(
     let parts = |items: &[ComposerItem]| -> Vec<AnyElement> { items.iter().filter_map(|item| part(*item)).collect() };
     let status = parts(&layout.status);
     let content = parts(&layout.content);
-    let leading = parts(&layout.leading);
+    let mut leading = parts(&layout.leading);
     let trailing = parts(&layout.trailing);
 
-    div()
+    let form = div()
         .id(SharedString::from(format!("composer-drop-{key}")))
         .w_full()
-        .min_h(px(style.min_height))
         .rounded(px(t.radius(style.radius)))
         .bg(t.message_surface)
         .on_drop::<ExternalPaths>(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
             this.upload_local_paths_for_target(drop_target.clone(), paths.paths().to_vec(), cx);
         }))
-        .flex()
+        .flex();
+    if one_row {
+        // The attachment button stays in front of the text; everything else follows it.
+        let rest = leading.split_off(leading.len().min(1));
+        return form
+            .items_center()
+            .gap(px(style.controls_gap))
+            .px(px(style.controls_padding))
+            .py(px(5.0))
+            .children(leading)
+            .children(content)
+            .children(rest)
+            .children(trailing)
+            .child(tap_while_gliding());
+    }
+    form
+        .min_h(px(style.min_height))
         .flex_col()
         .justify_between()
         .children(status)
@@ -1346,7 +1498,7 @@ fn render_model_picker_popover(
             .child(content)
             .into_any_element();
     }
-    popup("model-picker-popover", t)
+    let picker = popup("model-picker-popover", t)
         .p_0()
         .gap_0()
         .absolute()
@@ -1364,8 +1516,8 @@ fn render_model_picker_popover(
             close_model_picker(this);
             cx.notify();
         }))
-        .child(content)
-        .into_any_element()
+        .child(content);
+    fade_in(picker, "model-picker-in")
 }
 
 fn close_model_picker(app: &mut TavcodeApp) {
@@ -1424,7 +1576,7 @@ fn render_composer_autocomplete(
     cx: &mut Context<TavcodeApp>,
 ) -> AnyElement {
     let tid_owned = target_thread_id.map(str::to_string);
-    match kind {
+    let menu = match kind {
         AutocompleteKind::Slash(commands) => {
             let selected = app.autocomplete_index.min(commands.len().saturating_sub(1));
             popup("slash-autocomplete", t)
@@ -1465,7 +1617,6 @@ fn render_composer_autocomplete(
                             .child(desc),
                     )
                 }))
-                .into_any_element()
         }
         AutocompleteKind::Mention { start, end, matches } => {
             let selected = app.autocomplete_index.min(matches.len().saturating_sub(1));
@@ -1514,9 +1665,9 @@ fn render_composer_autocomplete(
                             .child(SharedString::from(thr.id)),
                     )
                 }))
-                .into_any_element()
         }
-    }
+    };
+    fade_in(menu, "autocomplete-in")
 }
 
 pub fn render_auto_resume_card(

@@ -3,7 +3,8 @@
 //! turn image galleries, jump-to-latest button, and turns scrubber.
 
 use crate::file_ref::ParsedFileRef;
-use crate::ui::parts::{activity_animation, chevron_icon, disclosure_reveal, driver_mark, full_width_of_content, icon, loader, reply_dot, reply_dot_size, REPLY_DOT, REPLY_DOT_PULSE};
+use crate::ui::slide::Slide;
+use crate::ui::parts::{activity_animation, chevron_icon, disclosure_reveal, drag_area, driver_mark, fade_in, full_width_of_content, icon, loader, reply_dot, reply_dot_size, REPLY_DOT, REPLY_DOT_PULSE};
 use crate::markdown::{Block, Span, SpanKind, parse_markdown, parse_user_text, stabilize_markdown};
 use crate::protocol::{
     ApprovalDecisionInput, DriverKind, FormReply, SecretSubmissionInput, Thread, ThreadEvent,
@@ -621,7 +622,13 @@ pub struct TimelineState {
     pub selection: Rc<RefCell<TextSelectionState>>,
     pub gallery_images: HashMap<String, CachedGalleryImage>,
     pub(crate) html_shots: HashMap<String, super::html_card::HtmlShot>,
+    /// The last event each timeline has shown, and when newer ones came in.
+    last_shown: HashMap<String, String>,
+    arrivals: HashMap<String, Instant>,
     pub scrubbing: Option<String>,
+    /// Where the scrubber is held, in turns, and how far its marks have spread around it.
+    scrub_at: f32,
+    scrub_spread: RefCell<Slide>,
     pub scrubber_hover: Option<(String, usize)>,
     pub scrubber_rails: Rc<RefCell<HashMap<String, ScrubberRail>>>,
     pub bg_task_details_open: HashSet<String>,
@@ -647,7 +654,11 @@ impl Default for TimelineState {
             selection: Rc::new(RefCell::new(TextSelectionState::default())),
             gallery_images: HashMap::new(),
             html_shots: HashMap::new(),
+            last_shown: HashMap::new(),
+            arrivals: HashMap::new(),
             scrubbing: None,
+            scrub_at: 0.0,
+            scrub_spread: RefCell::new(Slide::new(0.0)),
             scrubber_hover: None,
             scrubber_rails: Rc::new(RefCell::new(HashMap::new())),
             bg_task_details_open: HashSet::new(),
@@ -660,7 +671,29 @@ fn turn_at_position(y: f32, height: f32, count: usize) -> f32 {
     (y / height * count as f32 - 0.5).clamp(0.0, count.saturating_sub(1) as f32)
 }
 
+/// How long something new takes to rise into place (`md-msg-in`).
+const ARRIVAL: Duration = Duration::from_millis(280);
+
 impl TimelineState {
+    /// Remembers what came in after the event that was last at the end. The first events of a
+    /// timeline, and any that replace the whole list, are not new.
+    fn note_arrivals(&mut self, scope: &str, events: &[ThreadEvent]) {
+        let Some(last) = events.last() else { return };
+        self.arrivals.retain(|_, at| at.elapsed() < ARRIVAL);
+        let Some(shown) = self.last_shown.insert(scope.to_owned(), last.id.clone()) else { return };
+        if shown == last.id {
+            return;
+        }
+        if let Some(at) = events.iter().rposition(|event| event.id == shown) {
+            let now = Instant::now();
+            self.arrivals.extend(events[at + 1..].iter().map(|event| (event.id.clone(), now)));
+        }
+    }
+
+    fn is_arriving(&self, id: &str) -> bool {
+        self.arrivals.get(id).is_some_and(|at| at.elapsed() < ARRIVAL)
+    }
+
     pub(super) fn clear_replies(&mut self) {
         *self.replies.get_mut() = ReplyCache::default();
     }
@@ -772,6 +805,7 @@ impl TimelineState {
             });
         }
         self.scrubber_hover = Some((thread_id.to_string(), nearest));
+        self.scrub_at = float_idx;
         true
     }
 
@@ -1642,10 +1676,11 @@ fn make_rich_click_cb(cx: &mut Context<TavcodeApp>) -> ClickCallback {
 pub(super) fn render_thread_timeline(
     app: &mut TavcodeApp,
     thread: &Thread,
+    narrow: bool,
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> impl IntoElement {
-    render_timeline_inner(app, thread, false, t, cx)
+    render_timeline_inner(app, thread, false, narrow, t, cx)
 }
 
 pub(crate) fn render_compact_timeline(
@@ -1654,7 +1689,7 @@ pub(crate) fn render_compact_timeline(
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> impl IntoElement {
-    render_timeline_inner(app, thread, true, t, cx)
+    render_timeline_inner(app, thread, true, true, t, cx)
 }
 
 /// Rebuild at most once per rendered frame, even during a burst of stream events.
@@ -1695,6 +1730,7 @@ fn pending_forms(events: &[ThreadEvent]) -> Vec<ThreadEvent> {
 struct VirtualRenderCtx {
     thread: Thread,
     compact: bool,
+    narrow: bool,
     scope: String,
     t: ThemeTokens,
     content: Arc<TimelineContent>,
@@ -1707,10 +1743,33 @@ struct VirtualRenderCtx {
     reduce_motion: bool,
 }
 
-fn wrap_virtual_row(content: AnyElement, compact_mode: bool) -> AnyElement {
+/// Lines of a reply sit closer together on a phone.
+fn reply_line_height(t: &ThemeTokens) -> f32 {
+    14.25 * if t.is_compact() { 1.52 } else { 1.6 }
+}
+
+/// Lets a message or step that has just come in rise into place. Rows that scroll into view stay still.
+fn arrive(app: &TavcodeApp, id: &str, content: AnyElement) -> AnyElement {
+    if !app.timeline_state.is_arriving(id) {
+        return content;
+    }
     div()
         .w_full()
-        .px(px(if compact_mode { 13.0 } else { 27.0 }))
+        .relative()
+        .child(content)
+        .with_animation(
+            SharedString::from(format!("arrive-{id}")),
+            gpui::Animation::new(ARRIVAL).with_easing(gpui::ease_out_quint()),
+            |el, progress| el.opacity(progress).top(px(6.0 * (1.0 - progress))),
+        )
+        .into_any_element()
+}
+
+/// `narrow` keeps the text in line with the composer of a narrow pane.
+fn wrap_virtual_row(content: AnyElement, compact_mode: bool, narrow: bool) -> AnyElement {
+    div()
+        .w_full()
+        .px(px(if compact_mode || narrow { 13.0 } else { 27.0 }))
         .child(
             div()
                 .w_full()
@@ -1830,15 +1889,15 @@ fn render_virtual_row(
         return div().into_any_element();
     };
     let t = &ctx.t;
-    let compact = ctx.compact;
+    let (compact, narrow) = (ctx.compact, ctx.narrow);
 
     ctx.selection
         .borrow_mut()
         .set_virtual_cursor(&ctx.scope, Some(spec.doc_order_start));
 
     let element = match &spec.kind {
-        VirtualRow::TopPadding => div().h(px(16.0)).w_full().flex_none().into_any_element(),
-        VirtualRow::BottomPadding => div().h(px(36.0)).w_full().flex_none().into_any_element(),
+        VirtualRow::TopPadding => div().h(px(if t.is_compact() { 6.0 } else { 16.0 })).w_full().flex_none().into_any_element(),
+        VirtualRow::BottomPadding => div().h(px(if t.is_compact() { 12.0 } else { 36.0 })).w_full().flex_none().into_any_element(),
         VirtualRow::OlderHistory { before } => {
             let tid = ctx.thread.id.clone();
             let loading = app.loading_history.contains_key(&tid);
@@ -1879,7 +1938,7 @@ fn render_virtual_row(
         }
         VirtualRow::TurnGallery { block_idx, key } => {
             if let Some(imgs) = ctx.content.galleries.get(key) {
-                wrap_virtual_row(render_turn_gallery(app, imgs, *block_idx, t, cx), compact)
+                wrap_virtual_row(render_turn_gallery(app, imgs, *block_idx, t, cx), compact, narrow)
             } else {
                 div().into_any_element()
             }
@@ -1902,7 +1961,7 @@ fn render_virtual_row(
                     t,
                     cx,
                 );
-                el.map(|inner| wrap_virtual_row(inner, compact))
+                el.map(|inner| wrap_virtual_row(arrive(app, &event.id, inner), compact, narrow))
                     .unwrap_or_else(|| div().into_any_element())
             } else {
                 div().into_any_element()
@@ -1933,7 +1992,7 @@ fn render_virtual_row(
                 .when(!*is_last_block, |s| s.mb(px(5.0)))
                 .when(*is_last_block, |s| s.mb(px(2.0)))
                 .text_size(px(14.25))
-                .line_height(px(22.8))
+                .line_height(px(reply_line_height(t)))
                 .text_color(t.text)
                 .flex()
                 .flex_col()
@@ -1962,7 +2021,7 @@ fn render_virtual_row(
                     cx,
                 ))
                 .into_any_element();
-            wrap_virtual_row(inner, compact)
+            wrap_virtual_row(inner, compact, narrow)
         }
         VirtualRow::AssistantCodeChunk {
             block_idx,
@@ -1997,7 +2056,7 @@ fn render_virtual_row(
                 t,
                 cx,
             );
-            wrap_virtual_row(inner, compact)
+            wrap_virtual_row(inner, compact, narrow)
         }
         VirtualRow::AssistantTypingTail {
             block_idx: _,
@@ -2017,9 +2076,10 @@ fn render_virtual_row(
             wrap_virtual_row(
                 canvas(|_, _, _| (), paint)
                     .w_full()
-                    .h(px(22.8))
+                    .h(px(reply_line_height(t)))
                     .into_any_element(),
                 compact,
+                narrow,
             )
         }
         VirtualRow::AssistantFooter {
@@ -2077,7 +2137,7 @@ fn render_virtual_row(
                 )
                 .when(!clock.is_empty(), |s| s.child(SharedString::from(clock)))
                 .into_any_element();
-            wrap_virtual_row(footer, compact)
+            wrap_virtual_row(footer, compact, narrow)
         }
         VirtualRow::WorkGroup { block_idx } => {
             if let Some(TimelineBlock::Work {
@@ -2101,26 +2161,27 @@ fn render_virtual_row(
                     t,
                     cx,
                 );
-                wrap_virtual_row(el, compact)
+                wrap_virtual_row(el, compact, narrow)
             } else {
                 div().into_any_element()
             }
         }
         VirtualRow::WaitingDot => wrap_virtual_row(
-            div()
-                .py(px(8.0))
-                .child(reply_dot(
+            fade_in(
+                div().py(px(8.0)).child(reply_dot(
                     SharedString::from(format!("wait-dot-{}", ctx.thread.id)),
                     t.accent,
-                ))
-                .into_any_element(),
+                )),
+                SharedString::from(format!("wait-in-{}", ctx.thread.id)),
+            ),
             compact,
+            narrow,
         ),
         VirtualRow::BackgroundTaskStrip => {
             if let Some(strip) =
                 render_background_task_strip(app, &ctx.thread, &ctx.events, t, cx)
             {
-                wrap_virtual_row(strip, compact)
+                wrap_virtual_row(strip, compact, narrow)
             } else {
                 div().into_any_element()
             }
@@ -2129,7 +2190,7 @@ fn render_virtual_row(
             if !ctx.content.pending_forms.is_empty() {
                 let forms_el =
                     super::forms::render_pending_forms(app, &ctx.thread, &ctx.content.pending_forms, t, cx);
-                wrap_virtual_row(forms_el, compact)
+                wrap_virtual_row(forms_el, compact, narrow)
             } else {
                 div().into_any_element()
             }
@@ -2238,6 +2299,7 @@ fn render_timeline_inner(
     app: &mut TavcodeApp,
     thread: &Thread,
     compact: bool,
+    narrow: bool,
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> impl IntoElement {
@@ -2256,6 +2318,9 @@ fn render_timeline_inner(
         .get(&tid)
         .cloned()
         .unwrap_or_default();
+    if !cx.reduce_motion() {
+        app.timeline_state.note_arrivals(&scope, &events);
+    }
     let is_running = matches!(
         thread.status,
         ThreadStatus::Running | ThreadStatus::WaitingSubagent | ThreadStatus::NeedsApproval
@@ -2878,6 +2943,7 @@ fn render_timeline_inner(
     let render_ctx = Rc::new(VirtualRenderCtx {
         thread: thread.clone(),
         compact,
+        narrow,
         scope: scope.clone(),
         t: t.clone(),
         content,
@@ -2993,16 +3059,34 @@ fn render_turns_scrubber(
     let turn_rows: Vec<usize> = turns.iter().map(|(row_ix, _, _)| *row_ix).collect();
     let scrub_view = cx.entity().downgrade();
     let scrub_id = thread_id.to_owned();
-    let tid_down = thread_id.to_string();
     let tid_leave = thread_id.to_string();
+    let phone = t.is_compact();
+    let (rail_width, edge) = if phone { (48.0, 6.0) } else { (32.0, 4.0) };
+
+    // Marks near the pointer spread out while the rail is held, and settle when it is let go.
+    let held = app.timeline_state.scrubbing.as_deref() == Some(thread_id);
+    let (spread, settling) = {
+        let mut slide = app.timeline_state.scrub_spread.borrow_mut();
+        if cx.reduce_motion() {
+            slide.hold(f32::from(u8::from(held)));
+        }
+        (slide.sample(held, Instant::now()), slide.running())
+    };
+    let sigma: f32 = if turns.len() <= 8 { 1.45 } else if turns.len() <= 20 { 2.0 } else { 2.5 };
+    let weights: Vec<f32> = (0..turns.len())
+        .map(|i| spread * (-(i as f32 - app.timeline_state.scrub_at).powi(2) / (2.0 * sigma * sigma)).exp())
+        .collect();
+    let shares: f32 = weights.iter().map(|w| 1.0 + w * 2.8).sum();
+    let heights: Vec<f32> = weights.iter().map(|w| (rail_height - 8.0) * (1.0 + w * 2.8) / shares).collect();
 
     let pill_top = hovered_idx
-        .map(|i| (4.0 + i as f32 * tick_height + tick_height * 0.5 - 16.0).clamp(0.0, (rail_height - 32.0).max(0.0)))
+        .filter(|i| *i < turns.len())
+        .map(|i| 4.0 + heights[..i].iter().sum::<f32>() + heights[i] * 0.5 - 16.0)
         .unwrap_or(0.0);
 
     div()
         .absolute()
-        .right(px(8.0))
+        .right(px(if phone { 0.0 } else { 8.0 }))
         .top(relative(0.5))
         .mt(px(-rail_height * 0.5))
         .h(px(rail_height))
@@ -3013,12 +3097,15 @@ fn render_turns_scrubber(
         // bottom of the conversation by an extra ten pixels per turn.
         // Floating preview pill aligned vertically with the hovered/scrubbed tick
         .when_some(hovered_idx.and_then(|i| turns.get(i).map(|t| (i, t))), |el, (i, (_, _, text))| {
-            el.child(
-                div()
+            let pill = div()
                     .absolute()
-                    .right(px(40.0))
+                    .right(px(rail_width + 8.0))
                     .top(px(pill_top))
-                    .max_w(px(260.0))
+                    .w(px(260.0))
+                    .flex()
+                    .justify_end()
+                    .child(div()
+                    .max_w_full()
                     .px(px(12.0))
                     .py(px(6.0))
                     .rounded(px(999.0))
@@ -3046,8 +3133,8 @@ fn render_turns_scrubber(
                             } else {
                                 text.clone()
                             })),
-                    ),
-            )
+                    ));
+            el.child(fade_in(pill, SharedString::from(format!("scrub-pill-{thread_id}"))))
         })
         // Continuous draggable tick rail
         .child(
@@ -3055,19 +3142,13 @@ fn render_turns_scrubber(
                 .id(SharedString::from(format!("turn-scrubber-rail-{thread_id}")))
                 .occlude()
                 .relative()
-                .w(px(32.0))
+                .w(px(rail_width))
                 .h(px(rail_height))
                 .py(px(4.0))
                 .flex()
                 .flex_col()
                 .items_end()
                 .cursor_pointer()
-                .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.timeline_state.scrubbing = Some(tid_down.clone());
-                    this.timeline_state.scrub_to_y(&tid_down, ev.position.y);
-                    cx.notify();
-                }))
                 .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
                     if !*hovering && this.timeline_state.scrubbing.as_deref() != Some(&tid_leave) {
                         if this
@@ -3083,7 +3164,10 @@ fn render_turns_scrubber(
                 }))
                 .child(
                     canvas(
-                        move |bounds, _, _| {
+                        move |bounds, window: &mut Window, _| {
+                            if settling {
+                                window.request_animation_frame();
+                            }
                             rails_ref.borrow_mut().insert(
                                 tid_canvas.clone(),
                                 ScrubberRail {
@@ -3092,41 +3176,20 @@ fn render_turns_scrubber(
                                 },
                             );
                         },
-                        move |_, _, window, _| {
-                            // The rail occludes the root hitbox. Track an active drag on
-                            // the window so moving across a tick or off the rail still works.
-                            let view = scrub_view.clone();
-                            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
-                                if phase != DispatchPhase::Capture || !ev.dragging() { return; }
-                                let _ = view.update(cx, |app, cx| {
-                                    if app.timeline_state.scrubbing.as_deref() == Some(&scrub_id)
-                                        && app.timeline_state.scrub_to_y(&scrub_id, ev.position.y) {
-                                        cx.notify();
-                                    }
-                                });
-                            });
-                            window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
-                                if phase != DispatchPhase::Capture || ev.button != MouseButton::Left { return; }
-                                let _ = scrub_view.update(cx, |app, cx| {
-                                    if app.timeline_state.scrubbing.take().is_some() {
-                                        app.timeline_state.scrubber_hover = None;
-                                        cx.notify();
-                                    }
-                                });
-                            });
-                        },
+                        |_, _, _, _| {},
                     )
                     .absolute()
                     .inset_0(),
                 )
                 .children(turns.iter().enumerate().map(|(i, _)| {
                     let is_active = i == show_idx;
+                    let near = weights[i];
                     let tid_hover = thread_id.to_string();
                     div()
                         .id(SharedString::from(format!("turn-tick-{thread_id}-{i}")))
-                        .w(px(32.0))
-                        .h(px(tick_height))
-                        .pr(px(4.0))
+                        .w(px(rail_width))
+                        .h(px(heights[i]))
+                        .pr(px(edge))
                         .flex()
                         .items_center()
                         .justify_end()
@@ -3138,15 +3201,28 @@ fn render_turns_scrubber(
                         }))
                         .child(
                             div()
-                                .h(px(if is_active { 3.0 } else { 2.5 }))
-                                .w(px(if is_active { 16.0 } else { 8.0 }))
-                                .rounded(px(999.0))
-                                .bg(if is_active {
+                                .h(px(2.5 + near * 3.0))
+                                .w(px(if is_active && !held { 16.0_f32.max(8.0 + near * 34.0) } else { 8.0 + near * 34.0 }))
+                                .rounded_full()
+                                .bg(if is_active && !held {
                                     t.accent.into()
                                 } else {
-                                    rgba_alpha(t.text_muted, 0.34)
+                                    Hsla { a: 0.34 + near * 0.66, ..mix_rgba(t.accent, t.text_muted, near) }
                                 }),
                         )
+                }))
+                .child(drag_area(SharedString::from(format!("scrub-{thread_id}")), move |step, _, cx| {
+                    let _ = scrub_view.update(cx, |app, cx| {
+                        let state = &mut app.timeline_state;
+                        if matches!(step.phase, gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled) {
+                            state.scrubbing = None;
+                            state.scrubber_hover = None;
+                        } else {
+                            state.scrubbing = Some(scrub_id.clone());
+                            state.scrub_to_y(&scrub_id, step.position.y);
+                        }
+                        cx.notify();
+                    });
                 })),
         )
 }
@@ -3220,11 +3296,12 @@ fn render_work_block(
         .copied()
         .unwrap_or(active);
     let toggle_id = id.to_string();
+    let phone = t.is_compact();
 
     div()
         .w_full()
-        .mt(px(8.0))
-        .mb(px(6.0))
+        .mt(px(if phone { 4.0 } else { 8.0 }))
+        .mb(px(if phone { 4.0 } else { 6.0 }))
         .flex()
         .flex_col()
         .child(
@@ -3232,8 +3309,9 @@ fn render_work_block(
                 .id(SharedString::from(format!("work-toggle-{id}")))
                 .w_full()
                 .pt(px(4.0))
-                .pb(px(5.0))
+                .pb(px(if phone { 4.0 } else { 5.0 }))
                 .px(px(2.0))
+                .when(phone, |s| s.min_h(px(38.0)))
                 .border_b_1()
                 .border_color(rgba_alpha(t.border, 0.72))
                 .flex()
@@ -3241,7 +3319,7 @@ fn render_work_block(
                 .gap(px(7.0))
                 .text_size(px(13.0))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(t.text)
+                .text_color(if phone { t.text_muted } else { t.text })
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let cur = this
@@ -3263,14 +3341,14 @@ fn render_work_block(
                     ))
                 })
                 .child(if active { "處理中" } else { "已處理" })
-                .child(chevron_icon(expanded, 14.0, rgba_alpha(t.text, 0.7))),
+                .child(chevron_icon(SharedString::from(format!("work-chevron-{id}")), expanded, 14.0, rgba_alpha(t.text, 0.7))),
         )
         .when(expanded, |el| {
             let body = div()
-                .pt(px(4.0))
+                .pt(px(if phone { 2.0 } else { 4.0 }))
                 .flex()
                 .flex_col()
-                .gap(px(2.0))
+                .gap(px(if phone { 0.0 } else { 2.0 }))
                 .children(render_items(cx));
             el.child(disclosure_reveal(
                 SharedString::from(format!("work-body-{id}")),
@@ -3313,14 +3391,14 @@ fn render_work_batch(
     let row_color = mix_rgba(t.text, t.text_muted, 0.80);
     let toggle_id = batch_id.clone();
 
-    div()
+    let batch = div()
         .flex()
         .flex_col()
         .child(
             div()
                 .id(SharedString::from(format!("work-batch-{batch_id}")))
                 .w_full()
-                .min_h(px(28.0))
+                .min_h(px(if t.is_compact() { 34.0 } else { 28.0 }))
                 .px(px(6.0))
                 .py(px(2.0))
                 .rounded(px(t.radius(9.0)))
@@ -3352,7 +3430,7 @@ fn render_work_batch(
                         .truncate()
                         .child(SharedString::from(summary)),
                 )
-                .child(chevron_icon(open, 13.0, rgba_alpha(t.text_muted, 0.7))),
+                .child(chevron_icon(SharedString::from(format!("batch-chevron-{batch_id}")), open, 13.0, rgba_alpha(t.text_muted, 0.7))),
         )
         .when(open, |el| {
             let steps = div()
@@ -3369,6 +3447,8 @@ fn render_work_batch(
                         t,
                         cx,
                     )
+                    // The first step comes in with its group.
+                    .map(|step| if si == 0 { step } else { arrive(app, &ev.id, step) })
                 }));
             el.child(disclosure_reveal(
                 SharedString::from(format!("work-batch-body-{batch_id}")),
@@ -3376,7 +3456,8 @@ fn render_work_batch(
                 t,
             ))
         })
-        .into_any_element()
+        .into_any_element();
+    arrive(app, &batch_id, batch)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3394,7 +3475,7 @@ fn render_work_step(
     if ev.kind == "form_request" {
         return Some(
             div()
-                .min_h(px(26.0))
+                .min_h(px(if t.is_compact() { 32.0 } else { 26.0 }))
                 .px(px(8.0))
                 .py(px(2.0))
                 .flex()
@@ -3488,7 +3569,7 @@ fn render_work_step(
                 .child(
                     div()
                         .id(SharedString::from(format!("work-think-{}", ev.id)))
-                        .min_h(px(26.0))
+                        .min_h(px(if t.is_compact() { 32.0 } else { 26.0 }))
                         .px(px(8.0))
                         .py(px(2.0))
                         .rounded(px(t.radius(9.0)))
@@ -3520,7 +3601,7 @@ fn render_work_step(
                                 .truncate()
                                 .child(SharedString::from(first_line)),
                         )
-                        .child(chevron_icon(open, 13.0, t.text_muted)),
+                        .child(chevron_icon(SharedString::from(format!("step-chevron-{}", ev.id)), open, 13.0, t.text_muted)),
                 )
                 .when(open, |el| {
                     let md_blocks = parse_markdown(&full);
@@ -3575,7 +3656,7 @@ fn render_work_step(
                     let eid = Some(ev_id.clone());
                     div()
                         .id(SharedString::from(format!("work-edit-{ev_id}-{pi}")))
-                        .min_h(px(26.0))
+                        .min_h(px(if t.is_compact() { 32.0 } else { 26.0 }))
                         .px(px(8.0))
                         .py(px(2.0))
                         .rounded(px(t.radius(9.0)))
@@ -3626,7 +3707,7 @@ fn render_work_step(
             .child(
                 div()
                     .id(SharedString::from(format!("work-tool-{}", ev.id)))
-                    .min_h(px(26.0))
+                    .min_h(px(if t.is_compact() { 32.0 } else { 26.0 }))
                     .px(px(8.0))
                     .py(px(2.0))
                     .rounded(px(t.radius(9.0)))
@@ -3668,7 +3749,7 @@ fn render_work_step(
                                 .text_color(t.error),
                         )
                     })
-                    .when(has_details, |s| s.child(chevron_icon(open, 13.0, t.text_muted))),
+                    .when(has_details, |s| s.child(chevron_icon(SharedString::from(format!("step-chevron-{}", ev.id)), open, 13.0, t.text_muted))),
             )
             .when(has_details && open, |el| {
                 let body_text = tool_body(&meta, ev);
@@ -4190,24 +4271,29 @@ fn render_user_bubble(
         Some(Block::Tight(s)) | Some(Block::Paragraph(s)) => s,
         _ => Vec::new(),
     };
+    let (above, below, pad_x, pad_y, radius, leading) = if t.is_compact() {
+        (12.0, 4.0, 13.0, 9.0, 20.0, 1.52)
+    } else {
+        (16.0, 10.0, 18.0, 12.0, 24.0, 1.65)
+    };
 
     div()
         .w_full()
         .flex()
         .justify_end()
-        .mt(px(16.0))
-        .mb(px(10.0))
+        .mt(px(above))
+        .mb(px(below))
         .child(
             div()
                 .max_w(relative(0.87))
                 .min_w_0()
-                .px(px(18.0))
-                .py(px(12.0))
-                .rounded(px(t.radius(24.0)))
+                .px(px(pad_x))
+                .py(px(pad_y))
+                .rounded(px(t.radius(radius)))
                 .bg(t.message_surface)
                 .text_color(t.message_foreground)
                 .text_size(px(14.0))
-                .line_height(px(23.1)) // 1.65 * 14
+                .line_height(px(14.0 * leading))
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
@@ -4439,7 +4525,7 @@ fn render_assistant_message(
             div()
                 .w_full()
                 .text_size(px(14.25))
-                .line_height(px(22.8)) // 1.6 * 14.25
+                .line_height(px(reply_line_height(t)))
                 .text_color(t.text)
                 .flex()
                 .flex_col()
@@ -4463,7 +4549,7 @@ fn render_assistant_message(
                         let left = bounds.left() + px(REPLY_DOT * 0.5);
                         dot.paint(point(left, bounds.top()), bounds.size.height, window);
                     };
-                    el.child(canvas(|_, _, _| (), paint).w_full().h(px(22.8)))
+                    el.child(canvas(|_, _, _| (), paint).w_full().h(px(reply_line_height(t))))
                 }),
         )
         .when(is_final, |el| {
@@ -5119,7 +5205,7 @@ fn render_turn_alert(
                         ),
                 )
                 .child(div().flex_1().child(title))
-                .child(chevron_icon(open, 16.0, t.text_muted)),
+                .child(chevron_icon(SharedString::from(format!("alert-chevron-{event_id}")), open, 16.0, t.text_muted)),
         )
         .when(open && !detail.is_empty(), |el| {
             let body = div()

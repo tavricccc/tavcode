@@ -1069,7 +1069,7 @@ pub fn render_select(
             let selected_owned = selected.to_string();
             let t_menu = t.clone();
             el.child(
-                deferred(
+                deferred(crate::ui::parts::fade_in(
                     div()
                         .id(SharedString::from(format!("sel-menu-{select_id}")))
                         .occlude()
@@ -1130,7 +1130,8 @@ pub fn render_select(
                                     )
                                 })
                         })),
-                )
+                    SharedString::from(format!("sel-menu-in-{select_id}")),
+                ))
                 .with_priority(60),
             )
         })

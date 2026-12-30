@@ -367,7 +367,8 @@ impl TavcodeApp {
                     .child(tap_while_gliding()),
             )
             .when(open, |el| {
-                el.child(chip_line("usage-filters", t).children(usage::render_usage_filters(self, modals::settings::SelectLook::Chip, t, cx)))
+                let chips = chip_line("usage-filters", t).children(usage::render_usage_filters(self, modals::settings::SelectLook::Chip, t, cx));
+                el.child(crate::ui::parts::fade_in(chips, "usage-filters-in"))
             })
             .child(
                 page_body("phone-usage-body")

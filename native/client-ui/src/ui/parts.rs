@@ -8,14 +8,15 @@ use crate::protocol::{DriverKind, Thread, ThreadStatus};
 use crate::theme::ThemeTokens;
 use crate::ui::TavcodeApp;
 use crate::ui::loader_shapes::SHAPES;
+use crate::ui::slide::Slide;
 use crate::ui::phone::sheet::{Sheet, SheetHandle, sheet_rows};
 use gpui::{
     Animation, AnimationExt, AnyElement, App, ClickEvent, Context, Div, ElementId, Font, FontFallbacks,
     FontWeight, Hsla, MouseButton, PathBuilder, Rgba, SharedString, Stateful, Svg, Transformation,
     Window, WindowControlArea, canvas, deferred, div, img, percentage, point, prelude::*, px, rgb, svg,
 };
-use std::cell::Cell;
-use std::time::Duration;
+use std::cell::{Cell, RefCell};
+use std::time::{Duration, Instant};
 use tavcode_ui_bundle::Entrance;
 
 /// Height of every top bar; the first 40px of the window double as its title bar.
@@ -405,11 +406,100 @@ pub fn reply_dot(id: impl Into<ElementId>, color: impl Into<Hsla>) -> AnyElement
         .into_any_element()
 }
 
-/// Rotating chevron icon (0° collapsed → 90° expanded) for collapsible headers.
-pub fn chevron_icon(open: bool, size: f32, color: impl Into<Hsla>) -> Svg {
-    icon("chevron-right", size, color).with_transformation(Transformation::rotate(percentage(
-        if open { 0.25 } else { 0.0 },
-    )))
+/// Chevron of something that opens. It turns from right to down when `open` changes.
+#[derive(IntoElement)]
+pub struct Chevron {
+    id: ElementId,
+    open: bool,
+    size: f32,
+    color: Hsla,
+}
+
+pub fn chevron_icon(id: impl Into<ElementId>, open: bool, size: f32, color: impl Into<Hsla>) -> Chevron {
+    Chevron { id: id.into(), open, size, color: color.into() }
+}
+
+impl RenderOnce for Chevron {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let open = self.open;
+        let still = cx.reduce_motion();
+        let slide = window.use_keyed_state(self.id, cx, |_, _| Slide::new(f32::from(u8::from(open))));
+        let (turned, moving) = slide.update(cx, |slide, _| {
+            if still {
+                slide.hold(f32::from(u8::from(open)));
+            }
+            (slide.sample(open, Instant::now()), slide.running())
+        });
+        if moving {
+            window.request_animation_frame();
+        }
+        icon("chevron-right", self.size, self.color)
+            .with_transformation(Transformation::rotate(percentage(0.25 * turned)))
+    }
+}
+
+/// Fades in something that has just appeared.
+pub fn fade_in<E: IntoElement + Styled + 'static>(el: E, id: impl Into<ElementId>) -> AnyElement {
+    el.with_animation(id, Animation::new(Duration::from_millis(200)), |el, progress| el.opacity(progress)).into_any_element()
+}
+
+/// A finger or the mouse button that went down on a [`drag_area`].
+pub struct DragStep {
+    pub phase: gpui::TouchPhase,
+    pub position: gpui::Point<gpui::Pixels>,
+}
+
+thread_local! {
+    /// The [`drag_area`] being dragged. It keeps the drag when the pointer leaves it.
+    static DRAGGED: RefCell<Option<SharedString>> = const { RefCell::new(None) };
+}
+
+/// Covers its parent and follows a finger or the mouse from where it went down until it is let go.
+pub fn drag_area(id: SharedString, on_drag: impl Fn(DragStep, &mut Window, &mut App) + 'static) -> impl IntoElement {
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+        move |_, hitbox, window, _| {
+            use gpui::TouchPhase;
+            let step = std::rc::Rc::new(move |phase, position, pass: gpui::DispatchPhase, window: &mut Window, cx: &mut App| {
+                if phase == TouchPhase::Started {
+                    if !pass.bubble() || !hitbox.is_hovered(window) {
+                        return;
+                    }
+                    DRAGGED.set(Some(id.clone()));
+                } else if !pass.capture() || DRAGGED.with_borrow(|dragged| dragged.as_ref() != Some(&id)) {
+                    return;
+                }
+                if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+                    DRAGGED.set(None);
+                }
+                on_drag(DragStep { phase, position }, window, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+            });
+            let touch = step.clone();
+            window.on_mouse_event(move |event: &gpui::TouchDragEvent, pass, window, cx| {
+                touch(event.phase, event.position, pass, window, cx);
+            });
+            let down = step.clone();
+            window.on_mouse_event(move |event: &gpui::MouseDownEvent, pass, window, cx| {
+                if event.button == MouseButton::Left {
+                    down(TouchPhase::Started, event.position, pass, window, cx);
+                }
+            });
+            let moved = step.clone();
+            window.on_mouse_event(move |event: &gpui::MouseMoveEvent, pass, window, cx| {
+                let phase = if event.dragging() { TouchPhase::Moved } else { TouchPhase::Cancelled };
+                moved(phase, event.position, pass, window, cx);
+            });
+            window.on_mouse_event(move |event: &gpui::MouseUpEvent, pass, window, cx| {
+                if event.button == MouseButton::Left {
+                    step(TouchPhase::Ended, event.position, pass, window, cx);
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// Covers its parent and reports a finger held still on it. Taps and scrolling pass through.
@@ -548,10 +638,11 @@ pub fn dropdown(
             .child(sheet_rows(rows))
             .into_any_element();
     }
-    deferred(place(popup(id, t)).on_mouse_down_out(cx.listener(move |this, _, _, cx| {
+    let menu = place(popup(id, t)).on_mouse_down_out(cx.listener(move |this, _, _, cx| {
         close(this);
         cx.notify();
-    })).children(rows))
+    })).children(rows);
+    deferred(enter(menu, SharedString::from(format!("{id}-in")), &t.motion().context_card))
     .with_priority(3)
     .into_any_element()
 }

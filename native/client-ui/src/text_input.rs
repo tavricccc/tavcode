@@ -165,6 +165,8 @@ pub struct TextInput {
     layout: Option<Layout>,
     /// Clickable areas of the attachments as last painted. True removes the attachment.
     images: Vec<(Bounds<Pixels>, u64, bool)>,
+    /// Room the text needs to stay on one line. Infinite when it has line breaks.
+    line_width: Pixels,
     scroll: Pixels,
     follow_cursor: bool,
     goal_x: Option<Pixels>,
@@ -371,6 +373,7 @@ impl TextInput {
             last_composition_end: None,
             layout: None,
             images: Vec::new(),
+            line_width: px(0.0),
             scroll: px(0.0),
             follow_cursor: true,
             goal_x: None,
@@ -392,6 +395,11 @@ impl TextInput {
         self.placeholder_color = placeholder;
         self.cursor_color = accent;
         self.selection_color = selection;
+    }
+
+    /// Measured when last drawn, so it can be one frame behind the text.
+    pub fn line_width(&self) -> Pixels {
+        self.line_width
     }
 
     pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>) {
@@ -1135,6 +1143,18 @@ impl Element for InputTextElement {
         cx: &mut App,
     ) -> PrepaintState {
         let line_height = window.line_height();
+        let input = self.input.read(cx);
+        if input.multiline {
+            let line_width = match Self::shape(input, None, window).0.as_slice() {
+                [(_, line)] => line.width(),
+                _ => Pixels::MAX,
+            };
+            if line_width != input.line_width {
+                self.input.update(cx, |input, _| input.line_width = line_width);
+                let input = self.input.clone();
+                window.on_next_frame(move |_, cx| input.update(cx, |_, cx| cx.notify()));
+            }
+        }
         self.input.update(cx, |input, _| {
             let (lines, map) = Self::shape(input, Some(bounds.size.width), window);
             let layout = Layout { map, lines: Rc::new(lines), bounds, line_height };

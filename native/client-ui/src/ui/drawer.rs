@@ -1239,6 +1239,7 @@ fn render_diff_surface(
                                                 .items_center()
                                                 .gap(px(6.0))
                                                 .child(crate::ui::parts::chevron_icon(
+                                                    SharedString::from(format!("diff-chevron-{i}")),
                                                     is_open,
                                                     14.0,
                                                     rgba_alpha(t.text, 0.55),
