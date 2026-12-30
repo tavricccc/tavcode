@@ -2,6 +2,19 @@ use super::{TavcodeApp, ThemeTokens, WsConnectionState};
 use std::time::{Duration, Instant};
 use tavcode_ui_bundle::UiSource;
 
+/// How often a client that stays connected looks for a newer interface.
+const CHECK_EVERY: Duration = Duration::from_secs(900);
+/// A new connection often means the computer was just updated, so it is asked much sooner.
+/// Still not at once every time: a weak signal can reconnect again and again.
+const CHECK_AFTER_RECONNECT: Duration = Duration::from_secs(20);
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum UiCheckReason {
+    Timer,
+    Connected,
+    Manual,
+}
+
 #[derive(Default)]
 pub(super) struct UiCheck {
     pub busy: bool,
@@ -21,17 +34,22 @@ impl TavcodeApp {
         ThemeTokens::from_bundle(self.dynamic_ui.snapshot(), self.size_class, id, dark)
     }
 
-    pub(super) fn check_ui_update(&mut self, manual: bool) {
+    pub(super) fn check_ui_update(&mut self, reason: UiCheckReason) {
         if self.ui_check.busy || self.dynamic_ui.source() == UiSource::Dev {
             return;
         }
         if self.ws_state != WsConnectionState::Connected {
-            if manual {
+            if reason == UiCheckReason::Manual {
                 self.ui_check.message = "請先連線至電腦".into();
             }
             return;
         }
-        if !manual && self.ui_check.last.is_some_and(|t| t.elapsed() < Duration::from_secs(900)) {
+        let wait = match reason {
+            UiCheckReason::Timer => CHECK_EVERY,
+            UiCheckReason::Connected => CHECK_AFTER_RECONNECT,
+            UiCheckReason::Manual => Duration::ZERO,
+        };
+        if self.ui_check.last.is_some_and(|t| t.elapsed() < wait) {
             return;
         }
         self.ui_check.last = Some(Instant::now());

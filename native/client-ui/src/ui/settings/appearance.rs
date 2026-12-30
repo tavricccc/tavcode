@@ -28,7 +28,7 @@ pub fn interface_update(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<Tavc
         group = group.child(div().flex().flex_wrap().gap(px(8.0))
             .child(render_md_btn("ui-check", "檢查介面更新", None, BtnVariant::Tonal, false, check.busy, t,
                 cx.listener(|this, _, _, cx| {
-                    this.check_ui_update(true);
+                    this.check_ui_update(crate::ui::ui_updates::UiCheckReason::Manual);
                     cx.notify();
                 })))
             .when(state.source == UiSource::Installed, |el| {
