@@ -5,15 +5,16 @@ use gpui::{
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tavcode_desktop::api::ApiClient;
-use tavcode_desktop::daemon::{DaemonConfig, ensure_daemon_started, write_pid_file};
-use tavcode_desktop::icons::TavcodeAssets;
+use tavcode_client_core::{api::ApiClient, connection::DaemonConfig};
+use tavcode_client_ui::icons::TavcodeAssets;
+use tavcode_client_ui::platform::{self, Platform as _};
+use tavcode_client_ui::text_input::register_input_keybindings;
+use tavcode_client_ui::ui::{TavcodeApp, UiSignal, register_app_keybindings};
+use tavcode_desktop::platform::DesktopPlatform;
 use tavcode_desktop::system::{
     SingleInstanceGuard, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH, desktop_data_dir,
     load_window_state, set_app_user_model_id,
 };
-use tavcode_desktop::text_input::register_input_keybindings;
-use tavcode_desktop::ui::{TavcodeApp, UiSignal, register_app_keybindings};
 
 fn main() {
     let boot_started_at = Instant::now();
@@ -27,6 +28,7 @@ fn main() {
     };
 
     set_app_user_model_id();
+    platform::install(DesktopPlatform);
 
     // Lean Tokio runtime (2 workers avoids spawning 16-32 OS threads at startup)
     let rt = Arc::new(
@@ -42,14 +44,7 @@ fn main() {
 
     // If launched with --background, ensure native daemon is running
     if start_in_background {
-        let res = rt.block_on(ensure_daemon_started(
-            &shared_api,
-            &daemon_cfg,
-            Duration::from_secs(12),
-        ));
-        if let Some(pid) = res.pid {
-            write_pid_file(&desktop_data_dir(), pid);
-        }
+        rt.block_on(DesktopPlatform.ensure_daemon(shared_api.clone(), daemon_cfg.clone()));
     }
 
     // Prefetch bootstrap in parallel with GPUI / D3D11 window initialization!
@@ -58,10 +53,7 @@ fn main() {
         let api_bg = shared_api.clone();
         let cfg_bg = daemon_cfg.clone();
         rt.spawn(async move {
-            let res = ensure_daemon_started(&api_bg, &cfg_bg, Duration::from_secs(12)).await;
-            if let Some(pid) = res.pid {
-                write_pid_file(&desktop_data_dir(), pid);
-            }
+            let res = DesktopPlatform.ensure_daemon(api_bg.clone(), cfg_bg).await;
             let out = if res.started || res.already_running {
                 api_bg.bootstrap(None).await.map_err(|e| e.to_string())
             } else {
@@ -91,7 +83,7 @@ fn main() {
         .with_quit_mode(quit_mode)
         .run(move |cx: &mut App| {
             cx.text_system()
-                .add_fonts(tavcode_desktop::theme::embedded_fonts())
+                .add_fonts(tavcode_client_ui::theme::embedded_fonts())
                 .expect("Failed to load the bundled fonts");
             register_input_keybindings(cx);
             register_app_keybindings(cx);

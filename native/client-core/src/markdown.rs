@@ -138,7 +138,7 @@ pub fn parse_user_text(source: &str) -> Vec<Block> {
 }
 
 /// The next `[label](file:///...)` in the text.
-pub(crate) fn next_file_link(text: &str) -> Option<(&str, ParsedFileRef, &str)> {
+pub fn next_file_link(text: &str) -> Option<(&str, ParsedFileRef, &str)> {
     let mut from = 0;
     while let Some(found) = text[from..].find("](") {
         let middle = from + found;
@@ -388,7 +388,7 @@ fn file_span(style: &Span, file: ParsedFileRef) -> Span {
 }
 
 /// The name a file or folder is shown by, with its line numbers.
-pub(crate) fn file_label(file: &ParsedFileRef) -> String {
+pub fn file_label(file: &ParsedFileRef) -> String {
     format!("{}{}", file.name, file.line_badge())
 }
 
@@ -571,7 +571,7 @@ fn find_urls(text: &str) -> Vec<Range<usize>> {
 }
 
 /// `thr_` plus 4 to 16 letters or digits, on word boundaries.
-pub(crate) fn find_thread_ids(text: &str) -> Vec<Range<usize>> {
+pub fn find_thread_ids(text: &str) -> Vec<Range<usize>> {
     let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let lower = text.to_ascii_lowercase();
     lower

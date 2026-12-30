@@ -1,23 +1,18 @@
-pub mod api;
-pub mod audio;
-pub mod video;
+//! What only the Windows desktop app needs around the shared interface.
+
+#[cfg(windows)]
+mod audio;
 pub mod daemon;
-pub mod document;
-pub mod file_ref;
-pub mod format;
-pub mod icons;
-pub mod markdown;
-pub mod notify;
-#[path = "../../project_paths.rs"]
-mod project_paths;
-pub mod protocol;
+#[cfg(windows)]
+mod notify;
+#[cfg(windows)]
+mod pdf;
+pub mod platform;
 pub mod system;
-pub mod text_input;
-pub mod theme;
-pub mod timeline;
-pub mod ui;
 pub mod update;
-pub mod voice;
-pub mod ws;
+#[cfg(windows)]
+mod video;
+#[cfg(windows)]
+mod voice;
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");

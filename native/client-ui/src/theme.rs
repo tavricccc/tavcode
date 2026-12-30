@@ -2,7 +2,7 @@
 //! and `apps/web/src/lib/color.ts`, with T3 Theme JSON v1 compatibility.
 
 use crate::protocol::ThemeJsonV1;
-use gpui::{Font, FontFallbacks, Hsla, Rgba, rgb};
+use gpui::{Font, FontFallbacks, Hsla, Rgba, rgb, rgba};
 use std::borrow::Cow;
 
 pub const FONT_SANS: &str = "SweiInter";
@@ -336,4 +336,19 @@ pub fn with_hue_u32(hex: u32, hue_deg: f64) -> u32 {
     let g8 = (to_gamma(out[1].clamp(0.0, 1.0)) * 255.0).round() as u32;
     let b8 = (to_gamma(out[2].clamp(0.0, 1.0)) * 255.0).round() as u32;
     (r8 << 16) | (g8 << 8) | b8
+}
+
+/// Badge background and text colour of a project (`monogramTone` in the web app).
+pub fn monogram_tone(monogram: &str) -> (Rgba, Rgba) {
+    const TONES: [(u32, u32); 6] = [
+        (0x6366F1, 0x4F46E5),
+        (0x10B981, 0x059669),
+        (0x0EA5E9, 0x0284C7),
+        (0xD97706, 0xB45309),
+        (0xEC4899, 0xBE185D),
+        (0x64748B, 0x475569),
+    ];
+    let hash = monogram.encode_utf16().fold(0u32, |h, c| h.wrapping_mul(31).wrapping_add(c as u32));
+    let (bg, fg) = TONES[hash as usize % TONES.len()];
+    (rgba(bg << 8 | 0x24), rgb(fg))
 }

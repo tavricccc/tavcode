@@ -15,9 +15,10 @@
 use crate::theme::{ThemeTokens, font_mono};
 use crate::ui::drawer::{DrawerTabKind, PreviewTarget};
 use crate::ui::messages::{render_markdown_document, rgba_alpha};
-use crate::ui::parts::{CAPTION_SPACE, TooltipExt, alpha, icon, icon_button};
-use crate::audio::{self, AudioPlayer};
-use crate::video::VideoPlayer;
+use crate::ui::parts::{TooltipExt, alpha, caption_space, icon, icon_button};
+use crate::media;
+use crate::platform::MediaPlayer;
+use crate::video::Video;
 use crate::document::{MAX_COLUMNS, MAX_ROWS, Section, SectionContent};
 use crate::ui::html_card::{file_key, is_html_name, picture};
 use crate::ui::{QuickLookBody, TavcodeApp};
@@ -251,7 +252,7 @@ pub fn render_quick_look_lightbox(
                 .flex_none()
                 .h(px(52.0))
                 .pl(px(18.0))
-                .pr(px(18.0 + CAPTION_SPACE))
+                .pr(px(18.0 + caption_space()))
                 .flex()
                 .items_center()
                 .gap(px(8.0))
@@ -1239,7 +1240,7 @@ pub(crate) fn render_quick_look_in_drawer(
                                         let (icon_name, icon_color) = if is_dir {
                                             ("folder", t.accent)
                                         } else {
-                                            (crate::icons::file_icon(&entry.name), t.text_muted)
+                                            (crate::file_icons::file_icon(&entry.name), t.text_muted)
                                         };
                                         div()
                                             .id(SharedString::from(format!("ql-dir-{i}")))
@@ -1516,7 +1517,7 @@ fn render_table(rows: &[Vec<String>], t: &ThemeTokens) -> AnyElement {
 }
 
 fn render_video(
-    player: Arc<VideoPlayer>,
+    player: Arc<Video>,
     t: &ThemeTokens,
     window: &mut Window,
     cx: &mut Context<TavcodeApp>,
@@ -1538,21 +1539,21 @@ fn render_video(
                 .w_full()
                 .cursor_pointer()
                 .on_click(cx.listener(move |_, _, _, cx| {
-                    toggle.sound.toggle();
+                    toggle.player().toggle();
                     cx.notify();
                 }))
                 .children(player.picture(window).map(|picture| {
                     img(gpui::ImageSource::Render(picture)).absolute().inset_0().size_full().object_fit(ObjectFit::Contain)
                 })),
         )
-        .child(player_controls(player, |p| &p.sound, t, cx))
+        .child(player_controls(player, |p| p.player(), t, cx))
         .into_any_element()
 }
 
 /// Play or pause, the time, and a track to jump along.
-fn player_controls<P: 'static>(
+fn player_controls<P: ?Sized + 'static>(
     owner: Arc<P>,
-    of: fn(&P) -> &AudioPlayer,
+    of: fn(&P) -> &dyn MediaPlayer,
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> AnyElement {
@@ -1566,7 +1567,7 @@ fn player_controls<P: 'static>(
             .flex_none()
             .text_size(px(12.0))
             .text_color(t.text_muted)
-            .child(SharedString::from(audio::clock(seconds)))
+            .child(SharedString::from(media::clock(seconds)))
     };
     div()
         .w_full()

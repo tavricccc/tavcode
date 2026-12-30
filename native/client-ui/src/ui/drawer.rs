@@ -14,7 +14,7 @@ use crate::timeline::{
     background_tasks, clean_single_line, format_elapsed_ms, format_relative_time_compact,
 };
 use crate::ui::messages::{render_compact_timeline, rgba_alpha};
-use crate::ui::parts::{CAPTION_SPACE, TooltipExt, icon, icon_button, title_bar};
+use crate::ui::parts::{TooltipExt, caption_space, icon, icon_button, title_bar};
 use crate::ui::quick_look::render_quick_look_in_drawer;
 use crate::ui::{QuickLookState, SurfaceTab, TavcodeApp};
 use gpui::{
@@ -474,11 +474,11 @@ pub fn render_surface_drawer(
         .flex()
         .flex_col()
         .overflow_hidden()
-        // 40px top header bar (.surface > .bar): doubles as window drag titlebar and reserves CAPTION_SPACE on Windows
+        // 40px top header bar (.surface > .bar): doubles as window drag titlebar and leaves room for the window buttons
         .child(
             title_bar()
                 .pl(px(8.0))
-                .pr(px(12.0 + CAPTION_SPACE))
+                .pr(px(12.0 + caption_space()))
                 .gap(px(3.0))
                 // Scrollable tabs strip
                 .child(
@@ -503,7 +503,7 @@ pub fn render_surface_drawer(
                                 DrawerTabKind::Diff => "file-diff",
                                 DrawerTabKind::Tasks => "activity",
                                 DrawerTabKind::Subagents | DrawerTabKind::Subagent { .. } => "bot",
-                                DrawerTabKind::Preview { .. } => crate::icons::file_icon(&tab.title),
+                                DrawerTabKind::Preview { .. } => crate::file_icons::file_icon(&tab.title),
                             };
                             div()
                                 .id(SharedString::from(format!("dtab-wrap-{ti}")))
@@ -890,7 +890,7 @@ fn collect_file_tree_rows(
                 "folder"
             }
         } else {
-            crate::icons::file_icon(&entry.name)
+            crate::file_icons::file_icon(&entry.name)
         };
         let icon_color = if is_dir {
             rgba_alpha(t.text, 0.70)

@@ -1,6 +1,6 @@
 //! General settings section — exact parity with `GeneralSection` in `SettingsPreferences.tsx`.
 
-use crate::system::set_auto_start;
+use crate::platform::{Feature, platform, supports};
 use crate::theme::ThemeTokens;
 use crate::ui::TavcodeApp;
 use crate::ui::UiSignal;
@@ -71,6 +71,8 @@ pub fn render_general_section(
         "檢查 GitHub 上的原生桌面版本".to_string()
     });
 
+    let auto_start = supports(Feature::AutoStart);
+    let tray = supports(Feature::Tray);
     let auto_pull = app.modal_state.auto_pull;
     let file_preview = app.modal_state.file_preview;
     let cleaning = app.modal_state.maintenance_cleaning;
@@ -471,122 +473,131 @@ pub fn render_general_section(
             t,
         )]))
         // === 通知 ===
-        .child(render_section_h3("通知", false, t))
-        .child(render_setting_group(vec![
-            render_setting_row(
-                "系統通知",
-                None,
-                render_switch(
-                    "gen-notifications",
-                    s.notifications_enabled,
-                    false,
-                    t,
-                    cx.listener(|this, _, _, cx| {
-                        let next = !this.settings.notifications_enabled;
-                        this.settings.notifications_enabled = next;
-                        patch_local_setting(this, json!({ "notificationsEnabled": next }));
-                        cx.notify();
-                    }),
-                )
-                .into_any_element(),
-                true,
-                false,
-                t,
-            ),
-            render_setting_row(
-                "僅在需要你處理時通知",
-                Some(SharedString::from("待核准或發生錯誤時通知，一般完成保持安靜")),
-                render_switch(
-                    "gen-notify-needs-you",
-                    s.only_notify_when_needs_you,
-                    false,
-                    t,
-                    cx.listener(|this, _, _, cx| {
-                        let next = !this.settings.only_notify_when_needs_you;
-                        this.settings.only_notify_when_needs_you = next;
-                        patch_local_setting(this, json!({ "onlyNotifyWhenNeedsYou": next }));
-                        cx.notify();
-                    }),
-                )
-                .into_any_element(),
-                false,
-                true,
-                t,
-            ),
-        ]))
+        .when(supports(Feature::Notifications), |el| {
+            el
+                .child(render_section_h3("通知", false, t))
+                .child(render_setting_group(vec![
+                    render_setting_row(
+                        "系統通知",
+                        None,
+                        render_switch(
+                            "gen-notifications",
+                            s.notifications_enabled,
+                            false,
+                            t,
+                            cx.listener(|this, _, _, cx| {
+                                let next = !this.settings.notifications_enabled;
+                                this.settings.notifications_enabled = next;
+                                patch_local_setting(this, json!({ "notificationsEnabled": next }));
+                                cx.notify();
+                            }),
+                        )
+                        .into_any_element(),
+                        true,
+                        false,
+                        t,
+                    ),
+                    render_setting_row(
+                        "僅在需要你處理時通知",
+                        Some(SharedString::from("待核准或發生錯誤時通知，一般完成保持安靜")),
+                        render_switch(
+                            "gen-notify-needs-you",
+                            s.only_notify_when_needs_you,
+                            false,
+                            t,
+                            cx.listener(|this, _, _, cx| {
+                                let next = !this.settings.only_notify_when_needs_you;
+                                this.settings.only_notify_when_needs_you = next;
+                                patch_local_setting(this, json!({ "onlyNotifyWhenNeedsYou": next }));
+                                cx.notify();
+                            }),
+                        )
+                        .into_any_element(),
+                        false,
+                        true,
+                        t,
+                    ),
+                ]))
+        })
         // === 應用程式更新 ===
-        .child(render_section_h3("應用程式更新", false, t))
-        .child(render_setting_group(vec![render_setting_row(
-            SharedString::from(format!("tavcode {}", app.update_state.version)),
-            Some(SharedString::from(update_desc)),
-            render_md_btn(
-                "gen-check-update",
-                match update_stage { "available" => "更新並重啟", "downloading" => "下載中", _ => "檢查更新" },
-                None,
-                BtnVariant::Tonal,
-                true,
-                matches!(update_stage, "checking" | "downloading"),
-                t,
-                cx.listener(|this, _, _, cx| {
-                    if this.update_state.stage == "available" {
-                        this.install_update(cx);
-                    } else {
-                        this.check_for_updates_now(cx);
-                    }
-                }),
-            )
-            .into_any_element(),
-            true,
-            true,
-            t,
-        )]))
+        .when(supports(Feature::Update), |el| {
+            el
+                .child(render_section_h3("應用程式更新", false, t))
+                .child(render_setting_group(vec![render_setting_row(
+                    SharedString::from(format!("tavcode {}", app.update_state.version)),
+                    Some(SharedString::from(update_desc)),
+                    render_md_btn(
+                        "gen-check-update",
+                        match update_stage { "available" => "更新並重啟", "downloading" => "下載中", _ => "檢查更新" },
+                        None,
+                        BtnVariant::Tonal,
+                        true,
+                        matches!(update_stage, "checking" | "downloading"),
+                        t,
+                        cx.listener(|this, _, _, cx| {
+                            if this.update_state.stage == "available" {
+                                this.install_update(cx);
+                            } else {
+                                this.check_for_updates_now(cx);
+                            }
+                        }),
+                    )
+                    .into_any_element(),
+                    true,
+                    true,
+                    t,
+                )]))
+        })
         // === 啟動與關閉 ===
-        .child(render_section_h3("啟動與關閉", false, t))
-        .child(render_setting_group(vec![
-            render_setting_row(
-                "開機自動啟動背景服務",
-                Some(SharedString::from("背景常駐執行，無終端視窗閃爍")),
-                render_switch(
-                    "gen-autostart",
-                    app.auto_start_enabled,
-                    false,
-                    t,
-                    cx.listener(|this, _, _, cx| {
-                        let next = set_auto_start(!this.auto_start_enabled);
-                        this.auto_start_enabled = next;
-                        this.settings.auto_start_daemon = next;
-                        if let Some(tray) = &this.tray {
-                            tray.autostart_item.set_checked(next);
-                        }
-                        patch_local_setting(this, json!({ "autoStartDaemon": next }));
-                        cx.notify();
-                    }),
-                )
-                .into_any_element(),
-                true,
-                false,
-                t,
-            ),
-            render_setting_row(
-                "關閉視窗時縮到系統列",
-                Some(SharedString::from("關閉視窗後仍會繼續執行任務")),
-                render_switch(
-                    "gen-close-tray",
-                    s.close_to_tray,
-                    false,
-                    t,
-                    cx.listener(|this, _, _, cx| {
-                        let next = !this.settings.close_to_tray;
-                        this.settings.close_to_tray = next;
-                        patch_local_setting(this, json!({ "closeToTray": next }));
-                        cx.notify();
-                    }),
-                )
-                .into_any_element(),
-                false,
-                true,
-                t,
-            ),
-        ]))
+        .when(auto_start || tray, |el| {
+            el
+                .child(render_section_h3("啟動與關閉", false, t))
+                .child(render_setting_group([
+                    auto_start.then(|| render_setting_row(
+                        "開機自動啟動背景服務",
+                        Some(SharedString::from("背景常駐執行，無終端視窗閃爍")),
+                        render_switch(
+                            "gen-autostart",
+                            app.auto_start_enabled,
+                            false,
+                            t,
+                            cx.listener(|this, _, _, cx| {
+                                let next = platform().set_auto_start(!this.auto_start_enabled);
+                                this.auto_start_enabled = next;
+                                this.settings.auto_start_daemon = next;
+                                if let Some(tray) = &this.tray {
+                                    tray.set_auto_start(next);
+                                }
+                                patch_local_setting(this, json!({ "autoStartDaemon": next }));
+                                cx.notify();
+                            }),
+                        )
+                        .into_any_element(),
+                        true,
+                        !tray,
+                        t,
+                    )),
+                    tray.then(|| render_setting_row(
+                        "關閉視窗時縮到系統列",
+                        Some(SharedString::from("關閉視窗後仍會繼續執行任務")),
+                        render_switch(
+                            "gen-close-tray",
+                            s.close_to_tray,
+                            false,
+                            t,
+                            cx.listener(|this, _, _, cx| {
+                                let next = !this.settings.close_to_tray;
+                                this.settings.close_to_tray = next;
+                                patch_local_setting(this, json!({ "closeToTray": next }));
+                                cx.notify();
+                            }),
+                        )
+                        .into_any_element(),
+                        !auto_start,
+                        true,
+                        t,
+                    )),
+                ].into_iter().flatten().collect()))
+        })
         .into_any_element()
 }

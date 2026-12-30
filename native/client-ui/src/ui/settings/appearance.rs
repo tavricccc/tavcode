@@ -171,8 +171,8 @@ pub fn render_appearance_section(
                                     false,
                                     false,
                                     t,
-                                    cx.listener(|this, _, _, cx| {
-                                        import_theme_from_file(this, cx);
+                                    cx.listener(|_, _, _, cx| {
+                                        import_theme_from_file(cx);
                                     }),
                                 )),
                         ),
@@ -346,14 +346,18 @@ fn render_theme_card(
         })
 }
 
-fn import_theme_from_file(app: &mut TavcodeApp, cx: &mut Context<TavcodeApp>) {
-    let picked = rfd::FileDialog::new()
-        .add_filter("Theme JSON", &["json"])
-        .pick_file();
-    let Some(path) = picked else {
-        return;
-    };
-    let Ok(raw) = std::fs::read_to_string(&path) else {
+fn import_theme_from_file(cx: &mut Context<TavcodeApp>) {
+    let picked = crate::platform::platform().pick_file("Theme JSON", &["json"]);
+    cx.spawn(async move |this, cx| {
+        if let Some(path) = picked.await {
+            let _ = this.update(cx, |app, cx| read_theme_file(app, &path, cx));
+        }
+    })
+    .detach();
+}
+
+fn read_theme_file(app: &mut TavcodeApp, path: &std::path::Path, cx: &mut Context<TavcodeApp>) {
+    let Ok(raw) = std::fs::read_to_string(path) else {
         app.toast("無法讀取主題檔案", true);
         cx.notify();
         return;

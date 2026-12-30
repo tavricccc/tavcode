@@ -6,7 +6,8 @@ use crate::theme::ThemeTokens;
 use crate::ui::TavcodeApp;
 use crate::ui::chat::PaneInfo;
 use crate::ui::panes::{MAX_PANES, capacity};
-use crate::ui::parts::{BAR_HEIGHT, CAPTION_SPACE, TooltipExt, alpha, icon, icon_button, project_mark, title_bar};
+use crate::ui::parts::{BAR_HEIGHT, TooltipExt, alpha, caption_space, icon, icon_button, project_mark, title_bar};
+use crate::platform::{Feature, supports};
 use crate::ws::WsConnectionState;
 use gpui::{
     ClipboardItem, Context, FontWeight, PathBuilder, Rgba, Window, canvas, div, point, prelude::*, px,
@@ -58,8 +59,8 @@ pub(super) fn render_chat_header(
 ) -> impl IntoElement {
     let first = app.layout.panes.get(app.first_pane) == Some(&pane.id);
     let compact = pane.width < 720.0;
-    let tight = cfg!(windows) && pane.width < 540.0 && pane.last && !app.drawer_open;
-    let caption = if pane.last && !app.drawer_open { CAPTION_SPACE } else { 0.0 };
+    let tight = supports(Feature::WindowControls) && pane.width < 540.0 && pane.last && !app.drawer_open;
+    let caption = if pane.last && !app.drawer_open { caption_space() } else { 0.0 };
     let focus_bg: Rgba = crate::ui::parts::mix(t.accent, t.canvas, 0.06);
 
     title_bar()

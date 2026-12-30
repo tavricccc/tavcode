@@ -2,7 +2,7 @@
 
 use super::{TavcodeApp, UiSignal, composer_key, drawer};
 use crate::protocol::{AttachmentInput, WithdrawnMessage};
-use crate::system::{DraftAttachments, DraftFile};
+use crate::ui_state::{DraftAttachments, DraftFile};
 use crate::text_input::retain_attachments;
 use crate::voice::encode_base64;
 use gpui::Context;

@@ -211,9 +211,13 @@ impl TavcodeApp {
         let here = self.local_environment.as_ref().is_some_and(|e| e.id == env_id);
         if here {
             self.project_menu_open = false;
-            if let Some(dir) = pick_directory() {
-                self.set_draft_target(env_id, dir, cx);
-            }
+            let picked = crate::platform::platform().pick_folder();
+            cx.spawn(async move |this, cx| {
+                if let Some(dir) = picked.await {
+                    let _ = this.update(cx, |this, cx| this.set_draft_target(env_id, dir, cx));
+                }
+            })
+            .detach();
             return;
         }
         // The system dialog only knows this computer.

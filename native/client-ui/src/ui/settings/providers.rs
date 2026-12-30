@@ -5,7 +5,7 @@
 
 use crate::ui::parts::driver_mark;
 use crate::protocol::*;
-use crate::system::open_local_folder_in_explorer;
+use crate::platform::platform;
 use crate::text_input::TextInput;
 use crate::theme::{FONT_MONO, ThemeTokens};
 use crate::ui::modals::settings::{
@@ -1616,7 +1616,7 @@ fn render_storage_locations_block(
                                         !exists,
                                         t,
                                         cx.listener(move |this, _, _, cx| {
-                                            if let Err(e) = open_local_folder_in_explorer(&path_open) {
+                                            if let Err(e) = platform().open_folder(&path_open) {
                                                 this.toast(format!("無法開啟資料夾：{e}"), true);
                                                 cx.notify();
                                             }

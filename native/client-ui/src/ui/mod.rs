@@ -18,21 +18,17 @@ pub mod sidebar;
 pub mod tokens;
 
 use crate::api::ApiClient;
-use crate::daemon::{DaemonConfig, ensure_daemon_started, stop_local_daemon, write_pid_file};
+use crate::connection::DaemonConfig;
 use crate::file_ref::{
     ClickAction, ParsedFileRef, PreviewCapabilities, RefKind, is_unpreviewable_name, resolve_within_workspace,
 };
 use crate::protocol::*;
-use crate::system::{
-    DraftAttachments, TrayAction, TrayController, UiState, WindowState, desktop_data_dir, get_auto_start, hide_window,
-    open_local_file_with_os, open_local_folder_in_explorer, open_local_in_editor, open_web_url,
-    pick_attachment_files, pick_directory, reveal_local_file_in_explorer, save_remote_download,
-    load_ui_state, save_ui_state, save_window_state, set_auto_start, show_window,
-};
+use crate::platform::{Feature, Recorder, Tray, TrayAction, VideoFile, open_web_url, platform, supports};
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::{ThemeTokens, font_sans};
 use crate::timeline::{merge_thread_event, replay_thread_events};
-use crate::voice::{NativeVoiceRecorder, VoiceState, encode_base64};
+use crate::ui_state::{DraftAttachments, UiState, load_ui_state, save_ui_state};
+use crate::voice::{VoiceState, encode_base64};
 use crate::ws::{WsCommand, WsConnectionState, WsEvent, spawn_daemon_socket};
 use gpui::{
     AnimationExt, App, Context, Entity, FocusHandle, Focusable, FontWeight, KeyBinding,
@@ -148,8 +144,8 @@ pub enum QuickLookBody {
         dimensions: Option<(u32, u32)>,
     },
     Document(Arc<Vec<crate::document::Section>>),
-    Audio(Arc<crate::audio::AudioPlayer>),
-    Video(Arc<crate::video::VideoPlayer>),
+    Audio(Arc<dyn crate::platform::MediaPlayer>),
+    Video(Arc<crate::video::Video>),
     Unsupported {
         reason: String,
     },
@@ -361,7 +357,7 @@ pub struct TavcodeApp {
     /// The direct connection dropped, so updates may have been missed.
     pub primary_was_lost: bool,
     pub ui_tx: mpsc::UnboundedSender<UiSignal>,
-    pub tray: Option<TrayController>,
+    pub tray: Option<Box<dyn Tray>>,
     pub window: gpui::AnyWindowHandle,
 
     pub focus_handle: FocusHandle,
@@ -493,7 +489,7 @@ pub struct TavcodeApp {
     voice_generation: u64,
     pub voice_state: VoiceState,
     pub voice_target_key: Option<String>,
-    pub voice_recorder: Option<NativeVoiceRecorder>,
+    pub voice_recorder: Option<Box<dyn Recorder>>,
     pub last_voice_wav: Option<Arc<Vec<u8>>>,
     pub quitting: bool,
 
@@ -536,20 +532,6 @@ pub struct TavcodeApp {
 }
 
 const TOAST_LIFETIME: Duration = Duration::from_secs(4);
-
-fn remember_window(window: &Window) {
-    let bounds = window.window_bounds().get_bounds();
-    save_window_state(
-        &desktop_data_dir(),
-        &WindowState {
-            x: Some(f32::from(bounds.origin.x)),
-            y: Some(f32::from(bounds.origin.y)),
-            width: f32::from(bounds.size.width),
-            height: f32::from(bounds.size.height),
-            is_maximized: window.is_maximized(),
-        },
-    );
-}
 
 impl Focusable for TavcodeApp {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -664,7 +646,7 @@ impl TavcodeApp {
         .detach();
 
         Self::wire_composer_input(&composer_input, None, cx);
-        let mut ui_state = load_ui_state(&desktop_data_dir());
+        let mut ui_state = load_ui_state(&platform().data_dir());
         if let Some(text) = ui_state.drafts.remove("") {
             composer_input.update(cx, |i, cx| i.set_text(text, cx));
         }
@@ -720,10 +702,7 @@ impl TavcodeApp {
             let boot_cfg = daemon_cfg.clone();
             let boot_tx = ui_tx.clone();
             rt.spawn(async move {
-                let res = ensure_daemon_started(&boot_api, &boot_cfg, Duration::from_secs(12)).await;
-                if let Some(pid) = res.pid {
-                    write_pid_file(&desktop_data_dir(), pid);
-                }
+                let res = platform().ensure_daemon(boot_api.clone(), boot_cfg).await;
                 if res.started || res.already_running {
                     match boot_api.bootstrap(None).await {
                         Ok(snap) => {
@@ -743,9 +722,9 @@ impl TavcodeApp {
 
         let tray_tx = ui_tx.clone();
         let tray = with_tray
-            .then(|| TrayController::new(&daemon_cfg.base_url, move |action| {
+            .then(|| platform().create_tray(&daemon_cfg.base_url, Arc::new(move |action| {
                 let _ = tray_tx.send(UiSignal::Tray(action));
-            }))
+            })))
             .and_then(|tray| tray.inspect_err(|e| eprintln!("tray unavailable: {e}")).ok());
 
         let tick_tx = ui_tx.downgrade();
@@ -894,9 +873,9 @@ impl TavcodeApp {
             usage_tokens_open: std::env::var("TAVCODE_OPEN_MODAL").is_ok_and(|v| v == "tokens"),
             token_view: tokens::TokenView::default(),
             token_reports: HashMap::new(),
-            auto_start_enabled: get_auto_start(),
+            auto_start_enabled: platform().auto_start(),
             update_state: UpdateState {
-                version: crate::APP_VERSION.to_string(),
+                version: platform().app_version().to_string(),
                 automatic: false,
                 stage: "idle".to_string(),
                 next: None,
@@ -984,12 +963,12 @@ impl TavcodeApp {
 
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
-            remember_window(window);
+            platform().remember_window(window);
             let to_tray = weak
                 .read_with(cx, |app, _| app.tray.is_some() && app.settings.close_to_tray)
                 .unwrap_or(false);
             if to_tray {
-                hide_window(window);
+                platform().hide_window(window);
                 return false;
             }
             // The window is still in use here, so leave it to the next turn of the event loop.
@@ -1111,7 +1090,7 @@ impl TavcodeApp {
             }
         }
         let favorite_models = self.favorite_models.iter().cloned().collect();
-        if let Err(e) = save_ui_state(&desktop_data_dir(), &UiState { favorite_models, drafts, attachments }) {
+        if let Err(e) = save_ui_state(&platform().data_dir(), &UiState { favorite_models, drafts, attachments }) {
             self.toast(format!("無法保存草稿與收藏：{e}"), true);
         }
     }
@@ -1152,7 +1131,7 @@ impl TavcodeApp {
 
     fn notify_status(&mut self, thread: &Thread, reply: Option<String>, cx: &mut Context<Self>) {
         let previous = self.threads.iter().find(|t| t.id == thread.id).map(|t| t.status);
-        let Some(body) = crate::notify::notice(previous, thread, &self.settings, reply) else { return };
+        let Some(body) = crate::notice::notice(previous, thread, &self.settings, reply) else { return };
         // A question also makes the conversation wait, which its own notification already said.
         if thread.status == ThreadStatus::NeedsApproval
             && self.asked.values().any(|(id, at)| *id == thread.id && at.elapsed() < Duration::from_secs(5))
@@ -1186,7 +1165,7 @@ impl TavcodeApp {
         };
         let (tx, id) = (self.ui_tx.clone(), thread.id.clone());
         let open = move || drop(tx.send(UiSignal::OpenThread(id.clone())));
-        if let Err(e) = crate::notify::show(&title, body, open) {
+        if let Err(e) = platform().notify(&title, body, Box::new(open)) {
             eprintln!("could not show a notification: {e}");
         }
     }
@@ -1432,13 +1411,9 @@ impl TavcodeApp {
         let api = self.api.clone();
         let tx = self.ui_tx.clone();
         let cur_ver = self.update_state.version.clone();
-        let url = std::env::var("TAVCODE_UPDATE_FEED_URL")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| crate::update::FEED.into());
 
         self.rt.spawn(async move {
-            let res = crate::system::check_native_release_feed(&url, &cur_ver).await;
+            let res = platform().check_update().await;
             let mut msg = res.message;
             if res.stage == "available" {
                 match api.health(None).await {
@@ -1470,7 +1445,7 @@ impl TavcodeApp {
         let mut state = self.update_state.clone();
         let tx = self.ui_tx.clone();
         self.rt.spawn(async move {
-            match crate::update::download_and_launch(&version).await {
+            match platform().install_update(version).await {
                 Ok(()) => {
                     state.stage = "idle".into();
                     state.message = Some("已開啟更新程式，工作完成後會自動重新啟動。".into());
@@ -1499,12 +1474,12 @@ impl TavcodeApp {
     }
 
     fn show_main_window(&self, cx: &mut App) {
-        let _ = self.window.update(cx, |_, window, _| show_window(window));
+        let _ = self.window.update(cx, |_, window, _| platform().show_window(window));
     }
 
     fn quit(&mut self, cx: &mut Context<Self>) {
         self.save_ui_state(cx);
-        let _ = self.window.update(cx, |_, window, _| remember_window(window));
+        let _ = self.window.update(cx, |_, window, _| platform().remember_window(window));
         self.tray = None;
         if let Some(tx) = &self.ws_tx {
             let _ = tx.send(WsCommand::Shutdown);
@@ -1547,9 +1522,9 @@ impl TavcodeApp {
                 }
             }
             TrayAction::ToggleAutoStart => {
-                self.auto_start_enabled = set_auto_start(!self.auto_start_enabled);
+                self.auto_start_enabled = platform().set_auto_start(!self.auto_start_enabled);
                 if let Some(tray) = &self.tray {
-                    tray.autostart_item.set_checked(self.auto_start_enabled);
+                    tray.set_auto_start(self.auto_start_enabled);
                 }
             }
             TrayAction::QuitUiOnly => self.quit(cx),
@@ -1560,14 +1535,14 @@ impl TavcodeApp {
                 self.quitting = true;
                 // Hide at once, but leave only after the daemon confirms it has stopped.
                 let _ = self.window.update(cx, |_, window, _| {
-                    remember_window(window);
-                    hide_window(window);
+                    platform().remember_window(window);
+                    platform().hide_window(window);
                 });
                 let api = self.api.clone();
                 let cfg = self.daemon_cfg.clone();
                 let ui_tx = self.ui_tx.clone();
                 self.rt.spawn(async move {
-                    let result = stop_local_daemon(&api, &cfg, false).await.map_err(|e| e.to_string());
+                    let result = platform().stop_daemon(api, cfg).await.map_err(|e| e.to_string());
                     let _ = ui_tx.send(UiSignal::DaemonStopped(result));
                 });
             }
@@ -1600,10 +1575,11 @@ impl TavcodeApp {
                 }
                 self.daemon_error = None;
                 self.primary_environment = Some(snap.environment.clone());
-                // Only treat the connected daemon's environment as truly local when BOTH:
+                // Only treat the connected daemon's environment as truly local when ALL of these hold:
                 // 1) the daemon endpoint is a verified local loopback instance, AND
-                // 2) the daemon itself reports `environment.is_local == true`.
-                if self.daemon_cfg.is_local_loopback() && snap.environment.is_local {
+                // 2) the daemon itself reports `environment.is_local == true`, AND
+                // 3) this platform can open its files.
+                if self.daemon_cfg.is_local_loopback() && snap.environment.is_local && supports(Feature::LocalFiles) {
                     self.local_environment = Some(snap.environment);
                 } else {
                     self.local_environment = None;
@@ -2089,7 +2065,7 @@ impl TavcodeApp {
                 if generation != self.voice_generation { return; }
                 self.voice_timer = None;
                 if let Some(rec) = self.voice_recorder.take() {
-                    match rec.stop_and_read() {
+                    match rec.finish() {
                         Ok(bytes) if bytes.len() > 44 => self.voice_queue.push_back(Arc::new(bytes)),
                         Ok(_) => (),
                         Err(e) => self.toast(e.to_string(), true),
@@ -2356,7 +2332,7 @@ impl TavcodeApp {
         let prev_ql = self.quick_look.take();
         match prev_ql.as_ref().map(|ql| &ql.body) {
             Some(QuickLookBody::Audio(player)) => player.pause(),
-            Some(QuickLookBody::Video(player)) => player.sound.pause(),
+            Some(QuickLookBody::Video(player)) => player.player().pause(),
             _ => {}
         }
         self.drawer_state
@@ -2526,14 +2502,14 @@ impl TavcodeApp {
     }
 
     pub fn open_folder_in_os(&mut self, path: &str) {
-        if let Err(e) = open_local_folder_in_explorer(path) {
+        if let Err(e) = platform().open_folder(path) {
             self.toast(e.to_string(), true);
         }
     }
 
     pub fn open_in_editor(&mut self, path: &str) {
         let editor = self.settings.default_editor.clone();
-        if let Err(e) = open_local_in_editor(path, &editor) {
+        if let Err(e) = platform().open_in_editor(path, &editor) {
             self.toast(e.to_string(), true);
         }
     }
@@ -3259,11 +3235,14 @@ impl TavcodeApp {
     }
 
     pub fn attach_files_for_target(&mut self, target_thread_id: Option<String>, cx: &mut Context<Self>) {
-        let picked = pick_attachment_files();
-        if picked.is_empty() {
-            return;
-        }
-        self.upload_local_paths_for_target(target_thread_id, picked, cx);
+        let picked = platform().pick_files();
+        cx.spawn(async move |this, cx| {
+            let picked = picked.await;
+            if !picked.is_empty() {
+                let _ = this.update(cx, |this, cx| this.upload_local_paths_for_target(target_thread_id, picked, cx));
+            }
+        })
+        .detach();
     }
 
     pub fn attach_files_from_dialog(&mut self, cx: &mut Context<Self>) {
@@ -3309,7 +3288,7 @@ impl TavcodeApp {
     }
 
     fn start_recording(&mut self, seconds: Option<u64>, cx: &mut Context<Self>) {
-        match NativeVoiceRecorder::start(&desktop_data_dir().join("voice-tmp"), seconds) {
+        match platform().start_recording(seconds) {
             Ok(rec) => {
                 self.voice_recorder = Some(rec);
                 self.voice_state = VoiceState::Recording;
@@ -3329,7 +3308,7 @@ impl TavcodeApp {
     fn finish_recording(&mut self, repeat: Option<u64>, cx: &mut Context<Self>) {
         self.voice_timer = None;
         let Some(rec) = self.voice_recorder.take() else { return };
-        match rec.stop_and_read() {
+        match rec.finish() {
             Ok(bytes) if bytes.len() > 44 => {
                 self.voice_queue.push_back(Arc::new(bytes));
                 if repeat.is_some() && self.voice_queue.len() < 12 {
@@ -3653,8 +3632,8 @@ impl TavcodeApp {
                 self.show_quick_look(thread_id, file_ref, event_id, cx);
                 Ok(())
             }
-            ClickAction::OpenFolder => open_local_folder_in_explorer(&entry.path).map_err(|e| e.to_string()),
-            ClickAction::Reveal => reveal_local_file_in_explorer(&entry.path).map_err(|e| e.to_string()),
+            ClickAction::OpenFolder => platform().open_folder(&entry.path).map_err(|e| e.to_string()),
+            ClickAction::Reveal => platform().reveal_file(&entry.path).map_err(|e| e.to_string()),
             ClickAction::Download => self
                 .base_url_for_env(&env_id)
                 .map(|base| self.download_file(thread_id, event_id, file_ref.path, None, file_ref.name, base)),
@@ -3987,26 +3966,32 @@ impl TavcodeApp {
                     }
 
                     let ext = entry.name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
-                    if let Some(mime) = crate::audio::video_mime_for(&ext) {
+                    // Not worth fetching what this platform cannot show.
+                    if !can_show(&ext) {
+                        let body = QuickLookBody::Unsupported { reason: "這個平台無法預覽這種檔案".into() };
+                        send_ql(false, entry.parent_subpath, entry.path, entry.name, body);
+                        return;
+                    }
+                    if let Some(mime) = crate::media::video_mime_for(&ext) {
                         // A video on this computer plays from the disk. One elsewhere is fetched first.
                         let file = if base.is_none() {
-                            Ok(crate::video::VideoFile::Local(entry.path.clone()))
+                            Ok(VideoFile::Local(entry.path.clone()))
                         } else if entry.size.is_some_and(|size| size > crate::video::MAX_REMOTE_BYTES) {
                             Err("檔案超過預覽上限，請下載原檔".to_string())
                         } else {
                             api.get_file_bytes(&thread_id, event_id.as_deref(), &anchor_path, sub_opt, base.as_deref(), &on_progress)
                                 .await
-                                .map(|(bytes, _)| crate::video::VideoFile::Bytes(bytes))
+                                .map(|(bytes, _)| VideoFile::Bytes(bytes))
                                 .map_err(|e| format!("無法讀取檔案：{e}"))
                         };
                         let opened = match file {
-                            Ok(file) => tokio::task::spawn_blocking(move || crate::video::VideoPlayer::open(file, mime))
+                            Ok(file) => tokio::task::spawn_blocking(move || platform().open_video(file, mime))
                                 .await
                                 .unwrap_or_else(|e| Err(e.to_string())),
                             Err(reason) => Err(reason),
                         };
                         let body = match opened {
-                            Ok(player) => QuickLookBody::Video(Arc::new(player)),
+                            Ok(player) => QuickLookBody::Video(Arc::new(crate::video::Video::new(player))),
                             Err(reason) => QuickLookBody::Unsupported { reason },
                         };
                         send_ql(false, entry.parent_subpath, entry.path, entry.name, body);
@@ -4118,7 +4103,7 @@ impl TavcodeApp {
             self.toast("路徑超出安全範圍", true);
             return;
         };
-        if let Err(e) = open_local_file_with_os(&target) {
+        if let Err(e) = platform().open_file(&target) {
             self.toast(e.to_string(), true);
         }
     }
@@ -4144,7 +4129,7 @@ impl TavcodeApp {
             self.toast("路徑超出安全範圍", true);
             return;
         };
-        if let Err(e) = reveal_local_file_in_explorer(&target) {
+        if let Err(e) = platform().reveal_file(&target) {
             self.toast(e.to_string(), true);
         }
     }
@@ -4170,7 +4155,7 @@ impl TavcodeApp {
             self.toast("路徑超出安全範圍", true);
             return;
         };
-        if let Err(e) = open_local_folder_in_explorer(&target) {
+        if let Err(e) = platform().open_folder(&target) {
             self.toast(e.to_string(), true);
         }
     }
@@ -4231,7 +4216,7 @@ impl TavcodeApp {
                 .await;
             notice(None);
             match fetched {
-                Ok((bytes, _)) => match save_remote_download(&name, &bytes) {
+                Ok((bytes, _)) => match platform().save_file(&name, bytes).await {
                     Ok(Some(saved)) => {
                         let _ = ui_tx.send(UiSignal::Toast {
                             text: format!("已下載至 {}", saved.display()),
@@ -4655,7 +4640,7 @@ impl TavcodeApp {
 fn is_unknown_binary(path: &str) -> bool {
     use std::io::Read;
     let ext = path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
-    if is_rich_file(&ext) || crate::audio::video_mime_for(&ext).is_some() {
+    if is_rich_file(&ext) || crate::media::video_mime_for(&ext).is_some() {
         return false;
     }
     let mut head = Vec::new();
@@ -4663,7 +4648,21 @@ fn is_unknown_binary(path: &str) -> bool {
 }
 
 fn is_rich_file(ext: &str) -> bool {
-    ext == "pdf" || crate::document::is_supported(ext) || crate::audio::mime_for(ext).is_some()
+    ext == "pdf" || crate::document::is_supported(ext) || crate::media::mime_for(ext).is_some()
+}
+
+/// Whether the platform has what a preview of this file type needs.
+fn can_show(ext: &str) -> bool {
+    let needs = if ext == "pdf" {
+        Feature::PdfPreview
+    } else if crate::media::mime_for(ext).is_some() {
+        Feature::AudioPreview
+    } else if crate::media::video_mime_for(ext).is_some() {
+        Feature::VideoPreview
+    } else {
+        return true;
+    };
+    supports(needs)
 }
 
 /// Reads a PDF, office or audio file. A file that cannot be shown can still be opened elsewhere.
@@ -4671,15 +4670,15 @@ fn rich_preview(bytes: Vec<u8>, ext: &str) -> QuickLookBody {
     if ext == "pdf" {
         return pdf_body(Arc::new(bytes), 0);
     }
-    let body = match crate::audio::mime_for(ext) {
-        Some(mime) => crate::audio::AudioPlayer::open(&bytes, mime).map(|p| QuickLookBody::Audio(Arc::new(p))),
+    let body = match crate::media::mime_for(ext) {
+        Some(mime) => platform().open_audio(&bytes, mime).map(|p| QuickLookBody::Audio(p.into())),
         None => crate::document::sections(&bytes, ext).map(|s| QuickLookBody::Document(Arc::new(s))),
     };
     body.unwrap_or_else(|reason| QuickLookBody::Unsupported { reason })
 }
 
 fn pdf_body(bytes: Arc<Vec<u8>>, page: u32) -> QuickLookBody {
-    match crate::document::pdf_page(&bytes, page) {
+    match platform().pdf_page(&bytes, page) {
         Err(reason) => QuickLookBody::Unsupported { reason },
         Ok((png, pages)) => match decode_gpui_image(&png, "image/png") {
             (Some(image), dimensions) => QuickLookBody::Pdf { bytes, page, pages, image, dimensions },
@@ -5075,8 +5074,8 @@ impl Render for TavcodeApp {
                         })),
                 )
             })
-            // 9. Native-style Windows Caption Buttons overlaid in top-right 40px titlebar
-            .when(cfg!(windows), |el| {
+            // 9. Window buttons overlaid in top-right 40px titlebar
+            .when(supports(Feature::WindowControls), |el| {
                 el.child(parts::caption_buttons(window, self.dark_mode))
             })
     }

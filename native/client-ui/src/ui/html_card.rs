@@ -111,7 +111,8 @@ impl TavcodeApp {
         let path = dir.join(format!("{name}.html"));
         let opened = std::fs::create_dir_all(&dir)
             .and_then(|_| std::fs::write(&path, browser_page(title, document)))
-            .and_then(|_| open::that_detached(&path));
+            .map_err(anyhow::Error::from)
+            .and_then(|_| crate::platform::platform().open_html(&path));
         if let Err(e) = opened {
             self.toast(format!("無法開啟瀏覽器：{e}"), true);
         }

@@ -219,7 +219,7 @@ pub struct ModalState {
 
 impl ModalState {
     fn preferences_path() -> std::path::PathBuf {
-        crate::system::desktop_data_dir().join("workspace-preferences.json")
+        crate::platform::platform().data_dir().join("workspace-preferences.json")
     }
 
     pub fn save_preferences(&self) -> std::io::Result<()> {
@@ -1296,7 +1296,7 @@ fn execute_confirmed_action(
         ConfirmActionKind::RemoveTheme { id } => app.remove_custom_theme(id, cx),
         ConfirmActionKind::LeaveSettings(to) => leave::leave_now(app, to, cx),
         ConfirmActionKind::StopTunnel => devices::stop_tunnel(app),
-        ConfirmActionKind::QuitApp => app.handle_tray(crate::system::TrayAction::QuitAndStopDaemon, cx),
+        ConfirmActionKind::QuitApp => app.handle_tray(crate::platform::TrayAction::QuitAndStopDaemon, cx),
         ConfirmActionKind::DeleteProvider { id, base_url } => {
             providers::delete_provider_confirmed(app, id, base_url);
         }

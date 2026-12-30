@@ -51,7 +51,7 @@ impl ParsedFileRef {
     }
 
     pub fn icon(&self) -> &'static str {
-        if self.kind == RefKind::Folder { "folder" } else { crate::icons::file_icon(&self.name) }
+        if self.kind == RefKind::Folder { "folder" } else { crate::file_icons::file_icon(&self.name) }
     }
 }
 

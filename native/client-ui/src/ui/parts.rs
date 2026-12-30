@@ -1,6 +1,8 @@
 //! Small building blocks shared by every screen: icons, buttons, marks, chips and the window buttons.
 
-use crate::format::{format_short_countdown, monogram_tone};
+use crate::format::format_short_countdown;
+use crate::platform::{Feature, supports};
+use crate::theme::monogram_tone;
 use crate::icons::driver_mark_image;
 use crate::protocol::{DriverKind, Thread, ThreadStatus};
 use crate::theme::ThemeTokens;
@@ -16,7 +18,9 @@ use std::time::Duration;
 /// Height of every top bar; the first 40px of the window double as its title bar.
 pub const BAR_HEIGHT: f32 = 40.0;
 /// Room the top-right bar leaves for the window buttons.
-pub const CAPTION_SPACE: f32 = if cfg!(windows) { 142.0 } else { 0.0 };
+pub fn caption_space() -> f32 {
+    if supports(Feature::WindowControls) { 142.0 } else { 0.0 }
+}
 const CAPTION_BUTTON: f32 = 46.0;
 
 pub fn alpha(color: Rgba, a: f32) -> Hsla {

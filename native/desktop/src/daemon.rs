@@ -5,13 +5,12 @@
 //! 2. Colocated `tavcode-daemon.exe` next to `tavcode.exe`.
 //! 3. `native/daemon/target/release/tavcode-daemon.exe` in repo checkout.
 
-use crate::api::ApiClient;
-use crate::protocol::{DEFAULT_DAEMON_PORT, DaemonHealthResponse};
 use anyhow::{Result, anyhow};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-use url::{Host, Url};
+use tavcode_client_core::api::ApiClient;
+use tavcode_client_core::connection::{DaemonConfig, DaemonStartResult};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -20,91 +19,6 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(windows)]
 const DETACHED_PROCESS: u32 = 0x0000_0008;
-
-#[derive(Debug, Clone)]
-pub struct DaemonConfig {
-    pub host: String,
-    pub port: u16,
-    pub base_url: String,
-    pub auth_token: Option<String>,
-    pub no_spawn: bool,
-    /// True only when the daemon URL is a verified local loopback HTTP endpoint
-    /// (parsed with `url::Url`, never `starts_with` heuristics).
-    pub is_trusted_local_endpoint: bool,
-}
-
-impl DaemonConfig {
-    pub fn from_env() -> Self {
-        let port = std::env::var("TAVCODE_DAEMON_PORT")
-            .ok()
-            .and_then(|v| v.parse::<u16>().ok())
-            .filter(|&p| p > 0)
-            .unwrap_or(DEFAULT_DAEMON_PORT);
-        let host = std::env::var("TAVCODE_DAEMON_HOST")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "127.0.0.1".to_string());
-        let base_url = std::env::var("TAVCODE_DAEMON_URL")
-            .ok()
-            .map(|s| s.trim().trim_end_matches('/').to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| format!("http://{host}:{port}"));
-        let auth_token = std::env::var("TAVCODE_AUTH_TOKEN")
-            .ok()
-            .filter(|s| !s.trim().is_empty());
-        let no_spawn = std::env::var("TAVCODE_NO_DAEMON_SPAWN")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
-
-        let is_trusted_local_endpoint = is_verified_loopback_http_url(&base_url);
-
-        Self {
-            host,
-            port,
-            base_url,
-            auth_token,
-            no_spawn,
-            is_trusted_local_endpoint,
-        }
-    }
-
-    pub fn is_local_loopback(&self) -> bool {
-        self.is_trusted_local_endpoint
-    }
-}
-
-/// Strictly validates that `raw_url` is an `http://` URL pointing to a loopback host
-/// (`127.0.0.1`, `[::1]`, or `localhost`) with no userinfo or path trickery.
-pub fn is_verified_loopback_http_url(raw_url: &str) -> bool {
-    let Ok(parsed) = Url::parse(raw_url) else {
-        return false;
-    };
-    if parsed.scheme() != "http" {
-        return false;
-    }
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return false;
-    }
-    if parsed.path() != "/" && !parsed.path().is_empty() {
-        return false;
-    }
-    match parsed.host() {
-        Some(Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(Host::Ipv6(ip)) => ip.is_loopback(),
-        Some(Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
-        None => false,
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct DaemonStartResult {
-    pub url: String,
-    pub started: bool,
-    pub already_running: bool,
-    pub pid: Option<u32>,
-    pub health: Option<DaemonHealthResponse>,
-    pub error: Option<String>,
-}
 
 pub enum DaemonLaunchSpec {
     NativeBinary(PathBuf),
@@ -236,28 +150,9 @@ pub async fn ensure_daemon_started(
     cfg: &DaemonConfig,
     timeout: Duration,
 ) -> DaemonStartResult {
-    if let Ok(health) = api.health(None).await {
-        if health.ok {
-            return DaemonStartResult {
-                url: cfg.base_url.clone(),
-                started: false,
-                already_running: true,
-                pid: health.pid,
-                health: Some(health),
-                error: None,
-            };
-        }
-    }
-
-    if cfg.no_spawn || !cfg.is_local_loopback() {
-        return DaemonStartResult {
-            url: cfg.base_url.clone(),
-            started: false,
-            already_running: false,
-            pid: None,
-            health: None,
-            error: Some(format!("無法連上背景服務 {}", cfg.base_url)),
-        };
+    let running = DaemonStartResult::probe(api, cfg).await;
+    if running.already_running || cfg.no_spawn || !cfg.is_local_loopback() {
+        return running;
     }
 
     let spec = match resolve_daemon_launch() {
@@ -349,19 +244,7 @@ pub fn write_pid_file(user_data_dir: &Path, pid: u32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_verified_loopback_http_url, resolve_web_dist_dir};
-
-    #[test]
-    fn verifies_loopback_urls_strictly() {
-        assert!(is_verified_loopback_http_url("http://127.0.0.1:4380"));
-        assert!(is_verified_loopback_http_url("http://localhost:4380"));
-        assert!(is_verified_loopback_http_url("http://[::1]:4380"));
-        assert!(!is_verified_loopback_http_url("http://127.0.0.1.evil.com:4380"));
-        assert!(!is_verified_loopback_http_url("http://localhost.evil.com:4380"));
-        assert!(!is_verified_loopback_http_url("https://127.0.0.1:4380"));
-        assert!(!is_verified_loopback_http_url("http://192.168.1.20:4380"));
-        assert!(!is_verified_loopback_http_url("http://127.0.0.1@evil.com:4380"));
-    }
+    use super::resolve_web_dist_dir;
 
     #[test]
     fn resolves_colocated_bundle_web_dist() {

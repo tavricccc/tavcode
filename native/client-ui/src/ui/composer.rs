@@ -4,6 +4,7 @@
 //! Explicitly targets `Option<&Thread>` (`Some(thread)` or `None` for new chat),
 //! so split panes and subagent drawers share one implementation without ever misrouting sends.
 
+use crate::platform::{Feature, supports};
 use crate::protocol::{DriverKind, ProviderInstance, ProviderModelInfo, RuntimeMode, ThinkingLevel, Thread, ThreadStatus};
 use crate::text_input::MenuKey;
 use crate::protocol::ThreadEvent;
@@ -850,17 +851,19 @@ fn render_composer_box(
                             )
                         })
                         // Microphone button
-                        .child(icon_button(
-                            SharedString::from(format!("mic-{key}")),
-                            "mic",
-                            if voice_active { "結束錄音並轉寫" } else { "語音輸入（Gemini）" },
-                            32.0,
-                            recording,
-                            t,
-                            cx.listener(move |this, _, _, cx| {
-                                this.handle_mic_click_for_target(mic_target.clone(), cx);
-                            }),
-                        ))
+                        .when(supports(Feature::Recording), |el| {
+                            el.child(icon_button(
+                                SharedString::from(format!("mic-{key}")),
+                                "mic",
+                                if voice_active { "結束錄音並轉寫" } else { "語音輸入（Gemini）" },
+                                32.0,
+                                recording,
+                                t,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.handle_mic_click_for_target(mic_target.clone(), cx);
+                                }),
+                            ))
+                        })
                         // Send button (shown when idle, OR when running with draft text to steer/queue)
                         .when(!is_running || can_send, |el| {
                             let env_opt = thread

@@ -198,7 +198,7 @@ fn inline_tokens(text: &str, attachment_names: &HashMap<u64, String>) -> Vec<Inl
     let mut tokens: Vec<_> = attachment_markers(text)
         .map(|(range, id)| {
             let label = attachment_names.get(&id).cloned().unwrap_or_else(|| format!("附件 {id}"));
-            let icon = format!("icons/{}.svg", crate::icons::file_icon(&label)).into();
+            let icon = format!("icons/{}.svg", crate::file_icons::file_icon(&label)).into();
             InlineToken { range, label, icon, attachment: Some(id) }
         })
         .collect();

@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../../..");
-const out = join(root, "native/desktop/assets/icons");
+const out = join(root, "native/client-ui/assets/icons");
 const icons = join(dirname(createRequire(join(root, "apps/web/package.json")).resolve("lucide-react/package.json")), "dist/esm/icons");
 const names = new Set(process.argv.slice(2));
 const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]));

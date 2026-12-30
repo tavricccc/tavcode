@@ -9,7 +9,7 @@ use crate::protocol::{
     ApprovalDecisionInput, DriverKind, FormReply, SecretSubmissionInput, Thread, ThreadEvent,
     ThreadStatus,
 };
-use crate::system::open_web_url;
+use crate::platform::open_web_url;
 use crate::theme::{FONT_MONO, FONT_SANS, ThemeTokens};
 use crate::timeline::{
     TimelineBlock, ToolCategory, TurnImage, WorkItem, background_tasks, build_timeline_blocks, clean_single_line,
@@ -3426,7 +3426,7 @@ fn render_user_bubble(
                                             this.open_quick_look(fr.clone(), eid.clone(), cx);
                                         }))
                                         .child(icon(
-                                            crate::icons::file_icon(&name),
+                                            crate::file_icons::file_icon(&name),
                                             13.0,
                                             t.accent,
                                         ))

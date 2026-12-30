@@ -1,7 +1,6 @@
 //! Formatting helpers for timestamps, quota countdowns, and compact counts.
 
 use chrono::{DateTime, Utc};
-use gpui::{Rgba, rgb, rgba};
 
 pub fn single_line_title(title: &str) -> String {
     title.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -49,21 +48,6 @@ pub fn format_short_duration(ms: i64) -> String {
         (m, 0) => format!("{m}m"),
         (m, s) => format!("{m}m {s}s"),
     }
-}
-
-/// Badge background and text colour of a project (`monogramTone` in the web app).
-pub fn monogram_tone(monogram: &str) -> (Rgba, Rgba) {
-    const TONES: [(u32, u32); 6] = [
-        (0x6366F1, 0x4F46E5),
-        (0x10B981, 0x059669),
-        (0x0EA5E9, 0x0284C7),
-        (0xD97706, 0xB45309),
-        (0xEC4899, 0xBE185D),
-        (0x64748B, 0x475569),
-    ];
-    let hash = monogram.encode_utf16().fold(0u32, |h, c| h.wrapping_mul(31).wrapping_add(c as u32));
-    let (bg, fg) = TONES[hash as usize % TONES.len()];
-    (rgba(bg << 8 | 0x24), rgb(fg))
 }
 
 pub fn editor_display_name(editor: &str) -> &'static str {
