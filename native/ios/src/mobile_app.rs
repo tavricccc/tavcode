@@ -4,14 +4,10 @@ use gpui::{App, TaskExt, Window, WindowOptions, prelude::*};
 use gpui_platform_ios::{StatusBarContentStyle, ios::set_status_bar_style};
 use std::sync::Arc;
 use std::time::Instant;
-use tavcode_client_core::{
-    api::{ApiClient, origin_of},
-    connection::DaemonConfig,
-    pairing::PairedHostStore,
-};
+use tavcode_client_core::{api::ApiClient, connection::DaemonConfig};
 use tavcode_client_ui::{
     icons::TavcodeAssets,
-    platform::{self, Platform as _},
+    platform,
     text_input::register_input_keybindings,
     ui::{TavcodeApp, register_app_keybindings},
 };
@@ -36,14 +32,16 @@ pub fn run() {
     );
     let t_rt_ms = boot_started_at.elapsed().as_secs_f64() * 1000.0;
 
-    let paired = PairedHostStore::load(&IosPlatform.data_dir());
-    let daemon_cfg = saved_connection(&paired).unwrap_or_else(DaemonConfig::unpaired);
+    let daemon_cfg = DaemonConfig::unpaired();
     let shared_api = ApiClient::new(daemon_cfg.base_url.clone(), daemon_cfg.auth_token.clone());
 
     gpui_platform::application()
         .with_assets(TavcodeAssets)
         .run(move |cx: &mut App| {
-            if let Err(error) = cx.text_system().add_fonts(tavcode_client_ui::theme::embedded_fonts()) {
+            if let Err(error) = cx
+                .text_system()
+                .add_fonts(tavcode_client_ui::theme::embedded_fonts())
+            {
                 eprintln!("Failed to register client fonts: {error}");
             }
             register_input_keybindings(cx);
@@ -58,7 +56,7 @@ pub fn run() {
                 cx.new(|cx: &mut gpui::Context<TavcodeApp>| {
                     cx.observe_window_appearance(window, |_, window, _| sync_status_bar(window))
                         .detach();
-                    TavcodeApp::new(
+                    let mut app = TavcodeApp::new(
                         window,
                         cx,
                         rt_clone,
@@ -68,29 +66,14 @@ pub fn run() {
                         boot_started_at,
                         t_rt_ms,
                         None,
-                    )
+                    );
+                    app.resume_pairing();
+                    app
                 })
             })
             .detach_and_log_err(cx);
             cx.activate(true);
         });
-}
-
-// A phone never runs the desktop daemon. Only use a saved remote origin with
-// its own Keychain credential, even if an old host file also contains a token.
-fn saved_connection(paired: &PairedHostStore) -> Option<DaemonConfig> {
-    let host = paired.current_host()?;
-    for url in host.usable_urls(false) {
-        let Some(origin) = origin_of(&url) else { continue };
-        match IosPlatform.load_credential(&origin) {
-            Ok(Some(token)) if !token.trim().is_empty() => {
-                return Some(DaemonConfig::remote(&url, Some(token)));
-            }
-            Err(error) => eprintln!("Cannot read saved credential: {error}"),
-            _ => {}
-        }
-    }
-    None
 }
 
 fn sync_status_bar(window: &Window) {

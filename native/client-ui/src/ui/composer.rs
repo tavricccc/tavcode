@@ -895,7 +895,7 @@ fn render_composer_box(
                                     })
                                     .tip(if scheduled_send { "排定於額度重置後送出" } else { "送出訊息" }, t)
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        if !can_send {
+                                        if !can_send || inp_send.read(cx).submit_blocked_by_ime() {
                                             return;
                                         }
                                         let txt = inp_send.read(cx).text().trim().to_string();

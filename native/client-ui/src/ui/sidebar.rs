@@ -18,6 +18,9 @@ const ROW_HEIGHT: f32 = 78.0;
 impl TavcodeApp {
     /// Sidebar width after the limits the web app sets for the window size.
     pub fn sidebar_width_in(&self, window: &Window) -> f32 {
+        if self.responsive_spec(window).sidebar_overlay {
+            return (f32::from(window.viewport_size().width) * 0.87).min(360.0);
+        }
         let max = (f32::from(window.viewport_size().width) * 0.34).min(420.0);
         self.sidebar_width.clamp(238.0, max.max(238.0))
     }
@@ -149,13 +152,25 @@ pub fn render_sidebar(app: &mut TavcodeApp, window: &mut Window, cx: &mut Contex
                         .cursor_pointer()
                         .hover(|s| s.opacity(0.92))
                         .active(|s| s.opacity(0.72))
-                        .on_click(cx.listener(|this, _, _, cx| this.start_new_chat(cx)))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this.responsive_spec(window).sidebar_overlay {
+                                this.sidebar_open = false;
+                                window.blur(cx);
+                            }
+                            this.start_new_chat(cx);
+                        }))
                         .tip("新對話 (Ctrl+N)", &t)
                         .child(icon("square-pen", 16.0, t.accent_foreground)),
                 )
                 .when(app.filter_open, |el| el.child(deferred(render_filter(app, &t, cx)).with_priority(2))),
         )
         .child(render_list(app, threads, has_query, &t, cx))
+        .when(app.remote.connected, |el| {
+            el.child(div().id("forget-host").h(px(44.0)).flex_none().flex().items_center()
+                .justify_center().text_size(px(14.0)).text_color(t.text_muted)
+                .on_click(cx.listener(|this, _, _, cx| this.forget_pairing(cx)))
+                .child(if app.remote.confirm_forget { "確認解除配對" } else { "解除配對" }))
+        })
         .child(render_footer(app.dark_mode, &t, cx))
 }
 
@@ -296,6 +311,10 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                     if ev.modifiers().shift {
                         this.open_beside(Some(click_id.clone()), window, cx);
                     } else {
+                        if this.responsive_spec(window).sidebar_overlay {
+                            this.sidebar_open = false;
+                            window.blur(cx);
+                        }
                         this.select_thread(click_id.clone(), cx);
                     }
                 }))

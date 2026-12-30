@@ -13,10 +13,10 @@ final class ClientTests: XCTestCase {
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20))
         let welcome = try capture("client-welcome")
 
-        // The welcome button is just below the logo and title. GPUI draws
+        // The help button is below the pairing form. GPUI draws
         // these directly into the Metal layer, without UIKit subviews.
         let center = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        center.withOffset(CGVector(dx: 0, dy: 94)).tap()
+        center.withOffset(CGVector(dx: 0, dy: 205)).tap()
         let help = try capture("client-help")
         XCTAssertNotEqual(welcome, help, "Tapping the pairing guide did not change the content")
         center.withOffset(CGVector(dx: 0, dy: 94)).tap()

@@ -6,6 +6,7 @@ mod attachments;
 mod forms;
 mod projects;
 mod welcome;
+mod remote;
 pub mod header;
 pub mod loader_shapes;
 pub mod messages;
@@ -221,6 +222,7 @@ pub enum UiSignal {
     BootstrapError(String),
     /// A form answer did not arrive, so it can be sent again.
     FormReplyFailed(String, String),
+    RemoteReady(Box<anyhow::Result<remote::Connection>>),
     WsEvent(WsEvent),
     HistoryLoaded {
         thread_id: String,
@@ -537,7 +539,7 @@ pub struct TavcodeApp {
     pub ql_scroll: ScrollHandle,
     pub dev_viewport: responsive::DevViewportPreset,
     pub paired_hosts: crate::pairing::PairedHostStore,
-    show_pairing_help: bool,
+    remote: remote::RemoteSession,
     pub offline_cache_active: bool,
     pub offline_cache_saved_at: Option<u64>,
     pub dynamic_ui: crate::dynamic_ui::DynamicUi,
@@ -573,7 +575,7 @@ impl TavcodeApp {
         let model_search_input = cx.new(|cx| TextInput::new(cx, "搜尋模型", false));
         let composer_input =
             cx.new(|cx| TextInput::new(cx, "輸入訊息，/ 開啟指令，@ 引用對話", true));
-        let peer_url_input = cx.new(|cx| TextInput::new(cx, "https://your-peer.example 或 http://192.168.1.10:4380", false));
+        let peer_url_input = cx.new(|cx| TextInput::new(cx, if daemon_cfg.is_unpaired() { "192.168.1.10:4380" } else { "https://your-peer.example 或 http://192.168.1.10:4380" }, false));
         let folder_path_input = cx.new(|cx| TextInput::new(cx, "輸入路徑後按 Enter 前往", false));
         cx.subscribe(&folder_path_input, |this, _, ev: &TextInputEvent, cx| {
             if let TextInputEvent::Submitted(path) = ev {
@@ -659,7 +661,12 @@ impl TavcodeApp {
         .detach();
 
         Self::wire_composer_input(&composer_input, None, cx);
-        let mut ui_state = load_ui_state(&platform().data_dir());
+        let paired_hosts = crate::pairing::PairedHostStore::load(&platform().data_dir());
+        let mut ui_state = if daemon_cfg.is_unpaired() {
+            paired_hosts.current_id().map(|id| load_ui_state(&remote::draft_dir(id))).unwrap_or_default()
+        } else {
+            load_ui_state(&platform().data_dir())
+        };
         if let Some(text) = ui_state.drafts.remove("") {
             composer_input.update(cx, |i, cx| i.set_text(text, cx));
         }
@@ -688,17 +695,10 @@ impl TavcodeApp {
         }
 
         let ws_tx = (!daemon_cfg.is_unpaired()).then(|| {
-            let (tx, mut rx) = spawn_daemon_socket(
+            let (tx, rx) = spawn_daemon_socket(
                 rt.handle(), daemon_cfg.base_url.clone(), daemon_cfg.auth_token.clone(),
             );
-            let forward = ui_tx.clone();
-            rt.spawn(async move {
-                while let Some(ev) = rx.recv().await {
-                    if forward.send(UiSignal::WsEvent(ev)).is_err() {
-                        break;
-                    }
-                }
-            });
+            Self::forward_socket(&rt, ui_tx.clone(), rx);
             tx
         });
 
@@ -969,8 +969,8 @@ impl TavcodeApp {
             sidebar_scroll: UniformListScrollHandle::new(),
             ql_scroll: ScrollHandle::new(),
             dev_viewport: responsive::DevViewportPreset::Native,
-            paired_hosts: crate::pairing::PairedHostStore::load(&platform().data_dir()),
-            show_pairing_help: false,
+            paired_hosts,
+            remote: Default::default(),
             offline_cache_active: false,
             offline_cache_saved_at: None,
             dynamic_ui,
@@ -982,6 +982,9 @@ impl TavcodeApp {
         let reduced = cx.reduce_motion();
         cx.observe_window_activation(window, |this, window, _| {
             if window.is_window_active() {
+                if this.remote.retry {
+                    this.resume_pairing();
+                }
                 this.probe_connections();
                 modals::settings::providers::check_waiting_logins(this);
             }
@@ -1126,7 +1129,14 @@ impl TavcodeApp {
             }
         }
         let favorite_models = self.favorite_models.iter().cloned().collect();
-        if let Err(e) = save_ui_state(&platform().data_dir(), &UiState { favorite_models, drafts, attachments }) {
+        if self.daemon_cfg.is_unpaired() { return; }
+        let dir = if self.remote.connected {
+            let Some(id) = self.paired_hosts.current_id() else { return };
+            remote::draft_dir(id)
+        } else {
+            platform().data_dir()
+        };
+        if let Err(e) = save_ui_state(&dir, &UiState { favorite_models, drafts, attachments }) {
             self.toast(format!("無法保存草稿與收藏：{e}"), true);
         }
     }
@@ -1599,6 +1609,9 @@ impl TavcodeApp {
                 self.toast(format!("未能停止背景服務：{e}"), true);
             }
             UiSignal::Tick => {
+                if self.remote.retry {
+                    self.resume_pairing();
+                }
                 self.toasts.retain(|t| t.running.is_some() || t.created.elapsed() < TOAST_LIFETIME);
                 // The event log is enough to rebuild inactive timelines on demand.
                 self.blocks_cache.retain(|id, _| {
@@ -1681,7 +1694,9 @@ impl TavcodeApp {
                 self.daemon_error = Some(err);
                 self.restore_offline_cache_if_empty(cx);
             }
+            UiSignal::RemoteReady(result) => self.finish_pairing(*result, cx),
             UiSignal::WsEvent(ev) => match ev {
+                WsEvent::PairingRejected => self.reject_pairing(cx),
                 WsEvent::State(s) => {
                     if let Some(tray) = &self.tray {
                         tray.set_daemon_online(s == WsConnectionState::Connected);
@@ -2995,6 +3010,11 @@ impl TavcodeApp {
         content: String,
         cx: &mut Context<Self>,
     ) {
+        if self.remote.connected && self.ws_state != WsConnectionState::Connected {
+            self.toast("正在重新連線，請稍後再傳送", true);
+            cx.notify();
+            return;
+        }
         let target_key = composer_key(target_thread_id.as_deref());
         if self.sending.contains(&target_key) { return; }
         if self.try_local_command(target_thread_id.as_deref(), &content, cx) {
@@ -4817,6 +4837,19 @@ impl Render for TavcodeApp {
             });
         }
         let insets = window.insets().effective();
+        if let Some(reason) = self.remote.reset.take() {
+            let rt = self.rt.clone();
+            window.defer(cx, move |window, cx| {
+                window.blur(cx);
+                window.replace_root(cx, |window, cx| {
+                    let mut app = Self::new(window, cx, rt, DaemonConfig::unpaired(),
+                        ApiClient::new("", None), false, Instant::now(), 0.0, None);
+                    app.remote.error = reason;
+                    app
+                });
+            });
+            return div().id("disconnecting").size_full().bg(self.theme.canvas);
+        }
         if self.daemon_cfg.is_unpaired() {
             return self.render_welcome(insets, cx);
         }
@@ -5134,6 +5167,9 @@ impl Render for TavcodeApp {
                         .occlude()
                         .absolute()
                         .inset_0()
+                        .pt(insets.top)
+                        .pb(insets.bottom)
+                        .pl(insets.left)
                         .bg(if self.dark_mode { rgba(0x00000080) } else { rgba(0x00000044) })
                         .flex()
                         .justify_start()

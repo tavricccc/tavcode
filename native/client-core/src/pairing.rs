@@ -21,6 +21,18 @@ pub struct ParsedPairingInput {
     pub name: Option<String>,
 }
 
+pub fn parse_remote_pairing(host: &str, code: &str) -> Result<ParsedPairingInput> {
+    let mut input = parse_pairing_input(host, Some(code))?;
+    input.host_urls.retain(|url| !is_loopback_url(url));
+    if input.host_urls.is_empty() {
+        return Err(anyhow!("請輸入電腦的區域網路或公開網址"));
+    }
+    if input.pairing_code.len() != 8 || !input.pairing_code.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(anyhow!("配對碼應為 8 碼，包含數字或 A 到 F"));
+    }
+    Ok(input)
+}
+
 /// Normalises a single host address to `scheme://host[:port]` without trailing slash or path.
 pub fn normalize_host_url(raw: &str) -> Result<String> {
     let trimmed = raw.trim().trim_end_matches('/');
@@ -636,7 +648,7 @@ pub async fn redeem_pairing_input(
     let mut last_err = anyhow!("找不到可連線的主機網址");
     for url in &input.host_urls {
         let health = match api.health(Some(url)).await {
-            Ok(h) if h.ok => h,
+            Ok(h) if h.ok && h.environment_id.as_deref().is_some_and(|id| !id.trim().is_empty()) => h,
             Ok(_) => {
                 last_err = anyhow!("主機回應異常 ({url})");
                 continue;
@@ -670,6 +682,18 @@ pub async fn redeem_pairing_input(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phone_accepts_only_remote_hosts_and_daemon_codes() {
+        let host = "192.168.1.42:4380";
+        let input = parse_remote_pairing(host, " ab12cd34 ").unwrap();
+        assert_eq!(input.pairing_code, "AB12CD34");
+        assert_eq!(input.host_urls, ["http://192.168.1.42:4380"]);
+        for code in ["123456", "1234567G", "123456789"] {
+            assert!(parse_remote_pairing(host, code).is_err());
+        }
+        assert!(parse_remote_pairing("localhost:4380", "AB12CD34").is_err());
+    }
 
     #[test]
     fn parses_qr_links_json_bundles_and_manual_fields() {

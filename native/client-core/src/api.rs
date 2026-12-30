@@ -524,6 +524,13 @@ impl ApiClient {
     /// its `environmentId` matches `expected_env_id` before any token is ever attached.
     pub async fn probe_peer_url(&self, expected_env_id: &str, url: &str) -> Result<String> {
         let cleaned = url.trim().trim_end_matches('/').to_string();
+        if !self.matches_host(expected_env_id, &cleaned).await? {
+            return Err(anyhow!("裝置識別碼不符"));
+        }
+        Ok(cleaned)
+    }
+
+    pub async fn matches_host(&self, expected_env_id: &str, cleaned: &str) -> Result<bool> {
         let health_url = format!("{cleaned}/api/health");
         let resp = self
             .http
@@ -534,13 +541,8 @@ impl ApiClient {
             .await
             .with_context(|| format!("GET {health_url}"))?;
         let health: DaemonHealthResponse = self.parse_response(resp).await?;
-        let env_id = health.environment_id.as_deref().unwrap_or("");
-        if env_id != expected_env_id {
-            return Err(anyhow!(
-                "裝置識別碼不符（預期 {expected_env_id}，實際 {env_id}）"
-            ));
-        }
-        Ok(cleaned)
+        Ok(health.ok && !expected_env_id.is_empty()
+            && health.environment_id.as_deref() == Some(expected_env_id))
     }
 
     /// Keeps the preferred address while it works, else takes the first other one to answer.

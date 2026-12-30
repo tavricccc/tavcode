@@ -295,6 +295,10 @@ impl TavcodeApp {
     ) {
         // A different device behind the same address needs a full start, not a merge.
         if !self.is_primary_env(&snap.environment.id) {
+            if self.remote.connected {
+                self.reject_pairing(cx);
+                return;
+            }
             let _ = self.ui_tx.send(UiSignal::BootstrapLoaded(Box::new(snap)));
             return;
         }
@@ -550,7 +554,7 @@ impl TavcodeApp {
 fn peer_signal(source: &str, link_id: u64, event: WsEvent) -> Option<UiSignal> {
     let id = source.to_string();
     Some(match event {
-        WsEvent::State(WsConnectionState::Connecting) => return None,
+        WsEvent::PairingRejected | WsEvent::State(WsConnectionState::Connecting) => return None,
         WsEvent::State(state) => UiSignal::PeerConnection {
             peer_id: id, link_id, connected: state == WsConnectionState::Connected,
         },

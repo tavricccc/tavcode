@@ -10,7 +10,9 @@ impl TavcodeApp {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let t = &self.theme;
-        let help = self.show_pairing_help;
+        let help = self.remote.help;
+        let saved = self.paired_hosts.current_host();
+        let busy = self.remote.busy;
         let content = div().w_full().flex().flex_col().items_center();
         let content = if help {
             content
@@ -21,41 +23,40 @@ impl TavcodeApp {
                         .child("在電腦上取得配對碼"),
                 )
                 .child(
-                    div()
-                        .mt(px(20.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(12.0))
-                        .children(
-                            ["開啟 tavcode 設定", "選擇「裝置與連線」", "點選「產生配對碼」"]
-                                .into_iter()
-                                .enumerate()
-                                .map(|(i, step)| {
+                    div().mt(px(20.0)).flex().flex_col().gap(px(12.0)).children(
+                        [
+                            "開啟 tavcode 設定",
+                            "選擇「裝置與連線」",
+                            "點選「產生配對碼」",
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, step)| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(12.0))
+                                .child(
                                     div()
+                                        .size(px(28.0))
+                                        .rounded_full()
                                         .flex()
                                         .items_center()
-                                        .gap(px(12.0))
-                                        .child(
-                                            div()
-                                                .size(px(28.0))
-                                                .rounded_full()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .bg(t.accent_surface)
-                                                .text_color(t.accent_surface_foreground)
-                                                .child((i + 1).to_string()),
-                                        )
-                                        .child(step)
-                                }),
-                        ),
+                                        .justify_center()
+                                        .bg(t.accent_surface)
+                                        .text_color(t.accent_surface_foreground)
+                                        .child((i + 1).to_string()),
+                                )
+                                .child(step)
+                        }),
+                    ),
                 )
         } else {
             content
-                .child(img(brand_logo_image()).size(px(68.0)))
+                .child(img(brand_logo_image()).size(px(52.0)))
                 .child(
                     div()
-                        .mt(px(16.0))
+                        .mt(px(12.0))
                         .text_size(px(30.0))
                         .line_height(px(36.0))
                         .font_weight(FontWeight::SEMIBOLD)
@@ -66,7 +67,78 @@ impl TavcodeApp {
                         .mt(px(8.0))
                         .line_height(px(24.0))
                         .text_color(t.text_muted)
-                        .child("與電腦配對，繼續你的對話"),
+                        .child(
+                            saved
+                                .map(|h| h.name.clone())
+                                .unwrap_or_else(|| "與電腦配對，繼續你的對話".into()),
+                        ),
+                )
+                .when(saved.is_none(), |el| {
+                    el.children(
+                        [
+                            ("電腦網址", &self.peer_url_input),
+                            ("8 碼配對碼", &self.peer_code_input),
+                        ]
+                        .into_iter()
+                        .map(|(label, input)| {
+                            div()
+                                .w_full()
+                                .mt(px(16.0))
+                                .text_size(px(14.0))
+                                .child(label)
+                                .child(
+                                    div()
+                                        .mt(px(6.0))
+                                        .w_full()
+                                        .h(px(46.0))
+                                        .px(px(14.0))
+                                        .flex()
+                                        .items_center()
+                                        .overflow_hidden()
+                                        .rounded(px(14.0))
+                                        .border_1()
+                                        .border_color(t.border)
+                                        .text_size(px(16.0))
+                                        .child(input.clone()),
+                                )
+                        }),
+                    )
+                })
+                .when_some(self.remote.error.clone(), |el, error| {
+                    el.child(div().mt(px(12.0)).text_size(px(14.0)).child(error))
+                })
+                .child(
+                    div()
+                        .id("connect-host")
+                        .mt(px(20.0))
+                        .h(px(48.0))
+                        .w_full()
+                        .rounded(px(24.0))
+                        .flex()
+                        .justify_center()
+                        .items_center()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .bg(t.accent)
+                        .text_color(t.accent_foreground)
+                        .when(busy, |s| s.opacity(0.6))
+                        .active(|s| s.opacity(0.8))
+                        .on_click(cx.listener(|app, _, window, cx| {
+                            if app.remote.busy
+                                || app.peer_code_input.read(cx).submit_blocked_by_ime()
+                                || app.peer_url_input.read(cx).submit_blocked_by_ime()
+                            {
+                                return;
+                            }
+                            window.blur(cx);
+                            app.pair(cx);
+                        }))
+                        .child(if busy {
+                            "連線中…"
+                        } else if saved.is_some() {
+                            "重新連線"
+                        } else {
+                            "配對並連線"
+                        }),
                 )
         };
         div()
@@ -98,7 +170,7 @@ impl TavcodeApp {
                     .child(
                         div()
                             .id("pairing-help")
-                            .mt(px(24.0))
+                            .mt(px(12.0))
                             .h(px(48.0))
                             .w_full()
                             .flex_none()
@@ -106,16 +178,33 @@ impl TavcodeApp {
                             .items_center()
                             .justify_center()
                             .rounded(px(t.radius(24.0)))
-                            .bg(t.accent)
-                            .text_color(t.accent_foreground)
+                            .text_color(t.text_muted)
                             .font_weight(FontWeight::SEMIBOLD)
                             .cursor_pointer()
                             .active(|s| s.opacity(0.8))
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                app.show_pairing_help = !app.show_pairing_help;
+                            .on_click(cx.listener(|app, _, window, cx| {
+                                if app.remote.busy {
+                                    return;
+                                }
+                                window.blur(cx);
+                                if app.paired_hosts.current_host().is_some() {
+                                    app.forget_pairing(cx);
+                                    return;
+                                }
+                                app.remote.help = !app.remote.help;
                                 cx.notify();
                             }))
-                            .child(if help { "返回" } else { "如何取得配對碼？" }),
+                            .child(if help {
+                                "返回"
+                            } else if saved.is_none() {
+                                "如何取得配對碼？"
+                            } else if busy {
+                                ""
+                            } else if self.remote.confirm_forget {
+                                "確認解除配對"
+                            } else {
+                                "解除配對"
+                            }),
                     ),
             )
     }

@@ -693,12 +693,15 @@ impl TextInput {
         self.marked_range.is_some()
     }
 
-    fn submit(&mut self, cx: &mut Context<Self>) {
-        // Never submit while an IME composition (e.g. Zhuyin) is active or just committed.
-        if should_block_submit_for_ime(
+    pub fn submit_blocked_by_ime(&self) -> bool {
+        should_block_submit_for_ime(
             self.marked_range.is_some(),
             self.last_composition_end.map(|t| t.elapsed()),
-        ) {
+        )
+    }
+
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        if self.submit_blocked_by_ime() {
             return;
         }
         if self.plain_enter {

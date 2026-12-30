@@ -28,6 +28,7 @@ pub enum WsCommand {
 
 #[derive(Debug, Clone)]
 pub enum WsEvent {
+    PairingRejected,
     State(WsConnectionState),
     Message(WsServerMessage),
 }
@@ -41,6 +42,15 @@ pub fn spawn_daemon_socket(
     base_url: String,
     auth_token: Option<String>,
 ) -> (mpsc::UnboundedSender<WsCommand>, mpsc::UnboundedReceiver<WsEvent>) {
+    spawn_socket(rt, base_url, auth_token, None)
+}
+
+pub fn spawn_socket(
+    rt: &tokio::runtime::Handle,
+    base_url: String,
+    auth_token: Option<String>,
+    paired: Option<(crate::api::ApiClient, String)>,
+) -> (mpsc::UnboundedSender<WsCommand>, mpsc::UnboundedReceiver<WsEvent>) {
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<WsCommand>();
     let (ev_tx, ev_rx) = mpsc::unbounded_channel::<WsEvent>();
 
@@ -49,7 +59,9 @@ pub fn spawn_daemon_socket(
         let mut attempts: u32 = 0;
 
         loop {
-            let _ = ev_tx.send(WsEvent::State(WsConnectionState::Connecting));
+            if cmd_rx.is_closed() || ev_tx.send(WsEvent::State(WsConnectionState::Connecting)).is_err() {
+                return;
+            }
             let ws_url = match build_ws_url(&base_url, auth_token.as_deref()) {
                 Ok(u) => u,
                 Err(_) => {
@@ -59,14 +71,21 @@ pub fn spawn_daemon_socket(
                 }
             };
 
-            let connect_res = tokio::time::timeout(
-                Duration::from_secs(12),
-                tokio_tungstenite::connect_async(&ws_url),
-            )
-            .await;
+            let connect_res = tokio::time::timeout(Duration::from_secs(15), async {
+                if let Some((api, id)) = &paired {
+                    if !api.matches_host(id, &base_url).await? || !api.verify_host_auth(&base_url).await? {
+                        return Ok::<_, anyhow::Error>(None);
+                    }
+                }
+                Ok(Some(tokio_tungstenite::connect_async(&ws_url).await?))
+            }).await;
 
             let (ws_stream, _) = match connect_res {
-                Ok(Ok(pair)) => pair,
+                Ok(Ok(Some(pair))) => pair,
+                Ok(Ok(None)) => {
+                    let _ = ev_tx.send(WsEvent::PairingRejected);
+                    return;
+                }
                 _ => {
                     let _ = ev_tx.send(WsEvent::State(WsConnectionState::Disconnected));
                     let delay_ms = (800.0 * 1.6_f64.powi(attempts.min(10) as i32)).min(15_000.0) as u64;
