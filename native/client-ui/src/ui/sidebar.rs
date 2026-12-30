@@ -17,7 +17,7 @@ use tavcode_ui_bundle::{SidebarItem, ThreadMenuItem, ThreadRowItem};
 impl TavcodeApp {
     /// Sidebar width after the limits the web app sets for the window size.
     pub fn sidebar_width_in(&self, window: &Window) -> f32 {
-        if self.responsive_spec(window).sidebar_overlay {
+        if self.responsive_spec(window).overlay {
             return (f32::from(window.viewport_size().width) * 0.87).min(360.0);
         }
         self.clamp_sidebar_width(self.sidebar_width, window)
@@ -203,7 +203,7 @@ fn render_part(app: &TavcodeApp, item: SidebarItem, has_query: bool, t: &ThemeTo
                 .hover(|s| s.opacity(0.92))
                 .active(|s| s.opacity(0.72))
                 .on_click(cx.listener(|this, _, window, cx| {
-                    if this.responsive_spec(window).sidebar_overlay {
+                    if this.responsive_spec(window).overlay {
                         this.sidebar_open = false;
                         window.blur(cx);
                     }
@@ -239,11 +239,7 @@ fn render_part(app: &TavcodeApp, item: SidebarItem, has_query: bool, t: &ThemeTo
             size,
             false,
             t,
-            cx.listener(|this, _, _, cx| {
-                let next = if this.dark_mode { "light" } else { "dark" };
-                let theme = this.theme_id.clone();
-                this.persist_appearance(next, &theme, cx);
-            }),
+            cx.listener(|this, _, _, cx| this.toggle_appearance(cx)),
         )
         .into_any_element(),
     }
@@ -448,7 +444,7 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                     if ev.modifiers().shift {
                         this.open_beside(Some(click_id.clone()), window, cx);
                     } else {
-                        if this.responsive_spec(window).sidebar_overlay {
+                        if this.responsive_spec(window).overlay {
                             this.sidebar_open = false;
                             window.blur(cx);
                         }
@@ -510,7 +506,7 @@ fn render_filter(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeApp>
             .map(|s| if on { s.bg(t.accent).border_color(t.accent) } else { s.border_color(t.text_muted) })
             .when(on, |s| s.child(icon("check", 12.0, t.accent_foreground)))
     };
-    popup("filter-popup", menu, t)
+    popup("filter-popup", t)
         .absolute()
         .top(px(toolbar.search_height + 7.0))
         .right_0()
@@ -522,7 +518,7 @@ fn render_filter(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeApp>
         .when(envs.len() > 1 || app.filter_env.is_some(), |el| {
             let all = std::iter::once((None, labels.all_devices.to_string())).chain(envs.into_iter().map(|(id, name)| (Some(id), name)));
             el.children(all.enumerate().map(|(i, (id, name))| {
-                popup_row(("filter-env", i), app.filter_env == id, menu, t, cx.listener(move |this, _, _, cx| {
+                popup_row(("filter-env", i), app.filter_env == id, t, cx.listener(move |this, _, _, cx| {
                     this.filter_env = id.clone();
                     cx.notify();
                 }))
@@ -537,14 +533,14 @@ fn render_filter(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeApp>
             ("waiting", &labels.filter_waiting),
             ("error", &labels.filter_error),
         ].map(|(key, label)| {
-            popup_row(key, app.filter_status == key, menu, t, cx.listener(move |this, _, _, cx| {
+            popup_row(key, app.filter_status == key, t, cx.listener(move |this, _, _, cx| {
                 this.filter_status = key.to_string();
                 cx.notify();
             }))
             .child(label.to_string())
         }))
         .child(
-            popup_row("filter-subagents", false, menu, t, cx.listener(|this, _, _, cx| {
+            popup_row("filter-subagents", false, t, cx.listener(|this, _, _, cx| {
                 this.filter_include_subagents = !this.filter_include_subagents;
                 cx.notify();
             }))
@@ -552,7 +548,7 @@ fn render_filter(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeApp>
             .child(labels.include_subagents.to_string()),
         )
         .child(
-            popup_row("filter-settled", false, menu, t, cx.listener(|this, _, _, cx| {
+            popup_row("filter-settled", false, t, cx.listener(|this, _, _, cx| {
                 this.filter_show_settled = !this.filter_show_settled;
                 cx.notify();
             }))
@@ -561,7 +557,7 @@ fn render_filter(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeApp>
         )
         .when(app.has_filter(), |el| {
             el.child(
-                popup_row("filter-reset", false, menu, t, cx.listener(|this, _, _, cx| {
+                popup_row("filter-reset", false, t, cx.listener(|this, _, _, cx| {
                     this.reset_filters();
                     cx.notify();
                 }))
@@ -579,7 +575,7 @@ pub fn render_row_menu(app: &TavcodeApp, window: &Window, cx: &mut Context<Tavco
     let labels = &snap.text.thread_menu;
     let menu = snap.components.menu.get(app.size_class);
     // A phone shows one conversation at a time.
-    let can_split = app.responsive_spec(window).max_panes > 1 && !app.layout.panes.contains(&Some(id.clone()));
+    let can_split = app.pane_capacity(window) > 1 && !app.layout.panes.contains(&Some(id.clone()));
     let settled = thread.settled;
     let mark = |name: &str| icon(name, menu.icon_size, t.text);
     let rows: Vec<AnyElement> = snap.layouts.menus.thread.iter().filter_map(|item| {
@@ -589,7 +585,7 @@ pub fn render_row_menu(app: &TavcodeApp, window: &Window, cx: &mut Context<Tavco
                 if !can_split {
                     return None;
                 }
-                popup_row("menu-split", false, menu, t, cx.listener(move |this, _, window, cx| {
+                popup_row("menu-split", false, t, cx.listener(move |this, _, window, cx| {
                     this.row_menu = None;
                     this.open_beside(Some(id.clone()), window, cx);
                 }))
@@ -598,7 +594,7 @@ pub fn render_row_menu(app: &TavcodeApp, window: &Window, cx: &mut Context<Tavco
                 .child(labels.open_beside.to_string())
                 .into_any_element()
             }
-            ThreadMenuItem::ToggleSettled => popup_row("menu-settle", false, menu, t, cx.listener(move |this, _, _, cx| {
+            ThreadMenuItem::ToggleSettled => popup_row("menu-settle", false, t, cx.listener(move |this, _, _, cx| {
                 this.row_menu = None;
                 this.set_settled(&id, !settled);
                 cx.notify();
@@ -606,7 +602,7 @@ pub fn render_row_menu(app: &TavcodeApp, window: &Window, cx: &mut Context<Tavco
             .child(mark(if settled { "archive-restore" } else { "archive" }))
             .child(if settled { labels.unsettle.to_string() } else { labels.settle.to_string() })
             .into_any_element(),
-            ThreadMenuItem::CopyThreadId => popup_row("menu-copy", false, menu, t, cx.listener(move |this, _, _, cx| {
+            ThreadMenuItem::CopyThreadId => popup_row("menu-copy", false, t, cx.listener(move |this, _, _, cx| {
                 this.row_menu = None;
                 cx.write_to_clipboard(ClipboardItem::new_string(id.clone()));
                 this.toast("已複製對話 ID", false);
@@ -617,7 +613,7 @@ pub fn render_row_menu(app: &TavcodeApp, window: &Window, cx: &mut Context<Tavco
             .into_any_element(),
             ThreadMenuItem::DeleteThread => {
                 let title = thread.title.clone();
-                popup_row("menu-delete", false, menu, t, cx.listener(move |this, _, _, cx| {
+                popup_row("menu-delete", false, t, cx.listener(move |this, _, _, cx| {
                     this.row_menu = None;
                     this.confirm_delete = Some((id.clone(), title.clone()));
                     cx.notify();
@@ -633,7 +629,7 @@ pub fn render_row_menu(app: &TavcodeApp, window: &Window, cx: &mut Context<Tavco
     let row_height = menu.row_line_height + menu.row_padding_y * 2.0;
     let height = count * row_height + (count - 1.0).max(0.0) * menu.gap + menu.padding * 2.0;
     Some(
-        popup("row-menu", menu, t)
+        popup("row-menu", t)
             .absolute()
             .left(at.x.min(size.width - px(menu.thread_menu_width)).max(px(0.0)))
             .top(at.y.min(size.height - px(height)).max(px(0.0)))

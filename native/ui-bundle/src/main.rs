@@ -33,6 +33,13 @@ enum Command {
     },
     /// 檢查 bundle
     Validate { dir: Option<PathBuf> },
+    /// 內容有變時把 revision 加一，並寫入版本號
+    Stamp {
+        dir: Option<PathBuf>,
+        /// 介面版本，與桌面版相同
+        #[arg(long)]
+        version: semver::Version,
+    },
     /// 輸出 JSON Schema
     Schema {
         #[arg(long, default_value = "schema")]
@@ -71,6 +78,7 @@ fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::Dev { dir, listen, pairing_code } => dev(dir, ServerOptions { address: listen, pairing_code }),
         Command::Validate { dir } => validate(dir),
+        Command::Stamp { dir, version } => stamp(dir, version),
         Command::Schema { out, check } => schema(&out, check),
         Command::Keygen { out } => keygen(&out),
         Command::Pack { dir, out, key, key_env } => pack_bundle(dir, &out, &key, key_env.as_deref()),
@@ -91,8 +99,42 @@ fn bundle_dir(dir: Option<PathBuf>) -> Result<PathBuf, UiError> {
         .ok_or_else(|| UiError::Config("找不到 bundle 資料夾，請指定路徑".into()))
 }
 
+/// The content each revision stands for, next to the bundle folder.
+fn stamp_file(dir: &Path) -> PathBuf {
+    dir.with_extension("lock")
+}
+
+fn stamp(dir: Option<PathBuf>, version: semver::Version) -> Result<(), UiError> {
+    let dir = bundle_dir(dir)?;
+    let files = BundleFiles::read_dir(&dir)?;
+    UiSnapshot::from_files(&files)?;
+    let content = files.content_hash();
+    let lock = stamp_file(&dir);
+    if files.meta.bundle_version == version && std::fs::read_to_string(&lock).is_ok_and(|old| old.trim() == content) {
+        println!("介面沒有變動：{version} revision {}", files.meta.revision);
+        return Ok(());
+    }
+    let path = dir.join("bundle.json");
+    let mut meta: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?).expect("read_dir checked it");
+    let revision = files.meta.revision + 1;
+    meta["bundleVersion"] = version.to_string().into();
+    meta["revision"] = revision.into();
+    std::fs::write(&path, format!("{meta:#}\n"))?;
+    std::fs::write(&lock, format!("{content}\n"))?;
+    println!("介面已更新為 {version} revision {revision}，請一併提交 bundle.json 與 bundle.lock");
+    Ok(())
+}
+
 fn validate(dir: Option<PathBuf>) -> Result<(), UiError> {
-    let snapshot = UiSnapshot::from_files(&BundleFiles::read_dir(&bundle_dir(dir)?)?)?;
+    let dir = bundle_dir(dir)?;
+    let files = BundleFiles::read_dir(&dir)?;
+    let snapshot = UiSnapshot::from_files(&files)?;
+    // Devices refuse other content under a revision they already have.
+    if let Ok(stamped) = std::fs::read_to_string(stamp_file(&dir))
+        && stamped.trim() != files.content_hash()
+    {
+        return Err(UiError::Config("內容已變動但 revision 沒有增加，請執行 tavcode-ui stamp".into()));
+    }
     println!("沒有問題：{} revision {}，{} 個頁面", snapshot.version, snapshot.revision, snapshot.pages.len());
     Ok(())
 }

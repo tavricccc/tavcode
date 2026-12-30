@@ -1,21 +1,5 @@
 {
   "$schema": "../../schema/motion.schema.json",
-  "sidebar": {
-    "duration": 340,
-    "easing": "easeOutCubic"
-  },
-  "drawer": {
-    "duration": 340,
-    "easing": "easeOutCubic"
-  },
-  "pagePush": {
-    "duration": 260,
-    "easing": "easeOutCubic"
-  },
-  "bottomNavIndicator": {
-    "duration": 340,
-    "easing": "easeOutCubic"
-  },
   "modal": {
     "duration": 160,
     "easing": "easeOutCubic",
@@ -53,12 +37,8 @@
     "offset": 0
   },
   "loops": {
-    "loader": 2800,
-    "replyDot": 1400,
     "stopButtonSpin": 5500,
     "petRunning": 1600,
-    "petGreeting": 1100,
-    "caretBlink": 530
-  },
-  "replyDotMinScale": 0.82
+    "petGreeting": 1100
+  }
 }

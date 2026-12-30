@@ -1,22 +1,5 @@
 {
   "$defs": {
-    "FontFamily": {
-      "additionalProperties": false,
-      "properties": {
-        "fallbacks": {
-          "description": "Tried in order for characters the family does not have.",
-          "items": {
-            "type": "string"
-          },
-          "maxItems": 12,
-          "type": "array"
-        },
-        "family": {
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
     "TextStyle": {
       "additionalProperties": false,
       "properties": {
@@ -78,12 +61,6 @@
   "properties": {
     "$schema": {
       "type": "string"
-    },
-    "mono": {
-      "$ref": "#/$defs/FontFamily"
-    },
-    "sans": {
-      "$ref": "#/$defs/FontFamily"
     },
     "styles": {
       "$ref": "#/$defs/TextStyles"

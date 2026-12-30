@@ -55,19 +55,8 @@ names!(BoolBinding("資料欄位", "bind") {
     CompactCompletedTurns = "settings.compactCompletedTurns",
 });
 
-names!(NumberBinding("資料欄位", "bind") {
-    SidebarWidth = "layout.sidebarWidth",
-    DrawerWidth = "layout.drawerWidth",
-});
-
 names!(ChoiceBinding("資料欄位", "bind") {
     Appearance = "settings.appearance",
-});
-
-names!(TextBinding("資料欄位", "bind") {
-    ThreadSearch = "threads.search",
-    ModelSearch = "models.search",
-    SettingsSearch = "settings.search",
 });
 
 names!(ComponentSlot("元件", "slot") {
@@ -76,12 +65,8 @@ names!(ComponentSlot("元件", "slot") {
     /// Color dots of the built-in theme.
     SchemePicker,
     ImportThemeButton,
-    ConversationTimeline,
-    Composer,
-    ThreadList,
-    ContextCard,
-    UsageLimits,
-    TokenUsage,
+    /// Version of the interface, and the buttons to update it or go back.
+    InterfaceUpdate,
 });
 
 names!(Align("對齊方式", "align") { Start, Center, End, Stretch });
@@ -106,9 +91,7 @@ pub enum Node {
     Image(ImageNode),
     Button(ButtonNode),
     Toggle(ToggleNode),
-    Slider(SliderNode),
     Select(SelectNode),
-    TextField(TextFieldNode),
     /// A titled group of settings rows.
     Section(SectionNode),
     Card(ContainerNode),
@@ -216,15 +199,6 @@ model! {
         pub bind: BoolBinding,
     }
 
-    pub struct SliderNode {
-        pub label: Arc<str>,
-        pub bind: NumberBinding,
-        pub min: f32 [-10000.0, 10000.0],
-        pub max: f32 [-10000.0, 10000.0],
-        #[serde(default)]
-        pub step: Option<f32> [0.001, 1000.0],
-    }
-
     pub struct SelectOption {
         pub value: Arc<str>,
         pub label: Arc<str>,
@@ -238,17 +212,6 @@ model! {
         /// Shows the options side by side instead of in a menu.
         #[serde(default)]
         pub segmented: bool,
-    }
-
-    pub struct TextFieldNode {
-        /// Keeps the text and the cursor across updates.
-        #[schemars(extend("format" = "identifier"))]
-        pub id: Arc<str>,
-        #[serde(default)]
-        pub label: Option<Arc<str>>,
-        #[serde(default)]
-        pub placeholder: Option<Arc<str>>,
-        pub bind: TextBinding,
     }
 
     pub struct SectionNode {
@@ -281,6 +244,10 @@ model! {
     /// A page. Its ID is the file name, so `pages/settings.appearance.json` is `settings.appearance`.
     pub struct Page {
         pub title: Arc<str>,
+        /// Lists the page in the navigation of the settings, with this icon.
+        #[serde(default)]
+        #[schemars(extend("format" = "icon"))]
+        pub icon: Option<Arc<str>>,
         pub root: Node,
     }
 }
@@ -299,7 +266,6 @@ impl Node {
         match self {
             Self::Row(n) | Self::Column(n) | Self::Stack(n) | Self::Card(n) | Self::List(n) => n.id.as_ref(),
             Self::Scroll(n) => Some(&n.id),
-            Self::TextField(n) => Some(&n.id),
             Self::Sheet(n) => Some(&n.id),
             _ => None,
         }
@@ -341,6 +307,16 @@ impl Page {
         out
     }
 
+    pub fn sheet(&self, id: &str) -> Option<&SheetNode> {
+        fn find<'a>(node: &'a Node, id: &str) -> Option<&'a SheetNode> {
+            match node {
+                Node::Sheet(sheet) if &*sheet.id == id => Some(sheet),
+                _ => node.children().iter().flat_map(|(_, list)| *list).find_map(|n| find(n, id)),
+            }
+        }
+        find(&self.root, id)
+    }
+
     pub(crate) fn issues(&self) -> Vec<Issue> {
         let mut seen = Seen::default();
         inspect(&self.root, "/root".to_owned(), &mut seen);
@@ -360,9 +336,6 @@ fn inspect(node: &Node, at: String, seen: &mut Seen) {
         seen.ids.push(id.clone());
     }
     match node {
-        Node::Slider(s) if s.min >= s.max => {
-            seen.issues.push((format!("{at}/min"), "min 必須小於 max".into()));
-        }
         Node::Select(s) => {
             for (i, option) in s.options.iter().enumerate() {
                 if !s.bind.values().contains(&&*option.value) {

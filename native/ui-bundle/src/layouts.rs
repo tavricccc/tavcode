@@ -1,11 +1,9 @@
 //! Which parts each component shows, and in what order. The parts themselves stay in Rust.
 
 use crate::components::Responsive;
-use crate::page::UiAction;
 use crate::tokens::model;
 use schemars::JsonSchema;
 use serde::Deserialize;
-use std::sync::Arc;
 
 macro_rules! items {
     ($(#[$meta:meta])* $name:ident ($group:literal) { $($variant:ident),* $(,)? }) => {
@@ -37,11 +35,6 @@ items!(ThreadRowItem("threadRow") {
 });
 
 items!(ThreadMenuItem("threadMenu") { OpenBeside, ToggleSettled, CopyThreadId, DeleteThread });
-
-items!(
-    /// Destinations of the phone navigation. Pages from `pages/` are reached with an action instead.
-    NavTab("nav") { Threads, Usage, Settings }
-);
 
 model! {
     pub struct ComposerLayout {
@@ -81,28 +74,6 @@ model! {
         #[schemars(length(min = 1, max = 12))]
         pub thread: Vec<ThreadMenuItem>,
     }
-
-    pub struct NavItem {
-        pub tab: NavTab,
-        #[schemars(extend("format" = "icon"))]
-        pub icon: Arc<str>,
-        pub label: Arc<str>,
-    }
-
-    pub struct NavButton {
-        #[schemars(extend("format" = "icon"))]
-        pub icon: Arc<str>,
-        pub label: Arc<str>,
-        pub action: UiAction,
-    }
-
-    pub struct BottomNavLayout {
-        #[schemars(length(min = 2, max = 5))]
-        pub items: Vec<NavItem>,
-        /// The round button beside the bar.
-        #[serde(default)]
-        pub button: Option<NavButton>,
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -111,7 +82,6 @@ pub struct Layouts {
     pub header: Responsive<HeaderLayout>,
     pub sidebar: Responsive<SidebarLayout>,
     pub menus: MenusLayout,
-    pub bottom_nav: BottomNavLayout,
 }
 
 /// A path inside the file and what is wrong there.
@@ -177,9 +147,7 @@ impl Responsive<SidebarLayout> {
         let mut out = Vec::new();
         for (at, l) in both(self) {
             let parts = [("header", &l.header[..]), ("toolbar", &l.toolbar), ("footer", &l.footer)];
-            // The phone reaches the settings through the bottom navigation.
-            let required: &[_] = if at == "/compact" { &[] } else { &[SidebarItem::SettingsButton] };
-            check_items(at, &parts, required, &mut out);
+            check_items(at, &parts, &[SidebarItem::SettingsButton], &mut out);
             check_items(at, &[("rowTop", &l.row_top), ("rowBottom", &l.row_bottom)], &[], &mut out);
         }
         out
@@ -190,15 +158,6 @@ impl MenusLayout {
     pub(crate) fn issues(&self) -> Vec<Issue> {
         let mut out = Vec::new();
         check_items("", &[("thread", &self.thread)], &[], &mut out);
-        out
-    }
-}
-
-impl BottomNavLayout {
-    pub(crate) fn issues(&self) -> Vec<Issue> {
-        let mut out = Vec::new();
-        let tabs: Vec<_> = self.items.iter().map(|i| i.tab).collect();
-        check_items("", &[("items", &tabs)], &[NavTab::Threads, NavTab::Settings], &mut out);
         out
     }
 }

@@ -310,16 +310,7 @@ model! {
         pub weight: u16 [100, 900],
     }
 
-    pub struct FontFamily {
-        pub family: Arc<str>,
-        /// Tried in order for characters the family does not have.
-        #[schemars(length(max = 12))]
-        pub fallbacks: Vec<Arc<str>>,
-    }
-
     pub struct Typography {
-        pub sans: FontFamily,
-        pub mono: FontFamily,
         pub styles: TextStyles,
     }
 
@@ -343,7 +334,6 @@ scale!(
     /// Shadow stacks, drawn in order.
     Shadows / ShadowToken as "陰影": Vec<Shadow>, #[schemars(length(max = 4))] {
         popup Popup, find_bar FindBar, floating_card FloatingCard, menu Menu, dialog Dialog, alert Alert,
-        bottom_nav BottomNav,
     }
 );
 
@@ -375,13 +365,6 @@ impl Easing {
 }
 
 model! {
-    /// Something that slides from one place to another.
-    pub struct Transition {
-        /// Milliseconds.
-        pub duration: u32 [0, 3000],
-        pub easing: Easing,
-    }
-
     /// Something that fades in while it moves into place.
     pub struct Entrance {
         /// Milliseconds.
@@ -395,19 +378,12 @@ model! {
 
     /// Something that repeats for as long as it is visible. Milliseconds per round.
     pub struct Loops {
-        pub loader: u32 [200, 20000],
-        pub reply_dot: u32 [200, 20000],
         pub stop_button_spin: u32 [200, 60000],
         pub pet_running: u32 [200, 20000],
         pub pet_greeting: u32 [200, 20000],
-        pub caret_blink: u32 [200, 5000],
     }
 
     pub struct Motion {
-        pub sidebar: Transition,
-        pub drawer: Transition,
-        pub page_push: Transition,
-        pub bottom_nav_indicator: Transition,
         pub modal: Entrance,
         pub disclosure: Entrance,
         pub context_card: Entrance,
@@ -415,8 +391,6 @@ model! {
         pub stream_notice: Entrance,
         pub title_change: Entrance,
         pub loops: Loops,
-        /// Smallest size of the breathing reply dot, as a share of its full size.
-        pub reply_dot_min_scale: f32 [0.1, 1.0],
     }
 
     /// Window widths where the layout changes, in pixels.

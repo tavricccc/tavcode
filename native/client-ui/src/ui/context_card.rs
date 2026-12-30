@@ -11,7 +11,7 @@ use crate::ui::parts::{
     TooltipExt, alpha, chevron_icon, disclosure_reveal, driver_mark, icon, loader, quota_track,
 };
 use crate::ui::{SurfaceTab, TavcodeApp};
-use gpui::{Context, FontWeight, MouseButton, SharedString, Window, div, prelude::*, px, rgb};
+use gpui::{Context, FontWeight, MouseButton, SharedString, Window, div, prelude::*, px};
 
 pub fn render_context_card(
     app: &TavcodeApp,
@@ -94,13 +94,7 @@ pub fn render_context_card(
         .flex()
         .flex_col()
         .when(floating, |el| {
-            el.shadow(vec![gpui::BoxShadow {
-                color: alpha(rgb(0x000000), 0.14),
-                offset: gpui::point(px(0.0), px(6.0)),
-                blur_radius: px(24.0),
-                spread_radius: px(0.0),
-                inset: false,
-            }])
+            el.shadow(t.shadow(tavcode_ui_bundle::ShadowToken::FloatingCard))
         });
 
     let mut has_section = false;
@@ -431,7 +425,7 @@ pub fn render_context_card(
                                 )
                             })
                     }));
-                    el.child(disclosure_reveal(SharedString::from(format!("ctx-subs-open-{}", thread.id)), list))
+                    el.child(disclosure_reveal(SharedString::from(format!("ctx-subs-open-{}", thread.id)), list, &t))
                 }),
         );
     }
@@ -555,6 +549,7 @@ pub fn render_context_card(
                 el.child(disclosure_reveal(
                     SharedString::from(format!("ctx-limits-open-{}", thread.id)),
                     rows,
+                    &t,
                 ))
             }),
     );

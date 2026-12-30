@@ -7,18 +7,18 @@ use std::sync::Arc;
 use tokio::io::AsyncReadExt;
 
 pub async fn manifest(State(state): State<Arc<AppState>>) -> Result<Response, StatusCode> {
-    serve(&state.paths.app_data_dir, None).await
+    serve(state.ui_dist_dir.as_deref().ok_or(StatusCode::NOT_FOUND)?, None).await
 }
 
 pub async fn object(
     State(state): State<Arc<AppState>>,
     Path(hash): Path<String>,
 ) -> Result<Response, StatusCode> {
-    serve(&state.paths.app_data_dir, Some(&hash)).await
+    serve(state.ui_dist_dir.as_deref().ok_or(StatusCode::NOT_FOUND)?, Some(&hash)).await
 }
 
-async fn serve(data: &std::path::Path, hash: Option<&str>) -> Result<Response, StatusCode> {
-    let mut path = data.join("ui-dist");
+async fn serve(root: &std::path::Path, hash: Option<&str>) -> Result<Response, StatusCode> {
+    let mut path = root.to_owned();
     let (limit, mime) = match hash {
         Some(name) if name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) => {
             path.push("objects");
@@ -50,17 +50,16 @@ mod tests {
     #[tokio::test]
     async fn only_serves_manifest_and_bounded_hash_objects() {
         let temp = tempfile::tempdir().unwrap();
-        let data = temp.path();
-        assert_eq!(serve(data, None).await.unwrap_err(), StatusCode::NOT_FOUND);
-        let root = data.join("ui-dist");
+        let root = temp.path();
+        assert_eq!(serve(root, None).await.unwrap_err(), StatusCode::NOT_FOUND);
         std::fs::create_dir_all(root.join("objects")).unwrap();
         let hash = "ab".repeat(32);
         std::fs::write(root.join("objects").join(&hash), b"abc").unwrap();
-        assert_eq!(serve(data, Some(&hash)).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(serve(root, Some(&hash)).await.unwrap().status(), StatusCode::OK);
         std::fs::write(root.join("manifest.json"), b"{}").unwrap();
-        assert_eq!(serve(data, None).await.unwrap().status(), StatusCode::OK);
-        assert_eq!(serve(data, Some("../manifest.json")).await.unwrap_err(), StatusCode::NOT_FOUND);
+        assert_eq!(serve(root, None).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(serve(root, Some("../manifest.json")).await.unwrap_err(), StatusCode::NOT_FOUND);
         std::fs::write(root.join("manifest.json"), vec![0; (1 << 20) + 1]).unwrap();
-        assert_eq!(serve(data, None).await.unwrap_err(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(serve(root, None).await.unwrap_err(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 }

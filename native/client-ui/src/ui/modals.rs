@@ -6,7 +6,9 @@ pub mod settings;
 #[path = "usage.rs"]
 pub mod usage;
 
+use crate::ui::bundle_page;
 use settings::leave::Leave;
+use std::sync::Arc;
 pub use settings::{
     ModalSignal, ModalState, handle_modal_signal, on_escape, on_open_settings_section,
     sync_settings_inputs,
@@ -15,8 +17,8 @@ pub use settings::{
 use crate::theme::ThemeTokens;
 use crate::ui::{ActiveModal, SettingsSection, TavcodeApp};
 use gpui::{
-    AnimationExt, AnyElement, BoxShadow, Context, FontWeight, MouseButton, SharedString, Window,
-    div, point, prelude::*, px, rgba, svg,
+    AnyElement, Context, FontWeight, MouseButton, SharedString, Window,
+    div, prelude::*, px, rgba, svg,
 };
 use settings::ProviderDetail;
 
@@ -111,66 +113,89 @@ pub fn render_active_modal(
             this.leave_settings(Leave::Close, cx);
         }))
         .child(match &app.active_modal {
-            ActiveModal::Settings(section) => render_settings_dialog(app, *section, &t, window, cx),
+            ActiveModal::Settings(section) => render_settings_dialog(app, Open::Section(*section), &t, window, cx),
+            ActiveModal::Page(id) => render_settings_dialog(app, Open::Page(id.clone()), &t, window, cx),
             ActiveModal::Usage => usage::render_usage_dialog(app, &t, window, cx),
             ActiveModal::None => div().into_any_element(),
         })
-        .with_animation(
-            "modal-backdrop-enter",
-            gpui::Animation::new(std::time::Duration::from_millis(160)),
-            |el, delta| el.opacity(0.15 + 0.85 * crate::ui::parts::ease_out_cubic(delta)),
-        )
+        .map(|el| crate::ui::parts::enter(el, "modal-backdrop-enter", &t.motion().modal))
+}
+
+/// What the settings dialog shows.
+#[derive(Clone, PartialEq)]
+enum Open {
+    Section(SettingsSection),
+    /// A page of the UI bundle.
+    Page(Arc<str>),
+}
+
+struct NavItem {
+    open: Open,
+    id: SharedString,
+    label: SharedString,
+    icon: SharedString,
+    group: &'static str,
+}
+
+/// The fixed pages, then the ones the UI bundle adds.
+fn nav_items(app: &TavcodeApp) -> Vec<NavItem> {
+    let query = app.modal_state.settings_search_query.trim().to_lowercase();
+    let found = |text: String| query.is_empty() || text.to_lowercase().contains(&query);
+    let fixed = SETTINGS_PAGES.iter().filter(|p| found(format!("{}{}{}", p.label, p.terms, p.id))).map(|p| NavItem {
+        open: Open::Section(p.section),
+        id: p.id.into(),
+        label: p.label.into(),
+        icon: p.icon.into(),
+        group: p.group,
+    });
+    let snap = app.dynamic_ui.snapshot();
+    let added = snap.pages.iter().filter(|(_, page)| found(page.title.to_string())).filter_map(|(id, page)| {
+        Some(NavItem {
+            open: Open::Page(id.as_str().into()),
+            id: id.clone().into(),
+            label: page.title.clone().into(),
+            icon: format!("icons/{}.svg", page.icon.as_ref()?).into(),
+            group: "",
+        })
+    });
+    fixed.chain(added).collect()
+}
+
+/// Opens a settings page, unless it would lose edits.
+fn go(app: &mut TavcodeApp, to: &Open, cx: &mut Context<TavcodeApp>) {
+    match to {
+        Open::Section(section) => app.open_settings(*section, cx),
+        Open::Page(id) => app.open_page(id.clone(), cx),
+    }
+}
+
+/// Width, height and corners of a dialog, after the safe areas.
+pub fn dialog_frame(t: &ThemeTokens, window: &Window) -> (f32, f32, f32) {
+    let d = t.dialog();
+    let (view, insets) = (window.viewport_size(), window.insets().effective());
+    let width = f32::from(view.width - insets.left - insets.right) * d.max_width_share;
+    let height = f32::from(view.height - insets.top - insets.bottom) * d.max_height_share;
+    let full = t.size == tavcode_ui_bundle::SizeClass::Compact;
+    (if full { width } else { width.min(d.width) }, if full { height } else { height.min(d.height) }, t.radius(d.radius))
 }
 
 fn render_settings_dialog(
     app: &TavcodeApp,
-    section: SettingsSection,
+    open: Open,
     t: &ThemeTokens,
     window: &mut Window,
     cx: &mut Context<TavcodeApp>,
 ) -> AnyElement {
-    let spec = app.responsive_spec(window);
-    let vp = window.viewport_size();
-    let insets = window.insets().effective();
-    let eff_w = super::responsive::effective_viewport_width(
-        f32::from(vp.width - insets.left - insets.right), app.dev_viewport,
-    );
-    let height = f32::from(vp.height - insets.top - insets.bottom);
-    let eff_h = app.dev_viewport.dimensions().map_or(height, |(_, h)| h.min(height));
-    let is_mobile = spec.class.is_mobile();
-    let dialog_w = if spec.full_screen_modal {
-        eff_w
-    } else {
-        (eff_w * 0.95).min(1250.0).max(320.0)
+    let is_mobile = app.responsive_spec(window).overlay;
+    let (dialog_w, dialog_h, modal_radius) = dialog_frame(t, window);
+    let snap = app.dynamic_ui.snapshot();
+    let section_title: SharedString = match &open {
+        Open::Section(section) => SETTINGS_PAGES.iter().find(|p| p.section == *section).map_or("", |p| p.label).into(),
+        Open::Page(id) => snap.page(id).map(|p| p.title.clone()).unwrap_or_default().into(),
     };
-    let dialog_h = if spec.full_screen_modal {
-        eff_h
-    } else {
-        (eff_h * 0.92).min(938.0)
-    };
-    let modal_radius = if spec.full_screen_modal { 0.0 } else { t.radius(24.0) };
+    let items = nav_items(app);
 
-    let section_title = SETTINGS_PAGES
-        .iter()
-        .find(|p| p.section == section)
-        .map(|p| p.label)
-        .unwrap_or("一般");
-
-    let q = app.modal_state.settings_search_query.trim().to_lowercase();
-    let items: Vec<&NavPage> = SETTINGS_PAGES
-        .iter()
-        .filter(|p| {
-            if q.is_empty() {
-                true
-            } else {
-                format!("{}{}{}", p.label, p.terms, p.id)
-                    .to_lowercase()
-                    .contains(&q)
-            }
-        })
-        .collect();
-
-    let detail_title = if section == SettingsSection::Providers {
+    let detail_title = if open == Open::Section(SettingsSection::Providers) {
         app.modal_state.provider_detail.as_ref().map(|d| match d {
             ProviderDetail::Account { title, .. } | ProviderDetail::Runtime { title, .. } => {
                 title.clone()
@@ -180,7 +205,8 @@ fn render_settings_dialog(
         None
     };
 
-    let mobile_items: Vec<&NavPage> = if is_mobile { items.clone() } else { Vec::new() };
+    let (mobile_items, items) = if is_mobile { (items, Vec::new()) } else { (Vec::new(), items) };
+    let no_match = items.is_empty();
 
     div()
         .id("settings-dialog")
@@ -190,13 +216,7 @@ fn render_settings_dialog(
         .rounded(px(modal_radius))
         .bg(t.canvas)
         .text_color(t.text)
-        .shadow(vec![BoxShadow {
-            color: rgba(0x14112166).into(),
-            offset: point(px(0.0), px(26.0)),
-            blur_radius: px(54.0),
-            spread_radius: px(-10.0),
-            inset: false,
-        }])
+        .shadow(t.shadow(t.dialog().shadow))
         .overflow_hidden()
         .flex()
         .when(is_mobile, |el| el.flex_col())
@@ -226,8 +246,8 @@ fn render_settings_dialog(
                     .overflow_x_scroll()
                     .gap(px(6.0))
                     .children(mobile_items.into_iter().map(|page| {
-                        let active = page.section == section;
-                        let target = page.section;
+                        let active = page.open == open;
+                        let target = page.open.clone();
                         div()
                             .id(SharedString::from(format!("settings-mobile-nav-{}", page.id)))
                             .flex_none()
@@ -249,7 +269,7 @@ fn render_settings_dialog(
                                     .hover(|h| h.bg(t.hover_overlay()).text_color(t.text))
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_settings(target, cx);
+                                go(this, &target, cx);
                             }))
                             .child(page.label)
                     })),
@@ -258,7 +278,7 @@ fn render_settings_dialog(
         // Left navigation rail: 235px on Expanded/Wide only
         .when(!is_mobile, |el| el.child(
             div()
-                .w(px(235.0))
+                .w(px(t.dialog().nav_width))
                 .flex_none()
                 .h_full()
                 .rounded_tl(px(modal_radius))
@@ -281,7 +301,7 @@ fn render_settings_dialog(
                         .text_color(t.text_muted)
                         .child(
                             svg()
-                                .path("icons/search.svg")
+                                .path(crate::icons::svg_path("icons/search.svg"))
                                 .size(px(16.0))
                                 .text_color(t.text_muted),
                         )
@@ -311,7 +331,7 @@ fn render_settings_dialog(
                         .overflow_y_scroll()
                         .flex()
                         .flex_col()
-                        .when(items.is_empty(), |el| {
+                        .when(no_match, |el| {
                             el.child(
                                 div()
                                     .py(px(28.0))
@@ -324,8 +344,8 @@ fn render_settings_dialog(
                             )
                         })
                         .children(items.into_iter().map(|page| {
-                            let active = page.section == section;
-                            let target = page.section;
+                            let active = page.open == open;
+                            let target = page.open.clone();
                             div()
                                 .flex()
                                 .flex_col()
@@ -363,11 +383,11 @@ fn render_settings_dialog(
                                             })
                                         })
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.open_settings(target, cx);
+                                            go(this, &target, cx);
                                         }))
                                         .child(
                                             svg()
-                                                .path(page.icon)
+                                                .path(crate::icons::svg_path(&page.icon))
                                                 .size(px(16.0))
                                                 .text_color(if active {
                                                     t.accent_surface_foreground
@@ -430,7 +450,7 @@ fn render_settings_dialog(
                                         }))
                                         .child(
                                             svg()
-                                                .path("icons/arrow-left.svg")
+                                                .path(crate::icons::svg_path("icons/arrow-left.svg"))
                                                 .size(px(16.0))
                                                 .text_color(t.text_muted),
                                         )
@@ -458,8 +478,7 @@ fn render_settings_dialog(
                             div()
                                 .id("settings-close")
                                 .ml_auto()
-                                .w(px(30.0))
-                                .h(px(30.0))
+                                .size(px(app.touch_target().max(30.0)))
                                 .rounded(px(999.0))
                                 .flex()
                                 .flex_none()
@@ -470,7 +489,7 @@ fn render_settings_dialog(
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.leave_settings(Leave::Close, cx);
                                 }))
-                                .child(svg().path("icons/x.svg").size(px(16.0)).text_color(t.text)),
+                                .child(svg().path(crate::icons::svg_path("icons/x.svg")).size(px(16.0)).text_color(t.text)),
                         ),
                 )
                 // Scrollable section -> centered article (max-width: 828px)
@@ -486,28 +505,30 @@ fn render_settings_dialog(
                                 .w_full()
                                 .max_w(px(828.0))
                                 .mx_auto()
-                                .child(match section {
-                                    SettingsSection::General => {
+                                .child(match open {
+                                    Open::Page(id) => bundle_page::render_page(app, &id, t, cx),
+                                    Open::Section(SettingsSection::General) => {
                                         settings::general::render_general_section(app, t, cx)
                                     }
-                                    SettingsSection::Appearance => {
-                                        settings::appearance::render_appearance_section(app, t, cx)
+                                    Open::Section(SettingsSection::Appearance) => {
+                                        bundle_page::render_page(app, "settings.appearance", t, cx)
                                     }
-                                    SettingsSection::Voice => {
+                                    Open::Section(SettingsSection::Voice) => {
                                         settings::voice::render_voice_section(app, t, window, cx)
                                     }
-                                    SettingsSection::Providers => {
+                                    Open::Section(SettingsSection::Providers) => {
                                         settings::providers::render_providers_section(app, t, cx)
                                     }
-                                    SettingsSection::Devices => {
+                                    Open::Section(SettingsSection::Devices) => {
                                         settings::devices::render_devices_section(app, t, cx)
                                     }
-                                    SettingsSection::Processes => {
+                                    Open::Section(SettingsSection::Processes) => {
                                         settings::processes::render_processes_section(app, t, cx)
                                     }
                                 }),
                         ),
                 ),
         )
+        .children(bundle_page::render_sheet(app, t, cx))
         .into_any_element()
 }

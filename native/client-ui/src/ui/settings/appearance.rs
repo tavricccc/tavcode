@@ -1,16 +1,13 @@
-//! Appearance settings section — exact parity with `AppearanceSection` in `SettingsPreferences.tsx`.
+//! The native parts of the appearance page. `pages/settings.appearance.json` arranges them.
 
 use crate::protocol::ThemeJsonV1;
-use crate::theme::{BUILTIN_PALETTES, ThemeTokens, parse_hex_color, with_hue_u32};
-use crate::ui::modals::settings::{
-    BtnVariant, ConfirmActionKind, PendingConfirm, render_md_btn, render_md_icon_btn, render_md_segmented, render_setting_group,
-    render_setting_row,
-};
-use crate::ui::parts::icon_button;
+use crate::theme::{ThemeTokens, parse_hex_color};
+use crate::ui::modals::settings::{BtnVariant, ConfirmActionKind, PendingConfirm, render_md_btn};
+use crate::ui::parts::{TooltipExt, icon_button};
 use crate::ui::{TavcodeApp, UiSignal};
 use gpui::{AnyElement, Context, FontWeight, Rgba, SharedString, div, prelude::*, px, rgb, svg};
 
-fn update_controls(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
+pub fn interface_update(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
     use tavcode_ui_bundle::UiSource;
     let state = app.dynamic_ui.state();
     let label = match state.source {
@@ -45,20 +42,14 @@ fn update_controls(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeAp
     group.into_any_element()
 }
 
-pub fn render_appearance_section(
-    app: &TavcodeApp,
-    t: &ThemeTokens,
-    cx: &mut Context<TavcodeApp>,
-) -> AnyElement {
-    let dark = app.dark_mode;
-    let cur_theme_id = app.theme_id.as_str();
-    let is_builtin_active = cur_theme_id == "default" || cur_theme_id.starts_with("default/");
+/// Whether one of the built-in color schemes is in use, rather than an imported theme.
+pub fn uses_builtin_theme(app: &TavcodeApp) -> bool {
+    app.theme_id == "default" || app.theme_id.starts_with("default/")
+}
 
-    let cur_appearance = match app.settings.appearance.as_str() {
-        "system" => "system",
-        "dark" => "dark",
-        _ => "light",
-    };
+pub fn theme_picker(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
+    let cur_theme_id = app.theme_id.as_str();
+    let is_builtin_active = uses_builtin_theme(app);
 
     // Build theme card entries: builtin MD3 Expressive + any custom themes
     let mut cards: Vec<(String, String, Rgba, Rgba, Rgba, Rgba, bool)> = Vec::new();
@@ -117,168 +108,63 @@ pub fn render_appearance_section(
         ));
     }
 
-    // Swatch colors follow light/dark mode just like `AppearanceSection`
-    let swatches: Vec<(&'static str, &'static str, Rgba)> = BUILTIN_PALETTES
-        .iter()
-        .map(|&(id, name, light_hex)| {
-            let color = if dark {
-                match id {
-                    "default/blue" => rgb(with_hue_u32(0xB49AEF, 255.0)),
-                    "default/green" => rgb(with_hue_u32(0xB49AEF, 150.0)),
-                    "default/orange" => rgb(with_hue_u32(0xB49AEF, 55.0)),
-                    "default/rose" => rgb(with_hue_u32(0xB49AEF, 5.0)),
-                    _ => rgb(0xB49AEF),
-                }
-            } else {
-                rgb(light_hex)
-            };
-            (id, name, color)
-        })
-        .collect();
 
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(24.0))
-        // 外觀模式 row
-        .child(render_setting_group(vec![render_setting_row(
-            "外觀模式",
-            None,
-            render_md_segmented(
-                "app-mode",
-                &[("system", "系統"), ("light", "淺色"), ("dark", "深色")],
-                cur_appearance,
-                None,
-                t,
-                cx,
-                |this, mode, cx| {
-                    let tid = this.theme_id.clone();
-                    this.persist_appearance(mode, &tid, cx);
-                    cx.notify();
-                },
-            )
-            .into_any_element(),
-            true,
-            true,
-            t,
-        )]))
-        .child(update_controls(app, t, cx))
-        // 主題 header + grid
-        .child(
+    let mut rows = Vec::new();
+    let mut iter = cards.into_iter().enumerate();
+    while let Some(first) = iter.next() {
+        let second = iter.next();
+        rows.push(
             div()
                 .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(14.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.text)
-                                .child("主題"),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(render_md_icon_btn(
-                                    "app-refresh-themes",
-                                    "icons/rotate-cw.svg",
-                                    BtnVariant::Secondary,
-                                    false,
-                                    false,
-                                    t,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.fetch_custom_themes();
-                                        this.toast("已重新載入主題", false);
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(render_md_btn(
-                                    "app-import-theme",
-                                    "匯入主題",
-                                    Some("icons/upload.svg"),
-                                    BtnVariant::Tonal,
-                                    false,
-                                    false,
-                                    t,
-                                    cx.listener(|_, _, _, cx| {
-                                        import_theme_from_file(cx);
-                                    }),
-                                )),
-                        ),
-                )
-                // 2-column grid of theme cards
-                .child({
-                    let mut rows = Vec::new();
-                    let mut iter = cards.into_iter().enumerate();
-                    while let Some(first) = iter.next() {
-                        let second = iter.next();
-                        rows.push(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .gap(px(8.0))
-                                .child(render_theme_card(first.0, first.1, t, cx))
-                                .child(match second {
-                                    Some((i2, c2)) => render_theme_card(i2, c2, t, cx).into_any_element(),
-                                    None => div().flex_1().into_any_element(),
-                                }),
-                        );
-                    }
-                    div().flex().flex_col().gap(px(8.0)).children(rows)
+                .flex_row()
+                .gap(px(8.0))
+                .child(render_theme_card(first.0, first.1, t, cx))
+                .child(match second {
+                    Some((i2, c2)) => render_theme_card(i2, c2, t, cx).into_any_element(),
+                    None => div().flex_1().into_any_element(),
                 }),
-        )
-        // 配色 row (only when builtin theme is active)
-        .when(is_builtin_active, |el| {
-            el.child(render_setting_group(vec![render_setting_row(
-                "配色",
-                None,
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .children(swatches.into_iter().enumerate().map(|(i, (id, _name, swatch))| {
-                        let active = cur_theme_id == id;
-                        let pid = id.to_string();
-                        div()
-                            .id(SharedString::from(format!("pal-swatch-{i}")))
-                            .w(px(32.0))
-                            .h(px(32.0))
-                            .rounded(px(999.0))
-                            .border_2()
-                            .border_color(if active {
-                                gpui::Hsla::from(swatch)
-                            } else {
-                                gpui::transparent_black()
-                            })
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.persist_theme(&pid, cx);
-                            }))
-                            .child(
-                                div()
-                                    .w(px(22.0))
-                                    .h(px(22.0))
-                                    .rounded(px(999.0))
-                                    .bg(swatch),
-                            )
-                    }))
-                    .into_any_element(),
-                true,
-                true,
-                t,
-            )]))
-        })
-        .into_any_element()
+        );
+    }
+    div().flex().flex_col().gap(px(8.0)).children(rows).into_any_element()
+}
+
+pub fn import_theme_button(t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
+    render_md_btn(
+        "app-import-theme",
+        "匯入主題",
+        Some("icons/upload.svg"),
+        BtnVariant::Tonal,
+        false,
+        false,
+        t,
+        cx.listener(|_, _, _, cx| import_theme_from_file(cx)),
+    )
+    .into_any_element()
+}
+
+/// The dots of the built-in color schemes.
+pub fn scheme_picker(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
+    let size = app.touch_target().max(32.0);
+    let schemes = &t.ui.tokens.colors.schemes;
+    let dots = schemes.iter().enumerate().map(|(i, scheme)| {
+        let swatch = gpui::rgba(scheme.swatch.get(app.dark_mode).0);
+        let active = *scheme.id == *app.theme_id;
+        let id = scheme.id.to_string();
+        div()
+            .id(("scheme", i))
+            .size(px(size))
+            .rounded_full()
+            .border_2()
+            .border_color(if active { gpui::Hsla::from(swatch) } else { gpui::transparent_black() })
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| this.persist_theme(&id, cx)))
+            .tip(scheme.name.to_string(), t)
+            .child(div().size(px(22.0)).rounded_full().bg(swatch))
+    });
+    div().flex().items_center().gap(px(4.0)).children(dots).into_any_element()
 }
 
 fn render_theme_card(
@@ -356,7 +242,7 @@ fn render_theme_card(
         .when(active, |s| {
             s.child(
                 svg()
-                    .path("icons/check.svg")
+                    .path(crate::icons::svg_path("icons/check.svg"))
                     .size(px(16.0))
                     .text_color(t.accent),
             )

@@ -72,6 +72,21 @@ if (Test-Path -LiteralPath $OutDir) {
 
 $env:_LINK_ = "/DEBUG:NONE"
 
+# 0. The interface carries the desktop version, and a new revision whenever it changed.
+#    This comes first because the program embeds the same files.
+$UiKey = if ($env:TAVCODE_UI_SIGNING_KEY) { $env:TAVCODE_UI_SIGNING_KEY } else { Join-Path $env:USERPROFILE ".tavcode-signing\ui-release.key" }
+if (-not (Test-Path -LiteralPath $UiKey -PathType Leaf)) {
+    throw "Interface signing key not found at $UiKey. Set TAVCODE_UI_SIGNING_KEY to its path."
+}
+$UiCrate = Join-Path $RepoRootNorm "native\ui-bundle"
+$UiSource = Join-Path $UiCrate "bundle"
+$Version = (Get-Content (Join-Path $RepoRootNorm "apps\desktop\package.json") -Raw | ConvertFrom-Json).version
+& cargo build --locked --release --manifest-path (Join-Path $UiCrate "Cargo.toml")
+if ($LASTEXITCODE -ne 0) { throw "cargo build failed for native/ui-bundle (exit code $LASTEXITCODE)" }
+$UiTool = Join-Path $UiCrate "target\release\tavcode-ui.exe"
+& $UiTool stamp $UiSource --version $Version
+if ($LASTEXITCODE -ne 0) { throw "The interface bundle is not valid" }
+
 # 1. Build native desktop release binary (fail fast on any error)
 & (Join-Path $PSScriptRoot "build.ps1")
 
@@ -138,6 +153,14 @@ if (Test-Path -LiteralPath $WebDistDest) {
 }
 Copy-Item -LiteralPath $WebDistSrc -Destination $WebDistDest -Recurse -Force
 
+$UiDist = Join-Path $OutDir "ui-dist"
+Assert-NotReparsePoint $UiDist
+if (Test-Path -LiteralPath $UiDist) {
+    Remove-Item -LiteralPath $UiDist -Recurse -Force
+}
+& $UiTool pack $UiSource --out $UiDist --key $UiKey
+if ($LASTEXITCODE -ne 0) { throw "Failed to sign the interface bundle" }
+
 $IconPng = Join-Path $RepoRootNorm "apps\desktop\build\icon.png"
 if (Test-Path -LiteralPath $IconPng) {
     Copy-Item -LiteralPath $IconPng -Destination (Join-Path $OutDir "icon.png") -Force
@@ -151,7 +174,8 @@ if (Test-Path -LiteralPath $IconIco) {
 foreach ($required in @(
     (Join-Path $OutDir "tavcode.exe"),
     (Join-Path $OutDir "tavcode-daemon.exe"),
-    (Join-Path $OutDir "web-dist\index.html")
+    (Join-Path $OutDir "web-dist\index.html"),
+    (Join-Path $OutDir "ui-dist\manifest.json")
 )) {
     if (-not (Test-Path -LiteralPath $required)) {
         throw "Portable bundle verification failed: missing $required"

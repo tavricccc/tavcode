@@ -14,7 +14,7 @@ use gpui::{
     Window, WindowControlArea, canvas, div, img, percentage, point, prelude::*, px, rgb, svg,
 };
 use std::time::Duration;
-use tavcode_ui_bundle::MenuStyle;
+use tavcode_ui_bundle::Entrance;
 
 /// Height of every top bar; the first 40px of the window double as its title bar.
 pub const BAR_HEIGHT: f32 = 40.0;
@@ -38,7 +38,7 @@ pub fn mix(a: Rgba, b: Rgba, share: f32) -> Rgba {
 
 pub fn icon(name: &str, size: f32, color: impl Into<Hsla>) -> Svg {
     svg()
-        .path(SharedString::from(format!("icons/{name}.svg")))
+        .path(crate::icons::svg_path(&format!("icons/{name}.svg")))
         .size(px(size))
         .flex_none()
         .text_color(color.into())
@@ -362,21 +362,20 @@ pub fn ease_out_cubic(t: f32) -> f32 {
     1.0 - inv * inv * inv
 }
 
-/// Smoothly reveals an expanded disclosure body (opacity + gentle slide-down).
-pub fn disclosure_reveal(id: impl Into<ElementId>, content: impl IntoElement) -> AnyElement {
-    div()
-        .w_full()
-        .overflow_hidden()
-        .child(content)
-        .with_animation(
-            id,
-            Animation::new(Duration::from_millis(200)),
-            |el, delta| {
-                let p = ease_out_cubic(delta);
-                el.opacity(0.2 + 0.8 * p).mt(px(-4.0 * (1.0 - p)))
-            },
-        )
-        .into_any_element()
+/// Fades an element in while it moves down (or up) into place.
+pub fn enter<E: IntoElement + Styled + 'static>(el: E, id: impl Into<ElementId>, how: &Entrance) -> AnyElement {
+    let how = how.clone();
+    el.with_animation(id, Animation::new(Duration::from_millis(how.duration.max(1).into())), move |el, progress| {
+        let (opacity, offset) = how.at(progress);
+        // Both margins, so it also works for elements placed from the bottom.
+        el.opacity(opacity).mt(px(offset)).mb(px(-offset))
+    })
+    .into_any_element()
+}
+
+/// Reveals the body of something that was expanded.
+pub fn disclosure_reveal(id: impl Into<ElementId>, content: impl IntoElement, t: &ThemeTokens) -> AnyElement {
+    enter(div().w_full().overflow_hidden().child(content), id, &t.motion().disclosure)
 }
 
 /// Full size of the reply dot, and how long one breath takes (`.stream-dot`).
@@ -430,7 +429,8 @@ pub fn long_press_area(on_press: impl Fn(gpui::Point<gpui::Pixels>, &mut Window,
 }
 
 /// Floating menu surface (`.popup`).
-pub fn popup(id: impl Into<ElementId>, menu: &MenuStyle, t: &ThemeTokens) -> Stateful<Div> {
+pub fn popup(id: impl Into<ElementId>, t: &ThemeTokens) -> Stateful<Div> {
+    let menu = t.menu();
     div()
         .id(id)
         .occlude()
@@ -446,32 +446,17 @@ pub fn popup(id: impl Into<ElementId>, menu: &MenuStyle, t: &ThemeTokens) -> Sta
         .bg(t.color(menu.background))
         .text_color(t.text)
         .text_size(px(menu.font_size))
-        .shadow(vec![
-            gpui::BoxShadow {
-                color: alpha(rgb(0x171023), 0.17),
-                offset: gpui::point(px(0.0), px(8.0)),
-                blur_radius: px(26.0),
-                spread_radius: px(0.0),
-                inset: false,
-            },
-            gpui::BoxShadow {
-                color: alpha(rgb(0x000000), 0.13),
-                offset: gpui::point(px(0.0), px(1.0)),
-                blur_radius: px(3.0),
-                spread_radius: px(0.0),
-                inset: false,
-            },
-        ])
+        .shadow(t.shadow(menu.shadow))
 }
 
 /// One row of a [`popup`].
 pub fn popup_row(
     id: impl Into<ElementId>,
     pressed: bool,
-    menu: &MenuStyle,
     t: &ThemeTokens,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    let menu = t.menu();
     div()
         .id(id)
         .w_full()

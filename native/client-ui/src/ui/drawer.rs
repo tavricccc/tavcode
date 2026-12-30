@@ -233,11 +233,8 @@ impl TavcodeApp {
     /// clamped to the active responsive viewport on mobile/compact screens.
     pub fn drawer_width_in(&self, window: &Window) -> f32 {
         let spec = self.responsive_spec(window);
-        let vp_w = super::responsive::effective_viewport_width(
-            f32::from(window.viewport_size().width),
-            self.dev_viewport,
-        );
-        if spec.drawer_overlay {
+        let vp_w = f32::from(window.viewport_size().width);
+        if spec.overlay {
             let insets = window.insets().effective();
             return (vp_w - f32::from(insets.left + insets.right)).clamp(0.0, 420.0);
         }
@@ -247,7 +244,7 @@ impl TavcodeApp {
         if self.drawer_state.expanded {
             (vp_w * style.drawer_expanded_share).clamp(420.0, (vp_w - 300.0).max(420.0))
         } else {
-            let max_w = if self.sidebar_open && !spec.sidebar_overlay {
+            let max_w = if self.sidebar_open && !spec.overlay {
                 (vp_w - self.sidebar_width_in(window) - 330.0).max(min)
             } else {
                 (vp_w - 404.0).max(min)
@@ -798,7 +795,7 @@ fn render_launcher(t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement 
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.open_surface_kind(k, cx);
                         }))
-                        .child(svg().path(*icon).size(px(16.0)).text_color(t.text_muted))
+                        .child(svg().path(crate::icons::svg_path(*icon)).size(px(16.0)).text_color(t.text_muted))
                         .child(div().flex_1().child(*label))
                         .child(
                             div()
@@ -1051,7 +1048,7 @@ fn render_diff_surface(
                         }))
                         .child(
                             svg()
-                                .path("icons/rotate-cw.svg")
+                                .path(crate::icons::svg_path("icons/rotate-cw.svg"))
                                 .size(px(14.0))
                                 .text_color(t.text_muted),
                         ),
@@ -1256,6 +1253,7 @@ fn render_diff_surface(
                                     el.child(crate::ui::parts::disclosure_reveal(
                                         SharedString::from(format!("diff-reveal-{i}")),
                                         diff_body,
+                                        t,
                                     ))
                                 })
                         }))
@@ -1371,7 +1369,7 @@ fn render_tasks_surface(
                                         .items_center()
                                         .gap(px(5.0))
                                         .flex_none()
-                                        .child(svg().path(icon).size(px(12.0)).text_color(fg))
+                                        .child(svg().path(crate::icons::svg_path(icon)).size(px(12.0)).text_color(fg))
                                         .child(task.status),
                                 )
                                 .child(
@@ -1402,6 +1400,7 @@ fn render_tasks_surface(
                             el.child(crate::ui::parts::disclosure_reveal(
                                 SharedString::from(format!("dtask-reveal-{i}")),
                                 task_out,
+                                t,
                             ))
                         })
                 }))

@@ -22,7 +22,6 @@ permissions:
 env:
   RUST_VERSION: 1.100.1
   CARGO_TERM_COLOR: always
-  TAVCODE_UI_RELEASE_KEYS: ${{ vars.TAVCODE_UI_RELEASE_KEYS }}
 
 jobs:
   build:
@@ -62,44 +61,6 @@ jobs:
             native/ios/target
           key: ios-${{ runner.arch }}-${{ matrix.target }}-rust${{ env.RUST_VERSION }}-xcode${{ steps.tools.outputs.xcode }}-${{ hashFiles('native/ios/Cargo.lock', 'native/ios/Cargo.toml') }}
           restore-keys: ios-${{ runner.arch }}-${{ matrix.target }}-rust${{ env.RUST_VERSION }}-xcode${{ steps.tools.outputs.xcode }}-${{ hashFiles('native/ios/Cargo.lock', 'native/ios/Cargo.toml') }}
-
-      # Only the integration simulator trusts this ephemeral fixture. Its private
-      # key is discarded before compiling the app and never enters an artifact.
-      - name: Prepare signed simulator update
-        if: matrix.kind == 'simulator' && github.ref == 'refs/heads/tavcode/pure-hill'
-        working-directory: native/ui-bundle
-        run: |
-          set -euo pipefail
-          cargo build --locked
-          tool=./target/debug/tavcode-ui
-          key="$RUNNER_TEMP/ui-fixture.key"
-          public=$("$tool" keygen --out "$key" | sed -n 's/^公鑰：//p')
-          test "${#public}" -eq 64
-          cp -R bundle "$RUNNER_TEMP/fixture"
-          python3 - <<'PY'
-          import json, os, pathlib
-          root = pathlib.Path(os.environ['RUNNER_TEMP']) / 'fixture'
-          def change(file, **values):
-              path = root / file
-              data = json.loads(path.read_text())
-              data.update(values)
-              path.write_text(json.dumps(data, ensure_ascii=False))
-          change('bundle.json', revision=2, bundleVersion='1.0.1')
-          path = root / 'locales/zh-TW.json'
-          data = json.loads(path.read_text())
-          data['composer']['placeholder'] = '從電腦更新的輸入框'
-          data['sidebar']['searchPlaceholder'] = '從電腦更新的搜尋列'
-          path.write_text(json.dumps(data, ensure_ascii=False))
-          PY
-          "$tool" pack "$RUNNER_TEMP/fixture" --out dist --key "$key"
-          rm "$key"
-          echo "TAVCODE_UI_RELEASE_KEYS=$TAVCODE_UI_RELEASE_KEYS $public" >> "$GITHUB_ENV"
-      - uses: actions/upload-artifact@v7
-        if: matrix.kind == 'simulator' && github.ref == 'refs/heads/tavcode/pure-hill'
-        with:
-          name: simulator-ui-dist
-          path: native/ui-bundle/dist
-          if-no-files-found: error
 
       - name: Build
         run: scripts/package.sh ${{ matrix.kind }}

@@ -3,6 +3,7 @@ pub mod composer;
 pub mod context_card;
 pub mod drawer;
 mod attachments;
+mod bundle_page;
 mod forms;
 mod projects;
 mod welcome;
@@ -36,7 +37,7 @@ use crate::ui_state::{DraftAttachments, UiState, load_ui_state, save_ui_state};
 use crate::voice::{VoiceState, encode_base64};
 use crate::ws::{WsCommand, WsConnectionState, WsEvent, spawn_daemon_socket};
 use gpui::{
-    AnimationExt, App, Context, Entity, FocusHandle, Focusable, FontWeight, KeyBinding,
+    App, Context, Entity, FocusHandle, Focusable, FontWeight, KeyBinding,
     MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollHandle, SharedString,
     UniformListScrollHandle, Window, actions, div, point, prelude::*, px, rgba,
 };
@@ -80,8 +81,9 @@ pub fn register_app_keybindings(cx: &mut App) {
         KeyBinding::new("ctrl-alt-left", FocusPrevPane, None),
         KeyBinding::new("ctrl-alt-right", FocusNextPane, None),
         KeyBinding::new("ctrl-c", CopySelection, None),
-        KeyBinding::new("ctrl-shift-v", CycleViewportPreset, None),
     ]);
+    #[cfg(feature = "dev-client")]
+    cx.bind_keys([KeyBinding::new("ctrl-shift-v", CycleViewportPreset, None)]);
 }
 
 #[derive(Debug, Clone)]
@@ -119,6 +121,8 @@ pub enum SettingsSection {
 pub enum ActiveModal {
     None,
     Settings(SettingsSection),
+    /// A page of the UI bundle, by ID.
+    Page(Arc<str>),
     Usage,
 }
 
@@ -539,7 +543,8 @@ pub struct TavcodeApp {
     pub tunnel_token_input: Entity<TextInput>,
     pub sidebar_scroll: UniformListScrollHandle,
     pub ql_scroll: ScrollHandle,
-    pub dev_viewport: responsive::DevViewportPreset,
+    #[cfg(feature = "dev-client")]
+    preview_size: usize,
     pub paired_hosts: crate::pairing::PairedHostStore,
     remote: remote::RemoteSession,
     pub offline_cache_active: bool,
@@ -548,6 +553,8 @@ pub struct TavcodeApp {
     dynamic_ui_confirmed: bool,
     /// Layout class of the whole window, refreshed before every frame.
     pub(super) size_class: tavcode_ui_bundle::SizeClass,
+    /// Height of the window without the safe areas and the keyboard, as of the last frame.
+    pub(super) usable_height: f32,
     ui_check: ui_updates::UiCheck,
 }
 
@@ -973,7 +980,8 @@ impl TavcodeApp {
             tunnel_token_input,
             sidebar_scroll: UniformListScrollHandle::new(),
             ql_scroll: ScrollHandle::new(),
-            dev_viewport: responsive::DevViewportPreset::Native,
+            #[cfg(feature = "dev-client")]
+            preview_size: 0,
             paired_hosts,
             remote: Default::default(),
             offline_cache_active: false,
@@ -981,6 +989,7 @@ impl TavcodeApp {
             dynamic_ui,
             dynamic_ui_confirmed: false,
             size_class: tavcode_ui_bundle::SizeClass::Wide,
+            usable_height: 900.0,
             ui_check: Default::default(),
         };
 
@@ -2253,12 +2262,10 @@ impl TavcodeApp {
         }
     }
 
-    const TITLE_FADE: Duration = Duration::from_millis(180);
-
     fn title_opacity(&self, id: &str) -> f32 {
         self.title_changes.get(id).map_or(1.0, |start| {
-            let progress = start.elapsed().as_secs_f32() / Self::TITLE_FADE.as_secs_f32();
-            0.35 + 0.65 * parts::ease_out_cubic(progress)
+            let how = &self.theme.motion().title_change;
+            how.at(start.elapsed().as_secs_f32() * 1000.0 / how.duration.max(1) as f32).0
         })
     }
 
@@ -4785,19 +4792,8 @@ fn pdf_body(bytes: Arc<Vec<u8>>, page: u32) -> QuickLookBody {
 
 impl TavcodeApp {
     pub fn responsive_spec(&self, window: &Window) -> responsive::ResponsiveSpec {
-        use responsive::ViewportClass;
-        use tavcode_ui_bundle::SizeClass;
-        let width = responsive::effective_viewport_width(f32::from(window.viewport_size().width), self.dev_viewport);
-        match self.dynamic_ui.snapshot().tokens.breakpoints.size_class(width) {
-            SizeClass::Compact => ViewportClass::Compact,
-            SizeClass::Medium => ViewportClass::Medium,
-            SizeClass::Expanded => ViewportClass::Expanded,
-            SizeClass::Wide => ViewportClass::Wide,
-        }.spec()
-    }
-
-    pub(super) fn menu_style(&self) -> tavcode_ui_bundle::MenuStyle {
-        self.dynamic_ui.snapshot().components.menu.get(self.size_class).clone()
+        let width = f32::from(window.viewport_size().width);
+        self.dynamic_ui.snapshot().tokens.breakpoints.size_class(width).into()
     }
 
     /// Smallest comfortable size of a button for the current layout.
@@ -4814,9 +4810,9 @@ impl TavcodeApp {
         let spec = self.responsive_spec(window);
         if self.has_overlay() {
             self.on_close_overlay(&CloseOverlay, window, cx);
-        } else if spec.drawer_overlay && self.drawer_open {
+        } else if spec.overlay && self.drawer_open {
             self.drawer_open = false;
-        } else if spec.sidebar_overlay && !self.sidebar_open {
+        } else if spec.overlay && !self.sidebar_open {
             self.sidebar_open = true;
         }
         cx.notify();
@@ -4837,9 +4833,12 @@ impl TavcodeApp {
             || !matches!(self.active_modal, ActiveModal::None)
     }
 
-    fn on_cycle_viewport_preset(&mut self, _: &CycleViewportPreset, _window: &mut Window, cx: &mut Context<Self>) {
-        self.dev_viewport = self.dev_viewport.next();
-        self.toast(format!("預覽視窗模式：{}", self.dev_viewport.label()), false);
+    #[cfg(feature = "dev-client")]
+    fn on_cycle_viewport_preset(&mut self, _: &CycleViewportPreset, window: &mut Window, cx: &mut Context<Self>) {
+        let (name, width, height) = responsive::PREVIEW_SIZES[self.preview_size % responsive::PREVIEW_SIZES.len()];
+        self.preview_size += 1;
+        window.resize(gpui::size(px(width), px(height)));
+        self.toast(format!("視窗大小：{name}"), false);
         cx.notify();
     }
 
@@ -4918,10 +4917,14 @@ impl Render for TavcodeApp {
             });
         }
         let spec = self.responsive_spec(window);
-        self.size_class = spec.class.size_class();
+        if self.size_class != spec.class {
+            self.size_class = spec.class;
+            self.theme.size = spec.class;
+        }
         let snap = self.dynamic_ui.snapshot();
         let workspace = snap.components.workspace.get(self.size_class);
         let insets = window.insets().effective();
+        self.usable_height = f32::from(window.viewport_size().height - insets.top - insets.bottom);
         if let Some(reason) = self.remote.reset.take() {
             let rt = self.rt.clone();
             window.defer(cx, move |window, cx| {
@@ -4968,7 +4971,8 @@ impl Render for TavcodeApp {
         let now = Instant::now();
         let left = self.side_slide.sample(self.sidebar_open, now);
         let right = self.drawer_slide.sample(self.drawer_open, now);
-        self.title_changes.retain(|_, start| !cx.reduce_motion() && now.duration_since(*start) < Self::TITLE_FADE);
+        let fade = Duration::from_millis(self.theme.motion().title_change.duration.into());
+        self.title_changes.retain(|_, start| !cx.reduce_motion() && now.duration_since(*start) < fade);
         if self.side_slide.running() || self.drawer_slide.running() || !self.title_changes.is_empty() {
             window.request_animation_frame();
         }
@@ -5044,7 +5048,11 @@ impl Render for TavcodeApp {
             .on_action(cx.listener(Self::on_focus_prev_pane))
             .on_action(cx.listener(Self::on_focus_next_pane))
             .on_action(cx.listener(Self::on_copy_selection))
-            .on_action(cx.listener(Self::on_cycle_viewport_preset))
+            .map(|el| {
+                #[cfg(feature = "dev-client")]
+                let el = el.on_action(cx.listener(Self::on_cycle_viewport_preset));
+                el
+            })
             .on_back_gesture(cx.listener(Self::on_back))
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
                 if this.timeline_state.selection.borrow_mut().quote_at.take().is_some() {
@@ -5085,9 +5093,10 @@ impl Render for TavcodeApp {
                         0.0
                     };
                     let width = this.workspace_width(window);
-                    let shown = panes::capacity(width).min(this.layout.panes.len());
+                    let shown = this.pane_capacity(window).min(this.layout.panes.len());
+                    let min = this.dynamic_ui.snapshot().components.workspace.get(this.size_class).min_pane_width;
                     let rel_x = f32::from(ev.position.x) - left;
-                    this.layout.resize_visible(this.first_pane, shown, ix, rel_x, width);
+                    this.layout.resize_visible(this.first_pane, shown, ix, rel_x, width, min);
                     cx.notify();
                 }
             }))
@@ -5106,7 +5115,7 @@ impl Render for TavcodeApp {
                 }
             }))
             // 1. Left Sidebar (persistent on Expanded/Wide; overlay drawer on Compact/Medium)
-            .when(with_side && !spec.sidebar_overlay, |el| {
+            .when(with_side && !spec.overlay, |el| {
                 el.child(
                     div()
                         .relative()
@@ -5146,7 +5155,7 @@ impl Render for TavcodeApp {
                     .flex()
                     .flex_row()
                     .bg(t.canvas)
-                    .when(with_side && !spec.sidebar_overlay, |el| {
+                    .when(with_side && !spec.overlay, |el| {
                         el.rounded_tl(px(t.radius(workspace.radius)))
                             .rounded_bl(px(t.radius(workspace.radius)))
                     })
@@ -5184,7 +5193,7 @@ impl Render for TavcodeApp {
                             ),
                     )
                     // 3. Right Surface Drawer (persistent on Expanded/Wide; overlay on Compact/Medium)
-                    .when(with_drawer && !spec.drawer_overlay, |el| {
+                    .when(with_drawer && !spec.overlay, |el| {
                         el.child(
                             div()
                                 .mr(px(right_offset))
@@ -5215,7 +5224,7 @@ impl Render for TavcodeApp {
                                 ),
                         )
                     })
-                    .when(with_drawer && spec.drawer_overlay, |el| {
+                    .when(with_drawer && spec.overlay, |el| {
                         el.child(
                             div()
                                 .id("drawer-overlay-backdrop")
@@ -5244,7 +5253,7 @@ impl Render for TavcodeApp {
                     }),
             )
             // Mobile / Compact overlay sidebar
-            .when(with_side && spec.sidebar_overlay, |el| {
+            .when(with_side && spec.overlay, |el| {
                 el.child(
                     div()
                         .id("sidebar-overlay-backdrop")
@@ -5272,30 +5281,6 @@ impl Render for TavcodeApp {
                                 .on_click(|_, _, cx| cx.stop_propagation())
                                 .child(sidebar::render_sidebar(self, window, cx)),
                         ),
-                )
-            })
-            // Dev viewport preview indicator pill (Ctrl+Shift+V cycles presets)
-            .when(self.dev_viewport != responsive::DevViewportPreset::Native, |el| {
-                el.child(
-                    div()
-                        .id("dev-viewport-pill")
-                        .absolute()
-                        .bottom(px(10.0))
-                        .right(px(12.0))
-                        .px(px(10.0))
-                        .py(px(4.0))
-                        .rounded_full()
-                        .bg(t.surface_overlay)
-                        .border_1()
-                        .border_color(t.border)
-                        .text_size(px(11.0))
-                        .text_color(t.text_muted)
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.dev_viewport = this.dev_viewport.next();
-                            cx.notify();
-                        }))
-                        .child(SharedString::from(format!("{} · {}", self.dev_viewport.label(), spec.class.label()))),
                 )
             })
             .when_some(quote, |el, quote| el.child(quote))
@@ -5419,7 +5404,7 @@ impl Render for TavcodeApp {
                         .flex_col()
                         .gap(px(workspace.toast_gap))
                         .children(self.toasts.iter().enumerate().map(|(i, toast)| {
-                            div()
+                            let shown = div()
                                 .id(SharedString::from(format!("toast-{i}-{}", toast.key())))
                                 .px(px(workspace.toast_padding_x))
                                 .py(px(workspace.toast_padding_y))
@@ -5429,15 +5414,9 @@ impl Render for TavcodeApp {
                                 .border_color(if toast.is_error { t.error } else { t.border })
                                 .text_size(px(workspace.toast_font_size))
                                 .text_color(if toast.is_error { t.error } else { t.text })
-                                .child(SharedString::from(toast.text.clone()))
-                                .with_animation(
-                                    SharedString::from(format!("toast-in-{i}-{}", toast.key())),
-                                    gpui::Animation::new(Duration::from_millis(180)),
-                                    |el, delta| {
-                                        let p = parts::ease_out_cubic(delta);
-                                        el.opacity(0.2 + 0.8 * p).mb(px(-6.0 * (1.0 - p)))
-                                    },
-                                )
+                                .child(SharedString::from(toast.text.clone()));
+                            let id = SharedString::from(format!("toast-in-{i}-{}", toast.key()));
+                            parts::enter(shown, id, &t.motion().toast)
                         })),
                 )
             })

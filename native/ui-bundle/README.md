@@ -15,8 +15,7 @@ bundle/
 ├── pages/<id>.json        完全由 bundle 描述的頁面，檔名就是頁面 ID
 ├── locales/zh-TW.json     固定文字
 ├── icons/*.svg
-├── images/                svg、png、jpg、webp
-└── fonts/                 ttf、otf（選用，預設字型仍由 App 內建）
+└── images/                svg、png、jpg、webp
 schema/                    給編輯器與 agent 的 JSON Schema，由 Rust 型別產生
 ```
 
@@ -35,6 +34,7 @@ schema/                    給編輯器與 agent 的 JSON Schema，由 Rust 型�
 | `dev --pairing-code <碼>` | 固定配對碼（至少 8 字元）；透過 tunnel 對外時必須設定 |
 | `watch [ws://…]` | 在終端機模擬一台裝置 |
 | `validate [資料夾]` | 檢查 |
+| `stamp --version <桌面版版本>` | 內容有變時把 revision 加一；`bundle.lock` 記住這一版的內容 |
 | `schema` / `schema --check` | 重新產生／確認 `schema/` |
 | `keygen --out <檔案>` | 產生私鑰檔，只顯示公鑰 |
 | `pack --out <資料夾> --key <檔案>` | 簽章並輸出靜態網站檔案，也可用 `--key-env <變數>` |
@@ -84,7 +84,6 @@ let refused = ui.follow_dev(DevTarget { url, pairing_code, device_name }).await;
 
 - 圖示：`svg().path(snap.icon("mic"))`，`AssetSource::load` 轉呼叫 `ui.snapshot().asset(path)`。路徑帶有內容雜湊，換圖後不會顯示 GPUI 快取的舊圖。
 - 圓角是套用使用者「圓角」設定之前的值，仍要經過 `theme.radius()`。
-- `snap.fonts()` 是 bundle 附帶的字型，顯示前先註冊。
 - 執行環境版本是這個 crate 的版本。新增元件、操作或欄位時提高次版本，並把 `bundle.json` 的 `runtime.min` 一起調高；不相容的改動提高主版本。
 
 ## 更新安全
@@ -96,3 +95,11 @@ let refused = ui.follow_dev(DevTarget { url, pairing_code, device_name }).await;
 - 輪替金鑰：先把新公鑰加進 `RELEASE_KEYS` 並發布 App，期間用新舊兩把金鑰一起簽（重複 `--key`），等舊版 App 都更新後才停用舊金鑰。
 
 GitHub Actions 的 `UI bundle` 可手動執行，讀取 repo secret `UI_BUNDLE_SIGNING_KEY` 簽章，結果只會是 artifact。
+
+## 發布
+
+`native/desktop/scripts/package.ps1` 會先執行 `stamp`，再用私鑰簽章，把結果放進安裝檔的 `ui-dist`。背景服務從程式旁的 `ui-dist` 提供給手機與桌面 App，測試時可用 `TAVCODE_UI_DIST_DIR` 指定別的資料夾。
+
+- 私鑰預設在 `%USERPROFILE%\.tavcode-signing\ui-release.key`，也可用 `TAVCODE_UI_SIGNING_KEY` 指定。不要放進版控，並另外備份：遺失後要發布內含新公鑰的 App，裝置才會再接受更新。
+- 改了 `bundle/` 之後要提交 `stamp` 更新的 `bundle.json` 與 `bundle.lock`。`validate` 會擋下忘記增加 revision 的內容。
+- `pages/` 裡有 `icon` 的頁面會出現在設定的導覽列。

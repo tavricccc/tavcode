@@ -373,7 +373,7 @@ pub fn render_voice_section(
                             )),
                     )
                     .into_any_element(),
-            ])
+            ], t)
             .into_any_element()
         })
         .into_any_element()

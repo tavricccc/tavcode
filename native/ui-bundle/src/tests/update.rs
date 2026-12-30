@@ -68,6 +68,7 @@ fn radius(px: u32) -> String {
     format!("{{ \"regular\": {{ \"radius\": {px} }} }}")
 }
 
+/// The revisions here are far above the one of the embedded bundle, which grows with every release.
 fn release(revision: u64, px: u32) -> BundleFiles {
     let mut files = edited(&[("components/composer.json", Some(&radius(px)))]);
     files.meta.revision = revision;
@@ -109,6 +110,10 @@ impl Device {
     }
 }
 
+fn builtin() -> (u64, u32) {
+    (BundleFiles::embedded().meta.revision, 31)
+}
+
 /// The value the test releases change, and the revision it belongs to.
 fn shown(ui: &UiRuntime) -> (u64, u32) {
     let ui = ui.snapshot();
@@ -124,28 +129,28 @@ async fn an_update_downloads_only_what_changed_and_survives_a_restart() {
     let device = Device::new();
     let ui = device.start();
     let mut changes = ui.subscribe();
-    device.publish(2, 40);
+    device.publish(900002, 40);
     let ready = device.check(&ui).await.unwrap();
-    assert_eq!(ready, UpdateCheck::Ready { revision: 2, version: "1.0.0".parse().unwrap() });
+    assert_eq!(ready, UpdateCheck::Ready { revision: 900002, version: BundleFiles::embedded().meta.bundle_version });
     assert_eq!(device.site.downloads(), 1);
-    assert_eq!((shown(&ui), changes.has_changed().unwrap()), ((1, 31), false));
+    assert_eq!((shown(&ui), changes.has_changed().unwrap()), (builtin(), false));
 
     assert!(ui.apply_update().unwrap());
     assert!(changes.has_changed().unwrap());
-    assert_eq!(changes.borrow_and_update().snapshot.revision, 2);
+    assert_eq!(changes.borrow_and_update().snapshot.revision, 900002);
     ui.confirm_shown().unwrap();
     assert_eq!(device.check(&ui).await.unwrap(), UpdateCheck::UpToDate);
     drop(ui);
     let ui = device.start();
-    assert_eq!((shown(&ui), ui.state().source), ((2, 40), UiSource::Installed));
+    assert_eq!((shown(&ui), ui.state().source), ((900002, 40), UiSource::Installed));
 
     // Old files go once nothing can return to them.
-    device.install(&ui, 3, 41).await;
-    device.install(&ui, 4, 42).await;
+    device.install(&ui, 900003, 41).await;
+    device.install(&ui, 900004, 42).await;
     assert_eq!(count(device.dir.path(), "manifests"), 2);
     assert_eq!(count(device.dir.path(), "objects"), {
         let hashes: std::collections::HashSet<_> =
-            [release(3, 41), release(4, 42)].iter().flat_map(|f| f.files.values().map(|b| sha256(b)).collect::<Vec<_>>()).collect();
+            [release(900003, 41), release(900004, 42)].iter().flat_map(|f| f.files.values().map(|b| sha256(b)).collect::<Vec<_>>()).collect();
         hashes.len()
     });
 }
@@ -154,34 +159,34 @@ async fn an_update_downloads_only_what_changed_and_survives_a_restart() {
 async fn a_download_that_was_not_applied_is_shown_at_the_next_start() {
     let device = Device::new();
     let ui = device.start();
-    device.publish(2, 40);
+    device.publish(900002, 40);
     device.check(&ui).await.unwrap();
-    assert_eq!(shown(&device.start()), (2, 40));
+    assert_eq!(shown(&device.start()), (900002, 40));
 }
 
 #[tokio::test]
 async fn altered_files_are_refused() {
     let device = Device::new();
     let ui = device.start();
-    device.publish(2, 40);
+    device.publish(900002, 40);
     let same_length = radius(41);
     device.site.tamper(&radius(40), Some(same_length.as_bytes()));
     assert!(matches!(device.check(&ui).await, Err(UiError::Integrity(path)) if path == "components/composer.json"));
     assert!(!ui.apply_update().unwrap());
-    assert_eq!(shown(&device.start()), (1, 31));
+    assert_eq!(shown(&device.start()), builtin());
 }
 
 #[tokio::test]
 async fn only_trusted_signatures_count() {
     let device = Device::new();
     let ui = device.start();
-    let files = release(2, 40);
+    let files = release(900002, 40);
     device.site.publish(&describe(&files), &files, &ReleaseKey::generate().unwrap());
     assert!(matches!(device.check(&ui).await, Err(UiError::Signature)));
 
-    device.publish(2, 40);
+    device.publish(900002, 40);
     device.site.edit("/manifest.json", |manifest| {
-        let altered = manifest.replace("\\\"revision\\\":2", "\\\"revision\\\":9");
+        let altered = manifest.replace("\\\"revision\\\":900002", "\\\"revision\\\":900009");
         assert_ne!(altered, manifest);
         altered
     });
@@ -190,7 +195,7 @@ async fn only_trusted_signatures_count() {
 
 #[test]
 fn keys_can_be_rotated() {
-    let files = release(2, 40);
+    let files = release(900002, 40);
     let [old, new] = [ReleaseKey::generate().unwrap(), ReleaseKey::generate().unwrap()];
     let (old_app, new_app) = ([old.public()], [old.public(), new.public()]);
     let open = |keys: &[ReleaseKey], app: &[TrustedKey]| Envelope::open(&Envelope::sign(&describe(&files), keys).to_bytes(), app);
@@ -206,29 +211,29 @@ fn keys_can_be_rotated() {
 async fn older_releases_are_refused_even_after_going_back() {
     let device = Device::new();
     let ui = device.start();
-    device.install(&ui, 2, 40).await;
-    device.install(&ui, 3, 41).await;
-    device.publish(2, 40);
+    device.install(&ui, 900002, 40).await;
+    device.install(&ui, 900003, 41).await;
+    device.publish(900002, 40);
     assert!(matches!(device.check(&ui).await, Err(UiError::Downgrade { offered: 2, highest: 3 })));
 
     // Going back on the device is allowed and does not lower the bar for downloads.
     ui.roll_back().unwrap();
-    assert_eq!(shown(&ui), (2, 40));
+    assert_eq!(shown(&ui), (900002, 40));
     device.publish(1, 40);
     assert!(matches!(device.check(&ui).await, Err(UiError::Downgrade { offered: 1, highest: 3 })));
-    device.publish(3, 41);
-    assert!(matches!(device.check(&ui).await, Err(UiError::PreviouslyFailed(3))));
-    device.publish(3, 50);
-    assert!(matches!(device.check(&ui).await, Err(UiError::RevisionReused(3))));
-    device.install(&ui, 4, 42).await;
-    assert_eq!(shown(&ui), (4, 42));
+    device.publish(900003, 41);
+    assert!(matches!(device.check(&ui).await, Err(UiError::PreviouslyFailed(900003))));
+    device.publish(900003, 50);
+    assert!(matches!(device.check(&ui).await, Err(UiError::RevisionReused(900003))));
+    device.install(&ui, 900004, 42).await;
+    assert_eq!(shown(&ui), (900004, 42));
 }
 
 #[tokio::test]
 async fn bundles_for_another_runtime_are_refused_before_downloading() {
     let device = Device::new();
     let ui = device.start();
-    let files = release(2, 40);
+    let files = release(900002, 40);
     let mut manifest = describe(&files);
     manifest.runtime.min = "1.5.0".parse().unwrap();
     device.site.publish(&manifest, &files, &device.key);
@@ -250,7 +255,7 @@ async fn bundles_for_another_runtime_are_refused_before_downloading() {
 async fn a_signed_manifest_still_cannot_leave_its_folder_or_be_huge() {
     let device = Device::new();
     let ui = device.start();
-    let files = release(2, 40);
+    let files = release(900002, 40);
     for path in ["../../evil.json", "C:/evil.svg", "icons/../../evil.svg"] {
         let mut manifest = describe(&files);
         manifest.files[0].path = path.into();
@@ -274,11 +279,11 @@ async fn an_interrupted_download_changes_nothing_and_continues_later() {
     let ui = device.start();
     let spacing = "{ \"xs\": 5 }";
     let mut files = edited(&[("components/composer.json", Some(&radius(40))), ("tokens/spacing.json", Some(spacing))]);
-    files.meta.revision = 2;
+    files.meta.revision = 900002;
     device.site.publish(&describe(&files), &files, &device.key);
     device.site.tamper(spacing, None);
     assert!(matches!(device.check(&ui).await, Err(UiError::Fetch(_))));
-    assert_eq!((shown(&ui), shown(&device.start())), ((1, 31), (1, 31)));
+    assert_eq!((shown(&ui), shown(&device.start())), (builtin(), builtin()));
 
     device.site.publish(&describe(&files), &files, &device.key);
     device.site.downloads();
@@ -287,57 +292,57 @@ async fn an_interrupted_download_changes_nothing_and_continues_later() {
     // At least the missing one; the other may or may not have finished before the interruption.
     assert!((1..=2).contains(&device.site.downloads()));
     ui.apply_update().unwrap();
-    assert_eq!((shown(&ui), ui.snapshot().tokens.spacing.xs), ((2, 40), 5.0));
+    assert_eq!((shown(&ui), ui.snapshot().tokens.spacing.xs), ((900002, 40), 5.0));
 }
 
 #[tokio::test]
 async fn a_bundle_that_never_shows_is_given_up() {
     let device = Device::new();
     let ui = device.start();
-    device.install(&ui, 2, 40).await;
-    device.publish(3, 41);
+    device.install(&ui, 900002, 40).await;
+    device.publish(900003, 41);
     device.check(&ui).await.unwrap();
     // The app crashes before the first frame, twice: once right after applying, once after a restart.
     ui.apply_update().unwrap();
-    assert_eq!(shown(&device.start()), (3, 41));
+    assert_eq!(shown(&device.start()), (900003, 41));
     let ui = device.start();
-    assert_eq!((shown(&ui), ui.state().source), ((2, 40), UiSource::Installed));
-    assert!(ui.state().problems[0].message.contains("revision 3"));
-    assert!(matches!(device.check(&ui).await, Err(UiError::PreviouslyFailed(3))));
-    assert_eq!(shown(&device.start()), (2, 40));
+    assert_eq!((shown(&ui), ui.state().source), ((900002, 40), UiSource::Installed));
+    assert!(ui.state().problems[0].message.contains("revision 900003"));
+    assert!(matches!(device.check(&ui).await, Err(UiError::PreviouslyFailed(900003))));
+    assert_eq!(shown(&device.start()), (900002, 40));
 }
 
 #[tokio::test]
 async fn damaged_files_fall_back_and_can_be_downloaded_again() {
     let device = Device::new();
     let ui = device.start();
-    device.install(&ui, 2, 40).await;
+    device.install(&ui, 900002, 40).await;
     let object = device.dir.path().join("objects").join(sha256(radius(40).as_bytes()));
     std::fs::write(object, "garbage").unwrap();
     let ui = device.start();
-    assert_eq!((shown(&ui), ui.state().source), ((1, 31), UiSource::Builtin));
+    assert_eq!((shown(&ui), ui.state().source), (builtin(), UiSource::Builtin));
     assert!(!ui.state().problems.is_empty());
-    assert!(matches!(device.check(&ui).await.unwrap(), UpdateCheck::Ready { revision: 2, .. }));
+    assert!(matches!(device.check(&ui).await.unwrap(), UpdateCheck::Ready { revision: 900002, .. }));
     ui.apply_update().unwrap();
-    assert_eq!(shown(&ui), (2, 40));
+    assert_eq!(shown(&ui), (900002, 40));
 
     std::fs::write(device.dir.path().join("state.json"), "{").unwrap();
     let ui = device.start();
-    assert_eq!((shown(&ui), ui.state().problems.len()), ((1, 31), 1));
+    assert_eq!((shown(&ui), ui.state().problems.len()), (builtin(), 1));
 }
 
 #[tokio::test]
 async fn a_signed_but_broken_bundle_is_never_installed() {
     let device = Device::new();
     let ui = device.start();
-    let good = release(2, 40);
+    let good = release(900002, 40);
     let manifest = describe(&good);
     let mut broken = edited(&[("components/composer.json", Some(&radius(4000)))]);
-    broken.meta.revision = 2;
+    broken.meta.revision = 900002;
     let manifest = Manifest::describe(&broken, &manifest.required_capabilities);
     device.site.publish(&manifest, &broken, &device.key);
     assert!(matches!(device.check(&ui).await, Err(UiError::Invalid(_))));
-    assert_eq!(shown(&device.start()), (1, 31));
+    assert_eq!(shown(&device.start()), builtin());
 }
 
 #[tokio::test]
@@ -353,7 +358,7 @@ async fn updates_need_https() {
 fn packing_writes_a_site_devices_accept() {
     let out = tempfile::tempdir().unwrap();
     let key = ReleaseKey::generate().unwrap();
-    let files = release(2, 40);
+    let files = release(900002, 40);
     let manifest = pack(&files, std::slice::from_ref(&key), out.path()).unwrap();
     let envelope = std::fs::read(out.path().join("manifest.json")).unwrap();
     assert_eq!(Envelope::open(&envelope, &[key.public()]).unwrap(), manifest);

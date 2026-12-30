@@ -130,8 +130,7 @@
         "floatingCard",
         "menu",
         "dialog",
-        "alert",
-        "bottomNav"
+        "alert"
       ],
       "type": "string",
       "x-noun": "陰影"

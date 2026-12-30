@@ -14,8 +14,8 @@ use crate::text_input::TextInput;
 use crate::theme::ThemeTokens;
 use crate::ui::{ActiveModal, SettingsSection, TavcodeApp, UiSignal};
 use gpui::{
-    AnyElement, BoxShadow, Context, Entity, FontWeight, Hsla, MouseButton, Rgba, SharedString,
-    Window, deferred, div, point, prelude::*, px, rgb, rgba, svg,
+    AnyElement, Context, Entity, FontWeight, Hsla, MouseButton, Rgba, SharedString,
+    Window, deferred, div, prelude::*, px, rgb, rgba, svg,
 };
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -149,6 +149,8 @@ pub struct ModalState {
     pub settings_search_input: Entity<TextInput>,
     pub settings_search_query: String,
     pub open_select: Option<&'static str>,
+    /// The sheet shown over a page of the UI bundle.
+    pub open_sheet: Option<std::sync::Arc<str>>,
     pub confirm: Option<PendingConfirm>,
     pub usage_refreshing: bool,
     pub tokens_refreshing: bool,
@@ -287,6 +289,7 @@ impl ModalState {
             settings_search_input,
             settings_search_query: String::new(),
             open_select: None,
+            open_sheet: None,
             confirm: None,
             usage_refreshing: false,
             tokens_refreshing: false,
@@ -468,6 +471,10 @@ pub fn on_escape(app: &mut TavcodeApp, cx: &mut Context<TavcodeApp>) -> bool {
     }
     if app.modal_state.open_select.is_some() {
         app.modal_state.open_select = None;
+        cx.notify();
+        return true;
+    }
+    if app.modal_state.open_sheet.take().is_some() {
         cx.notify();
         return true;
     }
@@ -744,12 +751,13 @@ pub enum BtnVariant {
     Tonal,
     Danger,
     DangerFilled,
+    Text,
 }
 
 pub fn render_md_btn(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
-    icon: Option<&'static str>,
+    icon: Option<&str>,
     variant: BtnVariant,
     small: bool,
     disabled: bool,
@@ -762,10 +770,14 @@ pub fn render_md_btn(
         BtnVariant::Tonal => (t.accent_surface.into(), t.accent_surface_foreground),
         BtnVariant::Danger => (with_alpha(t.error, 0.14), t.error),
         BtnVariant::DangerFilled => (t.error.into(), rgb(0xFFFFFF)),
+        BtnVariant::Text => (gpui::transparent_black(), t.accent),
     };
-    let h = if small { 30.0 } else { 34.0 };
-    let px_pad = if small { 12.0 } else { 14.0 };
-    let fs = if small { 12.0 } else { 12.5 };
+    let c = t.controls();
+    let (h, px_pad, fs) = if small {
+        (c.small_button_height, c.small_button_padding_x, c.small_button_font_size)
+    } else {
+        (c.button_height, c.button_padding_x, c.button_font_size)
+    };
 
     div()
         .id(id.into())
@@ -780,7 +792,7 @@ pub fn render_md_btn(
         .flex_none()
         .items_center()
         .justify_center()
-        .gap(px(6.0))
+        .gap(px(c.button_gap))
         .when(disabled, |s| s.opacity(0.55))
         .when(!disabled, |s| {
             s.cursor_pointer()
@@ -788,7 +800,7 @@ pub fn render_md_btn(
                 .on_click(on_click)
         })
         .when_some(icon, |el, path| {
-            el.child(svg().path(path).size(px(14.0)).text_color(fg))
+            el.child(svg().path(crate::icons::svg_path(path)).size(px(c.button_icon_size)).text_color(fg))
         })
         .child(label.into())
 }
@@ -808,8 +820,10 @@ pub fn render_md_icon_btn(
         BtnVariant::Tonal => (t.accent_surface.into(), t.accent_surface_foreground),
         BtnVariant::Danger => (with_alpha(t.error, 0.14), t.error),
         BtnVariant::DangerFilled => (t.error.into(), rgb(0xFFFFFF)),
+        BtnVariant::Text => (gpui::transparent_black(), t.accent),
     };
-    let sz = if small { 30.0 } else { 34.0 };
+    let c = t.controls();
+    let sz = if small { c.small_button_height } else { c.button_height };
     div()
         .id(id.into())
         .w(px(sz))
@@ -826,10 +840,9 @@ pub fn render_md_icon_btn(
                 .hover(|h| h.opacity(0.92))
                 .on_click(on_click)
         })
-        .child(svg().path(icon).size(px(15.0)).text_color(fg))
+        .child(svg().path(crate::icons::svg_path(icon)).size(px(c.icon_size)).text_color(fg))
 }
 
-/// Exact `[data-slot="switch"]` from `index.css`: 34x20, 2px padding, 14x14 thumb.
 pub fn render_switch(
     id: impl Into<SharedString>,
     checked: bool,
@@ -837,11 +850,12 @@ pub fn render_switch(
     t: &ThemeTokens,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
+    let c = t.controls();
     div()
         .id(id.into())
-        .w(px(34.0))
-        .h(px(20.0))
-        .p(px(2.0))
+        .w(px(c.switch_width))
+        .h(px(c.switch_height))
+        .p(px(c.switch_inset))
         .rounded(px(999.0))
         .bg(if checked { t.accent } else { t.input })
         .flex()
@@ -852,8 +866,7 @@ pub fn render_switch(
         .when(!disabled, |s| s.cursor_pointer().on_click(on_click))
         .child(
             div()
-                .w(px(14.0))
-                .h(px(14.0))
+                .size(px(c.switch_thumb_size))
                 .rounded(px(999.0))
                 .bg(if checked {
                     t.accent_foreground
@@ -863,7 +876,6 @@ pub fn render_switch(
         )
 }
 
-/// `.md-segmented`: padding 3px, radius pill, bg canvas (or override), buttons h 28px px 12px 12px medium.
 pub fn render_md_segmented(
     id_prefix: &'static str,
     options: &[(&'static str, &'static str)],
@@ -873,26 +885,41 @@ pub fn render_md_segmented(
     cx: &mut Context<TavcodeApp>,
     on_select: impl Fn(&mut TavcodeApp, &'static str, &mut Context<TavcodeApp>) + Clone + 'static,
 ) -> impl IntoElement {
+    let options = options.iter().map(|&(value, label)| (value, label.into())).collect();
+    render_segments(id_prefix.into(), options, active, bg_override, t, cx, on_select)
+}
+
+/// Options side by side, with the active one filled.
+pub fn render_segments<V: AsRef<str> + Clone + 'static>(
+    id: SharedString,
+    options: Vec<(V, SharedString)>,
+    active: &str,
+    bg_override: Option<Rgba>,
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+    on_select: impl Fn(&mut TavcodeApp, V, &mut Context<TavcodeApp>) + Clone + 'static,
+) -> impl IntoElement {
+    let c = t.controls();
     div()
-        .p(px(3.0))
+        .p(px(c.segment_inset))
         .rounded(px(999.0))
         .bg(bg_override.unwrap_or(t.canvas))
         .flex()
         .flex_none()
         .items_center()
         .gap(px(2.0))
-        .children(options.iter().enumerate().map(|(i, &(val, label))| {
-            let is_active = val == active;
+        .children(options.into_iter().enumerate().map(|(i, (val, label))| {
+            let is_active = val.as_ref() == active;
             let cb = on_select.clone();
             div()
-                .id(SharedString::from(format!("{id_prefix}-{i}")))
-                .h(px(28.0))
-                .px(px(12.0))
+                .id(SharedString::from(format!("{id}-{i}")))
+                .h(px(c.segment_height))
+                .px(px(c.segment_padding_x))
                 .rounded(px(999.0))
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(12.0))
+                .text_size(px(c.segment_font_size))
                 .font_weight(FontWeight::MEDIUM)
                 .cursor_pointer()
                 .when(is_active, |s| {
@@ -903,7 +930,7 @@ pub fn render_md_segmented(
                     s.text_color(t.text_muted)
                         .hover(|h| h.text_color(t.text))
                 })
-                .on_click(cx.listener(move |this, _, _, cx| cb(this, val, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| cb(this, val.clone(), cx)))
                 .child(label)
         }))
 }
@@ -940,7 +967,8 @@ pub fn render_md_select(
         .find(|o| o.value == selected)
         .map(|o| o.label.clone())
         .unwrap_or_else(|| selected.to_string());
-    let h = if field_style { 32.0 } else { 28.0 };
+    let c = t.controls();
+    let h = if field_style { c.field_height } else { c.select_height };
 
     div()
         .relative()
@@ -957,7 +985,7 @@ pub fn render_md_select(
                 .items_center()
                 .justify_between()
                 .gap(px(6.0))
-                .text_size(px(12.5))
+                .text_size(px(c.select_font_size))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(t.text)
                 .cursor_pointer()
@@ -974,7 +1002,7 @@ pub fn render_md_select(
                 .child(div().truncate().child(SharedString::from(current_label)))
                 .child(
                     svg()
-                        .path("icons/chevron-down.svg")
+                        .path(crate::icons::svg_path("icons/chevron-down.svg"))
                         .size(px(13.0))
                         .text_color(t.text_muted),
                 ),
@@ -998,13 +1026,7 @@ pub fn render_md_select(
                         .bg(t_menu.surface_overlay)
                         .border_1()
                         .border_color(t_menu.border)
-                        .shadow(vec![BoxShadow {
-                            color: rgba(0x1710232B).into(),
-                            offset: point(px(0.0), px(8.0)),
-                            blur_radius: px(24.0),
-                            spread_radius: px(0.0),
-                            inset: false,
-                        }])
+                        .shadow(t_menu.shadow(tavcode_ui_bundle::ShadowToken::Menu))
                         .flex()
                         .flex_col()
                         .gap(px(2.0))
@@ -1018,14 +1040,14 @@ pub fn render_md_select(
                             let cb = on_select.clone();
                             div()
                                 .id(SharedString::from(format!("sel-opt-{select_id}-{i}")))
-                                .h(px(30.0))
+                                .min_h(px(c.select_height))
                                 .px(px(10.0))
                                 .rounded(px(t_menu.radius(10.0)))
                                 .flex()
                                 .items_center()
                                 .justify_between()
                                 .gap(px(8.0))
-                                .text_size(px(12.5))
+                                .text_size(px(c.select_font_size))
                                 .cursor_pointer()
                                 .when(active, |s| {
                                     s.bg(t_menu.accent_surface)
@@ -1044,7 +1066,7 @@ pub fn render_md_select(
                                 .when(active, |s| {
                                     s.child(
                                         svg()
-                                            .path("icons/check.svg")
+                                            .path(crate::icons::svg_path("icons/check.svg"))
                                             .size(px(13.0))
                                             .text_color(t_menu.accent_surface_foreground),
                                     )
@@ -1065,7 +1087,6 @@ pub enum StatusTone {
     Muted,
 }
 
-/// `.md-status`: height 22px, pill, 11.5px semibold, icon 12px.
 pub fn render_md_status(
     label: impl Into<SharedString>,
     icon: Option<&'static str>,
@@ -1079,21 +1100,22 @@ pub fn render_md_status(
         StatusTone::Accent => (t.accent_surface.into(), t.accent_surface_foreground),
         StatusTone::Muted => (with_alpha(t.text, 0.07), t.text_muted),
     };
+    let c = t.controls();
     div()
-        .h(px(22.0))
+        .h(px(c.chip_height))
         .pl(px(if icon.is_some() { 6.0 } else { 8.0 }))
         .pr(px(8.0))
         .rounded(px(999.0))
         .bg(bg)
         .text_color(fg)
-        .text_size(px(11.5))
+        .text_size(px(c.chip_font_size))
         .font_weight(FontWeight::SEMIBOLD)
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(5.0))
+        .gap(px(c.chip_gap))
         .when_some(icon, |el, path| {
-            el.child(svg().path(path).size(px(12.0)).text_color(fg))
+            el.child(svg().path(crate::icons::svg_path(path)).size(px(c.chip_icon_size)).text_color(fg))
         })
         .child(label.into())
 }
@@ -1110,9 +1132,8 @@ pub fn render_section_h3(title: &'static str, is_first: bool, t: &ThemeTokens) -
         .child(title)
 }
 
-/// Single row inside `.general > div` (`setting-row`: padding 13px 16px, min-height 64px, bg muted, radius 7px).
-/// Outer corners of the first/last rows in a group are rounded to 23px so we never need `overflow: hidden`
-/// (which would clip floating dropdown menus!).
+/// One row of a group. The rows round their own outer corners, because hiding the overflow of the
+/// group would also clip open menus.
 pub fn render_setting_row(
     label: impl Into<SharedString>,
     description: Option<SharedString>,
@@ -1121,12 +1142,13 @@ pub fn render_setting_row(
     is_last: bool,
     t: &ThemeTokens,
 ) -> AnyElement {
-    let outer = px(t.radius(23.0));
-    let inner = px(7.0);
+    let d = t.dialog();
+    let outer = px(t.radius(d.row_outer_radius));
+    let inner = px(d.row_inner_radius);
     div()
-        .min_h(px(64.0))
-        .px(px(16.0))
-        .py(px(13.0))
+        .min_h(px(d.row_min_height))
+        .px(px(d.row_padding_x))
+        .py(px(d.row_padding_y))
         .bg(t.muted)
         .rounded_tl(if is_first { outer } else { inner })
         .rounded_tr(if is_first { outer } else { inner })
@@ -1136,7 +1158,7 @@ pub fn render_setting_row(
         .items_center()
         .justify_between()
         .flex_wrap()
-        .gap(px(16.0))
+        .gap(px(d.row_content_gap))
         .child(
             div()
                 .min_w(px(110.0))
@@ -1145,7 +1167,7 @@ pub fn render_setting_row(
                 .flex_col()
                 .child(
                     div()
-                        .text_size(px(14.0))
+                        .text_size(px(d.row_label_font_size))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(t.text)
                         .child(label.into()),
@@ -1154,38 +1176,38 @@ pub fn render_setting_row(
                     el.child(
                         div()
                             .mt(px(4.0))
-                            .text_size(px(12.0))
+                            .text_size(px(d.row_detail_font_size))
                             .text_color(t.text_muted)
                             .child(desc),
                     )
                 }),
         )
-        .child(div().flex_none().child(control))
+        .child(div().max_w_full().child(control))
         .into_any_element()
 }
 
-pub fn render_setting_group(rows: Vec<AnyElement>) -> impl IntoElement {
-    div().flex().flex_col().gap(px(3.0)).children(rows)
+pub fn render_setting_group(rows: Vec<AnyElement>, t: &ThemeTokens) -> impl IntoElement {
+    div().flex().flex_col().gap(px(t.dialog().row_gap)).children(rows)
 }
 
-/// Pill input wrapper matching `.dialog article input` (`height 32px`, `rounded pill`, `bg canvas`).
 pub fn render_pill_input(
     input: Entity<TextInput>,
     width: Option<f32>,
     t: &ThemeTokens,
 ) -> impl IntoElement {
+    let c = t.controls();
     div()
-        .h(px(32.0))
+        .h(px(c.field_height))
         .min_w_0()
         .when_some(width, |s, w| s.w(px(w)))
         .when(width.is_none(), |s| s.w_full())
-        .px(px(14.0))
+        .px(px(c.field_padding_x))
         .rounded(px(999.0))
         .bg(t.canvas)
         .overflow_hidden()
         .flex()
         .items_center()
-        .text_size(px(13.0))
+        .text_size(px(c.field_font_size))
         .child(div().flex_1().min_w_0().overflow_hidden().child(input))
 }
 
@@ -1223,13 +1245,7 @@ pub fn render_confirm_overlay(
                 .rounded(px(t.radius(28.0)))
                 .bg(t.surface_overlay)
                 .text_color(t.text)
-                .shadow(vec![BoxShadow {
-                    color: rgba(0x00000038).into(),
-                    offset: point(px(0.0), px(20.0)),
-                    blur_radius: px(56.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                }])
+                .shadow(t.shadow(tavcode_ui_bundle::ShadowToken::Alert))
                 .flex()
                 .flex_col()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

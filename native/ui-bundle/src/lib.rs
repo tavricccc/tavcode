@@ -34,17 +34,8 @@ pub use tokens::*;
 
 /// Public keys official bundles are signed with, as printed by `tavcode-ui keygen`. Add the new
 /// key here and ship it in an app release before signing with it alone.
-const RELEASE_KEYS: &[&str] = &[];
+const RELEASE_KEYS: &[&str] = &["173d5beb4895005cdaa21fa044756aa14ab97142f0de7472258f4ec69e76c32b"];
 
 pub fn release_keys() -> Vec<TrustedKey> {
-    RELEASE_KEYS.iter().copied()
-        .chain(option_env!("TAVCODE_UI_RELEASE_KEYS").unwrap_or("").split_whitespace())
-        .filter_map(|key| match TrustedKey::from_hex(key) {
-            Ok(key) => Some(key),
-            Err(error) => {
-                eprintln!("忽略無效的介面公鑰：{error}");
-                None
-            }
-        })
-        .collect()
+    RELEASE_KEYS.iter().map(|key| TrustedKey::from_hex(key).expect("RELEASE_KEYS holds valid keys")).collect()
 }

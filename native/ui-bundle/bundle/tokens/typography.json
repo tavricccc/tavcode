@@ -1,22 +1,5 @@
 {
   "$schema": "../../schema/typography.schema.json",
-  "sans": {
-    "family": "SweiInter",
-    "fallbacks": [
-      "Noto Sans TC",
-      "Microsoft JhengHei",
-      "Segoe UI"
-    ]
-  },
-  "mono": {
-    "family": "JetBrains Mono",
-    "fallbacks": [
-      "Cascadia Code",
-      "Consolas",
-      "Noto Sans TC",
-      "Microsoft JhengHei"
-    ]
-  },
   "styles": {
     "caption": {
       "size": 11.5,

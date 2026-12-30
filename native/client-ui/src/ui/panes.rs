@@ -11,12 +11,6 @@ use gpui::{
 /// `None` is the single unsent new chat.
 pub type PaneId = Option<String>;
 
-pub const MIN_PANE_WIDTH: f32 = 420.0;
-pub const MAX_PANES: usize = 4;
-
-pub fn capacity(width: f32) -> usize {
-    ((width / MIN_PANE_WIDTH) as usize).clamp(1, MAX_PANES)
-}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PaneLayout {
@@ -81,7 +75,7 @@ impl PaneLayout {
     }
 
     /// Moves the divider after `index` so the pane on its left ends at `x` within the visible slice.
-    pub fn resize_visible(&mut self, first: usize, shown: usize, index: usize, x: f32, width: f32) {
+    pub fn resize_visible(&mut self, first: usize, shown: usize, index: usize, x: f32, width: f32, min_width: f32) {
         if shown < 2 || index < first || index + 1 >= first + shown || index + 1 >= self.shares.len() || width <= 0.0 {
             return;
         }
@@ -90,19 +84,13 @@ impl PaneLayout {
             return;
         }
         let unit = width / visible_total;
-        let min = MIN_PANE_WIDTH / unit;
+        let min = min_width / unit;
         let start: f32 = self.shares[first..index].iter().sum();
         let pair = self.shares[index] + self.shares[index + 1];
         if pair >= min * 2.0 {
             self.shares[index] = (x / unit - start).clamp(min, pair - min);
             self.shares[index + 1] = pair - self.shares[index];
         }
-    }
-
-    /// Moves the divider after `index` so the pane on its left ends at `x`.
-    pub fn resize(&mut self, index: usize, x: f32, width: f32) {
-        let len = self.panes.len();
-        self.resize_visible(0, len, index, x, width);
     }
 }
 
@@ -141,17 +129,24 @@ impl Render for ThreadDrag {
 impl TavcodeApp {
     pub fn workspace_width(&self, window: &Window) -> f32 {
         let spec = self.responsive_spec(window);
-        let mut width = crate::ui::responsive::effective_viewport_width(
-            f32::from(window.viewport_size().width),
-            self.dev_viewport,
-        );
-        if self.sidebar_open && !spec.sidebar_overlay {
+        let mut width = f32::from(window.viewport_size().width);
+        if self.sidebar_open && !spec.overlay {
             width -= self.sidebar_width_in(window);
         }
-        if self.drawer_open && !spec.drawer_overlay {
+        if self.drawer_open && !spec.overlay {
             width -= self.drawer_width_in(window);
         }
         width.max(320.0)
+    }
+
+    /// How many conversations fit side by side.
+    pub fn pane_capacity(&self, window: &Window) -> usize {
+        if self.responsive_spec(window).overlay {
+            return 1;
+        }
+        let snap = self.dynamic_ui.snapshot();
+        let style = snap.components.workspace.get(self.size_class);
+        ((self.workspace_width(window) / style.min_pane_width) as usize).clamp(1, style.max_panes.into())
     }
 
     pub fn open_beside(&mut self, id: PaneId, window: &Window, cx: &mut Context<Self>) {
@@ -160,8 +155,7 @@ impl TavcodeApp {
     }
 
     pub fn drop_into_pane(&mut self, id: PaneId, target: PaneId, after: bool, window: &Window, cx: &mut Context<Self>) {
-        let spec = self.responsive_spec(window);
-        let limit = capacity(self.workspace_width(window)).min(spec.max_panes);
+        let limit = self.pane_capacity(window);
         if self.layout.insert(&id, &target, after, limit) {
             self.focus_pane(id, cx);
         } else {
@@ -187,11 +181,10 @@ impl TavcodeApp {
 
 pub fn render_workspace(app: &mut TavcodeApp, window: &mut Window, cx: &mut Context<TavcodeApp>) -> impl IntoElement {
     let t = app.theme.clone();
-    let spec = app.responsive_spec(window);
     let width = app.workspace_width(window);
     let count = app.layout.panes.len();
     let active = app.layout.index(&app.active_thread_id).unwrap_or(0);
-    let shown = capacity(width).min(spec.max_panes).min(count).max(1);
+    let shown = app.pane_capacity(window).min(count);
     app.first_pane = first_visible(active, count, shown, app.first_pane);
     let first = app.first_pane;
     let visible = app.layout.panes[first..first + shown].to_vec();
@@ -344,10 +337,10 @@ mod tests {
     #[test]
     fn resizing_keeps_both_neighbours_usable() {
         let mut l = PaneLayout { panes: vec![id("a"), id("b")], shares: vec![1.0, 1.0] };
-        l.resize(0, 700.0, 1200.0);
+        l.resize_visible(0, 2, 0, 700.0, 1200.0, 420.0);
         assert!((l.shares[0] * 600.0 - 700.0).abs() < 0.01);
-        l.resize(0, 100.0, 1200.0);
-        assert!((l.shares[0] * 600.0 - MIN_PANE_WIDTH).abs() < 0.01);
+        l.resize_visible(0, 2, 0, 100.0, 1200.0, 420.0);
+        assert!((l.shares[0] * 600.0 - 420.0).abs() < 0.01);
         assert!((l.shares.iter().sum::<f32>() - 2.0).abs() < 0.001);
     }
 
@@ -364,7 +357,7 @@ mod tests {
             panes: vec![id("a"), id("b"), id("c")],
             shares: vec![1.0, 1.0, 1.0],
         };
-        l.resize_visible(1, 2, 1, 700.0, 1200.0);
+        l.resize_visible(1, 2, 1, 700.0, 1200.0, 420.0);
         assert!((l.shares[0] - 1.0).abs() < 0.001);
         assert!((l.shares[1] + l.shares[2] - 2.0).abs() < 0.001);
         assert!((l.shares[1] * 600.0 - 700.0).abs() < 0.05);

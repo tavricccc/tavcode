@@ -359,9 +359,12 @@ pub fn render_composer_box_with_pet(
 
 /// Pure vector Mochi pet matching `apps/web/src/workspace.css` `[data-chat-composer-form]::before/::after`.
 fn render_mochi_pet(id: SharedString, running: bool, app: &TavcodeApp) -> impl IntoElement + use<> {
-    let t = app.custom_themes.iter().find(|(id, _)| id == &app.theme_id)
-        .map(|(id, theme)| ThemeTokens::from_theme_json(id, theme, false))
-        .unwrap_or_else(|| ThemeTokens::builtin(&app.theme_id, false));
+    // The pet keeps its daylight colors in the dark theme.
+    let base = app.bundle_theme(&app.theme_id, false);
+    let t = match app.custom_themes.iter().find(|(id, _)| id == &app.theme_id) {
+        Some((id, theme)) => ThemeTokens::from_theme_json_with_base(id, theme, base),
+        None => base,
+    };
     let body_mid = t.accent_surface;
     let body_hi = mix(body_mid, rgb(0xFFFFFF), 0.78);
     let body_edge = mix(body_mid, t.accent, 0.66);
@@ -369,9 +372,9 @@ fn render_mochi_pet(id: SharedString, running: bool, app: &TavcodeApp) -> impl I
     let shadow_color = alpha(rgb(0x432064), 0.12);
     // A single idle greeting avoids redrawing the whole workspace at display refresh rate.
     let motion = if running {
-        activity_animation(Duration::from_millis(1600))
+        activity_animation(Duration::from_millis(t.motion().loops.pet_running.into()))
     } else {
-        Animation::new(Duration::from_millis(1100)).with_max_fps(24.0)
+        Animation::new(Duration::from_millis(t.motion().loops.pet_greeting.into())).with_max_fps(24.0)
     };
 
     div()
@@ -832,7 +835,7 @@ fn render_composer_box(
                         icon("send-scallop", style.send_button_size, bg)
                             .with_animation(
                                 SharedString::from(format!("stop-spin-{key}")),
-                                activity_animation(Duration::from_millis(5500)),
+                                activity_animation(Duration::from_millis(t.motion().loops.stop_button_spin.into())),
                                 |el, delta| {
                                     el.with_transformation(Transformation::rotate(
                                         percentage(delta),
@@ -1034,20 +1037,27 @@ fn render_model_picker_popover(
             ]
         });
 
+    let levels = thinking_levels.clone();
     let manage_env = env_id.clone();
-    let narrow = pane_width < 640.0;
-    let width = if narrow { (pane_width - 36.0).max(360.0) } else { 590.0 };
+    let style = t.ui.components.model_picker.get(app.size_class);
+    let composer = t.ui.components.composer.get(app.size_class);
+    // Without room for a third column the thinking levels become a line of their own.
+    let narrow = pane_width < style.width + 50.0;
+    let gap = if pane_width < composer.narrow_below { composer.outer_padding_x_narrow } else { composer.outer_padding_x };
+    let width = if narrow { (pane_width - gap * 2.0).max(280.0) } else { style.width };
+    let font = px(style.font_size);
 
-    popup("model-picker-popover", &app.menu_style(), t)
+    popup("model-picker-popover", t)
         .p_0()
         .gap_0()
         .absolute()
         .bottom(px(54.0))
         .right(px(if narrow { 0.0 } else { 44.0 }))
         .w(px(width))
-        .h(px(368.0))
-        .rounded(px(t.radius(19.0)))
-        .bg(t.muted)
+        .h(px(style.height))
+        .max_h(px((app.usable_height - 180.0).max(200.0)))
+        .rounded(px(t.radius(style.radius)))
+        .bg(t.color(style.background))
         .border_1()
         .border_color(t.border)
         .overflow_hidden()
@@ -1065,7 +1075,7 @@ fn render_model_picker_popover(
                 // Column 1: Provider rail (Favorites + Accounts + Manage)
                 .child(
                     div()
-                        .w(px(136.0))
+                        .w(px(style.rail_width))
                         .flex_none()
                         .p(px(5.0))
                         .border_r_1()
@@ -1074,30 +1084,30 @@ fn render_model_picker_popover(
                         .flex_col()
                         .gap(px(3.0))
                         .child(
-                            popup_row("mp-rail-fav", rail.is_none(), &app.menu_style(), t, cx.listener(|this, _, _, cx| {
+                            popup_row("mp-rail-fav", rail.is_none(), t, cx.listener(|this, _, _, cx| {
                                 this.model_picker_rail = None;
                                 cx.notify();
                             }))
-                            .h(px(36.0))
-                            .text_size(px(12.5))
+                            .h(px(style.rail_row_height))
+                            .text_size(font)
                             .child(icon("star", 14.0, if rail.is_none() { t.accent_surface_foreground } else { t.text_muted }))
                             .child("收藏"),
                         )
                         .children(providers.iter().enumerate().map(|(i, inst)| {
                             let is_sel = rail.as_deref() == Some(inst.id.as_str());
                             let id = inst.id.clone();
-                            popup_row(("mp-inst", i), is_sel, &app.menu_style(), t, cx.listener(move |this, _, _, cx| {
+                            popup_row(("mp-inst", i), is_sel, t, cx.listener(move |this, _, _, cx| {
                                 this.model_picker_rail = Some(id.clone());
                                 cx.notify();
                             }))
-                            .h(px(36.0))
-                            .text_size(px(12.5))
+                            .h(px(style.rail_row_height))
+                            .text_size(font)
                             .child(app.provider_mark(env_id.as_deref(), inst.driver, &inst.badge, 16.0))
                             .child(div().min_w_0().truncate().child(SharedString::from(inst.display_name.clone())))
                         }))
                         .child(div().flex_1())
                         .child(
-                            popup_row("mp-manage", false, &app.menu_style(), t, cx.listener(move |this, _, _, cx| {
+                            popup_row("mp-manage", false, t, cx.listener(move |this, _, _, cx| {
                                 this.model_picker_open = false;
                                 this.model_picker_target = None;
                                 this.open_settings(SettingsSection::Providers, cx);
@@ -1106,8 +1116,8 @@ fn render_model_picker_popover(
                                 }
                                 cx.notify();
                             }))
-                            .h(px(36.0))
-                            .text_size(px(12.5))
+                            .h(px(style.rail_row_height))
+                            .text_size(font)
                             .child(icon("settings", 14.0, t.text_muted))
                             .child("管理"),
                         ),
@@ -1124,7 +1134,7 @@ fn render_model_picker_popover(
                         .flex_col()
                         .child(
                             div()
-                                .h(px(42.0))
+                                .h(px(style.search_height))
                                 .flex_none()
                                 .border_b_1()
                                 .border_color(t.border)
@@ -1180,7 +1190,7 @@ fn render_model_picker_popover(
                                             .py(px(24.0))
                                             .flex()
                                             .justify_center()
-                                            .text_size(px(12.5))
+                                            .text_size(font)
                                             .text_color(t.text_muted)
                                             .child(empty_msg),
                                     )
@@ -1196,13 +1206,13 @@ fn render_model_picker_popover(
                                     let next_think = m.default_thinking_level;
                                     div()
                                         .w_full()
-                                        .h(px(33.0))
+                                        .h(px(style.row_height))
                                         .px(px(6.0))
-                                        .rounded(px(t.radius(12.0)))
+                                        .rounded(px(t.radius(style.row_radius)))
                                         .flex()
                                         .items_center()
                                         .gap(px(4.0))
-                                        .text_size(px(12.5))
+                                        .text_size(font)
                                         .map(|s| {
                                             if is_cur {
                                                 s.bg(t.accent_surface).text_color(t.accent_surface_foreground)
@@ -1243,7 +1253,7 @@ fn render_model_picker_popover(
                                         .child(
                                             div()
                                                 .id(("mp-fav", i))
-                                                .size(px(22.0))
+                                                .size(px((style.row_height - 6.0).max(22.0)))
                                                 .flex_none()
                                                 .rounded_full()
                                                 .flex()
@@ -1282,80 +1292,95 @@ fn render_model_picker_popover(
                             .flex_col()
                             .child(
                                 div()
-                                    .h(px(42.0))
+                                    .h(px(style.search_height))
                                     .flex_none()
                                     .border_b_1()
                                     .border_color(t.border)
                                     .mb(px(6.0))
                                     .flex()
                                     .items_center()
-                                    .text_size(px(12.5))
+                                    .text_size(font)
                                     .text_color(t.text_muted)
                                     .child("思考程度"),
                             )
                             .children(thinking_levels.into_iter().enumerate().map(|(i, lvl)| {
                                 let is_sel = cur_thinking == lvl;
                                 let tid_c = target_tid.clone();
-                                popup_row(("mp-think", i), is_sel, &app.menu_style(), t, cx.listener(move |this, _, _, cx| {
+                                popup_row(("mp-think", i), is_sel, t, cx.listener(move |this, _, _, cx| {
                                     this.update_thread_model(tid_c.as_deref(), None, None, Some(lvl), None, cx);
                                     this.model_picker_open = false;
                                     this.model_picker_target = None;
                                 }))
-                                .h(px(33.0))
-                                .text_size(px(12.5))
+                                .h(px(style.row_height))
+                                .text_size(font)
                                 .child(div().flex_1().child(lvl.label()))
                                 .when(is_sel, |s| s.child(icon("check", 13.0, t.accent_surface_foreground)))
                             })),
                     )
                 }),
         )
-        // Footer: Runtime modes
-        .child(
+        .when(narrow && !levels.is_empty(), |el| {
+            el.child(choice_line("mp-think", "brain", t, levels.into_iter().map(|level| {
+                let tid = target_tid.clone();
+                (level.label().into(), cur_thinking == level, cx.listener(move |this: &mut TavcodeApp, _: &gpui::ClickEvent, _, cx| {
+                    this.update_thread_model(tid.as_deref(), None, None, Some(level), None, cx);
+                }))
+            })))
+        })
+        .child(choice_line("mp-mode", "shield", t, [
+            RuntimeMode::FullAccess,
+            RuntimeMode::Auto,
+            RuntimeMode::AutoAcceptEdits,
+            RuntimeMode::ApprovalRequired,
+        ].into_iter().map(|mode| {
+            let tid = target_tid.clone();
+            (mode.label().into(), cur_mode == mode, cx.listener(move |this: &mut TavcodeApp, _: &gpui::ClickEvent, _, cx| {
+                this.update_thread_model(tid.as_deref(), None, None, None, Some(mode), cx);
+            }))
+        })))
+}
+
+/// A line of choices with one picked. It scrolls sideways when they do not fit.
+fn choice_line<F: Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static>(
+    id: &'static str,
+    symbol: &'static str,
+    t: &ThemeTokens,
+    choices: impl Iterator<Item = (SharedString, bool, F)>,
+) -> impl IntoElement {
+    let controls = t.controls();
+    div()
+        .id(id)
+        .h(px(controls.segment_height + 16.0))
+        .flex_none()
+        .px(px(12.0))
+        .border_t_1()
+        .border_color(t.border)
+        .overflow_x_scroll()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .text_size(px(controls.segment_font_size))
+        .child(icon(symbol, 14.0, t.text_muted))
+        .children(choices.enumerate().map(|(i, (label, picked, on_click))| {
             div()
-                .h(px(44.0))
+                .id((id, i))
+                .h(px(controls.segment_height))
+                .px(px(9.0))
                 .flex_none()
-                .px(px(12.0))
-                .border_t_1()
-                .border_color(t.border)
+                .rounded_full()
                 .flex()
                 .items_center()
-                .gap(px(6.0))
-                .text_size(px(12.0))
-                .child(icon("shield", 14.0, t.text_muted))
-                .children(
-                    [
-                        RuntimeMode::FullAccess,
-                        RuntimeMode::Auto,
-                        RuntimeMode::AutoAcceptEdits,
-                        RuntimeMode::ApprovalRequired,
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, mode)| {
-                        let is_sel = cur_mode == mode;
-                        let tid_c = target_tid.clone();
-                        div()
-                            .id(("mp-mode", i))
-                            .h(px(28.0))
-                            .px(px(9.0))
-                            .rounded_full()
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .map(|s| {
-                                if is_sel {
-                                    s.bg(t.accent_surface).text_color(t.accent_surface_foreground)
-                                } else {
-                                    s.text_color(t.text_muted).hover(|h| h.bg(t.hover_overlay()))
-                                }
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.update_thread_model(tid_c.as_deref(), None, None, None, Some(mode), cx);
-                            }))
-                            .child(mode.label())
-                    }),
-                ),
-        )
+                .cursor_pointer()
+                .map(|s| {
+                    if picked {
+                        s.bg(t.accent_surface).text_color(t.accent_surface_foreground)
+                    } else {
+                        s.text_color(t.text_muted).hover(|h| h.bg(t.hover_overlay()))
+                    }
+                })
+                .on_click(on_click)
+                .child(label)
+        }))
 }
 
 fn render_composer_autocomplete(
@@ -1369,7 +1394,7 @@ fn render_composer_autocomplete(
     match kind {
         AutocompleteKind::Slash(commands) => {
             let selected = app.autocomplete_index.min(commands.len().saturating_sub(1));
-            popup("slash-autocomplete", &app.menu_style(), t)
+            popup("slash-autocomplete", t)
                 .absolute()
                 .bottom(gpui::relative(1.0))
                 .mb(px(8.0))
@@ -1384,7 +1409,7 @@ fn render_composer_autocomplete(
                     let tid_c = tid_owned.clone();
                     let name = format!("/{}", command.name);
                     let desc = command.description.clone();
-                    popup_row(("slash-cmd", i), i == selected, &app.menu_style(), t, cx.listener(move |this, _, window, cx| {
+                    popup_row(("slash-cmd", i), i == selected, t, cx.listener(move |this, _, window, cx| {
                         this.run_slash_command(tid_c.as_deref(), &command, cx);
                         if !command.local {
                             window.focus(&this.composer_input_for(tid_c.as_deref(), cx).focus_handle(cx), cx);
@@ -1411,7 +1436,7 @@ fn render_composer_autocomplete(
         }
         AutocompleteKind::Mention { start, end, matches } => {
             let selected = app.autocomplete_index.min(matches.len().saturating_sub(1));
-            popup("mention-autocomplete", &app.menu_style(), t)
+            popup("mention-autocomplete", t)
                 .absolute()
                 .bottom(gpui::relative(1.0))
                 .mb(px(8.0))
@@ -1431,7 +1456,7 @@ fn render_composer_autocomplete(
                 .children(matches.into_iter().enumerate().map(|(i, thr)| {
                     let tid_c = tid_owned.clone();
                     let mention_id = thr.id.clone();
-                    popup_row(("mention-thr", i), i == selected, &app.menu_style(), t, cx.listener(move |this, _, _, cx| {
+                    popup_row(("mention-thr", i), i == selected, t, cx.listener(move |this, _, _, cx| {
                         let inp = this.composer_input_for(tid_c.as_deref(), cx);
                         let rep = format!("@{mention_id} ");
                         inp.update(cx, |inp, cx| inp.replace(start..end, &rep, cx));

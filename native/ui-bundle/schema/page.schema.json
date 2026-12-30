@@ -85,13 +85,7 @@
       "oneOf": [
         {
           "enum": [
-            "ImportThemeButton",
-            "ConversationTimeline",
-            "Composer",
-            "ThreadList",
-            "ContextCard",
-            "UsageLimits",
-            "TokenUsage"
+            "ImportThemeButton"
           ],
           "type": "string"
         },
@@ -103,6 +97,11 @@
         {
           "const": "SchemePicker",
           "description": "Color dots of the built-in theme.",
+          "type": "string"
+        },
+        {
+          "const": "InterfaceUpdate",
+          "description": "Version of the interface, and the buttons to update it or go back.",
           "type": "string"
         }
       ],
@@ -653,51 +652,6 @@
           "additionalProperties": false,
           "properties": {
             "bind": {
-              "$ref": "#/$defs/NumberBinding"
-            },
-            "label": {
-              "type": "string"
-            },
-            "max": {
-              "format": "float",
-              "maximum": 10000.0,
-              "minimum": -10000.0,
-              "type": "number"
-            },
-            "min": {
-              "format": "float",
-              "maximum": 10000.0,
-              "minimum": -10000.0,
-              "type": "number"
-            },
-            "step": {
-              "default": null,
-              "format": "float",
-              "maximum": 1000.0,
-              "minimum": 0.001,
-              "type": [
-                "number",
-                "null"
-              ]
-            },
-            "type": {
-              "const": "Slider",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "label",
-            "bind",
-            "min",
-            "max"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "bind": {
               "$ref": "#/$defs/ChoiceBinding"
             },
             "label": {
@@ -726,43 +680,6 @@
             "label",
             "bind",
             "options"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "bind": {
-              "$ref": "#/$defs/TextBinding"
-            },
-            "id": {
-              "description": "Keeps the text and the cursor across updates.",
-              "format": "identifier",
-              "type": "string"
-            },
-            "label": {
-              "default": null,
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "placeholder": {
-              "default": null,
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "type": {
-              "const": "TextField",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "id",
-            "bind"
           ],
           "type": "object"
         },
@@ -1047,15 +964,6 @@
       "x-capability": "node",
       "x-noun": "元件"
     },
-    "NumberBinding": {
-      "enum": [
-        "layout.sidebarWidth",
-        "layout.drawerWidth"
-      ],
-      "type": "string",
-      "x-capability": "bind",
-      "x-noun": "資料欄位"
-    },
     "RadiusToken": {
       "enum": [
         "none",
@@ -1112,16 +1020,6 @@
       ],
       "type": "string",
       "x-noun": "間距"
-    },
-    "TextBinding": {
-      "enum": [
-        "threads.search",
-        "models.search",
-        "settings.search"
-      ],
-      "type": "string",
-      "x-capability": "bind",
-      "x-noun": "資料欄位"
     },
     "TextStyleToken": {
       "enum": [
@@ -1234,6 +1132,15 @@
   "properties": {
     "$schema": {
       "type": "string"
+    },
+    "icon": {
+      "default": null,
+      "description": "Lists the page in the navigation of the settings, with this icon.",
+      "format": "icon",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "root": {
       "$ref": "#/$defs/Node"

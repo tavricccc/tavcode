@@ -18,10 +18,7 @@ impl UiCheck {
 
 impl TavcodeApp {
     pub(super) fn bundle_theme(&self, id: &str, dark: bool) -> ThemeTokens {
-        let snapshot = self.dynamic_ui.snapshot();
-        let colors = &snapshot.tokens.colors;
-        let name = colors.schemes.iter().find(|scheme| &*scheme.id == id).map(|s| s.name.as_ref());
-        ThemeTokens::from_bundle_palette(id, dark, colors.palette(id, dark), name)
+        ThemeTokens::from_bundle(self.dynamic_ui.snapshot(), self.size_class, id, dark)
     }
 
     pub(super) fn check_ui_update(&mut self, manual: bool) {

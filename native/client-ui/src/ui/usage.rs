@@ -11,8 +11,8 @@ use crate::ui::modals::settings::{
 use crate::ui::{ActiveModal, TavcodeApp};
 use chrono::{DateTime, Utc};
 use gpui::{
-    AnyElement, BoxShadow, Context, FontWeight, MouseButton, SharedString, Window, div, point,
-    prelude::*, px, rgba, svg,
+    AnyElement, Context, FontWeight, MouseButton, SharedString, Window, div,
+    prelude::*, px, svg,
 };
 
 const USAGE_DRIVERS: [DriverKind; 3] = [DriverKind::Codex, DriverKind::Claude, DriverKind::Antigravity];
@@ -43,9 +43,8 @@ pub fn render_usage_dialog(
     window: &mut Window,
     cx: &mut Context<TavcodeApp>,
 ) -> AnyElement {
-    let vp = window.viewport_size();
-    let dialog_w = (f32::from(vp.width) * 0.95).min(1250.0).max(320.0);
-    let dialog_h = (f32::from(vp.height) * 0.92).min(938.0).max(320.0);
+    let (dialog_w, dialog_h, radius) = super::dialog_frame(t, window);
+    let button = app.touch_target().max(30.0);
     let now = Utc::now();
 
     // Collect devices in exact web order: localEnvironment, peers, usage snapshots
@@ -118,16 +117,10 @@ pub fn render_usage_dialog(
         .occlude()
         .w(px(dialog_w))
         .h(px(dialog_h))
-        .rounded(px(t.radius(24.0)))
+        .rounded(px(radius))
         .bg(t.canvas)
         .text_color(t.text)
-        .shadow(vec![BoxShadow {
-            color: rgba(0x14112166).into(),
-            offset: point(px(0.0), px(26.0)),
-            blur_radius: px(54.0),
-            spread_radius: px(-10.0),
-            inset: false,
-        }])
+        .shadow(t.shadow(t.dialog().shadow))
         .flex()
         .flex_col()
         .overflow_hidden()
@@ -200,8 +193,7 @@ pub fn render_usage_dialog(
                     div()
                         .id("usage-refresh-btn")
                         .ml_auto()
-                        .w(px(30.0))
-                        .h(px(30.0))
+                        .size(px(button))
                         .rounded(px(999.0))
                         .flex()
                         .items_center()
@@ -221,7 +213,7 @@ pub fn render_usage_dialog(
                         }))
                         .child(
                             svg()
-                                .path("icons/rotate-cw.svg")
+                                .path(crate::icons::svg_path("icons/rotate-cw.svg"))
                                 .size(px(16.0))
                                 .text_color(t.text),
                         ),
@@ -229,8 +221,7 @@ pub fn render_usage_dialog(
                 .child(
                     div()
                         .id("usage-close-btn")
-                        .w(px(30.0))
-                        .h(px(30.0))
+                        .size(px(button))
                         .rounded(px(999.0))
                         .flex()
                         .items_center()
@@ -242,7 +233,7 @@ pub fn render_usage_dialog(
                             this.active_modal = ActiveModal::None;
                             cx.notify();
                         }))
-                        .child(svg().path("icons/x.svg").size(px(16.0)).text_color(t.text)),
+                        .child(svg().path(crate::icons::svg_path("icons/x.svg")).size(px(16.0)).text_color(t.text)),
                 ),
         )
         // Scrollable section -> centered article (max-width: 958px)
@@ -252,7 +243,7 @@ pub fn render_usage_dialog(
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .p(px(24.0))
+                .p(px(if app.touch_target() > 0.0 { 12.0 } else { 24.0 }))
                 .child(
                     div()
                         .w_full()

@@ -243,24 +243,6 @@ model! {
         pub toast_radius: f32 [0.0, 48.0],
         pub toast_font_size: f32 [9.0, 24.0],
     }
-
-    /// The floating bar at the bottom of the phone layout.
-    pub struct BottomNavStyle {
-        pub background: ColorToken,
-        pub indicator: ColorToken,
-        pub shadow: ShadowToken,
-        pub height: f32 [40.0, 120.0],
-        pub margin_x: f32 [0.0, 48.0],
-        /// Above the home indicator.
-        pub margin_bottom: f32 [0.0, 48.0],
-        pub padding: f32 [0.0, 24.0],
-        /// Between the bar and the round button beside it.
-        pub gap: f32 [0.0, 48.0],
-        pub radius: f32 [0.0, 999.0],
-        pub icon_size: f32 [12.0, 48.0],
-        pub show_labels: bool,
-        pub label_font_size: f32 [8.0, 20.0],
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -273,6 +255,4 @@ pub struct Components {
     pub controls: Responsive<ControlStyle>,
     pub settings: Responsive<SettingsStyle>,
     pub workspace: Responsive<WorkspaceStyle>,
-    /// Only shown in the phone layout.
-    pub bottom_nav: BottomNavStyle,
 }

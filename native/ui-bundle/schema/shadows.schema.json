@@ -60,13 +60,6 @@
       "maxItems": 4,
       "type": "array"
     },
-    "bottomNav": {
-      "items": {
-        "$ref": "#/$defs/Shadow"
-      },
-      "maxItems": 4,
-      "type": "array"
-    },
     "dialog": {
       "items": {
         "$ref": "#/$defs/Shadow"

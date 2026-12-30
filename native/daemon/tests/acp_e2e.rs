@@ -13,6 +13,7 @@ fn isolated_options(dir: &TempDir) -> DaemonServerOptions {
         host: "127.0.0.1".to_string(),
         port: 0,
         web_dist_dir: None,
+        ui_dist_dir: None,
         extra_theme_dirs: vec![],
         enable_background_timers: false,
     }

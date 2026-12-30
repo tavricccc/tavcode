@@ -42,7 +42,7 @@ fn the_embedded_bundle_looks_like_the_desktop_app() {
     let (dark, blue) = (ui.tokens.colors.palette("default", true), ui.tokens.colors.palette("default/blue", true));
     assert_eq!((dark.canvas, dark.accent == blue.accent), (blue.canvas, false));
     assert_eq!(ui.components.composer.regular.radius, 31.0);
-    assert_eq!(ui.tokens.motion.sidebar.duration, 340);
+    assert_eq!(ui.tokens.motion.modal.duration, 160);
     assert_eq!(ui.tokens.shadows.popup[0].color, Color(0x1710232B));
     assert!(ui.icon("mic").unwrap().starts_with("icons/mic.svg?"));
     assert!(ui.asset(&ui.icon("mic").unwrap()).is_some());
@@ -166,7 +166,7 @@ fn pages_cannot_reach_anything_sensitive() {
     }
     let page = r#"{ "title": "x", "root": { "type": "Slot", "name": "ApprovalCard" } }"#;
     assert!(only("pages/x.json", page).message.starts_with("未知元件"));
-    let page = r#"{ "title": "x", "root": { "type": "TextField", "id": "a", "bind": "settings.voiceApiKey" } }"#;
+    let page = r#"{ "title": "x", "root": { "type": "Toggle", "label": "x", "bind": "settings.voiceApiKey" } }"#;
     assert!(only("pages/x.json", page).message.starts_with("未知資料欄位"));
 }
 

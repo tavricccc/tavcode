@@ -61,6 +61,16 @@
             "name": "SchemePicker"
           }
         ]
+      },
+      {
+        "type": "Section",
+        "title": "介面版本",
+        "children": [
+          {
+            "type": "Slot",
+            "name": "InterfaceUpdate"
+          }
+        ]
       }
     ]
   }

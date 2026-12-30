@@ -19,7 +19,7 @@ fn format_bytes_mb(bytes: u64) -> String {
     }
 }
 
-fn patch_local_setting(app: &TavcodeApp, patch: serde_json::Value) {
+pub fn patch_local_setting(app: &TavcodeApp, patch: serde_json::Value) {
     let api = app.api.clone();
     let tx = app.ui_tx.clone();
     app.rt.spawn(async move {
@@ -183,7 +183,7 @@ pub fn render_general_section(
                 true,
                 t,
             ),
-        ]))
+        ], t))
         // === 代理與上下文 ===
         .child(render_section_h3("代理與上下文", false, t))
         .child(render_setting_group(vec![
@@ -299,7 +299,7 @@ pub fn render_general_section(
                 true,
                 t,
             ),
-        ]))
+        ], t))
         // === 儲存與自動清理 ===
         .child(render_section_h3("儲存與自動清理", false, t))
         .child(render_setting_group(vec![
@@ -445,7 +445,7 @@ pub fn render_general_section(
                 true,
                 t,
             ),
-        ]))
+        ], t))
         // === 檔案 ===
         .child(render_section_h3("檔案", false, t))
         .child(render_setting_group(vec![render_setting_row(
@@ -471,7 +471,7 @@ pub fn render_general_section(
             true,
             true,
             t,
-        )]))
+        )], t))
         // === 通知 ===
         .when(supports(Feature::Notifications), |el| {
             el
@@ -517,7 +517,7 @@ pub fn render_general_section(
                         true,
                         t,
                     ),
-                ]))
+                ], t))
         })
         // === 應用程式更新 ===
         .when(supports(Feature::Update), |el| {
@@ -546,7 +546,7 @@ pub fn render_general_section(
                     true,
                     true,
                     t,
-                )]))
+                )], t))
         })
         // === 啟動與關閉 ===
         .when(auto_start || tray, |el| {
@@ -597,7 +597,7 @@ pub fn render_general_section(
                         true,
                         t,
                     )),
-                ].into_iter().flatten().collect()))
+                ].into_iter().flatten().collect(), t))
         })
         .into_any_element()
 }

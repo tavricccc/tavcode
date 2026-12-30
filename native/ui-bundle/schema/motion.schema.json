@@ -46,18 +46,6 @@
       "additionalProperties": false,
       "description": "Something that repeats for as long as it is visible. Milliseconds per round.",
       "properties": {
-        "caretBlink": {
-          "format": "uint32",
-          "maximum": 5000,
-          "minimum": 200,
-          "type": "integer"
-        },
-        "loader": {
-          "format": "uint32",
-          "maximum": 20000,
-          "minimum": 200,
-          "type": "integer"
-        },
         "petGreeting": {
           "format": "uint32",
           "maximum": 20000,
@@ -65,12 +53,6 @@
           "type": "integer"
         },
         "petRunning": {
-          "format": "uint32",
-          "maximum": 20000,
-          "minimum": 200,
-          "type": "integer"
-        },
-        "replyDot": {
           "format": "uint32",
           "maximum": 20000,
           "minimum": 200,
@@ -84,23 +66,6 @@
         }
       },
       "type": "object"
-    },
-    "Transition": {
-      "additionalProperties": false,
-      "description": "Something that slides from one place to another.",
-      "properties": {
-        "duration": {
-          "description": "Milliseconds.",
-          "format": "uint32",
-          "maximum": 3000,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "easing": {
-          "$ref": "#/$defs/Easing"
-        }
-      },
-      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -109,36 +74,17 @@
     "$schema": {
       "type": "string"
     },
-    "bottomNavIndicator": {
-      "$ref": "#/$defs/Transition"
-    },
     "contextCard": {
       "$ref": "#/$defs/Entrance"
     },
     "disclosure": {
       "$ref": "#/$defs/Entrance"
     },
-    "drawer": {
-      "$ref": "#/$defs/Transition"
-    },
     "loops": {
       "$ref": "#/$defs/Loops"
     },
     "modal": {
       "$ref": "#/$defs/Entrance"
-    },
-    "pagePush": {
-      "$ref": "#/$defs/Transition"
-    },
-    "replyDotMinScale": {
-      "description": "Smallest size of the breathing reply dot, as a share of its full size.",
-      "format": "float",
-      "maximum": 1.0,
-      "minimum": 0.1,
-      "type": "number"
-    },
-    "sidebar": {
-      "$ref": "#/$defs/Transition"
     },
     "streamNotice": {
       "$ref": "#/$defs/Entrance"

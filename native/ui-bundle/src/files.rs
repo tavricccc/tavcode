@@ -47,7 +47,6 @@ pub(crate) enum FileKind {
     Page,
     Icon,
     Image,
-    Font,
 }
 
 impl FileKind {
@@ -56,7 +55,6 @@ impl FileKind {
             Self::Known | Self::Page => 1 << 20,
             Self::Icon => 256 << 10,
             Self::Image => 4 << 20,
-            Self::Font => 16 << 20,
         }
     }
 }
@@ -77,12 +75,10 @@ pub(crate) const KNOWN_FILES: &[&str] = &[
     "components/controls.json",
     "components/settings.json",
     "components/workspace.json",
-    "components/bottom-nav.json",
     "layouts/composer.json",
     "layouts/header.json",
     "layouts/sidebar.json",
     "layouts/menus.json",
-    "layouts/bottom-nav.json",
     LOCALE_FILE,
 ];
 
@@ -111,8 +107,7 @@ pub(crate) fn classify(path: &str) -> Result<FileKind, Diagnostic> {
         ("pages", "json") if json::is_identifier(name.trim_end_matches(".json")) => Ok(FileKind::Page),
         ("icons", "svg") => Ok(FileKind::Icon),
         ("images", "svg" | "png" | "jpg" | "webp") => Ok(FileKind::Image),
-        ("fonts", "ttf" | "otf") => Ok(FileKind::Font),
-        ("pages" | "icons" | "images" | "fonts", _) => Err(refuse("這個資料夾不能放這種檔案")),
+        ("pages" | "icons" | "images", _) => Err(refuse("這個資料夾不能放這種檔案")),
         _ => Err(refuse("不認得的檔案").suggest(closest(path, KNOWN_FILES.iter().copied()))),
     }
 }
@@ -132,6 +127,12 @@ pub struct BundleFiles {
 }
 
 impl BundleFiles {
+    /// Identifies the files whatever `bundle.json` says.
+    pub fn content_hash(&self) -> String {
+        let list: String = self.files.iter().map(|(path, bytes)| format!("{path} {}\n", sha256(bytes))).collect();
+        sha256(list.as_bytes())
+    }
+
     /// The fallback compiled into the program.
     pub fn embedded() -> Self {
         let mut files: BTreeMap<String, Arc<[u8]>> =
@@ -197,7 +198,6 @@ impl BundleFiles {
                 Err(problem) => out.push(problem),
                 Ok(kind) if bytes.len() as u64 > kind.max_size() => out.push(too_large(path, kind.max_size())),
                 Ok(FileKind::Icon | FileKind::Image) => out.extend(check_picture(path, bytes)),
-                Ok(FileKind::Font) if !is_font(bytes) => out.push(Diagnostic::new(path, None, "不是有效的字型")),
                 Ok(_) => {}
             }
         }
@@ -254,10 +254,6 @@ fn list(dir: &Path, prefix: &str, out: &mut Vec<String>) -> Result<(), UiError> 
         }
     }
     Ok(())
-}
-
-fn is_font(bytes: &[u8]) -> bool {
-    [&b"\0\x01\0\0"[..], b"OTTO", b"true"].iter().any(|magic| bytes.starts_with(magic))
 }
 
 fn check_picture(path: &str, bytes: &[u8]) -> Option<Diagnostic> {

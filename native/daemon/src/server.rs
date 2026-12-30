@@ -67,6 +67,8 @@ pub struct DaemonServerOptions {
     pub host: String,
     pub port: u16,
     pub web_dist_dir: Option<PathBuf>,
+    /// The signed interface for the phone and desktop apps, as written by `tavcode-ui pack`.
+    pub ui_dist_dir: Option<PathBuf>,
     pub extra_theme_dirs: Vec<PathBuf>,
     pub enable_background_timers: bool,
 }
@@ -86,12 +88,17 @@ impl Default for DaemonServerOptions {
             .ok()
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from);
+        // The installer puts it beside this program.
+        let ui_dist_dir = std::env::var_os("TAVCODE_UI_DIST_DIR").filter(|s| !s.is_empty()).map(PathBuf::from).or_else(|| {
+            Some(std::env::current_exe().ok()?.parent()?.join("ui-dist"))
+        });
         Self {
             app_data_dir: None,
             host_home: default_host_home(),
             host,
             port,
             web_dist_dir,
+            ui_dist_dir,
             extra_theme_dirs: vec![],
             enable_background_timers: true,
         }
@@ -126,6 +133,7 @@ pub struct AppState {
     pub sessions: Arc<SessionManager>,
     pub mcp: Arc<McpServer>,
     pub web_dist_dir: Option<PathBuf>,
+    pub ui_dist_dir: Option<PathBuf>,
     pub stopping: AtomicBool,
     pending_writes: Mutex<usize>,
     pub shutdown_notify: Notify,
@@ -373,6 +381,7 @@ pub async fn start_daemon(options: DaemonServerOptions) -> Result<RunningDaemon,
         sessions: sessions.clone(),
         mcp,
         web_dist_dir: options.web_dist_dir.clone(),
+        ui_dist_dir: options.ui_dist_dir.clone(),
         stopping: AtomicBool::new(false),
         pending_writes: Mutex::new(0),
         shutdown_notify: Notify::new(),

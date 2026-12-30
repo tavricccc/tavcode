@@ -30,6 +30,17 @@ impl TavcodeAssets {
     }
 }
 
+/// The path to draw `icons/<name>.svg` with. It changes with the content, so the drawing GPUI
+/// cached before an update is never shown again.
+pub fn svg_path(path: &str) -> SharedString {
+    let guard = DYNAMIC_UI.get().and_then(|cell| cell.read().ok());
+    let name = path.strip_prefix("icons/").and_then(|name| name.strip_suffix(".svg"));
+    match guard.as_ref().and_then(|ui| ui.as_ref()).zip(name).and_then(|(ui, name)| ui.snapshot().icon(name)) {
+        Some(keyed) => SharedString::from(keyed),
+        None => SharedString::from(path.to_owned()),
+    }
+}
+
 impl AssetSource for TavcodeAssets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
         if let Some(cell) = DYNAMIC_UI.get() {

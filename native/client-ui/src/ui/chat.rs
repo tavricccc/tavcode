@@ -10,7 +10,7 @@ use crate::ui::messages::render_thread_timeline;
 use crate::ui::panes::PaneId;
 use crate::ui::parts::{TooltipExt, alpha, icon, icon_button, popup, popup_row};
 use crate::ui::{TavcodeApp, context_card};
-use gpui::{AnimationExt, Context, FontWeight, SharedString, Window, deferred, div, prelude::*, px};
+use gpui::{Context, FontWeight, SharedString, Window, deferred, div, prelude::*, px};
 
 /// Per-pane geometry and focus metadata passed from `panes::render_workspace`.
 #[derive(Debug, Clone)]
@@ -153,23 +153,11 @@ pub fn render_chat_pane(
                             })
                             // Floating top-right ContextCard
                             .when(card_visible, |el| {
-                                el.child(
-                                    div()
-                                        .absolute()
-                                        .top(px(11.0))
-                                        .right(px(15.0))
-                                        .child(context_card::render_context_card(
-                                            app, &thr, !room, window, cx,
-                                        ))
-                                        .with_animation(
-                                            SharedString::from(format!("ctx-card-enter-{}", thr.id)),
-                                            gpui::Animation::new(std::time::Duration::from_millis(180)),
-                                            |el, delta| {
-                                                let p = crate::ui::parts::ease_out_cubic(delta);
-                                                el.opacity(0.2 + 0.8 * p).mt(px(-6.0 * (1.0 - p)))
-                                            },
-                                        ),
-                                )
+                                let card = div().absolute().top(px(11.0)).right(px(15.0)).child(
+                                    context_card::render_context_card(app, &thr, !room, window, cx),
+                                );
+                                let id = SharedString::from(format!("ctx-card-enter-{}", thr.id));
+                                el.child(crate::ui::parts::enter(card, id, &t.motion().context_card))
                             })
                     } else {
                         container.child(render_new_chat_view(app, pane.width, &t, cx))
@@ -209,13 +197,7 @@ fn render_find_bar(
         .flex()
         .items_center()
         .gap(px(6.0))
-        .shadow(vec![gpui::BoxShadow {
-            color: alpha(gpui::rgb(0x171023), 0.14),
-            offset: gpui::point(px(0.0), px(4.0)),
-            blur_radius: px(14.0),
-            spread_radius: px(0.0),
-            inset: false,
-        }])
+        .shadow(t.shadow(tavcode_ui_bundle::ShadowToken::FindBar))
         .child(icon("search", 14.0, t.text_muted))
         .child(div().flex_1().min_w_0().text_size(px(13.0)).child(app.find_input.clone()))
         .when(!label.is_empty(), |el| {
@@ -273,11 +255,11 @@ fn render_folder_browser(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<Tav
     let error = browse.and_then(|b| b.error.clone());
     let folder_row = |id: gpui::ElementId, dir: String, cx: &mut Context<TavcodeApp>| {
         let env_id = env_id.clone();
-        popup_row(id, false, &app.menu_style(), t, cx.listener(move |this, _, _, cx| {
+        popup_row(id, false, t, cx.listener(move |this, _, _, cx| {
             this.browse_folder(env_id.clone(), dir.clone(), cx);
         }))
     };
-    let mut list = popup("folder-browser", &app.menu_style(), t)
+    let mut list = popup("folder-browser", t)
         .absolute()
         .top(px(44.0))
         .left_0()
@@ -331,7 +313,7 @@ fn render_folder_browser(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<Tav
     if let Some(listing) = listing {
         let (choose_env, choose_dir) = (env_id.clone(), listing.dir.clone());
         list = list.child(
-            popup_row("folder-choose", true, &app.menu_style(), t, cx.listener(move |this, _, _, cx| {
+            popup_row("folder-choose", true, t, cx.listener(move |this, _, _, cx| {
                 this.project_menu_open = false;
                 this.set_draft_target(choose_env.clone(), choose_dir.clone(), cx);
             }))
@@ -376,7 +358,7 @@ fn render_device_menu(
         let reachable = online.contains(id);
         let note = if !reachable { "（離線）" } else if here { "（本機）" } else { "" };
         let (id, selected) = (id.clone(), id == current);
-        popup_row(("draft-device", i), selected, &app.menu_style(), t, cx.listener(move |this, _, _, cx| {
+        popup_row(("draft-device", i), selected, t, cx.listener(move |this, _, _, cx| {
             if reachable {
                 this.device_menu_open = false;
                 this.switch_draft_device(&id, cx);
@@ -387,7 +369,7 @@ fn render_device_menu(
         .child(div().min_w_0().truncate().child(SharedString::from(format!("{name}{note}"))))
     });
     deferred(
-        popup("device-menu", &app.menu_style(), t)
+        popup("device-menu", t)
             .absolute()
             .top(px(36.0))
             .left_0()
@@ -586,7 +568,7 @@ fn render_new_chat_view(
                             let t2 = t.clone();
                             el.child(
                                 deferred(
-                                    popup("project-menu", &app.menu_style(), &t2)
+                                    popup("project-menu", &t2)
                                         .absolute()
                                         .top(px(44.0))
                                         .left_0()
@@ -612,7 +594,6 @@ fn render_new_chat_view(
                                             popup_row(
                                                 ("proj-choice", i),
                                                 selected,
-                                                &app.menu_style(),
                                                 &t2,
                                                 cx.listener(move |this, _, _, cx| {
                                                     this.project_menu_open = false;
@@ -638,7 +619,6 @@ fn render_new_chat_view(
                                             popup_row(
                                                 "proj-browse",
                                                 false,
-                                                &app.menu_style(),
                                                 &t2,
                                                 cx.listener(|this, _, _, cx| {
                                                     this.pick_new_thread_folder(cx);

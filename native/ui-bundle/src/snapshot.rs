@@ -70,9 +70,9 @@ impl UiSnapshot {
         self.find(path.split('?').next().unwrap_or(path)).map(|a| a.bytes.clone())
     }
 
-    /// Fonts to register before the snapshot is shown.
-    pub fn fonts(&self) -> impl Iterator<Item = &Arc<[u8]>> {
-        self.assets.iter().filter(|(path, _)| path.starts_with("fonts/")).map(|(_, a)| &a.bytes)
+    /// A page of this bundle, or the embedded one when the bundle leaves it out.
+    pub fn page(&self, id: &str) -> Option<&Page> {
+        self.pages.get(id).or_else(|| BUILTIN.pages.get(id))
     }
 
     fn find(&self, path: &str) -> Option<&Asset> {
@@ -114,12 +114,10 @@ pub(crate) fn compile(files: &BundleFiles) -> Result<(UiSnapshot, BTreeSet<Strin
     let controls = c.responsive("components/controls.json");
     let settings = c.responsive("components/settings.json");
     let workspace = c.responsive("components/workspace.json");
-    let bottom_nav = c.partial("components/bottom-nav.json");
     let composer_layout = c.whole("layouts/composer.json", Responsive::<crate::layouts::ComposerLayout>::issues);
     let header_layout = c.whole("layouts/header.json", Responsive::<crate::layouts::HeaderLayout>::issues);
     let sidebar_layout = c.whole("layouts/sidebar.json", Responsive::<crate::layouts::SidebarLayout>::issues);
     let menus = c.whole("layouts/menus.json", crate::layouts::MenusLayout::issues);
-    let nav_layout = c.whole("layouts/bottom-nav.json", crate::layouts::BottomNavLayout::issues);
     let text = c.partial(LOCALE_FILE);
     let pages = c.pages();
 
@@ -160,14 +158,12 @@ pub(crate) fn compile(files: &BundleFiles) -> Result<(UiSnapshot, BTreeSet<Strin
                 controls: controls?,
                 settings: settings?,
                 workspace: workspace?,
-                bottom_nav: bottom_nav?,
             },
             layouts: Layouts {
                 composer: composer_layout?,
                 header: header_layout?,
                 sidebar: sidebar_layout?,
                 menus: menus?,
-                bottom_nav: nav_layout?,
             },
             pages,
             text: text?,
@@ -288,7 +284,7 @@ impl Compiler<'_> {
     }
 
     fn assets(&self) -> HashMap<String, Asset> {
-        let is_asset = |p: &str| matches!(classify(p), Ok(FileKind::Icon | FileKind::Image | FileKind::Font));
+        let is_asset = |p: &str| matches!(classify(p), Ok(FileKind::Icon | FileKind::Image));
         let assets = self.files.files.iter().filter(|(path, _)| is_asset(path));
         assets
             .map(|(path, bytes)| {
@@ -324,12 +320,10 @@ pub fn schemas() -> BTreeMap<String, Value> {
         ("controls.style", partial::<Responsive<c::ControlStyle>>()),
         ("settings.style", partial::<Responsive<c::SettingsStyle>>()),
         ("workspace.style", partial::<Responsive<c::WorkspaceStyle>>()),
-        ("bottom-nav.style", partial::<c::BottomNavStyle>()),
         ("composer.layout", json::schema_of::<Responsive<l::ComposerLayout>>()),
         ("header.layout", json::schema_of::<Responsive<l::HeaderLayout>>()),
         ("sidebar.layout", json::schema_of::<Responsive<l::SidebarLayout>>()),
         ("menus.layout", json::schema_of::<l::MenusLayout>()),
-        ("bottom-nav.layout", json::schema_of::<l::BottomNavLayout>()),
         ("locales", partial::<Strings>()),
         ("page", json::schema_of::<Page>()),
     ]);

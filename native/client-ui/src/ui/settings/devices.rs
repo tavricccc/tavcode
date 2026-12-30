@@ -89,7 +89,7 @@ pub fn render_devices_section(
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(
                                     svg()
-                                        .path("icons/server.svg")
+                                        .path(crate::icons::svg_path("icons/server.svg"))
                                         .size(px(16.0))
                                         .text_color(t.text_muted),
                                 )
@@ -272,11 +272,11 @@ pub fn render_devices_section(
                         .child("輸入配對碼連結其他電腦")
                         .child(
                             svg()
-                                .path(if link_open {
+                                .path(crate::icons::svg_path(if link_open {
                                     "icons/chevron-down.svg"
                                 } else {
                                     "icons/chevron-right.svg"
-                                })
+                                }))
                                 .size(px(16.0))
                                 .text_color(t.text_muted),
                         ),
@@ -448,7 +448,7 @@ pub fn render_devices_section(
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(
                                     svg()
-                                        .path("icons/globe.svg")
+                                        .path(crate::icons::svg_path("icons/globe.svg"))
                                         .size(px(16.0))
                                         .text_color(t.text_muted),
                                 )
@@ -471,11 +471,11 @@ pub fn render_devices_section(
                         .child(
                             div().ml_auto().child(
                                 svg()
-                                    .path(if tunnel_open {
+                                    .path(crate::icons::svg_path(if tunnel_open {
                                         "icons/chevron-down.svg"
                                     } else {
                                         "icons/chevron-right.svg"
-                                    })
+                                    }))
                                     .size(px(16.0))
                                     .text_color(t.text_muted),
                             ),
@@ -600,11 +600,11 @@ pub fn render_devices_section(
                         .child("自訂 PWA 網址")
                         .child(
                             svg()
-                                .path(if pwa_open {
+                                .path(crate::icons::svg_path(if pwa_open {
                                     "icons/chevron-down.svg"
                                 } else {
                                     "icons/chevron-right.svg"
-                                })
+                                }))
                                 .size(px(16.0))
                                 .text_color(t.text_muted),
                         ),

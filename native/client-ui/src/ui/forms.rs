@@ -393,7 +393,7 @@ fn render_field(
                     }))
                     .child(
                         svg()
-                            .path("icons/message-square-plus.svg")
+                            .path(crate::icons::svg_path("icons/message-square-plus.svg"))
                             .size(px(15.0))
                             .text_color(t.text_muted),
                     )
@@ -493,7 +493,7 @@ fn render_choice(
         .when(checked, |s| {
             s.child(
                 svg()
-                    .path("icons/check.svg")
+                    .path(crate::icons::svg_path("icons/check.svg"))
                     .size(px(16.0))
                     .flex_none()
                     .text_color(t.accent_surface_foreground),

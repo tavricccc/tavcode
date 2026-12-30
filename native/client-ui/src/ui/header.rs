@@ -5,7 +5,6 @@ use crate::protocol::Thread;
 use crate::theme::ThemeTokens;
 use crate::ui::TavcodeApp;
 use crate::ui::chat::PaneInfo;
-use crate::ui::panes::{MAX_PANES, capacity};
 use crate::ui::parts::{TooltipExt, alpha, caption_space, icon, icon_button, project_mark, title_bar};
 use crate::platform::{Feature, supports};
 use crate::ws::WsConnectionState;
@@ -256,7 +255,7 @@ pub(super) fn render_chat_header(
                     .into_any_element()
             }
             HeaderItem::SplitButton => {
-                let fits = app.layout.panes.len() < capacity(app.workspace_width(window)).min(MAX_PANES);
+                let fits = app.layout.panes.len() < app.pane_capacity(window);
                 if pane.id.is_none() || app.layout.panes.contains(&None) || (tight && !fits) {
                     return None;
                 }

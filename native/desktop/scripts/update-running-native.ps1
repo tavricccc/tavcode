@@ -84,13 +84,16 @@ function Copy-BundleToInstall([string]$SourceDir, [string]$TargetDir) {
       Copy-Item -LiteralPath $src -Destination (Join-Path $TargetDir $file) -Force
     }
   }
-  $srcWeb = Join-Path $SourceDir 'web-dist'
-  $dstWeb = Join-Path $TargetDir 'web-dist'
-  if (Test-Path -LiteralPath $srcWeb -PathType Container) {
-    if (Test-Path -LiteralPath $dstWeb) {
-      Remove-Item -LiteralPath $dstWeb -Recurse -Force
+  foreach ($folder in 'web-dist', 'ui-dist') {
+    $src = Join-Path $SourceDir $folder
+    $dst = Join-Path $TargetDir $folder
+    # Going back to a version without this folder has to remove it too.
+    if (Test-Path -LiteralPath $dst) {
+      Remove-Item -LiteralPath $dst -Recurse -Force
     }
-    Copy-Item -LiteralPath $srcWeb -Destination $dstWeb -Recurse -Force
+    if (Test-Path -LiteralPath $src -PathType Container) {
+      Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force
+    }
   }
 }
 
@@ -98,7 +101,7 @@ $backup = $null
 $keepBackup = $false
 try {
   Write-UpdateLog "Starting native update from $BundleDir -> $InstallDir"
-  foreach ($req in '.tavcode-bundle', 'tavcode.exe', 'tavcode-daemon.exe', 'web-dist\index.html', 'icon.ico') {
+  foreach ($req in '.tavcode-bundle', 'tavcode.exe', 'tavcode-daemon.exe', 'web-dist\index.html', 'ui-dist\manifest.json', 'icon.ico') {
     if (-not (Test-Path -LiteralPath (Join-Path $BundleDir $req) -PathType Leaf)) {
       throw "Bundle missing required file: $req"
     }
@@ -114,8 +117,8 @@ try {
   }
   if ($BundleDir.TrimEnd('\') -eq $InstallDir.TrimEnd('\')) { throw 'Bundle and installation must be separate' }
   foreach ($dir in $BundleDir, $InstallDir) {
-    foreach ($path in $dir, (Join-Path $dir 'web-dist')) {
-      if ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+    foreach ($path in $dir, (Join-Path $dir 'web-dist'), (Join-Path $dir 'ui-dist')) {
+      if ((Test-Path -LiteralPath $path) -and (Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
         throw "Refusing to replace linked directory: $path"
       }
     }
