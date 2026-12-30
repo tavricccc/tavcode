@@ -1,5 +1,5 @@
 use crate::acp::options::{
-    build_mcp_http_server, extract_context_usage, is_rate_limit_error, parse_session_options, quota_reset_delay, trailing_quota_notice,
+    build_custom_mcp_server, build_mcp_http_server, extract_context_usage, is_rate_limit_error, parse_session_options, quota_reset_delay, trailing_quota_notice,
     runtime_mode_candidates, ParsedSessionOptions,
 };
 use crate::acp::{AcpClient, AcpEvent};
@@ -1014,7 +1014,13 @@ impl SessionManager {
                 .register_session_root(&thread.id, &thread.title, pid);
         }
 
-        let init_res = client.initialize().await?;
+        let init_res = match client.initialize().await {
+            Ok(res) => res,
+            Err(e) => {
+                client.dispose().await;
+                return Err(e);
+            }
+        };
         let supports_load = init_res
             .get("agentCapabilities")
             .and_then(|c| c.get("loadSession"))
@@ -1046,23 +1052,26 @@ impl SessionManager {
             if custom.enabled == Some(false) {
                 continue;
             }
-            if let Ok(v) = serde_json::to_value(custom) {
-                mcp_servers.push(v);
-            }
+            mcp_servers.push(build_custom_mcp_server(&custom));
         }
 
-        let (session_id, raw_session) = if let (Some(ref prev_sid), true) =
-            (&thread.acp_session_id, supports_load)
-        {
-            match client
+        let loaded = match (&thread.acp_session_id, supports_load) {
+            (Some(prev_sid), true) => client
                 .session_load(prev_sid, work_dir, mcp_servers.clone())
                 .await
-            {
-                Ok(raw) => (prev_sid.clone(), raw),
-                Err(_) => client.session_new(work_dir, mcp_servers).await?,
-            }
-        } else {
-            client.session_new(work_dir, mcp_servers).await?
+                .ok()
+                .map(|raw| (prev_sid.clone(), raw)),
+            _ => None,
+        };
+        let (session_id, raw_session) = match loaded {
+            Some(session) => session,
+            None => match client.session_new(work_dir, mcp_servers).await {
+                Ok(session) => session,
+                Err(e) => {
+                    client.dispose().await;
+                    return Err(e);
+                }
+            },
         };
 
         // session/load replays the transcript before its response. It is already in

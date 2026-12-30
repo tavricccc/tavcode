@@ -306,3 +306,36 @@ pub fn build_mcp_http_server(url: &str, token: &str) -> Value {
         ]
     })
 }
+
+/// Stored servers omit empty fields, but the protocol requires `args`/`env` for stdio
+/// and `headers` for http/sse. Claude rejects the whole session when one is missing.
+pub fn build_custom_mcp_server(server: &crate::types::CustomMcpServerConfig) -> Value {
+    if server.server_type == "stdio" {
+        json!({
+            "name": server.name,
+            "command": server.command.as_deref().unwrap_or_default(),
+            "args": server.args.as_deref().unwrap_or_default(),
+            "env": server.env.as_deref().unwrap_or_default(),
+        })
+    } else {
+        json!({
+            "type": server.server_type,
+            "name": server.name,
+            "url": server.url.as_deref().unwrap_or_default(),
+            "headers": server.headers.as_deref().unwrap_or_default(),
+        })
+    }
+}
+
+#[test]
+fn custom_mcp_servers_always_carry_the_required_lists() {
+    let build = |v: Value| build_custom_mcp_server(&serde_json::from_value(v).unwrap());
+    assert_eq!(
+        build(json!({ "name": "sim", "type": "stdio", "command": "wsl", "args": ["mcp"], "enabled": true })),
+        json!({ "name": "sim", "command": "wsl", "args": ["mcp"], "env": [] })
+    );
+    assert_eq!(
+        build(json!({ "name": "web", "type": "http", "url": "http://localhost/mcp" })),
+        json!({ "name": "web", "type": "http", "url": "http://localhost/mcp", "headers": [] })
+    );
+}
