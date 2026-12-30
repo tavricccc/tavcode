@@ -113,10 +113,27 @@ function lastInk(root: Element): Node | null {
   return null;
 }
 
-/** Puts the dot where the next character will appear. */
-export function placeDot(root: Element, dot: HTMLElement): void {
-  const last = lastInk(root);
-  if (!last) root.append(dot);
-  else if (last.nodeName === "CODE" && !last.hasChildNodes()) last.appendChild(dot);
-  else (last as ChildNode).after(dot);
+const graphemes = typeof Intl.Segmenter === "function" ? new Intl.Segmenter() : undefined;
+
+/** Overlay the latest glyph without adding an inline box at the wrap boundary. */
+export function placeDot(root: HTMLElement, dot: HTMLElement): void {
+  let last = lastInk(root);
+  while (last instanceof Element && last.lastChild) last = last.lastChild;
+  if (last instanceof Text && last.data.trimEnd()) {
+    const end = last.data.trimEnd().length;
+    const start = graphemes?.segment(last.data).containing(end - 1)?.index ?? end - 1;
+    const range = document.createRange();
+    range.setStart(last, start);
+    range.setEnd(last, end);
+    const glyph = range.getBoundingClientRect();
+    const box = root.getBoundingClientRect();
+    const x = glyph.left + glyph.width / 2 - box.left - root.clientLeft;
+    const y = glyph.top + glyph.height / 2 - box.top - root.clientTop + root.scrollTop;
+    dot.style.left = `clamp(0px, calc(${x}px - .36em), 100% - .72em)`;
+    dot.style.top = `calc(${y}px - .36em)`;
+  } else {
+    dot.style.left = "0";
+    dot.style.top = "auto";
+  }
+  root.append(dot);
 }

@@ -390,15 +390,18 @@ impl TypingDot {
     /// Long enough to bridge the gaps between the chunks agents send.
     const HOLD: Duration = Duration::from_millis(1200);
     const FADE: Duration = Duration::from_millis(280);
-    /// Space between the last word and the dot.
-    const GAP: f32 = 4.5;
+    fn last_glyph(text: &str) -> Option<Range<usize>> {
+        let visible = text.trim_end();
+        let (start, _) = visible.grapheme_indices(true).next_back()?;
+        Some(start..visible.len())
+    }
 
     fn opacity(still_for: Duration) -> f32 {
         let gone = still_for.saturating_sub(Self::HOLD).as_secs_f32() / Self::FADE.as_secs_f32();
         (1.0 - gone).max(0.0)
     }
 
-    /// Paints the dot in a line starting at `at`, and keeps it moving while it shows.
+    /// Center the pulse on the latest glyph, keeping its full diameter inside the line.
     fn paint(self, at: Point<Pixels>, line_height: Pixels, window: &mut Window) {
         let still_for = self.changed_at.elapsed();
         let opacity = Self::opacity(still_for);
@@ -409,7 +412,7 @@ impl TypingDot {
         let pulse = REPLY_DOT_PULSE.as_secs_f32();
         let phase = START.get_or_init(Instant::now).elapsed().as_secs_f32() % pulse / pulse;
         let size = px(reply_dot_size(phase));
-        let center = point(at.x + px(Self::GAP + REPLY_DOT / 2.0), at.y + line_height * 0.5);
+        let center = point(at.x, at.y + line_height * 0.5);
         let origin = point(center.x - size * 0.5, center.y - size * 0.5);
         window.paint_quad(
             fill(Bounds::new(origin, gpui::size(size, size)), self.color.opacity(opacity))
@@ -1336,9 +1339,15 @@ impl Element for RichParagraph {
 
         // 3. Paint shaped glyphs & decorations
         let _ = layout.paint_foreground(window, cx);
-        if let Some(dot) = self.dot {
-            let end = layout.position_for_index(self.raw_text.len()).unwrap_or(bounds.origin);
-            dot.paint(end, layout.line_height(), window);
+        if let Some(dot) = self.dot
+            && let Some(glyph) = TypingDot::last_glyph(&self.raw_text)
+            && let Some(start) = layout.position_for_index(glyph.start)
+            && let Some(end) = layout.position_for_index(glyph.end)
+        {
+            let radius = px(REPLY_DOT * 0.5);
+            let x = if start.y == end.y { (start.x + end.x) * 0.5 } else { end.x - radius };
+            let x = x.max(bounds.left() + radius).min(bounds.right() - radius);
+            dot.paint(point(x, end.y), layout.line_height(), window);
         }
 
         // 4. Register mouse handlers for selection & clickable chips/links
@@ -3523,7 +3532,7 @@ fn render_assistant_message(
                 }))
                 .when_some(dot.filter(|_| !blocks.last().is_some_and(ends_in_text)), |el, dot| {
                     let paint = move |bounds: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
-                        let left = bounds.left() - px(TypingDot::GAP);
+                        let left = bounds.left() + px(REPLY_DOT * 0.5);
                         dot.paint(point(left, bounds.top()), bounds.size.height, window);
                     };
                     el.child(canvas(|_, _, _| (), paint).w_full().h(px(22.8)))
@@ -4870,6 +4879,10 @@ fn scrubbing_maps_tick_centres_and_clamps_both_ends() {
 
 #[test]
 fn typing_dot_follows_text_and_leaves_when_it_stops() {
+    for (text, last) in [("最後", "後"), ("abc ", "c"), ("a👩‍💻", "👩‍💻"), ("e\u{301}", "e\u{301}")] {
+        assert_eq!(&text[TypingDot::last_glyph(text).unwrap()], last);
+    }
+    assert_eq!(TypingDot::last_glyph("  "), None);
     let ends = |text: &str| parse_markdown(text).last().is_some_and(ends_in_text);
     assert!(ends("說明") && ends("## 標題") && ends("- 一\n- 二") && ends("> 引用"));
     assert!(!ends("```sh\nls\n```") && !ends("| a |\n|---|\n| b |") && !ends(""));

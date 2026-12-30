@@ -190,7 +190,8 @@
 .stream .chat-markdown > :first-child {
   margin-top: 0;
 }
-.stream .chat-markdown > :last-child {
+.stream .chat-markdown > :last-child,
+.stream .chat-markdown > :has(+ .stream-dot) {
   margin-bottom: 0;
 }
 .stream .chat-markdown :not(pre) > code {
@@ -2175,6 +2176,12 @@ summary::-webkit-details-marker { display: none; }
   vertical-align: -0.02em;
   user-select: none;
   animation: stream-dot 1.4s ease-in-out infinite;
+}
+.chat-markdown[data-live] { position: relative; }
+.chat-markdown[data-live] > .stream-dot {
+  position: absolute;
+  margin: 0;
+  pointer-events: none;
 }
 .stream-waiting {
   padding: 8px 0;
