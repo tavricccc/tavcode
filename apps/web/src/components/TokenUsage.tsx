@@ -76,7 +76,7 @@ function Bars({ bars, metric, picked, onPick }: {
       })}
       {shown && hovered !== null && (
         <div className="token-tip" role="status"
-          style={{ left: `clamp(112px, ${((hovered + 0.5) / bars.length) * 100}%, calc(100% - 112px))` }}>
+          style={{ left: `clamp(var(--tip-half), ${((hovered + 0.5) / bars.length) * 100}%, calc(100% - var(--tip-half)))` }}>
           <div><span>{shown.title}</span><b>{formatTokens(tokenTotal(shown.sums))}　{costLabel(shown.sums)}</b></div>
           {shown.ranks.slice(0, tipRows).map((rank) => (
             <div key={rank.key}>
