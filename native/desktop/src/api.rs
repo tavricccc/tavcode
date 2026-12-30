@@ -387,6 +387,7 @@ impl ApiClient {
         let mut req = self
             .http
             .post(&url)
+            .timeout(FILE_TIMEOUT)
             .header("Accept", "application/json")
             .header("Content-Type", "application/octet-stream")
             .header("Content-Length", bytes.len())
@@ -696,7 +697,7 @@ impl ApiClient {
             }
         }
         let url = self.resolve_url(&endpoint, base)?;
-        let mut req = self.http.get(&url);
+        let mut req = self.http.get(&url).timeout(FILE_TIMEOUT);
         if let Some(tok) = self.token_for_url(&url) {
             req = req.bearer_auth(tok);
         }
@@ -948,6 +949,9 @@ pub fn build_ws_url(base_url: &str, auth_token: Option<&str>) -> Result<String> 
     Ok(parsed.to_string())
 }
 
+/// A large file over a slow connection takes far longer than any other request.
+const FILE_TIMEOUT: Duration = Duration::from_secs(600);
+
 /// Hands out a file in pieces and tells how much is gone. The answer still has to arrive after the
 /// last piece, so this stops at 99.
 fn in_steps(
@@ -973,4 +977,50 @@ pub(crate) fn encode_segment(s: &str) -> String {
 
 fn encode_query(s: &str) -> String {
     url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn an_upload_arrives_whole_and_tells_its_progress() {
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let sent: Vec<u8> = (0..700_000u32).map(|i| (i % 251) as u8).collect();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let size = sent.len();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let (mut got, mut chunk) = (Vec::new(), vec![0; 64 * 1024]);
+        let head = loop {
+            let n = socket.read(&mut chunk).await.unwrap();
+            assert!(n > 0, "closed early");
+            got.extend_from_slice(&chunk[..n]);
+            if let Some(end) = got.windows(4).position(|w| w == b"\r\n\r\n") {
+                if got.len() >= end + 4 + size {
+                    break end + 4;
+                }
+            }
+        };
+        let body = r#"{"files":[{"name":"a.bin","mimeType":"application/octet-stream","path":"C:/tmp/a.bin"}]}"#;
+        let answer = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        socket.write_all(answer.as_bytes()).await.unwrap();
+        (String::from_utf8_lossy(&got[..head]).to_lowercase(), got[head..].to_vec())
+    });
+
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let tell = told.clone();
+    let answer = ApiClient::new(format!("http://{address}"), None)
+        .upload_temp_file("a.bin", "application/octet-stream", sent.clone(), None, move |p| tell.lock().unwrap().push(p))
+        .await
+        .unwrap();
+    let (head, got) = server.await.unwrap();
+    assert_eq!(answer.files[0].path, "C:/tmp/a.bin");
+    assert!(head.contains(&format!("content-length: {size}")) && !head.contains("chunked"), "{head}");
+    assert!(got == sent);
+    let told = told.lock().unwrap();
+    assert!(told.len() > 3 && told.is_sorted() && *told.last().unwrap() <= 99, "{told:?}");
 }
