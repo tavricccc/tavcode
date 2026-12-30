@@ -1,0 +1,23 @@
+{
+  "$schema": "../../schema/model-picker.style.schema.json",
+  "regular": {
+    "background": "muted",
+    "width": 590,
+    "height": 368,
+    "radius": 19,
+    "railWidth": 136,
+    "railRowHeight": 36,
+    "rowHeight": 33,
+    "rowRadius": 12,
+    "searchHeight": 42,
+    "fontSize": 12.5
+  },
+  "compact": {
+    "width": 360,
+    "height": 480,
+    "railWidth": 104,
+    "railRowHeight": 42,
+    "rowHeight": 42,
+    "fontSize": 14
+  }
+}

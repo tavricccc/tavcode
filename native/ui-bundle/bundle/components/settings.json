@@ -1,0 +1,33 @@
+{
+  "$schema": "../../schema/settings.style.schema.json",
+  "regular": {
+    "width": 1250,
+    "height": 938,
+    "maxWidthShare": 0.95,
+    "maxHeightShare": 0.92,
+    "radius": 24,
+    "shadow": "dialog",
+    "navWidth": 235,
+    "sectionGap": 24,
+    "sectionTitleFontSize": 14,
+    "sectionTitleGap": 12,
+    "rowGap": 3,
+    "rowMinHeight": 64,
+    "rowPaddingX": 16,
+    "rowPaddingY": 13,
+    "rowContentGap": 16,
+    "rowOuterRadius": 23,
+    "rowInnerRadius": 7,
+    "rowLabelFontSize": 14,
+    "rowDetailFontSize": 12
+  },
+  "compact": {
+    "maxWidthShare": 1,
+    "maxHeightShare": 1,
+    "radius": 0,
+    "sectionTitleFontSize": 12,
+    "sectionTitleGap": 6,
+    "rowMinHeight": 52,
+    "rowPaddingY": 10
+  }
+}

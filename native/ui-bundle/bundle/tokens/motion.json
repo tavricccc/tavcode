@@ -1,0 +1,64 @@
+{
+  "$schema": "../../schema/motion.schema.json",
+  "sidebar": {
+    "duration": 340,
+    "easing": "easeOutCubic"
+  },
+  "drawer": {
+    "duration": 340,
+    "easing": "easeOutCubic"
+  },
+  "pagePush": {
+    "duration": 260,
+    "easing": "easeOutCubic"
+  },
+  "bottomNavIndicator": {
+    "duration": 340,
+    "easing": "easeOutCubic"
+  },
+  "modal": {
+    "duration": 160,
+    "easing": "easeOutCubic",
+    "fromOpacity": 0.15,
+    "offset": 0
+  },
+  "disclosure": {
+    "duration": 200,
+    "easing": "easeOutCubic",
+    "fromOpacity": 0.2,
+    "offset": -4
+  },
+  "contextCard": {
+    "duration": 180,
+    "easing": "easeOutCubic",
+    "fromOpacity": 0.2,
+    "offset": -6
+  },
+  "toast": {
+    "duration": 180,
+    "easing": "easeOutCubic",
+    "fromOpacity": 0.2,
+    "offset": -6
+  },
+  "streamNotice": {
+    "duration": 180,
+    "easing": "easeOutCubic",
+    "fromOpacity": 0.2,
+    "offset": -8
+  },
+  "titleChange": {
+    "duration": 180,
+    "easing": "easeOutCubic",
+    "fromOpacity": 0.35,
+    "offset": 0
+  },
+  "loops": {
+    "loader": 2800,
+    "replyDot": 1400,
+    "stopButtonSpin": 5500,
+    "petRunning": 1600,
+    "petGreeting": 1100,
+    "caretBlink": 530
+  },
+  "replyDotMinScale": 0.82
+}

@@ -1,0 +1,129 @@
+{
+  "$defs": {
+    "ColorToken": {
+      "description": "The name of a theme color, for places that pick one.",
+      "enum": [
+        "canvas",
+        "chrome",
+        "toolbar",
+        "sidebar",
+        "sidebarForeground",
+        "sidebarMutedForeground",
+        "sidebarControlSurface",
+        "sidebarRowHover",
+        "sidebarRowActive",
+        "sidebarBorder",
+        "surface",
+        "surfaceRaised",
+        "surfaceOverlay",
+        "text",
+        "textMuted",
+        "placeholder",
+        "secondary",
+        "secondaryForeground",
+        "muted",
+        "border",
+        "input",
+        "focus",
+        "accent",
+        "accentForeground",
+        "accentSurface",
+        "accentSurfaceForeground",
+        "messageSurface",
+        "messageForeground",
+        "codeBackground",
+        "codeForeground",
+        "error",
+        "warning",
+        "success"
+      ],
+      "type": "string",
+      "x-noun": "顏色"
+    },
+    "ShadowToken": {
+      "enum": [
+        "popup",
+        "findBar",
+        "floatingCard",
+        "menu",
+        "dialog",
+        "alert",
+        "bottomNav"
+      ],
+      "type": "string",
+      "x-noun": "陰影"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The floating bar at the bottom of the phone layout.",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "background": {
+      "$ref": "#/$defs/ColorToken"
+    },
+    "gap": {
+      "description": "Between the bar and the round button beside it.",
+      "format": "float",
+      "maximum": 48.0,
+      "minimum": 0.0,
+      "type": "number"
+    },
+    "height": {
+      "format": "float",
+      "maximum": 120.0,
+      "minimum": 40.0,
+      "type": "number"
+    },
+    "iconSize": {
+      "format": "float",
+      "maximum": 48.0,
+      "minimum": 12.0,
+      "type": "number"
+    },
+    "indicator": {
+      "$ref": "#/$defs/ColorToken"
+    },
+    "labelFontSize": {
+      "format": "float",
+      "maximum": 20.0,
+      "minimum": 8.0,
+      "type": "number"
+    },
+    "marginBottom": {
+      "description": "Above the home indicator.",
+      "format": "float",
+      "maximum": 48.0,
+      "minimum": 0.0,
+      "type": "number"
+    },
+    "marginX": {
+      "format": "float",
+      "maximum": 48.0,
+      "minimum": 0.0,
+      "type": "number"
+    },
+    "padding": {
+      "format": "float",
+      "maximum": 24.0,
+      "minimum": 0.0,
+      "type": "number"
+    },
+    "radius": {
+      "format": "float",
+      "maximum": 999.0,
+      "minimum": 0.0,
+      "type": "number"
+    },
+    "shadow": {
+      "$ref": "#/$defs/ShadowToken"
+    },
+    "showLabels": {
+      "type": "boolean"
+    }
+  },
+  "title": "BottomNavStyle",
+  "type": "object"
+}

@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Window widths where the layout changes, in pixels.",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "expanded": {
+      "format": "float",
+      "maximum": 3000.0,
+      "minimum": 320.0,
+      "type": "number"
+    },
+    "medium": {
+      "description": "Narrower than this is a phone layout with one page at a time.",
+      "format": "float",
+      "maximum": 2000.0,
+      "minimum": 320.0,
+      "type": "number"
+    },
+    "wide": {
+      "format": "float",
+      "maximum": 4000.0,
+      "minimum": 320.0,
+      "type": "number"
+    }
+  },
+  "title": "Breakpoints",
+  "type": "object"
+}

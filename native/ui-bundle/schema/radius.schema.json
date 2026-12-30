@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Corner radii in pixels, before the user's roundness setting is applied.",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "full": {
+      "format": "float",
+      "maximum": 999.0,
+      "minimum": 0.0,
+      "type": "number"
+    },
+    "lg": {
+      "format": "float",
+      "maximum": 999.0,
+      "minimum": 0.0,
+      "type": "number"
+    },
+    "md": {
+      "format": "float",
+      "maximum": 999.0,
+      "minimum": 0.0,
+      "type": "number"
+    },
+    "none": {
+      "format": "float",
+      "maximum": 999.0,
+      "minimum": 0.0,
+      "type": "number"
+    },
+    "sm": {
+      "format": "float",
+      "maximum": 999.0,
+      "minimum": 0.0,
+      "type": "number"
+    },
+    "xl": {
+      "format": "float",
+      "maximum": 999.0,
+      "minimum": 0.0,
+      "type": "number"
+    },
+    "xs": {
+      "format": "float",
+      "maximum": 999.0,
+      "minimum": 0.0,
+      "type": "number"
+    },
+    "xxl": {
+      "format": "float",
+      "maximum": 999.0,
+      "minimum": 0.0,
+      "type": "number"
+    }
+  },
+  "title": "Radius",
+  "type": "object"
+}

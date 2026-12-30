@@ -1,0 +1,156 @@
+{
+  "$defs": {
+    "SettingsStyle": {
+      "additionalProperties": false,
+      "description": "The settings and usage dialogs, and the pages declared in `pages/`.",
+      "properties": {
+        "height": {
+          "format": "float",
+          "maximum": 2000.0,
+          "minimum": 240.0,
+          "type": "number"
+        },
+        "maxHeightShare": {
+          "format": "float",
+          "maximum": 1.0,
+          "minimum": 0.3,
+          "type": "number"
+        },
+        "maxWidthShare": {
+          "description": "Shares of the window the dialog may take.",
+          "format": "float",
+          "maximum": 1.0,
+          "minimum": 0.3,
+          "type": "number"
+        },
+        "navWidth": {
+          "format": "float",
+          "maximum": 600.0,
+          "minimum": 120.0,
+          "type": "number"
+        },
+        "radius": {
+          "format": "float",
+          "maximum": 64.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "rowContentGap": {
+          "format": "float",
+          "maximum": 48.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "rowDetailFontSize": {
+          "format": "float",
+          "maximum": 24.0,
+          "minimum": 8.0,
+          "type": "number"
+        },
+        "rowGap": {
+          "description": "Between the rows of one group.",
+          "format": "float",
+          "maximum": 32.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "rowInnerRadius": {
+          "description": "Corners between two rows.",
+          "format": "float",
+          "maximum": 64.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "rowLabelFontSize": {
+          "format": "float",
+          "maximum": 24.0,
+          "minimum": 10.0,
+          "type": "number"
+        },
+        "rowMinHeight": {
+          "format": "float",
+          "maximum": 160.0,
+          "minimum": 32.0,
+          "type": "number"
+        },
+        "rowOuterRadius": {
+          "description": "Corners at the outside of a group.",
+          "format": "float",
+          "maximum": 64.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "rowPaddingX": {
+          "format": "float",
+          "maximum": 48.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "rowPaddingY": {
+          "format": "float",
+          "maximum": 48.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "sectionGap": {
+          "format": "float",
+          "maximum": 64.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "sectionTitleFontSize": {
+          "format": "float",
+          "maximum": 28.0,
+          "minimum": 10.0,
+          "type": "number"
+        },
+        "sectionTitleGap": {
+          "description": "Space between a section's title and its rows.",
+          "format": "float",
+          "maximum": 48.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "shadow": {
+          "$ref": "#/$defs/ShadowToken"
+        },
+        "width": {
+          "format": "float",
+          "maximum": 2400.0,
+          "minimum": 320.0,
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "ShadowToken": {
+      "enum": [
+        "popup",
+        "findBar",
+        "floatingCard",
+        "menu",
+        "dialog",
+        "alert",
+        "bottomNav"
+      ],
+      "type": "string",
+      "x-noun": "陰影"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A version for phones and one for everything wider. In component files `compact` lists only what\ndiffers from `regular`.",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "compact": {
+      "$ref": "#/$defs/SettingsStyle"
+    },
+    "regular": {
+      "$ref": "#/$defs/SettingsStyle"
+    }
+  },
+  "title": "Responsive",
+  "type": "object"
+}

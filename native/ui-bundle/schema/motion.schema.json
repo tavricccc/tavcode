@@ -1,0 +1,155 @@
+{
+  "$defs": {
+    "Easing": {
+      "enum": [
+        "linear",
+        "easeInCubic",
+        "easeOutCubic",
+        "easeInOutCubic",
+        "easeOutQuint"
+      ],
+      "type": "string",
+      "x-noun": "動畫曲線"
+    },
+    "Entrance": {
+      "additionalProperties": false,
+      "description": "Something that fades in while it moves into place.",
+      "properties": {
+        "duration": {
+          "description": "Milliseconds.",
+          "format": "uint32",
+          "maximum": 3000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "easing": {
+          "$ref": "#/$defs/Easing"
+        },
+        "fromOpacity": {
+          "description": "Opacity of the first frame.",
+          "format": "float",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "offset": {
+          "description": "Pixels away from the final position in the first frame; negative starts above.",
+          "format": "float",
+          "maximum": 200.0,
+          "minimum": -200.0,
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "Loops": {
+      "additionalProperties": false,
+      "description": "Something that repeats for as long as it is visible. Milliseconds per round.",
+      "properties": {
+        "caretBlink": {
+          "format": "uint32",
+          "maximum": 5000,
+          "minimum": 200,
+          "type": "integer"
+        },
+        "loader": {
+          "format": "uint32",
+          "maximum": 20000,
+          "minimum": 200,
+          "type": "integer"
+        },
+        "petGreeting": {
+          "format": "uint32",
+          "maximum": 20000,
+          "minimum": 200,
+          "type": "integer"
+        },
+        "petRunning": {
+          "format": "uint32",
+          "maximum": 20000,
+          "minimum": 200,
+          "type": "integer"
+        },
+        "replyDot": {
+          "format": "uint32",
+          "maximum": 20000,
+          "minimum": 200,
+          "type": "integer"
+        },
+        "stopButtonSpin": {
+          "format": "uint32",
+          "maximum": 60000,
+          "minimum": 200,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "Transition": {
+      "additionalProperties": false,
+      "description": "Something that slides from one place to another.",
+      "properties": {
+        "duration": {
+          "description": "Milliseconds.",
+          "format": "uint32",
+          "maximum": 3000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "easing": {
+          "$ref": "#/$defs/Easing"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "bottomNavIndicator": {
+      "$ref": "#/$defs/Transition"
+    },
+    "contextCard": {
+      "$ref": "#/$defs/Entrance"
+    },
+    "disclosure": {
+      "$ref": "#/$defs/Entrance"
+    },
+    "drawer": {
+      "$ref": "#/$defs/Transition"
+    },
+    "loops": {
+      "$ref": "#/$defs/Loops"
+    },
+    "modal": {
+      "$ref": "#/$defs/Entrance"
+    },
+    "pagePush": {
+      "$ref": "#/$defs/Transition"
+    },
+    "replyDotMinScale": {
+      "description": "Smallest size of the breathing reply dot, as a share of its full size.",
+      "format": "float",
+      "maximum": 1.0,
+      "minimum": 0.1,
+      "type": "number"
+    },
+    "sidebar": {
+      "$ref": "#/$defs/Transition"
+    },
+    "streamNotice": {
+      "$ref": "#/$defs/Entrance"
+    },
+    "titleChange": {
+      "$ref": "#/$defs/Entrance"
+    },
+    "toast": {
+      "$ref": "#/$defs/Entrance"
+    }
+  },
+  "title": "Motion",
+  "type": "object"
+}

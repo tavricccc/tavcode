@@ -1,0 +1,105 @@
+{
+  "$defs": {
+    "SidebarItem": {
+      "enum": [
+        "CollapseButton",
+        "Brand",
+        "SearchField",
+        "FilterButton",
+        "NewThreadButton",
+        "SettingsButton",
+        "ProcessesButton",
+        "UsageButton",
+        "AppearanceButton"
+      ],
+      "type": "string",
+      "x-capability": "sidebar",
+      "x-noun": "元件"
+    },
+    "SidebarLayout": {
+      "additionalProperties": false,
+      "properties": {
+        "footer": {
+          "items": {
+            "$ref": "#/$defs/SidebarItem"
+          },
+          "maxItems": 12,
+          "type": "array"
+        },
+        "header": {
+          "items": {
+            "$ref": "#/$defs/SidebarItem"
+          },
+          "maxItems": 12,
+          "type": "array"
+        },
+        "rowBottom": {
+          "items": {
+            "$ref": "#/$defs/ThreadRowItem"
+          },
+          "maxItems": 12,
+          "type": "array"
+        },
+        "rowTop": {
+          "description": "Lines above and below the title of each conversation.",
+          "items": {
+            "$ref": "#/$defs/ThreadRowItem"
+          },
+          "maxItems": 12,
+          "type": "array"
+        },
+        "toolbar": {
+          "items": {
+            "$ref": "#/$defs/SidebarItem"
+          },
+          "maxItems": 12,
+          "type": "array"
+        }
+      },
+      "required": [
+        "header",
+        "toolbar",
+        "footer",
+        "rowTop",
+        "rowBottom"
+      ],
+      "type": "object"
+    },
+    "ThreadRowItem": {
+      "enum": [
+        "ProjectMark",
+        "ProjectName",
+        "StatusChip",
+        "RelativeTime",
+        "DeviceIcon",
+        "Place",
+        "SubagentCount",
+        "DiffStats",
+        "ProviderMark"
+      ],
+      "type": "string",
+      "x-capability": "threadRow",
+      "x-noun": "元件"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A version for phones and one for everything wider. In component files `compact` lists only what\ndiffers from `regular`.",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "compact": {
+      "$ref": "#/$defs/SidebarLayout"
+    },
+    "regular": {
+      "$ref": "#/$defs/SidebarLayout"
+    }
+  },
+  "required": [
+    "regular",
+    "compact"
+  ],
+  "title": "Responsive",
+  "type": "object"
+}
