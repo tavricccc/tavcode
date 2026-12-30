@@ -2,6 +2,7 @@ pub mod chat;
 pub mod composer;
 pub mod context_card;
 pub mod drawer;
+mod attachments;
 mod forms;
 mod projects;
 pub mod header;
@@ -21,7 +22,7 @@ use crate::daemon::{DaemonConfig, ensure_daemon_started, stop_local_daemon, writ
 use crate::file_ref::{ParsedFileRef, PreviewCapabilities, RefKind, resolve_within_workspace};
 use crate::protocol::*;
 use crate::system::{
-    TrayAction, TrayController, UiState, WindowState, desktop_data_dir, get_auto_start, hide_window,
+    DraftAttachments, TrayAction, TrayController, UiState, WindowState, desktop_data_dir, get_auto_start, hide_window,
     open_local_file_with_os, open_local_folder_in_explorer, open_local_in_editor, open_web_url,
     pick_attachment_files, pick_directory, reveal_local_file_in_explorer, save_remote_download,
     load_ui_state, save_ui_state, save_window_state, set_auto_start, show_window,
@@ -85,32 +86,7 @@ pub struct FindState {
     pub match_index: usize,
 }
 
-pub fn image_marker(id: u64) -> String {
-    format!("【圖片 {id}】")
-}
-
-fn restore_draft(
-    draft: WithdrawnMessage, existing: &str, files: &mut Vec<(u64, AttachmentInput)>, next_id: &mut u64,
-) -> String {
-    let mut text = draft.content;
-    for file in draft.attachments.unwrap_or_default() {
-        if file.path.is_none() && file.data_url.is_none() { continue; }
-        let id = *next_id;
-        *next_id += 1;
-        if file.mime_type.starts_with("image/") {
-            let marker = image_marker(id);
-            if let Some(path) = file.path.as_deref().filter(|p| !p.is_empty() && text.contains(p)) {
-                text = text.replacen(path, &marker, 1);
-            } else {
-                text.push_str(&marker);
-            }
-        }
-        files.push((id, file));
-    }
-    if !text.is_empty() && !existing.is_empty() { text.push_str("\n\n"); }
-    text.push_str(existing);
-    text
-}
+use attachments::{attachment_marker, restore_draft};
 
 pub fn composer_key(target: Option<&str>) -> String {
     target.unwrap_or("new").to_string()
@@ -285,6 +261,7 @@ pub enum UiSignal {
     TokenUsage(TokenUsageReport),
     TokenUsageDone(Option<String>),
     PeerProcesses(String, Vec<TrackedProcess>),
+    UploadProgress { target_key: String, id: u64, percent: u8 },
     AttachmentUploaded {
         target_key: String,
         id: u64,
@@ -414,6 +391,7 @@ pub struct TavcodeApp {
     pub favorite_models: HashSet<String>,
     /// Unsent text from the last run, until its input box is opened again.
     unopened_drafts: BTreeMap<String, String>,
+    unopened_attachments: BTreeMap<String, DraftAttachments>,
     ui_state_change: u64,
     /// The account whose models are being read.
     pub discovering_models: Option<String>,
@@ -658,6 +636,13 @@ impl TavcodeApp {
             composer_input.update(cx, |i, cx| i.set_text(text, cx));
         }
 
+        let next_attachment_id = 1 + ui_state
+            .attachments
+            .values()
+            .flat_map(|draft| draft.files.iter().map(|file| file.id))
+            .max()
+            .unwrap_or(0);
+
         // Spawn daemon WebSocket on Tokio
         let rt_handle = rt.handle().clone();
         let (ws_tx, mut ws_rx) =
@@ -839,6 +824,7 @@ impl TavcodeApp {
             model_picker_rail: None,
             favorite_models: ui_state.favorite_models.into_iter().collect(),
             unopened_drafts: ui_state.drafts,
+            unopened_attachments: ui_state.attachments,
             ui_state_change: 0,
             discovering_models: None,
             filter_open: false,
@@ -893,7 +879,7 @@ impl TavcodeApp {
             send_mode: "steer".to_string(),
             send_mode_by_key: HashMap::new(),
             sending: HashSet::new(),
-            next_attachment_id: 1,
+            next_attachment_id,
             pending_attachments_by_key: HashMap::new(),
             autocomplete_scroll: ScrollHandle::new(),
             autocomplete_index: 0,
@@ -1020,10 +1006,10 @@ impl TavcodeApp {
             TextInputEvent::Menu(key) => {
                 this.handle_composer_menu_key(tid.as_deref(), *key, cx);
             }
-            TextInputEvent::PreviewImage(id) => {
+            TextInputEvent::PreviewAttachment(id) => {
                 this.preview_attachment(&composer_key(tid.as_deref()), *id, cx);
             }
-            TextInputEvent::RemoveImage(id) => {
+            TextInputEvent::RemoveAttachment(id) => {
                 this.remove_attachment(&composer_key(tid.as_deref()), *id, cx);
             }
             TextInputEvent::PastedFiles(paths) => {
@@ -1057,6 +1043,7 @@ impl TavcodeApp {
             inp.update(cx, |i, cx| i.set_text(text, cx));
         }
         self.composer_inputs.insert(tid.to_string(), inp.clone());
+        self.restore_attachments(tid, cx);
         inp
     }
 
@@ -1077,15 +1064,19 @@ impl TavcodeApp {
 
     pub fn save_ui_state(&mut self, cx: &mut Context<Self>) {
         let mut drafts = self.unopened_drafts.clone();
+        let mut attachments = self.unopened_attachments.clone();
         let open = self.composer_inputs.iter().map(|(id, input)| (id.as_str(), input));
         for (id, input) in open.chain([("", &self.composer_input)]) {
-            let text = crate::text_input::without_images(input.read(cx).text());
+            let (text, files) = self.draft_to_save(if id.is_empty() { "new" } else { id }, input.read(cx).text());
             if !text.trim().is_empty() {
                 drafts.insert(id.to_owned(), text);
             }
+            if let Some(files) = files {
+                attachments.insert(id.to_owned(), files);
+            }
         }
         let favorite_models = self.favorite_models.iter().cloned().collect();
-        if let Err(e) = save_ui_state(&desktop_data_dir(), &UiState { favorite_models, drafts }) {
+        if let Err(e) = save_ui_state(&desktop_data_dir(), &UiState { favorite_models, drafts, attachments }) {
             self.toast(format!("無法保存草稿與收藏：{e}"), true);
         }
     }
@@ -1606,6 +1597,7 @@ impl TavcodeApp {
                 if self.selected_provider_id.is_none() {
                     self.selected_provider_id = self.instances.first().map(|i| i.id.clone());
                 }
+                self.restore_attachments("new", cx);
                 self.sync_provider_editor_inputs(cx);
                 modals::sync_settings_inputs(self, cx);
                 if let ActiveModal::Settings(sec) = self.active_modal {
@@ -1841,7 +1833,7 @@ impl TavcodeApp {
                 let names: Vec<_> = list.iter().map(|(id, file)| (*id, file.name.clone())).collect();
                 input.update(cx, |i, cx| {
                     for (id, name) in names {
-                        i.set_image_name(id, name);
+                        i.set_attachment_name(id, name);
                     }
                     i.set_text(text, cx);
                 });
@@ -1935,9 +1927,14 @@ impl TavcodeApp {
                 self.modal_state.usage_refreshing = false;
                 self.toast("已更新剩餘額度", false);
             }
+            UiSignal::UploadProgress { target_key, id, percent } => {
+                if let Some(input) = self.composer_input_existing((target_key != "new").then_some(&target_key)) {
+                    input.update(cx, |i, cx| i.set_upload_percent(id, Some(percent), cx));
+                }
+            }
             UiSignal::AttachmentUploaded { target_key, id, result } => {
                 if let Some(input) = self.composer_input_existing((target_key != "new").then_some(&target_key)) {
-                    input.update(cx, |i, cx| i.set_image_pending(id, false, cx));
+                    input.update(cx, |i, cx| i.set_upload_percent(id, None, cx));
                 }
                 if let Some((_, file)) = self.pending_attachments_by_key.get_mut(&target_key)
                     .and_then(|list| list.iter_mut().find(|(aid, _)| *aid == id))
@@ -1946,6 +1943,7 @@ impl TavcodeApp {
                         Ok((path, preview)) => {
                             file.path = Some(path);
                             file.data_url = preview;
+                            self.save_ui_state_soon(cx);
                         }
                         Err(error) => {
                             self.remove_attachment(&target_key, id, cx);
@@ -2072,6 +2070,7 @@ impl TavcodeApp {
                 self.drawer_state.forget(&thread_id);
                 self.composer_inputs.remove(&thread_id);
                 self.unopened_drafts.remove(&thread_id);
+                self.unopened_attachments.remove(&thread_id);
                 self.save_ui_state_soon(cx);
                 self.pending_attachments_by_key.remove(&thread_id);
                 let focus = self.active_thread_id.clone();
@@ -2907,8 +2906,7 @@ impl TavcodeApp {
             return;
         }
         let has_uploading = self.attachments_for(&target_key).iter().any(|(id, file)| {
-            file.path.is_none() && file.data_url.is_none()
-                && (!file.mime_type.starts_with("image/") || content.contains(&image_marker(*id)))
+            file.path.is_none() && file.data_url.is_none() && content.contains(&attachment_marker(*id))
         });
         if has_uploading {
             self.toast("附件還在上傳", false);
@@ -2923,12 +2921,15 @@ impl TavcodeApp {
                 let ids: Vec<u64> = list.iter().map(|(id, _)| *id).collect();
                 let mut items = Vec::new();
                 for (id, file) in list {
-                    if file.mime_type.starts_with("image/") {
-                        let marker = image_marker(*id);
-                        if !content.contains(&marker) { continue; }
-                        let path = file.path.as_deref().unwrap_or_default();
-                        content = content.replace(&marker, &format!(" {path} "));
+                    let marker = attachment_marker(*id);
+                    if !content.contains(&marker) { continue; }
+                    let path = file.path.as_deref().unwrap_or_default();
+                    // Other files go by their path in the text, as in the web app.
+                    if !file.mime_type.starts_with("image/") {
+                        content = content.replace(&marker, &format!(" {} ", attachments::file_token(path, &file.name)));
+                        continue;
                     }
+                    content = content.replace(&marker, &format!(" {path} "));
                     // The data URL is only for instant preview. Send the uploaded path once.
                     items.push(AttachmentInput {
                         name: file.name.clone(), mime_type: file.mime_type.clone(),
@@ -3198,113 +3199,6 @@ impl TavcodeApp {
     pub fn upload_local_paths_as_attachments(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
         let target = self.active_thread_id.clone();
         self.upload_local_paths_for_target(target, paths, cx);
-    }
-
-    pub fn upload_local_paths_for_target(
-        &mut self,
-        target_thread_id: Option<String>,
-        paths: Vec<std::path::PathBuf>,
-        cx: &mut Context<Self>,
-    ) {
-        for path in paths {
-            if !path.is_file() {
-                continue;
-            }
-            let name = path
-                .file_name()
-                .map(|s| s.to_string_lossy().into_owned())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "file".to_string());
-            let ext = path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
-            let mime = match ext.as_str() {
-                "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "webp" => "image/webp",
-                "gif" => "image/gif", "svg" => "image/svg+xml", "bmp" => "image/bmp",
-                "pdf" => "application/pdf", "json" => "application/json",
-                "md" | "txt" | "rs" | "ts" | "tsx" | "js" => "text/plain",
-                _ => "application/octet-stream",
-            };
-            self.start_upload(target_thread_id.as_deref(), name, mime, move || std::fs::read(path), cx);
-        }
-    }
-
-    pub fn upload_pasted_image_for_target(
-        &mut self, target: Option<String>, image: gpui::Image, cx: &mut Context<Self>,
-    ) {
-        if image.bytes().is_empty() {
-            return;
-        }
-        let (ext, mime) = match image.format() {
-            gpui::ImageFormat::Jpeg => ("jpg", "image/jpeg"),
-            gpui::ImageFormat::Webp => ("webp", "image/webp"),
-            gpui::ImageFormat::Gif => ("gif", "image/gif"),
-            gpui::ImageFormat::Bmp => ("bmp", "image/bmp"),
-            _ => ("png", "image/png"),
-        };
-        let name = format!("pasted-image-{}.{ext}", self.next_attachment_id);
-        self.start_upload(target.as_deref(), name, mime, move || Ok(image.bytes().to_vec()), cx);
-    }
-
-    fn start_upload(
-        &mut self, target: Option<&str>, name: String, mime: &'static str,
-        read: impl FnOnce() -> std::io::Result<Vec<u8>> + Send + 'static, cx: &mut Context<Self>,
-    ) {
-        let target_key = composer_key(target);
-        let env = target.and_then(|tid| self.threads.iter().find(|t| t.id == tid))
-            .map(|t| t.environment_id.as_str()).or(self.draft_env_id.as_deref());
-        let base = match env.map(|id| self.base_url_for_env(id)) {
-            Some(Ok(base)) => base,
-            Some(Err(error)) => { self.toast(error, true); cx.notify(); return; }
-            None => None,
-        };
-        let id = self.next_attachment_id;
-        self.next_attachment_id += 1;
-        let image = mime.starts_with("image/");
-        if image {
-            let input = self.composer_input_for(target, cx);
-            input.update(cx, |i, cx| {
-                i.set_image_name(id, name.clone());
-                i.set_image_pending(id, true, cx);
-                i.insert_at_selection(&image_marker(id), cx);
-            });
-        }
-        self.pending_attachments_by_key.entry(target_key.clone()).or_default().push((id, AttachmentInput {
-            name: name.clone(), mime_type: mime.into(), path: None, data_url: None,
-        }));
-        let api = self.api.clone();
-        let tx = self.ui_tx.clone();
-        self.rt.spawn(async move {
-            let upload = async {
-                let bytes = tokio::task::spawn_blocking(read).await??;
-                let preview = image.then(|| format!("data:{mime};base64,{}", encode_base64(&bytes)));
-                let response = api.upload_temp_file(&name, mime, bytes, base.as_deref()).await?;
-                let file = response.files.into_iter().next().ok_or_else(|| anyhow::anyhow!("未收到檔案路徑"))?;
-                Ok::<_, anyhow::Error>((file.path, preview))
-            }.await;
-            let result = upload.map_err(|e| format!("上傳 {name} 失敗：{e}"));
-            let _ = tx.send(UiSignal::AttachmentUploaded { target_key, id, result });
-        });
-        cx.notify();
-    }
-
-    fn remove_attachment(&mut self, key: &str, id: u64, cx: &mut Context<Self>) {
-        if let Some(list) = self.pending_attachments_by_key.get_mut(key) {
-            list.retain(|(aid, _)| *aid != id);
-        }
-        if let Some(input) = self.composer_input_existing((key != "new").then_some(key)) {
-            input.update(cx, |i, cx| i.remove_marker(&image_marker(id), cx));
-        }
-        cx.notify();
-    }
-
-    fn preview_attachment(&mut self, key: &str, id: u64, cx: &mut Context<Self>) {
-        if let Some((_, file)) = self.attachments_for(key).iter().find(|(aid, _)| *aid == id) {
-            if let Some(url) = file.data_url.clone() {
-                self.open_preview_gallery(vec![drawer::PreviewTarget {
-                    thread_id: key.to_owned(), event_id: None, path: file.path.clone().unwrap_or_default(),
-                    name: file.name.clone(), data_url: Some(url), line: None, end_line: None,
-                }], 0, cx);
-            }
-        }
     }
 
     /// Native one-click start / stop microphone recording with retryable transcription.
@@ -5089,17 +4983,4 @@ pub fn decode_gpui_image(
     }
 
     (None, dimensions)
-}
-
-#[test]
-fn withdrawn_images_keep_their_position_and_current_draft() {
-    let mut files = Vec::new();
-    let mut id = 3;
-    let draft: WithdrawnMessage = serde_json::from_value(json!({
-        "content":"前 photo.png 後","attachments":[{"name":"photo.png","path":"photo.png","mimeType":"image/png"}]
-    })).unwrap();
-    let restored = restore_draft(draft, "新草稿", &mut files, &mut id);
-    assert_eq!(restored, "前 【圖片 3】 後\n\n新草稿");
-    assert_eq!(files[0].0, 3);
-    assert_eq!(id, 4);
 }

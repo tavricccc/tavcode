@@ -81,6 +81,25 @@ pub struct UiState {
     pub favorite_models: std::collections::BTreeSet<String>,
     /// Unsent text by conversation; the new conversation page has an empty key.
     pub drafts: std::collections::BTreeMap<String, String>,
+    /// Uploaded files of those drafts, under the same keys.
+    pub attachments: std::collections::BTreeMap<String, DraftAttachments>,
+}
+
+/// Uploaded files exist only on the device chosen at the time.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DraftAttachments {
+    pub device: String,
+    pub files: Vec<DraftFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftFile {
+    pub id: u64,
+    pub name: String,
+    pub mime_type: String,
+    pub path: String,
 }
 
 pub fn load_ui_state(data_dir: &Path) -> UiState {

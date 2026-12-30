@@ -376,6 +376,7 @@ impl ApiClient {
         mime_type: &str,
         bytes: Vec<u8>,
         base: Option<&str>,
+        on_progress: impl Fn(u8) + Send + 'static,
     ) -> Result<UploadTempResponse> {
         let path = format!(
             "/api/uploads/temp?name={}&mimeType={}",
@@ -388,7 +389,8 @@ impl ApiClient {
             .post(&url)
             .header("Accept", "application/json")
             .header("Content-Type", "application/octet-stream")
-            .body(bytes);
+            .header("Content-Length", bytes.len())
+            .body(reqwest::Body::wrap_stream(in_steps(bytes, on_progress)));
         if let Some(tok) = self.token_for_url(&url) {
             req = req.bearer_auth(tok);
         }
@@ -946,7 +948,26 @@ pub fn build_ws_url(base_url: &str, auth_token: Option<&str>) -> Result<String> 
     Ok(parsed.to_string())
 }
 
-fn encode_segment(s: &str) -> String {
+/// Hands out a file in pieces and tells how much is gone. The answer still has to arrive after the
+/// last piece, so this stops at 99.
+fn in_steps(
+    bytes: Vec<u8>,
+    on_progress: impl Fn(u8) + Send + 'static,
+) -> impl futures_util::Stream<Item = std::io::Result<Vec<u8>>> + Send + 'static {
+    const STEP: usize = 128 * 1024;
+    let mut told = 0;
+    futures_util::stream::iter((0..bytes.len().div_ceil(STEP)).map(move |i| {
+        let start = i * STEP;
+        let percent = (start * 100 / bytes.len()).min(99) as u8;
+        if percent > told {
+            told = percent;
+            on_progress(percent);
+        }
+        Ok(bytes[start..(start + STEP).min(bytes.len())].to_vec())
+    }))
+}
+
+pub(crate) fn encode_segment(s: &str) -> String {
     url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
 

@@ -498,15 +498,10 @@ fn render_composer_box(
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> impl IntoElement {
-    let attachments: Vec<_> = app.attachments_for(key).iter()
-        .filter(|(id, file)| !file.mime_type.starts_with("image/") || text.contains(&super::image_marker(*id)))
-        .map(|(id, file)| (*id, file.name.clone(), file.path.is_none() && file.data_url.is_none(), file.mime_type.starts_with("image/")))
-        .collect();
-    let has_text = !text.trim().is_empty();
-    let can_send = (has_text || !attachments.is_empty()) && !app.sending.contains(key)
-        && !attachments.iter().any(|a| a.2);
-    // Images already show inside the text.
-    let files: Vec<_> = attachments.into_iter().filter(|a| !a.3).map(|(id, name, uploading, _)| (id, name, uploading)).collect();
+    let uploading = app.attachments_for(key).iter().any(|(id, file)| {
+        file.path.is_none() && file.data_url.is_none() && text.contains(&super::attachment_marker(*id))
+    });
+    let can_send = !text.trim().is_empty() && !app.sending.contains(key) && !uploading;
     let target_id_opt = thread.map(|thr| thr.id.clone());
 
     let (inst_id, model_id, thinking_lvl) = if let Some(thr) = thread {
@@ -655,52 +650,6 @@ fn render_composer_box(
                                 ),
                         )
                     }),
-            )
-        })
-        // Pending attachment chips
-        .when(!files.is_empty(), |el| {
-            el.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(6.0))
-                    .px(px(14.0))
-                    .pt(px(12.0))
-                    .children(files.into_iter().enumerate().map(|(i, (aid, name, uploading))| {
-                        let k = key_owned.clone();
-                        let mark = crate::icons::file_icon(&name);
-                        let label = if uploading { format!("{name} · 上傳中") } else { name };
-                        div()
-                            .h(px(28.0))
-                            .pl(px(8.0))
-                            .pr(px(6.0))
-                            .rounded(px(t.radius(9.0)))
-                            .bg(alpha(t.accent, 0.1))
-                            .border_1()
-                            .border_color(alpha(t.accent, 0.18))
-                            .text_color(t.text)
-                            .text_size(px(12.5))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(icon(mark, 13.0, t.accent))
-                            .child(div().max_w(px(180.0)).truncate().child(SharedString::from(label)))
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("att-rm-{k}-{i}")))
-                                    .size(px(18.0))
-                                    .rounded_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(t.hover_overlay()))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.remove_attachment(&k, aid, cx);
-                                    }))
-                                    .child(icon("x", 11.0, t.text_muted)),
-                            )
-                    })),
             )
         })
         // Multiline text editor

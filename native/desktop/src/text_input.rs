@@ -9,7 +9,7 @@ use gpui::{
 };
 use crate::file_ref::find_bare_paths;
 use crate::markdown::{file_label, next_file_link};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -70,8 +70,8 @@ pub enum TextInputEvent {
     /// Files or an image pasted from the clipboard.
     PastedFiles(Vec<PathBuf>),
     PastedImage(gpui::Image),
-    PreviewImage(u64),
-    RemoveImage(u64),
+    PreviewAttachment(u64),
+    RemoveAttachment(u64),
 }
 
 #[derive(Clone)]
@@ -149,7 +149,7 @@ pub struct TextInput {
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
     layout: Option<Layout>,
-    /// Clickable areas of the images as last painted. True removes the image.
+    /// Clickable areas of the attachments as last painted. True removes the attachment.
     images: Vec<(Bounds<Pixels>, u64, bool)>,
     scroll: Pixels,
     follow_cursor: bool,
@@ -157,9 +157,9 @@ pub struct TextInput {
     is_selecting: bool,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
-    /// Images that are still uploading.
-    pending_images: HashSet<u64>,
-    image_names: HashMap<u64, String>,
+    /// Files that are still uploading, with how much of each is done.
+    uploads: HashMap<u64, u8>,
+    attachment_names: HashMap<u64, String>,
     typing: bool,
     /// The user is typing at the cursor, so a path that ends there stays as text.
     editing: bool,
@@ -170,8 +170,8 @@ pub struct TextInput {
 
 impl EventEmitter<TextInputEvent> for TextInput {}
 
-fn image_markers(text: &str) -> impl Iterator<Item = (Range<usize>, u64)> + '_ {
-    text.match_indices("【圖片 ").filter_map(move |(start, prefix)| {
+fn attachment_markers(text: &str) -> impl Iterator<Item = (Range<usize>, u64)> + '_ {
+    text.match_indices("【附件 ").filter_map(move |(start, prefix)| {
         let digits = text[start + prefix.len()..].split_once('】')?.0;
         let id = digits.parse().ok()?;
         Some((start..start + prefix.len() + digits.len() + '】'.len_utf8(), id))
@@ -183,24 +183,23 @@ struct InlineToken {
     range: Range<usize>,
     label: String,
     icon: SharedString,
-    image: Option<u64>,
+    attachment: Option<u64>,
 }
 
 impl InlineToken {
     /// The brackets leave room for the marks painted over them.
     fn shown(&self) -> String {
-        format!("【{}{}", self.label, if self.image.is_some() { "】" } else { "" })
+        format!("【{}{}", self.label, if self.attachment.is_some() { "】" } else { "" })
     }
 }
 
-/// Finds the same files and folders a sent message shows, plus the pasted pictures.
-fn inline_tokens(text: &str, image_names: &HashMap<u64, String>) -> Vec<InlineToken> {
-    let mut tokens: Vec<_> = image_markers(text)
-        .map(|(range, id)| InlineToken {
-            range,
-            label: image_names.get(&id).cloned().unwrap_or_else(|| format!("圖片 {id}")),
-            icon: "icons/file-image.svg".into(),
-            image: Some(id),
+/// Finds the same files and folders a sent message shows, plus the attachments.
+fn inline_tokens(text: &str, attachment_names: &HashMap<u64, String>) -> Vec<InlineToken> {
+    let mut tokens: Vec<_> = attachment_markers(text)
+        .map(|(range, id)| {
+            let label = attachment_names.get(&id).cloned().unwrap_or_else(|| format!("附件 {id}"));
+            let icon = format!("icons/{}.svg", crate::icons::file_icon(&label)).into();
+            InlineToken { range, label, icon, attachment: Some(id) }
         })
         .collect();
     let mut files = Vec::new();
@@ -214,7 +213,7 @@ fn inline_tokens(text: &str, image_names: &HashMap<u64, String>) -> Vec<InlineTo
     for (range, file) in files {
         if tokens.iter().all(|t| range.end <= t.range.start || range.start >= t.range.end) {
             let icon = format!("icons/{}.svg", file.icon()).into();
-            tokens.push(InlineToken { range, label: file_label(&file), icon, image: None });
+            tokens.push(InlineToken { range, label: file_label(&file), icon, attachment: None });
         }
     }
     tokens.sort_by_key(|t| t.range.start);
@@ -264,11 +263,11 @@ impl TokenMap {
     }
 }
 
-/// Text for a later start, when the uploaded images are gone.
-pub fn without_images(text: &str) -> String {
+/// The text without the attachments that `keep` turns down.
+pub fn retain_attachments(text: &str, keep: impl Fn(u64) -> bool) -> String {
     let mut out = String::with_capacity(text.len());
     let mut from = 0;
-    for (range, _) in image_markers(text) {
+    for (range, _) in attachment_markers(text).filter(|(_, id)| !keep(*id)) {
         out.push_str(&text[from..range.start]);
         from = range.end;
     }
@@ -276,20 +275,21 @@ pub fn without_images(text: &str) -> String {
 }
 
 #[test]
-fn images_are_one_unit() {
-    let text = "前【圖片 1】後";
+fn attachments_are_one_unit() {
+    let text = "前【附件 1】後";
     let marker = text.find('【').unwrap()..text.find('後').unwrap();
     let tokens = inline_tokens(text, &HashMap::new());
     assert_eq!(token_around(&tokens, marker.start + 3), Some(marker.clone()));
     assert_eq!(token_around(&tokens, marker.start), None);
     assert_eq!(token_around(&tokens, marker.end), None);
-    assert_eq!(without_images(text), "前後");
-    assert_eq!(without_images("【圖片 1"), "【圖片 1");
+    assert_eq!(retain_attachments(text, |_| false), "前後");
+    assert_eq!(retain_attachments("【附件 1】【附件 2】", |id| id == 2), "【附件 2】");
+    assert_eq!(retain_attachments("【附件 1", |_| false), "【附件 1");
 }
 
 #[test]
 fn files_show_their_name_and_keep_text_positions() {
-    let text = "看【圖片 1】和 C:/a/projects裡面";
+    let text = "看【附件 1】和 C:/a/projects裡面";
     let tokens = inline_tokens(text, &HashMap::from([(1, "a.png".to_string())]));
     let (shown, map) = TokenMap::new(text, &tokens);
     assert_eq!(shown, "看【a.png】和 【projects裡面");
@@ -300,9 +300,9 @@ fn files_show_their_name_and_keep_text_positions() {
 
 #[test]
 fn image_positions_survive_unicode_and_typing() {
-    let text = "前面【圖片 1】中間🙂【圖片 23】後面";
-    let found: Vec<_> = image_markers(text).map(|(r, id)| (&text[r], id)).collect();
-    assert_eq!(found, [("【圖片 1】", 1), ("【圖片 23】", 23)]);
+    let text = "前面【附件 1】中間🙂【附件 23】後面";
+    let found: Vec<_> = attachment_markers(text).map(|(r, id)| (&text[r], id)).collect();
+    assert_eq!(found, [("【附件 1】", 1), ("【附件 23】", 23)]);
 }
 
 impl TextInput {
@@ -329,8 +329,8 @@ impl TextInput {
             is_selecting: false,
             undo: Vec::new(),
             redo: Vec::new(),
-            pending_images: HashSet::new(),
-            image_names: HashMap::new(),
+            uploads: HashMap::new(),
+            attachment_names: HashMap::new(),
             typing: false,
             editing: false,
             menu_open: false,
@@ -386,16 +386,18 @@ impl TextInput {
         self.replace(self.selected_range.clone(), text, cx);
     }
 
-    /// The file name shown for an image marker.
-    pub fn set_image_name(&mut self, id: u64, name: String) {
-        self.image_names.insert(id, name);
+    /// The file name shown for an attachment marker.
+    pub fn set_attachment_name(&mut self, id: u64, name: String) {
+        self.attachment_names.insert(id, name);
     }
 
-    pub fn set_image_pending(&mut self, id: u64, pending: bool, cx: &mut Context<Self>) {
-        let changed = if pending { self.pending_images.insert(id) } else { self.pending_images.remove(&id) };
-        if changed {
-            cx.notify();
-        }
+    /// How much of a file is uploaded, or `None` once it is done.
+    pub fn set_upload_percent(&mut self, id: u64, percent: Option<u8>, cx: &mut Context<Self>) {
+        match percent {
+            Some(percent) => self.uploads.insert(id, percent),
+            None => self.uploads.remove(&id),
+        };
+        cx.notify();
     }
 
     pub fn remove_marker(&mut self, marker: &str, cx: &mut Context<Self>) {
@@ -418,12 +420,17 @@ impl TextInput {
             return Vec::new();
         }
         let cursor = self.cursor_offset();
-        let mut tokens = inline_tokens(&self.content, &self.image_names);
+        let mut tokens = inline_tokens(&self.content, &self.attachment_names);
+        for token in &mut tokens {
+            if let Some(percent) = token.attachment.and_then(|id| self.uploads.get(&id)) {
+                token.label.push_str(&format!(" {percent}%"));
+            }
+        }
         tokens.retain(|t| {
             let composing = self.marked_range.as_ref().is_some_and(|m| m.start < t.range.end && t.range.start < m.end);
             let being_typed = self.editing
                 && self.content.get(t.range.end..cursor).is_some_and(|tail| tail.bytes().all(|b| b.is_ascii_graphic()));
-            t.image.is_some() || !(composing || being_typed)
+            t.attachment.is_some() || !(composing || being_typed)
         });
         tokens
     }
@@ -680,7 +687,7 @@ impl TextInput {
         let idx = self.index_for_mouse(event.position);
         if self.multiline && event.click_count == 1 && !event.modifiers.shift {
             if let Some((_, id, remove)) = self.images.iter().find(|(area, ..)| area.contains(&event.position)) {
-                let event = if *remove { TextInputEvent::RemoveImage(*id) } else { TextInputEvent::PreviewImage(*id) };
+                let event = if *remove { TextInputEvent::RemoveAttachment(*id) } else { TextInputEvent::PreviewAttachment(*id) };
                 cx.emit(event);
                 return;
             }
@@ -911,7 +918,7 @@ impl InputTextElement {
             name.font.weight = gpui::FontWeight::MEDIUM;
             styled.push((shown.start, hidden.clone()));
             styled.push((shown.start + bracket, name));
-            if token.image.is_some() {
+            if token.attachment.is_some() {
                 styled.push((shown.end - bracket, hidden));
             }
         }
@@ -1099,13 +1106,13 @@ impl Element for InputTextElement {
                         corner + point((mark - side) / 2.0, (line_height - side) / 2.0),
                         size(side, side),
                     );
-                    let pending = token.image.is_some_and(|id| input.pending_images.contains(&id));
+                    let pending = token.attachment.is_some_and(|id| input.uploads.contains_key(&id));
                     marks.push(TokenMark {
                         area: centered(first.origin, mark * 0.95),
                         icon: token.icon,
                         opacity: if pending { 0.4 } else { 1.0 },
                     });
-                    if let Some(id) = token.image {
+                    if let Some(id) = token.attachment {
                         let end = point(last.right() - mark, last.top());
                         areas.push((Bounds::new(end, size(mark, line_height)), id, true));
                         areas.extend(rows.iter().map(|row| (*row, id, false)));
