@@ -32,13 +32,20 @@
   },
   "compact": {
     "header": [
+      "CollapseButton",
       "Brand"
     ],
     "toolbar": [
       "SearchField",
-      "FilterButton"
+      "FilterButton",
+      "NewThreadButton"
     ],
-    "footer": [],
+    "footer": [
+      "SettingsButton",
+      "ProcessesButton",
+      "UsageButton",
+      "AppearanceButton"
+    ],
     "rowTop": [
       "ProjectMark",
       "ProjectName",

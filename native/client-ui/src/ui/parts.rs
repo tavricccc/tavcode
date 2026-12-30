@@ -14,6 +14,7 @@ use gpui::{
     Window, WindowControlArea, canvas, div, img, percentage, point, prelude::*, px, rgb, svg,
 };
 use std::time::Duration;
+use tavcode_ui_bundle::MenuStyle;
 
 /// Height of every top bar; the first 40px of the window double as its title bar.
 pub const BAR_HEIGHT: f32 = 40.0;
@@ -410,8 +411,26 @@ pub fn chevron_icon(open: bool, size: f32, color: impl Into<Hsla>) -> Svg {
     )))
 }
 
+/// Covers its parent and reports a finger held still on it. Taps and scrolling pass through.
+pub fn long_press_area(on_press: impl Fn(gpui::Point<gpui::Pixels>, &mut Window, &mut App) + 'static) -> impl IntoElement {
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+        move |_, hitbox, window, _| {
+            window.on_mouse_event(move |event: &gpui::LongPressEvent, phase, window, cx| {
+                if phase.bubble() && event.phase == gpui::TouchPhase::Started && hitbox.is_hovered(window) {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    on_press(event.start_position, window, cx);
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 /// Floating menu surface (`.popup`).
-pub fn popup(id: impl Into<ElementId>, t: &ThemeTokens) -> Stateful<Div> {
+pub fn popup(id: impl Into<ElementId>, menu: &MenuStyle, t: &ThemeTokens) -> Stateful<Div> {
     div()
         .id(id)
         .occlude()
@@ -419,14 +438,14 @@ pub fn popup(id: impl Into<ElementId>, t: &ThemeTokens) -> Stateful<Div> {
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
         .on_scroll(|_, _, cx| cx.stop_propagation())
-        .p(px(6.0))
+        .p(px(menu.padding))
         .flex()
         .flex_col()
-        .gap(px(2.0))
-        .rounded(px(t.radius(20.0)))
-        .bg(t.surface_overlay)
+        .gap(px(menu.gap))
+        .rounded(px(t.radius(menu.radius)))
+        .bg(t.color(menu.background))
         .text_color(t.text)
-        .text_size(px(14.0))
+        .text_size(px(menu.font_size))
         .shadow(vec![
             gpui::BoxShadow {
                 color: alpha(rgb(0x171023), 0.17),
@@ -449,19 +468,20 @@ pub fn popup(id: impl Into<ElementId>, t: &ThemeTokens) -> Stateful<Div> {
 pub fn popup_row(
     id: impl Into<ElementId>,
     pressed: bool,
+    menu: &MenuStyle,
     t: &ThemeTokens,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     div()
         .id(id)
         .w_full()
-        .px(px(10.0))
-        .py(px(6.0))
+        .px(px(menu.row_padding_x))
+        .py(px(menu.row_padding_y))
         .flex()
         .items_center()
-        .gap(px(9.0))
-        .rounded(px(t.radius(12.0)))
-        .line_height(px(21.0))
+        .gap(px(menu.row_gap))
+        .rounded(px(t.radius(menu.row_radius)))
+        .line_height(px(menu.row_line_height))
         .whitespace_nowrap()
         .cursor_pointer()
         .map(|s| {

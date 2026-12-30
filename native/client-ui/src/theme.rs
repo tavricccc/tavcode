@@ -252,6 +252,46 @@ impl ThemeTokens {
         }
     }
 
+    /// The color a bundle asked for by name, after any imported theme changed it.
+    pub fn color(&self, token: tavcode_ui_bundle::ColorToken) -> Rgba {
+        use tavcode_ui_bundle::ColorToken as C;
+        match token {
+            C::Canvas => self.canvas,
+            C::Chrome => self.chrome,
+            C::Toolbar => self.toolbar,
+            C::Sidebar => self.sidebar,
+            C::SidebarForeground => self.sidebar_foreground,
+            C::SidebarMutedForeground => self.sidebar_muted_foreground,
+            C::SidebarControlSurface => self.sidebar_control_surface,
+            C::SidebarRowHover => self.sidebar_row_hover,
+            C::SidebarRowActive => self.sidebar_row_active,
+            C::SidebarBorder => self.sidebar_border,
+            C::Surface => self.surface,
+            C::SurfaceRaised => self.surface_raised,
+            C::SurfaceOverlay => self.surface_overlay,
+            C::Text => self.text,
+            C::TextMuted => self.text_muted,
+            C::Placeholder => self.placeholder,
+            C::Secondary => self.secondary,
+            C::SecondaryForeground => self.secondary_foreground,
+            C::Muted => self.muted,
+            C::Border => self.border,
+            C::Input => self.input,
+            C::Focus => self.focus,
+            C::Accent => self.accent,
+            C::AccentForeground => self.accent_foreground,
+            C::AccentSurface => self.accent_surface,
+            C::AccentSurfaceForeground => self.accent_surface_foreground,
+            C::MessageSurface => self.message_surface,
+            C::MessageForeground => self.message_foreground,
+            C::CodeBackground => self.code_background,
+            C::CodeForeground => self.code_foreground,
+            C::Error => self.error,
+            C::Warning => self.warning,
+            C::Success => self.success,
+        }
+    }
+
     pub fn from_theme_json(id: &str, json: &ThemeJsonV1, dark: bool) -> Self {
         Self::from_theme_json_with_base(id, json, Self::builtin("default", dark))
     }

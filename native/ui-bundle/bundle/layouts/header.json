@@ -25,6 +25,7 @@
     ],
     "trailing": [
       "ConnectionStatus",
+      "FindButton",
       "DetailsButton",
       "DrawerButton"
     ]

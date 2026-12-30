@@ -74,6 +74,8 @@ pub fn render_context_card(
         .is_some_and(|e| !e.id.is_empty() && e.id == thread.environment_id);
     let percent = context_percent(thread);
 
+    let snap = app.dynamic_ui.snapshot();
+    let style = snap.components.workspace.get(app.size_class);
     let mut card = div()
         .id("context-card")
         .occlude()
@@ -81,14 +83,14 @@ pub fn render_context_card(
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .on_scroll(|_, _, cx| cx.stop_propagation())
         .on_click(|_, _, cx| cx.stop_propagation())
-        .w(px(274.0))
-        .max_h(px(620.0))
+        .w(px(style.context_card_width))
+        .max_h(px(style.context_card_max_height))
         .overflow_y_scroll()
         .flex_none()
-        .rounded(px(t.radius(27.0)))
+        .rounded(px(t.radius(style.context_card_radius)))
         .bg(t.muted)
         .text_color(t.secondary_foreground)
-        .text_size(px(13.0))
+        .text_size(px(style.context_card_font_size))
         .flex()
         .flex_col()
         .when(floating, |el| {

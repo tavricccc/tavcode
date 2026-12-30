@@ -85,6 +85,16 @@ impl ViewportClass {
         }
     }
 
+    pub fn size_class(self) -> tavcode_ui_bundle::SizeClass {
+        use tavcode_ui_bundle::SizeClass;
+        match self {
+            Self::Compact => SizeClass::Compact,
+            Self::Medium => SizeClass::Medium,
+            Self::Expanded => SizeClass::Expanded,
+            Self::Wide => SizeClass::Wide,
+        }
+    }
+
     pub fn is_mobile(self) -> bool {
         matches!(self, Self::Compact | Self::Medium)
     }

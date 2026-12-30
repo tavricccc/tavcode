@@ -241,15 +241,18 @@ impl TavcodeApp {
             let insets = window.insets().effective();
             return (vp_w - f32::from(insets.left + insets.right)).clamp(0.0, 420.0);
         }
+        let snap = self.dynamic_ui.snapshot();
+        let style = snap.components.workspace.get(self.size_class);
+        let min = style.drawer_min_width;
         if self.drawer_state.expanded {
-            (vp_w * 0.65).clamp(420.0, (vp_w - 300.0).max(420.0))
+            (vp_w * style.drawer_expanded_share).clamp(420.0, (vp_w - 300.0).max(420.0))
         } else {
             let max_w = if self.sidebar_open && !spec.sidebar_overlay {
-                (vp_w - self.sidebar_width_in(window) - 330.0).max(346.0)
+                (vp_w - self.sidebar_width_in(window) - 330.0).max(min)
             } else {
-                (vp_w - 404.0).max(346.0)
+                (vp_w - 404.0).max(min)
             };
-            self.drawer_width.clamp(346.0, max_w)
+            self.drawer_width.clamp(min, max_w)
         }
     }
 

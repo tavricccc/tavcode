@@ -273,11 +273,11 @@ fn render_folder_browser(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<Tav
     let error = browse.and_then(|b| b.error.clone());
     let folder_row = |id: gpui::ElementId, dir: String, cx: &mut Context<TavcodeApp>| {
         let env_id = env_id.clone();
-        popup_row(id, false, t, cx.listener(move |this, _, _, cx| {
+        popup_row(id, false, &app.menu_style(), t, cx.listener(move |this, _, _, cx| {
             this.browse_folder(env_id.clone(), dir.clone(), cx);
         }))
     };
-    let mut list = popup("folder-browser", t)
+    let mut list = popup("folder-browser", &app.menu_style(), t)
         .absolute()
         .top(px(44.0))
         .left_0()
@@ -331,7 +331,7 @@ fn render_folder_browser(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<Tav
     if let Some(listing) = listing {
         let (choose_env, choose_dir) = (env_id.clone(), listing.dir.clone());
         list = list.child(
-            popup_row("folder-choose", true, t, cx.listener(move |this, _, _, cx| {
+            popup_row("folder-choose", true, &app.menu_style(), t, cx.listener(move |this, _, _, cx| {
                 this.project_menu_open = false;
                 this.set_draft_target(choose_env.clone(), choose_dir.clone(), cx);
             }))
@@ -376,7 +376,7 @@ fn render_device_menu(
         let reachable = online.contains(id);
         let note = if !reachable { "（離線）" } else if here { "（本機）" } else { "" };
         let (id, selected) = (id.clone(), id == current);
-        popup_row(("draft-device", i), selected, t, cx.listener(move |this, _, _, cx| {
+        popup_row(("draft-device", i), selected, &app.menu_style(), t, cx.listener(move |this, _, _, cx| {
             if reachable {
                 this.device_menu_open = false;
                 this.switch_draft_device(&id, cx);
@@ -387,7 +387,7 @@ fn render_device_menu(
         .child(div().min_w_0().truncate().child(SharedString::from(format!("{name}{note}"))))
     });
     deferred(
-        popup("device-menu", t)
+        popup("device-menu", &app.menu_style(), t)
             .absolute()
             .top(px(36.0))
             .left_0()
@@ -586,7 +586,7 @@ fn render_new_chat_view(
                             let t2 = t.clone();
                             el.child(
                                 deferred(
-                                    popup("project-menu", &t2)
+                                    popup("project-menu", &app.menu_style(), &t2)
                                         .absolute()
                                         .top(px(44.0))
                                         .left_0()
@@ -612,6 +612,7 @@ fn render_new_chat_view(
                                             popup_row(
                                                 ("proj-choice", i),
                                                 selected,
+                                                &app.menu_style(),
                                                 &t2,
                                                 cx.listener(move |this, _, _, cx| {
                                                     this.project_menu_open = false;
@@ -637,6 +638,7 @@ fn render_new_chat_view(
                                             popup_row(
                                                 "proj-browse",
                                                 false,
+                                                &app.menu_style(),
                                                 &t2,
                                                 cx.listener(|this, _, _, cx| {
                                                     this.pick_new_thread_folder(cx);

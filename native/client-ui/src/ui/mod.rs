@@ -546,6 +546,8 @@ pub struct TavcodeApp {
     pub offline_cache_saved_at: Option<u64>,
     pub dynamic_ui: crate::dynamic_ui::DynamicUi,
     dynamic_ui_confirmed: bool,
+    /// Layout class of the whole window, refreshed before every frame.
+    pub(super) size_class: tavcode_ui_bundle::SizeClass,
     ui_check: ui_updates::UiCheck,
 }
 
@@ -855,14 +857,14 @@ impl TavcodeApp {
             side_slide: Slide::new(true),
             drawer_slide: Slide::new(false),
             sidebar_open: true,
-            sidebar_width: 281.0,
+            sidebar_width: dynamic_ui.snapshot().components.sidebar.regular.width,
             context_card_open: true,
             floating_card: None,
             subagents_expanded: true,
             context_limits_open: true,
             drawer_open: false,
             drawer_tab: SurfaceTab::Diff,
-            drawer_width: 474.0,
+            drawer_width: dynamic_ui.snapshot().components.workspace.regular.drawer_width,
             active_modal: initial_modal,
             model_picker_open: false,
             model_picker_target: None,
@@ -978,6 +980,7 @@ impl TavcodeApp {
             offline_cache_saved_at: None,
             dynamic_ui,
             dynamic_ui_confirmed: false,
+            size_class: tavcode_ui_bundle::SizeClass::Wide,
             ui_check: Default::default(),
         };
 
@@ -4793,6 +4796,47 @@ impl TavcodeApp {
         }.spec()
     }
 
+    pub(super) fn menu_style(&self) -> tavcode_ui_bundle::MenuStyle {
+        self.dynamic_ui.snapshot().components.menu.get(self.size_class).clone()
+    }
+
+    /// Smallest comfortable size of a button for the current layout.
+    pub(super) fn touch_target(&self) -> f32 {
+        use tavcode_ui_bundle::SizeClass;
+        if matches!(self.size_class, SizeClass::Compact | SizeClass::Medium) { 42.0 } else { 0.0 }
+    }
+
+    /// The iOS edge swipe. Closes whatever is on top, then shows the conversation list.
+    fn on_back(&mut self, event: &gpui::BackGestureEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.phase != gpui::BackGesturePhase::Committed {
+            return;
+        }
+        let spec = self.responsive_spec(window);
+        if self.has_overlay() {
+            self.on_close_overlay(&CloseOverlay, window, cx);
+        } else if spec.drawer_overlay && self.drawer_open {
+            self.drawer_open = false;
+        } else if spec.sidebar_overlay && !self.sidebar_open {
+            self.sidebar_open = true;
+        }
+        cx.notify();
+    }
+
+    fn has_overlay(&self) -> bool {
+        self.modal_state.confirm.is_some()
+            || self.drawer_state.ql_lightbox_open
+            || self.confirm_delete.is_some()
+            || self.row_menu.is_some()
+            || self.model_picker_open
+            || self.model_picker_target.is_some()
+            || self.device_menu_open
+            || self.project_menu_open
+            || self.filter_open
+            || self.floating_card.is_some()
+            || self.find.is_some()
+            || !matches!(self.active_modal, ActiveModal::None)
+    }
+
     fn on_cycle_viewport_preset(&mut self, _: &CycleViewportPreset, _window: &mut Window, cx: &mut Context<Self>) {
         self.dev_viewport = self.dev_viewport.next();
         self.toast(format!("預覽視窗模式：{}", self.dev_viewport.label()), false);
@@ -4873,6 +4917,10 @@ impl Render for TavcodeApp {
                 }
             });
         }
+        let spec = self.responsive_spec(window);
+        self.size_class = spec.class.size_class();
+        let snap = self.dynamic_ui.snapshot();
+        let workspace = snap.components.workspace.get(self.size_class);
         let insets = window.insets().effective();
         if let Some(reason) = self.remote.reset.take() {
             let rt = self.rt.clone();
@@ -4924,7 +4972,6 @@ impl Render for TavcodeApp {
         if self.side_slide.running() || self.drawer_slide.running() || !self.title_changes.is_empty() {
             window.request_animation_frame();
         }
-        let spec = self.responsive_spec(window);
         let with_side = left > 0.0 || self.sidebar_open;
         let with_drawer = right > 0.0 || self.drawer_open;
         let left_offset = (left - 1.0) * self.sidebar_width_in(window);
@@ -4998,6 +5045,7 @@ impl Render for TavcodeApp {
             .on_action(cx.listener(Self::on_focus_next_pane))
             .on_action(cx.listener(Self::on_copy_selection))
             .on_action(cx.listener(Self::on_cycle_viewport_preset))
+            .on_back_gesture(cx.listener(Self::on_back))
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
                 if this.timeline_state.selection.borrow_mut().quote_at.take().is_some() {
                     cx.notify();
@@ -5021,8 +5069,7 @@ impl Render for TavcodeApp {
                     }
                 } else if this.resizing_sidebar {
                     let x = f32::from(ev.position.x);
-                    let max = (f32::from(window.viewport_size().width) * 0.34).min(420.0);
-                    this.sidebar_width = x.clamp(238.0, max.max(238.0));
+                    this.sidebar_width = this.clamp_sidebar_width(x, window);
                     cx.notify();
                 } else if this.resizing_drawer {
                     let win_w = f32::from(window.viewport_size().width);
@@ -5083,7 +5130,7 @@ impl Render for TavcodeApp {
                                     cx.stop_propagation();
                                     this.resizing_sidebar = ev.click_count == 1;
                                     if ev.click_count == 2 {
-                                        this.sidebar_width = 281.0;
+                                        this.sidebar_width = this.dynamic_ui.snapshot().components.sidebar.regular.width;
                                     }
                                     cx.notify();
                                 })),
@@ -5100,8 +5147,8 @@ impl Render for TavcodeApp {
                     .flex_row()
                     .bg(t.canvas)
                     .when(with_side && !spec.sidebar_overlay, |el| {
-                        el.rounded_tl(px(t.radius(27.0)))
-                            .rounded_bl(px(t.radius(27.0)))
+                        el.rounded_tl(px(t.radius(workspace.radius)))
+                            .rounded_bl(px(t.radius(workspace.radius)))
                     })
                     .overflow_hidden()
                     .relative()
@@ -5161,7 +5208,7 @@ impl Render for TavcodeApp {
                                             cx.stop_propagation();
                                             this.resizing_drawer = ev.click_count == 1;
                                             if ev.click_count == 2 {
-                                                this.drawer_width = 474.0;
+                                                this.drawer_width = this.dynamic_ui.snapshot().components.workspace.regular.drawer_width;
                                             }
                                             cx.notify();
                                         })),
@@ -5366,21 +5413,21 @@ impl Render for TavcodeApp {
                 el.child(
                     div()
                         .absolute()
-                        .bottom(px(14.0))
-                        .right(px(14.0))
+                        .bottom(insets.bottom + px(workspace.toast_margin))
+                        .right(insets.right + px(workspace.toast_margin))
                         .flex()
                         .flex_col()
-                        .gap(px(7.0))
+                        .gap(px(workspace.toast_gap))
                         .children(self.toasts.iter().enumerate().map(|(i, toast)| {
                             div()
                                 .id(SharedString::from(format!("toast-{i}-{}", toast.key())))
-                                .px(px(14.0))
-                                .py(px(9.0))
-                                .rounded(px(t.radius(20.0)))
+                                .px(px(workspace.toast_padding_x))
+                                .py(px(workspace.toast_padding_y))
+                                .rounded(px(t.radius(workspace.toast_radius)))
                                 .bg(t.surface_overlay)
                                 .border_1()
                                 .border_color(if toast.is_error { t.error } else { t.border })
-                                .text_size(px(13.0))
+                                .text_size(px(workspace.toast_font_size))
                                 .text_color(if toast.is_error { t.error } else { t.text })
                                 .child(SharedString::from(toast.text.clone()))
                                 .with_animation(

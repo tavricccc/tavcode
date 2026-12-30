@@ -17,6 +17,7 @@ use gpui::{
     SharedString, Transformation, canvas, deferred, div, percentage, point, prelude::*, px, rgb,
 };
 use std::time::Duration;
+use tavcode_ui_bundle::ComposerItem;
 
 const SLASH_COMMANDS: &[(&str, &str, bool)] = &[
     ("attach", "加入附件", false),
@@ -267,7 +268,7 @@ pub fn render_composer_zone(
     cx: &mut Context<TavcodeApp>,
 ) -> impl IntoElement {
     let snap = app.dynamic_ui.snapshot();
-    let style = snap.components.composer.get(snap.tokens.breakpoints.size_class(pane_width));
+    let style = snap.components.composer.get(app.size_class);
     let pad_x = if pane_width < style.narrow_below { style.outer_padding_x_narrow } else { style.outer_padding_x };
     div()
         .flex_none()
@@ -320,7 +321,7 @@ pub fn render_composer_box_with_pet(
     };
     let ac = detect_autocomplete(app, thread, &text, cursor);
     let snap = app.dynamic_ui.snapshot();
-    let style = snap.components.composer.get(snap.tokens.breakpoints.size_class(pane_width));
+    let style = snap.components.composer.get(app.size_class);
     let menu_open = ac.is_some();
     input.update(cx, |i, _| i.set_menu_open(menu_open));
 
@@ -329,7 +330,7 @@ pub fn render_composer_box_with_pet(
         .relative()
         .when(style.show_pet, |el| el.child(render_mochi_pet(SharedString::from(format!("mochi-{key}")), is_running, app)))
         .child(render_auto_resume_card(app, thread, t, cx))
-        .child(render_composer_box(app, thread, &key, input, &text, is_running, style, t, cx))
+        .child(render_composer_box(app, thread, &key, input, &text, is_running, t, cx))
         .when_some(ac, |el, kind| {
             el.child(
                 deferred(render_composer_autocomplete(
@@ -500,10 +501,13 @@ fn render_composer_box(
     input: gpui::Entity<crate::text_input::TextInput>,
     text: &str,
     is_running: bool,
-    style: &tavcode_ui_bundle::ComposerStyle,
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> impl IntoElement {
+    let snap = app.dynamic_ui.snapshot();
+    let style = snap.components.composer.get(app.size_class);
+    let layout = snap.layouts.composer.get(app.size_class);
+    let labels = &snap.text.composer;
     let uploading = app.attachments_for(key).iter().any(|(id, file)| {
         file.path.is_none() && file.data_url.is_none() && text.contains(&super::attachment_marker(*id))
     });
@@ -546,7 +550,7 @@ fn render_composer_box(
             } else {
                 current_inst
                     .map(|i| i.display_name.clone())
-                    .unwrap_or_else(|| "選擇模型".to_string())
+                    .unwrap_or_else(|| labels.choose_model.to_string())
             }
         });
     if selected_model_info
@@ -562,31 +566,14 @@ fn render_composer_box(
     let recording = voice_for_here && matches!(app.voice_state, crate::voice::VoiceState::Recording);
     let voice_active = voice_for_here && !matches!(app.voice_state, crate::voice::VoiceState::Idle);
 
-    let key_owned = key.to_string();
     let drop_target = target_id_opt.clone();
-    let attach_target = target_id_opt.clone();
-    let photo_target = target_id_opt.clone();
-    let mic_target = target_id_opt.clone();
-    let send_target = target_id_opt.clone();
-    let stop_tid = target_id_opt.clone();
-    let picker_key = key_owned.clone();
-    let picker_inst = inst_id.clone();
-
-    div()
-        .id(SharedString::from(format!("composer-drop-{key}")))
-        .w_full()
-        .min_h(px(style.min_height))
-        .rounded(px(t.radius(style.radius)))
-        .bg(t.message_surface)
-        .on_drop::<ExternalPaths>(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
-            this.upload_local_paths_for_target(drop_target.clone(), paths.paths().to_vec(), cx);
-        }))
-        .flex()
-        .flex_col()
-        .justify_between()
-        // Voice status bar
-        .when(voice_active, |el| {
-            el.child(
+    // Each part owns its state and behaviour. The bundle only decides where it goes.
+    let part = |item: ComposerItem| -> Option<AnyElement> {
+        Some(match item {
+            ComposerItem::VoiceStatus => {
+                if !voice_active {
+                    return None;
+                }
                 div()
                     .px(px(16.0))
                     .pt(px(10.0))
@@ -594,14 +581,14 @@ fn render_composer_box(
                     .items_center()
                     .justify_between()
                     .gap(px(8.0))
-                    .text_size(px(12.5))
+                    .text_size(px(style.voice_status_font_size))
                     .child(match &app.voice_state {
                         crate::voice::VoiceState::Recording => div()
                             .flex()
                             .items_center()
                             .gap(px(6.0))
                             .text_color(t.error)
-                            .child("● 錄音中… 再次點擊麥克風結束並轉寫")
+                            .child(labels.voice_recording.to_string())
                             .into_any_element(),
                         crate::voice::VoiceState::Transcribing => div()
                             .flex()
@@ -609,7 +596,7 @@ fn render_composer_box(
                             .gap(px(6.0))
                             .text_color(t.accent)
                             .child(loader("voice-transcribing", 13.0, t.accent))
-                            .child("語音轉寫中…")
+                            .child(labels.voice_transcribing.to_string())
                             .into_any_element(),
                         crate::voice::VoiceState::Failed(err) => div()
                             .flex_1()
@@ -639,7 +626,7 @@ fn render_composer_box(
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.retry_voice_transcription(cx);
                                             }))
-                                            .child("重試轉寫"),
+                                            .child(labels.voice_retry.to_string()),
                                     )
                                 })
                                 .child(
@@ -653,25 +640,309 @@ fn render_composer_box(
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.clear_voice_error(cx);
                                         }))
-                                        .child("清除"),
+                                        .child(labels.voice_clear.to_string()),
                                 ),
                         )
+                    })
+                .into_any_element()
+            }
+            ComposerItem::DraftEditor => {
+                div()
+                    .w_full()
+                    .px(px(style.editor_padding_x))
+                    .pt(px(style.editor_padding_top))
+                    .pb(px(style.editor_padding_bottom))
+                    .min_h(px(style.editor_min_height))
+                    .text_size(px(style.editor_font_size))
+                    .line_height(px(style.editor_line_height))
+                    .child(input.clone())
+                .into_any_element()
+            }
+            ComposerItem::AttachmentButton => {
+                let attach_target = target_id_opt.clone();
+                let photo_target = target_id_opt.clone();
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap(px(style.leading_gap))
+                    .child(icon_button(
+                    SharedString::from(format!("attach-{key}")),
+                    "paperclip",
+                    labels.attach.to_string(),
+                    style.attachment_button_size,
+                    false,
+                    t,
+                    cx.listener(move |this, _, _, cx| {
+                        this.attach_files_for_target(attach_target.clone(), cx);
                     }),
-            )
+                    ))
+                    .when(crate::platform::platform().has_photo_picker(), |el| {
+                        el.child(icon_button(
+                        SharedString::from(format!("photo-{key}")), "image", "照片圖庫",
+                        style.attachment_button_size, false, t,
+                        cx.listener(move |this, _, _, cx| {
+                            this.pick_attachments(photo_target.clone(), true, cx);
+                        }),
+                        ))
+                    })
+                    .into_any_element()
+            }
+            ComposerItem::SendModeToggle => {
+                if !(is_running && can_send) {
+                    return None;
+                }
+                let is_steer = app.send_mode_for(key) != "queue";
+                let key_steer = key.to_string();
+                let key_queue = key.to_string();
+                div()
+                    .p(px(2.0))
+                    .rounded_full()
+                    .bg(t.canvas)
+                    .flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    .text_size(px(style.send_mode_font_size))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("mode-steer-{key}")))
+                            .tip(labels.steer_hint.to_string(), t)
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .rounded_full()
+                            .cursor_pointer()
+                            .map(|s| {
+                                if is_steer {
+                                    s.bg(t.accent_surface).text_color(t.accent_surface_foreground)
+                                } else {
+                                    s.text_color(t.text_muted).hover(|h| h.bg(t.hover_overlay()))
+                                }
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_send_mode_for(&key_steer, "steer");
+                                cx.notify();
+                            }))
+                            .child(labels.steer.to_string()),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("mode-queue-{key}")))
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .rounded_full()
+                            .cursor_pointer()
+                            .map(|s| {
+                                if !is_steer {
+                                    s.bg(t.accent_surface).text_color(t.accent_surface_foreground)
+                                } else {
+                                    s.text_color(t.text_muted).hover(|h| h.bg(t.hover_overlay()))
+                                }
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_send_mode_for(&key_queue, "queue");
+                                cx.notify();
+                            }))
+                            .child(labels.queue.to_string()),
+                    )
+                .into_any_element()
+            }
+            ComposerItem::ModelPicker => {
+                let picker_key = key.to_string();
+                let picker_inst = inst_id.clone();
+                let model_label = model_label.clone();
+                div()
+                    .id(SharedString::from(format!("model-picker-{key}")))
+                    .min_w_0()
+                    .h(px(style.model_picker_height))
+                    .px(px(style.model_picker_padding_x))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.hover_overlay()))
+                    .active(|s| s.opacity(0.72))
+                    .tip(labels.choose_model.to_string(), t)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.model_picker_target.as_deref() == Some(picker_key.as_str()) {
+                            this.model_picker_target = None;
+                            this.model_picker_open = false;
+                        } else {
+                            this.model_picker_target = Some(picker_key.clone());
+                            this.model_picker_open = true;
+                            this.model_search_input.update(cx, |i, cx| i.clear(cx));
+                            let has_fav = !this.favorite_models.is_empty();
+                            this.model_picker_rail = if has_fav {
+                                None
+                            } else {
+                                picker_inst.clone().or_else(|| this.instances.first().map(|i| i.id.clone()))
+                            };
+                        }
+                        cx.notify();
+                    }))
+                    .child(app.provider_mark(env_id, driver, badge, 15.0))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(style.model_picker_font_size))
+                            .text_color(t.secondary_foreground)
+                            .child(SharedString::from(model_label)),
+                    )
+                .into_any_element()
+            }
+            ComposerItem::CancelRecordingButton => {
+                if !recording {
+                    return None;
+                }
+                icon_button(
+                SharedString::from(format!("cancel-recording-{key}")),
+                "x", labels.voice_cancel.to_string(), style.cancel_recording_button_size, false, t,
+                cx.listener(|this, _, _, cx| this.cancel_recording(cx)),
+                )
+                .into_any_element()
+            }
+            ComposerItem::StopButton => {
+                if !is_running || recording {
+                    return None;
+                }
+                let stop_id = target_id_opt.clone();
+                let compact_stop = can_send;
+                let bg: Rgba = if compact_stop { t.text_muted } else { t.accent };
+                let fg: Rgba = if compact_stop { t.canvas } else { t.accent_foreground };
+                div()
+                    .id(SharedString::from(format!("stop-{key}")))
+                    .size(px(style.send_button_size))
+                    .flex_none()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.92))
+                    .active(|s| s.opacity(0.75))
+                    .tip(labels.stop.to_string(), t)
+                    .on_click(cx.listener(move |this, _, _, _| {
+                        if let Some(tid) = stop_id.as_deref() {
+                            this.stop_thread(tid);
+                        }
+                    }))
+                    .child(if compact_stop {
+                        div().absolute().inset_0().rounded_full().bg(bg).into_any_element()
+                    } else {
+                        icon("send-scallop", style.send_button_size, bg)
+                            .with_animation(
+                                SharedString::from(format!("stop-spin-{key}")),
+                                activity_animation(Duration::from_millis(5500)),
+                                |el, delta| {
+                                    el.with_transformation(Transformation::rotate(
+                                        percentage(delta),
+                                    ))
+                                },
+                            )
+                            .into_any_element()
+                    })
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon("stop", style.stop_icon_size, fg)),
+                    )
+                .into_any_element()
+            }
+            ComposerItem::VoiceButton => {
+                if !supports(Feature::Recording) {
+                    return None;
+                }
+                let mic_target = target_id_opt.clone();
+                icon_button(
+                SharedString::from(format!("mic-{key}")),
+                "mic",
+                if voice_active { labels.voice_stop.to_string() } else { labels.voice_start.to_string() },
+                style.voice_button_size,
+                recording,
+                t,
+                cx.listener(move |this, _, _, cx| {
+                    this.handle_mic_click_for_target(mic_target.clone(), cx);
+                }),
+                )
+                .into_any_element()
+            }
+            ComposerItem::SendButton => {
+                if is_running && !can_send {
+                    return None;
+                }
+                let send_target = target_id_opt.clone();
+                let env_opt = thread
+                    .map(|thr| thr.environment_id.as_str())
+                    .or_else(|| app.draft_env());
+                let scheduled_send = app.will_schedule_send(thread, inst_id.as_deref(), env_opt);
+                let bg: gpui::Hsla = if can_send {
+                    t.accent.into()
+                } else {
+                    alpha(t.text, 0.14)
+                };
+                let fg = if can_send {
+                    t.accent_foreground
+                } else {
+                    t.text_muted
+                };
+                let inp_send = input.clone();
+                div()
+                    .id(SharedString::from(format!("send-{key}")))
+                    .size(px(style.send_button_size))
+                    .flex_none()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(can_send, |s| {
+                        s.cursor_pointer().hover(|h| h.opacity(0.92)).active(|h| h.opacity(0.75))
+                    })
+                    .tip(if scheduled_send { labels.send_scheduled.to_string() } else { labels.send.to_string() }, t)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !can_send || inp_send.read(cx).submit_blocked_by_ime() {
+                            return;
+                        }
+                        let txt = inp_send.read(cx).text().trim().to_string();
+                        this.send_message_for_thread(send_target.clone(), txt, cx);
+                    }))
+                    .child(icon("send-scallop", style.send_button_size, bg))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon(if scheduled_send { "clock-3" } else { "arrow-up" }, style.send_icon_size, fg)),
+                    )
+                .into_any_element()
+            }
         })
-        // Multiline text editor
-        .child(
-            div()
-                .w_full()
-                .px(px(style.editor_padding_x))
-                .pt(px(style.editor_padding_top))
-                .pb(px(style.editor_padding_bottom))
-                .min_h(px(style.editor_min_height))
-                .text_size(px(style.editor_font_size))
-                .line_height(px(style.editor_line_height))
-                .child(input.clone()),
-        )
-        // Controls bar (`.controls`)
+    };
+    let parts = |items: &[ComposerItem]| -> Vec<AnyElement> { items.iter().filter_map(|item| part(*item)).collect() };
+    let status = parts(&layout.status);
+    let content = parts(&layout.content);
+    let leading = parts(&layout.leading);
+    let trailing = parts(&layout.trailing);
+
+    div()
+        .id(SharedString::from(format!("composer-drop-{key}")))
+        .w_full()
+        .min_h(px(style.min_height))
+        .rounded(px(t.radius(style.radius)))
+        .bg(t.message_surface)
+        .on_drop::<ExternalPaths>(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+            this.upload_local_paths_for_target(drop_target.clone(), paths.paths().to_vec(), cx);
+        }))
+        .flex()
+        .flex_col()
+        .justify_between()
+        .children(status)
+        .children(content)
         .child(
             div()
                 .px(px(style.controls_padding))
@@ -680,255 +951,8 @@ fn render_composer_box(
                 .items_center()
                 .justify_between()
                 .gap(px(style.controls_gap))
-                // Left: paperclip + steer/queue toggle while running
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.0))
-                        .child(icon_button(
-                            SharedString::from(format!("attach-{key}")),
-                            "paperclip",
-                            "附加檔案或圖片",
-                            style.attachment_button_size,
-                            false,
-                            t,
-                            cx.listener(move |this, _, _, cx| {
-                                this.attach_files_for_target(attach_target.clone(), cx);
-                            }),
-                        ))
-                        .when(crate::platform::platform().has_photo_picker(), |el| {
-                            el.child(icon_button(
-                                SharedString::from(format!("photo-{key}")), "image", "照片圖庫",
-                                style.attachment_button_size, false, t,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.pick_attachments(photo_target.clone(), true, cx);
-                                }),
-                            ))
-                        })
-                        .when(is_running && can_send, |el| {
-                            let is_steer = app.send_mode_for(key) != "queue";
-                            let key_steer = key_owned.clone();
-                            let key_queue = key_owned.clone();
-                            el.child(
-                                div()
-                                    .p(px(2.0))
-                                    .rounded_full()
-                                    .bg(t.canvas)
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(2.0))
-                                    .text_size(px(11.5))
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(format!("mode-steer-{key}")))
-                                            .tip("交給代理即時處理，不支援時優先排到下一回合", t)
-                                            .px(px(8.0))
-                                            .py(px(3.0))
-                                            .rounded_full()
-                                            .cursor_pointer()
-                                            .map(|s| {
-                                                if is_steer {
-                                                    s.bg(t.accent_surface).text_color(t.accent_surface_foreground)
-                                                } else {
-                                                    s.text_color(t.text_muted).hover(|h| h.bg(t.hover_overlay()))
-                                                }
-                                            })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.set_send_mode_for(&key_steer, "steer");
-                                                cx.notify();
-                                            }))
-                                            .child("即時引導"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(format!("mode-queue-{key}")))
-                                            .px(px(8.0))
-                                            .py(px(3.0))
-                                            .rounded_full()
-                                            .cursor_pointer()
-                                            .map(|s| {
-                                                if !is_steer {
-                                                    s.bg(t.accent_surface).text_color(t.accent_surface_foreground)
-                                                } else {
-                                                    s.text_color(t.text_muted).hover(|h| h.bg(t.hover_overlay()))
-                                                }
-                                            })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.set_send_mode_for(&key_queue, "queue");
-                                                cx.notify();
-                                            }))
-                                            .child("排隊"),
-                                    ),
-                            )
-                        }),
-                )
-                // Right: Model selector + Stop (if running) + Mic + Send
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("model-picker-{key}")))
-                                .min_w_0()
-                                .h(px(35.0))
-                                .px(px(9.0))
-                                .rounded_full()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(t.hover_overlay()))
-                                .active(|s| s.opacity(0.72))
-                                .tip("選擇模型", t)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.model_picker_target.as_deref() == Some(picker_key.as_str()) {
-                                        this.model_picker_target = None;
-                                        this.model_picker_open = false;
-                                    } else {
-                                        this.model_picker_target = Some(picker_key.clone());
-                                        this.model_picker_open = true;
-                                        this.model_search_input.update(cx, |i, cx| i.clear(cx));
-                                        let has_fav = !this.favorite_models.is_empty();
-                                        this.model_picker_rail = if has_fav {
-                                            None
-                                        } else {
-                                            picker_inst.clone().or_else(|| this.instances.first().map(|i| i.id.clone()))
-                                        };
-                                    }
-                                    cx.notify();
-                                }))
-                                .child(app.provider_mark(env_id, driver, badge, 15.0))
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(px(13.5))
-                                        .text_color(t.secondary_foreground)
-                                        .child(SharedString::from(model_label)),
-                                ),
-                        )
-                        .when(recording, |el| el.child(icon_button(
-                            SharedString::from(format!("cancel-recording-{key}")),
-                            "x", "取消錄音", 36.0, false, t,
-                            cx.listener(|this, _, _, cx| this.cancel_recording(cx)),
-                        )))
-                        .when(is_running && !recording, |el| {
-                            let stop_id = stop_tid.clone();
-                            let compact_stop = can_send;
-                            let bg: Rgba = if compact_stop { t.text_muted } else { t.accent };
-                            let fg: Rgba = if compact_stop { t.canvas } else { t.accent_foreground };
-                            el.child(
-                                div()
-                                    .id(SharedString::from(format!("stop-{key}")))
-                                    .size(px(39.0))
-                                    .flex_none()
-                                    .relative()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .hover(|s| s.opacity(0.92))
-                                    .active(|s| s.opacity(0.75))
-                                    .tip("停止執行", t)
-                                    .on_click(cx.listener(move |this, _, _, _| {
-                                        if let Some(tid) = stop_id.as_deref() {
-                                            this.stop_thread(tid);
-                                        }
-                                    }))
-                                    .child(if compact_stop {
-                                        div().absolute().inset_0().rounded_full().bg(bg).into_any_element()
-                                    } else {
-                                        icon("send-scallop", 39.0, bg)
-                                            .with_animation(
-                                                SharedString::from(format!("stop-spin-{key}")),
-                                                activity_animation(Duration::from_millis(5500)),
-                                                |el, delta| {
-                                                    el.with_transformation(Transformation::rotate(
-                                                        percentage(delta),
-                                                    ))
-                                                },
-                                            )
-                                            .into_any_element()
-                                    })
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .inset_0()
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(icon("stop", 19.0, fg)),
-                                    ),
-                            )
-                        })
-                        // Microphone button
-                        .when(supports(Feature::Recording), |el| {
-                            el.child(icon_button(
-                                SharedString::from(format!("mic-{key}")),
-                                "mic",
-                                if voice_active { "結束錄音並轉寫" } else { "語音輸入（Gemini）" },
-                                32.0,
-                                recording,
-                                t,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.handle_mic_click_for_target(mic_target.clone(), cx);
-                                }),
-                            ))
-                        })
-                        // Send button (shown when idle, OR when running with draft text to steer/queue)
-                        .when(!is_running || can_send, |el| {
-                            let env_opt = thread
-                                .map(|thr| thr.environment_id.as_str())
-                                .or_else(|| app.draft_env());
-                            let scheduled_send = app.will_schedule_send(thread, inst_id.as_deref(), env_opt);
-                            let bg: gpui::Hsla = if can_send {
-                                t.accent.into()
-                            } else {
-                                alpha(t.text, 0.14)
-                            };
-                            let fg = if can_send {
-                                t.accent_foreground
-                            } else {
-                                t.text_muted
-                            };
-                            let inp_send = input.clone();
-                            el.child(
-                                div()
-                                    .id(SharedString::from(format!("send-{key}")))
-                                    .size(px(39.0))
-                                    .flex_none()
-                                    .relative()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .when(can_send, |s| {
-                                        s.cursor_pointer().hover(|h| h.opacity(0.92)).active(|h| h.opacity(0.75))
-                                    })
-                                    .tip(if scheduled_send { "排定於額度重置後送出" } else { "送出訊息" }, t)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if !can_send || inp_send.read(cx).submit_blocked_by_ime() {
-                                            return;
-                                        }
-                                        let txt = inp_send.read(cx).text().trim().to_string();
-                                        this.send_message_for_thread(send_target.clone(), txt, cx);
-                                    }))
-                                    .child(icon("send-scallop", 39.0, bg))
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .inset_0()
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(icon(if scheduled_send { "clock-3" } else { "arrow-up" }, 16.5, fg)),
-                                    ),
-                            )
-                        }),
-                ),
+                .child(div().min_w_0().flex().items_center().gap(px(style.leading_gap)).children(leading))
+                .child(div().min_w_0().flex().items_center().gap(px(style.trailing_gap)).children(trailing)),
         )
 }
 
@@ -1014,7 +1038,7 @@ fn render_model_picker_popover(
     let narrow = pane_width < 640.0;
     let width = if narrow { (pane_width - 36.0).max(360.0) } else { 590.0 };
 
-    popup("model-picker-popover", t)
+    popup("model-picker-popover", &app.menu_style(), t)
         .p_0()
         .gap_0()
         .absolute()
@@ -1050,7 +1074,7 @@ fn render_model_picker_popover(
                         .flex_col()
                         .gap(px(3.0))
                         .child(
-                            popup_row("mp-rail-fav", rail.is_none(), t, cx.listener(|this, _, _, cx| {
+                            popup_row("mp-rail-fav", rail.is_none(), &app.menu_style(), t, cx.listener(|this, _, _, cx| {
                                 this.model_picker_rail = None;
                                 cx.notify();
                             }))
@@ -1062,7 +1086,7 @@ fn render_model_picker_popover(
                         .children(providers.iter().enumerate().map(|(i, inst)| {
                             let is_sel = rail.as_deref() == Some(inst.id.as_str());
                             let id = inst.id.clone();
-                            popup_row(("mp-inst", i), is_sel, t, cx.listener(move |this, _, _, cx| {
+                            popup_row(("mp-inst", i), is_sel, &app.menu_style(), t, cx.listener(move |this, _, _, cx| {
                                 this.model_picker_rail = Some(id.clone());
                                 cx.notify();
                             }))
@@ -1073,7 +1097,7 @@ fn render_model_picker_popover(
                         }))
                         .child(div().flex_1())
                         .child(
-                            popup_row("mp-manage", false, t, cx.listener(move |this, _, _, cx| {
+                            popup_row("mp-manage", false, &app.menu_style(), t, cx.listener(move |this, _, _, cx| {
                                 this.model_picker_open = false;
                                 this.model_picker_target = None;
                                 this.open_settings(SettingsSection::Providers, cx);
@@ -1272,7 +1296,7 @@ fn render_model_picker_popover(
                             .children(thinking_levels.into_iter().enumerate().map(|(i, lvl)| {
                                 let is_sel = cur_thinking == lvl;
                                 let tid_c = target_tid.clone();
-                                popup_row(("mp-think", i), is_sel, t, cx.listener(move |this, _, _, cx| {
+                                popup_row(("mp-think", i), is_sel, &app.menu_style(), t, cx.listener(move |this, _, _, cx| {
                                     this.update_thread_model(tid_c.as_deref(), None, None, Some(lvl), None, cx);
                                     this.model_picker_open = false;
                                     this.model_picker_target = None;
@@ -1345,7 +1369,7 @@ fn render_composer_autocomplete(
     match kind {
         AutocompleteKind::Slash(commands) => {
             let selected = app.autocomplete_index.min(commands.len().saturating_sub(1));
-            popup("slash-autocomplete", t)
+            popup("slash-autocomplete", &app.menu_style(), t)
                 .absolute()
                 .bottom(gpui::relative(1.0))
                 .mb(px(8.0))
@@ -1360,7 +1384,7 @@ fn render_composer_autocomplete(
                     let tid_c = tid_owned.clone();
                     let name = format!("/{}", command.name);
                     let desc = command.description.clone();
-                    popup_row(("slash-cmd", i), i == selected, t, cx.listener(move |this, _, window, cx| {
+                    popup_row(("slash-cmd", i), i == selected, &app.menu_style(), t, cx.listener(move |this, _, window, cx| {
                         this.run_slash_command(tid_c.as_deref(), &command, cx);
                         if !command.local {
                             window.focus(&this.composer_input_for(tid_c.as_deref(), cx).focus_handle(cx), cx);
@@ -1387,7 +1411,7 @@ fn render_composer_autocomplete(
         }
         AutocompleteKind::Mention { start, end, matches } => {
             let selected = app.autocomplete_index.min(matches.len().saturating_sub(1));
-            popup("mention-autocomplete", t)
+            popup("mention-autocomplete", &app.menu_style(), t)
                 .absolute()
                 .bottom(gpui::relative(1.0))
                 .mb(px(8.0))
@@ -1407,7 +1431,7 @@ fn render_composer_autocomplete(
                 .children(matches.into_iter().enumerate().map(|(i, thr)| {
                     let tid_c = tid_owned.clone();
                     let mention_id = thr.id.clone();
-                    popup_row(("mention-thr", i), i == selected, t, cx.listener(move |this, _, _, cx| {
+                    popup_row(("mention-thr", i), i == selected, &app.menu_style(), t, cx.listener(move |this, _, _, cx| {
                         let inp = this.composer_input_for(tid_c.as_deref(), cx);
                         let rep = format!("@{mention_id} ");
                         inp.update(cx, |inp, cx| inp.replace(start..end, &rep, cx));
