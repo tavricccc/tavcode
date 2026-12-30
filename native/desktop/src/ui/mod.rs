@@ -1995,7 +1995,13 @@ impl TavcodeApp {
                 self.peers = peers;
                 self.sync_peer_connections();
             }
-            WsServerMessage::SettingsUpdated { settings } => self.settings = settings,
+            WsServerMessage::SettingsUpdated { settings } => {
+                if settings.agent_idle_shutdown_minutes != self.settings.agent_idle_shutdown_minutes {
+                    let minutes = settings.agent_idle_shutdown_minutes.to_string();
+                    self.modal_state.idle_minutes_input.update(cx, |i, cx| i.set_text(minutes, cx));
+                }
+                self.settings = settings;
+            }
             WsServerMessage::Hello { .. } | WsServerMessage::Pong => {}
         }
     }
