@@ -24,7 +24,7 @@ impl TavcodeApp {
     pub(super) fn clamp_sidebar_width(&self, width: f32, window: &Window) -> f32 {
         let snap = self.dynamic_ui.snapshot();
         let style = &snap.components.sidebar.regular;
-        let max = (f32::from(window.viewport_size().width) * style.max_share).min(style.max_width);
+        let max = (super::parts::usable_width(window) * style.max_share).min(style.max_width);
         width.clamp(style.min_width, max.max(style.min_width))
     }
 

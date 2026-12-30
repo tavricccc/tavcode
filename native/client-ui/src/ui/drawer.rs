@@ -238,7 +238,7 @@ impl TavcodeApp {
     /// clamped to the active responsive viewport on mobile/compact screens.
     pub fn drawer_width_in(&self, window: &Window) -> f32 {
         let spec = self.responsive_spec(window);
-        let vp_w = f32::from(window.viewport_size().width);
+        let vp_w = super::parts::usable_width(window);
         if spec.overlay {
             return vp_w.min(self.dynamic_ui.snapshot().components.phone.sheet_max_width);
         }

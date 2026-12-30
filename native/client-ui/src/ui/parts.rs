@@ -430,6 +430,12 @@ pub fn long_press_area(on_press: impl Fn(gpui::Point<gpui::Pixels>, &mut Window,
     .inset_0()
 }
 
+/// How wide the content can be: the window without a notch or rounded corners at its sides.
+pub(super) fn usable_width(window: &Window) -> f32 {
+    let insets = window.insets().effective();
+    f32::from(window.viewport_size().width - insets.left - insets.right)
+}
+
 thread_local! {
     /// Where a finger came down while a list was still gliding.
     static CAUGHT: Cell<Option<gpui::Point<gpui::Pixels>>> = const { Cell::new(None) };

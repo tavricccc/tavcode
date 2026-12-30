@@ -129,7 +129,7 @@ impl Render for ThreadDrag {
 impl TavcodeApp {
     pub fn workspace_width(&self, window: &Window) -> f32 {
         let spec = self.responsive_spec(window);
-        let mut width = f32::from(window.viewport_size().width);
+        let mut width = super::parts::usable_width(window);
         if self.sidebar_open && !spec.overlay {
             width -= self.sidebar_width_in(window);
         }

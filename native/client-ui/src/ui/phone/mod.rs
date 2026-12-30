@@ -339,7 +339,7 @@ impl TavcodeApp {
         let filtered = self.usage_env_filter != "all" || self.usage_driver_filter != "all";
         let open = self.phone.usage_filter_open;
         let bottom = window.insets().effective().bottom + px(if from_dock { self.dock_space() } else { 28.0 });
-        let width = f32::from(window.viewport_size().width) - style.page_padding_x * 2.0;
+        let width = crate::ui::parts::usable_width(window) - style.page_padding_x * 2.0;
         page_frame()
             .child(
                 top_bar(t)
