@@ -174,7 +174,7 @@ impl Shell {
         let native = self.native.read(cx).view();
         native.set_hidden(page != Page::Native);
         native.blur();
-        window.blur();
+        window.blur(cx);
         cx.notify();
     }
 
@@ -334,7 +334,7 @@ impl Shell {
                         self.button("dismiss", "收起鍵盤", theme)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.native.read(cx).view().blur();
-                                window.blur();
+                                window.blur(cx);
                             })),
                     ),
             )

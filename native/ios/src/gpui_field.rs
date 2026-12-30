@@ -3,7 +3,7 @@
 //! It implements every hook GPUI 0.3 offers iOS: composition, selection
 //! geometry, text assistance, and change notifications.
 
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
 
 use gpui::{
     App, Autocapitalize, Bounds, ClickEvent, Context, ElementInputHandler, EntityInputHandler,
@@ -23,7 +23,7 @@ pub struct GpuiField {
     selection: Range<usize>,
     marked: Option<Range<usize>>,
     /// Start offset and layout of each paragraph from the last frame.
-    lines: Vec<(usize, WrappedLine)>,
+    lines: Rc<Vec<(usize, WrappedLine)>>,
     bounds: Bounds<Pixels>,
     /// How often UIKit asked to compose, to confirm input methods reach us.
     compositions: usize,
@@ -38,7 +38,7 @@ impl GpuiField {
             text: String::new(),
             selection: 0..0,
             marked: None,
-            lines: Vec::new(),
+            lines: Rc::default(),
             bounds: Bounds::default(),
             compositions: 0,
             edits: 0,
@@ -99,7 +99,7 @@ impl GpuiField {
 
     fn index_at(&self, position: Point<Pixels>) -> usize {
         let mut local = position - self.bounds.origin;
-        for (start, line) in &self.lines {
+        for (start, line) in self.lines.iter() {
             let height = line.size(LINE_HEIGHT).height;
             if local.y < height {
                 let index = line
@@ -115,7 +115,7 @@ impl GpuiField {
     /// Relative to the field's origin.
     fn position_of(&self, index: usize) -> Point<Pixels> {
         let mut top = px(0.);
-        for (start, line) in &self.lines {
+        for (start, line) in self.lines.iter() {
             if index <= start + line.len() {
                 let position = line
                     .position_for_index(index.saturating_sub(*start), LINE_HEIGHT)
@@ -183,7 +183,7 @@ impl GpuiField {
             )
             .unwrap_or_default();
         let mut start = 0;
-        self.lines = lines
+        let lines = lines
             .into_iter()
             .map(|line| {
                 let entry = (start, line);
@@ -191,6 +191,7 @@ impl GpuiField {
                 entry
             })
             .collect();
+        self.lines = Rc::new(lines);
     }
 
     fn replace(&mut self, range: Range<usize>, text: &str) {
@@ -404,7 +405,7 @@ impl Render for GpuiField {
                             }
                         }
                         let mut origin = bounds.origin;
-                        for (_, line) in lines {
+                        for (_, line) in lines.iter() {
                             // A failed glyph leaves a gap; the text itself is intact.
                             let _ =
                                 line.paint(origin, LINE_HEIGHT, TextAlign::Left, None, window, cx);
