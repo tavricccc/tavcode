@@ -8,7 +8,7 @@
 
 安裝程式與 Electron 共用應用程式識別碼，沿用原安裝位置和捷徑。請等工作結束，從系統匣選「結束並停止背景服務」，再執行安裝程式。原生版沿用 `~/.tavcode`，不會匯入 Electron 本機儲存的收藏模型和上次開啟的對話位置。
 
-在本機使用 `./native/desktop/scripts/update-running-native.ps1` 可套用已建好的原生可攜版。先保留未送出的草稿。更新程式會確認連接埠由這份安裝的背景服務使用，等所有對話閒置，再請背景服務檢查待寫入資料並安全停止。若還原失敗，備份位置會記在 `%LOCALAPPDATA%\tavcode-native-update.log`。
+在本機使用 `./native/desktop/scripts/update-running-native.ps1` 可套用已建好的原生可攜版。更新程式會確認連接埠由這份安裝的背景服務使用，等所有對話閒置，再請背景服務檢查待寫入資料並安全停止。若還原失敗，備份位置會記在 `%LOCALAPPDATA%\tavcode-native-update.log`。
 
 ## 對話操作
 

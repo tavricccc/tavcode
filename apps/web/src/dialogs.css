@@ -1504,7 +1504,7 @@
 }
 .usage header .md-segmented { background: var(--muted); }
 .m-top .md-segmented { background: var(--muted); }
-.m-top .md-segmented button { height: 34px; font-size: 13px; }
+.m-top .md-segmented button { height: 38px; font-size: 13px; }
 .tokens {
   display: grid;
   /* Lets long model names shrink instead of widening the page. */
@@ -1528,7 +1528,7 @@
 .token-parts { display: flex; flex-wrap: wrap; gap: 10px 36px; margin: 0 4px; }
 .token-parts dt { color: var(--text-muted); font-size: 12px; }
 .token-parts dd { margin: 0; font-size: 15px; font-weight: 500; }
-.token-days { position: relative; display: flex; margin-inline: 4px; }
+.token-days { position: relative; display: flex; margin-inline: 4px; touch-action: pan-y; }
 .token-days > button {
   flex: 1;
   min-width: 0;
@@ -1607,6 +1607,7 @@
 @media (max-width: 640px) {
   .tokens { gap: 18px; }
   .token-head .md-segmented { margin-left: 0; }
+  .token-head .md-segmented button { height: 38px; padding-inline: 16px; font-size: 13px; }
   .token-parts { justify-content: space-between; gap: 10px 14px; }
   .token-ranking :is(th, td):not(:first-child) { width: 70px; }
   .token-ranking :is(th, td):last-child { width: 78px; padding-right: 14px; }

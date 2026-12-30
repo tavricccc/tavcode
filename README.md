@@ -20,7 +20,7 @@ Close the window whenever you want: `tavcode` runs a lightweight background serv
 ### Thoughtful Everyday Touches
 - **Close the app, tasks keep going**: Closing the desktop window sends `tavcode` to the system tray instead of killing your running agents.
 - **Auto-resume when you hit a rate limit**: Hit a 5-hour or weekly cap? `tavcode` automatically queues a retry with a live countdown, checks early if quota comes back, and lets you pull the queued message back to edit anytime. Scheduled chats appear first. A clock marks messages waiting to send. A red alert and countdown mark interrupted turns and failed attempts awaiting retry.
-- **Usage** shows remaining quotas and reset times for each account. Filter by device or provider. In the native desktop app, the **Token** tab counts what each model and account used today, in the last 7 days or in the last 30 days, including work done outside `tavcode` and in isolated accounts, with an estimate of what it would cost at public API prices. Select the context ring in the chat header to see how much context the conversation has used and its limit.
+- **Usage** shows remaining quotas and reset times for each account. Filter by device or provider. The **Token** tab counts what each model and account used today, in the last 7 days or in the last 30 days, including work done outside `tavcode` and in isolated accounts, with an estimate of what it would cost at public API prices. Select the context ring in the chat header to see how much context the conversation has used and its limit.
 - **Notifications that don't spam you**: Turn on Web Push alerts for your phone or desktop when an agent asks a question, needs approval, hits an error, or finishes — or tell it to notify you *only* when your input is needed.
 - **One-tap answers to agent questions**: Structured questions show up as clean selectable cards with an optional note box instead of walls of text.
 - **Safe password & token prompts**: When an agent needs an API key, PIN, or `sudo` password, `tavcode` pops up a masked input box so secrets never get saved in your chat history.
@@ -111,7 +111,7 @@ Click a file for a panel preview or right-click (long-press on mobile) to downlo
 
 Each turn ends with a gallery of images and tool snapshots. Click to zoom or download the image. Use the arrow keys or swipe to switch images. Escape closes the image before the panel.
 
-Previews support source and text, Markdown, static HTML, CSV/TSV, PDF, browser-supported images and media, ZIP listings, Office Open XML text and spreadsheets, and OpenDocument text. HTML previews disable scripts and external resources. Office formatting is approximate. Previews are limited to 64 MiB, with 1 MiB of text or 500 rows by 100 columns per table.
+Previews support source and text, Markdown, static HTML, CSV/TSV, PDF, browser-supported images and media, ZIP listings, Office Open XML text and spreadsheets, and OpenDocument text. HTML previews disable scripts and external resources. Office formatting is approximate. The native desktop app shows HTML pages as pictures and opens videos in the system player. Previews are limited to 64 MiB, with 1 MiB of text or 500 rows by 100 columns per table.
 
 ## Multi-Device & Architecture Docs
 

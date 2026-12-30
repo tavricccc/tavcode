@@ -51,7 +51,8 @@
 - `GET /api/processes`, `POST /api/processes/:id/kill`, `POST /api/processes/kill-orphans`
 - `GET /api/peers`, `POST /api/peers/pair-code`, `POST /api/peers/link`, `DELETE /api/peers/:id`
 - `GET/PATCH /api/settings`, `POST /api/tunnel/restart`
-- `GET /api/themes`, `POST /api/themes/import`
+- `GET /api/themes`, `POST /api/themes/import`, `DELETE /api/themes/:id`
+- `POST /api/html-preview` with `{ html, width, scale, dark, plain }` returns a PNG of a page, drawn by the installed Edge or Chrome without network access. The native app uses it for pages agents render and for HTML files (`plain`: as written, scripts off). Native daemon only.
 - `POST /mcp` (Streamable HTTP / JSON-RPC MCP endpoint)
 - `WS /ws` (`WsClientMessage` / `WsServerMessage`)
 

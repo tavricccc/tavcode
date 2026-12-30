@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type PointerEvent } from "react";
 import {
   costLabel, dayLabel, formatTokens, summarizeTokens, tokenParts, tokenTotal, type TokenRank, type TokenSums,
 } from "../lib/tokens";
@@ -15,13 +15,19 @@ function Days({ days }: { days: { day: string; sums: TokenSums }[] }) {
   const peak = totals.lastIndexOf(max);
   const step = days.length > 10 ? 7 : 1;
   const shown = picked === null ? undefined : days[picked];
+  const pick = (e: PointerEvent<HTMLElement>) => {
+    const { left, width } = e.currentTarget.getBoundingClientRect();
+    const at = Math.floor(((e.clientX - left) / width) * days.length);
+    setPicked(Math.max(0, Math.min(days.length - 1, at)));
+  };
   return (
-    <div className="token-days" onPointerLeave={() => setPicked(null)}>
+    <div className="token-days" onPointerLeave={() => setPicked(null)}
+      // By position, so a finger can slide along the days.
+      onPointerDown={pick} onPointerMove={pick}>
       {days.map(({ day, sums }, i) => (
         <button key={day} type="button" aria-label={`${dayLabel(day)}，${formatTokens(totals[i])}，${costLabel(sums)}`}
           data-picked={picked === i || undefined}
-          onPointerEnter={() => setPicked(i)} onFocus={() => setPicked(i)} onBlur={() => setPicked(null)}
-          onClick={() => setPicked(i)}>
+          onFocus={() => setPicked(i)} onBlur={() => setPicked(null)}>
           <span className="token-bar">
             {i === peak && picked === null && <small>{formatTokens(max)}</small>}
             <i style={{ height: totals[i] ? `max(2px, ${(totals[i] / max) * 150}px)` : 0 }} />
