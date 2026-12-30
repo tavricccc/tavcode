@@ -11,7 +11,7 @@ use crate::protocol::ThreadEvent;
 use serde_json::Value;
 use crate::theme::ThemeTokens;
 use crate::ui::phone::sheet::{Sheet, SheetHandle, SheetHeight};
-use crate::ui::parts::{TooltipExt, activity_animation, alpha, icon, icon_button, loader, mix, popup, popup_row};
+use crate::ui::parts::{TooltipExt, activity_animation, alpha, icon, icon_button, loader, mix, popup, popup_row, tap_while_gliding};
 use crate::ui::{SettingsSection, SurfaceTab, TavcodeApp, composer_key};
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, ExternalPaths, Focusable, FontWeight, PathBuilder, Rgba,
@@ -329,7 +329,8 @@ pub fn render_composer_box_with_pet(
     div()
         .w_full()
         .relative()
-        .when(style.show_pet, |el| el.child(render_mochi_pet(SharedString::from(format!("mochi-{key}")), is_running, app)))
+        // The bar with folder and worktree has that place on the page of a new conversation.
+        .when(style.show_pet && !(app.phone.active() && thread.is_none()), |el| el.child(render_mochi_pet(SharedString::from(format!("mochi-{key}")), is_running, app)))
         .child(render_auto_resume_card(app, thread, t, cx))
         .child(render_composer_box(app, thread, &key, input, &text, is_running, t, cx))
         .when_some(ac, |el, kind| {
@@ -958,6 +959,7 @@ fn render_composer_box(
                 .child(div().min_w_0().flex().items_center().gap(px(style.leading_gap)).children(leading))
                 .child(div().min_w_0().flex().items_center().gap(px(style.trailing_gap)).children(trailing)),
         )
+        .child(tap_while_gliding())
 }
 
 fn render_model_picker_popover(

@@ -15,7 +15,7 @@
   "compact": {
     "width": 360,
     "height": 480,
-    "railWidth": 104,
+    "railWidth": 132,
     "railRowHeight": 42,
     "rowHeight": 42,
     "fontSize": 14

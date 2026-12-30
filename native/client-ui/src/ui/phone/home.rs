@@ -4,7 +4,7 @@ use super::{PhoneTab, button_pill, chip_line, page_body, page_frame, top_bar};
 use crate::theme::ThemeTokens;
 use crate::ui::modals;
 use crate::ui::modals::settings::{SelectLook, SelectOption, render_select};
-use crate::ui::parts::{alpha, icon, icon_button};
+use crate::ui::parts::{alpha, icon, icon_button, tap_while_gliding};
 use crate::ui::{TavcodeApp, sidebar};
 use gpui::{AnyElement, Context, Focusable, FontWeight, Window, div, prelude::*, px};
 use std::time::Instant;
@@ -36,7 +36,7 @@ impl TavcodeApp {
         let buttons: Vec<_> = layout.toolbar.iter().filter_map(|item| self.render_top_button(*item, searching, t, cx)).collect();
         let threads = self.filtered_threads();
         page_frame()
-            .child(top_bar(t).children(title).child(div().flex_1()).when(!buttons.is_empty(), |el| el.child(button_pill(t).children(buttons))))
+            .child(top_bar(t).children(title).child(div().flex_1()).when(!buttons.is_empty(), |el| el.child(button_pill(t).children(buttons))).child(tap_while_gliding()))
             .when(searching, |el| {
                 el.child(
                     div()
@@ -156,7 +156,7 @@ impl TavcodeApp {
         let style = &t.ui.components.phone;
         let bottom = window.insets().effective().bottom + px(self.dock_space());
         // Pages come in order; a named group starts a new card.
-        let mut groups: Vec<(&'static str, Vec<AnyElement>)> = Vec::new();
+        let mut groups: Vec<(&'static str, Vec<_>)> = Vec::new();
         for page in modals::nav_items(self) {
             if groups.is_empty() || !page.group.is_empty() {
                 groups.push((page.group, Vec::new()));
@@ -179,7 +179,7 @@ impl TavcodeApp {
                 .child(gpui::svg().path(crate::icons::svg_path(&page.icon)).size(px(18.0)).text_color(t.text_muted))
                 .child(div().flex_1().min_w_0().truncate().child(page.label))
                 .child(icon("chevron-right", 16.0, alpha(t.text_muted, 0.6)));
-            groups.last_mut().expect("pushed above").1.push(row.into_any_element());
+            groups.last_mut().expect("pushed above").1.push(row);
         }
         page_frame()
             .child(
@@ -192,13 +192,18 @@ impl TavcodeApp {
             )
             .child(page_body("settings-list").pt(px(4.0)).px(px(style.page_padding_x)).pb(bottom).children(groups.into_iter().map(
                 |(name, rows)| {
+                    let (outer, last) = (px(t.radius(style.list_radius)), rows.len() - 1);
+                    // Clipping would keep square corners, so the first and last row are rounded themselves.
+                    let rows = rows.into_iter().enumerate().map(|(i, row)| {
+                        row.when(i == 0, |s| s.rounded_t(outer)).when(i == last, |s| s.rounded_b(outer))
+                    });
                     div()
                         .flex_none()
                         .mb(px(style.list_group_gap))
                         .when(!name.is_empty(), |el| {
                             el.child(div().ml(px(14.0)).mb(px(8.0)).text_size(px(12.0)).font_weight(FontWeight::MEDIUM).text_color(t.text_muted).child(name))
                         })
-                        .child(div().rounded(px(t.radius(style.list_radius))).overflow_hidden().flex().flex_col().gap(px(1.0)).children(rows))
+                        .child(div().flex().flex_col().gap(px(1.0)).children(rows))
                 },
             )))
             .into_any_element()
@@ -288,7 +293,8 @@ impl TavcodeApp {
                                 })),
                         ),
                     )
-                    .children(compose),
+                    .children(compose)
+                    .child(tap_while_gliding()),
             )
     }
 }

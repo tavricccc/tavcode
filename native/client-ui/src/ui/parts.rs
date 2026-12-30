@@ -14,6 +14,7 @@ use gpui::{
     FontWeight, Hsla, MouseButton, PathBuilder, Rgba, SharedString, Stateful, Svg, Transformation,
     Window, WindowControlArea, canvas, deferred, div, img, percentage, point, prelude::*, px, rgb, svg,
 };
+use std::cell::Cell;
 use std::time::Duration;
 use tavcode_ui_bundle::Entrance;
 
@@ -421,6 +422,43 @@ pub fn long_press_area(on_press: impl Fn(gpui::Point<gpui::Pixels>, &mut Window,
                     window.prevent_default();
                     cx.stop_propagation();
                     on_press(event.start_position, window, cx);
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+thread_local! {
+    /// Where a finger came down while a list was still gliding.
+    static CAUGHT: Cell<Option<gpui::Point<gpui::Pixels>>> = const { Cell::new(None) };
+}
+
+/// Lets a bar react to a tap while a list beside it still glides. GPUI only stops the list then, which
+/// is right for a tap on the list itself. Has to be the last child, so it lies over the buttons.
+pub fn tap_while_gliding() -> impl IntoElement {
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+        move |_, hitbox, window, _| {
+            window.on_mouse_event(move |event: &gpui::ScrollEvent, phase, window, cx| {
+                if !phase.capture() || !hitbox.is_hovered(window) {
+                    return;
+                }
+                let still = event.delta.pixel_delta(px(1.0)) == gpui::Point::default();
+                match event.touch_phase {
+                    // An ordinary pan starts with the distance it has already gone.
+                    gpui::TouchPhase::Started if still => CAUGHT.set(Some(event.position)),
+                    gpui::TouchPhase::Ended if CAUGHT.take() == Some(event.position) => {
+                        let (button, position) = (MouseButton::Left, event.position);
+                        window.defer(cx, move |window, cx| {
+                            let down = gpui::MouseDownEvent { button, position, click_count: 1, ..Default::default() };
+                            window.dispatch_event(gpui::PlatformInput::MouseDown(down), cx);
+                            let up = gpui::MouseUpEvent { button, position, click_count: 1, ..Default::default() };
+                            window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+                        });
+                    }
+                    _ => CAUGHT.set(None),
                 }
             });
         },

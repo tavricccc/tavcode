@@ -5,7 +5,7 @@ use crate::protocol::Thread;
 use crate::theme::ThemeTokens;
 use crate::ui::TavcodeApp;
 use crate::ui::chat::PaneInfo;
-use crate::ui::parts::{TooltipExt, alpha, caption_space, icon, icon_button, project_mark, title_bar};
+use crate::ui::parts::{TooltipExt, alpha, caption_space, icon, icon_button, project_mark, tap_while_gliding, title_bar};
 use crate::platform::{Feature, supports};
 use crate::ws::WsConnectionState;
 use tavcode_ui_bundle::HeaderItem;
@@ -314,4 +314,5 @@ pub(super) fn render_chat_header(
         .children(leading)
         .child(div().flex_1())
         .children(trailing)
+        .child(tap_while_gliding())
 }

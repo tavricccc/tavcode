@@ -8,7 +8,7 @@ use crate::theme::ThemeTokens;
 use crate::ui::chat::{PaneInfo, render_chat_pane};
 use crate::ui::modals::settings::leave::Leave;
 use crate::ui::modals::{self, settings::ProviderDetail, usage};
-use crate::ui::parts::{caption_space, icon_button, title_bar};
+use crate::ui::parts::{caption_space, icon_button, tap_while_gliding, title_bar};
 use crate::ui::slide::Slide;
 use crate::ui::{ActiveModal, CloseOverlay, TavcodeApp, bundle_page, drawer, panes};
 use gpui::{
@@ -317,7 +317,8 @@ impl TavcodeApp {
                             .text_size(px(style.bar_font_size))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
-                    ),
+                    )
+                    .child(tap_while_gliding()),
             )
             .child(
                 page_body(SharedString::from(format!("phone-modal-{}", open.key())))
@@ -360,7 +361,8 @@ impl TavcodeApp {
                                     cx.notify();
                                 }),
                             )),
-                    ),
+                    )
+                    .child(tap_while_gliding()),
             )
             .when(open, |el| {
                 el.child(chip_line("usage-filters", t).children(usage::render_usage_filters(self, modals::settings::SelectLook::Chip, t, cx)))
