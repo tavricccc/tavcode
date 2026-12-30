@@ -5,6 +5,7 @@ pub mod drawer;
 mod attachments;
 mod forms;
 mod projects;
+mod welcome;
 pub mod header;
 pub mod loader_shapes;
 pub mod messages;
@@ -536,6 +537,7 @@ pub struct TavcodeApp {
     pub ql_scroll: ScrollHandle,
     pub dev_viewport: responsive::DevViewportPreset,
     pub paired_hosts: crate::pairing::PairedHostStore,
+    show_pairing_help: bool,
     pub offline_cache_active: bool,
     pub offline_cache_saved_at: Option<u64>,
     pub dynamic_ui: crate::dynamic_ui::DynamicUi,
@@ -669,11 +671,6 @@ impl TavcodeApp {
             .max()
             .unwrap_or(0);
 
-        // Spawn daemon WebSocket on Tokio
-        let rt_handle = rt.handle().clone();
-        let (ws_tx, mut ws_rx) =
-            spawn_daemon_socket(&rt_handle, daemon_cfg.base_url.clone(), daemon_cfg.auth_token.clone());
-
         let dynamic_ui = crate::dynamic_ui::DynamicUi::start(platform().data_dir());
         crate::icons::TavcodeAssets::attach_dynamic_ui(dynamic_ui.clone());
         #[cfg(feature = "dev-client")]
@@ -690,14 +687,19 @@ impl TavcodeApp {
             });
         }
 
-        // Forward WS events into UI channel
-        let ws_forward_tx = ui_tx.clone();
-        rt.spawn(async move {
-            while let Some(ev) = ws_rx.recv().await {
-                if ws_forward_tx.send(UiSignal::WsEvent(ev)).is_err() {
-                    break;
+        let ws_tx = (!daemon_cfg.is_unpaired()).then(|| {
+            let (tx, mut rx) = spawn_daemon_socket(
+                rt.handle(), daemon_cfg.base_url.clone(), daemon_cfg.auth_token.clone(),
+            );
+            let forward = ui_tx.clone();
+            rt.spawn(async move {
+                while let Some(ev) = rx.recv().await {
+                    if forward.send(UiSignal::WsEvent(ev)).is_err() {
+                        break;
+                    }
                 }
-            }
+            });
+            tx
         });
 
         // Consume prefetched bootstrap if already ready (zero extra frame delay!), else forward async
@@ -724,7 +726,7 @@ impl TavcodeApp {
                 }
                 Err(_) => {}
             }
-        } else {
+        } else if !daemon_cfg.is_unpaired() {
             let boot_api = api.clone();
             let boot_cfg = daemon_cfg.clone();
             let boot_tx = ui_tx.clone();
@@ -806,7 +808,7 @@ impl TavcodeApp {
             rt,
             daemon_cfg,
             api,
-            ws_tx: Some(ws_tx),
+            ws_tx,
             peer_links: HashMap::new(),
             peers_to_refresh: HashSet::new(),
             next_link_id: 0,
@@ -968,6 +970,7 @@ impl TavcodeApp {
             ql_scroll: ScrollHandle::new(),
             dev_viewport: responsive::DevViewportPreset::Native,
             paired_hosts: crate::pairing::PairedHostStore::load(&platform().data_dir()),
+            show_pairing_help: false,
             offline_cache_active: false,
             offline_cache_saved_at: None,
             dynamic_ui,
@@ -4813,6 +4816,10 @@ impl Render for TavcodeApp {
                 dynamic_ui.confirm_shown();
             });
         }
+        let insets = window.insets().effective();
+        if self.daemon_cfg.is_unpaired() {
+            return self.render_welcome(insets, cx);
+        }
         // Record first-interactive ONLY after threads are actually rendered and presented on GPU
         if !self.bench_frame_scheduled && !self.threads.is_empty() {
             self.bench_frame_scheduled = true;
@@ -4859,6 +4866,10 @@ impl Render for TavcodeApp {
         div()
             .id("tavcode-root")
             .size_full()
+            .pt(insets.top)
+            .pb(insets.bottom)
+            .pl(insets.left)
+            .pr(insets.right)
             .relative()
             .flex()
             .flex_row()

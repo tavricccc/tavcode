@@ -7,7 +7,8 @@ use std::{
     time::Duration,
 };
 
-use futures_util::{StreamExt, channel::mpsc};
+use futures_channel::mpsc;
+use futures_util::StreamExt;
 use gpui::AsyncApp;
 use tavcode_ios_system::{
     Error, Result,

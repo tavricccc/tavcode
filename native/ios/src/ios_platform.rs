@@ -10,8 +10,8 @@ const KEYCHAIN_SERVICE: &str = "dev.tav.tavcode.tokens";
 pub struct IosPlatform;
 
 impl Platform for IosPlatform {
-    fn supports(&self, feature: Feature) -> bool {
-        matches!(feature, Feature::Notifications)
+    fn supports(&self, _feature: Feature) -> bool {
+        false
     }
 
     fn app_version(&self) -> &'static str {
@@ -28,13 +28,8 @@ impl Platform for IosPlatform {
         dir
     }
 
-    fn open_url(&self, url: &str) -> Result<()> {
-        // UIKit URL opening is async and main-thread-bound; callers can also use `tavcode_ios_system::url::open`.
-        let parsed = url.trim();
-        if parsed.is_empty() {
-            return Err(anyhow!("網址為空"));
-        }
-        Ok(())
+    fn open_url(&self, _url: &str) -> Result<()> {
+        Err(anyhow!("目前尚未支援開啟外部連結"))
     }
 
     fn load_credential(&self, origin: &str) -> Result<Option<String>> {

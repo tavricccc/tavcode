@@ -15,6 +15,7 @@ dev-client = ["tavcode-client-ui/dev-client"]
 
 [target.'cfg(target_os = "ios")'.dependencies]
 anyhow = "1"
+futures-channel = "0.3"
 futures-util = "0.3"
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"

@@ -51,6 +51,16 @@ impl DaemonConfig {
         }
     }
 
+    /// A remote-only client without a usable host. No HTTP or socket work
+    /// should run until the user has paired a computer.
+    pub fn unpaired() -> Self {
+        Self::remote("", None)
+    }
+
+    pub fn is_unpaired(&self) -> bool {
+        self.base_url.is_empty()
+    }
+
     /// A service on another device, which this app neither starts nor stops.
     pub fn remote(base_url: &str, auth_token: Option<String>) -> Self {
         let base_url = base_url.trim().trim_end_matches('/').to_string();
@@ -132,6 +142,14 @@ mod tests {
         assert!(!is_verified_loopback_http_url("https://127.0.0.1:4380"));
         assert!(!is_verified_loopback_http_url("http://192.168.1.20:4380"));
         assert!(!is_verified_loopback_http_url("http://127.0.0.1@evil.com:4380"));
+    }
+
+    #[test]
+    fn an_unpaired_client_has_no_local_fallback() {
+        let cfg = DaemonConfig::unpaired();
+        assert!(cfg.is_unpaired() && cfg.no_spawn);
+        assert!(cfg.host.is_empty() && cfg.auth_token.is_none() && !cfg.is_local_loopback());
+        assert!(!DaemonConfig::remote("https://desk.example", None).is_unpaired());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
-use futures_util::{StreamExt, channel::mpsc::UnboundedReceiver};
+use futures_channel::mpsc::UnboundedReceiver;
+use futures_util::StreamExt;
 use gpui::{
     AnyElement, App, Context, Entity, SharedString, Subscription, Task, TaskExt, Window,
     WindowOptions, div, prelude::*, px,
@@ -31,7 +32,7 @@ pub fn run() {
         cx.open_window(WindowOptions::default(), |window, cx| {
             cx.new(|cx| Shell::new(taps, window, cx))
         })
-        .expect("iOS provides one window");
+        .detach_and_log_err(cx);
         cx.activate(true);
     });
 }

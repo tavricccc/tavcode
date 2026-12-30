@@ -5081,6 +5081,7 @@ name = "tavcode-ios"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "futures-channel",
  "futures-util",
  "gpui",
  "gpui_platform",
