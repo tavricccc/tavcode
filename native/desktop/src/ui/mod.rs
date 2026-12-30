@@ -1323,7 +1323,8 @@ impl TavcodeApp {
         let _ = self.window.update(cx, |_, window, _| show_window(window));
     }
 
-    fn quit(&mut self, cx: &mut App) {
+    fn quit(&mut self, cx: &mut Context<Self>) {
+        self.save_ui_state(cx);
         let _ = self.window.update(cx, |_, window, _| remember_window(window));
         self.tray = None;
         if let Some(tx) = &self.ws_tx {

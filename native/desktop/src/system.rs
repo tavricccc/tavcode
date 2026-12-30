@@ -149,20 +149,28 @@ impl SingleInstanceGuard {
         }
     }
 
-    /// Calls `on_show` whenever a second launch asks for the running window.
-    pub fn watch(&self, on_show: impl Fn() + Send + 'static) {
+    /// A per-process event closes even a hidden tray window during a verified update.
+    pub fn watch(&self, on_action: impl Fn(TrayAction) + Send + 'static) {
         #[cfg(windows)]
         if !self.show.is_null() {
-            let event = self.show as usize;
+            let show = self.show as usize;
             std::thread::spawn(move || unsafe {
-                use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
-                while WaitForSingleObject(event as _, INFINITE) == 0 {
-                    on_show();
+                use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, WaitForMultipleObjects};
+                let name = wide(&format!("Local\\tavcode.update.{}", std::process::id()));
+                let quit = CreateEventW(std::ptr::null(), 0, 0, name.as_ptr());
+                let events = [show as _, quit];
+                let count = if quit.is_null() { 1 } else { 2 };
+                loop {
+                    match WaitForMultipleObjects(count, events.as_ptr(), 0, INFINITE) {
+                        0 => on_action(TrayAction::ShowWindow),
+                        1 => on_action(TrayAction::QuitUiOnly),
+                        _ => break,
+                    }
                 }
             });
         }
         #[cfg(not(windows))]
-        let _ = on_show;
+        let _ = on_action;
     }
 }
 

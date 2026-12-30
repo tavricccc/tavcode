@@ -9,7 +9,7 @@ use tavcode_desktop::api::ApiClient;
 use tavcode_desktop::daemon::{DaemonConfig, ensure_daemon_started, write_pid_file};
 use tavcode_desktop::icons::TavcodeAssets;
 use tavcode_desktop::system::{
-    SingleInstanceGuard, TrayAction, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH, desktop_data_dir,
+    SingleInstanceGuard, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH, desktop_data_dir,
     load_window_state, set_app_user_model_id,
 };
 use tavcode_desktop::text_input::register_input_keybindings;
@@ -158,8 +158,8 @@ fn main() {
                         )
                     });
                     let tx = app.read(cx).ui_tx.clone();
-                    single_instance.watch(move || {
-                        let _ = tx.send(UiSignal::Tray(TrayAction::ShowWindow));
+                    single_instance.watch(move |action| {
+                        let _ = tx.send(UiSignal::Tray(action));
                     });
                     // Hold the lock for as long as the app runs.
                     std::mem::forget(single_instance);

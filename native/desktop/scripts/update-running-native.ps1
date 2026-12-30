@@ -65,20 +65,16 @@ function Get-InstalledDaemon {
 }
 
 function Stop-RunningNative {
-  $daemon = Get-InstalledDaemon
-  if ($daemon) {
-    $health = Wait-TavcodeHealth "$url/api/health" $identity 5
-    if (!$health.supportsIdleShutdown) { throw 'Daemon does not support safe update shutdown' }
-    # Check again at the point of shutdown. A new turn can start while copying the backup.
-    $response = Invoke-RestMethod -Method Post -Uri "$url/api/shutdown?forUpdate=1" -TimeoutSec 5
-    if (!$response.ok -or !$daemon.WaitForExit(30000)) { throw 'Daemon shutdown did not complete' }
-    Write-UpdateLog "Daemon stopped after idle check"
-  }
-  foreach ($p in @(Get-Process -Name tavcode -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $desktopExe })) {
-    Write-UpdateLog "Stopping desktop UI PID $($p.Id)"
-    Stop-Process -InputObject $p -Force
-    if (!$p.WaitForExit(10000)) { throw 'Desktop shutdown did not complete' }
-  }
+  $deadline = (Get-Date).AddMinutes(15)
+  do {
+    $result = & "$PSScriptRoot\close-for-update.ps1" -InstallDir $InstallDir -Port $port -EnvironmentId $identity
+    if ($result -ne 'busy') {
+      Write-UpdateLog 'Desktop and daemon stopped after idle check'
+      return
+    }
+    Start-Sleep -Seconds 2
+  } while ((Get-Date) -lt $deadline)
+  throw 'Idle wait expired. No changes made.'
 }
 
 function Copy-BundleToInstall([string]$SourceDir, [string]$TargetDir) {
