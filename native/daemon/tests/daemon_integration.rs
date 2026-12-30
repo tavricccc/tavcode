@@ -284,7 +284,7 @@ async fn test_web_notifications_full_parity() {
         project_name: None,
         project_monogram: None,
         parent_thread_id: parent.map(String::from),
-        title: "TOP_SECRET_TOKEN_TITLE".to_string(),
+        title: "推播".to_string(),
         cwd: ".".to_string(),
         worktree_path: None,
         branch: None,
@@ -327,9 +327,6 @@ async fn test_web_notifications_full_parity() {
         assert_eq!(s[0].1.kind, WebPushKind::NeedsApproval);
         assert_eq!(s[0].1.tag, format!("tavcode:{}:thr-1", store.get_environment_id()));
         assert_eq!(s[0].1.body, "等待核准");
-        assert!(!serde_json::to_string(&s[0].1)
-            .unwrap()
-            .contains("TOP_SECRET_TOKEN_TITLE"));
     }
     // 410 subscription was automatically removed
     assert_eq!(notif.subscriptions().len(), 1);
@@ -340,6 +337,46 @@ async fn test_web_notifications_full_parity() {
     notif.notify_form_request("thr-1", Some("req-2"));
     tokio::time::sleep(std::time::Duration::from_millis(40)).await;
     assert_eq!(sent.lock().len(), 3);
+
+    // A finished conversation sends its title and final reply, to push and to open clients
+    store.update_app_settings(&json!({ "onlyNotifyWhenNeedsYou": false }));
+    let record = store.create_thread(CreateThreadRecordInput {
+        id: None,
+        environment_id: store.get_environment_id(),
+        environment_name: "local".to_string(),
+        project_id: None,
+        project_name: None,
+        project_monogram: None,
+        parent_thread_id: None,
+        title: "修通知".to_string(),
+        cwd: ".".to_string(),
+        worktree_path: None,
+        branch: None,
+        base_commit: None,
+        provider_instance_id: "inst_claude_shared".to_string(),
+        provider_instance_name: "claude".to_string(),
+        provider_driver: DriverKind::Claude,
+        provider_badge: "CL".to_string(),
+        model: "default".to_string(),
+        thinking_level: ThinkingLevel::Medium,
+        runtime_mode: RuntimeMode::Auto,
+        acp_session_id: None,
+        status: Some(ThreadStatus::Running),
+    });
+    let finish = || {
+        notif.changed(&mk_thread(&record.id, None, ThreadStatus::Running));
+        notif.changed(&mk_thread(&record.id, None, ThreadStatus::Idle))
+    };
+    store.append_event(&record.id, "assistant_message", json!({ "content": "**好了**，都通過。" }), None);
+    assert_eq!(finish().as_deref(), Some("好了，都通過。"));
+    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    {
+        let s = sent.lock();
+        let last = &s.last().unwrap().1;
+        assert_eq!((last.title.as_deref(), last.body.as_str()), (Some("修通知"), "好了，都通過。"));
+    }
+    store.append_event(&record.id, "user_message", json!({ "content": "再來" }), None);
+    assert_eq!(finish(), None);
 
     // Cap at MAX_PUSH_SUBSCRIPTIONS (50)
     for i in 0..(MAX_PUSH_SUBSCRIPTIONS + 5) {

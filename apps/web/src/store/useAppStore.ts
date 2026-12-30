@@ -510,6 +510,7 @@ function getPeerBaseUrl(environmentId: string | undefined): string | undefined {
   return peer.activeUrl.replace(/\/$/, "");
 }
 
+/** For older background services, which do not send the reply themselves. */
 function latestReplyPreview(threadId: string, maxChars = 48): string {
   const events = state.eventsByThread[threadId];
   if (!events?.length) return "";
@@ -581,7 +582,7 @@ function handleWsMessage(msg: WsServerMessage, sourceEnvId?: string) {
           }
         }
         const notice = resolveThreadNotification(previous?.status, t, state.settings, {
-          preview: latestReplyPreview(t.id),
+          preview: msg.reply ?? latestReplyPreview(t.id),
         });
         if (notice) {
           if (window.tavcodeDesktop) {

@@ -113,9 +113,7 @@
   font: 700 9px/1.1 var(--font-mono);
   vertical-align: 1px;
 }
-.message-file[data-kind="image"] b { color: #db4778; }
-.message-file[data-kind="script"] b { color: #288dcc; }
-.message-file[data-kind="folder"] b { color: #c77d19; }
+.message-file .file-icon { margin-right: 3px; vertical-align: -.2em; }
 .quote-selection {
   position: fixed;
   z-index: 200;

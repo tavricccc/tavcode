@@ -245,3 +245,9 @@ test("preview capability policy enforces local desktop, remote device, and web b
     "report.txt",
   );
 });
+
+test("file links carry the Lucide icon of their type", () => {
+  const html = renderMarkdown("[a](C:/x/a.PNG) [b](C:/x/main.rs) [c](C:/x/dir/) [d](C:/x/Makefile)", true);
+  const icons = [...html.matchAll(/class="file-icon" data-icon="([^"]+)"/g)].map(match => match[1]);
+  assert.deepEqual(icons, ["file-image", "file-code-2", "folder", "file"]);
+});

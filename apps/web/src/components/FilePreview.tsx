@@ -1,3 +1,4 @@
+import { FileIcon } from "./FileIcon";
 import { useImagePreview } from "./useImagePreview";
 import { readFile } from "../lib/readFile";
 import { Source } from "./Source";
@@ -10,10 +11,8 @@ import {
   Copy,
   Download,
   ExternalLink,
-  FileCode2,
   Folder,
   FolderOpen,
-  Image as ImageIcon,
   X,
   Maximize2,
   ZoomIn,
@@ -195,10 +194,8 @@ function FolderView({
             >
               {item.isDirectory ? (
                 <Folder className="file-preview-entry-icon is-folder" />
-              ) : item.isImage ? (
-                <ImageIcon className="file-preview-entry-icon is-image" />
               ) : (
-                <FileCode2 className="file-preview-entry-icon" />
+                <FileIcon name={item.name} className="file-preview-entry-icon" />
               )}
               <span className="file-preview-entry-name truncate">{item.name}</span>
               {!item.isDirectory && item.size !== undefined && (

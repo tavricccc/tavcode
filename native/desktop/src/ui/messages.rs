@@ -2,7 +2,7 @@
 //! and mouse text selection, code blocks, work groups, subagent rows, approvals/secrets/forms,
 //! turn image galleries, jump-to-latest button, and turns scrubber.
 
-use crate::file_ref::{ParsedFileRef, RefKind};
+use crate::file_ref::ParsedFileRef;
 use crate::ui::parts::{chevron_icon, disclosure_reveal, driver_mark, ease_out_cubic, icon, loader, reply_dot, reply_dot_size, REPLY_DOT, REPLY_DOT_PULSE};
 use crate::markdown::{Block, Span, SpanKind, parse_markdown, parse_user_text, stabilize_markdown};
 use crate::protocol::{
@@ -24,7 +24,7 @@ use gpui::{
     Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, Rgba, ScrollDelta,
     ScrollEvent, ScrollHandle, SharedString, StrikethroughStyle, StyledText, TextAlign, TextRun,
-    UnderlineStyle, Window, canvas, div, fill, img, point, prelude::*, px, relative, rgb, svg,
+    UnderlineStyle, Window, canvas, div, fill, img, point, prelude::*, px, relative, svg,
 };
 use serde_json::Value;
 use std::cell::RefCell;
@@ -785,8 +785,13 @@ enum ClickTarget {
     ThreadRef(String),
 }
 
+enum ChipMark {
+    Icon(SharedString),
+    Label(SharedString),
+}
+
 struct MiniBadge {
-    label: SharedString,
+    mark: ChipMark,
     color: Hsla,
 }
 
@@ -932,60 +937,40 @@ impl RichParagraph {
                 }
                 SpanKind::File(_) | SpanKind::Thread => {
                     let chip_start = full.len();
-                    let (tag, tag_color, target) = if let SpanKind::File(file) = &span.kind {
-                        let tag_color = match file.kind {
-                            RefKind::Image => rgb(0xDB4778),
-                            RefKind::Folder => rgb(0xC77D19),
-                            RefKind::File => match file.ext.as_str() {
-                                "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => rgb(0x288DCC),
-                                "rs" | "c" | "cpp" | "h" | "go" | "py" => rgb(0xD97757),
-                                "json" | "toml" | "yaml" | "yml" | "md" | "css" | "html" => {
-                                    rgb(0x2B9A66)
-                                }
-                                _ => t.accent,
-                            },
+                    let (mark, target) = if let SpanKind::File(file) = &span.kind {
+                        let target = ClickTarget::FileRef {
+                            file: (**file).clone(),
+                            event_id: event_id.clone(),
                         };
-                        (
-                            file.short_ext_badge(),
-                            tag_color,
-                            ClickTarget::FileRef {
-                                file: (**file).clone(),
-                                event_id: event_id.clone(),
-                            },
-                        )
+                        (ChipMark::Icon(format!("icons/{}.svg", file.icon()).into()), target)
                     } else {
-                        ("#".to_string(), t.accent, ClickTarget::ThreadRef(span.text.clone()))
+                        (ChipMark::Label("#".into()), ClickTarget::ThreadRef(span.text.clone()))
                     };
 
-                    // Compact invisible spacer reserving exact horizontal room for the 9.5px micro-badge pill.
+                    // Compact invisible spacer reserving horizontal room for the mark in front of the name.
                     // Because RichParagraph strips `\u{00A0}`/`\u{2060}`/`\u{2009}` on copy, selecting text stays clean.
                     let badge_start = full.len();
                     full.push('\u{00A0}');
                     full.push('\u{2060}');
                     let badge_inner_start = full.len();
-                    let spacer_units = match tag.chars().count() {
-                        0..=1 => 2,
-                        2 => 3,
-                        3 => 4,
-                        _ => 5,
-                    };
+                    let spacer_units = if matches!(mark, ChipMark::Icon(_)) { 2 } else { 1 };
                     for _ in 0..spacer_units {
                         full.push('\u{00A0}');
                         full.push('\u{2060}');
+                    }
+                    if spacer_units > 1 {
+                        full.push('\u{2009}');
                     }
                     let badge_end = full.len();
                     font_overrides.push((badge_start..badge_end, SharedString::from(FONT_MONO)));
                     chips.push(PaintedChip {
                         range: badge_start..badge_end,
                         inner_start: badge_inner_start,
-                        bg: rgba_alpha(tag_color, if t.dark { 0.22 } else { 0.13 }),
-                        border: Some(rgba_alpha(tag_color, if t.dark { 0.36 } else { 0.26 })),
+                        bg: rgba_alpha(t.accent, if t.dark { 0.22 } else { 0.13 }),
+                        border: Some(rgba_alpha(t.accent, if t.dark { 0.36 } else { 0.26 })),
                         radius: 4.5,
                         v_inset: 2.5,
-                        mini_badge: Some(MiniBadge {
-                            label: SharedString::from(tag),
-                            color: tag_color.into(),
-                        }),
+                        mini_badge: Some(MiniBadge { mark, color: t.accent.into() }),
                     });
 
                     // Small visual gap + filename + line badge in accent color
@@ -1242,7 +1227,7 @@ impl Element for RichParagraph {
             );
         }
 
-        // 1. Paint chip backgrounds & crisp 9.5px micro-badges
+        // 1. Paint chip backgrounds & the marks in front of names
         for chip in &self.chips {
             if let Some(badge) = &chip.mini_badge {
                 if let (Some(mut p_start), Some(p_end)) = (
@@ -1260,10 +1245,26 @@ impl Element for RichParagraph {
                     } else {
                         px(24.0)
                     };
+                    let label = match &badge.mark {
+                        ChipMark::Label(label) => label,
+                        ChipMark::Icon(path) => {
+                            let size = px(15.0);
+                            let at = point(p_start.x, p_start.y + (lh - size) * 0.5);
+                            let _ = window.paint_svg(
+                                Bounds::new(at, gpui::size(size, size)),
+                                path.clone(),
+                                None,
+                                gpui::TransformationMatrix::unit(),
+                                badge.color,
+                                cx,
+                            );
+                            continue;
+                        }
+                    };
                     let mut mono = crate::theme::font_mono();
                     mono.weight = FontWeight::BOLD;
                     let run = TextRun {
-                        len: badge.label.len(),
+                        len: label.len(),
                         font: mono,
                         color: badge.color,
                         background_color: None,
@@ -1271,7 +1272,7 @@ impl Element for RichParagraph {
                         strikethrough: None,
                     };
                     let shaped = window.text_system().shape_line(
-                        badge.label.clone(),
+                        label.clone(),
                         px(9.5),
                         &[run],
                         None,
@@ -3379,7 +3380,6 @@ fn render_user_bubble(
 
                                 if let Some(p) = path {
                                     let fr = ParsedFileRef::from_path(&p);
-                                    let is_img = mime.starts_with("image/") || matches!(fr.kind, RefKind::Image);
                                     let eid = Some(event.id.clone());
                                     return div()
                                         .id(SharedString::from(format!("ufile-{idx}-{ai}")))
@@ -3401,9 +3401,9 @@ fn render_user_bubble(
                                             this.open_quick_look(fr.clone(), eid.clone(), cx);
                                         }))
                                         .child(icon(
-                                            if is_img { "image" } else { "file-text" },
+                                            crate::icons::file_icon(&name),
                                             13.0,
-                                            if is_img { rgb(0xDB4778) } else { t.accent },
+                                            t.accent,
                                         ))
                                         .child(SharedString::from(name))
                                         .into_any_element();

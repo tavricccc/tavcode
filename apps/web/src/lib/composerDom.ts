@@ -1,5 +1,6 @@
 import { THREAD_ID_REGEX } from "./format.ts";
 import { bareFilePattern, parseFileRef } from "@tavcode/shared";
+import { fileIconName } from "./fileIcons.ts";
 
 const MARKDOWN_FILE_LINK_RE = /\[([^\]\n]+)\]\((file:\/\/\/[^)\s]+)\)/gi;
 
@@ -44,18 +45,11 @@ function ensureAnchorAfterChip(chip: HTMLElement): Text {
 /** Resolve saved images without putting credentials in the DOM. */
 export type MediaLoader = (path: string) => Promise<Blob>;
 
-function describeFile(name: string, mimeType = "") {
-  const ext = name.includes(".") ? name.split(".").pop()!.toLowerCase() : "";
-  const image = mimeType.startsWith("image/") || /^(png|jpe?g|gif|bmp|webp|svg|ico|avif)$/.test(ext);
-  return {
-    image,
-    tag: image ? "IMG" : ext.slice(0, 4).toUpperCase() || "FILE",
-    kind: image ? "image" : /^(tsx?|jsx?)$/.test(ext) ? "script" : "file",
-  };
-}
+const isImage = (name: string, mimeType = "") =>
+  mimeType.startsWith("image/") || /\.(png|jpe?g|gif|bmp|webp|svg|ico|avif)$/i.test(name);
 
 /**
- * Swaps the type badge for the picture once it has decoded. A background image is used
+ * Swaps the type icon for the picture once it has decoded. A background image is used
  * because caret measurement clones the editor, and cloned <img> nodes would reload.
  */
 const uploadingImages = new WeakMap<HTMLElement, Blob>();
@@ -82,7 +76,7 @@ async function showThumbnail(chip: HTMLElement, source: Promise<Blob> | Blob) {
     mark.style.backgroundImage = 'url("' + canvas.toDataURL() + '")';
     mark.dataset.loaded = "";
   } catch (error) {
-    // Keep the file badge when the device is offline or decoding fails.
+    // Keep the file icon when the device is offline or decoding fails.
     chip.title = chip.dataset.file || chip.dataset.name || "無法預覽圖片";
     console.warn("無法讀取縮圖", error);
   } finally {
@@ -91,16 +85,19 @@ async function showThumbnail(chip: HTMLElement, source: Promise<Blob> | Blob) {
 }
 
 function buildChip(displayName: string, mimeType = ""): HTMLSpanElement {
-  const { tag, kind } = describeFile(displayName, mimeType);
+  const image = isImage(displayName, mimeType);
   const chip = document.createElement("span");
   chip.className = "composer-file-chip";
   chip.contentEditable = "false";
   chip.dataset.name = displayName;
-  chip.dataset.kind = kind;
+  chip.dataset.kind = image ? "image" : "file";
 
   const mark = document.createElement("span");
   mark.className = "chip-mark";
-  mark.textContent = tag;
+  const icon = document.createElement("i");
+  icon.className = "file-icon";
+  icon.dataset.icon = image ? "file-image" : fileIconName(displayName);
+  mark.append(icon);
   const label = document.createElement("span");
   label.className = "chip-name";
   label.textContent = truncateFileName(displayName, 20);
@@ -124,7 +121,7 @@ export function createFileChipElement(filePath: string, label?: string, loadMedi
   const displayName = label?.trim() || parseFileRef(filePath, label)?.name || filePath.split(/[\\/]/).pop() || "file";
   const chip = buildChip(displayName);
   markSaved(chip, filePath);
-  if (loadMedia && describeFile(filePath).image) void showThumbnail(chip, loadMedia(filePath));
+  if (loadMedia && isImage(filePath)) void showThumbnail(chip, loadMedia(filePath));
   return chip;
 }
 

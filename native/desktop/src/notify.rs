@@ -7,7 +7,7 @@ pub fn notice(
     previous: Option<ThreadStatus>,
     thread: &Thread,
     settings: &AppSettings,
-    reply: impl FnOnce() -> Option<String>,
+    reply: Option<String>,
 ) -> Option<String> {
     let previous = previous.filter(|p| settings.notifications_enabled && *p != thread.status)?;
     match thread.status {
@@ -19,7 +19,7 @@ pub fn notice(
                 && thread.parent_thread_id.is_none()
                 && !settings.only_notify_when_needs_you =>
         {
-            Some(reply().unwrap_or_else(|| "已完成".to_owned()))
+            Some(reply.unwrap_or_else(|| "已完成".to_owned()))
         }
         _ => None,
     }
@@ -84,15 +84,15 @@ mod tests {
         };
         let running = Some(ThreadStatus::Running);
         let reply = || Some("好了".to_owned());
-        assert_eq!(notice(running, &thread, &settings, reply).as_deref(), Some("好了"));
-        assert_eq!(notice(None, &thread, &settings, reply), None);
-        assert_eq!(notice(Some(ThreadStatus::Idle), &thread, &settings, reply), None);
+        assert_eq!(notice(running, &thread, &settings, reply()).as_deref(), Some("好了"));
+        assert_eq!(notice(None, &thread, &settings, reply()), None);
+        assert_eq!(notice(Some(ThreadStatus::Idle), &thread, &settings, reply()), None);
 
         settings.only_notify_when_needs_you = true;
-        assert_eq!(notice(running, &thread, &settings, reply), None);
+        assert_eq!(notice(running, &thread, &settings, reply()), None);
         thread.status = ThreadStatus::NeedsApproval;
-        assert_eq!(notice(running, &thread, &settings, reply).as_deref(), Some("等待核准"));
+        assert_eq!(notice(running, &thread, &settings, reply()).as_deref(), Some("等待核准"));
         settings.notifications_enabled = false;
-        assert_eq!(notice(running, &thread, &settings, reply), None);
+        assert_eq!(notice(running, &thread, &settings, reply()), None);
     }
 }

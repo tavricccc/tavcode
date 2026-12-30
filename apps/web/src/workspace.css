@@ -1111,8 +1111,7 @@
   color: var(--accent);
   font: 700 7.5px/1 var(--font-mono);
 }
-[data-kind="image"] > .chip-mark { color: #db4778; }
-[data-kind="script"] > .chip-mark { color: #288dcc; }
+.chip-mark .file-icon { width: 14px; height: 14px; }
 [data-kind] > .chip-mark[data-loaded] {
   width: 30px;
   color: transparent;
@@ -2670,18 +2669,6 @@ kbd {
   }
 }
 
-.diff-symbol {
-  width: 15px;
-  height: 15px;
-  border-radius: 5px;
-  display: grid;
-  place-items: center;
-  line-height: 1;
-  font-size: 14px;
-  border: 1px solid currentColor;
-  flex: none;
-  margin-right: 6px;
-}
 .context button span {
   min-width: 0;
 }

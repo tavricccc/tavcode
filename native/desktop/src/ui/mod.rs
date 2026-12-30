@@ -1033,15 +1033,8 @@ impl TavcodeApp {
         });
     }
 
-    fn notify_status(&mut self, thread: &Thread, cx: &mut Context<Self>) {
+    fn notify_status(&mut self, thread: &Thread, reply: Option<String>, cx: &mut Context<Self>) {
         let previous = self.threads.iter().find(|t| t.id == thread.id).map(|t| t.status);
-        let reply = || {
-            let events = self.events_by_thread.get(&thread.id)?;
-            let last = events.iter().rev().find(|e| e.kind == "assistant_message")?;
-            let text = crate::timeline::clean_single_line(&crate::timeline::event_text(last));
-            let text = text.replace(['*', '`', '#'], "");
-            (!text.trim().is_empty()).then(|| text.trim().chars().take(160).collect())
-        };
         let Some(body) = crate::notify::notice(previous, thread, &self.settings, reply) else { return };
         if cx.active_window().is_some() {
             return;
@@ -1836,9 +1829,9 @@ impl TavcodeApp {
                             WsEvent::Message(msg @ (WsServerMessage::ThreadEvent { .. }
                                 | WsServerMessage::ThreadDeleted { .. }
                                 | WsServerMessage::ThreadResync { .. })) => UiSignal::WsEvent(WsEvent::Message(msg)),
-                            WsEvent::Message(WsServerMessage::ThreadUpsert { thread })
+                            WsEvent::Message(WsServerMessage::ThreadUpsert { thread, reply })
                                 if thread.environment_id == source =>
-                                UiSignal::WsEvent(WsEvent::Message(WsServerMessage::ThreadUpsert { thread })),
+                                UiSignal::WsEvent(WsEvent::Message(WsServerMessage::ThreadUpsert { thread, reply })),
                             WsEvent::Message(WsServerMessage::ProcessesUpdated { processes }) =>
                                 UiSignal::PeerProcesses(source.clone(), processes),
                             _ => continue,
@@ -1940,8 +1933,8 @@ impl TavcodeApp {
 
     fn handle_ws_message(&mut self, msg: WsServerMessage, cx: &mut Context<Self>) {
         match msg {
-            WsServerMessage::ThreadUpsert { thread } => {
-                self.notify_status(&thread, cx);
+            WsServerMessage::ThreadUpsert { thread, reply } => {
+                self.notify_status(&thread, reply, cx);
                 self.upsert_thread(thread);
             }
             WsServerMessage::ThreadDeleted { thread_id } => {

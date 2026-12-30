@@ -9,7 +9,6 @@ import {
   CircleAlert,
   CircleCheck,
   CircleStop,
-  FileCode2,
   FileDiff,
   Folder,
   FolderOpen,
@@ -17,9 +16,14 @@ import {
   Minimize2,
   Plus,
   RefreshCw,
+  SquareArrowRight,
+  SquareDot,
+  SquareMinus,
+  SquarePlus,
   X,
 } from "lucide-react";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { FileIcon } from "./FileIcon";
 import { FilePreview } from "./FilePreview";
 import { useImagePreview } from "./useImagePreview";
 import { useFileMenu } from "./ConversationFiles";
@@ -318,12 +322,12 @@ const DiffSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
         ) : (
           files.map((f) => {
             const isOpen = Boolean(expanded[f.path]);
-            const statusColor =
+            const [StatusIcon, statusColor] =
               f.status === "added" || f.status === "untracked"
-                ? "var(--success)"
+                ? [SquarePlus, "var(--success)"]
                 : f.status === "deleted"
-                  ? "var(--error)"
-                  : "var(--accent)";
+                  ? [SquareMinus, "var(--error)"]
+                  : [f.status === "renamed" ? SquareArrowRight : SquareDot, "var(--accent)"];
             return (
               <div key={f.path} className="overflow-hidden rounded-xl">
                 <button
@@ -337,13 +341,7 @@ const DiffSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
                     ) : (
                       <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-55" />
                     )}
-                    <span className="diff-symbol" style={{ color: statusColor }}>
-                      {f.status === "deleted"
-                        ? "−"
-                        : f.status === "added" || f.status === "untracked"
-                          ? "+"
-                          : "•"}
-                    </span>
+                    <StatusIcon className="h-4 w-4 shrink-0" style={{ color: statusColor }} />
                     <span className="truncate text-[12.5px]">{f.path}</span>
                   </div>
                   <span className="shrink-0 space-x-1.5 text-[11.5px] tabular-nums">
@@ -459,7 +457,7 @@ const FilesSurface: React.FC<{ thread: Thread }> = ({ thread }) => {
                 <Folder className="h-3.5 w-3.5 shrink-0 opacity-70" />
               )
             ) : (
-              <FileCode2 className="h-3.5 w-3.5 shrink-0 opacity-55" />
+              <FileIcon name={entry.name} className="h-3.5 w-3.5 opacity-70" />
             )}
             <span className="truncate">{entry.name}</span>
           </button>
@@ -576,7 +574,7 @@ export function SurfaceDrawer({ isMobileSheet = false }: { isMobileSheet?: boole
                 }}
               >
                 <button onClick={() => appActions.setActiveSurfaceTab(t.id)}>
-                  {t.kind === "tasks" ? <Activity /> : t.kind === "diff" ? <FileDiff /> : t.kind === "preview" ? <FileCode2 /> : t.kind === "files" ? <Files /> : <Bot />}
+                  {t.kind === "tasks" ? <Activity /> : t.kind === "diff" ? <FileDiff /> : t.kind === "preview" ? <FileIcon name={t.title} /> : t.kind === "files" ? <Files /> : <Bot />}
                   <span className="truncate">
                     {t.kind === "files"
                       ? "檔案"

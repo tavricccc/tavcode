@@ -116,7 +116,8 @@ export type WsClientMessage =
 export type WsServerMessage =
   | { type: "hello"; environmentId: string; environmentName: string; version: string; supportsThreadResync?: boolean }
   | { type: "pong" }
-  | { type: "thread_upsert"; thread: Thread }
+  /** `reply` is the start of the final reply, sent when a conversation finishes. */
+  | { type: "thread_upsert"; thread: Thread; reply?: string }
   | { type: "thread_deleted"; threadId: string }
   | { type: "thread_event"; event: ThreadEvent }
   | { type: "thread_resync"; threadId: string }

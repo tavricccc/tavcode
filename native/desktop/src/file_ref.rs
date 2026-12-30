@@ -50,17 +50,8 @@ impl ParsedFileRef {
         }
     }
 
-    pub fn short_ext_badge(&self) -> String {
-        if self.kind == RefKind::Folder {
-            return "DIR".to_string();
-        }
-        if self.kind == RefKind::Image {
-            return "IMG".to_string();
-        }
-        if self.ext.is_empty() {
-            return "FILE".to_string();
-        }
-        self.ext.chars().take(4).collect::<String>().to_uppercase()
+    pub fn icon(&self) -> &'static str {
+        if self.kind == RefKind::Folder { "folder" } else { crate::icons::file_icon(&self.name) }
     }
 }
 

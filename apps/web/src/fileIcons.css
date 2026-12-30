@@ -1,0 +1,22 @@
+/* The same Lucide files the native app draws. */
+.file-icon {
+  display: inline-block;
+  flex: none;
+  width: 1.15em;
+  height: 1.15em;
+  background: currentColor;
+  mask: var(--icon) center / contain no-repeat;
+  -webkit-mask: var(--icon) center / contain no-repeat;
+}
+.file-icon[data-icon="file"] { --icon: url("../../../native/desktop/assets/icons/file.svg"); }
+.file-icon[data-icon="file-image"] { --icon: url("../../../native/desktop/assets/icons/file-image.svg"); }
+.file-icon[data-icon="file-text"] { --icon: url("../../../native/desktop/assets/icons/file-text.svg"); }
+.file-icon[data-icon="file-json"] { --icon: url("../../../native/desktop/assets/icons/file-json.svg"); }
+.file-icon[data-icon="file-spreadsheet"] { --icon: url("../../../native/desktop/assets/icons/file-spreadsheet.svg"); }
+.file-icon[data-icon="file-archive"] { --icon: url("../../../native/desktop/assets/icons/file-archive.svg"); }
+.file-icon[data-icon="file-audio"] { --icon: url("../../../native/desktop/assets/icons/file-audio.svg"); }
+.file-icon[data-icon="file-video"] { --icon: url("../../../native/desktop/assets/icons/file-video.svg"); }
+.file-icon[data-icon="file-terminal"] { --icon: url("../../../native/desktop/assets/icons/file-terminal.svg"); }
+.file-icon[data-icon="file-cog"] { --icon: url("../../../native/desktop/assets/icons/file-cog.svg"); }
+.file-icon[data-icon="file-code-2"] { --icon: url("../../../native/desktop/assets/icons/file-code-2.svg"); }
+.file-icon[data-icon="folder"] { --icon: url("../../../native/desktop/assets/icons/folder.svg"); }

@@ -13,17 +13,19 @@ use p256::{PublicKey, SecretKey};
 use parking_lot::Mutex;
 use rand::rngs::OsRng;
 use rand::RngCore;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::Sha256;
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use url::Url;
 
 pub const MAX_PUSH_SUBSCRIPTIONS: usize = 50;
 pub const DEFAULT_DEDUP_WINDOW_MS: i64 = 5_000;
+const REPLY_PREVIEW_CHARS: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -48,6 +50,8 @@ impl WebPushKind {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WebPushPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub thread_id: String,
     pub body: String,
     pub environment_id: String,
@@ -264,6 +268,42 @@ pub fn build_vapid_auth_header(
     Ok(format!("vapid t={jwt}, k={}", keys.public_key))
 }
 
+/// The start of a reply as one line of plain text. Every client shows it as it is.
+fn reply_preview(markdown: &str) -> Option<String> {
+    static RULES: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
+        [
+            (r"(?s)```.*?(```|\z)", " "),
+            (r"!?\[([^\]\n]*)\]\([^)\n]*\)", "$1"),
+            // Table rules, then the marks that start a line.
+            (r"(?m)^\s*\|?[\s:|-]*-{3,}[\s:|-]*$", ""),
+            (r"(?m)^\s*(#{1,6}|>|[-*+])\s+", ""),
+            (r"\*\*|~~|`|\*", ""),
+            (r"\s*\|\s*", " "),
+            (r"\s+", " "),
+        ]
+        .map(|(pattern, with)| (Regex::new(pattern).expect("valid pattern"), with))
+        .into()
+    });
+    let text = RULES.iter().fold(markdown.to_owned(), |text, (rule, with)| {
+        rule.replace_all(&text, *with).into_owned()
+    });
+    let text = text.trim();
+    let mut short: String = text.chars().take(REPLY_PREVIEW_CHARS).collect();
+    if short.len() < text.len() {
+        short.push('…');
+    }
+    (!short.is_empty()).then_some(short)
+}
+
+#[test]
+fn reply_previews_are_plain_text() {
+    let reply = "## 結果\n\n**修好了** `main_loop.rs`，見 [紀錄](file:///C:/a.md)。\n\n| 項目 | 值 |\n| --- | --- |\n| a | 1 |\n\n```rust\nfn x() {}\n```\n- 完成";
+    assert_eq!(reply_preview(reply).unwrap(), "結果 修好了 main_loop.rs，見 紀錄。 項目 值 a 1 完成");
+    assert_eq!(reply_preview("```\ncode\n```"), None);
+    let long = reply_preview(&"字".repeat(500)).unwrap();
+    assert_eq!(long.chars().count(), REPLY_PREVIEW_CHARS + 1);
+}
+
 pub struct WebNotifications {
     store: Arc<DaemonStore>,
     states: Mutex<HashMap<String, ThreadStatus>>,
@@ -355,13 +395,14 @@ impl WebNotifications {
             .retain(|k, _| k != &exact && !k.starts_with(&prefix));
     }
 
-    pub fn changed(&self, thread: &Thread) {
+    /// Sends what the new status calls for, and returns the reply of a conversation that finished.
+    pub fn changed(&self, thread: &Thread) -> Option<String> {
         let previous = {
             let mut states = self.states.lock();
             states.insert(thread.id.clone(), thread.status)
         };
         if previous == Some(thread.status) {
-            return;
+            return None;
         }
         if previous == Some(ThreadStatus::NeedsApproval) {
             self.clear_dedup(&thread.id, WebPushKind::NeedsApproval);
@@ -383,10 +424,25 @@ impl WebNotifications {
         if thread.status == ThreadStatus::Idle
             && previous == Some(ThreadStatus::Running)
             && thread.parent_thread_id.is_none()
-            && !self.store.get_app_settings().only_notify_when_needs_you
         {
-            self.send(&thread.id, "已完成", WebPushKind::Completed, None);
+            let reply = self.final_reply(&thread.id);
+            if !self.store.get_app_settings().only_notify_when_needs_you {
+                let body = reply.as_deref().unwrap_or("已完成");
+                self.send(&thread.id, body, WebPushKind::Completed, None);
+            }
+            return reply;
         }
+        None
+    }
+
+    fn final_reply(&self, thread_id: &str) -> Option<String> {
+        // A user message on top means the last turn ended without a reply.
+        let kinds = ["assistant_message", "user_message"];
+        let last = self.store.get_latest_thread_event_by_kinds(thread_id, &kinds)?;
+        if last.kind != "assistant_message" {
+            return None;
+        }
+        reply_preview(last.payload["content"].as_str()?)
     }
 
     pub fn notify_form_request(&self, thread_id: &str, request_id: Option<&str>) {
@@ -434,6 +490,7 @@ impl WebNotifications {
 
         let environment_id = self.store.get_environment_id();
         let payload = serde_json::to_string(&WebPushPayload {
+            title: self.store.get_thread(thread_id).map(|t| t.title),
             thread_id: thread_id.to_string(),
             body: body.to_string(),
             environment_id: environment_id.clone(),

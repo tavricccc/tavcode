@@ -496,7 +496,7 @@ pub fn render_surface_drawer(
                                 DrawerTabKind::Diff => "file-diff",
                                 DrawerTabKind::Tasks => "activity",
                                 DrawerTabKind::Subagents | DrawerTabKind::Subagent { .. } => "bot",
-                                DrawerTabKind::Preview { .. } => "file-code-2",
+                                DrawerTabKind::Preview { .. } => crate::icons::file_icon(&tab.title),
                             };
                             div()
                                 .id(SharedString::from(format!("dtab-wrap-{ti}")))
@@ -873,12 +873,12 @@ fn collect_file_tree_rows(
 
         let icon = if is_dir {
             if is_open {
-                "icons/folder-open.svg"
+                "folder-open"
             } else {
-                "icons/folder.svg"
+                "folder"
             }
         } else {
-            "icons/file-code-2.svg"
+            crate::icons::file_icon(&entry.name)
         };
         let icon_color = if is_dir {
             rgba_alpha(t.text, 0.70)
@@ -916,7 +916,7 @@ fn collect_file_tree_rows(
                         this.open_quick_look(fr, None, cx);
                     }
                 }))
-                .child(svg().path(icon).size(px(14.0)).text_color(icon_color))
+                .child(crate::ui::parts::icon(icon, 14.0, icon_color))
                 .child(div().flex_1().min_w_0().truncate().child(SharedString::from(entry.name.clone())))
                 .into_any_element(),
         );
@@ -1069,10 +1069,11 @@ fn render_diff_surface(
                         .gap(px(4.0))
                         .children(files.into_iter().enumerate().map(|(i, f)| {
                             let is_open = expanded_set.is_some_and(|s| s.contains(&f.path));
-                            let (sym, status_color) = match f.status.as_str() {
-                                "deleted" => ("−", t.error),
-                                "added" | "untracked" => ("+", t.success),
-                                _ => ("•", t.accent),
+                            let (status_icon, status_color) = match f.status.as_str() {
+                                "deleted" => ("square-minus", t.error),
+                                "added" | "untracked" => ("square-plus", t.success),
+                                "renamed" => ("square-arrow-right", t.accent),
+                                _ => ("square-dot", t.accent),
                             };
                             let tid_click = tid.clone();
                             let path_click = f.path.clone();
@@ -1124,23 +1125,7 @@ fn render_diff_surface(
                                                     14.0,
                                                     rgba_alpha(t.text, 0.55),
                                                 ))
-                                                // .diff-symbol (15x15 bordered box)
-                                                .child(
-                                                    div()
-                                                        .w(px(15.0))
-                                                        .h(px(15.0))
-                                                        .mr(px(2.0))
-                                                        .rounded(px(5.0))
-                                                        .border_1()
-                                                        .border_color(status_color)
-                                                        .text_color(status_color)
-                                                        .text_size(px(12.0))
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .flex_none()
-                                                        .child(sym),
-                                                )
+                                                .child(crate::ui::parts::icon(status_icon, 16.0, status_color))
                                                 .child(
                                                     div()
                                                         .flex_1()

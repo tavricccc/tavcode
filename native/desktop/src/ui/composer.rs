@@ -678,9 +678,9 @@ fn render_composer_box(
                             .items_center()
                             .gap(px(6.0))
                             .child(icon(
-                                if image { "image" } else { "file-text" },
+                                if image { "file-image" } else { crate::icons::file_icon(&label) },
                                 13.0,
-                                if image { gpui::rgb(0xDB4778) } else { t.accent },
+                                t.accent,
                             ))
                             .child(div().id(("preview-attachment", aid as usize)).max_w(px(180.0)).truncate()
                                 .when(image && !uploading, |el| el.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {

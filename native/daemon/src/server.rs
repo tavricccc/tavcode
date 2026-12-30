@@ -128,9 +128,7 @@ pub struct AppState {
 
 impl AppState {
     pub fn broadcast(&self, msg: &WsServerMessage) {
-        if let WsServerMessage::ThreadUpsert { thread } = msg {
-            self.notifications.changed(thread);
-        } else if let WsServerMessage::ThreadDeleted { thread_id } = msg {
+        if let WsServerMessage::ThreadDeleted { thread_id } = msg {
             self.notifications.removed(thread_id);
         }
         let Ok(payload) = serde_json::to_string(msg) else {
@@ -324,7 +322,8 @@ pub async fn start_daemon(options: DaemonServerOptions) -> Result<RunningDaemon,
         let st3 = state.clone();
         sessions.set_callbacks(SessionCallbacks {
             on_thread_upsert: Arc::new(move |thread| {
-                st1.broadcast(&WsServerMessage::ThreadUpsert { thread });
+                let reply = st1.notifications.changed(&thread);
+                st1.broadcast(&WsServerMessage::ThreadUpsert { thread, reply });
             }),
             on_thread_deleted: Arc::new(move |thread_id| {
                 st2.broadcast(&WsServerMessage::ThreadDeleted { thread_id });

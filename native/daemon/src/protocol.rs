@@ -146,6 +146,9 @@ pub enum WsServerMessage {
     Pong,
     ThreadUpsert {
         thread: Thread,
+        /// The start of the final reply, when the conversation has just finished.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reply: Option<String>,
     },
     ThreadDeleted {
         #[serde(rename = "threadId")]

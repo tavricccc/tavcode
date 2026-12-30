@@ -998,6 +998,8 @@ pub enum WsServerMessage {
     Pong,
     ThreadUpsert {
         thread: Thread,
+        #[serde(default)]
+        reply: Option<String>,
     },
     ThreadDeleted {
         #[serde(rename = "threadId")]

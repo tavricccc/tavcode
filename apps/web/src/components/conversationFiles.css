@@ -34,7 +34,6 @@
 .file-preview-entry:hover { background:var(--muted) }
 .file-preview-entry-icon { width:15px !important; height:15px !important; color:var(--text-muted); flex-shrink:0 }
 .file-preview-entry-icon.is-folder { color:var(--accent) }
-.file-preview-entry-icon.is-image { color:#db4778 }
 .file-preview-entry-name { min-width:0; flex:1 }
 .file-preview-entry-meta { font-size:11.5px; color:var(--text-muted); font-variant-numeric:tabular-nums; flex-shrink:0 }
 .file-preview-entry-chevron { width:14px !important; height:14px !important; color:var(--text-muted); opacity:.5; flex-shrink:0 }

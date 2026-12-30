@@ -10,6 +10,7 @@ import { MobileShell } from "./components/MobileShell";
 import { SettingsModal } from "./components/SettingsModal";
 import { UsageModal } from "./components/UsageModal";
 import "./workspace.css";
+import "./fileIcons.css";
 
 function Splitter({ left = false }: { left?: boolean }) {
   const name = left ? "--left" : "--right";

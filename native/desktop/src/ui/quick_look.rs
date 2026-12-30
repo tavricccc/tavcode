@@ -1223,13 +1223,10 @@ pub(crate) fn render_quick_look_in_drawer(
                                         let next_sub = entry.subpath.clone();
                                         let next_name = entry.name.clone();
                                         let is_dir = entry.is_directory;
-                                        let is_img = entry.is_image.unwrap_or(false);
                                         let (icon_name, icon_color) = if is_dir {
                                             ("folder", t.accent)
-                                        } else if is_img {
-                                            ("image", rgb(0xDB4778))
                                         } else {
-                                            ("file-code-2", t.text_muted)
+                                            (crate::icons::file_icon(&entry.name), t.text_muted)
                                         };
                                         div()
                                             .id(SharedString::from(format!("ql-dir-{i}")))

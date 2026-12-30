@@ -1,4 +1,5 @@
 import { Marked, Renderer, type Token, type TokensList } from "marked";
+import { fileIconName } from "./fileIcons.ts";
 import { bareFilePattern, cleanBareFileMatch, parseCodespanFileRef, parseFileRef } from "@tavcode/shared";
 import { THREAD_ID_REGEX } from "./format.ts";
 
@@ -116,10 +117,9 @@ const markedInstance = new Marked({
 });
 
 function fileButton(file: NonNullable<ReturnType<typeof parseFileRef>>) {
-  const tag = file.kind === "folder" ? "DIR" : file.image ? "IMG" : (file.ext ? file.ext.slice(0, 4).toUpperCase() : "FILE");
-  const kind = file.kind === "folder" ? "folder" : file.image ? "image" : /^(tsx?|jsx?)$/.test(file.ext) ? "script" : "file";
+  const icon = file.kind === "folder" ? "folder" : fileIconName(file.name);
   const lines = file.line ? ` data-line="${file.line}" data-end-line="${file.endLine || file.line}"` : "";
-  return `<button type="button" class="message-file" data-file="${escapeAttr(file.path)}" data-ref-kind="${file.kind}"${lines} data-kind="${kind}" title="${escapeAttr(file.path)}"><b>${escapeHtml(tag)}</b>${escapeHtml(file.name + file.lines)}</button>`;
+  return `<button type="button" class="message-file" data-file="${escapeAttr(file.path)}" data-ref-kind="${file.kind}"${lines} title="${escapeAttr(file.path)}"><i class="file-icon" data-icon="${icon}" aria-hidden="true"></i>${escapeHtml(file.name + file.lines)}</button>`;
 }
 
 const chatRenderer = new Renderer();
