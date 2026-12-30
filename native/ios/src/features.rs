@@ -18,6 +18,7 @@ use tavcode_ios_system::{
     keychain,
     notifications::{self, Notification},
     pasteboard,
+    permissions::{self, Permission},
     picker::{self, FileOptions, PhotoOptions},
     qr::{self, ScannerText},
     share::{self, ShareItem},
@@ -162,7 +163,8 @@ fn check_keychain() -> Result<String> {
 }
 
 async fn check_audio(cx: &AsyncApp) -> Result<String> {
-    let recorder = Recorder::start().await?;
+    permissions::request(Permission::Microphone).await?;
+    let recorder = Recorder::start(None)?;
     cx.background_executor().timer(RECORDING_LENGTH).await;
     let level = recorder.level();
     let recording = recorder.finish()?;

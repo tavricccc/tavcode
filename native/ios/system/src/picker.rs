@@ -38,6 +38,8 @@ pub struct FileOptions {
     pub multiple: bool,
     /// Uniform type identifiers such as `public.pdf`. Empty allows any file.
     pub types: Vec<String>,
+    /// File name extensions such as `json`, allowed besides `types`.
+    pub extensions: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -60,7 +62,7 @@ impl Default for PhotoOptions {
 /// downloaded first. Empty when cancelled.
 pub async fn pick_files(options: FileOptions) -> Result<Vec<LocalFile>> {
     let mtm = main_thread()?;
-    let types = if options.types.is_empty() {
+    let types = if options.types.is_empty() && options.extensions.is_empty() {
         vec![unsafe { UTTypeItem }.retain()]
     } else {
         options
@@ -70,6 +72,10 @@ pub async fn pick_files(options: FileOptions) -> Result<Vec<LocalFile>> {
                 UTType::typeWithIdentifier(&NSString::from_str(kind))
                     .ok_or_else(|| Error::System(format!("unknown file type {kind}")))
             })
+            .chain(options.extensions.iter().map(|extension| {
+                UTType::typeWithFilenameExtension(&NSString::from_str(extension))
+                    .ok_or_else(|| Error::System(format!("unknown file type {extension}")))
+            }))
             .collect::<Result<Vec<_>>>()?
     };
     let picker = UIDocumentPickerViewController::initForOpeningContentTypes_asCopy(

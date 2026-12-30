@@ -288,6 +288,8 @@ pub enum UiSignal {
     },
     MaintenanceStatsLoaded(MaintenanceStats),
     InstanceUpdated(Box<ProviderInstance>),
+    /// A downloaded file, to show in the system's viewer or to keep.
+    FileFetched { name: String, bytes: Vec<u8>, view: bool },
     UsageRefreshed(Vec<ProviderUsageSnapshot>),
     UsageRefreshFailed(String),
     PeerUsage(String, Vec<ProviderUsageSnapshot>),
@@ -2169,6 +2171,7 @@ impl TavcodeApp {
             UiSignal::ModalSignal(sig) => {
                 modals::handle_modal_signal(self, sig, cx);
             }
+            UiSignal::FileFetched { name, bytes, view } => self.hand_over_file(name, bytes, view, cx),
             UiSignal::Toast { text, is_error } => {
                 self.toast(text, is_error);
             }
@@ -3041,6 +3044,9 @@ impl TavcodeApp {
         content: String,
         cx: &mut Context<Self>,
     ) {
+        if self.settings.notifications_enabled {
+            platform().prepare_notifications();
+        }
         if self.remote.connected && self.ws_state != WsConnectionState::Connected {
             self.toast("正在重新連線，請稍後再傳送", true);
             cx.notify();
@@ -3739,7 +3745,7 @@ impl TavcodeApp {
             ClickAction::Reveal => platform().reveal_file(&entry.path).map_err(|e| e.to_string()),
             ClickAction::Download => self
                 .base_url_for_env(&env_id)
-                .map(|base| self.download_file(thread_id, event_id, file_ref.path, None, file_ref.name, base)),
+                .map(|base| self.download_file(thread_id, event_id, file_ref.path, None, file_ref.name, base, false)),
             ClickAction::Nothing => Ok(()),
         };
         if let Err(err) = opened {
@@ -4071,7 +4077,7 @@ impl TavcodeApp {
                     let ext = entry.name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
                     // Not worth fetching what this platform cannot show.
                     if !can_show(&ext) {
-                        let body = QuickLookBody::Unsupported { reason: "這個平台無法預覽這種檔案".into() };
+                        let body = QuickLookBody::Unsupported { reason: entry.name.clone() };
                         send_ql(false, entry.parent_subpath, entry.path, entry.name, body);
                         return;
                     }
@@ -4264,6 +4270,15 @@ impl TavcodeApp {
     }
 
     pub fn quick_look_remote_download(&mut self) {
+        self.fetch_quick_look(false);
+    }
+
+    /// Opens the file in the system's own viewer.
+    pub fn quick_look_view(&mut self) {
+        self.fetch_quick_look(true);
+    }
+
+    fn fetch_quick_look(&mut self, view: bool) {
         let Some(ql) = &self.quick_look else { return };
         if !ql.authorized
             || ql.resolved_path.is_empty()
@@ -4291,9 +4306,32 @@ impl TavcodeApp {
                 return;
             }
         };
-        self.download_file(tid, eid, anchor, sub, name, base);
+        self.download_file(tid, eid, anchor, sub, name, base, view);
     }
 
+    fn hand_over_file(&mut self, name: String, bytes: Vec<u8>, view: bool, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let (text, is_error) = if view {
+                match platform().view_file(&name, bytes).await {
+                    Ok(()) => return,
+                    Err(e) => (format!("無法開啟檔案：{e}"), true),
+                }
+            } else {
+                match platform().save_file(&name, bytes).await {
+                    Ok(Some(saved)) => (format!("已下載至 {}", saved.display()), false),
+                    Ok(None) => return,
+                    Err(e) => (format!("儲存失敗：{e}"), true),
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.toast(text, is_error);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn download_file(
         &self,
         tid: String,
@@ -4302,6 +4340,7 @@ impl TavcodeApp {
         sub: Option<String>,
         name: String,
         base: Option<String>,
+        view: bool,
     ) {
         let api = self.api.clone();
         let ui_tx = self.ui_tx.clone();
@@ -4319,21 +4358,9 @@ impl TavcodeApp {
                 .await;
             notice(None);
             match fetched {
-                Ok((bytes, _)) => match platform().save_file(&name, bytes).await {
-                    Ok(Some(saved)) => {
-                        let _ = ui_tx.send(UiSignal::Toast {
-                            text: format!("已下載至 {}", saved.display()),
-                            is_error: false,
-                        });
-                    }
-                    Ok(None) => {}
-                    Err(e) => {
-                        let _ = ui_tx.send(UiSignal::Toast {
-                            text: format!("儲存失敗：{e}"),
-                            is_error: true,
-                        });
-                    }
-                },
+                Ok((bytes, _)) => {
+                    let _ = ui_tx.send(UiSignal::FileFetched { name, bytes, view });
+                }
                 Err(e) => {
                     let _ = ui_tx.send(UiSignal::Toast {
                         text: format!("下載失敗：{e}"),

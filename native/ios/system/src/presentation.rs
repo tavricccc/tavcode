@@ -31,7 +31,7 @@ pub(crate) fn root_view(mtm: MainThreadMarker) -> Result<Retained<UIView>> {
         .ok_or(Error::NoWindow)
 }
 
-fn top_controller(mtm: MainThreadMarker) -> Result<Retained<UIViewController>> {
+pub(crate) fn top_controller(mtm: MainThreadMarker) -> Result<Retained<UIViewController>> {
     let mut controller = key_window(mtm)?
         .rootViewController()
         .ok_or(Error::NoWindow)?;

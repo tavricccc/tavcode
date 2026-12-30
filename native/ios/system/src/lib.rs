@@ -28,6 +28,7 @@ pub mod qr;
 pub mod share;
 pub mod text_view;
 pub mod url;
+pub mod viewer;
 
 pub use error::{Error, Result};
 pub use observer::Observation;

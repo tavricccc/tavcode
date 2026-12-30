@@ -13,7 +13,7 @@ use tavcode_client_ui::{
 };
 use tavcode_ios_system::files;
 
-use crate::ios_platform::IosPlatform;
+use crate::ios_platform::{IosPlatform, watch_notifications};
 
 pub fn run() {
     let boot_started_at = Instant::now();
@@ -44,6 +44,7 @@ pub fn run() {
             {
                 eprintln!("Failed to register client fonts: {error}");
             }
+            watch_notifications(cx);
             register_input_keybindings(cx);
             register_app_keybindings(cx);
 

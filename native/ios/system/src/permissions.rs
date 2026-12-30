@@ -3,7 +3,7 @@
 use block2::RcBlock;
 use objc2::runtime::Bool;
 use objc2_av_foundation::{AVCaptureDevice, AVMediaTypeVideo};
-use objc2_avf_audio::AVAudioSession;
+use objc2_avf_audio::{AVAudioSession, AVAudioSessionRecordPermission};
 
 use crate::{Error, Result, presentation::Reply};
 
@@ -11,6 +11,23 @@ use crate::{Error, Result, presentation::Reply};
 pub enum Permission {
     Camera,
     Microphone,
+}
+
+/// The current answer for the microphone. `None` until the user was asked.
+#[allow(deprecated)]
+pub fn microphone() -> Option<bool> {
+    match unsafe { AVAudioSession::sharedInstance().recordPermission() } {
+        AVAudioSessionRecordPermission::Granted => Some(true),
+        AVAudioSessionRecordPermission::Denied => Some(false),
+        _ => None,
+    }
+}
+
+/// Asks for the microphone without waiting; read the answer with [`microphone`].
+#[allow(deprecated)]
+pub fn prompt_microphone() {
+    let block = RcBlock::new(|_: Bool| {});
+    unsafe { AVAudioSession::sharedInstance().requestRecordPermission(&block) }
 }
 
 /// Prompts on first use. After a refusal only the Settings app can grant it;

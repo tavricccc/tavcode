@@ -15,6 +15,9 @@ use tavcode_client_core::media::Playback;
 /// An answer that may come later, such as from a file dialog. It may be awaited on any thread.
 pub type Reply<T> = futures_util::future::BoxFuture<'static, T>;
 
+/// A [`Reply`] of a system that wants its dialogs on the main thread. Await it there.
+pub type LocalReply<T> = futures_util::future::LocalBoxFuture<'static, T>;
+
 /// A [`Reply`] that is already here.
 pub fn ready<T: Send + 'static>(value: T) -> Reply<T> {
     Box::pin(std::future::ready(value))
@@ -38,6 +41,8 @@ pub enum Feature {
     AudioPreview,
     VideoPreview,
     PdfPreview,
+    /// The system can show files the app cannot, in a viewer above it.
+    SystemViewer,
 }
 
 /// What the tray menu, or a second launch of the app, asks for.
@@ -118,6 +123,11 @@ pub trait Platform: Send + Sync + 'static {
         unsupported()
     }
 
+    /// Shows a downloaded file in the system's own viewer.
+    fn view_file(&self, _name: &str, _bytes: Vec<u8>) -> LocalReply<Result<()>> {
+        Box::pin(async { unsupported() })
+    }
+
     /// Opens a file in its usual program. Must refuse anything that would run code.
     fn open_file(&self, _path: &str) -> Result<()> {
         unsupported()
@@ -148,20 +158,20 @@ pub trait Platform: Send + Sync + 'static {
     }
 
     /// UIKit picker futures must stay on the foreground executor.
-    fn choose_attachments(&self, _photos: bool) -> futures_util::future::LocalBoxFuture<'static, Result<Vec<PathBuf>>> {
+    fn choose_attachments(&self, _photos: bool) -> LocalReply<Result<Vec<PathBuf>>> {
         let files = self.pick_files();
         Box::pin(async move { Ok(files.await) })
     }
 
     fn has_photo_picker(&self) -> bool { false }
 
-    fn pairing_scanner(&self) -> Option<futures_util::future::LocalBoxFuture<'static, Result<Option<String>>>> {
+    fn pairing_scanner(&self) -> Option<LocalReply<Result<Option<String>>>> {
         None
     }
 
     /// One file with one of these extensions. `kind` names them in the dialog.
-    fn pick_file(&self, _kind: &str, _extensions: &[&str]) -> Reply<Option<PathBuf>> {
-        ready(None)
+    fn pick_file(&self, _kind: &str, _extensions: &[&str]) -> LocalReply<Result<Option<PathBuf>>> {
+        Box::pin(async { unsupported() })
     }
 
     fn pick_folder(&self) -> Reply<Option<String>> {
@@ -169,9 +179,9 @@ pub trait Platform: Send + Sync + 'static {
     }
 
     /// Asks where to keep a download and writes it there. `None` when the user cancels.
-    /// Called on a Tokio thread.
-    fn save_file(&self, _suggested_name: &str, _bytes: Vec<u8>) -> Reply<Result<Option<PathBuf>>> {
-        ready(unsupported())
+    /// Also `None` when the system says itself where the file went.
+    fn save_file(&self, _suggested_name: &str, _bytes: Vec<u8>) -> LocalReply<Result<Option<PathBuf>>> {
+        Box::pin(async { unsupported() })
     }
 
     // --- Clipboard ---
@@ -182,6 +192,10 @@ pub trait Platform: Send + Sync + 'static {
     }
 
     // --- Notifications ---
+
+    /// Called when the user starts something worth a notification later. Asks for permission
+    /// where the system needs it.
+    fn prepare_notifications(&self) {}
 
     /// `on_click` runs on any thread, once per click.
     fn notify(&self, _title: &str, _body: &str, _on_click: Box<dyn Fn() + Send>) -> Result<()> {

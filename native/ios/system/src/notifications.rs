@@ -100,15 +100,34 @@ pub async fn request_authorization() -> Result<bool> {
         });
     });
     center().requestAuthorizationWithOptions_completionHandler(
-        UNAuthorizationOptions::Alert
-            | UNAuthorizationOptions::Sound
-            | UNAuthorizationOptions::Badge,
+        options(),
         &block,
     );
     granted.await.unwrap_or(Ok(false))
 }
 
+/// Prompts on first use without waiting for the answer.
+pub fn prompt() {
+    let block = RcBlock::new(|_: Bool, _: *mut NSError| {});
+    center().requestAuthorizationWithOptions_completionHandler(options(), &block);
+}
+
 pub async fn post(notification: Notification) -> Result<()> {
+    let request = request(&notification);
+    complete(|block| center().addNotificationRequest_withCompletionHandler(&request, Some(block)))
+        .await
+}
+
+/// Like [`post`], without waiting for the result.
+pub fn post_detached(notification: &Notification) {
+    center().addNotificationRequest_withCompletionHandler(&request(notification), None);
+}
+
+fn options() -> UNAuthorizationOptions {
+    UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound | UNAuthorizationOptions::Badge
+}
+
+fn request(notification: &Notification) -> Retained<UNNotificationRequest> {
     let content = UNMutableNotificationContent::new();
     content.setTitle(&NSString::from_str(&notification.title));
     content.setBody(&NSString::from_str(&notification.body));
@@ -130,13 +149,11 @@ pub async fn post(notification: Notification) -> Result<()> {
             false,
         )
     });
-    let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
+    UNNotificationRequest::requestWithIdentifier_content_trigger(
         &NSString::from_str(&notification.id),
         &content,
         trigger.as_deref().map(|trigger| &**trigger),
-    );
-    complete(|block| center().addNotificationRequest_withCompletionHandler(&request, Some(block)))
-        .await
+    )
 }
 
 /// Removes notifications whether they are still waiting or already shown.

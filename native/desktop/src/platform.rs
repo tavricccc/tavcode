@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tavcode_client_core::api::{ApiClient, origin_of};
 use tavcode_client_core::connection::{DaemonConfig, DaemonStartResult};
-use tavcode_client_ui::platform::{Feature, Platform, Reply, Tray, TrayAction, UpdateCheck, ready};
+use tavcode_client_ui::platform::{Feature, LocalReply, Platform, Reply, Tray, TrayAction, UpdateCheck};
 #[cfg(windows)]
 use tavcode_client_ui::platform::{MediaPlayer, Recorder, VideoFile, VideoPlayer};
 
@@ -16,10 +16,18 @@ const DAEMON_START_TIMEOUT: Duration = Duration::from_secs(12);
 
 pub struct DesktopPlatform;
 
-// The dialogs block until they close, so their answers are always ready.
+/// Runs a file dialog on a thread of its own. It blocks until it closes, and the window behind it
+/// has to keep drawing.
+async fn ask<T: Send + 'static>(dialog: impl FnOnce() -> T + Send + 'static) -> Result<T> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || drop(tx.send(dialog())));
+    rx.await.map_err(|_| anyhow!("檔案視窗意外關閉"))
+}
+
 impl Platform for DesktopPlatform {
     fn supports(&self, feature: Feature) -> bool {
         match feature {
+            Feature::SystemViewer => false,
             Feature::LocalFiles | Feature::Tray | Feature::Update => true,
             Feature::WindowControls
             | Feature::AutoStart
@@ -64,19 +72,22 @@ impl Platform for DesktopPlatform {
     }
 
     fn pick_files(&self) -> Reply<Vec<PathBuf>> {
-        ready(system::pick_attachment_files())
+        Box::pin(async { ask(system::pick_attachment_files).await.unwrap_or_default() })
     }
 
-    fn pick_file(&self, kind: &str, extensions: &[&str]) -> Reply<Option<PathBuf>> {
-        ready(system::pick_file(kind, extensions))
+    fn pick_file(&self, kind: &str, extensions: &[&str]) -> LocalReply<Result<Option<PathBuf>>> {
+        let kind = kind.to_owned();
+        let extensions: Vec<String> = extensions.iter().map(|e| e.to_string()).collect();
+        Box::pin(async move { ask(move || system::pick_file(&kind, &extensions)).await })
     }
 
     fn pick_folder(&self) -> Reply<Option<String>> {
-        ready(system::pick_directory())
+        Box::pin(async { ask(system::pick_directory).await.ok().flatten() })
     }
 
-    fn save_file(&self, suggested_name: &str, bytes: Vec<u8>) -> Reply<Result<Option<PathBuf>>> {
-        ready(system::save_remote_download(suggested_name, &bytes))
+    fn save_file(&self, suggested_name: &str, bytes: Vec<u8>) -> LocalReply<Result<Option<PathBuf>>> {
+        let name = suggested_name.to_owned();
+        Box::pin(async move { ask(move || system::save_remote_download(&name, &bytes)).await? })
     }
 
     #[cfg(windows)]

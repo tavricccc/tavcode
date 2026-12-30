@@ -271,9 +271,15 @@ fn render_theme_card(
 fn import_theme_from_file(cx: &mut Context<TavcodeApp>) {
     let picked = crate::platform::platform().pick_file("Theme JSON", &["json"]);
     cx.spawn(async move |this, cx| {
-        if let Some(path) = picked.await {
-            let _ = this.update(cx, |app, cx| read_theme_file(app, &path, cx));
-        }
+        let picked = picked.await;
+        let _ = this.update(cx, |app, cx| match picked {
+            Ok(Some(path)) => read_theme_file(app, &path, cx),
+            Ok(None) => {}
+            Err(e) => {
+                app.toast(format!("無法選取檔案：{e}"), true);
+                cx.notify();
+            }
+        });
     })
     .detach();
 }

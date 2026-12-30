@@ -17,7 +17,7 @@ use crate::ui::drawer::{DrawerTabKind, PreviewTarget};
 use crate::ui::messages::{render_markdown_document, rgba_alpha};
 use crate::ui::parts::{TooltipExt, alpha, caption_space, icon, icon_button};
 use crate::media;
-use crate::platform::MediaPlayer;
+use crate::platform::{Feature, MediaPlayer, supports};
 use crate::video::Video;
 use crate::document::{MAX_COLUMNS, MAX_ROWS, Section, SectionContent};
 use crate::ui::html_card::{file_key, is_html_name, picture};
@@ -1063,12 +1063,20 @@ pub(crate) fn render_quick_look_in_drawer(
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if caps.can_reveal_in_explorer {
                                     this.quick_look_local_reveal();
+                                } else if supports(Feature::SystemViewer) {
+                                    this.quick_look_view();
                                 } else {
                                     this.quick_look_remote_download();
                                 }
                                 cx.notify();
                             }))
-                            .child(if caps.can_reveal_in_explorer { "在檔案總管中顯示" } else { "下載" }),
+                            .child(if caps.can_reveal_in_explorer {
+                                "在檔案總管中顯示"
+                            } else if supports(Feature::SystemViewer) {
+                                "開啟"
+                            } else {
+                                "下載"
+                            }),
                     )
                 })
                 .into_any_element(),

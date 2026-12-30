@@ -427,7 +427,7 @@ pub fn pick_attachment_files() -> Vec<PathBuf> {
 }
 
 /// Pick one file with one of these extensions.
-pub fn pick_file(kind: &str, extensions: &[&str]) -> Option<PathBuf> {
+pub fn pick_file(kind: &str, extensions: &[String]) -> Option<PathBuf> {
     rfd::FileDialog::new().add_filter(kind, extensions).pick_file()
 }
 

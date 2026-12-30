@@ -1,4 +1,4 @@
-//! Voice recording to AAC, and playback.
+//! Voice recording to WAV, and playback.
 
 use std::{path::Path, time::Duration};
 
@@ -11,18 +11,19 @@ use objc2_avf_audio::{
     AVAudioPlayer, AVAudioPlayerDelegate, AVAudioRecorder, AVAudioSession, AVAudioSessionCategory,
     AVAudioSessionCategoryOptions, AVAudioSessionCategoryPlayAndRecord,
     AVAudioSessionCategoryPlayback, AVAudioSessionModeDefault, AVAudioSessionSetActiveOptions,
-    AVFormatIDKey, AVNumberOfChannelsKey, AVSampleRateKey,
+    AVFormatIDKey, AVLinearPCMBitDepthKey, AVLinearPCMIsBigEndianKey, AVLinearPCMIsFloatKey,
+    AVNumberOfChannelsKey, AVSampleRateKey,
 };
-use objc2_core_audio_types::kAudioFormatMPEG4AAC;
+use objc2_core_audio_types::kAudioFormatLinearPCM;
 use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
 
 use crate::{
     Error, Result,
     files::{LocalFile, temporary_path},
-    permissions::{self, Permission},
 };
 
-const SAMPLE_RATE: f64 = 44_100.;
+/// What speech recognition works with.
+const SAMPLE_RATE: f64 = 16_000.;
 /// Quieter than this counts as silence on the level meter.
 const FLOOR_DECIBELS: f32 = -50.;
 
@@ -39,23 +40,33 @@ pub struct Recorder {
 }
 
 impl Recorder {
-    /// Asks for the microphone on first use, then records mono AAC in an `.m4a`.
-    pub async fn start() -> Result<Self> {
-        permissions::request(Permission::Microphone).await?;
+    /// Records 16-bit mono WAV, for at most `limit`. Needs the microphone permission; see
+    /// [`crate::permissions`].
+    pub fn start(limit: Option<Duration>) -> Result<Self> {
         activate(
             unsafe { AVAudioSessionCategoryPlayAndRecord },
             AVAudioSessionCategoryOptions::DefaultToSpeaker,
         )?;
-        let url = file_url(&temporary_path("recording.m4a")?)?;
+        let url = file_url(&temporary_path("recording.wav")?)?;
         let settings: Retained<NSDictionary<NSString, _>> = unsafe {
-            let keys = [AVFormatIDKey, AVSampleRateKey, AVNumberOfChannelsKey]
-                .map(|key| key.expect("AVFAudio exports its setting keys"));
+            let keys = [
+                AVFormatIDKey,
+                AVSampleRateKey,
+                AVNumberOfChannelsKey,
+                AVLinearPCMBitDepthKey,
+                AVLinearPCMIsBigEndianKey,
+                AVLinearPCMIsFloatKey,
+            ]
+            .map(|key| key.expect("AVFAudio exports its setting keys"));
             NSDictionary::from_retained_objects(
                 &keys,
                 &[
-                    NSNumber::new_u32(kAudioFormatMPEG4AAC).into(),
+                    NSNumber::new_u32(kAudioFormatLinearPCM).into(),
                     NSNumber::new_f64(SAMPLE_RATE).into(),
                     NSNumber::new_u32(1).into(),
+                    NSNumber::new_u32(16).into(),
+                    NSNumber::new_bool(false).into(),
+                    NSNumber::new_bool(false).into(),
                 ],
             )
         };
@@ -68,7 +79,14 @@ impl Recorder {
             finished: false,
         };
         unsafe { this.recorder.setMeteringEnabled(true) };
-        this.resume()?;
+        match limit {
+            Some(limit) => {
+                if !unsafe { this.recorder.recordForDuration(limit.as_secs_f64()) } {
+                    return Err(Error::Unavailable("microphone"));
+                }
+            }
+            None => this.resume()?,
+        }
         Ok(this)
     }
 
