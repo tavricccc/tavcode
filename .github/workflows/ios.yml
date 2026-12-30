@@ -56,6 +56,7 @@ jobs:
             ~/.cargo/registry/cache
             native/ios/target
           key: ios-${{ runner.arch }}-${{ matrix.target }}-rust${{ env.RUST_VERSION }}-xcode${{ steps.tools.outputs.xcode }}-${{ hashFiles('native/ios/Cargo.lock', 'native/ios/Cargo.toml') }}
+          restore-keys: ios-${{ runner.arch }}-${{ matrix.target }}-rust${{ env.RUST_VERSION }}-xcode${{ steps.tools.outputs.xcode }}-${{ hashFiles('native/ios/Cargo.lock', 'native/ios/Cargo.toml') }}
 
       - name: Build
         run: scripts/package.sh ${{ matrix.kind }}
@@ -63,14 +64,15 @@ jobs:
           BUILD_NUMBER: ${{ github.run_number }}
 
       - name: Save dependencies
-        if: steps.cache.outputs.cache-hit != 'true'
+        if: steps.cache.outputs.cache-hit != 'true' && !cancelled()
         uses: actions/cache/save@v6
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             native/ios/target
-          key: ${{ steps.cache.outputs.cache-primary-key }}
+          # A failed build still saves what it compiled, under a key only used as a fallback.
+          key: ${{ steps.cache.outputs.cache-primary-key }}${{ failure() && format('-partial-{0}', github.run_id) || '' }}
 
       - name: Upload IPA
         if: matrix.kind == 'device'
@@ -80,17 +82,65 @@ jobs:
           path: native/ios/build/device/tavcode-unsigned.ipa
           if-no-files-found: error
 
-      - name: Test on iPhone
+      # An archive keeps the executable bit, which artifacts drop.
+      - name: Pack simulator app
         if: matrix.kind == 'simulator'
-        run: scripts/simulator-test.sh iphone "iPhone 17"
+        run: tar -C build/simulator -czf build/tavcode-simulator.tar.gz tavcode.app
 
-      - name: Test on iPad
-        if: matrix.kind == 'simulator' && !cancelled()
-        run: scripts/simulator-test.sh ipad "iPad (A16)" UITests/ShellTests UITests/SystemTests/testShare
-
-      - name: Upload screenshots
-        if: matrix.kind == 'simulator' && !cancelled()
+      - name: Upload simulator app
+        if: matrix.kind == 'simulator'
         uses: actions/upload-artifact@v7
         with:
-          name: tavcode-ios-screenshots
+          name: tavcode-ios-simulator
+          path: native/ios/build/tavcode-simulator.tar.gz
+          if-no-files-found: error
+
+  test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: iphone-shell
+            device: iPhone 17
+            tests: UITests/ShellTests
+          - name: iphone-system
+            device: iPhone 17
+            tests: UITests/SystemTests
+          - name: iphone-uikit-input
+            device: iPhone 17
+            tests: UITests/InputTests
+          - name: iphone-gpui-input
+            device: iPhone 17
+            tests: UITests/GpuiInputTests
+          - name: ipad
+            device: iPad (A16)
+            tests: UITests/ShellTests UITests/SystemTests/testShare
+    name: ${{ matrix.name }}
+    runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: native/ios
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: tavcode-ios-simulator
+          path: native/ios/build
+
+      - name: Test
+        run: |
+          mkdir -p build/simulator
+          tar -C build/simulator -xzf build/tavcode-simulator.tar.gz
+          scripts/simulator-test.sh ${{ matrix.name }} "${{ matrix.device }}" ${{ matrix.tests }}
+
+      - name: Upload screenshots
+        if: "!cancelled()"
+        uses: actions/upload-artifact@v7
+        with:
+          name: tavcode-ios-screenshots-${{ matrix.name }}
           path: native/ios/build/screenshots
