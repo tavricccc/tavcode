@@ -1244,7 +1244,10 @@ impl SessionManager {
                     if s.busy && matches!(kind_str, "tool_call" | "tool_call_update") {
                         s.used_tool = true;
                     }
-                    if s.stream.as_ref().is_some_and(|ev| Some(ev.kind.as_str()) != kind) {
+                    // A previous tool can report progress in the middle of a sentence.
+                    if kind_str != "tool_call_update"
+                        && s.stream.as_ref().is_some_and(|ev| Some(ev.kind.as_str()) != kind)
+                    {
                         self.flush_stream(thread_id, s, None);
                     }
                     if let Some(kind) = kind {

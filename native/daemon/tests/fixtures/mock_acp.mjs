@@ -359,12 +359,6 @@ rl.on("line", async (line) => {
       status: "in_progress",
     });
     sessionUpdate(sessionId, {
-      sessionUpdate: "tool_call_update",
-      toolCallId: "tc_1",
-      status: "completed",
-      output: "ok",
-    });
-    sessionUpdate(sessionId, {
       sessionUpdate: "usage_update",
       used: 1234,
       size: 200000,
@@ -372,6 +366,13 @@ rl.on("line", async (line) => {
     sessionUpdate(sessionId, {
       sessionUpdate: "agent_message_chunk",
       content: { type: "text", text: "Hello " },
+    });
+    // Late tool updates must not split a single assistant message.
+    sessionUpdate(sessionId, {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc_1",
+      status: "completed",
+      output: "ok",
     });
     sessionUpdate(sessionId, {
       sessionUpdate: "agent_message_chunk",
