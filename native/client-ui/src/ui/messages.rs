@@ -99,6 +99,7 @@ pub struct TextSelectionState {
     pub selected_text: String,
     /// Where the pointer finished selecting. Offers to quote there until the next click or scroll.
     pub quote_at: Option<Point<Pixels>>,
+    pub(super) touch: super::touch_selection::TouchSelection,
     focus_handle: Option<gpui::FocusHandle>,
     building: String,
     query: String,
@@ -122,6 +123,7 @@ impl Default for TextSelectionState {
             pending_click: None,
             selected_text: String::new(),
             quote_at: None,
+            touch: Default::default(),
             focus_handle: None,
             building: String::new(), query: String::new(), active_match: 0, hit_count: 0, jump: None,
             virtual_cursor: None,
@@ -317,6 +319,7 @@ impl TextSelectionState {
 
     pub fn clear(&mut self) {
         self.quote_at = None;
+        self.touch = Default::default();
         self.scope = None;
         self.anchor = SelectionEndpoint::default();
         self.focus = SelectionEndpoint::default();
@@ -1453,12 +1456,43 @@ impl Element for RichParagraph {
             dot.paint(point(x, end.y), layout.line_height(), window);
         }
 
+        self.selection.borrow_mut().push_painted_node(&id_str, PaintedTextNode {
+            order,
+            text_len: self.raw_text.len(),
+            bounds,
+            layout: layout.clone(),
+        });
+
         // 4. Register mouse handlers for selection & clickable chips/links
         let current_view = window.current_view();
         let text_str = self.raw_text.clone();
 
         let clickables = std::mem::take(&mut self.clickables);
         let on_click = self.on_click.take();
+
+        {
+            let hitbox = hitbox.clone();
+            let layout = layout.clone();
+            let selection = self.selection.clone();
+            let id_str = id_str.clone();
+            let text_str = text_str.clone();
+            window.on_mouse_event(move |ev: &gpui::LongPressEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble || ev.phase != gpui::TouchPhase::Started || !hitbox.is_hovered(window) {
+                    return;
+                }
+                let ix = byte_index_from_result(layout.index_for_position(ev.start_position), text_str.len());
+                let word = word_bounds_at(&text_str, ix);
+                if word.is_empty() {
+                    return;
+                }
+                let end = |byte_idx| SelectionEndpoint { order, byte_idx };
+                selection.borrow_mut().select_word_by_touch(id_str.clone(), (end(word.start), end(word.end)));
+                // Claims the finger: it now extends the selection and does not scroll.
+                window.prevent_default();
+                cx.stop_propagation();
+                cx.notify(current_view);
+            });
+        }
 
         {
             let hitbox = hitbox.clone();
@@ -1475,6 +1509,7 @@ impl Element for RichParagraph {
                 }
                 let ix = byte_index_from_result(layout.index_for_position(ev.position), text_str.len());
                 let mut sel = selection.borrow_mut();
+                sel.touch = Default::default();
                 if let Some(handle) = &sel.focus_handle { window.focus(handle, cx); }
                 if ev.click_count >= 2 {
                     let word = word_bounds_at(&text_str, ix);

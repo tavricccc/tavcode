@@ -23,6 +23,7 @@ pub mod phone;
 pub mod responsive;
 pub mod sidebar;
 mod slide;
+mod touch_selection;
 pub(crate) mod timeline_virtual;
 pub mod tokens;
 
@@ -4729,57 +4730,97 @@ impl TavcodeApp {
 }
 
 impl TavcodeApp {
-    /// The button that puts selected reply text into the composer.
-    fn render_quote_button(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        const WIDTH: f32 = 84.0;
-        let (at, (thread_id, quote)) = {
+    /// What can be done with the selected text: quote a reply in the composer, and by touch also
+    /// copy, which the keyboard does elsewhere.
+    fn render_selection_menu(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        const ITEM_WIDTH: f32 = 84.0;
+        let (at, quote, copied) = {
             let selection = self.timeline_state.selection.borrow();
-            (selection.quote_at?, selection.quote()?)
+            let copied = (selection.touch.is_active() && !selection.selected_text.is_empty())
+                .then(|| selection.selected_text.clone());
+            (selection.quote_at?, selection.quote(), copied)
         };
+        let copy = copied.map(|text| {
+            self.selection_action("copy-selection", "copy", "複製", cx, move |this, _, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+                this.toast("已複製選取內容", false);
+            })
+        });
+        let quote = quote.map(|(thread_id, quote)| {
+            self.selection_action("quote-selection", "quote", "引用", cx, move |this, window, cx| {
+                let input = this.composer_input_for(Some(&thread_id), cx);
+                input.update(cx, |input, cx| {
+                    let draft = input.text().to_string();
+                    let gap = if draft.is_empty() { "" } else { "\n\n" };
+                    input.set_text(format!("{draft}{gap}{quote}\n\n"), cx);
+                });
+                window.focus(&input.focus_handle(cx), cx);
+            })
+        });
+        let items: Vec<gpui::AnyElement> = copy.into_iter().chain(quote).collect();
+        if items.is_empty() {
+            return None;
+        }
         let t = self.theme.clone();
-        let right = f32::from(window.viewport_size().width) - WIDTH - 8.0;
-        let left = (f32::from(at.x) - WIDTH / 2.0).clamp(8.0, right.max(8.0));
-        let y = f32::from(at.y);
-        let top = if y > 90.0 { y - 48.0 } else { y + 20.0 };
+        let width = ITEM_WIDTH * items.len() as f32;
+        let right = f32::from(window.viewport_size().width) - width - 8.0;
+        let left = (f32::from(at.x) - width / 2.0).clamp(8.0, right.max(8.0));
+        let inset = f32::from(window.insets().effective().top);
+        let y = (f32::from(at.y) - inset).max(0.0);
+        let top = inset + y + if y > 90.0 { -54.0 } else { 34.0 };
         Some(
             div()
-                .id("quote-selection")
+                .id("selection-menu")
                 .occlude()
                 .absolute()
                 .left(px(left))
                 .top(px(top))
-                .w(px(WIDTH))
-                .h(px(34.0))
+                .w(px(width))
+                .h(px(if items.len() > 1 { 40.0 } else { 34.0 }))
                 .rounded_full()
+                .overflow_hidden()
                 .bg(t.surface_overlay)
                 .border_1()
                 .border_color(t.border)
                 .shadow_md()
                 .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(6.0))
-                .text_size(px(13.0))
-                .text_color(t.text)
-                .cursor_pointer()
-                .hover(|s| s.bg(t.muted))
-                // On press: the press also hides the button, so a click would never finish.
-                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    let input = this.composer_input_for(Some(&thread_id), cx);
-                    input.update(cx, |input, cx| {
-                        let draft = input.text().to_string();
-                        let gap = if draft.is_empty() { "" } else { "\n\n" };
-                        input.set_text(format!("{draft}{gap}{quote}\n\n"), cx);
-                    });
-                    window.focus(&input.focus_handle(cx), cx);
-                    this.timeline_state.selection.borrow_mut().clear();
-                    cx.notify();
-                }))
-                .child(parts::icon("quote", 14.0, t.text_muted))
-                .child("引用")
+                .children(items)
                 .into_any_element(),
         )
+    }
+
+    fn selection_action(
+        &self,
+        id: &'static str,
+        icon: &'static str,
+        label: &'static str,
+        cx: &mut Context<Self>,
+        act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> gpui::AnyElement {
+        let t = &self.theme;
+        div()
+            .id(id)
+            .flex_1()
+            .h_full()
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(6.0))
+            .text_size(px(13.0))
+            .text_color(t.text)
+            .cursor_pointer()
+            .hover(|s| s.bg(t.muted))
+            // On press: the press also hides the menu, so a click would never finish.
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                act(this, window, cx);
+                this.timeline_state.selection.borrow_mut().clear();
+                cx.notify();
+            }))
+            .child(parts::icon(icon, 14.0, t.text_muted))
+            .child(label)
+            .into_any_element()
     }
 }
 
@@ -4953,7 +4994,8 @@ impl Render for TavcodeApp {
         let right_offset = (right - 1.0) * self.drawer_width_in(window);
         let row_menu = sidebar::render_row_menu(self, window, cx);
         let confirm_delete = self.confirm_delete.clone();
-        let quote = self.render_quote_button(window, cx);
+        let selection_menu = self.render_selection_menu(window, cx);
+        let selection_handles = touch_selection::render_handles(self, cx);
 
         div()
             .id("tavcode-root")
@@ -5181,7 +5223,8 @@ impl Render for TavcodeApp {
                         )
                     }),
             ))
-            .when_some(quote, |el, quote| el.child(quote))
+            .child(selection_handles)
+            .children(selection_menu)
             // 4. Settings / Usage Modal Overlay
             .when(!spec.overlay && !matches!(self.active_modal, ActiveModal::None), |el| {
                 el.child(modals::render_active_modal(self, window, cx))
