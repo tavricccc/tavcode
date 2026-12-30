@@ -718,6 +718,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub has_voice_api_key: bool,
     #[serde(default)]
+    pub lan_enabled: bool,
+    #[serde(default)]
     pub tunnel_enabled: bool,
     #[serde(default)]
     pub tunnel_hostname: String,
@@ -753,6 +755,7 @@ impl Default for AppSettings {
             voice_record_mode: "unlimited".into(),
             voice_segment_seconds: 60,
             has_voice_api_key: false,
+            lan_enabled: false,
             tunnel_enabled: false,
             tunnel_hostname: String::new(),
             has_tunnel_token: false,

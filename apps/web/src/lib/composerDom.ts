@@ -1,5 +1,5 @@
 import { THREAD_ID_REGEX } from "./format.ts";
-import { bareFilePattern, cleanBareFileMatch, parseFileRef } from "@tavcode/shared";
+import { bareFiles, parseFileRef } from "@tavcode/shared";
 import { fileIconName } from "./fileIcons.ts";
 
 const MARKDOWN_FILE_LINK_RE = /\[([^\]\n]+)\]\((file:\/\/\/[^)\s]+)\)/gi;
@@ -243,11 +243,7 @@ function findInlineFileRefs(value: string): InlineMatch[] {
       matches.push({ start, end: start + m[0].length, filePath: parsed.path, label: m[1] });
     }
   }
-  const bareRe = new RegExp(bareFilePattern.source, "gi");
-  for (const m of value.matchAll(bareRe)) {
-    const start = m.index ?? 0;
-    const filePath = cleanBareFileMatch(m[0]);
-    const end = start + filePath.length;
+  for (const { start, end, path: filePath } of bareFiles(value)) {
     if (matches.some((prev) => start < prev.end && end > prev.start)) continue;
     const parsed = parseFileRef(filePath);
     if (parsed) {

@@ -1,6 +1,6 @@
 import { Marked, Renderer, type Token, type TokensList } from "marked";
 import { fileIconName } from "./fileIcons.ts";
-import { bareFilePattern, cleanBareFileMatch, parseCodespanFileRef, parseFileRef } from "@tavcode/shared";
+import { bareFiles, parseCodespanFileRef, parseFileRef } from "@tavcode/shared";
 import { THREAD_ID_REGEX } from "./format.ts";
 
 function escapeHtml(text: string): string {
@@ -137,12 +137,11 @@ chatRenderer.text = function(token) {
   const html = Renderer.prototype.text.call(this, token);
   if (!token.raw || ("tokens" in token && token.tokens)) return html;
   let result = "", cursor = 0;
-  for (const match of token.raw.matchAll(bareFilePattern)) {
-    const cleaned = cleanBareFileMatch(match[0]);
-    const file = parseFileRef(cleaned);
+  for (const { start, end, path } of bareFiles(token.raw)) {
+    const file = parseFileRef(path);
     if (!file) continue;
-    result += escapeHtml(token.raw.slice(cursor, match.index)) + fileButton(file);
-    cursor = match.index + cleaned.length;
+    result += escapeHtml(token.raw.slice(cursor, start)) + fileButton(file);
+    cursor = end;
   }
   return cursor ? result + escapeHtml(token.raw.slice(cursor)) : html;
 };
@@ -198,12 +197,10 @@ export function renderTextWithThreadRefs(source: string): string {
     return file ? hold(fileButton(file)) : full;
   });
 
-  out = out.replace(bareFilePattern, (raw) => {
-    const cleaned = cleanBareFileMatch(raw);
-    const tail = raw.slice(cleaned.length);
-    const file = parseFileRef(cleaned);
-    return file ? hold(fileButton(file)) + tail : raw;
-  });
+  for (const { start, end, path } of bareFiles(out).reverse()) {
+    const file = parseFileRef(path);
+    if (file) out = out.slice(0, start) + hold(fileButton(file)) + out.slice(end);
+  }
 
   out = escapeHtml(out).replace(THREAD_ID_REGEX, threadButton);
 

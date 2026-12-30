@@ -1,5 +1,6 @@
 //! Processes settings section — exact parity with `ProcessesSection` in `SettingsProcesses.tsx`.
 
+use crate::api::ApiClient;
 use crate::ui::parts::driver_mark;
 use crate::protocol::{DriverKind, Thread, TrackedProcess};
 use crate::theme::ThemeTokens;
@@ -10,7 +11,9 @@ use crate::ui::modals::settings::{
 use crate::ui::{TavcodeApp, UiSignal};
 use chrono::{DateTime, Utc};
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px, svg};
+use futures_util::future::join_all;
 use std::collections::HashMap;
+use tokio::sync::mpsc::UnboundedSender;
 
 struct ProcessGroup<'a> {
     key: String,
@@ -99,77 +102,73 @@ fn format_uptime(started_at: &str) -> String {
     }
 }
 
+/// This computer and every connected one, with the address to reach each.
+fn process_devices(app: &TavcodeApp) -> Vec<(String, Option<String>)> {
+    app.online_devices()
+        .into_iter()
+        .filter_map(|id| app.base_url_for_env(&id).ok().map(|base| (id, base)))
+        .collect()
+}
+
+/// Reads the list again from each device. One that does not answer keeps its rows.
+async fn reload(api: &ApiClient, tx: &UnboundedSender<UiSignal>, devices: &[(String, Option<String>)]) {
+    let lists = join_all(devices.iter().map(|(id, base)| async move {
+        api.list_processes(base.as_deref()).await.ok().map(|list| (id.clone(), list))
+    }))
+    .await;
+    let _ = tx.send(UiSignal::ModalSignal(ModalSignal::ProcessesReloaded(lists.into_iter().flatten().collect())));
+}
+
 pub fn refresh_processes_now(app: &mut TavcodeApp) {
     app.modal_state.process_refreshing = true;
-    let api = app.api.clone();
-    let tx = app.ui_tx.clone();
-    app.rt.spawn(async move {
-        match api.list_processes(None).await {
-            Ok(list) => {
-                let _ = tx.send(UiSignal::ModalSignal(ModalSignal::ProcessesReloaded(list)));
-            }
-            Err(_) => {
-                let _ = tx.send(UiSignal::ModalSignal(ModalSignal::ProcessesBusyDone));
-            }
-        }
-    });
+    let devices = process_devices(app);
+    let (api, tx) = (app.api.clone(), app.ui_tx.clone());
+    app.rt.spawn(async move { reload(&api, &tx, &devices).await });
 }
 
 pub fn kill_process_confirmed(app: &mut TavcodeApp, id: String, env_id: String) {
-    let base = app.base_url_for_env(&env_id).ok().flatten();
-    app.modal_state.process_busy_id = Some(id.clone());
-    let api = app.api.clone();
-    let tx = app.ui_tx.clone();
-    app.rt.spawn(async move {
-        match api.kill_process(&id, base.as_deref()).await {
-            Ok(_) => {
-                let _ = tx.send(UiSignal::Toast {
-                    text: "已終止程序".to_string(),
-                    is_error: false,
-                });
-                if let Ok(list) = api.list_processes(None).await {
-                    let _ = tx.send(UiSignal::ModalSignal(ModalSignal::ProcessesReloaded(list)));
-                } else {
-                    let _ = tx.send(UiSignal::ModalSignal(ModalSignal::ProcessesBusyDone));
-                }
-            }
-            Err(e) => {
-                let _ = tx.send(UiSignal::ModalSignal(ModalSignal::ProcessesBusyDone));
-                let _ = tx.send(UiSignal::Toast {
-                    text: format!("終止失敗：{e}"),
-                    is_error: true,
-                });
-            }
+    let base = match app.base_url_for_env(&env_id) {
+        Ok(base) => base,
+        Err(error) => {
+            app.toast(error, true);
+            return;
         }
+    };
+    app.modal_state.process_busy_id = Some(id.clone());
+    let (api, tx) = (app.api.clone(), app.ui_tx.clone());
+    app.rt.spawn(async move {
+        let result = api.kill_process(&id, base.as_deref()).await;
+        let _ = tx.send(match &result {
+            Ok(_) => UiSignal::Toast { text: "已終止程序".to_string(), is_error: false },
+            Err(e) => UiSignal::Toast { text: format!("終止失敗：{e}"), is_error: true },
+        });
+        reload(&api, &tx, &[(env_id, base)]).await;
     });
 }
 
 pub fn kill_orphans_confirmed(app: &mut TavcodeApp) {
     app.modal_state.process_killing_all = true;
-    let api = app.api.clone();
-    let tx = app.ui_tx.clone();
+    let mut devices = process_devices(app);
+    devices.retain(|(id, _)| app.processes.iter().any(|p| p.status == "orphan" && p.environment_id == *id));
+    let names: HashMap<String, String> =
+        app.peers.iter().map(|peer| (peer.id.clone(), peer.name.clone())).collect();
+    let (api, tx) = (app.api.clone(), app.ui_tx.clone());
     app.rt.spawn(async move {
-        match api.kill_orphan_processes(None).await {
-            Ok(v) => {
-                let killed = v.get("killed").and_then(|n| n.as_u64()).unwrap_or(0);
-                let _ = tx.send(UiSignal::Toast {
-                    text: format!("已清除 {killed} 個孤兒程序"),
-                    is_error: false,
-                });
-                if let Ok(list) = api.list_processes(None).await {
-                    let _ = tx.send(UiSignal::ModalSignal(ModalSignal::ProcessesReloaded(list)));
-                } else {
-                    let _ = tx.send(UiSignal::ModalSignal(ModalSignal::ProcessesBusyDone));
-                }
-            }
-            Err(e) => {
-                let _ = tx.send(UiSignal::ModalSignal(ModalSignal::ProcessesBusyDone));
-                let _ = tx.send(UiSignal::Toast {
-                    text: format!("清除失敗：{e}"),
-                    is_error: true,
-                });
+        let results = join_all(devices.iter().map(|(_, base)| api.kill_orphan_processes(base.as_deref()))).await;
+        let mut killed = 0;
+        let mut failed = Vec::new();
+        for ((id, _), result) in devices.iter().zip(results) {
+            match result {
+                Ok(v) => killed += v.get("killed").and_then(|n| n.as_u64()).unwrap_or(0),
+                Err(_) => failed.push(names.get(id).map_or("本機", String::as_str)),
             }
         }
+        let mut text = format!("已清除 {killed} 個孤兒程序");
+        if !failed.is_empty() {
+            text.push_str(&format!("，{} 清除失敗", failed.join("、")));
+        }
+        let _ = tx.send(UiSignal::Toast { text, is_error: !failed.is_empty() });
+        reload(&api, &tx, &devices).await;
     });
 }
 

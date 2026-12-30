@@ -54,7 +54,7 @@ export function parseFileRef(raw: string, label = ""): ParsedFileRef | undefined
     if (/^localhost\//i.test(value)) value = value.slice(9);
     else if (!value.startsWith("/")) return;
   }
-  if (/^\/[a-z]:(?:\/|$)/i.test(value)) value = value.slice(1);
+  if (/^\/(?:[a-z]:(?:\/|$)|~\/)/i.test(value)) value = value.slice(1);
   if (!value || /^\/\/|^[a-z][\w+.-]+:|^[a-z]:(?!\/|$)|^#/i.test(value)) return;
   const line = value.match(LINE_SUFFIX) ?? label.match(LINE_SUFFIX);
   const withoutLine = value.replace(LINE_SUFFIX, "");
@@ -64,6 +64,8 @@ export function parseFileRef(raw: string, label = ""): ParsedFileRef | undefined
     return;
   }
   if (!value || /^\/\/|[\0\r\n]/.test(value)) return;
+  // `C:/…` and `src/.../a.rs` stand for "some path" and lead nowhere.
+  if (/…|(?:^|\/)\.{3,}(?:\/|$)/.test(value)) return;
 
   const isWinRoot = /^[a-z]:\/?$/i.test(value);
   const isPosixRoot = value === "/";
@@ -135,20 +137,33 @@ export function parseCodespanFileRef(raw: string): ParsedFileRef | undefined {
   }
   // `owner/name` without a file extension is far more often a model
   // (`deepseek/deepseek-v3.2`), a repository or a branch than a folder.
-  if (/^(?!\.{1,2}\/)[^/]+\/[^/]+$/.test(file.path) && /^\d*$/.test(file.ext) && !/[\\/]$/.test(trimmed)) return;
+  if (/^(?!(?:\.{1,2}|~)\/)[^/]+\/[^/]+$/.test(file.path) && /^\d*$/.test(file.ext) && !/[\\/]$/.test(trimmed)) return;
   if (/^(?:\.{1,2}\/|[^/\s]+\/)/.test(file.path)) return file;
   if (/^[^/\s\\]+[\\/]$/.test(trimmed)) return file;
   return;
 }
 
-// Bare paths in plain text: file:// URIs, Windows drive paths, explicit ./ or ../ paths,
+// Bare paths in plain text: file:// URIs, Windows drive paths, ~/ paths, explicit ./ or ../ paths,
 // and POSIX paths with >=2 segments or a file extension (avoids slash commands like /plan).
+// Explorer copies paths in double quotes, where they may hold spaces.
 export const bareFilePattern =
-  /(?<![\w:/])(?:file:\/\/\/[^\s<>"'`，。；（）()]+|[a-z]:[\\/][^\s<>"'`，。；（）()]+|\.{1,2}[\\/][^\s<>"'`，。；（）()]+|\/(?:[^\s<>"'`，。；（）()/]+\/)+[^\s<>"'`，。；（）()/]*|\/[^\s<>"'`，。；（）()/]+\.[a-z0-9]{1,12}(?:(?:#L?|:)\d+(?:[-–]L?\d+|:\d+)?)?)(?=$|[\s,.;，。；）)])/gi;
+  /"(?:[a-z]:[\\/]|~[\\/]|\/(?!\/)(?=[^"\r\n]*\/))[^"<>|?*\r\n]+"|(?<![\w:/])(?:file:\/\/\/[^\s<>"'`，。；、：！？「」『』（）()]+|[a-z]:[\\/][^\s<>"'`，。；、：！？「」『』（）()]+|(?:\.{1,2}|~)[\\/][^\s<>"'`，。；、：！？「」『』（）()]+|\/(?:[^\s<>"'`，。；、：！？「」『』（）()/]+\/)+[^\s<>"'`，。；、：！？「」『』（）()/]*|\/[^\s<>"'`，。；、：！？「」『』（）()/]+\.[a-z0-9]{1,12}(?:(?:#L?|:)\d+(?:[-–]L?\d+|:\d+)?)?)(?=$|[\s,.;，。；、：！？「」『』（）)])/gi;
 
 /** Trims trailing sentence punctuation from a bare regex match without breaking paths or line suffixes. */
 export function cleanBareFileMatch(raw: string): string {
+  if (raw.startsWith('"')) return raw.slice(1, -1);
+  // `C:/a/...` is no path at all, rather than the folder in front of the dots.
+  if (/[\\/]\.{3,}$/.test(raw)) return raw;
   return trimTrailingProse(raw).replace(/[.,;，。；）)]+$/, "");
+}
+
+/** Paths in plain text, with the span of text each one takes up. */
+export function bareFiles(text: string): { start: number; end: number; path: string }[] {
+  return [...text.matchAll(bareFilePattern)].map((match) => {
+    const path = cleanBareFileMatch(match[0]);
+    const start = match.index;
+    return { start, path, end: start + (match[0].startsWith('"') ? match[0].length : path.length) };
+  });
 }
 
 /**

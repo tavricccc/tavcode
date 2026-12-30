@@ -7,7 +7,7 @@ import { api } from "../lib/api";
 import { copyText } from "../lib/format";
 import { appActions, useAppStore } from "../store/useAppStore";
 
-import { QrCodeSvg } from "./SettingsControls";
+import { QrCodeSvg, Switch } from "./SettingsControls";
 import { Md3eLoader } from "./Md3eLoader";
 export const EnvironmentsSection = ({ navigation }: { navigation: SettingsNavigation }) => {
   const { localEnvironment, peers, settings } = useAppStore();
@@ -22,6 +22,7 @@ export const EnvironmentsSection = ({ navigation }: { navigation: SettingsNaviga
   const [pairCode, setPairCode] = useState("");
   const [pairName, setPairName] = useState("");
   const [linkBusy, setLinkBusy] = useState(false);
+  const [lanBusy, setLanBusy] = useState(false);
 
   useEffect(() => {
     setTunnelHostname(settings.tunnelHostname);
@@ -57,11 +58,23 @@ export const EnvironmentsSection = ({ navigation }: { navigation: SettingsNaviga
     setTunnelBusy(true);
     try {
       await api.patchSettings({ tunnelEnabled: false });
+      setPairing(null);
       await appActions.refreshPeers();
     } catch (err) {
       appActions.toast(err instanceof Error ? err.message : "停用 Tunnel 失敗", "error");
     } finally {
       setTunnelBusy(false);
+    }
+  };
+
+  const handleLan = async (lanEnabled: boolean) => {
+    setLanBusy(true);
+    try {
+      await appActions.updateSettings({ lanEnabled });
+      setPairing(null);
+      await appActions.refreshPeers();
+    } finally {
+      setLanBusy(false);
     }
   };
 
@@ -147,11 +160,18 @@ export const EnvironmentsSection = ({ navigation }: { navigation: SettingsNaviga
           </button>
         </div>
 
+        {settings.lanEnabled !== undefined && (
+          <div className="flex items-center justify-between gap-2">
+            <span>允許同一個網路的裝置直接連線</span>
+            <Switch checked={settings.lanEnabled} disabled={lanBusy} onChange={(next) => void handleLan(next)} />
+          </div>
+        )}
+
         {pairing && (
           <div className="flex flex-col items-center gap-3 pt-1">
             {qrPayload && (!trimmedPwaOrigin || /^https:\/\/[\w.-]+(:\d+)?\/?$/.test(trimmedPwaOrigin))
               ? <QrCodeSvg value={qrPayload} size={148} />
-              : <span>請確認連線網址</span>}
+              : <span>請先開啟網路直接連線或 Cloudflare Tunnel</span>}
             <button
               type="button"
               onClick={() => {

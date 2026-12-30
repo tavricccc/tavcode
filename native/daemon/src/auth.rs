@@ -153,7 +153,8 @@ pub fn is_authorized_request(
     if is_direct_local_request(headers, remote_addr) && (same_origin || dev_origin) {
         return true;
     }
-    if !store.get_app_settings().remote_auth_enabled {
+    // The switch trusts whoever a tunnel lets through, never a whole network.
+    if !store.get_app_settings().remote_auth_enabled && is_loopback_ip(remote_addr.ip()) {
         return true;
     }
     let Some(provided) = extract_auth_token(headers, uri) else {

@@ -6,7 +6,7 @@ use crate::api::build_ws_url;
 use crate::protocol::{WsClientMessage, WsServerMessage};
 use futures_util::{SinkExt, StreamExt};
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -21,6 +21,8 @@ pub enum WsConnectionState {
 pub enum WsCommand {
     SubscribeThread { thread_id: String, after_seq: i64 },
     UnsubscribeThread { thread_id: String },
+    /// The window came to the front or the network changed. Checks the link right away.
+    Probe,
     Shutdown,
 }
 
@@ -29,6 +31,10 @@ pub enum WsEvent {
     State(WsConnectionState),
     Message(WsServerMessage),
 }
+
+const PING_EVERY: Duration = Duration::from_secs(25);
+const PONG_WITHIN: Duration = Duration::from_secs(10);
+const SLEEP_CHECK: Duration = Duration::from_secs(5);
 
 pub fn spawn_daemon_socket(
     rt: &tokio::runtime::Handle,
@@ -79,24 +85,32 @@ pub fn spawn_daemon_socket(
 
             let (mut sink, mut stream) = ws_stream.split();
             let mut hello_received = false;
-            let mut ping_interval = tokio::time::interval(Duration::from_secs(25));
-            ping_interval.tick().await; // consume initial immediate tick
-            let mut last_received = tokio::time::Instant::now();
+            // When to ping next or, with a ping under way, when to give up on its answer.
+            // Silence means the other computer sleeps or changed networks, which the system
+            // may not report for a long time.
+            let mut deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+            let mut awaiting = true;
+            let mut sleep_check = tokio::time::interval(SLEEP_CHECK);
+            let mut last_check = SystemTime::now();
 
             loop {
                 tokio::select! {
-                    _ = ping_interval.tick() => {
-                        // Every ping is answered. Silence means the other computer sleeps or
-                        // changed networks, which the system may not report for a long time.
-                        if last_received.elapsed() > Duration::from_secs(60) {
+                    _ = tokio::time::sleep_until(deadline) => {
+                        if awaiting {
                             break;
                         }
-                        if hello_received {
-                            if let Ok(txt) = serde_json::to_string(&WsClientMessage::Ping) {
-                                if sink.send(Message::Text(txt.into())).await.is_err() {
-                                    break;
-                                }
-                            }
+                        if !send_ping(&mut sink).await {
+                            break;
+                        }
+                        awaiting = true;
+                        deadline = tokio::time::Instant::now() + PONG_WITHIN;
+                    }
+                    _ = sleep_check.tick() => {
+                        // A gap in the clock means this computer slept.
+                        let slept = last_check.elapsed().is_ok_and(|gap| gap > SLEEP_CHECK * 3);
+                        last_check = SystemTime::now();
+                        if slept && !awaiting {
+                            deadline = tokio::time::Instant::now();
                         }
                     }
                     cmd = cmd_rx.recv() => {
@@ -126,6 +140,11 @@ pub fn spawn_daemon_socket(
                                     }
                                 }
                             }
+                            Some(WsCommand::Probe) => {
+                                if !awaiting {
+                                    deadline = tokio::time::Instant::now();
+                                }
+                            }
                             Some(WsCommand::Shutdown) | None => {
                                 let _ = sink.close().await;
                                 return;
@@ -133,7 +152,11 @@ pub fn spawn_daemon_socket(
                         }
                     }
                     incoming = stream.next() => {
-                        last_received = tokio::time::Instant::now();
+                        // Anything that arrives proves the link works, once the hello is through.
+                        if hello_received {
+                            awaiting = false;
+                            deadline = tokio::time::Instant::now() + PING_EVERY;
+                        }
                         match incoming {
                             Some(Ok(Message::Text(text))) => {
                                 let parsed: WsServerMessage = match serde_json::from_str(&text) {
@@ -144,6 +167,8 @@ pub fn spawn_daemon_socket(
                                     WsServerMessage::Hello { supports_thread_resync, .. } => {
                                         let reconnected = attempts > 0;
                                         hello_received = true;
+                                        awaiting = false;
+                                        deadline = tokio::time::Instant::now() + PING_EVERY;
                                         attempts = 0;
                                         let _ = ev_tx.send(WsEvent::State(WsConnectionState::Connected));
                                         let existing: Vec<(String, i64)> = cursors.iter().map(|(k, v)| (k.clone(), *v)).collect();
@@ -214,6 +239,16 @@ pub fn spawn_daemon_socket(
     (cmd_tx, ev_rx)
 }
 
+async fn send_ping<S>(sink: &mut S) -> bool
+where
+    S: futures_util::Sink<Message> + Unpin,
+{
+    match serde_json::to_string(&WsClientMessage::Ping) {
+        Ok(text) => tokio::time::timeout(PONG_WITHIN, sink.send(Message::Text(text.into()))).await.is_ok_and(|r| r.is_ok()),
+        Err(_) => false,
+    }
+}
+
 fn handle_offline_cmd(cmd: Option<WsCommand>, cursors: &mut HashMap<String, i64>) -> bool {
     match cmd {
         Some(WsCommand::SubscribeThread { thread_id, after_seq }) => {
@@ -224,6 +259,8 @@ fn handle_offline_cmd(cmd: Option<WsCommand>, cursors: &mut HashMap<String, i64>
             cursors.remove(&thread_id);
             false
         }
+        // Ends the wait, so the next attempt starts at once.
+        Some(WsCommand::Probe) => false,
         Some(WsCommand::Shutdown) | None => true,
     }
 }

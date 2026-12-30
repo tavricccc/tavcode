@@ -37,9 +37,9 @@ export const ProcessesSection: React.FC = () => {
     if (!(await confirmAction("結束所有孤兒程序？", "結束"))) return;
     setKillingAll(true);
     try {
-      const res = await api.killOrphans();
-      await appActions.refreshProcesses();
-      appActions.toast(`已清除 ${res.killed} 個孤兒程序`, "success");
+      const { killed, failed } = await appActions.killOrphans();
+      if (failed.length) appActions.toast(`已清除 ${killed} 個孤兒程序，${failed.join("、")} 清除失敗`, "error");
+      else appActions.toast(`已清除 ${killed} 個孤兒程序`, "success");
     } catch (err) {
       appActions.toast(err instanceof Error ? err.message : "清除失敗", "error");
     } finally {

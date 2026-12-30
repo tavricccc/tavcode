@@ -110,7 +110,7 @@ pub enum ModalSignal {
     },
     LocalInstancesReloaded(Vec<ProviderInstance>),
     LocalRuntimesReloaded(Vec<AcpRuntimeInfo>),
-    ProcessesReloaded(Vec<TrackedProcess>),
+    ProcessesReloaded(Vec<(String, Vec<TrackedProcess>)>),
     MaintenanceCleaned {
         stats: MaintenanceStats,
         summary: String,
@@ -134,7 +134,6 @@ pub enum ModalSignal {
     },
     VoiceBusyDone,
     DevicesBusyDone,
-    ProcessesBusyDone,
     ToolPollTick {
         env_id: String,
     },
@@ -542,10 +541,11 @@ pub fn handle_modal_signal(
             app.runtimes = rts;
             app.modal_state.provider_refreshing = false;
         }
-        ModalSignal::ProcessesReloaded(procs) => {
-            let local_id = local_env_id(app);
-            app.processes.retain(|p| p.environment_id != local_id);
-            app.processes.extend(procs);
+        ModalSignal::ProcessesReloaded(devices) => {
+            for (id, listed) in devices {
+                app.processes.retain(|p| p.environment_id != id);
+                app.processes.extend(listed);
+            }
             app.modal_state.process_refreshing = false;
             app.modal_state.process_killing_all = false;
             app.modal_state.process_busy_id = None;
@@ -630,11 +630,6 @@ pub fn handle_modal_signal(
             if std::mem::take(&mut app.modal_state.devices_tunnel_busy) {
                 app.refresh_primary();
             }
-        }
-        ModalSignal::ProcessesBusyDone => {
-            app.modal_state.process_refreshing = false;
-            app.modal_state.process_killing_all = false;
-            app.modal_state.process_busy_id = None;
         }
         ModalSignal::ToolPollTick { env_id } => {
             if app.modal_state.polling_tools_env.as_deref() != Some(&env_id) {

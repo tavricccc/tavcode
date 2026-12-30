@@ -36,6 +36,7 @@ pub struct PeerManager {
     store: Arc<DaemonStore>,
     tunnel: Arc<TunnelManager>,
     port: AtomicU16,
+    lan_urls: Mutex<Vec<String>>,
     pair_codes: Mutex<HashMap<String, PendingPairCode>>,
     http: reqwest::Client,
     on_peers_updated: Mutex<Option<Arc<dyn Fn(Vec<EnvironmentPeer>) + Send + Sync>>>,
@@ -52,6 +53,7 @@ impl PeerManager {
             store,
             tunnel,
             port: AtomicU16::new(4380),
+            lan_urls: Mutex::new(Vec::new()),
             pair_codes: Mutex::new(HashMap::new()),
             http,
             on_peers_updated: Mutex::new(None),
@@ -62,8 +64,17 @@ impl PeerManager {
         *self.on_peers_updated.lock() = Some(cb);
     }
 
+    pub fn port(&self) -> u16 {
+        self.port.load(Ordering::Relaxed)
+    }
+
     pub fn set_port(&self, port: u16) {
         self.port.store(port, Ordering::Relaxed);
+    }
+
+    /// Addresses on the same network this device answers on.
+    pub fn set_lan_urls(&self, urls: Vec<String>) {
+        *self.lan_urls.lock() = urls;
     }
 
     fn notify(&self) {
@@ -81,7 +92,8 @@ impl PeerManager {
         let tunnel_running = self.tunnel.is_running_fast();
         let port = self.port.load(Ordering::Relaxed);
         let mut urls = vec![format!("http://127.0.0.1:{port}")];
-        if !settings.tunnel_hostname.is_empty() {
+        // A name left over from a tunnel that was turned off leads nowhere.
+        if settings.tunnel_enabled && !settings.tunnel_hostname.is_empty() {
             let host = settings
                 .tunnel_hostname
                 .trim()
@@ -92,6 +104,7 @@ impl PeerManager {
                 urls.push(format!("https://{host}"));
             }
         }
+        urls.extend(self.lan_urls.lock().iter().cloned());
         EnvironmentPeer {
             id: self.store.get_environment_id(),
             name: settings.environment_name,
@@ -169,13 +182,11 @@ impl PeerManager {
         let (Some(url), Some(token)) = (current.active_url, peer.token.as_ref()) else { return };
         let local = self.get_local_environment_fast();
         let urls: Vec<String> = local.urls.into_iter().filter(|u| !u.contains("127.0.0.1")).collect();
-        // Without an address of its own there is nothing the other device could use.
-        if urls.is_empty() {
-            return;
-        }
         let key = format!("announced:{}", peer.peer.id);
         let state = format!("{}\n{}", local.name, urls.join("\n"));
-        if self.store.get_kv::<String>(&key, String::new()) == state {
+        let announced = self.store.get_kv::<String>(&key, String::new());
+        // Without an address there is nothing to offer, except to take back an earlier one.
+        if announced == state || (urls.is_empty() && announced.is_empty()) {
             return;
         }
         let request = self.http.post(format!("{url}/api/peers/confirm")).bearer_auth(token).json(&json!({

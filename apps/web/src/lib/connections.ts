@@ -1,6 +1,14 @@
 import type { EnvironmentPeer } from "@tavcode/shared";
 
-type Access = { id: string; urls: string[]; token: string };
+type Access = {
+  id: string;
+  urls: string[];
+  token: string;
+  /** This browser entered the pairing code itself. */
+  direct?: boolean;
+  /** The device that shared its own pairing, and can take it back. */
+  via?: string;
+};
 const storageKey = "tavcode.connections.v1";
 const primaryKey = "tavcode.entry";
 const defaultEntry = import.meta.env.VITE_TAVCODE_ENTRY || location.origin;
@@ -82,8 +90,13 @@ export async function resolvePeers(peers: EnvironmentPeer[], live: Map<string, s
   if (!res.ok) throw new Error("無法同步裝置授權");
   const grants: Access[] = await res.json();
   if (!current()) return [];
-  access = access.filter((a) => a.urls.includes(primary) || peers.some((p) => p.id === a.id));
-  remember(grants.filter((a) => !access.some((old) => old.id === a.id && old.urls.includes(location.origin))));
+  // Devices paired elsewhere are not on this list, and must stay signed in.
+  const via = access.find((a) => a.urls.includes(primary))?.id ?? primary;
+  access = access.filter((a) => a.via !== via || peers.some((p) => p.id === a.id));
+  remember(grants.map((grant): Access => {
+    const own = access.find((a) => a.id === grant.id && (a.direct || a.urls.includes(location.origin)));
+    return own ? { ...own, urls: [...new Set([...own.urls, ...grant.urls])] } : { ...grant, via };
+  }));
   return Promise.all(peers.map(async (p): Promise<EnvironmentPeer> => {
     try {
       const connected = live.get(p.id);

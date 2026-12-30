@@ -241,6 +241,10 @@ pub fn parse_file_ref(raw: &str, label: &str) -> Option<ParsedFileRef> {
     if value.starts_with('/') && is_drive(&value[1..]) && matches!(value.as_bytes().get(3), None | Some(b'/')) {
         value.remove(0);
     }
+    // `file:///~/...` means the home folder.
+    if value.starts_with("/~/") {
+        value.remove(0);
+    }
     if value.is_empty()
         || value.starts_with("//")
         || value.starts_with('#')
@@ -261,7 +265,9 @@ pub fn parse_file_ref(raw: &str, label: &str) -> Option<ParsedFileRef> {
     let (line, end_line) = (line.filter(|n| *n > 0), end_line.filter(|n| *n > 0));
 
     let mut path = percent_decode_utf8(base)?.replace('\\', "/");
-    if path.is_empty() || path.starts_with("//") || path.contains(['\0', '\r', '\n']) {
+    if path.is_empty() || path.starts_with("//") || path.contains(['\0', '\r', '\n'])
+        || crate::project_paths::is_abbreviated_path(&path)
+    {
         return None;
     }
     let is_drive_root = is_drive(&path) && matches!(&path[2..], "" | "/");
@@ -350,13 +356,13 @@ pub fn parse_codespan_file_ref(raw: &str) -> Option<ParsedFileRef> {
 fn is_name_pair(path: &str, ext: &str) -> bool {
     let mut parts = path.split('/');
     let (Some(owner), Some(_), None) = (parts.next(), parts.next(), parts.next()) else { return false };
-    !matches!(owner, "" | "." | "..") && ext.bytes().all(|b| b.is_ascii_digit())
+    !matches!(owner, "" | "." | ".." | "~") && ext.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Finds bare paths in prose: `file:///` URIs, drive paths, `./` and `../` paths, and POSIX paths
+/// Finds bare paths in prose: `file:///` URIs, drive paths, `~/`, `./` and `../` paths, and POSIX paths
 /// with two or more segments or an extension. Port of `bareFilePattern` + `cleanBareFileMatch`.
 pub fn find_bare_paths(text: &str) -> Vec<(std::ops::Range<usize>, ParsedFileRef)> {
-    let stops = |c: char| c.is_whitespace() || "<>\"'`，。；（）()".contains(c);
+    let stops = |c: char| c.is_whitespace() || "<>\"'`，。；、：！？「」『』（）()".contains(c);
     let mut found = Vec::new();
     let mut previous: Option<char> = None;
     let mut skip_to = 0;
@@ -366,13 +372,20 @@ pub fn find_bare_paths(text: &str) -> Vec<(std::ops::Range<usize>, ParsedFileRef
             continue;
         }
         let rest = &text[at..];
+        if let Some(path) = crate::project_paths::quoted_path(rest) {
+            if let Some(file) = parse_file_ref(path, "") {
+                skip_to = at + path.len() + 2;
+                found.push((at..skip_to, file));
+                continue;
+            }
+        }
         let end = rest.find(stops).unwrap_or(rest.len());
         let token = &rest[..end];
-        if !bare_path_starts(token) {
+        if !bare_path_starts(token) || crate::project_paths::is_abbreviated_path(token) {
             continue;
         }
         // The match must be followed by whitespace, punctuation or the end.
-        if rest[end..].chars().next().is_some_and(|next| !next.is_whitespace() && !"，。；）)".contains(next)) {
+        if rest[end..].chars().next().is_some_and(|next| !next.is_whitespace() && !"，。；、：！？「」『』（）)".contains(next)) {
             continue;
         }
         let token = crate::project_paths::trim_trailing_prose(token).trim_end_matches(['.', ',', ';']);
@@ -395,7 +408,7 @@ fn bare_path_starts(token: &str) -> bool {
     if is_drive(token) && matches!(bytes.get(2), Some(b'/' | b'\\')) {
         return token.len() > 3;
     }
-    if let Some(rest) = token.strip_prefix("..").or_else(|| token.strip_prefix('.')) {
+    if let Some(rest) = ["..", ".", "~"].iter().find_map(|start| token.strip_prefix(start)) {
         return rest.len() > 1 && rest.starts_with(['/', '\\']);
     }
     let Some(rest) = token.strip_prefix('/') else { return false };
@@ -420,7 +433,8 @@ pub fn resolve_within_workspace(workspace_cwd: &str, rel_or_abs: &str) -> Option
         return None;
     }
 
-    let candidate = Path::new(rel_or_abs);
+    let expanded = crate::project_paths::expand_shell_path(rel_or_abs);
+    let candidate = Path::new(&expanded);
     if candidate.is_absolute() {
         // Normalize without allowing `..` components
         let mut out = PathBuf::new();
@@ -518,6 +532,9 @@ mod tests {
         };
         assert_eq!(paths("看 C:/repo/a.ts:12，以及 ./docs/x.md."), ["C:/repo/a.ts:12", "./docs/x.md"]);
         assert_eq!(paths("(/usr/local/bin) /plan /a.png"), ["/usr/local/bin", "/a.png"]);
+        assert_eq!(paths("~/projects裡面 C:/a/b、~\\x.png"), ["~/projects", "C:/a/b", "~\\x.png"]);
+        assert_eq!(paths("看\"C:\\我的 圖\\a 1.png\"這張"), ["\"C:\\我的 圖\\a 1.png\""]);
+        assert!(paths("C:/a/... C:/… ~/...").is_empty());
         assert!(paths("https://example.com/a/b and either/or").is_empty());
     }
 

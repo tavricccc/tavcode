@@ -536,6 +536,8 @@ pub struct AppSettings {
     pub tunnel_hostname: String,
     pub has_tunnel_token: bool,
     pub remote_auth_enabled: bool,
+    /// Devices on the same network may connect without a tunnel.
+    pub lan_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

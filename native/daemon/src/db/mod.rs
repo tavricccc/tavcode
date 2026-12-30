@@ -711,6 +711,7 @@ impl DaemonStore {
             tunnel_hostname: get_str("tunnelHostname", ""),
             has_tunnel_token: !self.get_tunnel_token().is_empty(),
             remote_auth_enabled: get_bool("remoteAuthEnabled", true),
+            lan_enabled: get_bool("lanEnabled", false),
         };
         let mut guard = self.settings_cache.write();
         if self.settings_gen.load(Ordering::SeqCst) == gen {

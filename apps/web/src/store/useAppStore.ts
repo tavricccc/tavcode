@@ -527,6 +527,16 @@ function getPeerBaseUrl(environmentId: string | undefined): string | undefined {
   return peer.activeUrl.replace(/\/$/, "");
 }
 
+/** Runs on this device and every connected one. Returns the names of those that failed. */
+async function onEveryDevice(run: (environmentId: string, baseUrl?: string) => Promise<void>): Promise<string[]> {
+  const devices = [
+    ...(state.localEnvironment ? [state.localEnvironment] : []),
+    ...state.peers.filter((p) => !p.isLocal && p.status === "online" && p.activeUrl),
+  ];
+  const results = await Promise.allSettled(devices.map((device) => run(device.id, getPeerBaseUrl(device.id))));
+  return devices.filter((_, i) => results[i].status === "rejected").map((device) => device.name);
+}
+
 /** For older background services, which do not send the reply themselves. */
 function latestReplyPreview(threadId: string, maxChars = 48): string {
   const events = state.eventsByThread[threadId];
@@ -2032,14 +2042,20 @@ export const appActions = {
   },
 
   async refreshProcesses() {
-    try {
-      const localProcs = await api.listProcesses();
-      const localId = state.localEnvironment?.id;
-      const other = localId ? state.processes.filter((p) => p.environmentId !== localId) : [];
-      setState({ processes: [...localProcs, ...other] });
-    } catch {
-      // ignore
-    }
+    await onEveryDevice(async (environmentId, baseUrl) => {
+      const listed = await api.listProcesses(baseUrl);
+      setState({ processes: [...state.processes.filter((p) => p.environmentId !== environmentId), ...listed] });
+    });
+  },
+
+  async killOrphans() {
+    const withOrphans = new Set(state.processes.filter((p) => p.status === "orphan").map((p) => p.environmentId));
+    let killed = 0;
+    const failed = await onEveryDevice(async (environmentId, baseUrl) => {
+      if (withOrphans.has(environmentId)) killed += (await api.killOrphans(baseUrl)).killed;
+    });
+    await appActions.refreshProcesses();
+    return { killed, failed };
   },
 
   async refreshPeers() {

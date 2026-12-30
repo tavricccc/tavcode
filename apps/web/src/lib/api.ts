@@ -332,7 +332,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ pairingCode }),
     });
-    remember([{ id: result.environmentId, token: result.token, urls: [entry()] }]);
+    remember([{ id: result.environmentId, token: result.token, urls: [entry()], direct: true }]);
     return result;
   },
   linkPeer: (input: { url?: string; urls?: string[]; pairingCode: string; name?: string }) =>

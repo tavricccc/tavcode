@@ -338,6 +338,8 @@ export interface AppSettings {
   tunnelHostname: string;
   hasTunnelToken: boolean;
   remoteAuthEnabled: boolean;
+  /** Missing on background services that cannot listen on the network themselves. */
+  lanEnabled?: boolean;
 }
 
 export interface CustomMcpServerConfig {

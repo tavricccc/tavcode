@@ -4,7 +4,7 @@ use crate::theme::ThemeTokens;
 use crate::ui::modals::settings::qr::encode_qr;
 use crate::ui::modals::settings::{
     BtnVariant, ConfirmActionKind, ModalSignal, PendingConfirm, StatusTone, render_md_btn,
-    render_md_icon_btn, render_md_status, render_pill_input,
+    render_md_icon_btn, render_md_status, render_pill_input, render_switch,
 };
 use crate::ui::{TavcodeApp, UiSignal};
 use chrono::{DateTime, Local};
@@ -177,6 +177,26 @@ pub fn render_devices_section(
                             }),
                         )),
                 )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child("允許同一個網路的裝置直接連線")
+                        .child(render_switch(
+                            "dev-lan",
+                            app.settings.lan_enabled,
+                            app.modal_state.devices_tunnel_busy,
+                            t,
+                            cx.listener(|this, _, _, cx| {
+                                let enabled = !this.settings.lan_enabled;
+                                this.settings.lan_enabled = enabled;
+                                patch_connection(this, json!({ "lanEnabled": enabled }), "設定區域網路連線失敗");
+                                cx.notify();
+                            }),
+                        )),
+                )
                 .when_some(app.active_pair_bundle.as_ref(), |el, bundle| {
                     let code_copy = bundle.pairing_code.clone();
                     let expires = DateTime::parse_from_rfc3339(&bundle.expires_at)
@@ -195,7 +215,7 @@ pub fn render_devices_section(
                                 _ => div()
                                     .text_size(px(12.5))
                                     .text_color(t.text_muted)
-                                    .child("請確認連線網址")
+                                    .child("請先開啟網路直接連線或 Cloudflare Tunnel")
                                     .into_any_element(),
                             })
                             .child(render_md_btn(
@@ -679,11 +699,17 @@ fn link_peer_from_settings(app: &mut TavcodeApp, cx: &mut Context<TavcodeApp>) {
 
 pub(super) fn stop_tunnel(app: &mut TavcodeApp) {
     app.settings.tunnel_enabled = false;
+    patch_connection(app, json!({ "tunnelEnabled": false }), "停用 Tunnel 失敗");
+}
+
+/// Changes how others reach this computer. A pairing code already shown holds the old addresses.
+fn patch_connection(app: &mut TavcodeApp, patch: serde_json::Value, failure: &'static str) {
+    app.active_pair_bundle = None;
     app.modal_state.devices_tunnel_busy = true;
     let (api, tx) = (app.api.clone(), app.ui_tx.clone());
     app.rt.spawn(async move {
-        if let Err(e) = api.patch_settings(&json!({ "tunnelEnabled": false }), None).await {
-            let _ = tx.send(UiSignal::Toast { text: format!("停用 Tunnel 失敗：{e}"), is_error: true });
+        if let Err(e) = api.patch_settings(&patch, None).await {
+            let _ = tx.send(UiSignal::Toast { text: format!("{failure}：{e}"), is_error: true });
         }
         let _ = tx.send(UiSignal::ModalSignal(ModalSignal::DevicesBusyDone));
     });

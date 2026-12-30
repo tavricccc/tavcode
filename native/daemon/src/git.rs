@@ -1059,11 +1059,8 @@ pub fn normalize_local_file_path(raw: &str) -> Option<String> {
             s = s[1..].to_string();
         }
     }
-    let p = Path::new(&s);
-    if !p.is_absolute() {
-        return None;
-    }
-    Some(s)
+    let s = crate::project_paths::expand_shell_path(&s);
+    Path::new(&s).is_absolute().then_some(s)
 }
 
 #[allow(dead_code)]

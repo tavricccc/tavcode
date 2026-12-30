@@ -83,6 +83,10 @@ pub fn parse_file_ref(raw: &str, label: &str) -> Option<ParsedFileRef> {
     if value.is_empty() || value.starts_with("//") || value.starts_with('#') {
         return None;
     }
+    // `file:///~/...` means the home folder.
+    if value.starts_with("/~/") {
+        value.remove(0);
+    }
     static BAD_SCHEME: OnceLock<Regex> = OnceLock::new();
     let bad = BAD_SCHEME.get_or_init(|| {
         Regex::new(r"(?i)^(?:[a-z][\w+.-]+:|[a-z]:[^/])").unwrap()
@@ -121,6 +125,7 @@ pub fn parse_file_ref(raw: &str, label: &str) -> Option<ParsedFileRef> {
         || decoded.contains('\0')
         || decoded.contains('\r')
         || decoded.contains('\n')
+        || crate::project_paths::is_abbreviated_path(&decoded)
     {
         return None;
     }
@@ -257,11 +262,15 @@ pub fn bare_file_matches(text: &str) -> Vec<String> {
     static BARE_RE: OnceLock<Regex> = OnceLock::new();
     let re = BARE_RE.get_or_init(|| {
         Regex::new(
-            r#"(?i)(?:file:///[^\s<>"'`，。；（）()]+|[a-z]:[\\/][^\s<>"'`，。；（）()]+|\.{1,2}[\\/][^\s<>"'`，。；（）()]+|/(?:[^\s<>"'`，。；（）()/]+/)+[^\s<>"'`，。；（）()/]*|/[^\s<>"'`，。；（）()/]+\.[a-z0-9]{1,12}(?:(?:#L?|:)\d+(?:[-–]L?\d+|:\d+)?)?)"#,
+            r#"(?i)(?:file:///[^\s<>"'`，。；、：！？「」『』（）()]+|[a-z]:[\\/][^\s<>"'`，。；、：！？「」『』（）()]+|(?:\.{1,2}|~)[\\/][^\s<>"'`，。；、：！？「」『』（）()]+|/(?:[^\s<>"'`，。；、：！？「」『』（）()/]+/)+[^\s<>"'`，。；、：！？「」『』（）()/]*|/[^\s<>"'`，。；、：！？「」『』（）()/]+\.[a-z0-9]{1,12}(?:(?:#L?|:)\d+(?:[-–]L?\d+|:\d+)?)?)"#,
         )
         .unwrap()
     });
-    let mut out = Vec::new();
+    let mut out: Vec<String> = text
+        .match_indices('"')
+        .filter_map(|(at, _)| crate::project_paths::quoted_path(&text[at..]))
+        .map(String::from)
+        .collect();
     for m in re.find_iter(text) {
         let start = m.start();
         if start > 0 {
@@ -269,6 +278,9 @@ pub fn bare_file_matches(text: &str) -> Vec<String> {
             if prev.is_alphanumeric() || prev == '_' || prev == ':' || prev == '/' {
                 continue;
             }
+        }
+        if crate::project_paths::is_abbreviated_path(m.as_str()) {
+            continue;
         }
         let s = clean_bare_file_match(m.as_str());
         if !s.is_empty() {

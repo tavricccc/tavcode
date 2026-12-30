@@ -1,5 +1,5 @@
 import { marked } from "marked";
-import { bareFilePattern, cleanBareFileMatch, parseCodespanFileRef, parseFileRef } from "./fileRef.js";
+import { bareFiles, parseCodespanFileRef, parseFileRef } from "./fileRef.js";
 
 export function messageFiles(content: string, external?: Set<string>) {
   const found = new Set<string>();
@@ -18,7 +18,7 @@ export function messageFiles(content: string, external?: Set<string>) {
       if (file) found.add(file.path);
     }
     if (token.type === "text") {
-      for (const match of token.raw.matchAll(bareFilePattern)) check(cleanBareFileMatch(match[0]));
+      for (const { path } of bareFiles(token.raw)) check(path);
     }
   });
   return found;

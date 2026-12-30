@@ -6,6 +6,7 @@ pub mod db;
 pub mod git;
 pub mod html_preview;
 pub mod instances;
+pub mod lan;
 pub mod maintenance;
 pub mod mcp;
 pub mod message_file;

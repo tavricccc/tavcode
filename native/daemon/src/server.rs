@@ -1,5 +1,5 @@
 use crate::acp::sessions::{SessionCallbacks, SessionManager};
-use crate::auth::{
+use crate::auth::{is_loopback_ip,
     accepts_token, client_grant, extract_auth_token, is_authorized_request, is_direct_local_request, SESSION_COOKIE_NAME,
 };
 use crate::clipboard::{mime_type_for_path, read_local_clipboard_files};
@@ -9,6 +9,7 @@ use crate::git::{
     GitService,
 };
 use crate::instances::{default_host_home, InstanceManager};
+use crate::lan::LanListeners;
 use crate::maintenance::{
     clean_expired_temp_uploads, count_worktree_dirs, get_temp_uploads_stats,
 };
@@ -103,6 +104,8 @@ struct WsClientEntry {
     /// The key the client came in with. None on this computer itself.
     token: Option<String>,
     revoked: Arc<tokio::sync::Notify>,
+    /// Came in from another computer on the network, not through this one.
+    lan: bool,
 }
 
 pub struct AppState {
@@ -125,6 +128,9 @@ pub struct AppState {
     pub stopping: AtomicBool,
     pending_writes: Mutex<usize>,
     pub shutdown_notify: Notify,
+    lan: LanListeners,
+    /// Every address was opened by the start options, so there is nothing to add.
+    open_host: bool,
     ws_clients: Mutex<HashMap<u64, WsClientEntry>>,
     next_ws_id: AtomicUsize,
 }
@@ -158,6 +164,34 @@ impl AppState {
         let clients = self.ws_clients.lock();
         for entry in clients.values() {
             let _ = entry.tx.send(payload.clone());
+        }
+    }
+
+    fn lan_allowed(&self) -> bool {
+        self.open_host || self.store.get_app_settings().lan_enabled
+    }
+
+    /// Follows the setting, and the addresses of this computer when it changes networks.
+    pub async fn sync_lan(self: &Arc<Self>, port: u16) {
+        let allowed = self.lan_allowed();
+        let addresses = if allowed {
+            tokio::task::spawn_blocking(crate::lan::private_addresses).await.unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let listening = if self.open_host {
+            addresses
+        } else {
+            self.lan.sync(addresses, port, || build_router(self.clone())).await
+        };
+        self.peers.set_lan_urls(listening.iter().map(|ip| format!("http://{ip}:{port}")).collect());
+        if !allowed {
+            self.ws_clients.lock().retain(|_, client| {
+                if client.lan {
+                    client.revoked.notify_one();
+                }
+                !client.lan
+            });
         }
     }
 
@@ -310,6 +344,8 @@ pub async fn start_daemon(options: DaemonServerOptions) -> Result<RunningDaemon,
         stopping: AtomicBool::new(false),
         pending_writes: Mutex::new(0),
         shutdown_notify: Notify::new(),
+        lan: LanListeners::default(),
+        open_host: !is_loopback_host(&options.host),
         ws_clients: Mutex::new(HashMap::new()),
         next_ws_id: AtomicUsize::new(1),
     });
@@ -402,6 +438,7 @@ pub async fn start_daemon(options: DaemonServerOptions) -> Result<RunningDaemon,
 
     let _ = store.run_version_migration_if_needed();
     peers.set_port(actual_port);
+    state.sync_lan(actual_port).await;
     sessions.set_mcp_endpoint_url(format!("http://{local_host}:{actual_port}/mcp"));
 
     // Warm the read-only SQLite connection pool asynchronously so cold startup is immediate
@@ -434,6 +471,10 @@ pub async fn start_daemon(options: DaemonServerOptions) -> Result<RunningDaemon,
         url: format!("http://{local_host}:{actual_port}"),
         join_handle,
     })
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost") || host.parse().is_ok_and(is_loopback_ip)
 }
 
 fn spawn_background_timers(state: Arc<AppState>) {
@@ -477,6 +518,7 @@ fn spawn_background_timers(state: Arc<AppState>) {
                 break;
             }
             st_30.tunnel.keep_running().await;
+            st_30.sync_lan(st_30.peers.port()).await;
             let stored = st_30.store.list_peers();
             if stored.is_empty() {
                 continue;
@@ -687,6 +729,11 @@ async fn auth_and_guard_middleware(
 ) -> Response {
     let path_lower = req.uri().path().to_ascii_lowercase();
     let method = req.method().clone();
+
+    // A connection that was open when the setting went off may still send requests.
+    if !is_loopback_ip(remote_addr.ip()) && !state.lan_allowed() {
+        return err_json(StatusCode::FORBIDDEN, "這台電腦未開放區域網路連線");
+    }
 
     // Auth check for /api/* except public health/redeem
     let is_public = path_lower == "/api/health"
@@ -2019,6 +2066,9 @@ async fn handle_patch_settings(
     if body.get("tunnelEnabled").and_then(Value::as_bool) == Some(false) {
         state.tunnel.stop().await;
     }
+    if body.get("lanEnabled").is_some() {
+        state.sync_lan(state.peers.port()).await;
+    }
     state.broadcast(&WsServerMessage::SettingsUpdated {
         settings: updated.clone(),
     });
@@ -2290,8 +2340,9 @@ async fn handle_ws(
     } else {
         extract_auth_token(&headers, &uri)
     };
+    let lan = !is_loopback_ip(remote_addr.ip());
     ws.on_upgrade(move |socket| {
-        ws_connection_loop(socket, state, explicit_subs, last_event_seq, token)
+        ws_connection_loop(socket, state, explicit_subs, last_event_seq, token, lan)
     })
 }
 
@@ -2301,6 +2352,7 @@ async fn ws_connection_loop(
     explicit_subscriptions: bool,
     last_event_seq: Option<i64>,
     token: Option<String>,
+    lan: bool,
 ) {
     let revoked = Arc::new(tokio::sync::Notify::new());
     let client_id = state.next_ws_id.fetch_add(1, Ordering::Relaxed) as u64;
@@ -2314,6 +2366,7 @@ async fn ws_connection_loop(
                 explicit_subscriptions,
                 token,
                 revoked: revoked.clone(),
+                lan,
             },
         );
     }

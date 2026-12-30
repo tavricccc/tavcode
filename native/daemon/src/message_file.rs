@@ -3,6 +3,7 @@ use crate::git::{
     get_image_mime_type, is_sensitive_relative_path, relative_slash, resolve_safe_path,
     strip_win_verbatim,
 };
+use crate::project_paths::expand_shell_path;
 use crate::shared::{mentions_file, normalize_requested_ref};
 use crate::types::{Thread, ThreadEntryItem, ThreadEntryResponse, ThreadEvent};
 use axum::http::StatusCode;
@@ -124,6 +125,7 @@ pub fn resolve_thread_target(
         }
     }
 
+    let normalized_requested = expand_shell_path(&normalized_requested);
     let workspace_root = PathBuf::from(thread.worktree_path.as_deref().unwrap_or(&thread.cwd));
     let requested_is_absolute = is_absolute_input_path(&normalized_requested);
     let initial_anchor = if requested_is_absolute {

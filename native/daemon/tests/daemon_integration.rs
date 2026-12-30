@@ -513,12 +513,18 @@ async fn test_paired_devices_follow_changes_and_removal() {
     store_b.upsert_peer(&a_at_b);
 
     // A new name and address reach the other device, which keeps the address that works.
-    store_b.update_app_settings(&json!({ "environmentName": "書房", "tunnelHostname": "b.example.com" }));
+    store_b.update_app_settings(&json!({ "environmentName": "書房", "tunnelEnabled": true, "tunnelHostname": "b.example.com" }));
     daemon_b.state.peers.refresh_peer(&store_b.get_peer(&env_a).unwrap()).await;
     let b_at_a = store_a.get_peer(&env_b).unwrap().peer;
     assert_eq!(b_at_a.name, "書房");
     assert_eq!(b_at_a.urls, ["https://b.example.com".to_string(), daemon_b.url.clone()]);
     assert_eq!((b_at_a.status.as_str(), b_at_a.active_url), ("online", Some(daemon_b.url.clone())));
+
+    // A tunnel that is turned off is no address any more, though its name stays saved.
+    store_b.update_app_settings(&json!({ "tunnelEnabled": false }));
+    daemon_b.state.peers.refresh_peer(&store_b.get_peer(&env_a).unwrap()).await;
+    assert_eq!(store_a.get_peer(&env_b).unwrap().peer.urls, [daemon_b.url.clone()]);
+    assert!(daemon_b.state.peers.create_pairing_bundle().await.urls.iter().all(|url| !url.contains("example.com")));
 
     // A name typed on this device stays.
     let mut named = store_a.get_peer(&env_b).unwrap();

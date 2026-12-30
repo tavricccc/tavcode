@@ -334,7 +334,7 @@ fn validate_local_os_path(path: &str) -> Result<PathBuf> {
     if trimmed.starts_with("\\\\") || trimmed.starts_with("//") {
         return Err(anyhow!("不支援直接開啟網路共享路徑"));
     }
-    let pb = PathBuf::from(trimmed);
+    let pb = PathBuf::from(crate::project_paths::expand_shell_path(trimmed));
     if !pb.exists() {
         return Err(anyhow!("本機找不到此路徑：{}", pb.display()));
     }

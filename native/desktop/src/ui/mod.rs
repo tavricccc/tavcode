@@ -923,6 +923,12 @@ impl TavcodeApp {
         // This process owns one GPUI window. Suspend decorative frames while it
         // is covered or minimized, retaining the original motion preference.
         let reduced = cx.reduce_motion();
+        cx.observe_window_activation(window, |this, window, _| {
+            if window.is_window_active() {
+                this.probe_connections();
+            }
+        })
+        .detach();
         cx.observe_window_visibility(window, move |_, visibility, _, cx| {
             cx.set_reduce_motion(reduced || !visibility.is_visible());
             cx.notify();
@@ -2155,6 +2161,13 @@ impl TavcodeApp {
             .collect();
         out.sort_by(|a, b| b.last_message_at.cmp(&a.last_message_at));
         out
+    }
+
+    /// Finds links that died while the window was away, instead of at the next ping.
+    fn probe_connections(&self) {
+        for tx in self.ws_tx.iter().chain(self.peer_links.values().map(|link| &link.tx)) {
+            let _ = tx.send(WsCommand::Probe);
+        }
     }
 
     pub fn ws_tx_for_env(&self, env_id: &str) -> Option<&mpsc::UnboundedSender<WsCommand>> {
