@@ -1,6 +1,6 @@
 [package]
 name = "tavcode-daemon"
-version = "0.5.2"
+version = "0.5.3"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 description = "Native Rust daemon and shared protocol core for tavcode"
