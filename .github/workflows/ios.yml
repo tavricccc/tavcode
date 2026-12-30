@@ -5,6 +5,9 @@ on:
   push:
     paths:
       - native/ios/**
+      - native/client-core/**
+      - native/client-ui/**
+      - native/ui-bundle/**
       - .github/workflows/ios.yml
       - apps/desktop/build/icon.png
 

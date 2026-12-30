@@ -9,13 +9,21 @@ description = "Native Rust + GPUI iPhone and iPad application for tavcode"
 license = "AGPL-3.0-or-later"
 publish = false
 
+[features]
+default = []
+dev-client = ["tavcode-client-ui/dev-client"]
+
 [target.'cfg(target_os = "ios")'.dependencies]
+anyhow = "1"
 futures-util = "0.3"
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
 gpui_platform_ios = "=0.3.0"
 serde_json = "1"
+tavcode-client-core = { path = "../client-core" }
+tavcode-client-ui = { path = "../client-ui" }
 tavcode-ios-system = { path = "system" }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"] }
 unicode-segmentation = "1.14"
 
 [profile.dev]
