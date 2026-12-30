@@ -70,6 +70,7 @@ rl.on("line", async (line) => {
       id: msg.id,
       result: {
         protocolVersion: 1,
+        _meta: { steering: { supported: true } },
         agentCapabilities: {
           loadSession: true,
           promptCapabilities: { image: true, audio: false, embeddedContext: true },
@@ -142,6 +143,22 @@ rl.on("line", async (line) => {
       if (msg.params?.configId === "mode") currentMode = msg.params?.value ?? currentMode;
     }
     send({ jsonrpc: "2.0", id: msg.id, result: {} });
+    return;
+  }
+
+  if (msg.method === "_session/steering") {
+    const { sessionId, prompt, _meta } = msg.params;
+    if (!cancelResolve || _meta?.steering?.idleBehavior !== "promptRequired") {
+      send({ jsonrpc: "2.0", id: msg.id, result: { outcome: "promptRequired" } });
+      return;
+    }
+    sessionUpdate(sessionId, {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: " steered: " + prompt[0].text },
+    });
+    send({ jsonrpc: "2.0", id: msg.id, result: { outcome: "injected" } });
+    cancelResolve("end_turn");
+    cancelResolve = null;
     return;
   }
 
@@ -272,11 +289,11 @@ rl.on("line", async (line) => {
         sessionUpdate: "agent_message_chunk",
         content: { type: "text", text: "Working slowly..." },
       });
-      await new Promise((res) => {
+      const reason = await new Promise((res) => {
         cancelResolve = res;
         setTimeout(res, 10_000);
       });
-      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "cancelled" } });
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: reason ?? "cancelled" } });
       return;
     }
 

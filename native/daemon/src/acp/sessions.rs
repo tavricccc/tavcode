@@ -61,6 +61,7 @@ struct PromptCapabilities {
     image: bool,
     audio: bool,
     embedded_context: bool,
+    steering: bool,
 }
 
 const MAX_INLINE_TEXT_ATTACHMENT_BYTES: usize = 256 * 1024;
@@ -76,6 +77,7 @@ struct LiveSession {
     configured_mode: RuntimeMode,
     last_activity: std::time::Instant,
     busy: bool,
+    steer_ready: Arc<tokio::sync::Notify>,
     first_prompt_sent: bool,
     pending_approvals: HashMap<String, PendingApproval>,
     pending_forms: HashMap<String, PendingForm>,
@@ -535,9 +537,11 @@ impl SessionManager {
                 let mut queues = self.queued_messages.lock();
                 let queue = queues.entry(thread_id.to_string()).or_default();
                 if steer {
-                    queue.insert(0, (event.id.clone(), input));
-                    if let Some(live) = sessions.as_ref().and_then(|map| map.get(thread_id)).filter(|s| s.busy) {
-                        live.client.session_cancel(&live.session_id);
+                    // Preserve arrival order within each priority, including during startup.
+                    let pos = queue.partition_point(|(_, m)| m.mode.as_deref() == Some("steer"));
+                    queue.insert(pos, (event.id.clone(), input));
+                    if let Some(live) = sessions.as_ref().and_then(|map| map.get(thread_id)) {
+                        live.steer_ready.notify_one();
                     }
                 } else {
                     queue.push((event.id.clone(), input));
@@ -636,6 +640,23 @@ impl SessionManager {
         }
     }
 
+    fn prompt_blocks(&self, thread: &Thread, input: &SendMessageInput, intro: bool, caps: &PromptCapabilities) -> Vec<Value> {
+        let mut text = String::new();
+        if intro {
+            text.push_str(&build_first_turn_intro(thread));
+            text.push_str("\n\n");
+        }
+        if !is_slash_command(&input.content) {
+            text.push_str(&build_turn_context_block(&input.content, &self.store));
+        }
+        text.push_str(&input.content);
+        let mut blocks = vec![json!({ "type": "text", "text": text })];
+        if let Some(atts) = &input.attachments {
+            blocks.extend(build_attachment_blocks(atts, caps));
+        }
+        blocks
+    }
+
     async fn run_single_turn(
         self: &Arc<Self>,
         thread_id: &str,
@@ -717,42 +738,68 @@ impl SessionManager {
         if self.stopped_threads.lock().contains(thread_id) { return false; }
         // Mark busy & determine first-turn intro injection
         let is_command = is_slash_command(&input.content);
-        let needs_intro = {
+        let (needs_intro, steer_ready) = {
             let mut map = self.sessions.lock().await;
             if let Some(s) = map.get_mut(thread_id) {
                 s.busy = true;
                 s.last_activity = std::time::Instant::now();
                 s.assistant_buffer.clear();
                 s.used_tool = false;
-                if !is_command && !s.first_prompt_sent {
-                    s.first_prompt_sent = true;
-                    true
-                } else {
-                    false
-                }
+                let intro = !is_command && !s.first_prompt_sent;
+                s.first_prompt_sent |= intro;
+                (intro, s.steer_ready.clone())
             } else {
-                false
+                return false;
             }
         };
 
-        // Build prompt content blocks (text + image/audio/embedded/resource_link attachments)
-        let content_text = if is_command {
-            input.content.clone()
-        } else {
-            let intro = if needs_intro {
-                format!("{}\n\n", build_first_turn_intro(&thread))
-            } else {
-                String::new()
-            };
-            let ctx_block = build_turn_context_block(&input.content, &self.store);
-            format!("{intro}{ctx_block}{}", input.content)
+        let blocks = self.prompt_blocks(&thread, &input, needs_intro, &prompt_caps);
+        let prompt = client.session_prompt(&session_id, blocks);
+        tokio::pin!(prompt);
+        // Only the turn owner sends ACP requests. A steer arriving during startup
+        // is picked up after the first poll has written the original prompt.
+        let mut can_steer = prompt_caps.steering;
+        steer_ready.notify_one();
+        let prompt_res = loop {
+            tokio::select! {
+                biased;
+                result = &mut prompt => break result,
+                _ = steer_ready.notified(), if can_steer => {
+                    let next = self.queued_messages.lock().get_mut(thread_id).and_then(|q| {
+                        q.first().filter(|(_, m)| m.mode.as_deref() == Some("steer"))?;
+                        Some(q.remove(0))
+                    });
+                    let Some((id, msg)) = next else { continue };
+                    let blocks = self.prompt_blocks(&thread, &msg, false, &prompt_caps);
+                    let result = client.request("_session/steering", json!({
+                        "sessionId": session_id, "prompt": blocks,
+                        "_meta": {"steering": {"idleBehavior": "promptRequired"}}
+                    }), 30_000).await;
+                    let outcome = result.as_ref().ok().and_then(|v| v["outcome"].as_str());
+                    let status = if matches!(outcome, Some("injected" | "startedNewTurn")) {
+                        steer_ready.notify_one();
+                        "delivered"
+                    } else if self.stopped_threads.lock().contains(thread_id) {
+                        "cancelled"
+                    } else if matches!(outcome, Some("promptRequired" | "failed"))
+                        || result.as_ref().is_err_and(|e| e.ends_with("(-32601)"))
+                    {
+                        // An explicit refusal is safe to retry as the next prompt.
+                        self.queued_messages.lock().entry(thread_id.to_owned()).or_default()
+                            .insert(0, (id, msg));
+                        can_steer = false;
+                        continue;
+                    } else {
+                        // Transport failures do not prove non-delivery. Never replay blindly.
+                        self.emit_custom_event(thread_id, "system_notice", json!({
+                            "content": format!("無法確認引導訊息是否送達：{}", result.err().unwrap_or_else(|| "未知回應".into()))
+                        }));
+                        "cancelled"
+                    };
+                    self.emit_custom_event(thread_id, "status_change", json!({"messageId":id,"status":status}));
+                }
+            }
         };
-        let mut blocks = vec![json!({ "type": "text", "text": content_text })];
-        if let Some(ref atts) = input.attachments {
-            blocks.extend(build_attachment_blocks(atts, &prompt_caps));
-        }
-
-        let mut prompt_res = client.session_prompt(&session_id, blocks).await;
         client.drain_updates().await;
 
         // Flush & finalize turn buffers
@@ -775,14 +822,6 @@ impl SessionManager {
             }
         };
         if was_stopped { return false; }
-        // Some adapters acknowledge session/cancel with an RPC cancellation error.
-        if prompt_res.as_ref().is_err_and(|e| e.to_lowercase().contains("cancel"))
-            && self.queued_messages.lock().get(thread_id).and_then(|q| q.first())
-                .is_some_and(|(_, next)| next.mode.as_deref() == Some("steer"))
-        {
-            prompt_res = Ok(json!({"stopReason":"cancelled"}));
-        }
-
         match prompt_res {
             Ok(res_val) => {
                 self.early_resumes.lock().remove(thread_id);
@@ -957,6 +996,7 @@ impl SessionManager {
             .get("agentCapabilities")
             .and_then(|c| c.get("promptCapabilities"));
         let prompt_caps = PromptCapabilities {
+            steering: init_res.pointer("/_meta/steering/supported") == Some(&Value::Bool(true)),
             image: prompt_caps_val
                 .and_then(|p| p.get("image"))
                 .and_then(|v| v.as_bool())
@@ -1048,6 +1088,7 @@ impl SessionManager {
             configured_mode: thread.runtime_mode,
             last_activity: std::time::Instant::now(),
             busy: false,
+            steer_ready: Default::default(),
             first_prompt_sent: false,
             pending_approvals: HashMap::new(),
             pending_forms: HashMap::new(),

@@ -495,8 +495,8 @@ async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate()
     let rows = daemon.state.store.get_thread_events(&thread_id, 0, 2000, 0);
     let latest_menu = rows.iter().rev().find(|e| e.payload["status"] == "commands").unwrap();
     assert_eq!(latest_menu.payload["commands"][0]["name"], "resume");
-    let interrupted = rows.iter().rev().find(|e| e.payload["content"] == "Working slowly...").unwrap();
-    assert_eq!(interrupted.payload["stopReason"], "cancelled");
+    let steered = rows.iter().rev().find(|e| e.payload["content"] == "Working slowly... steered: now-first").unwrap();
+    assert_eq!(steered.payload["stopReason"], "end_turn");
     let answers: Vec<_> = rows.iter().filter(|e| e.kind == "assistant_message")
         .filter_map(|e| e.payload["content"].as_str()).collect();
     assert!(!answers.iter().any(|s| s.contains("history-replay-only") || s.contains("cancel-me")));
