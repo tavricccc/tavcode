@@ -133,6 +133,9 @@ export function parseCodespanFileRef(raw: string): ParsedFileRef | undefined {
     if (trimmed.endsWith("/") || file.ext || /^\/[^/\s]+\/[^/\s]/.test(file.path)) return file;
     return;
   }
+  // `owner/name` without a file extension is far more often a model
+  // (`deepseek/deepseek-v3.2`), a repository or a branch than a folder.
+  if (/^(?!\.{1,2}\/)[^/]+\/[^/]+$/.test(file.path) && /^\d*$/.test(file.ext) && !/[\\/]$/.test(trimmed)) return;
   if (/^(?:\.{1,2}\/|[^/\s]+\/)/.test(file.path)) return file;
   if (/^[^/\s\\]+[\\/]$/.test(trimmed)) return file;
   return;

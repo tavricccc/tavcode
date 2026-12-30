@@ -336,10 +336,21 @@ pub fn parse_codespan_file_ref(raw: &str) -> Option<ParsedFileRef> {
     let first_segment = |text: &str, slashes: &[char]| {
         text.find(slashes).is_some_and(|at| at > 0 && !text[..at].contains(char::is_whitespace))
     };
+    if is_name_pair(&file.path, &file.ext) && !trimmed.ends_with(['/', '\\']) {
+        return None;
+    }
     let single_folder = trimmed.len() > 1
         && trimmed.ends_with(['/', '\\'])
         && !trimmed[..trimmed.len() - 1].contains(|c: char| c.is_whitespace() || c == '/' || c == '\\');
     (first_segment(&file.path, &['/']) || single_folder).then_some(file)
+}
+
+/// `owner/name` without a file extension is far more often a model (`deepseek/deepseek-v3.2`),
+/// a repository or a branch than a folder.
+fn is_name_pair(path: &str, ext: &str) -> bool {
+    let mut parts = path.split('/');
+    let (Some(owner), Some(_), None) = (parts.next(), parts.next(), parts.next()) else { return false };
+    !matches!(owner, "" | "." | "..") && ext.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Finds bare paths in prose: `file:///` URIs, drive paths, `./` and `../` paths, and POSIX paths
@@ -492,10 +503,10 @@ mod tests {
 
     #[test]
     fn code_spans_skip_commands_and_property_access() {
-        for text in ["/plan", "a.b", "fn()", "a/b => c", "word"] {
+        for text in ["/plan", "a.b", "fn()", "a/b => c", "word", "deepseek/deepseek-v4-pro", "deepseek/deepseek-v3.2"] {
             assert!(parse_codespan_file_ref(text).is_none(), "{text}");
         }
-        for text in ["src/main.rs", "/etc/hosts", "docs/", "Makefile", "./x", "/a.md", "C:\\repo\\a.ts:4"] {
+        for text in ["src/main.rs", "/etc/hosts", "docs/", "Makefile", "./x", "apps/web/src", "apps/web/", "docker/Dockerfile", "/a.md", "C:\\repo\\a.ts:4"] {
             assert!(parse_codespan_file_ref(text).is_some(), "{text}");
         }
     }

@@ -107,6 +107,8 @@ test("folders, extensionless files, Win/POSIX/relative/file URI, and CJK spaces 
   assert.equal(parseCodespanFileRef("res.json"), undefined);
   assert.equal(parseCodespanFileRef("foo.bar()"), undefined);
   assert.equal(parseCodespanFileRef("apps/web/src")?.kind, "folder");
+  for (const name of ["deepseek/deepseek-v4-pro", "deepseek/deepseek-v3.2"]) assert.equal(parseCodespanFileRef(name), undefined);
+  for (const path of ["src/main.rs", "docker/Dockerfile", "./x", "apps/web/"]) assert.ok(parseCodespanFileRef(path), path);
   assert.equal(parseCodespanFileRef("docs/")?.kind, "folder");
   assert.equal(parseCodespanFileRef("docs/")?.path, "docs");
   assert.equal(parseCodespanFileRef("apps\\")?.kind, "folder");
