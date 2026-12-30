@@ -787,6 +787,23 @@ impl TextInput {
 }
 
 impl EntityInputHandler for TextInput {
+    // UIKit checks that the selection lies inside the editable document
+    // before allowing its hidden input view to become first responder.
+    fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        Some(self.content.encode_utf16().count())
+    }
+
+    fn set_selected_text_range(
+        &mut self,
+        range: Range<usize>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected_range = self.range_from_utf16(&range);
+        self.selection_reversed = false;
+        self.touch(cx);
+    }
+
     fn text_for_range(
         &mut self,
         range_utf16: Range<usize>,
@@ -1283,6 +1300,16 @@ impl Render for TextInput {
         .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
         .on_mouse_move(cx.listener(Self::on_mouse_move))
         .on_scroll(cx.listener(Self::on_wheel))
+        .id("text-entry")
+        .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
+            if !matches!(event, gpui::ClickEvent::Touch(_)) { return; }
+            window.focus(&this.focus_handle, cx);
+            if !this.is_composing() {
+                this.move_to(this.index_for_mouse(event.position()), cx);
+                window.notify_text_selection_changed(&this.focus_handle);
+            }
+            window.request_virtual_keyboard();
+        }))
         .child(InputTextElement { input: cx.entity() })
     }
 }
