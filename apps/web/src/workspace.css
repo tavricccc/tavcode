@@ -579,6 +579,15 @@
   padding: 0 5px;
 }
 .bar .thread-title > .truncate { max-width: 160px; }
+@keyframes thread-title-change {
+  from { opacity: .35; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .thread-title-changed {
+    animation: thread-title-change calc(180ms * var(--motion)) cubic-bezier(.333, 1, .667, 1);
+  }
+}
 .desk main.chat-workspace { flex-direction: row; }
 .chat-pane {
   position: relative;

@@ -36,7 +36,7 @@ import { FolderBrowserModal } from "./FolderBrowserModal";
 import { MdSelect } from "./MdSelect";
 import { Md3eLoader } from "./Md3eLoader";
 import { ProviderBadgeIcon } from "./ProviderIcons";
-import { ProjectMark } from "./ThreadRows";
+import { ProjectMark, ThreadTitle } from "./ThreadRows";
 import { ThreadState } from "./ThreadState";
 import { TimelineView } from "./TimelineView";
 const BackgroundTaskStrip: React.FC<{ thread: Thread; child?: Thread }> = (props) => {
@@ -304,7 +304,7 @@ export function ChatPane({
                   if (await copyText(t.id)) act.toast("已複製對話 ID");
                 }}
               >
-                <span className="truncate">{t.title}</span>
+                <span className="truncate"><ThreadTitle thread={t} /></span>
               </button>
               <ThreadState thread={t} showIdle />
             </>
@@ -320,7 +320,7 @@ export function ChatPane({
                   if (await copyText(t.id)) act.toast("已複製對話 ID");
                 }}
               >
-                <span className="truncate">{t.title}</span>
+                <span className="truncate"><ThreadTitle thread={t} /></span>
                 {!isMobile && <Copy />}
               </button>
             </>

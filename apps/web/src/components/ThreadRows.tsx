@@ -7,6 +7,19 @@ import { appActions } from "../store/useAppStore";
 import { ProviderBadgeIcon } from "./ProviderIcons";
 import { ThreadState } from "./ThreadState";
 
+export function ThreadTitle({ thread }: { thread: Thread }) {
+  const title = thread.title.trim().replace(/\s+/g, " ");
+  const previous = React.useRef({ id: thread.id, title });
+  const label = React.useRef<HTMLSpanElement>(null);
+  React.useLayoutEffect(() => {
+    if (previous.current.id === thread.id && previous.current.title !== title) {
+      label.current?.classList.add("thread-title-changed");
+    }
+    previous.current = { id: thread.id, title };
+  }, [thread.id, title]);
+  return <span key={title} ref={label}>{title}</span>;
+}
+
 export function ProjectMark({ thread: t }: { thread: Thread }) {
   const mark = (t.projectMonogram || t.projectName?.slice(0, 2) || "").toUpperCase();
   const tone = monogramTone(mark);
@@ -79,7 +92,7 @@ const ThreadRow = memo(function ThreadRow({
     <button type="button" className="m-thread-row" data-active={active} onClick={select}>
       <div className="m-thread-top">
         <ProjectMark thread={t} />
-        <strong className="truncate">{t.title}</strong>
+        <strong className="truncate"><ThreadTitle thread={t} /></strong>
         {t.autoResume ? time : <span className="m-thread-time">{time}</span>}
       </div>
       {match}
@@ -111,7 +124,7 @@ const ThreadRow = memo(function ThreadRow({
         <i className="grow" />
         {t.autoResume ? time : <><ThreadState thread={t} /><time className="thread-time">{time}</time></>}
       </span>
-      <strong className="truncate" style={{ fontWeight: t.unread || active ? 550 : 400 }}>{t.title}</strong>
+      <strong className="truncate" style={{ fontWeight: t.unread || active ? 550 : 400 }}><ThreadTitle thread={t} /></strong>
       {match}
       <span>
         {showDevice && <Server />}

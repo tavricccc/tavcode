@@ -288,6 +288,7 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                 .text_color(color)
                 .cursor_pointer()
                 .map(|s| if active { s.bg(t.sidebar_row_active) } else { s.hover(|h| h.bg(t.sidebar_row_hover)) })
+                .active(|s| s.bg(crate::ui::parts::alpha(t.text, 0.09)))
                 .when(in_pane, |s| {
                     s.child(div().absolute().left_0().top_0().bottom_0().w(px(3.0)).bg(crate::ui::parts::alpha(t.accent, 0.5)))
                 })
@@ -322,6 +323,7 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                         .text_size(px(14.0))
                         .line_height(px(20.0))
                         .font_weight(if active || thread.unread { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                        .opacity(app.title_opacity(&thread.id))
                         .truncate()
                         .child(crate::format::single_line_title(&thread.title)),
                 )

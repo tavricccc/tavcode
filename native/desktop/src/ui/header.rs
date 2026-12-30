@@ -111,6 +111,7 @@ pub(super) fn render_chat_header(
                         .text_color(t.text)
                         .cursor_pointer()
                         .hover(|s| s.bg(t.hover_overlay()))
+                        .active(|s| s.opacity(0.72))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(id.clone()));
                             this.toast("已複製對話 ID", false);
@@ -121,6 +122,7 @@ pub(super) fn render_chat_header(
                             div()
                                 .min_w_0()
                                 .max_w(px(160.0))
+                                .opacity(app.title_opacity(&thread.id))
                                 .truncate()
                                 .child(crate::format::single_line_title(&thread.title)),
                         )

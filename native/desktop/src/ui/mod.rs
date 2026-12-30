@@ -368,6 +368,7 @@ pub struct TavcodeApp {
     pub runtimes: Vec<AcpRuntimeInfo>,
     pub projects: Vec<Project>,
     pub threads: Vec<Thread>,
+    title_changes: HashMap<String, Instant>,
     pub usage: Vec<ProviderUsageSnapshot>,
     pub processes: Vec<TrackedProcess>,
 
@@ -808,6 +809,7 @@ impl TavcodeApp {
             runtimes: Vec::new(),
             projects: Vec::new(),
             threads: Vec::new(),
+            title_changes: HashMap::new(),
             usage: Vec::new(),
             processes: Vec::new(),
             events_by_thread: HashMap::new(),
@@ -2169,6 +2171,15 @@ impl TavcodeApp {
         }
     }
 
+    const TITLE_FADE: Duration = Duration::from_millis(180);
+
+    fn title_opacity(&self, id: &str) -> f32 {
+        self.title_changes.get(id).map_or(1.0, |start| {
+            let progress = start.elapsed().as_secs_f32() / Self::TITLE_FADE.as_secs_f32();
+            0.35 + 0.65 * parts::ease_out_cubic(progress)
+        })
+    }
+
     fn upsert_thread(&mut self, mut thread: Thread) {
         // Live updates carry the folder name. A repository goes by its own name everywhere.
         let project = self.projects.iter()
@@ -2179,6 +2190,9 @@ impl TavcodeApp {
         if let Some(slot) = self.threads.iter_mut().find(|t| t.id == thread.id) {
             // A slow answer to an earlier request must not undo a newer update.
             if slot.updated_at <= thread.updated_at {
+                if slot.title != thread.title {
+                    self.title_changes.insert(thread.id.clone(), Instant::now());
+                }
                 *slot = thread;
             }
         } else {
@@ -4615,7 +4629,8 @@ impl Render for TavcodeApp {
         let now = Instant::now();
         let left = self.side_slide.sample(self.sidebar_open, now);
         let right = self.drawer_slide.sample(self.drawer_open, now);
-        if self.side_slide.running() || self.drawer_slide.running() {
+        self.title_changes.retain(|_, start| !cx.reduce_motion() && now.duration_since(*start) < Self::TITLE_FADE);
+        if self.side_slide.running() || self.drawer_slide.running() || !self.title_changes.is_empty() {
             window.request_animation_frame();
         }
         let with_side = left > 0.0 || self.sidebar_open;
