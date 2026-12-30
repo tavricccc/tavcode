@@ -1,0 +1,64 @@
+name: UI bundle
+
+# Checks the dynamic interface, and signs it on request. The result is only a workflow artifact:
+# this must never create a GitHub release, because the old desktop app updates itself from
+# `latest.yml` in the newest one.
+on:
+  push:
+    branches: [main]
+    paths: ["native/ui-bundle/**", ".github/workflows/ui-bundle.yml"]
+  pull_request:
+    paths: ["native/ui-bundle/**", ".github/workflows/ui-bundle.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: native/ui-bundle
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test
+        run: cargo test --locked
+      - name: Check the bundle
+        run: cargo run --locked -- validate bundle
+      - name: Check the schemas
+        run: cargo run --locked -- schema --check
+      - name: Lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Check the library for iOS
+        run: |
+          rustup target add aarch64-apple-ios
+          cargo check --locked --lib --no-default-features --features dev-client --target aarch64-apple-ios
+
+  package:
+    if: github.event_name == 'workflow_dispatch'
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require the signing key
+        env:
+          UI_BUNDLE_SIGNING_KEY: ${{ secrets.UI_BUNDLE_SIGNING_KEY }}
+        run: |
+          if [ -z "$UI_BUNDLE_SIGNING_KEY" ]; then
+            echo "::error::Repository secret UI_BUNDLE_SIGNING_KEY is missing. Create a key with 'tavcode-ui keygen' and add its content as the secret."
+            exit 1
+          fi
+      # Built first, so no build script ever runs with the key in its environment.
+      - name: Build
+        run: cargo build --locked
+      - name: Sign and pack
+        env:
+          UI_BUNDLE_SIGNING_KEY: ${{ secrets.UI_BUNDLE_SIGNING_KEY }}
+        run: ./target/debug/tavcode-ui pack bundle --out dist --key-env UI_BUNDLE_SIGNING_KEY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ui-bundle
+          path: native/ui-bundle/dist
+          if-no-files-found: error
