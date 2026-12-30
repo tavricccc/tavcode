@@ -1135,11 +1135,12 @@ pub fn render_setting_row(
         .flex()
         .items_center()
         .justify_between()
+        .flex_wrap()
         .gap(px(16.0))
         .child(
             div()
+                .min_w(px(110.0))
                 .flex_1()
-                .min_w_0()
                 .flex()
                 .flex_col()
                 .child(

@@ -229,13 +229,22 @@ impl DrawerState {
 // ---------------------------------------------------------------------------
 
 impl TavcodeApp {
-    /// Effective drawer width matching `workspace.css` `.drawer` and `.drawer.wide`.
+    /// Effective drawer width matching `workspace.css` `.drawer` and `.drawer.wide`,
+    /// clamped to the active responsive viewport on mobile/compact screens.
     pub fn drawer_width_in(&self, window: &Window) -> f32 {
-        let vp_w = f32::from(window.viewport_size().width);
+        let spec = self.responsive_spec(window);
+        let vp_w = super::responsive::effective_viewport_width(
+            f32::from(window.viewport_size().width),
+            self.dev_viewport,
+        );
+        if spec.drawer_overlay {
+            let insets = window.insets().effective();
+            return (vp_w - f32::from(insets.left + insets.right)).clamp(0.0, 420.0);
+        }
         if self.drawer_state.expanded {
             (vp_w * 0.65).clamp(420.0, (vp_w - 300.0).max(420.0))
         } else {
-            let max_w = if self.sidebar_open {
+            let max_w = if self.sidebar_open && !spec.sidebar_overlay {
                 (vp_w - self.sidebar_width_in(window) - 330.0).max(346.0)
             } else {
                 (vp_w - 404.0).max(346.0)

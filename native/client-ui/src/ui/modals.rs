@@ -92,8 +92,10 @@ pub fn render_active_modal(
         rgba(0x00000055)
     };
 
+    let insets = window.insets().effective();
     div()
         .id("modal-backdrop")
+        .pt(insets.top).pb(insets.bottom).pl(insets.left).pr(insets.right)
         .occlude()
         .absolute()
         .inset_0()
@@ -127,9 +129,26 @@ fn render_settings_dialog(
     window: &mut Window,
     cx: &mut Context<TavcodeApp>,
 ) -> AnyElement {
+    let spec = app.responsive_spec(window);
     let vp = window.viewport_size();
-    let dialog_w = (f32::from(vp.width) * 0.95).min(1250.0).max(360.0);
-    let dialog_h = (f32::from(vp.height) * 0.92).min(938.0).max(320.0);
+    let insets = window.insets().effective();
+    let eff_w = super::responsive::effective_viewport_width(
+        f32::from(vp.width - insets.left - insets.right), app.dev_viewport,
+    );
+    let height = f32::from(vp.height - insets.top - insets.bottom);
+    let eff_h = app.dev_viewport.dimensions().map_or(height, |(_, h)| h.min(height));
+    let is_mobile = spec.class.is_mobile();
+    let dialog_w = if spec.full_screen_modal {
+        eff_w
+    } else {
+        (eff_w * 0.95).min(1250.0).max(320.0)
+    };
+    let dialog_h = if spec.full_screen_modal {
+        eff_h
+    } else {
+        (eff_h * 0.92).min(938.0)
+    };
+    let modal_radius = if spec.full_screen_modal { 0.0 } else { t.radius(24.0) };
 
     let section_title = SETTINGS_PAGES
         .iter()
@@ -161,12 +180,14 @@ fn render_settings_dialog(
         None
     };
 
+    let mobile_items: Vec<&NavPage> = if is_mobile { items.clone() } else { Vec::new() };
+
     div()
         .id("settings-dialog")
         .occlude()
         .w(px(dialog_w))
         .h(px(dialog_h))
-        .rounded(px(t.radius(24.0)))
+        .rounded(px(modal_radius))
         .bg(t.canvas)
         .text_color(t.text)
         .shadow(vec![BoxShadow {
@@ -178,7 +199,8 @@ fn render_settings_dialog(
         }])
         .overflow_hidden()
         .flex()
-        .flex_row()
+        .when(is_mobile, |el| el.flex_col())
+        .when(!is_mobile, |el| el.flex_row())
         .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
             if this.modal_state.open_select.is_some() {
                 this.modal_state.open_select = None;
@@ -187,14 +209,60 @@ fn render_settings_dialog(
             cx.stop_propagation();
         }))
         .on_click(|_, _, cx| cx.stop_propagation())
-        // Left navigation rail: 235px, bg sidebar, border-right 1px border, padding 0 8px
-        .child(
+        // Mobile top horizontal tab strip (replaces 235px left rail on Compact/Medium)
+        .when(is_mobile, |el| {
+            el.child(
+                div()
+                    .id("settings-mobile-nav")
+                    .flex_none()
+                    .w_full()
+                    .bg(t.sidebar)
+                    .border_b_1()
+                    .border_color(t.border)
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .flex()
+                    .flex_row()
+                    .overflow_x_scroll()
+                    .gap(px(6.0))
+                    .children(mobile_items.into_iter().map(|page| {
+                        let active = page.section == section;
+                        let target = page.section;
+                        div()
+                            .id(SharedString::from(format!("settings-mobile-nav-{}", page.id)))
+                            .flex_none()
+                            .min_h(px(44.0))
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .text_size(px(13.0))
+                            .cursor_pointer()
+                            .when(active, |s| {
+                                s.bg(t.accent_surface)
+                                    .text_color(t.accent_surface_foreground)
+                            })
+                            .when(!active, |s| {
+                                s.text_color(t.text_muted)
+                                    .hover(|h| h.bg(t.hover_overlay()).text_color(t.text))
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_settings(target, cx);
+                            }))
+                            .child(page.label)
+                    })),
+            )
+        })
+        // Left navigation rail: 235px on Expanded/Wide only
+        .when(!is_mobile, |el| el.child(
             div()
                 .w(px(235.0))
                 .flex_none()
                 .h_full()
-                .rounded_tl(px(t.radius(24.0)))
-                .rounded_bl(px(t.radius(24.0)))
+                .rounded_tl(px(modal_radius))
+                .rounded_bl(px(modal_radius))
                 .bg(t.sidebar)
                 .border_r_1()
                 .border_color(t.border)
@@ -310,16 +378,17 @@ fn render_settings_dialog(
                                         .child(page.label),
                                 )
                         })),
-                ),
+                )),
         )
         // Right content area
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .h_full()
-                .rounded_tr(px(t.radius(24.0)))
-                .rounded_br(px(t.radius(24.0)))
+                .min_h_0()
+                .when(!is_mobile, |el| el.h_full())
+                .rounded_tr(px(modal_radius))
+                .rounded_br(px(modal_radius))
                 .bg(t.canvas)
                 .flex()
                 .flex_col()
@@ -411,7 +480,7 @@ fn render_settings_dialog(
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .p(px(24.0))
+                        .p(px(if is_mobile { 12.0 } else { 24.0 }))
                         .child(
                             div()
                                 .w_full()
