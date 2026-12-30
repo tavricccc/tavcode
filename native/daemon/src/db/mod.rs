@@ -2784,8 +2784,8 @@ impl DaemonStore {
                 // A response repeats while it streams, each time with fuller counts. Uncached
                 // input is the exception: a copy without cache counts reports the whole prompt.
                 let mut stmt = tx.prepare_cached(
-                    "INSERT INTO token_usage (driver, key, source, at, model, input, output, cache_read, cache_write)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                    "INSERT INTO token_usage (driver, key, source, at, model, input, output, cache_read, cache_write, cache_write_1h)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                      ON CONFLICT(driver, key) DO UPDATE SET
                         input = CASE
                             WHEN token_usage.cache_read + token_usage.cache_write > 0
@@ -2795,12 +2795,13 @@ impl DaemonStore {
                             ELSE max(token_usage.input, excluded.input) END,
                         output = max(token_usage.output, excluded.output),
                         cache_read = max(token_usage.cache_read, excluded.cache_read),
-                        cache_write = max(token_usage.cache_write, excluded.cache_write)",
+                        cache_write = max(token_usage.cache_write, excluded.cache_write),
+                        cache_write_1h = max(token_usage.cache_write_1h, excluded.cache_write_1h)",
                 )?;
                 for r in records {
                     stmt.execute(params![
                         source.driver.as_str(), r.key, source.id, r.at, r.model,
-                        r.input, r.output, r.cache_read, r.cache_write
+                        r.input, r.output, r.cache_read, r.cache_write, r.cache_write_1h
                     ])?;
                 }
             }
@@ -2816,33 +2817,69 @@ impl DaemonStore {
         }
     }
 
-    pub fn token_usage_report(&self, days: u32) -> TokenUsageReport {
+    pub fn token_usage_report(
+        &self,
+        days: u32,
+        cost: impl Fn(&TokenRecord) -> Option<f64>,
+    ) -> TokenUsageReport {
         let today = chrono::Local::now().date_naive();
         let since = today - chrono::Days::new(u64::from(days.saturating_sub(1)));
         let start = since.and_time(chrono::NaiveTime::MIN).and_local_timezone(chrono::Local).earliest();
         let conn = self.read_conn();
+        // A price can depend on the length of one prompt, so responses are added up here.
         let read = || -> rusqlite::Result<Vec<TokenUsageRow>> {
             let mut stmt = conn.prepare(
                 "SELECT date(u.at / 1000, 'unixepoch', 'localtime') AS day, u.driver, u.source,
-                        coalesce(s.label, ''), u.model,
-                        sum(u.input), sum(u.output), sum(u.cache_read), sum(u.cache_write)
+                        coalesce(s.label, ''), u.model, u.input, u.output, u.cache_read,
+                        u.cache_write, u.cache_write_1h
                  FROM token_usage u LEFT JOIN token_sources s ON s.id = u.source
-                 WHERE u.at >= ?1 GROUP BY day, u.driver, u.source, u.model ORDER BY day",
+                 WHERE u.at >= ?1 ORDER BY day, u.driver, u.source, u.model",
             )?;
-            let rows = stmt.query_map([start.map_or(0, |t| t.timestamp_millis())], |r| {
-                Ok(TokenUsageRow {
-                    day: r.get(0)?,
-                    driver: DriverKind::from_str_opt(&r.get::<_, String>(1)?).unwrap_or(DriverKind::Claude),
-                    source: r.get(2)?,
-                    account: r.get(3)?,
+            let mut found = stmt.query([start.map_or(0, |t| t.timestamp_millis())])?;
+            let mut rows: Vec<TokenUsageRow> = Vec::new();
+            while let Some(r) = found.next()? {
+                let record = TokenRecord {
+                    key: String::new(),
+                    at: 0,
                     model: r.get(4)?,
                     input: r.get(5)?,
                     output: r.get(6)?,
                     cache_read: r.get(7)?,
                     cache_write: r.get(8)?,
-                })
-            })?;
-            rows.collect()
+                    cache_write_1h: r.get(9)?,
+                };
+                let cost = cost(&record);
+                let day: String = r.get(0)?;
+                let driver =
+                    DriverKind::from_str_opt(&r.get::<_, String>(1)?).unwrap_or(DriverKind::Claude);
+                let source: String = r.get(2)?;
+                if let Some(row) = rows.last_mut().filter(|row| {
+                    row.day == day
+                        && row.driver == driver
+                        && row.source == source
+                        && row.model == record.model
+                }) {
+                    row.input += record.input;
+                    row.output += record.output;
+                    row.cache_read += record.cache_read;
+                    row.cache_write += record.cache_write;
+                    row.cost = row.cost.zip(cost).map(|(a, b)| a + b);
+                } else {
+                    rows.push(TokenUsageRow {
+                        day,
+                        driver,
+                        source,
+                        account: r.get(3)?,
+                        model: record.model,
+                        input: record.input,
+                        output: record.output,
+                        cache_read: record.cache_read,
+                        cache_write: record.cache_write,
+                        cost,
+                    });
+                }
+            }
+            Ok(rows)
         };
         let rows = read().unwrap_or_else(|e| {
             eprintln!("[tavcode-daemon] could not read token usage: {e}");
@@ -3248,6 +3285,7 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             output INTEGER NOT NULL,
             cache_read INTEGER NOT NULL,
             cache_write INTEGER NOT NULL,
+            cache_write_1h INTEGER NOT NULL,
             PRIMARY KEY (driver, key)
         ) WITHOUT ROWID;
 

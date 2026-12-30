@@ -211,6 +211,7 @@ impl RunningDaemon {
 
 pub async fn start_daemon(options: DaemonServerOptions) -> Result<RunningDaemon, String> {
     let paths = resolve_daemon_paths(options.app_data_dir.as_deref());
+    let price_file = paths.app_data_dir.join("model-prices.json");
     ensure_daemon_dirs(&paths).map_err(|e| format!("Failed to create daemon dirs: {e}"))?;
     let store = Arc::new(
         DaemonStore::open(&paths.db_path)
@@ -266,7 +267,11 @@ pub async fn start_daemon(options: DaemonServerOptions) -> Result<RunningDaemon,
         tracker: tracker.clone(),
         themes,
         usage: usage.clone(),
-        tokens: Arc::new(TokenUsageService::new(store.clone(), instances.clone())),
+        tokens: Arc::new(TokenUsageService::new(
+            store.clone(),
+            instances.clone(),
+            price_file,
+        )),
         tunnel: tunnel.clone(),
         peers: peers.clone(),
         sessions: sessions.clone(),
@@ -481,6 +486,7 @@ fn spawn_background_timers(state: Arc<AppState>) {
         tokio::time::sleep(std::time::Duration::from_secs(20)).await;
         while !st_tokens.stopping.load(Ordering::Relaxed) {
             let tokens = st_tokens.tokens.clone();
+            tokens.update_prices().await;
             let _ = tokio::task::spawn_blocking(move || tokens.scan()).await;
             tokio::time::sleep(std::time::Duration::from_secs(300)).await;
         }
@@ -1718,6 +1724,7 @@ async fn handle_refresh_token_usage(
     Query(query): Query<TokenUsageQuery>,
 ) -> Response {
     let tokens = state.tokens.clone();
+    tokens.update_prices().await;
     let report = tokio::task::spawn_blocking(move || {
         tokens.scan();
         tokens.report(query.days.unwrap_or(30))

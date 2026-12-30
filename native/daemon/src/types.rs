@@ -356,6 +356,8 @@ pub struct TokenUsageRow {
     pub output: i64,
     pub cache_read: i64,
     pub cache_write: i64,
+    /// Estimated US dollars at public API prices, or `None` for a model without one.
+    pub cost: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

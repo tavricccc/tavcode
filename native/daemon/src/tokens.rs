@@ -5,6 +5,7 @@
 
 use crate::db::{DaemonStore, TokenFile};
 use crate::instances::InstanceManager;
+use crate::prices::PriceList;
 use crate::types::{DriverKind, TokenUsageReport};
 use chrono::DateTime;
 use parking_lot::Mutex;
@@ -28,6 +29,8 @@ pub struct TokenRecord {
     pub output: i64,
     pub cache_read: i64,
     pub cache_write: i64,
+    /// The part of `cache_write` kept for an hour, which costs more.
+    pub cache_write_1h: i64,
 }
 
 impl TokenRecord {
@@ -48,12 +51,17 @@ pub struct TokenSource {
 pub struct TokenUsageService {
     store: Arc<DaemonStore>,
     instances: Arc<InstanceManager>,
+    prices: PriceList,
     scanning: Mutex<()>,
 }
 
 impl TokenUsageService {
-    pub fn new(store: Arc<DaemonStore>, instances: Arc<InstanceManager>) -> Self {
-        Self { store, instances, scanning: Mutex::new(()) }
+    pub fn new(
+        store: Arc<DaemonStore>,
+        instances: Arc<InstanceManager>,
+        price_file: PathBuf,
+    ) -> Self {
+        Self { store, instances, prices: PriceList::new(price_file), scanning: Mutex::new(()) }
     }
 
     /// Every account's log folder, plus the CLIs' own folders on this computer.
@@ -84,8 +92,12 @@ impl TokenUsageService {
         }
     }
 
+    pub async fn update_prices(&self) {
+        self.prices.update().await;
+    }
+
     pub fn report(&self, days: u32) -> TokenUsageReport {
-        self.store.token_usage_report(days.clamp(1, 366))
+        self.store.token_usage_report(days.clamp(1, 366), |record| self.prices.cost(record))
     }
 }
 
@@ -240,6 +252,9 @@ fn claude_record(line: &[u8], path: &Path, offset: u64) -> Option<TokenRecord> {
         output: tokens("output_tokens"),
         cache_read: tokens("cache_read_input_tokens"),
         cache_write: tokens("cache_creation_input_tokens"),
+        cache_write_1h: usage
+            .get("cache_creation")
+            .map_or(0, |parts| count(&parts["ephemeral_1h_input_tokens"])),
     })
     .filter(|r| !r.is_empty())
 }
@@ -357,6 +372,7 @@ fn read_codex(path: &Path) -> std::io::Result<Vec<TokenRecord>> {
                     output: used.output,
                     cache_read: cached,
                     cache_write: written,
+                    cache_write_1h: 0,
                 };
                 if !record.is_empty() {
                     previous = total.or(previous);
@@ -446,6 +462,7 @@ fn read_antigravity(path: &Path) -> rusqlite::Result<Vec<TokenRecord>> {
             output: tokens(3).max(tokens(9).saturating_add(tokens(10))),
             cache_read: tokens(5),
             cache_write: tokens(4),
+            cache_write_1h: 0,
             key: key.clone(),
         };
         if !record.is_empty() && seen.insert(key) {
@@ -601,7 +618,7 @@ mod tests {
         fs::remove_file(&log).unwrap();
         scan_source(&store, &src);
 
-        let report = store.token_usage_report(7);
+        let report = store.token_usage_report(7, |_| None);
         assert_eq!(report.rows.len(), 1);
         let row = &report.rows[0];
         assert_eq!((row.input, row.output, row.cache_read, row.cache_write), (6, 55, 200, 14));
@@ -690,7 +707,7 @@ mod tests {
         db.execute("INSERT INTO steps VALUES (15, ?1)", [step]).unwrap();
         assert_eq!(read_antigravity(&path).unwrap(), [TokenRecord {
             key: "resp".into(), at: 1_798_000_000_000, model: "gemini-3.8-flash".into(),
-            input: 900, output: 60, cache_read: 4000, cache_write: 0,
+            input: 900, output: 60, cache_read: 4000, cache_write: 0, cache_write_1h: 0,
         }]);
     }
 }

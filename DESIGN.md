@@ -47,7 +47,7 @@
 - `GET /api/threads/:id/diff`, `GET /api/threads/:id/diff/file?path=...`, `GET /api/threads/:id/files?dir=...`, `GET /api/threads/:id/file?path=...`
 - `GET /api/threads/:id/file/raw?path=...` reads workspace files. `GET /api/threads/:id/messages/:eventId/file?path=...` checks the saved event before serving a file. User references must resolve inside the workspace or an upload directory. Assistant links and tool image paths can reference external outputs. Sensitive paths are blocked.
 - `GET /api/usage`, `POST /api/usage/refresh`
-- `GET /api/usage/tokens?days=...` returns tokens per day, account folder and model. `POST /api/usage/tokens/refresh?days=...` reads new Claude, Codex and Antigravity logs first. Accounts that share a folder are counted once under one label. Counts stay after the logs are deleted. Native daemon only.
+- `GET /api/usage/tokens?days=...` returns tokens per day, account folder and model. `POST /api/usage/tokens/refresh?days=...` reads new Claude, Codex and Antigravity logs first. Accounts that share a folder are counted once under one label. Counts stay after the logs are deleted. `cost` estimates US dollars at public API prices from LiteLLM's list, which the daemon downloads once a day. Native daemon only.
 - `GET /api/processes`, `POST /api/processes/:id/kill`, `POST /api/processes/kill-orphans`
 - `GET /api/peers`, `POST /api/peers/pair-code`, `POST /api/peers/link`, `DELETE /api/peers/:id`
 - `GET/PATCH /api/settings`, `POST /api/tunnel/restart`

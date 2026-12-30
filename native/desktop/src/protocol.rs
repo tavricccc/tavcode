@@ -361,6 +361,8 @@ pub struct TokenUsageRow {
     pub output: i64,
     pub cache_read: i64,
     pub cache_write: i64,
+    #[serde(default)]
+    pub cost: Option<f64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

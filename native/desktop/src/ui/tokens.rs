@@ -1,6 +1,6 @@
 //! Token tab of the usage dialog: what every account on every device has used.
 
-use crate::format::format_tokens;
+use crate::format::{format_tokens, format_usd};
 use crate::protocol::{DriverKind, TokenUsageReport, TokenUsageRow};
 use crate::theme::ThemeTokens;
 use crate::ui::TavcodeApp;
@@ -19,6 +19,9 @@ struct Sums {
     output: i64,
     cache_read: i64,
     cache_write: i64,
+    /// Estimated dollars, without the tokens in `unpriced`.
+    cost: f64,
+    unpriced: i64,
 }
 
 impl Sums {
@@ -27,10 +30,22 @@ impl Sums {
         self.output += row.output;
         self.cache_read += row.cache_read;
         self.cache_write += row.cache_write;
+        match row.cost {
+            Some(cost) => self.cost += cost,
+            None => self.unpriced += row.input + row.output + row.cache_read + row.cache_write,
+        }
     }
 
     fn total(&self) -> i64 {
         self.input + self.output + self.cache_read + self.cache_write
+    }
+
+    fn cost_label(&self) -> String {
+        if self.unpriced > 0 && self.unpriced == self.total() {
+            "—".to_owned()
+        } else {
+            format_usd(self.cost)
+        }
     }
 
     fn parts(&self) -> [(&'static str, i64); 4] {
@@ -156,17 +171,28 @@ pub fn render_token_usage(
                 .items_center()
                 .justify_between()
                 .gap(px(14.0))
-                .child(
-                    div()
-                        .text_size(px(30.0))
-                        .line_height(px(36.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(SharedString::from(if empty {
-                            String::new()
-                        } else {
-                            format_tokens(summary.all.total())
-                        })),
-                )
+                .child(div().flex().items_baseline().gap(px(20.0)).when(!empty, |el| {
+                    let headline = |text: String| {
+                        div()
+                            .text_size(px(30.0))
+                            .line_height(px(36.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(SharedString::from(text))
+                    };
+                    el.child(headline(format_tokens(summary.all.total()))).child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap(px(8.0))
+                            .child(headline(summary.all.cost_label()))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(t.text_muted)
+                                    .child(SharedString::from(cost_note(&summary.all))),
+                            ),
+                    )
+                }))
                 .child(ranges),
         )
         .map(|el| {
@@ -210,6 +236,14 @@ pub fn render_token_usage(
         .into_any_element()
 }
 
+/// Subscriptions do not charge per token, so the amount must not read like a bill.
+fn cost_note(all: &Sums) -> String {
+    if all.unpriced == 0 {
+        return "依 API 牌價估算".to_owned();
+    }
+    format!("依 API 牌價估算，{} 查無價格", format_tokens(all.unpriced))
+}
+
 fn day_label(day: &str) -> String {
     let short = day.get(5..).unwrap_or(day);
     short.split('-').map(|n| n.trim_start_matches('0')).collect::<Vec<_>>().join("/")
@@ -241,7 +275,15 @@ fn render_days(days: &[(String, Sums)], t: &ThemeTokens) -> AnyElement {
                 .flex_col()
                 .rounded(px(6.0))
                 .hover(|s| s.bg(t.hover_overlay()))
-                .tip(format!("{}　{}\n{detail}", day_label(day), format_tokens(total)), t)
+                .tip(
+                    format!(
+                        "{}　{}　{}\n{detail}",
+                        day_label(day),
+                        format_tokens(total),
+                        sums.cost_label()
+                    ),
+                    t,
+                )
                 .child(
                     div()
                         .h(px(HEIGHT + 20.0))
@@ -291,7 +333,7 @@ fn render_days(days: &[(String, Sums)], t: &ThemeTokens) -> AnyElement {
 
 fn render_ranking(title: &'static str, rows: &[Ranked], width: f32, t: &ThemeTokens) -> AnyElement {
     // A narrow dialog keeps the totals; the split stays readable at the top.
-    let split = width >= 760.0;
+    let split = width >= 840.0;
     let max = rows.first().map_or(1, |r| r.sums.total()).max(1);
     let number = |text: String, strong: bool| {
         div()
@@ -324,8 +366,8 @@ fn render_ranking(title: &'static str, rows: &[Ranked], width: f32, t: &ThemeTok
                 )
                 .when(split, |el| {
                     el.children(heads.map(|label| number(label.to_owned(), false)))
-                        .child(number("合計".to_owned(), false))
-                }),
+                }).child(number("合計".to_owned(), false))
+                .child(number("估算".to_owned(), false)),
         )
         .child(
             div()
@@ -401,6 +443,7 @@ fn render_ranking(title: &'static str, rows: &[Ranked], width: f32, t: &ThemeTok
                             )
                         })
                         .child(number(format_tokens(row.sums.total()), true))
+                        .child(number(row.sums.cost_label(), true))
                 })),
         )
         .into_any_element()
@@ -413,7 +456,8 @@ mod tests {
     fn reports() -> HashMap<String, TokenUsageReport> {
         let row = |day: &str, driver: &str, source: &str, account: &str, model: &str, n: i64| {
             serde_json::json!({ "day": day, "driver": driver, "source": source, "account": account,
-                "model": model, "input": n, "output": n, "cacheRead": n * 2, "cacheWrite": 0 })
+                "model": model, "input": n, "output": n, "cacheRead": n * 2, "cacheWrite": 0,
+                "cost": (model != "gpt").then_some(n as f64) })
         };
         let report = |id: &str, rows: Vec<serde_json::Value>| {
             let report = serde_json::json!({ "environmentId": id, "environmentName": id,
@@ -434,7 +478,8 @@ mod tests {
     fn ranges_and_filters_cut_the_same_report() {
         let reports = reports();
         let week = summarize(&reports, "all", "all", 7);
-        assert_eq!(week.all, Sums { input: 16, output: 16, cache_read: 32, cache_write: 0 });
+        assert_eq!(week.all, Sums { input: 16, output: 16, cache_read: 32, cache_write: 0, cost: 16.0, unpriced: 0 });
+        assert_eq!(week.all.cost_label(), "$16.00");
         assert_eq!(week.days.len(), 7);
         assert_eq!((week.days[0].0.as_str(), week.days[0].1.total()), ("2026-12-24", 20));
         // One model adds up over devices; the same folder path on two devices is two accounts.
@@ -444,7 +489,9 @@ mod tests {
 
         assert_eq!(summarize(&reports, "all", "all", 1).all.total(), 44);
         assert_eq!(summarize(&reports, "pc", "codex", 30).all.total(), 400);
-        assert_eq!(summarize(&reports, "pc", "all", 30).models[0].name, "gpt");
+        let month = summarize(&reports, "pc", "all", 30);
+        assert_eq!((month.models[0].name.as_str(), month.models[0].sums.cost_label()), ("gpt", "—".into()));
+        assert_eq!((month.all.cost, month.all.unpriced), (15.0, 400));
         assert!(summarize(&HashMap::new(), "all", "all", 7).days.is_empty());
     }
 }

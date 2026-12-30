@@ -110,6 +110,27 @@ pub fn format_tokens(n: i64) -> String {
     format!("{value:.digits$} {unit}")
 }
 
+/// US dollars with cents, or whole dollars once cents stop mattering.
+pub fn format_usd(usd: f64) -> String {
+    if usd > 0.0 && usd < 0.01 {
+        return "< $0.01".to_owned();
+    }
+    if usd < 99.995 {
+        return format!("${usd:.2}");
+    }
+    let mut text = format!("{usd:.0}");
+    for at in (1..text.len()).rev().filter(|at| (text.len() - at) % 3 == 0).collect::<Vec<_>>() {
+        text.insert(at, ',');
+    }
+    format!("${text}")
+}
+
+#[test]
+fn dollars_group_thousands_and_keep_small_amounts_visible() {
+    let shown = [0.0, 0.004, 1.5, 99.999, 1234.5, 1_234_567.0].map(format_usd);
+    assert_eq!(shown, ["$0.00", "< $0.01", "$1.50", "$100", "$1,234", "$1,234,567"]);
+}
+
 #[test]
 fn token_counts_change_unit_without_rounding_past_it() {
     let shown = [9_999, 12_345, 123_456, 99_994_999, 99_995_000, 2_091_808_432].map(format_tokens);

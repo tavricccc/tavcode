@@ -1683,7 +1683,14 @@ async fn token_usage_reads_new_logs_and_outlives_them() {
     // The CLI repeats one response on several lines.
     std::fs::write(logs.join("a.jsonl"), format!("{line}\n{line}\n")).unwrap();
 
+    let price = json!({ "claude-opus-5-6": { "input_cost_per_token": 1.0, "output_cost_per_token": 2.0 } });
+    std::fs::write(dir.path().join("model-prices.json"), price.to_string()).unwrap();
+
     let daemon = start_daemon(isolated_options(&dir)).await.unwrap();
+    // Shared accounts follow this computer's real home; only the test's own folder is wanted.
+    for inst in daemon.state.store.list_provider_instances() {
+        daemon.state.store.delete_provider_instance(&inst.id);
+    }
     let client = reqwest::Client::new();
     let url = format!("{}/api/usage/tokens", daemon.url);
     let before: Value = client.get(&url).send().await.unwrap().json().await.unwrap();
@@ -1701,6 +1708,7 @@ async fn token_usage_reads_new_logs_and_outlives_them() {
         (&json!(3), &json!(5), &json!(7), &json!(11))
     );
     assert_eq!(rows[0]["day"], first["today"]);
+    assert_eq!(rows[0]["cost"], json!(31.0));
 
     std::fs::remove_file(logs.join("a.jsonl")).unwrap();
     assert_eq!(refresh().await["rows"], first["rows"]);
