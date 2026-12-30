@@ -122,6 +122,7 @@ async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate()
 
     let settled = wait_thread_status(&client, &daemon.url, &thread_id, &["idle"]).await;
     assert_eq!(settled["contextUsed"], 1234);
+    assert_eq!(settled["title"], "Mock greeting");
     assert_eq!(settled["contextMax"], 200000);
 
     let events: Vec<Value> = client

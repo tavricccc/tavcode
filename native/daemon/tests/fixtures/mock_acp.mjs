@@ -221,6 +221,10 @@ rl.on("line", async (line) => {
     }
 
     if (text === "hello") {
+      sessionUpdate("child", { sessionUpdate: "session_info_update", title: "child-only" });
+      sessionUpdate(sessionId, { sessionUpdate: "session_info_update", title: "Untitled" });
+      sessionUpdate(sessionId, { sessionUpdate: "session_info_update", title: " Mock\n  greeting " });
+      sessionUpdate(sessionId, { sessionUpdate: "session_info_update", title: "replacement" });
       for (const name of ["compact", "review", "review"]) {
         sessionUpdate(sessionId, { sessionUpdate: "available_commands_update", availableCommands: [{ name }] });
       }

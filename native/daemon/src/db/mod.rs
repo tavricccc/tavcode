@@ -1494,6 +1494,19 @@ impl DaemonStore {
             .unwrap_or_default()
     }
 
+    // Only replace the default or the original prompt preview, never a custom name.
+    pub fn apply_agent_title(&self, id: &str, title: &str) -> rusqlite::Result<Option<Thread>> {
+        let changed = self.writer.lock().execute(
+            "UPDATE threads SET title = ?2, updated_at = ?3
+             WHERE id = ?1 AND title != ?2 AND (title = '新對話' OR title = (
+                 SELECT substr(trim(json_extract(payload_json, '$.content'), char(9,10,13,32)), 1, 48)
+                 FROM events WHERE thread_id = ?1 AND kind = 'user_message' ORDER BY seq LIMIT 1
+             ))",
+            params![id, title, now_iso()],
+        )?;
+        Ok(if changed > 0 { self.get_thread(id) } else { None })
+    }
+
     pub fn update_thread(&self, id: &str, patch: ThreadPatch) -> Option<Thread> {
         let existing = self.get_thread(id)?;
         let ts = now_iso();
@@ -1512,7 +1525,7 @@ impl DaemonStore {
             let conn = self.writer.lock();
             let _ = conn.execute(
                 "UPDATE threads SET
-                    title = ?1, branch = ?2, base_commit = ?3, worktree_path = ?4,
+                    title = COALESCE(?1, title), branch = ?2, base_commit = ?3, worktree_path = ?4,
                     provider_instance_id = ?5, provider_instance_name = ?6,
                     provider_driver = ?7, provider_badge = ?8,
                     model = ?9, thinking_level = ?10, runtime_mode = ?11,
@@ -1522,7 +1535,7 @@ impl DaemonStore {
                     context_used = ?21, context_max = ?22, updated_at = ?23, last_message_at = ?24
                  WHERE id = ?25",
                 params![
-                    patch.title.unwrap_or(existing.title),
+                    patch.title,
                     patch.branch.unwrap_or(existing.branch),
                     patch.base_commit.unwrap_or(existing.base_commit),
                     patch.worktree_path.unwrap_or(existing.worktree_path),

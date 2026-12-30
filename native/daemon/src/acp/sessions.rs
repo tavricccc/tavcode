@@ -1058,19 +1058,27 @@ impl SessionManager {
         };
 
         // session/load replays the transcript before its response. It is already in
-        // our database. Only carry the current command menu into the new session.
+        // our database. Keep session metadata without replaying messages.
+        let mut initial_title = raw_session.get("title").cloned();
         let mut initial_commands = raw_session.get("availableCommands").filter(|v| v.is_array()).cloned();
         while let Ok(event) = event_rx.try_recv() {
             if let AcpEvent::Update(p) = event {
                 if p.get("sessionId").and_then(Value::as_str).is_some_and(|id| id != session_id) {
                     continue;
                 }
-                if p.pointer("/update/sessionUpdate").and_then(Value::as_str) == Some("available_commands_update") {
+                if p.pointer("/update/sessionUpdate").and_then(Value::as_str) == Some("session_info_update") {
+                    if let Some(title) = p.pointer("/update/title").filter(|v| v.is_string()) {
+                        initial_title = Some(title.clone());
+                    }
+                } else if p.pointer("/update/sessionUpdate").and_then(Value::as_str) == Some("available_commands_update") {
                     if let Some(commands) = p.pointer("/update/availableCommands").filter(|v| v.is_array()) {
                         initial_commands = Some(commands.clone());
                     }
                 }
             }
+        }
+        if let Some(title) = initial_title {
+            self.apply_agent_title(&thread.id, &title);
         }
         let opts = parse_session_options(&raw_session);
         if !opts.models.is_empty() {
@@ -1192,6 +1200,20 @@ impl SessionManager {
         }));
     }
 
+    fn apply_agent_title(&self, thread_id: &str, value: &Value) {
+        let Some(raw) = value.as_str() else { return };
+        let title = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        if matches!(title.to_ascii_lowercase().as_str(), "" | "new thread" | "new chat" | "untitled" | "新對話") {
+            return;
+        }
+        let title: String = title.chars().take(120).collect();
+        match self.store.apply_agent_title(thread_id, &title) {
+            Ok(Some(thread)) => self.emit_thread_upsert(thread),
+            Ok(None) => {}
+            Err(err) => eprintln!("[acp] failed to update thread title: {err}"),
+        }
+    }
+
     async fn handle_acp_event(&self, thread_id: &str, event: AcpEvent) {
         match event {
             AcpEvent::Update(params) => {
@@ -1202,6 +1224,10 @@ impl SessionManager {
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
 
+                if kind_str == "session_info_update" {
+                    self.apply_agent_title(thread_id, &update["title"]);
+                    return;
+                }
                 let kind = match kind_str {
                     "agent_message_chunk" => Some("assistant_delta"),
                     "agent_thought_chunk" => Some("thinking_delta"),
