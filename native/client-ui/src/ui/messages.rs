@@ -3,7 +3,7 @@
 //! turn image galleries, jump-to-latest button, and turns scrubber.
 
 use crate::file_ref::ParsedFileRef;
-use crate::ui::parts::{activity_animation, chevron_icon, disclosure_reveal, driver_mark, icon, loader, reply_dot, reply_dot_size, REPLY_DOT, REPLY_DOT_PULSE};
+use crate::ui::parts::{activity_animation, chevron_icon, disclosure_reveal, driver_mark, full_width_of_content, icon, loader, reply_dot, reply_dot_size, REPLY_DOT, REPLY_DOT_PULSE};
 use crate::markdown::{Block, Span, SpanKind, parse_markdown, parse_user_text, stabilize_markdown};
 use crate::protocol::{
     ApprovalDecisionInput, DriverKind, FormReply, SecretSubmissionInput, Thread, ThreadEvent,
@@ -1808,12 +1808,14 @@ fn render_assistant_code_chunk(
                 .line_height(px(20.25))
                 .text_color(t.code_foreground)
                 .whitespace_nowrap()
-                .child(RichParagraph::plain_selectable(
+                .flex()
+                .flex_col()
+                .child(full_width_of_content(div()).child(RichParagraph::plain_selectable(
                     format!("code-txt-{uid}-c{chunk_idx}"),
                     chunk_text,
                     t,
                     selection.clone(),
-                )),
+                ))),
         )
         .into_any_element()
 }
@@ -5444,12 +5446,14 @@ fn render_md_block(
                         .line_height(px(20.25)) // 12.5 * 1.62
                         .text_color(t.code_foreground)
                         .whitespace_nowrap()
-                        .child(RichParagraph::plain_selectable(
+                        .flex()
+                        .flex_col()
+                        .child(full_width_of_content(div()).child(RichParagraph::plain_selectable(
                             format!("code-txt-{uid}"),
                             selectable(text.clone()),
                             t,
                             selection.clone(),
-                        )),
+                        ))),
                 )
                 .into_any_element()
         }

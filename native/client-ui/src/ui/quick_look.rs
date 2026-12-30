@@ -16,7 +16,7 @@ use crate::theme::{ThemeTokens, font_mono};
 use crate::ui::phone::sheet::SheetHandle;
 use crate::ui::drawer::{DrawerTabKind, PreviewTarget};
 use crate::ui::messages::{render_markdown_document, rgba_alpha};
-use crate::ui::parts::{TooltipExt, alpha, caption_space, icon, icon_button};
+use crate::ui::parts::{TooltipExt, alpha, caption_space, full_width_of_content, icon, icon_button};
 use crate::media;
 use crate::platform::{Feature, MediaPlayer, supports};
 use crate::video::Video;
@@ -446,13 +446,8 @@ pub fn render_quick_look_lightbox(
                 } else {
                     CursorStyle::PointingHand
                 })
-                .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
-                    let dy = f32::from(ev.delta.pixel_delta(px(24.0)).y);
-                    if dy > 0.0 {
-                        this.ql_zoom_by(1.15);
-                    } else if dy < 0.0 {
-                        this.ql_zoom_by(1.0 / 1.15);
-                    }
+                .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                    this.ql_scroll_image(ev, pan_x, pan_y);
                     cx.stop_propagation();
                     cx.notify();
                 }))
@@ -1105,7 +1100,10 @@ pub(crate) fn render_quick_look_in_drawer(
                 .flex_col()
                 .gap(px(18.0))
                 .children(sections.iter().map(|section| {
+                    // Text wraps to the page; only a table may be wider.
+                    let table = matches!(section.content, SectionContent::Rows(_));
                     div()
+                        .when(table, full_width_of_content)
                         .flex()
                         .flex_col()
                         .gap(px(6.0))
@@ -1345,13 +1343,8 @@ pub(crate) fn render_quick_look_in_drawer(
                         } else {
                             CursorStyle::PointingHand
                         })
-                        .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
-                            let dy = f32::from(ev.delta.pixel_delta(px(24.0)).y);
-                            if dy > 0.0 {
-                                this.ql_zoom_by(1.15);
-                            } else if dy < 0.0 {
-                                this.ql_zoom_by(1.0 / 1.15);
-                            }
+                        .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                            this.ql_scroll_image(ev, pan_x, pan_y);
                             cx.stop_propagation();
                             cx.notify();
                         }))
@@ -1438,6 +1431,8 @@ pub(crate) fn render_quick_look_in_drawer(
                         .min_h_0()
                         .overflow_scroll()
                         .p(px(14.0))
+                        .flex()
+                        .flex_col()
                         .child(render_table(&rows, &t))
                         .into_any_element()
                 } else {
@@ -1498,7 +1493,7 @@ fn column_widths(rows: &[Vec<String>]) -> Vec<usize> {
 fn render_table(rows: &[Vec<String>], t: &ThemeTokens) -> AnyElement {
     let widths: Vec<f32> =
         column_widths(rows).into_iter().map(|w| (w as f32 * 7.2 + 22.0).clamp(56.0, 300.0)).collect();
-    div()
+    full_width_of_content(div())
         .flex()
         .flex_col()
         .items_start()
@@ -1752,7 +1747,7 @@ fn render_source_preview(
 
             div()
                 .id(("ql-src-line", lineno))
-                .w_full()
+                .map(|s| if no_wrap { full_width_of_content(s) } else { s.w_full() })
                 .px(px(4.0))
                 .rounded(px(4.0))
                 .flex()
@@ -1799,9 +1794,7 @@ fn render_source_preview(
                 )
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
-                        .when(no_wrap, |s| s.whitespace_nowrap())
+                        .map(|s| if no_wrap { s.flex_none().whitespace_nowrap() } else { s.flex_1().min_w_0() })
                         .text_color(t.text)
                         .child(SharedString::from(if line_str.is_empty() {
                             " ".to_string()

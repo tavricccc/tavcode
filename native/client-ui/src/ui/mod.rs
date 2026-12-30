@@ -4600,6 +4600,19 @@ impl TavcodeApp {
         }
     }
 
+    /// A finger moves the picture from where it is shown; a wheel or trackpad zooms it.
+    pub fn ql_scroll_image(&mut self, event: &gpui::ScrollEvent, pan_x: f32, pan_y: f32) {
+        let delta = event.delta.pixel_delta(px(24.0));
+        if event.source == gpui::ScrollSource::Touch {
+            self.drawer_state.ql_pan_x = pan_x + f32::from(delta.x);
+            self.drawer_state.ql_pan_y = pan_y + f32::from(delta.y);
+        } else if delta.y > px(0.0) {
+            self.ql_zoom_by(1.15);
+        } else if delta.y < px(0.0) {
+            self.ql_zoom_by(1.0 / 1.15);
+        }
+    }
+
     pub fn ql_reset_zoom(&mut self) {
         self.drawer_state.ql_panning = false;
         self.drawer_state.ql_pan_anchor = None;

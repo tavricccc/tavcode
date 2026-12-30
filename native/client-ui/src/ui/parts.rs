@@ -577,3 +577,32 @@ pub fn quota_track(percent: f64, height: f32, t: &ThemeTokens) -> Div {
             .bg(mix(t.accent, t.muted, 0.8)),
     )
 }
+
+/// Makes a child of a scrolling column as wide as its content. Scrolling only counts how far the
+/// direct children reach, and a column would otherwise squeeze them to its own width.
+pub fn full_width_of_content<E: gpui::Styled>(child: E) -> E {
+    child.flex_none().self_start().min_w_full()
+}
+
+#[gpui::test]
+fn wide_content_scrolls_sideways(cx: &mut gpui::TestAppContext) {
+    struct Wide(gpui::ScrollHandle);
+    impl gpui::Render for Wide {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let cells = div().flex().children((0..10).map(|_| div().w(px(100.0)).h(px(20.0)).flex_none()));
+            div()
+                .id("wide")
+                .track_scroll(&self.0)
+                .w(px(300.0))
+                .h(px(100.0))
+                .overflow_scroll()
+                .flex()
+                .flex_col()
+                .child(full_width_of_content(div()).child(cells))
+        }
+    }
+    let scroll = gpui::ScrollHandle::new();
+    let (_, cx) = cx.add_window_view(|_, _| Wide(scroll.clone()));
+    cx.run_until_parked();
+    assert_eq!(scroll.max_offset().x, px(700.0));
+}

@@ -14,7 +14,7 @@ use crate::timeline::{
     background_tasks, clean_single_line, format_elapsed_ms, format_relative_time_compact,
 };
 use crate::ui::messages::{render_compact_timeline, rgba_alpha};
-use crate::ui::parts::{TooltipExt, caption_space, icon, icon_button, title_bar};
+use crate::ui::parts::{TooltipExt, caption_space, full_width_of_content, icon, icon_button, title_bar};
 use crate::ui::phone::sheet::SheetHandle;
 use crate::ui::quick_look::render_quick_look_in_drawer;
 use crate::ui::{QuickLookState, SurfaceTab, TavcodeApp};
@@ -1305,7 +1305,7 @@ fn render_diff_surface(
                                             let txt = diff_text
                                                 .filter(|s| !s.is_empty())
                                                 .unwrap_or_else(|| "(無文字差異)".to_string());
-                                            div()
+                                            full_width_of_content(div())
                                                 .flex()
                                                 .flex_col()
                                                 .children(txt.lines().take(500).map(|line| {
