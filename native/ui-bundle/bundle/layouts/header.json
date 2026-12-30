@@ -1,0 +1,32 @@
+{
+  "$schema": "../../schema/header.layout.schema.json",
+  "regular": {
+    "leading": [
+      "SidebarButton",
+      "ProjectMark",
+      "ProjectName",
+      "ThreadTitle"
+    ],
+    "trailing": [
+      "ConnectionStatus",
+      "FindButton",
+      "SettleButton",
+      "DetailsButton",
+      "PaneCounter",
+      "SplitButton",
+      "ClosePaneButton",
+      "DrawerButton"
+    ]
+  },
+  "compact": {
+    "leading": [
+      "BackButton",
+      "ThreadTitle"
+    ],
+    "trailing": [
+      "ConnectionStatus",
+      "DetailsButton",
+      "DrawerButton"
+    ]
+  }
+}

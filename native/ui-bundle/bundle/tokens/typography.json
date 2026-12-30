@@ -1,0 +1,62 @@
+{
+  "$schema": "../../schema/typography.schema.json",
+  "sans": {
+    "family": "SweiInter",
+    "fallbacks": [
+      "Noto Sans TC",
+      "Microsoft JhengHei",
+      "Segoe UI"
+    ]
+  },
+  "mono": {
+    "family": "JetBrains Mono",
+    "fallbacks": [
+      "Cascadia Code",
+      "Consolas",
+      "Noto Sans TC",
+      "Microsoft JhengHei"
+    ]
+  },
+  "styles": {
+    "caption": {
+      "size": 11.5,
+      "lineHeight": 1.618,
+      "weight": 400
+    },
+    "label": {
+      "size": 12,
+      "lineHeight": 1.618,
+      "weight": 400
+    },
+    "detail": {
+      "size": 12.5,
+      "lineHeight": 1.618,
+      "weight": 400
+    },
+    "body": {
+      "size": 13,
+      "lineHeight": 1.618,
+      "weight": 400
+    },
+    "bodyLarge": {
+      "size": 14,
+      "lineHeight": 1.618,
+      "weight": 400
+    },
+    "title": {
+      "size": 16,
+      "lineHeight": 1.618,
+      "weight": 600
+    },
+    "headline": {
+      "size": 20,
+      "lineHeight": 1.4,
+      "weight": 600
+    },
+    "display": {
+      "size": 30,
+      "lineHeight": 1.2,
+      "weight": 600
+    }
+  }
+}

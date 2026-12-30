@@ -1,0 +1,56 @@
+{
+  "$schema": "../../schema/sidebar.layout.schema.json",
+  "regular": {
+    "header": [
+      "CollapseButton",
+      "Brand"
+    ],
+    "toolbar": [
+      "SearchField",
+      "FilterButton",
+      "NewThreadButton"
+    ],
+    "footer": [
+      "SettingsButton",
+      "ProcessesButton",
+      "UsageButton",
+      "AppearanceButton"
+    ],
+    "rowTop": [
+      "ProjectMark",
+      "ProjectName",
+      "StatusChip",
+      "RelativeTime"
+    ],
+    "rowBottom": [
+      "DeviceIcon",
+      "Place",
+      "SubagentCount",
+      "DiffStats",
+      "ProviderMark"
+    ]
+  },
+  "compact": {
+    "header": [
+      "Brand"
+    ],
+    "toolbar": [
+      "SearchField",
+      "FilterButton"
+    ],
+    "footer": [],
+    "rowTop": [
+      "ProjectMark",
+      "ProjectName",
+      "StatusChip",
+      "RelativeTime"
+    ],
+    "rowBottom": [
+      "DeviceIcon",
+      "Place",
+      "SubagentCount",
+      "DiffStats",
+      "ProviderMark"
+    ]
+  }
+}

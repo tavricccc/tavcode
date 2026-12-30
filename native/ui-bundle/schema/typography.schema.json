@@ -1,0 +1,94 @@
+{
+  "$defs": {
+    "FontFamily": {
+      "additionalProperties": false,
+      "properties": {
+        "fallbacks": {
+          "description": "Tried in order for characters the family does not have.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 12,
+          "type": "array"
+        },
+        "family": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "TextStyle": {
+      "additionalProperties": false,
+      "properties": {
+        "lineHeight": {
+          "description": "Multiple of the size.",
+          "format": "float",
+          "maximum": 3.0,
+          "minimum": 1.0,
+          "type": "number"
+        },
+        "size": {
+          "format": "float",
+          "maximum": 64.0,
+          "minimum": 8.0,
+          "type": "number"
+        },
+        "weight": {
+          "format": "uint16",
+          "maximum": 900,
+          "minimum": 100,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "TextStyles": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/TextStyle"
+        },
+        "bodyLarge": {
+          "$ref": "#/$defs/TextStyle"
+        },
+        "caption": {
+          "$ref": "#/$defs/TextStyle"
+        },
+        "detail": {
+          "$ref": "#/$defs/TextStyle"
+        },
+        "display": {
+          "$ref": "#/$defs/TextStyle"
+        },
+        "headline": {
+          "$ref": "#/$defs/TextStyle"
+        },
+        "label": {
+          "$ref": "#/$defs/TextStyle"
+        },
+        "title": {
+          "$ref": "#/$defs/TextStyle"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "mono": {
+      "$ref": "#/$defs/FontFamily"
+    },
+    "sans": {
+      "$ref": "#/$defs/FontFamily"
+    },
+    "styles": {
+      "$ref": "#/$defs/TextStyles"
+    }
+  },
+  "title": "Typography",
+  "type": "object"
+}

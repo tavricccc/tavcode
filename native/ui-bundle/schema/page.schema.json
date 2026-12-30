@@ -1,0 +1,1251 @@
+{
+  "$defs": {
+    "Align": {
+      "enum": [
+        "Start",
+        "Center",
+        "End",
+        "Stretch"
+      ],
+      "type": "string",
+      "x-capability": "align",
+      "x-noun": "對齊方式"
+    },
+    "BoolBinding": {
+      "enum": [
+        "settings.closeToTray",
+        "settings.notificationsEnabled",
+        "settings.onlyNotifyWhenNeedsYou",
+        "settings.compactCompletedTurns"
+      ],
+      "type": "string",
+      "x-capability": "bind",
+      "x-noun": "資料欄位"
+    },
+    "ButtonVariant": {
+      "enum": [
+        "Filled",
+        "Tonal",
+        "Secondary",
+        "Text"
+      ],
+      "type": "string",
+      "x-capability": "button",
+      "x-noun": "按鈕樣式"
+    },
+    "ChoiceBinding": {
+      "enum": [
+        "settings.appearance"
+      ],
+      "type": "string",
+      "x-capability": "bind",
+      "x-noun": "資料欄位"
+    },
+    "ColorToken": {
+      "description": "The name of a theme color, for places that pick one.",
+      "enum": [
+        "canvas",
+        "chrome",
+        "toolbar",
+        "sidebar",
+        "sidebarForeground",
+        "sidebarMutedForeground",
+        "sidebarControlSurface",
+        "sidebarRowHover",
+        "sidebarRowActive",
+        "sidebarBorder",
+        "surface",
+        "surfaceRaised",
+        "surfaceOverlay",
+        "text",
+        "textMuted",
+        "placeholder",
+        "secondary",
+        "secondaryForeground",
+        "muted",
+        "border",
+        "input",
+        "focus",
+        "accent",
+        "accentForeground",
+        "accentSurface",
+        "accentSurfaceForeground",
+        "messageSurface",
+        "messageForeground",
+        "codeBackground",
+        "codeForeground",
+        "error",
+        "warning",
+        "success"
+      ],
+      "type": "string",
+      "x-noun": "顏色"
+    },
+    "ComponentSlot": {
+      "oneOf": [
+        {
+          "enum": [
+            "ImportThemeButton",
+            "ConversationTimeline",
+            "Composer",
+            "ThreadList",
+            "ContextCard",
+            "UsageLimits",
+            "TokenUsage"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "ThemePicker",
+          "description": "Theme cards, including imported themes.",
+          "type": "string"
+        },
+        {
+          "const": "SchemePicker",
+          "description": "Color dots of the built-in theme.",
+          "type": "string"
+        }
+      ],
+      "x-capability": "slot",
+      "x-noun": "元件"
+    },
+    "ImageFit": {
+      "enum": [
+        "Contain",
+        "Cover"
+      ],
+      "type": "string",
+      "x-capability": "fit",
+      "x-noun": "圖片縮放方式"
+    },
+    "Justify": {
+      "enum": [
+        "Start",
+        "Center",
+        "End",
+        "SpaceBetween"
+      ],
+      "type": "string",
+      "x-capability": "justify",
+      "x-noun": "分布方式"
+    },
+    "Node": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "align": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Align"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "background": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ColorToken"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "children": {
+              "items": {
+                "$ref": "#/$defs/Node"
+              },
+              "type": "array"
+            },
+            "gap": {
+              "$ref": "#/$defs/SpacingToken"
+            },
+            "grow": {
+              "default": false,
+              "description": "Takes the space its siblings leave over.",
+              "type": "boolean"
+            },
+            "id": {
+              "default": null,
+              "description": "Keeps the element's state across updates.",
+              "format": "identifier",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "justify": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Justify"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "padding": {
+              "$ref": "#/$defs/SpacingToken"
+            },
+            "radius": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RadiusToken"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "Row",
+              "type": "string"
+            },
+            "wrap": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "children"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "align": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Align"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "background": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ColorToken"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "children": {
+              "items": {
+                "$ref": "#/$defs/Node"
+              },
+              "type": "array"
+            },
+            "gap": {
+              "$ref": "#/$defs/SpacingToken"
+            },
+            "grow": {
+              "default": false,
+              "description": "Takes the space its siblings leave over.",
+              "type": "boolean"
+            },
+            "id": {
+              "default": null,
+              "description": "Keeps the element's state across updates.",
+              "format": "identifier",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "justify": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Justify"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "padding": {
+              "$ref": "#/$defs/SpacingToken"
+            },
+            "radius": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RadiusToken"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "Column",
+              "type": "string"
+            },
+            "wrap": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "children"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Children on top of each other.",
+          "properties": {
+            "align": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Align"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "background": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ColorToken"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "children": {
+              "items": {
+                "$ref": "#/$defs/Node"
+              },
+              "type": "array"
+            },
+            "gap": {
+              "$ref": "#/$defs/SpacingToken"
+            },
+            "grow": {
+              "default": false,
+              "description": "Takes the space its siblings leave over.",
+              "type": "boolean"
+            },
+            "id": {
+              "default": null,
+              "description": "Keeps the element's state across updates.",
+              "format": "identifier",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "justify": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Justify"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "padding": {
+              "$ref": "#/$defs/SpacingToken"
+            },
+            "radius": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RadiusToken"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "Stack",
+              "type": "string"
+            },
+            "wrap": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "children"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "children": {
+              "items": {
+                "$ref": "#/$defs/Node"
+              },
+              "type": "array"
+            },
+            "gap": {
+              "$ref": "#/$defs/SpacingToken"
+            },
+            "id": {
+              "description": "Keeps the scroll position across updates.",
+              "format": "identifier",
+              "type": "string"
+            },
+            "padding": {
+              "$ref": "#/$defs/SpacingToken"
+            },
+            "type": {
+              "const": "Scroll",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "children"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Fixed space, or all the space left over when `size` is missing.",
+          "properties": {
+            "size": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SpacingToken"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "Spacer",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "Divider",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "color": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ColorToken"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "maxLines": {
+              "default": null,
+              "description": "Longer text ends with an ellipsis.",
+              "format": "uint8",
+              "maximum": 100,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "style": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TextStyleToken"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "const": "Text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "color": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ColorToken"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "name": {
+              "format": "icon",
+              "type": "string"
+            },
+            "size": {
+              "default": null,
+              "format": "float",
+              "maximum": 96.0,
+              "minimum": 8.0,
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "Icon",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "fit": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ImageFit"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "height": {
+              "format": "float",
+              "maximum": 2000.0,
+              "minimum": 1.0,
+              "type": "number"
+            },
+            "name": {
+              "description": "A file in `images/`, without the folder.",
+              "format": "image",
+              "type": "string"
+            },
+            "type": {
+              "const": "Image",
+              "type": "string"
+            },
+            "width": {
+              "format": "float",
+              "maximum": 2000.0,
+              "minimum": 1.0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "name",
+            "width",
+            "height"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "$ref": "#/$defs/UiAction"
+            },
+            "icon": {
+              "default": null,
+              "format": "icon",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "label": {
+              "type": "string"
+            },
+            "type": {
+              "const": "Button",
+              "type": "string"
+            },
+            "variant": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ButtonVariant"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "label",
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "bind": {
+              "$ref": "#/$defs/BoolBinding"
+            },
+            "detail": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "label": {
+              "type": "string"
+            },
+            "type": {
+              "const": "Toggle",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "label",
+            "bind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "bind": {
+              "$ref": "#/$defs/NumberBinding"
+            },
+            "label": {
+              "type": "string"
+            },
+            "max": {
+              "format": "float",
+              "maximum": 10000.0,
+              "minimum": -10000.0,
+              "type": "number"
+            },
+            "min": {
+              "format": "float",
+              "maximum": 10000.0,
+              "minimum": -10000.0,
+              "type": "number"
+            },
+            "step": {
+              "default": null,
+              "format": "float",
+              "maximum": 1000.0,
+              "minimum": 0.001,
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "Slider",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "label",
+            "bind",
+            "min",
+            "max"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "bind": {
+              "$ref": "#/$defs/ChoiceBinding"
+            },
+            "label": {
+              "type": "string"
+            },
+            "options": {
+              "items": {
+                "$ref": "#/$defs/SelectOption"
+              },
+              "maxItems": 50,
+              "minItems": 2,
+              "type": "array"
+            },
+            "segmented": {
+              "default": false,
+              "description": "Shows the options side by side instead of in a menu.",
+              "type": "boolean"
+            },
+            "type": {
+              "const": "Select",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "label",
+            "bind",
+            "options"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "bind": {
+              "$ref": "#/$defs/TextBinding"
+            },
+            "id": {
+              "description": "Keeps the text and the cursor across updates.",
+              "format": "identifier",
+              "type": "string"
+            },
+            "label": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "placeholder": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "TextField",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "bind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A titled group of settings rows.",
+          "properties": {
+            "actions": {
+              "description": "Shown at the end of the title line.",
+              "items": {
+                "$ref": "#/$defs/Node"
+              },
+              "type": "array"
+            },
+            "children": {
+              "items": {
+                "$ref": "#/$defs/Node"
+              },
+              "type": "array"
+            },
+            "title": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "Section",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "children"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "align": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Align"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "background": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ColorToken"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "children": {
+              "items": {
+                "$ref": "#/$defs/Node"
+              },
+              "type": "array"
+            },
+            "gap": {
+              "$ref": "#/$defs/SpacingToken"
+            },
+            "grow": {
+              "default": false,
+              "description": "Takes the space its siblings leave over.",
+              "type": "boolean"
+            },
+            "id": {
+              "default": null,
+              "description": "Keeps the element's state across updates.",
+              "format": "identifier",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "justify": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Justify"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "padding": {
+              "$ref": "#/$defs/SpacingToken"
+            },
+            "radius": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RadiusToken"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "Card",
+              "type": "string"
+            },
+            "wrap": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "children"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Children separated by lines.",
+          "properties": {
+            "align": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Align"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "background": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ColorToken"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "children": {
+              "items": {
+                "$ref": "#/$defs/Node"
+              },
+              "type": "array"
+            },
+            "gap": {
+              "$ref": "#/$defs/SpacingToken"
+            },
+            "grow": {
+              "default": false,
+              "description": "Takes the space its siblings leave over.",
+              "type": "boolean"
+            },
+            "id": {
+              "default": null,
+              "description": "Keeps the element's state across updates.",
+              "format": "identifier",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "justify": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Justify"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "padding": {
+              "$ref": "#/$defs/SpacingToken"
+            },
+            "radius": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RadiusToken"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "List",
+              "type": "string"
+            },
+            "wrap": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "children"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Hidden until `OpenSheet` names it.",
+          "properties": {
+            "children": {
+              "items": {
+                "$ref": "#/$defs/Node"
+              },
+              "type": "array"
+            },
+            "id": {
+              "format": "identifier",
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "type": {
+              "const": "Sheet",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "title",
+            "children"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "leading": {
+              "items": {
+                "$ref": "#/$defs/Node"
+              },
+              "type": "array"
+            },
+            "trailing": {
+              "items": {
+                "$ref": "#/$defs/Node"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "Toolbar",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A component written in Rust.",
+          "properties": {
+            "name": {
+              "$ref": "#/$defs/ComponentSlot"
+            },
+            "type": {
+              "const": "Slot",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "name"
+          ],
+          "type": "object"
+        }
+      ],
+      "x-capability": "node",
+      "x-noun": "元件"
+    },
+    "NumberBinding": {
+      "enum": [
+        "layout.sidebarWidth",
+        "layout.drawerWidth"
+      ],
+      "type": "string",
+      "x-capability": "bind",
+      "x-noun": "資料欄位"
+    },
+    "RadiusToken": {
+      "enum": [
+        "none",
+        "xs",
+        "sm",
+        "md",
+        "lg",
+        "xl",
+        "xxl",
+        "full"
+      ],
+      "type": "string",
+      "x-noun": "圓角"
+    },
+    "SelectOption": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "label"
+      ],
+      "type": "object"
+    },
+    "SettingsSection": {
+      "enum": [
+        "General",
+        "Appearance",
+        "Voice",
+        "Providers",
+        "Devices",
+        "Processes"
+      ],
+      "type": "string",
+      "x-capability": "settings",
+      "x-noun": "設定分頁"
+    },
+    "SpacingToken": {
+      "enum": [
+        "none",
+        "xxs",
+        "xs",
+        "sm",
+        "md",
+        "lg",
+        "xl",
+        "xxl"
+      ],
+      "type": "string",
+      "x-noun": "間距"
+    },
+    "TextBinding": {
+      "enum": [
+        "threads.search",
+        "models.search",
+        "settings.search"
+      ],
+      "type": "string",
+      "x-capability": "bind",
+      "x-noun": "資料欄位"
+    },
+    "TextStyleToken": {
+      "enum": [
+        "caption",
+        "label",
+        "detail",
+        "body",
+        "bodyLarge",
+        "title",
+        "headline",
+        "display"
+      ],
+      "type": "string",
+      "x-noun": "文字樣式"
+    },
+    "UiAction": {
+      "description": "Everything a bundle can make the app do. Commands, file access, credentials, approvals, device\nremoval and security settings are deliberately not here: those stay on fixed Rust screens.",
+      "oneOf": [
+        {
+          "enum": [
+            "NewThread",
+            "GoBack",
+            "ToggleSidebar",
+            "ToggleDrawer",
+            "ToggleFind",
+            "ToggleAppearance",
+            "SplitPane",
+            "OpenUsage",
+            "OpenSettings",
+            "ReloadThemes",
+            "CloseSheet"
+          ],
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "OpenSettingsSection": {
+              "additionalProperties": false,
+              "properties": {
+                "section": {
+                  "$ref": "#/$defs/SettingsSection"
+                }
+              },
+              "required": [
+                "section"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "OpenSettingsSection"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Opens a page from `pages/`.",
+          "properties": {
+            "OpenPage": {
+              "additionalProperties": false,
+              "properties": {
+                "page": {
+                  "format": "page",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "page"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "OpenPage"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Opens a `Sheet` of the same page.",
+          "properties": {
+            "OpenSheet": {
+              "additionalProperties": false,
+              "properties": {
+                "sheet": {
+                  "format": "sheet",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "sheet"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "OpenSheet"
+          ],
+          "type": "object"
+        }
+      ],
+      "x-capability": "action",
+      "x-noun": "操作"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A page. Its ID is the file name, so `pages/settings.appearance.json` is `settings.appearance`.",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "root": {
+      "$ref": "#/$defs/Node"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "title",
+    "root"
+  ],
+  "title": "Page",
+  "type": "object"
+}

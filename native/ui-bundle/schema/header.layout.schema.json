@@ -1,0 +1,68 @@
+{
+  "$defs": {
+    "HeaderItem": {
+      "enum": [
+        "SidebarButton",
+        "BackButton",
+        "ProjectMark",
+        "ProjectName",
+        "ThreadTitle",
+        "ConnectionStatus",
+        "FindButton",
+        "SettleButton",
+        "DetailsButton",
+        "PaneCounter",
+        "SplitButton",
+        "ClosePaneButton",
+        "DrawerButton"
+      ],
+      "type": "string",
+      "x-capability": "header",
+      "x-noun": "元件"
+    },
+    "HeaderLayout": {
+      "additionalProperties": false,
+      "properties": {
+        "leading": {
+          "items": {
+            "$ref": "#/$defs/HeaderItem"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "trailing": {
+          "items": {
+            "$ref": "#/$defs/HeaderItem"
+          },
+          "maxItems": 16,
+          "type": "array"
+        }
+      },
+      "required": [
+        "leading",
+        "trailing"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A version for phones and one for everything wider. In component files `compact` lists only what\ndiffers from `regular`.",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "compact": {
+      "$ref": "#/$defs/HeaderLayout"
+    },
+    "regular": {
+      "$ref": "#/$defs/HeaderLayout"
+    }
+  },
+  "required": [
+    "regular",
+    "compact"
+  ],
+  "title": "Responsive",
+  "type": "object"
+}

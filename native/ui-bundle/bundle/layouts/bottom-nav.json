@@ -1,0 +1,25 @@
+{
+  "$schema": "../../schema/bottom-nav.layout.schema.json",
+  "items": [
+    {
+      "tab": "Threads",
+      "icon": "message-square",
+      "label": "對話"
+    },
+    {
+      "tab": "Usage",
+      "icon": "chart-column",
+      "label": "用量"
+    },
+    {
+      "tab": "Settings",
+      "icon": "settings",
+      "label": "設定"
+    }
+  ],
+  "button": {
+    "icon": "square-pen",
+    "label": "新對話",
+    "action": "NewThread"
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "$schema": "../../schema/menu.style.schema.json",
+  "regular": {
+    "background": "surfaceOverlay",
+    "shadow": "popup",
+    "padding": 6,
+    "gap": 2,
+    "radius": 20,
+    "fontSize": 14,
+    "rowPaddingX": 10,
+    "rowPaddingY": 6,
+    "rowGap": 9,
+    "rowRadius": 12,
+    "rowLineHeight": 21,
+    "iconSize": 16,
+    "filterWidth": 200,
+    "threadMenuWidth": 180
+  },
+  "compact": {
+    "rowPaddingY": 11,
+    "fontSize": 15
+  }
+}

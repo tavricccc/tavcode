@@ -1,0 +1,41 @@
+{
+  "$schema": "../../schema/composer.layout.schema.json",
+  "regular": {
+    "status": [
+      "VoiceStatus"
+    ],
+    "content": [
+      "DraftEditor"
+    ],
+    "leading": [
+      "AttachmentButton",
+      "SendModeToggle"
+    ],
+    "trailing": [
+      "ModelPicker",
+      "CancelRecordingButton",
+      "StopButton",
+      "VoiceButton",
+      "SendButton"
+    ]
+  },
+  "compact": {
+    "status": [
+      "VoiceStatus"
+    ],
+    "content": [
+      "DraftEditor"
+    ],
+    "leading": [
+      "AttachmentButton",
+      "ModelPicker",
+      "SendModeToggle"
+    ],
+    "trailing": [
+      "CancelRecordingButton",
+      "StopButton",
+      "VoiceButton",
+      "SendButton"
+    ]
+  }
+}

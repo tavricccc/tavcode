@@ -1,0 +1,273 @@
+{
+  "$defs": {
+    "ColorToken": {
+      "description": "The name of a theme color, for places that pick one.",
+      "enum": [
+        "canvas",
+        "chrome",
+        "toolbar",
+        "sidebar",
+        "sidebarForeground",
+        "sidebarMutedForeground",
+        "sidebarControlSurface",
+        "sidebarRowHover",
+        "sidebarRowActive",
+        "sidebarBorder",
+        "surface",
+        "surfaceRaised",
+        "surfaceOverlay",
+        "text",
+        "textMuted",
+        "placeholder",
+        "secondary",
+        "secondaryForeground",
+        "muted",
+        "border",
+        "input",
+        "focus",
+        "accent",
+        "accentForeground",
+        "accentSurface",
+        "accentSurfaceForeground",
+        "messageSurface",
+        "messageForeground",
+        "codeBackground",
+        "codeForeground",
+        "error",
+        "warning",
+        "success"
+      ],
+      "type": "string",
+      "x-noun": "顏色"
+    },
+    "SidebarStyle": {
+      "additionalProperties": false,
+      "properties": {
+        "background": {
+          "$ref": "#/$defs/ColorToken"
+        },
+        "brandFontSize": {
+          "format": "float",
+          "maximum": 40.0,
+          "minimum": 10.0,
+          "type": "number"
+        },
+        "filterButtonSize": {
+          "format": "float",
+          "maximum": 64.0,
+          "minimum": 20.0,
+          "type": "number"
+        },
+        "footerButtonSize": {
+          "format": "float",
+          "maximum": 64.0,
+          "minimum": 20.0,
+          "type": "number"
+        },
+        "footerGap": {
+          "format": "float",
+          "maximum": 48.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "footerHeight": {
+          "format": "float",
+          "maximum": 96.0,
+          "minimum": 28.0,
+          "type": "number"
+        },
+        "footerPaddingX": {
+          "format": "float",
+          "maximum": 48.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "headerGap": {
+          "format": "float",
+          "maximum": 48.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "headerPaddingLeft": {
+          "format": "float",
+          "maximum": 48.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "headerPaddingRight": {
+          "format": "float",
+          "maximum": 48.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "listFadeHeight": {
+          "description": "Fade at the bottom of the list.",
+          "format": "float",
+          "maximum": 80.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "maxShare": {
+          "description": "Share of the window the sidebar may take.",
+          "format": "float",
+          "maximum": 1.0,
+          "minimum": 0.1,
+          "type": "number"
+        },
+        "maxWidth": {
+          "format": "float",
+          "maximum": 1200.0,
+          "minimum": 160.0,
+          "type": "number"
+        },
+        "minWidth": {
+          "format": "float",
+          "maximum": 800.0,
+          "minimum": 160.0,
+          "type": "number"
+        },
+        "newThreadButtonRadius": {
+          "format": "float",
+          "maximum": 40.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "newThreadButtonSize": {
+          "format": "float",
+          "maximum": 72.0,
+          "minimum": 24.0,
+          "type": "number"
+        },
+        "rowDetailFontSize": {
+          "format": "float",
+          "maximum": 24.0,
+          "minimum": 8.0,
+          "type": "number"
+        },
+        "rowDetailGap": {
+          "format": "float",
+          "maximum": 32.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "rowDetailLineHeight": {
+          "format": "float",
+          "maximum": 40.0,
+          "minimum": 10.0,
+          "type": "number"
+        },
+        "rowGap": {
+          "format": "float",
+          "maximum": 32.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "rowHeight": {
+          "description": "Height of one conversation including the gap below it.",
+          "format": "float",
+          "maximum": 200.0,
+          "minimum": 40.0,
+          "type": "number"
+        },
+        "rowMarginX": {
+          "format": "float",
+          "maximum": 48.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "rowPaddingX": {
+          "format": "float",
+          "maximum": 48.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "rowPaddingY": {
+          "format": "float",
+          "maximum": 48.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "rowRadius": {
+          "format": "float",
+          "maximum": 64.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "rowTitleFontSize": {
+          "format": "float",
+          "maximum": 28.0,
+          "minimum": 10.0,
+          "type": "number"
+        },
+        "rowTitleLineHeight": {
+          "format": "float",
+          "maximum": 48.0,
+          "minimum": 12.0,
+          "type": "number"
+        },
+        "searchBackground": {
+          "$ref": "#/$defs/ColorToken"
+        },
+        "searchFontSize": {
+          "format": "float",
+          "maximum": 24.0,
+          "minimum": 10.0,
+          "type": "number"
+        },
+        "searchHeight": {
+          "format": "float",
+          "maximum": 72.0,
+          "minimum": 24.0,
+          "type": "number"
+        },
+        "searchPaddingX": {
+          "format": "float",
+          "maximum": 32.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "toolbarMarginBottom": {
+          "format": "float",
+          "maximum": 48.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "toolbarMarginTop": {
+          "format": "float",
+          "maximum": 48.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "toolbarMarginX": {
+          "format": "float",
+          "maximum": 48.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "width": {
+          "format": "float",
+          "maximum": 800.0,
+          "minimum": 160.0,
+          "type": "number"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A version for phones and one for everything wider. In component files `compact` lists only what\ndiffers from `regular`.",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "compact": {
+      "$ref": "#/$defs/SidebarStyle"
+    },
+    "regular": {
+      "$ref": "#/$defs/SidebarStyle"
+    }
+  },
+  "title": "Responsive",
+  "type": "object"
+}

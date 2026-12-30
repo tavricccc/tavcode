@@ -1,0 +1,136 @@
+{
+  "$defs": {
+    "WorkspaceStyle": {
+      "additionalProperties": false,
+      "properties": {
+        "contextCardFontSize": {
+          "format": "float",
+          "maximum": 24.0,
+          "minimum": 9.0,
+          "type": "number"
+        },
+        "contextCardMaxHeight": {
+          "format": "float",
+          "maximum": 2000.0,
+          "minimum": 160.0,
+          "type": "number"
+        },
+        "contextCardRadius": {
+          "format": "float",
+          "maximum": 64.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "contextCardWidth": {
+          "format": "float",
+          "maximum": 800.0,
+          "minimum": 160.0,
+          "type": "number"
+        },
+        "drawerExpandedShare": {
+          "description": "Share of the window an expanded drawer takes.",
+          "format": "float",
+          "maximum": 1.0,
+          "minimum": 0.2,
+          "type": "number"
+        },
+        "drawerMinWidth": {
+          "format": "float",
+          "maximum": 1200.0,
+          "minimum": 200.0,
+          "type": "number"
+        },
+        "drawerWidth": {
+          "format": "float",
+          "maximum": 1600.0,
+          "minimum": 240.0,
+          "type": "number"
+        },
+        "findBarHeight": {
+          "format": "float",
+          "maximum": 72.0,
+          "minimum": 24.0,
+          "type": "number"
+        },
+        "findBarWidth": {
+          "format": "float",
+          "maximum": 1000.0,
+          "minimum": 160.0,
+          "type": "number"
+        },
+        "maxPanes": {
+          "format": "uint8",
+          "maximum": 8,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "minPaneWidth": {
+          "format": "float",
+          "maximum": 1200.0,
+          "minimum": 240.0,
+          "type": "number"
+        },
+        "radius": {
+          "description": "Corners of the conversation area next to the sidebar.",
+          "format": "float",
+          "maximum": 64.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "toastFontSize": {
+          "format": "float",
+          "maximum": 24.0,
+          "minimum": 9.0,
+          "type": "number"
+        },
+        "toastGap": {
+          "format": "float",
+          "maximum": 48.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "toastMargin": {
+          "format": "float",
+          "maximum": 80.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "toastPaddingX": {
+          "format": "float",
+          "maximum": 48.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "toastPaddingY": {
+          "format": "float",
+          "maximum": 48.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "toastRadius": {
+          "format": "float",
+          "maximum": 48.0,
+          "minimum": 0.0,
+          "type": "number"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A version for phones and one for everything wider. In component files `compact` lists only what\ndiffers from `regular`.",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "compact": {
+      "$ref": "#/$defs/WorkspaceStyle"
+    },
+    "regular": {
+      "$ref": "#/$defs/WorkspaceStyle"
+    }
+  },
+  "title": "Responsive",
+  "type": "object"
+}

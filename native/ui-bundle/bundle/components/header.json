@@ -1,0 +1,30 @@
+{
+  "$schema": "../../schema/header.style.schema.json",
+  "regular": {
+    "height": 40,
+    "paddingX": 20,
+    "paddingRight": 12,
+    "gap": 7,
+    "fontSize": 14,
+    "fontWeight": 500,
+    "narrowBelow": 720,
+    "narrowPaddingX": 10,
+    "narrowGap": 2,
+    "tightBelow": 540,
+    "buttonSize": 28,
+    "titleMaxWidth": 160,
+    "titlePaddingX": 5,
+    "projectMaxShare": 0.24,
+    "counterFontSize": 12,
+    "contextRingSize": 16,
+    "focusLineHeight": 2
+  },
+  "compact": {
+    "height": 48,
+    "narrowPaddingX": 6,
+    "paddingRight": 6,
+    "fontSize": 16,
+    "buttonSize": 42,
+    "titleMaxWidth": 600
+  }
+}

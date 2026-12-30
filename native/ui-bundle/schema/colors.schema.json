@@ -1,0 +1,375 @@
+{
+  "$defs": {
+    "ByMode": {
+      "additionalProperties": false,
+      "description": "One value for the light theme and one for the dark theme.",
+      "properties": {
+        "dark": {
+          "$ref": "#/$defs/Palette"
+        },
+        "light": {
+          "$ref": "#/$defs/Palette"
+        }
+      },
+      "type": "object"
+    },
+    "ByMode2": {
+      "additionalProperties": false,
+      "description": "One value for the light theme and one for the dark theme.",
+      "properties": {
+        "dark": {
+          "items": {
+            "$ref": "#/$defs/ColorToken"
+          },
+          "type": "array"
+        },
+        "light": {
+          "items": {
+            "$ref": "#/$defs/ColorToken"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "ByMode3": {
+      "additionalProperties": false,
+      "description": "One value for the light theme and one for the dark theme.",
+      "properties": {
+        "dark": {
+          "$ref": "#/$defs/Color"
+        },
+        "light": {
+          "$ref": "#/$defs/Color"
+        }
+      },
+      "type": "object"
+    },
+    "ByMode4": {
+      "additionalProperties": false,
+      "description": "One value for the light theme and one for the dark theme.",
+      "properties": {
+        "dark": {
+          "items": {
+            "$ref": "#/$defs/Color"
+          },
+          "type": "array"
+        },
+        "light": {
+          "items": {
+            "$ref": "#/$defs/Color"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "Color": {
+      "format": "color",
+      "pattern": "^#([0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$",
+      "type": "string"
+    },
+    "ColorToken": {
+      "description": "The name of a theme color, for places that pick one.",
+      "enum": [
+        "canvas",
+        "chrome",
+        "toolbar",
+        "sidebar",
+        "sidebarForeground",
+        "sidebarMutedForeground",
+        "sidebarControlSurface",
+        "sidebarRowHover",
+        "sidebarRowActive",
+        "sidebarBorder",
+        "surface",
+        "surfaceRaised",
+        "surfaceOverlay",
+        "text",
+        "textMuted",
+        "placeholder",
+        "secondary",
+        "secondaryForeground",
+        "muted",
+        "border",
+        "input",
+        "focus",
+        "accent",
+        "accentForeground",
+        "accentSurface",
+        "accentSurfaceForeground",
+        "messageSurface",
+        "messageForeground",
+        "codeBackground",
+        "codeForeground",
+        "error",
+        "warning",
+        "success"
+      ],
+      "type": "string",
+      "x-noun": "顏色"
+    },
+    "DriverColors": {
+      "additionalProperties": false,
+      "properties": {
+        "antigravity": {
+          "$ref": "#/$defs/ByMode3"
+        },
+        "claude": {
+          "$ref": "#/$defs/ByMode3"
+        },
+        "codex": {
+          "$ref": "#/$defs/ByMode3"
+        }
+      },
+      "type": "object"
+    },
+    "Interaction": {
+      "additionalProperties": false,
+      "description": "How strongly elements react to the pointer.",
+      "properties": {
+        "disabledOpacity": {
+          "format": "float",
+          "maximum": 1.0,
+          "minimum": 0.1,
+          "type": "number"
+        },
+        "filledHoverOpacity": {
+          "description": "Opacity of a hovered filled button.",
+          "format": "float",
+          "maximum": 1.0,
+          "minimum": 0.1,
+          "type": "number"
+        },
+        "filledPressedOpacity": {
+          "format": "float",
+          "maximum": 1.0,
+          "minimum": 0.1,
+          "type": "number"
+        },
+        "hoverOverlay": {
+          "description": "Opacity of the text color laid over a hovered row or button.",
+          "format": "float",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "mutedBackground": {
+          "format": "float",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "pressedOpacity": {
+          "description": "Opacity of a pressed icon button.",
+          "format": "float",
+          "maximum": 1.0,
+          "minimum": 0.1,
+          "type": "number"
+        },
+        "pressedOverlay": {
+          "description": "The same for a pressed row.",
+          "format": "float",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "statusBackground": {
+          "description": "Background strength of a status color, such as the red behind an error chip.",
+          "format": "float",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "track": {
+          "description": "Unfilled part of a progress bar.",
+          "format": "float",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "Palette": {
+      "additionalProperties": false,
+      "description": "One complete set of theme colors. The names match the T3 Theme JSON v1 keys.",
+      "properties": {
+        "accent": {
+          "$ref": "#/$defs/Color"
+        },
+        "accentForeground": {
+          "$ref": "#/$defs/Color"
+        },
+        "accentSurface": {
+          "$ref": "#/$defs/Color"
+        },
+        "accentSurfaceForeground": {
+          "$ref": "#/$defs/Color"
+        },
+        "border": {
+          "$ref": "#/$defs/Color"
+        },
+        "canvas": {
+          "$ref": "#/$defs/Color"
+        },
+        "chrome": {
+          "$ref": "#/$defs/Color"
+        },
+        "codeBackground": {
+          "$ref": "#/$defs/Color"
+        },
+        "codeForeground": {
+          "$ref": "#/$defs/Color"
+        },
+        "error": {
+          "$ref": "#/$defs/Color"
+        },
+        "focus": {
+          "$ref": "#/$defs/Color"
+        },
+        "input": {
+          "$ref": "#/$defs/Color"
+        },
+        "messageForeground": {
+          "$ref": "#/$defs/Color"
+        },
+        "messageSurface": {
+          "$ref": "#/$defs/Color"
+        },
+        "muted": {
+          "$ref": "#/$defs/Color"
+        },
+        "placeholder": {
+          "$ref": "#/$defs/Color"
+        },
+        "secondary": {
+          "$ref": "#/$defs/Color"
+        },
+        "secondaryForeground": {
+          "$ref": "#/$defs/Color"
+        },
+        "sidebar": {
+          "$ref": "#/$defs/Color"
+        },
+        "sidebarBorder": {
+          "$ref": "#/$defs/Color"
+        },
+        "sidebarControlSurface": {
+          "$ref": "#/$defs/Color"
+        },
+        "sidebarForeground": {
+          "$ref": "#/$defs/Color"
+        },
+        "sidebarMutedForeground": {
+          "$ref": "#/$defs/Color"
+        },
+        "sidebarRowActive": {
+          "$ref": "#/$defs/Color"
+        },
+        "sidebarRowHover": {
+          "$ref": "#/$defs/Color"
+        },
+        "success": {
+          "$ref": "#/$defs/Color"
+        },
+        "surface": {
+          "$ref": "#/$defs/Color"
+        },
+        "surfaceOverlay": {
+          "$ref": "#/$defs/Color"
+        },
+        "surfaceRaised": {
+          "$ref": "#/$defs/Color"
+        },
+        "text": {
+          "$ref": "#/$defs/Color"
+        },
+        "textMuted": {
+          "$ref": "#/$defs/Color"
+        },
+        "toolbar": {
+          "$ref": "#/$defs/Color"
+        },
+        "warning": {
+          "$ref": "#/$defs/Color"
+        }
+      },
+      "type": "object"
+    },
+    "Scheme": {
+      "additionalProperties": false,
+      "description": "A built-in color scheme: the base palette, optionally turned to another hue.",
+      "properties": {
+        "hue": {
+          "default": null,
+          "description": "OKLCH hue in degrees. Left out for the base palette.",
+          "format": "double",
+          "maximum": 360.0,
+          "minimum": 0.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "swatch": {
+          "$ref": "#/$defs/ByMode3",
+          "description": "The dot shown in the color picker."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "swatch"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "backdrop": {
+      "$ref": "#/$defs/ByMode3"
+    },
+    "base": {
+      "$ref": "#/$defs/ByMode"
+    },
+    "caption": {
+      "$ref": "#/$defs/ByMode3",
+      "description": "The window's minimise, maximise and close symbols."
+    },
+    "drivers": {
+      "$ref": "#/$defs/DriverColors"
+    },
+    "interaction": {
+      "$ref": "#/$defs/Interaction"
+    },
+    "schemes": {
+      "items": {
+        "$ref": "#/$defs/Scheme"
+      },
+      "maxItems": 24,
+      "minItems": 1,
+      "type": "array"
+    },
+    "series": {
+      "$ref": "#/$defs/ByMode4",
+      "description": "Chart colors, most used first."
+    },
+    "tinted": {
+      "$ref": "#/$defs/ByMode2",
+      "description": "Colors that follow the hue of the chosen scheme."
+    }
+  },
+  "title": "ColorsFile",
+  "type": "object"
+}

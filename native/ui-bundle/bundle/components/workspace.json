@@ -1,0 +1,31 @@
+{
+  "$schema": "../../schema/workspace.style.schema.json",
+  "regular": {
+    "radius": 27,
+    "minPaneWidth": 420,
+    "maxPanes": 4,
+    "drawerWidth": 474,
+    "drawerMinWidth": 346,
+    "drawerExpandedShare": 0.65,
+    "contextCardWidth": 274,
+    "contextCardMaxHeight": 620,
+    "contextCardRadius": 27,
+    "contextCardFontSize": 13,
+    "findBarWidth": 310,
+    "findBarHeight": 38,
+    "toastMargin": 14,
+    "toastGap": 7,
+    "toastPaddingX": 14,
+    "toastPaddingY": 9,
+    "toastRadius": 20,
+    "toastFontSize": 13
+  },
+  "compact": {
+    "radius": 0,
+    "minPaneWidth": 320,
+    "maxPanes": 1,
+    "drawerMinWidth": 320,
+    "drawerExpandedShare": 1,
+    "findBarHeight": 44
+  }
+}
