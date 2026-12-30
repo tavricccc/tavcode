@@ -122,7 +122,7 @@ pub(super) fn render_chat_header(
                                 .min_w_0()
                                 .max_w(px(160.0))
                                 .truncate()
-                                .child(thread.title.split_whitespace().collect::<Vec<_>>().join(" ")),
+                                .child(crate::format::single_line_title(&thread.title)),
                         )
                         .when(!compact, |el| {
                             el.child(

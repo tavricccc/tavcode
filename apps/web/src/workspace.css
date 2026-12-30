@@ -578,6 +578,7 @@
   font-weight: 500;
   padding: 0 5px;
 }
+.bar .thread-title > .truncate { max-width: 160px; }
 .desk main.chat-workspace { flex-direction: row; }
 .chat-pane {
   position: relative;

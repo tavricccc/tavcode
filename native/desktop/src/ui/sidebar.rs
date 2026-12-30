@@ -323,7 +323,7 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                         .line_height(px(20.0))
                         .font_weight(if active || thread.unread { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
                         .truncate()
-                        .child(thread.title.clone()),
+                        .child(crate::format::single_line_title(&thread.title)),
                 )
                 .when_some(snippet, |el, snippet| {
                     el.child(

@@ -3,6 +3,10 @@
 use chrono::{DateTime, Utc};
 use gpui::{Rgba, rgb, rgba};
 
+pub fn single_line_title(title: &str) -> String {
+    title.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 pub fn format_relative_time(iso: &str) -> String {
     let Ok(dt) = DateTime::parse_from_rfc3339(iso) else {
         return String::new();
