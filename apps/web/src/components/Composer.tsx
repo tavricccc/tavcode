@@ -1097,7 +1097,7 @@ export const Composer: React.FC<ComposerProps> = ({
                       type="button"
                       aria-pressed={sendMode === "steer"}
                       aria-label="即時引導"
-                      title="即時引導"
+                      title="交給代理即時處理，不支援時優先排到下一回合"
                       onClick={() => setSendMode("steer")}
                     >
                       {mobile ? <CornerUpRight /> : "即時引導"}

@@ -526,6 +526,22 @@ async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate()
         assert_eq!(rows.iter().filter(|e| e.payload["messageId"] == user.id && e.payload["status"] == status).count(), 1);
     }
 
+    // A steer may race the end of a turn. Only the host should retry it.
+    for (content, mode) in [("slow_stop", "queue"), ("queued-last", "queue"), ("retry-as-prompt", "steer")] {
+        client.post(format!("{}/api/threads/{thread_id}/messages", daemon.url))
+            .json(&json!({ "content": content, "mode": mode }))
+            .send().await.unwrap().error_for_status().unwrap();
+    }
+    wait_thread_status(&client, &daemon.url, &thread_id, &["idle"]).await;
+    let retry = daemon.state.store.get_thread_events(&thread_id, 0, 2000, 0);
+    let replies = retry.iter().filter(|e| e.kind == "assistant_message").collect::<Vec<_>>();
+    let tail = &replies[replies.len() - 3..];
+    assert_eq!(tail[0].payload["stopReason"], "end_turn");
+    assert!(tail[1].payload["content"].as_str().unwrap().contains("retry-as-prompt"));
+    assert!(tail[2].payload["content"].as_str().unwrap().contains("queued-last"));
+    assert_eq!(replies.iter().filter(|e| e.payload["content"].as_str()
+        .is_some_and(|s| s.contains("retry-as-prompt"))).count(), 1);
+
     // 9. Full-access mode auto-approves session/request_permission (including MCP tool prompts)
     let before_approvals = rows.iter().filter(|e| e.kind == "approval_request").count();
     client

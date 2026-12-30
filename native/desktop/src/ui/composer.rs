@@ -764,6 +764,7 @@ fn render_composer_box(
                                     .child(
                                         div()
                                             .id(SharedString::from(format!("mode-steer-{key}")))
+                                            .tip("交給代理即時處理，不支援時優先排到下一回合", t)
                                             .px(px(8.0))
                                             .py(px(3.0))
                                             .rounded_full()

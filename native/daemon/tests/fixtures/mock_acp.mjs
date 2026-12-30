@@ -151,6 +151,12 @@ rl.on("line", async (line) => {
 
   if (msg.method === "_session/steering") {
     const { sessionId, prompt, _meta } = msg.params;
+    if (prompt[0]?.text === "retry-as-prompt" && cancelResolve) {
+      send({ jsonrpc: "2.0", id: msg.id, result: { outcome: "promptRequired" } });
+      cancelResolve("end_turn");
+      cancelResolve = null;
+      return;
+    }
     if (!cancelResolve || _meta?.steering?.idleBehavior !== "promptRequired") {
       send({ jsonrpc: "2.0", id: msg.id, result: { outcome: "promptRequired" } });
       return;
