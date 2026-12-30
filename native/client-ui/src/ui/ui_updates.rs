@@ -8,21 +8,21 @@ const CHECK_EVERY: Duration = Duration::from_secs(900);
 /// Still not at once every time: a weak signal can reconnect again and again.
 const CHECK_AFTER_RECONNECT: Duration = Duration::from_secs(20);
 
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum UiCheckReason {
-    Timer,
-    Connected,
-    Manual,
-}
-
 #[derive(Default)]
 pub(super) struct UiCheck {
     pub busy: bool,
     pub message: String,
     last: Option<Instant>,
+    /// Connected again since the last check.
+    pub reconnected: bool,
 }
 
 impl UiCheck {
+    fn is_due(&self) -> bool {
+        let wait = if self.reconnected { CHECK_AFTER_RECONNECT } else { CHECK_EVERY };
+        self.last.is_none_or(|at| at.elapsed() >= wait)
+    }
+
     pub fn finish(&mut self, result: Result<String, String>) {
         self.busy = false;
         self.message = result.unwrap_or_else(|e| e);
@@ -34,25 +34,21 @@ impl TavcodeApp {
         ThemeTokens::from_bundle(self.dynamic_ui.snapshot(), self.size_class, id, dark)
     }
 
-    pub(super) fn check_ui_update(&mut self, reason: UiCheckReason) {
+    pub(super) fn check_ui_update(&mut self, manual: bool) {
         if self.ui_check.busy || self.dynamic_ui.source() == UiSource::Dev {
             return;
         }
         if self.ws_state != WsConnectionState::Connected {
-            if reason == UiCheckReason::Manual {
+            if manual {
                 self.ui_check.message = "請先連線至電腦".into();
             }
             return;
         }
-        let wait = match reason {
-            UiCheckReason::Timer => CHECK_EVERY,
-            UiCheckReason::Connected => CHECK_AFTER_RECONNECT,
-            UiCheckReason::Manual => Duration::ZERO,
-        };
-        if self.ui_check.last.is_some_and(|t| t.elapsed() < wait) {
+        if !manual && !self.ui_check.is_due() {
             return;
         }
         self.ui_check.last = Some(Instant::now());
+        self.ui_check.reconnected = false;
         if tavcode_ui_bundle::release_keys().is_empty() {
             self.ui_check.message = "此版本尚未設定介面簽章公鑰".into();
             return;
@@ -77,5 +73,20 @@ impl TavcodeApp {
                 Err(e) => e.to_string(),
             };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reconnection_is_checked_soon_but_never_forgotten() {
+        let ago = |seconds| Instant::now().checked_sub(Duration::from_secs(seconds));
+        let due = |last, reconnected| UiCheck { last, reconnected, ..Default::default() }.is_due();
+        assert!(due(None, false));
+        assert!(!due(ago(5), true));
+        assert!(due(ago(30), true));
+        assert!(!due(ago(30), false));
     }
 }

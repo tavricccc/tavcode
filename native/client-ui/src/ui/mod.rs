@@ -1651,7 +1651,7 @@ impl TavcodeApp {
                 self.toast(format!("未能停止背景服務：{e}"), true);
             }
             UiSignal::Tick => {
-                self.check_ui_update(ui_updates::UiCheckReason::Timer);
+                self.check_ui_update(false);
                 self.save_offline(false);
                 if self.remote.retry {
                     self.resume_pairing();
@@ -1746,7 +1746,8 @@ impl TavcodeApp {
                     }
                     self.ws_state = s;
                     if s == WsConnectionState::Connected {
-                        self.check_ui_update(ui_updates::UiCheckReason::Connected);
+                        self.ui_check.reconnected = true;
+                        self.check_ui_update(false);
                     }
                     if s == WsConnectionState::Disconnected {
                         self.primary_was_lost = true;
