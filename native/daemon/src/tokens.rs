@@ -11,6 +11,7 @@ use chrono::DateTime;
 use parking_lot::Mutex;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
@@ -64,7 +65,7 @@ impl TokenUsageService {
         Self { store, instances, prices: PriceList::new(price_file), scanning: Mutex::new(()) }
     }
 
-    /// Every account's log folder, plus the CLIs' own folders on this computer.
+    /// Every account's log folder, plus the CLIs' own folders on this computer and T3 Code's.
     fn sources(&self) -> Vec<TokenSource> {
         let mut found: Vec<(DriverKind, PathBuf, String)> = Vec::new();
         for inst in self.instances.list() {
@@ -81,6 +82,7 @@ impl TokenUsageService {
         ] {
             found.push((driver, home.join(dir), String::new()));
         }
+        found.extend(t3_code_accounts(&home.join(".t3/userdata")));
         merge_sources(found)
     }
 
@@ -99,6 +101,34 @@ impl TokenUsageService {
     pub fn report(&self, days: u32) -> TokenUsageReport {
         self.store.token_usage_report(days.clamp(1, 36_500), |record| self.prices.cost(record))
     }
+}
+
+/// T3 Code gives each Antigravity account a folder named after the SHA-256 of its id. Its
+/// Claude and Codex accounts use the CLIs' own folders.
+fn t3_code_accounts(userdata: &Path) -> Vec<(DriverKind, PathBuf, String)> {
+    let settings = fs::read(userdata.join("settings.json")).ok();
+    let settings: Value =
+        settings.and_then(|raw| serde_json::from_slice(&raw).ok()).unwrap_or_default();
+    let names: HashMap<String, &str> = settings["providerInstances"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(id, account)| {
+            (format!("{:x}", Sha256::digest(id)), account["displayName"].as_str().unwrap_or(id))
+        })
+        .collect();
+    let folders = fs::read_dir(userdata.join("providers/antigravity"));
+    folders
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|folder| folder.path().is_dir())
+        .map(|folder| {
+            let name = names.get(folder.file_name().to_string_lossy().as_ref());
+            let label = format!("T3 Code {}", name.unwrap_or(&"已移除的帳號"));
+            (DriverKind::Antigravity, folder.path(), label)
+        })
+        .collect()
 }
 
 fn merge_sources(found: Vec<(DriverKind, PathBuf, String)>) -> Vec<TokenSource> {
@@ -127,9 +157,14 @@ fn scan_source(store: &DaemonStore, source: &TokenSource) {
     let (folders, extension): (&[&str], _) = match source.driver {
         DriverKind::Claude => (&["projects"], "jsonl"),
         DriverKind::Codex => (&["sessions", "archived_sessions"], "jsonl"),
-        DriverKind::Antigravity => {
-            (&["antigravity-cli/conversations", "antigravity/conversations"], "db")
-        }
+        DriverKind::Antigravity => (
+            &[
+                "antigravity-cli/conversations",
+                "antigravity/conversations",
+                "antigravity-acp/conversations",
+            ],
+            "db",
+        ),
     };
     let mut files = Vec::new();
     for folder in folders {
@@ -500,15 +535,44 @@ fn antigravity_model(chat: &[u8]) -> String {
         | "gemini-3.8-flash-high" | "gemini-3.8-flash-low" | "gemini-3.8-flash-tiered"
         | "gemini-3.8-flash-n" => "gemini-3.8-flash",
         "gemini-3-pro-high" | "gemini-3-pro-low" => "gemini-3-pro",
-        "gemini-helium" | "gemini-helium-low" | "gemini-helium-medium" | "gemini-helium-high"
-        | "gemini-helium-xhigh" | "gemini-helium-tiered-xhigh" => "gemini-4-helium",
         "gemini-flash-worker-agy" => "gemini-4-hydrogen",
         "gemini-pro-orchestrator-neon" => "gemini-4-neon",
         // An internal number says nothing to the reader, and guessing would be wrong.
         other if other.starts_with("model_placeholder_") => "unknown",
-        _ => return model_name(name),
+        _ => {
+            return match without_level(&model_name(name)) {
+                "gemini-helium" => "gemini-4-helium".into(),
+                model => model.into(),
+            };
+        }
     }
     .into()
+}
+
+/// Newer names carry the thinking level or a rollout group: `gemini-4-neon-tiered-high`.
+fn without_level(name: &str) -> &str {
+    if !["gemini-4-", "gemini-helium", "claude-"].iter().any(|family| name.starts_with(family)) {
+        return name;
+    }
+    let mut model = name;
+    for endings in [&["-extra-low", "-low", "-medium", "-xhigh", "-high"][..], &["-tiered", "-control"]] {
+        model = endings.iter().find_map(|end| model.strip_suffix(end)).unwrap_or(model);
+    }
+    model
+}
+
+#[test]
+fn thinking_levels_are_one_model() {
+    for (name, model) in [
+        ("gemini-4-hydrogen-tiered-high", "gemini-4-hydrogen"),
+        ("gemini-4-neon-control", "gemini-4-neon"),
+        ("gemini-helium-tiered-xhigh", "gemini-helium"),
+        ("claude-opus-5-5-high", "claude-opus-5-5"),
+        ("gemini-4-carbon", "gemini-4-carbon"),
+        ("gemini-3.5-flash-high", "gemini-3.5-flash-high"),
+    ] {
+        assert_eq!(without_level(name), model);
+    }
 }
 
 enum Wire<'a> {
@@ -638,6 +702,22 @@ mod tests {
         ]);
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].label, "A、B");
+    }
+
+    #[test]
+    fn t3_code_folders_are_named_after_their_accounts() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(t3_code_accounts(dir.path()).is_empty());
+        let settings = json!({"providerInstances":{"antigravity_2":{"displayName":"nice"}}});
+        fs::write(dir.path().join("settings.json"), settings.to_string()).unwrap();
+        for id in ["antigravity_2", "gone"] {
+            let folder = format!("{:x}", Sha256::digest(id));
+            fs::create_dir_all(dir.path().join("providers/antigravity").join(folder)).unwrap();
+        }
+        let mut labels: Vec<_> =
+            t3_code_accounts(dir.path()).into_iter().map(|(_, _, label)| label).collect();
+        labels.sort();
+        assert_eq!(labels, ["T3 Code nice", "T3 Code 已移除的帳號"]);
     }
 
     #[test]
