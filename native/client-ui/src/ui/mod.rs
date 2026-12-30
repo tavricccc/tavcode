@@ -14,6 +14,7 @@ pub mod parts;
 pub mod peers;
 pub mod html_card;
 pub mod quick_look;
+pub mod responsive;
 pub mod sidebar;
 pub mod tokens;
 
@@ -59,6 +60,7 @@ actions!(
         DrawerDiff,
         DrawerSubagents,
         CopySelection,
+        CycleViewportPreset,
     ]
 );
 
@@ -74,6 +76,7 @@ pub fn register_app_keybindings(cx: &mut App) {
         KeyBinding::new("ctrl-alt-left", FocusPrevPane, None),
         KeyBinding::new("ctrl-alt-right", FocusNextPane, None),
         KeyBinding::new("ctrl-c", CopySelection, None),
+        KeyBinding::new("ctrl-shift-v", CycleViewportPreset, None),
     ]);
 }
 
@@ -529,6 +532,10 @@ pub struct TavcodeApp {
     pub tunnel_token_input: Entity<TextInput>,
     pub sidebar_scroll: UniformListScrollHandle,
     pub ql_scroll: ScrollHandle,
+    pub dev_viewport: responsive::DevViewportPreset,
+    pub paired_hosts: crate::pairing::PairedHostStore,
+    pub offline_cache_active: bool,
+    pub offline_cache_saved_at: Option<u64>,
 }
 
 const TOAST_LIFETIME: Duration = Duration::from_secs(4);
@@ -939,6 +946,10 @@ impl TavcodeApp {
             tunnel_token_input,
             sidebar_scroll: UniformListScrollHandle::new(),
             ql_scroll: ScrollHandle::new(),
+            dev_viewport: responsive::DevViewportPreset::Native,
+            paired_hosts: crate::pairing::PairedHostStore::load(&platform().data_dir()),
+            offline_cache_active: false,
+            offline_cache_saved_at: None,
         };
 
         // This process owns one GPUI window. Suspend decorative frames while it
@@ -1629,6 +1640,9 @@ impl TavcodeApp {
                         self.select_thread(id, cx);
                     }
                 }
+                self.offline_cache_active = false;
+                self.offline_cache_saved_at = None;
+                self.persist_offline_cache();
             }
             UiSignal::FormReplyFailed(request_id, error) => {
                 self.timeline_state.forms.busy.remove(&request_id);
@@ -1636,6 +1650,7 @@ impl TavcodeApp {
             }
             UiSignal::BootstrapError(err) => {
                 self.daemon_error = Some(err);
+                self.restore_offline_cache_if_empty(cx);
             }
             UiSignal::WsEvent(ev) => match ev {
                 WsEvent::State(s) => {
@@ -4690,6 +4705,79 @@ fn pdf_body(bytes: Arc<Vec<u8>>, page: u32) -> QuickLookBody {
     }
 }
 
+impl TavcodeApp {
+    pub fn responsive_spec(&self, window: &Window) -> responsive::ResponsiveSpec {
+        responsive::resolve_responsive(f32::from(window.viewport_size().width), self.dev_viewport)
+    }
+
+    fn on_cycle_viewport_preset(&mut self, _: &CycleViewportPreset, _window: &mut Window, cx: &mut Context<Self>) {
+        self.dev_viewport = self.dev_viewport.next();
+        self.toast(format!("預覽視窗模式：{}", self.dev_viewport.label()), false);
+        cx.notify();
+    }
+
+    fn offline_cache_host_id(&self) -> String {
+        self.primary_environment
+            .as_ref()
+            .map(|e| e.id.clone())
+            .or_else(|| self.paired_hosts.active_id.clone())
+            .unwrap_or_else(|| "default".to_string())
+    }
+
+    fn persist_offline_cache(&self) {
+        if self.threads.is_empty() {
+            return;
+        }
+        let host_id = self.offline_cache_host_id();
+        let saved_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let events_owned: HashMap<String, Vec<ThreadEvent>> = self
+            .events_by_thread
+            .iter()
+            .map(|(k, v)| (k.clone(), (**v).clone()))
+            .collect();
+        let snap = crate::offline_cache::CachedHostSnapshot::from_live(
+            &host_id,
+            &self.threads,
+            &events_owned,
+            saved_at,
+        );
+        let cache_dir = platform().data_dir().join("offline-cache");
+        self.rt.spawn(async move {
+            let _ = crate::offline_cache::save_host_snapshot(&cache_dir, &snap);
+        });
+    }
+
+    fn restore_offline_cache_if_empty(&mut self, cx: &mut Context<Self>) {
+        if !self.threads.is_empty() {
+            return;
+        }
+        let host_id = self.offline_cache_host_id();
+        let cache_dir = platform().data_dir().join("offline-cache");
+        if let Some(snap) = crate::offline_cache::load_host_snapshot(&cache_dir, &host_id) {
+            if !snap.threads.is_empty() {
+                self.threads = snap.threads;
+                self.events_by_thread = snap
+                    .events_by_thread
+                    .into_iter()
+                    .map(|(k, v)| (k, Arc::new(v)))
+                    .collect();
+                self.offline_cache_active = true;
+                self.offline_cache_saved_at = Some(snap.saved_at_epoch_secs);
+                if self.active_thread_id.is_none() {
+                    if let Some(first) = self.threads.first() {
+                        let id = first.id.clone();
+                        self.select_thread(id, cx);
+                    }
+                }
+                cx.notify();
+            }
+        }
+    }
+}
+
 impl Render for TavcodeApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Record first-interactive ONLY after threads are actually rendered and presented on GPU
@@ -4726,7 +4814,9 @@ impl Render for TavcodeApp {
         if self.side_slide.running() || self.drawer_slide.running() || !self.title_changes.is_empty() {
             window.request_animation_frame();
         }
+        let spec = self.responsive_spec(window);
         let with_side = left > 0.0 || self.sidebar_open;
+        let with_drawer = right > 0.0 || self.drawer_open;
         let left_offset = (left - 1.0) * self.sidebar_width_in(window);
         let right_offset = (right - 1.0) * self.drawer_width_in(window);
         let row_menu = sidebar::render_row_menu(self, window, cx);
@@ -4793,6 +4883,7 @@ impl Render for TavcodeApp {
             .on_action(cx.listener(Self::on_focus_prev_pane))
             .on_action(cx.listener(Self::on_focus_next_pane))
             .on_action(cx.listener(Self::on_copy_selection))
+            .on_action(cx.listener(Self::on_cycle_viewport_preset))
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
                 if this.timeline_state.selection.borrow_mut().quote_at.take().is_some() {
                     cx.notify();
@@ -4853,8 +4944,8 @@ impl Render for TavcodeApp {
                     cx.notify();
                 }
             }))
-            // 1. Left Sidebar + overlapping drag-resize grip (matches `.grip` in workspace.css)
-            .when(with_side, |el| {
+            // 1. Left Sidebar (persistent on Expanded/Wide; overlay drawer on Compact/Medium)
+            .when(with_side && !spec.sidebar_overlay, |el| {
                 el.child(
                     div()
                         .relative()
@@ -4885,7 +4976,7 @@ impl Render for TavcodeApp {
                         ),
                 )
             })
-            // 2. Main Conversation Workspace (rounded left corners 27px when sidebar is open!)
+            // 2. Main Conversation Workspace (rounded left corners 27px when persistent sidebar is open)
             .child(
                 div()
                     .flex_1()
@@ -4894,15 +4985,45 @@ impl Render for TavcodeApp {
                     .flex()
                     .flex_row()
                     .bg(t.canvas)
-                    .when(with_side, |el| {
+                    .when(with_side && !spec.sidebar_overlay, |el| {
                         el.rounded_tl(px(t.radius(27.0)))
                             .rounded_bl(px(t.radius(27.0)))
                     })
                     .overflow_hidden()
                     .relative()
-                    .child(panes::render_workspace(self, window, cx))
-                    // 3. Right Surface Drawer + overlapping drag-resize grip (matches `.drawer .grip`)
-                    .when(right > 0.0 || self.drawer_open, |el| {
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .when(self.offline_cache_active, |el| {
+                                el.child(
+                                    div()
+                                        .flex_none()
+                                        .px(px(14.0))
+                                        .py(px(6.0))
+                                        .bg(parts::alpha(t.accent, 0.14))
+                                        .border_b_1()
+                                        .border_color(t.border)
+                                        .text_size(px(12.0))
+                                        .text_color(t.text_muted)
+                                        .child("離線唯讀快取：目前無法連線主機，顯示最近快取對話。"),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_row()
+                                    .child(panes::render_workspace(self, window, cx)),
+                            ),
+                    )
+                    // 3. Right Surface Drawer (persistent on Expanded/Wide; overlay on Compact/Medium)
+                    .when(with_drawer && !spec.drawer_overlay, |el| {
                         el.child(
                             div()
                                 .mr(px(right_offset))
@@ -4932,8 +5053,87 @@ impl Render for TavcodeApp {
                                         })),
                                 ),
                         )
+                    })
+                    .when(with_drawer && spec.drawer_overlay, |el| {
+                        el.child(
+                            div()
+                                .id("drawer-overlay-backdrop")
+                                .occlude()
+                                .absolute()
+                                .inset_0()
+                                .bg(if self.dark_mode { rgba(0x00000080) } else { rgba(0x00000044) })
+                                .flex()
+                                .justify_end()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.drawer_open = false;
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .id("drawer-overlay-panel")
+                                        .h_full()
+                                        .bg(t.canvas)
+                                        .border_l_1()
+                                        .border_color(t.border)
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                        .on_click(|_, _, cx| cx.stop_propagation())
+                                        .child(drawer::render_surface_drawer(self, window, cx)),
+                                ),
+                        )
                     }),
             )
+            // Mobile / Compact overlay sidebar
+            .when(with_side && spec.sidebar_overlay, |el| {
+                el.child(
+                    div()
+                        .id("sidebar-overlay-backdrop")
+                        .occlude()
+                        .absolute()
+                        .inset_0()
+                        .bg(if self.dark_mode { rgba(0x00000080) } else { rgba(0x00000044) })
+                        .flex()
+                        .justify_start()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.sidebar_open = false;
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .id("sidebar-overlay-panel")
+                                .h_full()
+                                .bg(t.sidebar)
+                                .border_r_1()
+                                .border_color(t.border)
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(|_, _, cx| cx.stop_propagation())
+                                .child(sidebar::render_sidebar(self, window, cx)),
+                        ),
+                )
+            })
+            // Dev viewport preview indicator pill (Ctrl+Shift+V cycles presets)
+            .when(self.dev_viewport != responsive::DevViewportPreset::Native, |el| {
+                el.child(
+                    div()
+                        .id("dev-viewport-pill")
+                        .absolute()
+                        .bottom(px(10.0))
+                        .right(px(12.0))
+                        .px(px(10.0))
+                        .py(px(4.0))
+                        .rounded_full()
+                        .bg(t.surface_overlay)
+                        .border_1()
+                        .border_color(t.border)
+                        .text_size(px(11.0))
+                        .text_color(t.text_muted)
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.dev_viewport = this.dev_viewport.next();
+                            cx.notify();
+                        }))
+                        .child(SharedString::from(format!("{} · {}", self.dev_viewport.label(), spec.class.label()))),
+                )
+            })
             .when_some(quote, |el, quote| el.child(quote))
             // 4. Settings / Usage Modal Overlay
             .when(!matches!(self.active_modal, ActiveModal::None), |el| {

@@ -13,12 +13,25 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 
 const CONTEXT: &str = "TavcodeInput";
 const BLINK: Duration = Duration::from_millis(530);
+const IME_SUBMIT_GRACE: Duration = Duration::from_millis(80);
 const UNDO_LIMIT: usize = 200;
+
+/// Guard against accidental Enter submission during or right after IME candidate commit
+/// (e.g. Zhuyin/Pinyin/Japanese IMEs that emit Enter right after clearing marked text).
+pub(crate) fn should_block_submit_for_ime(
+    has_marked_range: bool,
+    elapsed_since_composition_end: Option<Duration>,
+) -> bool {
+    if has_marked_range {
+        return true;
+    }
+    elapsed_since_composition_end.is_some_and(|elapsed| elapsed < IME_SUBMIT_GRACE)
+}
 
 actions!(
     tavcode_input,
@@ -148,6 +161,7 @@ pub struct TextInput {
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
+    last_composition_end: Option<Instant>,
     layout: Option<Layout>,
     /// Clickable areas of the attachments as last painted. True removes the attachment.
     images: Vec<(Bounds<Pixels>, u64, bool)>,
@@ -305,6 +319,15 @@ fn image_positions_survive_unicode_and_typing() {
     assert_eq!(found, [("【附件 1】", 1), ("【附件 23】", 23)]);
 }
 
+#[test]
+fn ime_composition_guard_blocks_submit_during_and_right_after_commit() {
+    assert!(should_block_submit_for_ime(true, None));
+    assert!(should_block_submit_for_ime(true, Some(Duration::from_secs(5))));
+    assert!(should_block_submit_for_ime(false, Some(Duration::from_millis(20))));
+    assert!(!should_block_submit_for_ime(false, Some(Duration::from_millis(120))));
+    assert!(!should_block_submit_for_ime(false, None));
+}
+
 impl TextInput {
     pub fn new(cx: &mut Context<Self>, placeholder: impl Into<SharedString>, multiline: bool) -> Self {
         Self {
@@ -321,6 +344,7 @@ impl TextInput {
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
+            last_composition_end: None,
             layout: None,
             images: Vec::new(),
             scroll: px(0.0),
@@ -665,9 +689,16 @@ impl TextInput {
         self
     }
 
+    pub fn is_composing(&self) -> bool {
+        self.marked_range.is_some()
+    }
+
     fn submit(&mut self, cx: &mut Context<Self>) {
-        // Never submit while an IME composition (e.g. Zhuyin) is still active.
-        if self.marked_range.is_some() {
+        // Never submit while an IME composition (e.g. Zhuyin) is active or just committed.
+        if should_block_submit_for_ime(
+            self.marked_range.is_some(),
+            self.last_composition_end.map(|t| t.elapsed()),
+        ) {
             return;
         }
         if self.plain_enter {
@@ -782,7 +813,9 @@ impl EntityInputHandler for TextInput {
     }
 
     fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
-        self.marked_range = None;
+        if self.marked_range.take().is_some() {
+            self.last_composition_end = Some(Instant::now());
+        }
     }
 
     fn replace_text_in_range(
@@ -803,6 +836,9 @@ impl EntityInputHandler for TextInput {
         }
         self.editing = true;
         self.splice(range, new_text, cx);
+        if composing {
+            self.last_composition_end = Some(Instant::now());
+        }
     }
 
     fn replace_and_mark_text_in_range(
@@ -1226,9 +1262,17 @@ impl Render for TextInput {
             Undo => |this, cx| this.restore(true, cx),
             Redo => |this, cx| this.restore(false, cx),
             Submit => |this, cx| this.submit(cx),
-            InsertNewline => |this, cx| if this.multiline { this.replace(this.selected_range.clone(), "\n", cx) } else { this.submit(cx) },
+            InsertNewline => |this, cx| {
+                if this.is_composing() {
+                    return;
+                }
+                if this.multiline { this.replace(this.selected_range.clone(), "\n", cx) } else { this.submit(cx) }
+            },
         )
         .on_action(cx.listener(|this, _: &Tab, window, cx| {
+            if this.is_composing() {
+                return;
+            }
             if this.menu_open { this.submit(cx) } else { window.focus_next(cx) }
         }))
         .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
