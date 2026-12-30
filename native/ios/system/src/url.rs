@@ -8,6 +8,23 @@ use crate::{
     presentation::{Reply, main_thread},
 };
 
+/// Requests an external browser without waiting for UIKit's completion callback.
+pub fn open_web(url: &str) -> Result<()> {
+    let lower = url.to_ascii_lowercase();
+    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+        return Err(Error::System("invalid web URL".into()));
+    }
+    let mtm = main_thread()?;
+    let url = NSURL::URLWithString(&NSString::from_str(url))
+        .ok_or_else(|| Error::System("invalid URL".into()))?;
+    unsafe {
+        UIApplication::sharedApplication(mtm).openURL_options_completionHandler(
+            &url, &NSDictionary::new(), None,
+        );
+    }
+    Ok(())
+}
+
 /// Opens a URL in its default app. `false` means nothing could handle it.
 pub async fn open(url: &str) -> Result<bool> {
     let mtm = main_thread()?;

@@ -3320,15 +3320,20 @@ impl TavcodeApp {
     }
 
     pub fn attach_files_for_target(&mut self, target_thread_id: Option<String>, cx: &mut Context<Self>) {
-        let picked = platform().pick_files();
+        self.pick_attachments(target_thread_id, false, cx);
+    }
+
+    fn pick_attachments(&mut self, target: Option<String>, photos: bool, cx: &mut Context<Self>) {
+        let picked = platform().choose_attachments(photos);
         cx.spawn(async move |this, cx| {
-            let picked = picked.await;
-            if !picked.is_empty() {
-                let _ = this.update(cx, |this, cx| {
-                    this.upload_local_paths_for_target(target_thread_id, picked, cx);
-                    cx.notify();
-                });
-            }
+            let result = picked.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(paths) => this.upload_local_paths_for_target(target, paths, cx),
+                    Err(error) => this.toast(format!("無法選取附件：{error}"), true),
+                }
+                cx.notify();
+            });
         })
         .detach();
     }

@@ -104,6 +104,32 @@ impl TavcodeApp {
                         }),
                     )
                 })
+                .when(saved.is_none() && !busy, |el| {
+                    el.child(div().id("scan-pair").mt(px(8.0)).min_h(px(44.0))
+                        .flex().items_center().text_color(t.accent).child("掃描配對 QR Code")
+                        .on_click(cx.listener(|_, _, window, cx| {
+                            window.blur(cx);
+                            let Some(scan) = crate::platform::platform().pairing_scanner() else { return };
+                            cx.spawn(async move |this, cx| {
+                                let result = scan.await.and_then(|raw| {
+                                    raw.map(|s| crate::pairing::parse_remote_pairing(&s, "")).transpose()
+                                });
+                                let _ = this.update(cx, |app, cx| {
+                                    match result {
+                                        Ok(Some(pair)) => {
+                                            // Show the destination for confirmation before redeeming.
+                                            app.peer_url_input.update(cx, |i, cx| i.set_text(pair.host_urls[0].clone(), cx));
+                                            app.peer_code_input.update(cx, |i, cx| i.set_text(pair.pairing_code, cx));
+                                            app.remote.error = None;
+                                        }
+                                        Ok(None) => return,
+                                        Err(e) => app.remote.error = Some(format!("無法掃描：{e}")),
+                                    }
+                                    cx.notify();
+                                });
+                            }).detach();
+                        })))
+                })
                 .when_some(self.remote.error.clone(), |el, error| {
                     el.child(div().mt(px(12.0)).text_size(px(14.0)).child(error))
                 })

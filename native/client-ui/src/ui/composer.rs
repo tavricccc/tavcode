@@ -565,6 +565,7 @@ fn render_composer_box(
     let key_owned = key.to_string();
     let drop_target = target_id_opt.clone();
     let attach_target = target_id_opt.clone();
+    let photo_target = target_id_opt.clone();
     let mic_target = target_id_opt.clone();
     let send_target = target_id_opt.clone();
     let stop_tid = target_id_opt.clone();
@@ -689,13 +690,22 @@ fn render_composer_box(
                             SharedString::from(format!("attach-{key}")),
                             "paperclip",
                             "附加檔案或圖片",
-                            28.0,
+                            style.attachment_button_size,
                             false,
                             t,
                             cx.listener(move |this, _, _, cx| {
                                 this.attach_files_for_target(attach_target.clone(), cx);
                             }),
                         ))
+                        .when(crate::platform::platform().has_photo_picker(), |el| {
+                            el.child(icon_button(
+                                SharedString::from(format!("photo-{key}")), "image", "照片圖庫",
+                                style.attachment_button_size, false, t,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.pick_attachments(photo_target.clone(), true, cx);
+                                }),
+                            ))
+                        })
                         .when(is_running && can_send, |el| {
                             let is_steer = app.send_mode_for(key) != "queue";
                             let key_steer = key_owned.clone();

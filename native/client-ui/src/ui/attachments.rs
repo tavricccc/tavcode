@@ -8,6 +8,8 @@ use crate::voice::encode_base64;
 use gpui::Context;
 use std::path::PathBuf;
 
+enum Upload { File(PathBuf, u64), Image(gpui::Image) }
+
 const MAX_BYTES: u64 = 100 * 1024 * 1024;
 
 /// Stands for an uploaded file in the text. The input shows its name instead.
@@ -85,7 +87,7 @@ impl TavcodeApp {
                 "md" | "txt" | "rs" | "ts" | "tsx" | "js" => "text/plain",
                 _ => "application/octet-stream",
             };
-            self.start_upload(target_thread_id.as_deref(), name, mime, move || std::fs::read(path), cx);
+            self.start_upload(target_thread_id.as_deref(), name, mime, Upload::File(path, size), cx);
         }
         if !oversized.is_empty() {
             self.toast(format!("檔案超過 100 MB 上限：{}", oversized.join("、")), true);
@@ -107,12 +109,12 @@ impl TavcodeApp {
             _ => ("png", "image/png"),
         };
         let name = format!("pasted-image-{}.{ext}", self.next_attachment_id);
-        self.start_upload(target.as_deref(), name, mime, move || Ok(image.bytes().to_vec()), cx);
+        self.start_upload(target.as_deref(), name, mime, Upload::Image(image), cx);
     }
 
     fn start_upload(
         &mut self, target: Option<&str>, name: String, mime: &'static str,
-        read: impl FnOnce() -> std::io::Result<Vec<u8>> + Send + 'static, cx: &mut Context<Self>,
+        source: Upload, cx: &mut Context<Self>,
     ) {
         let target_key = composer_key(target);
         let base = match self.attachment_device(&target_key).map(|id| self.base_url_for_env(&id)) {
@@ -135,14 +137,25 @@ impl TavcodeApp {
         let tx = self.ui_tx.clone();
         self.rt.spawn(async move {
             let upload = async {
-                let bytes = tokio::task::spawn_blocking(read).await??;
-                let image = mime.starts_with("image/");
-                let preview = image.then(|| format!("data:{mime};base64,{}", encode_base64(&bytes)));
+                let preview = |bytes: &[u8]| format!("data:{mime};base64,{}", encode_base64(bytes));
+                const MAX_PREVIEW: u64 = 4 << 20;
                 let (progress, key) = (tx.clone(), target_key.clone());
                 let on_progress = move |percent| {
                     let _ = progress.send(UiSignal::UploadProgress { target_key: key.clone(), id, percent });
                 };
-                let response = api.upload_temp_file(&name, mime, bytes, base.as_deref(), on_progress).await?;
+                let (response, preview) = match source {
+                    Upload::File(path, size) => {
+                        let thumb = if mime.starts_with("image/") && size <= MAX_PREVIEW {
+                            tokio::fs::read(&path).await.ok().filter(|b| b.len() as u64 <= MAX_PREVIEW).map(|b| preview(&b))
+                        } else { None };
+                        (api.upload_temp_file_from_path(&path, &name, mime, base.as_deref(), on_progress).await?, thumb)
+                    }
+                    Upload::Image(image) => {
+                        let bytes = image.bytes();
+                        let thumb = (bytes.len() as u64 <= MAX_PREVIEW).then(|| preview(bytes));
+                        (api.upload_temp_file(&name, mime, bytes.to_vec(), base.as_deref(), on_progress).await?, thumb)
+                    }
+                };
                 let file = response.files.into_iter().next().ok_or_else(|| anyhow::anyhow!("未收到檔案路徑"))?;
                 Ok::<_, anyhow::Error>((file.path, preview))
             }.await;

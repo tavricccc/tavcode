@@ -28,8 +28,32 @@ impl Platform for IosPlatform {
         dir
     }
 
-    fn open_url(&self, _url: &str) -> Result<()> {
-        Err(anyhow!("目前尚未支援開啟外部連結"))
+    fn open_url(&self, url: &str) -> Result<()> {
+        tavcode_ios_system::url::open_web(url).map_err(|e| anyhow!("{e}"))
+    }
+
+    fn has_photo_picker(&self) -> bool { true }
+
+    fn choose_attachments(&self, photos: bool) -> futures_util::future::LocalBoxFuture<'static, Result<Vec<PathBuf>>> {
+        use tavcode_ios_system::picker;
+        Box::pin(async move {
+            let files = if photos {
+                picker::pick_photos(picker::PhotoOptions { limit: 10, videos: true }).await
+            } else {
+                picker::pick_files(picker::FileOptions { multiple: true, ..Default::default() }).await
+            }.map_err(|e| anyhow!("{e}"))?;
+            Ok(files.into_iter().map(|file| file.path).collect())
+        })
+    }
+
+    fn pairing_scanner(&self) -> Option<futures_util::future::LocalBoxFuture<'static, Result<Option<String>>>> {
+        use tavcode_ios_system::qr;
+        Some(Box::pin(async {
+            qr::scan(qr::ScannerText {
+                hint: "對準電腦上的配對 QR Code".into(),
+                cancel: "取消".into(),
+            }).await.map_err(|e| anyhow!("{e}"))
+        }))
     }
 
     fn load_credential(&self, origin: &str) -> Result<Option<String>> {

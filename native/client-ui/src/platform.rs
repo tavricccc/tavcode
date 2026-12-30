@@ -147,6 +147,18 @@ pub trait Platform: Send + Sync + 'static {
         ready(Vec::new())
     }
 
+    /// UIKit picker futures must stay on the foreground executor.
+    fn choose_attachments(&self, _photos: bool) -> futures_util::future::LocalBoxFuture<'static, Result<Vec<PathBuf>>> {
+        let files = self.pick_files();
+        Box::pin(async move { Ok(files.await) })
+    }
+
+    fn has_photo_picker(&self) -> bool { false }
+
+    fn pairing_scanner(&self) -> Option<futures_util::future::LocalBoxFuture<'static, Result<Option<String>>>> {
+        None
+    }
+
     /// One file with one of these extensions. `kind` names them in the dialog.
     fn pick_file(&self, _kind: &str, _extensions: &[&str]) -> Reply<Option<PathBuf>> {
         ready(None)
