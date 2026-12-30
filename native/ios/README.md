@@ -17,7 +17,12 @@ The simulator also contains a system test shell. Only the system and input tests
 Every build runs in the `iOS` GitHub Actions workflow, which needs no Apple account.
 
 - `tavcode-ios-unsigned-ipa`: the device build. Sign it with your own Apple ID using a sideloading tool.
-- `tavcode-ios-screenshots-*`: what the simulator showed.
+- `tavcode-ios-simulator` contains the app for x86sim. Pushes to `tavcode/pure-hill` only build the two artifacts. Run the workflow manually for XCTest and `tavcode-ios-screenshots-*`.
+
+On first launch, enter the computer URL and the eight hexadecimal digits from
+Settings → Devices → Generate pairing code. The phone stores the token in Keychain
+and verifies the computer ID before reconnecting. Use the sidebar to forget the
+computer on this phone. This does not rotate the computer's shared token.
 
 On a Mac with Xcode:
 

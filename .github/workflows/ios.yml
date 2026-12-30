@@ -99,6 +99,8 @@ jobs:
           if-no-files-found: error
 
   test:
+    # This branch uses the simulator artifact with x86sim. Manual runs retain XCTest.
+    if: github.event_name != 'push' || github.ref != 'refs/heads/tavcode/pure-hill'
     needs: build
     strategy:
       fail-fast: false
