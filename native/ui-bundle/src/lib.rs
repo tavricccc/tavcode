@@ -37,5 +37,14 @@ pub use tokens::*;
 const RELEASE_KEYS: &[&str] = &[];
 
 pub fn release_keys() -> Vec<TrustedKey> {
-    RELEASE_KEYS.iter().map(|key| TrustedKey::from_hex(key).expect("RELEASE_KEYS holds valid keys")).collect()
+    RELEASE_KEYS.iter().copied()
+        .chain(option_env!("TAVCODE_UI_RELEASE_KEYS").unwrap_or("").split_whitespace())
+        .filter_map(|key| match TrustedKey::from_hex(key) {
+            Ok(key) => Some(key),
+            Err(error) => {
+                eprintln!("忽略無效的介面公鑰：{error}");
+                None
+            }
+        })
+        .collect()
 }

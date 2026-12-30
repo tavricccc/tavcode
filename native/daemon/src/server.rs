@@ -646,6 +646,8 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/push/key", get(handle_push_key))
         .route("/api/push", post(handle_push_post))
         .route("/api/push/relay", post(handle_push_relay))
+        .route("/api/ui/manifest.json", get(crate::ui_distribution::manifest))
+        .route("/api/ui/objects/{hash}", get(crate::ui_distribution::object))
         .route("/api/health", get(handle_health))
         .route("/api/bootstrap", get(handle_bootstrap))
         .route(

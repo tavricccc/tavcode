@@ -150,6 +150,16 @@ impl UiRuntime {
         if !base.starts_with("https://") && !local {
             return Err(UiError::Config("更新網址必須是 https".into()));
         }
+        self.check_at(fetcher, base).await
+    }
+
+    /// The paired API resolves relative paths itself. It may use the existing LAN
+    /// transport. No URL is accepted here and the same signature rules apply.
+    pub async fn check_paired(&self, fetcher: &impl Fetcher) -> Result<UpdateCheck, UiError> {
+        self.check_at(fetcher, "").await
+    }
+
+    async fn check_at(&self, fetcher: &impl Fetcher, base: &str) -> Result<UpdateCheck, UiError> {
         let _one_at_a_time = self.inner.updating.lock().await;
         let envelope = fetcher.fetch(&format!("{base}/manifest.json"), MAX_ENVELOPE).await?;
         let manifest = Envelope::open(&envelope, &self.inner.config.trusted_keys)?;
