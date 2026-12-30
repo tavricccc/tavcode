@@ -18,6 +18,8 @@ interface BottomSheetProps {
 }
 
 const EXIT_MS = 240;
+/** The whole top of a sheet drags it, including the bars that surfaces draw themselves. */
+const DRAG_AREA = ".sheet-handle, .bs-head, .m-surface-bar, .file-preview > header";
 
 export const BottomSheet: React.FC<BottomSheetProps> = ({
   open,
@@ -37,7 +39,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
   const [localExiting, setLocalExiting] = useState(false);
   const panel = useRef<HTMLDivElement>(null);
   const backdrop = useRef<HTMLDivElement>(null);
-  const dragStartRef = useRef<{ id: number; y: number; time: number } | null>(null);
+  const dragStartRef = useRef<{ id: number; x: number; y: number; time: number } | null>(null);
   const moved = useRef(false);
   const closeTimerRef = useRef<number | null>(null);
 
@@ -87,24 +89,46 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
 
   const dragHandlers = {
     onPointerDown(e: React.PointerEvent) {
-      if (!e.isPrimary || e.button !== 0 || (e.target as Element).closest("button,input,a")) return;
+      const target = e.target as Element;
       moved.current = false;
-      dragStartRef.current = { id: e.pointerId, y: e.clientY, time: performance.now() };
-      e.currentTarget.setPointerCapture(e.pointerId);
+      // React also reports presses in sheets opened from this one.
+      if (!e.isPrimary || e.button !== 0 || !panel.current?.contains(target)) return;
+      if (!target.closest(DRAG_AREA) || target.closest("input,textarea,select")) return;
+      dragStartRef.current = { id: e.pointerId, x: e.clientX, y: e.clientY, time: performance.now() };
     },
     onPointerMove(e: React.PointerEvent) {
       const start = dragStartRef.current;
       if (!start || start.id !== e.pointerId) return;
       const dy = e.clientY - start.y;
-      if (Math.abs(dy) >= 6) moved.current = true;
-      if (!moved.current || !panel.current) return;
+      if (!panel.current) return;
+      if (!moved.current) {
+        const dx = Math.abs(e.clientX - start.x);
+        if (Math.max(dx, Math.abs(dy)) < 6) return;
+        // Sideways scrolls the tabs.
+        if (dx > Math.abs(dy)) {
+          dragStartRef.current = null;
+          return;
+        }
+        // Not before: a tap has to reach the button under the finger.
+        moved.current = true;
+        panel.current.setPointerCapture(e.pointerId);
+      }
       panel.current.style.transition = "none";
       panel.current.style.setProperty("--slide-y", Math.max(0, dy) + "px");
       backdrop.current?.style.setProperty("--shade", String(Math.min(1, Math.max(0.15, 1 - dy / 360))));
     },
     onPointerUp: finishDrag,
     onPointerCancel: finishDrag,
-    onLostPointerCapture: finishDrag,
+    onLostPointerCapture(e: React.PointerEvent) {
+      // A finger is first captured by what it touched; losing that is not the end.
+      if (e.target === panel.current) finishDrag(e);
+    },
+    onClickCapture(e: React.MouseEvent) {
+      if (!moved.current || !panel.current?.contains(e.target as Node)) return;
+      moved.current = false;
+      e.preventDefault();
+      e.stopPropagation();
+    },
   };
 
   function finishDrag(e: React.PointerEvent) {
@@ -114,9 +138,8 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
     const dy = e.clientY - start.y;
     const velocity = dy / Math.max(1, performance.now() - start.time);
     const cancelled = e.type !== "pointerup";
-    if (cancelled || Math.abs(dy) >= 6) moved.current = true;
     panel.current?.style.removeProperty("transition");
-    if (!cancelled && (dy > 84 || (dy > 24 && velocity > 0.55))) {
+    if (!cancelled && moved.current && (dy > 84 || (dy > 24 && velocity > 0.55))) {
       requestClose();
     } else if (moved.current) {
       panel.current?.style.setProperty("--slide-y", "0px");
@@ -144,21 +167,16 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
         className={`bs-sheet ${tall ? "bs-tall" : ""} ${className}`}
         ref={panel}
         style={{ zIndex: zIndex + 1 }}
+        {...dragHandlers}
       >
         <div
           className="sheet-handle"
-          {...dragHandlers}
-          onClick={() => {
-            if (!moved.current) requestClose();
-          }}
+          onClick={requestClose}
         >
           <span />
         </div>
         {(title || headerRight) && (
-          <header
-            className="bs-head"
-            {...dragHandlers}
-          >
+          <header className="bs-head">
             <div className="min-w-0 flex-1">
               {title && <h3 className="truncate">{title}</h3>}
               {subtitle && <p className="truncate">{subtitle}</p>}
@@ -168,7 +186,6 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
               type="button"
               className="bs-close"
               aria-label="關閉"
-              onPointerDown={(e) => e.stopPropagation()}
               onClick={requestClose}
             >
               <X />

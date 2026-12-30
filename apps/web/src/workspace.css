@@ -2846,6 +2846,11 @@ kbd {
 .bs-surface .file-preview > header {
   padding: 2px 10px 8px;
 }
+/* Up and down moves the sheet, sideways scrolls the tabs. */
+.bs-sheet :is(.m-surface-bar, .file-preview > header),
+.bs-sheet :is(.m-surface-bar, .file-preview > header) * {
+  touch-action: pan-x;
+}
 .m-surface-tabs {
   display: flex;
   align-items: center;
