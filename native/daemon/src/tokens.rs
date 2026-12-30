@@ -500,6 +500,8 @@ fn antigravity_model(chat: &[u8]) -> String {
         | "gemini-3.8-flash-high" | "gemini-3.8-flash-low" | "gemini-3.8-flash-tiered"
         | "gemini-3.8-flash-n" => "gemini-3.8-flash",
         "gemini-3-pro-high" | "gemini-3-pro-low" => "gemini-3-pro",
+        "gemini-helium" | "gemini-helium-low" | "gemini-helium-medium" | "gemini-helium-high"
+        | "gemini-helium-xhigh" | "gemini-helium-tiered-xhigh" => "gemini-4-helium",
         "gemini-flash-worker-agy" => "gemini-4-hydrogen",
         "gemini-pro-orchestrator-neon" => "gemini-4-neon",
         // An internal number says nothing to the reader, and guessing would be wrong.

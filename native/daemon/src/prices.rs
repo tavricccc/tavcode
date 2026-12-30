@@ -107,6 +107,21 @@ fn own_prices(list: &Value) -> Map<String, Value> {
     kept
 }
 
+/// The price list's name for a model that an agent's logs call something else.
+fn listed_name(model: &str) -> &str {
+    // Antigravity adds the thinking level, which costs the same per token.
+    let model = ["-extra-low", "-low", "-medium", "-high"]
+        .iter()
+        .find_map(|level| model.strip_suffix(level).filter(|name| name.starts_with("gemini-")))
+        .unwrap_or(model);
+    match model {
+        // Google sells it without the generation in its name.
+        "gemini-4-helium" => "gemini-helium",
+        "gemini-3.1-pro" => "gemini-3.1-pro-preview",
+        _ => model,
+    }
+}
+
 fn parse_all(kept: &Map<String, Value>) -> HashMap<String, Price> {
     let price = |(name, fields): (&String, &Value)| {
         Some((name.clone(), Price::parse(fields.as_object()?)?))
@@ -129,7 +144,9 @@ impl PriceList {
 
     /// `None` when the model has no public price.
     pub fn cost(&self, record: &TokenRecord) -> Option<f64> {
-        self.prices.read().get(&record.model).map(|price| price.cost(record))
+        let prices = self.prices.read();
+        let price = prices.get(&record.model).or_else(|| prices.get(listed_name(&record.model)))?;
+        Some(price.cost(record))
     }
 
     /// Downloads the list once a day. Without a connection the saved one stays in use.
@@ -184,6 +201,7 @@ mod tests {
                 "output_cost_per_token_above_272k_tokens": 6e-5,
                 "cache_read_input_token_cost_above_272k_tokens": 8e-7 },
             "gemini/gemini-x": { INPUT: 3e-6, OUTPUT: 1.5e-5 },
+            "gemini-helium": { INPUT: 1.5e-6, OUTPUT: 7.5e-6 },
             "azure/gpt-y": { INPUT: 1.0, OUTPUT: 1.0 },
         })
     }
@@ -208,6 +226,9 @@ mod tests {
         assert_eq!(cost("gpt-x", [72_000, 1000, 200_000, 0, 0]), Some(0.576 + 0.04 + 0.08));
         assert_eq!(cost("gpt-x", [72_001, 0, 200_000, 0, 0]), Some(1.312016));
         assert_eq!(cost("gemini-x", [M, 0, 0, 0, 0]), Some(3.0));
+        assert_eq!(cost("gemini-x-extra-low", [M, 0, 0, 0, 0]), Some(3.0));
+        assert_eq!(cost("gemini-4-helium", [M, M, 0, 0, 0]), Some(9.0));
+        assert_eq!(cost("gpt-x-high", [M, 0, 0, 0, 0]), None);
         assert_eq!(cost("gpt-y", [M, 0, 0, 0, 0]), None);
     }
 }

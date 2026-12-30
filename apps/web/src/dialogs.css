@@ -1591,7 +1591,8 @@
 .token-ranking tbody th > div { display: flex; align-items: center; gap: 10px; }
 .token-ranking tbody th > div > div { flex: 1; min-width: 0; }
 .token-ranking tbody th span { display: flex; align-items: baseline; gap: 8px; }
-.token-ranking tbody th b { min-width: 0; overflow: hidden; font-size: 14px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+/* Fills the row: iOS can measure a name narrower than it draws it, and would cut off its end. */
+.token-ranking tbody th b { flex: 1; min-width: 0; overflow: hidden; font-size: 14px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .token-ranking tbody th small { flex: none; }
 .token-ranking tbody th i {
   display: block;
