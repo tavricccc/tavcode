@@ -337,8 +337,20 @@ export function setCaretTextOffset(root: HTMLElement, targetOffset: number): voi
   let remaining = targetOffset;
   const walk = (node: Node): { container: Node; offset: number } | null => {
     if (node.nodeType === Node.TEXT_NODE) {
-      const len = (node.textContent ?? "").replace(/\u200B/g, "").length;
-      if (remaining <= len) return { container: node, offset: remaining };
+      const raw = node.textContent ?? "";
+      const len = raw.replace(/\u200B/g, "").length;
+      if (remaining <= len) {
+        let domOffset = 0;
+        let logical = 0;
+        while (domOffset < raw.length && logical < remaining) {
+          if (raw[domOffset] !== "\u200B") logical++;
+          domOffset++;
+        }
+        while (domOffset < raw.length && raw[domOffset] === "\u200B") {
+          domOffset++;
+        }
+        return { container: node, offset: domOffset };
+      }
       remaining -= len;
       return null;
     }

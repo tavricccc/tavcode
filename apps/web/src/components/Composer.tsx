@@ -501,6 +501,7 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const editorRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const isComposingRef = useRef(false);
   const targetBaseUrl = appActions.getPeerBaseUrl(targetEnvId);
   const loadMedia = (path: string) => readMedia(path, targetBaseUrl);
   const isTargetLocal = !targetEnvId || targetEnvId === localEnvironment?.id;
@@ -525,6 +526,7 @@ export const Composer: React.FC<ComposerProps> = ({
   useLayoutEffect(() => {
     const el = editorRef.current;
     if (!el) return;
+    if (isComposingRef.current) return;
     if (lastDomTextRef.current === text) return;
     hydrateComposerDom(el, text, loadMedia);
     lastDomTextRef.current = text;
@@ -1063,7 +1065,17 @@ export const Composer: React.FC<ComposerProps> = ({
                 suppressContentEditableWarning
                 data-empty={text || uploading ? undefined : "true"}
                 data-placeholder={resolvedPlaceholder}
-                onInput={syncFromDom}
+                onCompositionStart={() => {
+                  isComposingRef.current = true;
+                }}
+                onCompositionEnd={() => {
+                  isComposingRef.current = false;
+                  syncFromDom();
+                }}
+                onInput={() => {
+                  if (isComposingRef.current) return;
+                  syncFromDom();
+                }}
                 onKeyUp={saveSelectionRange}
                 onMouseUp={saveSelectionRange}
                 onBlur={saveSelectionRange}
