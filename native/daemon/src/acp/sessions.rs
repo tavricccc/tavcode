@@ -13,6 +13,7 @@ use crate::protocol::{ApprovalDecisionInput, CreateThreadInput, SendMessageInput
 use crate::runtimes::RuntimeManager;
 use crate::scheduler::compute_next_cron_run;
 use crate::shared::{exhausted_reset_at, has_recovered_quota, strip_agent_notices};
+use crate::subagent_report::{ReportReceipt, SubagentReport};
 use crate::types::*;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -96,13 +97,14 @@ fn build_first_turn_intro(thread: &Thread) -> String {
         .unwrap_or_else(|| "medium".to_string());
     format!(
         "<runtime_info>tavcode · {}/{} ({}) · cwd={}\n\
-Deferred MCP (tool_search/tool_call): thread_create/read/list/search/send/organize, html_preview/html_render, request_secret, schedule_task/list/cancel, mcp_server_update.\n\
+Deferred MCP (tool_search/tool_call): thread_create/read/list/search/send/organize, html_preview/html_render, request_secret, schedule_task/list/update/run_now/cancel, mcp_server_update.\n\
 Rules:\n\
 - prepare_bash (deferred): before running long (>6000 bytes) or double-backslash Git Bash scripts on Windows, pass the original script as command and run the returned command in Bash through normal approvals. Never include secrets.\n\
 - Delegate only when explicitly requested, exclusively through tavcode delegate_task. Never use provider-native subagents, agent CLIs or thread_create as a substitute. If already delegated, any authorized additional work must be a sibling reporting to the root.\n\
 - Wait for automatic reports. After a direct report NEVER proactively read that delegate again. No polling, status checks or progress reads by any tool unless explicitly requested by the user. Never bulk-read agent histories without necessity. For essential missing context start with the latest 3 text messages only, then narrow by keyword. No tools, thinking or raw history unless specifically needed.\n\
 - thread_create: only when user asks to open/hand off to a new independent thread; after handing off the whole task, you may settle this thread via thread_organize(settle).\n\
 - thread_read: Even an explicit user-supplied thr_ ID is NOT permission to read bulk history. Only read when needed, start with overview limit=3. For specifically requested diagnostics use mode=\"status\", includeDiff=true or targeted afterSeq/nextSeq pagination, never full=true without necessity. A delegate notification is not a request to read.\n\
+- thread_search: to find an earlier conversation the user mentions, omit threadId. Then read only what is needed.\n\
 - html_preview→html_render: for charts, comparisons, visuals, or visual/UI demos (never start a server for it).\n\
 - request_secret: for any login, token, PIN, pairing code, or sudo password only the user can give (never ask in chat; use delivery=\"file\" for sudo -S).\n\
 - schedule_task: when only asked to schedule, set the schedule without running the prompt immediately.\n\
@@ -182,6 +184,10 @@ pub struct SessionManager {
     stopped_threads: Arc<Mutex<HashSet<String>>>,
     active_turns: Arc<Mutex<HashSet<String>>>,
     pub(crate) idle_changed: tokio::sync::Notify,
+    /// A report for another device was queued.
+    pub(crate) report_queued: tokio::sync::Notify,
+    /// Held while checking for a repeated report and saving a new one.
+    receiving_report: tokio::sync::Mutex<()>,
     /// Threads resumed before their reset time because quota looked available.
     early_resumes: Mutex<HashSet<String>>,
 }
@@ -221,6 +227,8 @@ impl SessionManager {
             stopped_threads: Arc::new(Mutex::new(HashSet::new())),
             active_turns: Arc::new(Mutex::new(HashSet::new())),
             idle_changed: Default::default(),
+            report_queued: Default::default(),
+            receiving_report: Default::default(),
             early_resumes: Mutex::new(HashSet::new()),
         }
     }
@@ -405,6 +413,9 @@ impl SessionManager {
             acp_session_id: None,
             status: Some(ThreadStatus::Idle),
         });
+        if let Some(ref target) = input.report_to {
+            self.store.set_report_target(&thread.id, target)?;
+        }
         self.emit_thread_upsert(thread.clone());
         if let Some(ref pid) = thread.parent_thread_id {
             self.refresh_parent_after_child_change(pid).await;
@@ -2114,25 +2125,31 @@ impl SessionManager {
                 compute_next_cron_run(expr, Local::now())
                     .map(|dt| dt.with_timezone(&Utc).to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
             });
-            let _ = self
-                .store
-                .mark_scheduled_task_run(&task.id, next_run.as_deref());
-            let _ = self
-                .send_message(
-                    &task.thread_id,
-                    SendMessageInput {
-                        content: task.prompt,
-                        expected_selection: None,
-                        attachments: None,
-                        model: None,
-                        thinking_level: None,
-                        runtime_mode: None,
-                        provider_instance_id: None,
-                        mode: None,
-                    },
-                )
-                .await;
+            let _ = self.run_scheduled_task(&task, next_run.as_deref()).await;
         }
+    }
+
+    /// Counts the run first, so a failure cannot repeat it.
+    pub async fn run_scheduled_task(
+        self: &Arc<Self>,
+        task: &ScheduledTaskRecord,
+        next_run: Option<&str>,
+    ) -> Result<SendMessageResult, String> {
+        let _ = self.store.mark_scheduled_task_run(&task.id, next_run);
+        self.send_message(
+            &task.thread_id,
+            SendMessageInput {
+                content: task.prompt.clone(),
+                expected_selection: None,
+                attachments: None,
+                model: None,
+                thinking_level: None,
+                runtime_mode: None,
+                provider_instance_id: None,
+                mode: None,
+            },
+        )
+        .await
     }
 
     pub async fn discover_models(
@@ -2279,67 +2296,76 @@ impl SessionManager {
         summary: &'a str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
         Box::pin(async move {
-            let Some(ref parent_id) = child.parent_thread_id else {
-                return;
-            };
-            let Some(parent) = self.store.get_thread(parent_id) else {
-                return;
-            };
-            let short_summary: String = summary.chars().take(600).collect();
-            let ev = self.store.append_event(
-                parent_id,
-                "subagent_completed",
-                json!({
-                    "childThreadId": child.id,
-                    "title": child.title,
-                    "outcome": outcome,
-                    "summary": short_summary,
-                    "providerDriver": child.provider_driver,
-                    "providerBadge": child.provider_badge,
-                    "model": child.model,
-                }),
-                None,
-            );
-            self.emit_thread_event(ev);
-
-            let refreshed = self
-                .refresh_parent_after_child_change(parent_id)
-                .await
-                .unwrap_or(parent);
-
-            if refreshed.status != ThreadStatus::Stopped && !refreshed.settled {
-                let label = if outcome == "stopped" {
-                    "stopped abnormally"
-                } else {
-                    outcome
-                };
-                let note_summary: String = summary.chars().take(1000).collect();
-                let note = format!(
-                    "[Subagent {} \"{}\" {}]: {}",
-                    child.id, child.title, label, note_summary
-                );
-                let mgr = self.clone();
-                let pid_owned = parent_id.clone();
-                tokio::spawn(async move {
-                    let _ = mgr
-                        .send_message_with_source(
-                            &pid_owned,
-                            SendMessageInput {
-                                content: note,
-                                expected_selection: None,
-                                attachments: None,
-                                model: None,
-                                thinking_level: None,
-                                runtime_mode: None,
-                                provider_instance_id: None,
-                                mode: Some("queue".to_string()),
-                            },
-                            Some("subagent"),
-                        )
-                        .await;
-                });
+            let mut report = SubagentReport::new(child, outcome, summary);
+            if let Some(ref parent_id) = child.parent_thread_id {
+                self.receive_report(parent_id, &report).await;
+            } else if let Some(target) = self.store.get_report_target(&child.id) {
+                report.report_id = Some(Uuid::new_v4().simple().to_string());
+                match self.store.queue_report(&target, &report) {
+                    Ok(()) => self.report_queued.notify_one(),
+                    Err(e) => eprintln!("[reports] {e}"),
+                }
             }
         })
+    }
+
+    /// Takes a report from a paired device. The same report may arrive more than once.
+    pub async fn receive_remote_report(
+        self: &Arc<Self>,
+        from: &EnvironmentPeer,
+        parent_id: &str,
+        mut report: SubagentReport,
+    ) -> ReportReceipt {
+        if self.store.get_thread(parent_id).is_none() {
+            return ReportReceipt::Gone;
+        }
+        let has = |kind, field, value: &str| self.store.has_event_with(parent_id, kind, field, value);
+        if !has("subagent_spawned", "childThreadId", &report.child_thread_id) {
+            return ReportReceipt::Unknown;
+        }
+        let _receiving = self.receiving_report.lock().await;
+        if !report.report_id.as_deref().is_some_and(|id| has("subagent_completed", "reportId", id)) {
+            report.environment_id = Some(from.id.clone());
+            report.environment_name = Some(from.name.clone());
+            self.receive_report(parent_id, &report).await;
+        }
+        ReportReceipt::Accepted
+    }
+
+    /// Records how a child's run ended and wakes the parent.
+    pub async fn receive_report(self: &Arc<Self>, parent_id: &str, report: &SubagentReport) {
+        let Some(parent) = self.store.get_thread(parent_id) else {
+            return;
+        };
+        self.emit_custom_event(parent_id, "subagent_completed", json!(report.for_event()));
+        let refreshed = self
+            .refresh_parent_after_child_change(parent_id)
+            .await
+            .unwrap_or(parent);
+        if refreshed.status == ThreadStatus::Stopped || refreshed.settled {
+            return;
+        }
+        let note = report.note();
+        let mgr = self.clone();
+        let parent_id = parent_id.to_string();
+        tokio::spawn(async move {
+            let _ = mgr
+                .send_message_with_source(
+                    &parent_id,
+                    SendMessageInput {
+                        content: note,
+                        expected_selection: None,
+                        attachments: None,
+                        model: None,
+                        thinking_level: None,
+                        runtime_mode: None,
+                        provider_instance_id: None,
+                        mode: Some("queue".to_string()),
+                    },
+                    Some("subagent"),
+                )
+                .await;
+        });
     }
 
     pub async fn check_auto_compact(&self) -> u64 {

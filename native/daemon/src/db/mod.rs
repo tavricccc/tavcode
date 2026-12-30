@@ -1,4 +1,5 @@
 pub mod compaction;
+mod remote_reports;
 
 use crate::protocol::{derive_badge, make_short_thread_id, normalize_instance_name};
 use crate::tokens::{TokenRecord, TokenSource};
@@ -857,7 +858,7 @@ impl DaemonStore {
 
     pub fn get_scheduled_task(&self, id: &str) -> Option<ScheduledTaskRecord> {
         let conn = self.read_conn();
-        let res = conn.prepare_cached("SELECT id, thread_id, prompt, run_at, cron, max_runs, runs, active, created_at, last_run_at FROM scheduled_tasks WHERE id = ?1")
+        let res = conn.prepare_cached("SELECT id, thread_id, prompt, run_at, cron, max_runs, runs, active, created_at, last_run_at, paused FROM scheduled_tasks WHERE id = ?1")
             .ok()?
             .query_row(params![id], map_scheduled_task)
             .optional()
@@ -874,19 +875,19 @@ impl DaemonStore {
         let conn = self.read_conn();
         let (sql, p): (&str, Vec<&str>) = match (thread_id, active_only) {
             (Some(tid), true) => (
-                "SELECT id, thread_id, prompt, run_at, cron, max_runs, runs, active, created_at, last_run_at FROM scheduled_tasks WHERE thread_id = ?1 AND active = 1 ORDER BY run_at ASC",
+                "SELECT id, thread_id, prompt, run_at, cron, max_runs, runs, active, created_at, last_run_at, paused FROM scheduled_tasks WHERE thread_id = ?1 AND active = 1 ORDER BY run_at ASC",
                 vec![tid],
             ),
             (Some(tid), false) => (
-                "SELECT id, thread_id, prompt, run_at, cron, max_runs, runs, active, created_at, last_run_at FROM scheduled_tasks WHERE thread_id = ?1 ORDER BY run_at ASC",
+                "SELECT id, thread_id, prompt, run_at, cron, max_runs, runs, active, created_at, last_run_at, paused FROM scheduled_tasks WHERE thread_id = ?1 ORDER BY run_at ASC",
                 vec![tid],
             ),
             (None, true) => (
-                "SELECT id, thread_id, prompt, run_at, cron, max_runs, runs, active, created_at, last_run_at FROM scheduled_tasks WHERE active = 1 ORDER BY run_at ASC",
+                "SELECT id, thread_id, prompt, run_at, cron, max_runs, runs, active, created_at, last_run_at, paused FROM scheduled_tasks WHERE active = 1 ORDER BY run_at ASC",
                 vec![],
             ),
             (None, false) => (
-                "SELECT id, thread_id, prompt, run_at, cron, max_runs, runs, active, created_at, last_run_at FROM scheduled_tasks ORDER BY run_at ASC",
+                "SELECT id, thread_id, prompt, run_at, cron, max_runs, runs, active, created_at, last_run_at, paused FROM scheduled_tasks ORDER BY run_at ASC",
                 vec![],
             ),
         };
@@ -910,8 +911,8 @@ impl DaemonStore {
     pub fn list_due_scheduled_tasks(&self, now_iso_str: &str) -> Vec<ScheduledTaskRecord> {
         let conn = self.read_conn();
         let mut stmt = match conn.prepare_cached(
-            "SELECT id, thread_id, prompt, run_at, cron, max_runs, runs, active, created_at, last_run_at
-             FROM scheduled_tasks WHERE active = 1 AND run_at <= ?1 ORDER BY run_at ASC",
+            "SELECT id, thread_id, prompt, run_at, cron, max_runs, runs, active, created_at, last_run_at, paused
+             FROM scheduled_tasks WHERE active = 1 AND paused = 0 AND run_at <= ?1 ORDER BY run_at ASC",
         ) {
             Ok(s) => s,
             Err(_) => return vec![],
@@ -946,6 +947,16 @@ impl DaemonStore {
             );
         }
         self.get_scheduled_task(id)
+    }
+
+    /// Changes what a task does and when. Leaves the run count to the scheduler.
+    pub fn update_scheduled_task(&self, task: &ScheduledTaskRecord) -> bool {
+        let conn = self.writer.lock();
+        conn.execute(
+            "UPDATE scheduled_tasks SET prompt = ?1, run_at = ?2, cron = ?3, max_runs = ?4, paused = ?5 WHERE id = ?6 AND active = 1",
+            params![task.prompt, task.run_at, task.cron, task.max_runs, task.paused, task.id],
+        )
+        .is_ok_and(|n| n > 0)
     }
 
     pub fn cancel_scheduled_task(&self, id: &str) -> bool {
@@ -3342,7 +3353,23 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             active INTEGER NOT NULL DEFAULT 1,
             created_at TEXT NOT NULL,
             last_run_at TEXT,
+            paused INTEGER NOT NULL DEFAULT 0,
             FOREIGN KEY (thread_id) REFERENCES threads(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS remote_parents (
+            thread_id TEXT PRIMARY KEY,
+            environment_id TEXT NOT NULL,
+            parent_thread_id TEXT NOT NULL,
+            FOREIGN KEY (thread_id) REFERENCES threads(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS report_outbox (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            environment_id TEXT NOT NULL,
+            parent_thread_id TEXT NOT NULL,
+            report_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
         );
 
         CREATE INDEX IF NOT EXISTS idx_scheduled_active_run ON scheduled_tasks(active, run_at);",
@@ -3356,6 +3383,7 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     );
     let _ = conn.execute("ALTER TABLE threads ADD COLUMN auto_resume_json TEXT;", []);
     let _ = conn.execute("ALTER TABLE threads ADD COLUMN base_commit TEXT;", []);
+    let _ = conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN paused INTEGER NOT NULL DEFAULT 0;", []);
     Ok(())
 }
 
@@ -3371,6 +3399,7 @@ fn map_scheduled_task(r: &Row) -> rusqlite::Result<ScheduledTaskRecord> {
         active: r.get::<_, i64>(7)? != 0,
         created_at: r.get(8)?,
         last_run_at: r.get(9)?,
+        paused: r.get::<_, i64>(10)? != 0,
     })
 }
 

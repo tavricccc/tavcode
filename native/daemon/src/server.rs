@@ -23,6 +23,7 @@ use crate::protocol::{
     SendMessageInput, WsClientMessage, WsServerMessage, DEFAULT_DAEMON_PORT,
 };
 use crate::runtimes::RuntimeManager;
+use crate::subagent_report::{PendingReport, ReportReceipt, SubagentReport};
 use crate::themes::ThemeManager;
 use crate::tokens::TokenUsageService;
 use crate::toolchain::{Tool, ToolManager};
@@ -145,6 +146,25 @@ impl Drop for PendingWrite<'_> {
 }
 
 impl AppState {
+    /// Picks up what paired devices finished for this one.
+    pub async fn collect_reports(&self) {
+        for peer in self.store.list_peers().iter().filter(|p| p.peer.status == "online") {
+            let mut done = Vec::new();
+            for pending in self.peers.collect_reports(peer, &[]).await {
+                let receipt = self
+                    .sessions
+                    .receive_remote_report(&peer.peer, &pending.target.thread_id, pending.report)
+                    .await;
+                if receipt != ReportReceipt::Unknown {
+                    done.push(pending.id);
+                }
+            }
+            if !done.is_empty() {
+                self.peers.collect_reports(peer, &done).await;
+            }
+        }
+    }
+
     fn begin_write(&self) -> Option<PendingWrite<'_>> {
         let mut count = self.pending_writes.lock();
         if self.stopping.load(Ordering::SeqCst) {
@@ -466,14 +486,18 @@ pub async fn start_daemon(options: DaemonServerOptions) -> Result<RunningDaemon,
     let app = build_router(state.clone());
     let shutdown_state = state.clone();
     let join_handle = tokio::spawn(async move {
-        let _ = axum::serve(
+        let delivery = shutdown_state.clone();
+        let serve = axum::serve(
             listener,
             app.into_make_service_with_connect_info::<SocketAddr>(),
         )
         .with_graceful_shutdown(async move {
             shutdown_state.shutdown_notify.notified().await;
-        })
-        .await;
+        });
+        tokio::select! {
+            _ = serve => {}
+            _ = delivery.peers.deliver_reports(&delivery.sessions.report_queued) => {}
+        }
     });
 
     Ok(RunningDaemon {
@@ -543,6 +567,8 @@ fn spawn_background_timers(state: Arc<AppState>) {
             st_30.broadcast(&WsServerMessage::PeersUpdated {
                 peers: st_30.peers.list_peers(),
             });
+            let Some(_write) = st_30.begin_write() else { break };
+            st_30.collect_reports().await;
         }
     });
 
@@ -703,6 +729,8 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/peers/pair-code", post(handle_create_pair_code))
         .route("/api/peers/redeem", post(handle_redeem_pair_code))
         .route("/api/peers/confirm", post(handle_confirm_peer))
+        .route("/api/peers/report", post(handle_peer_report))
+        .route("/api/peers/{id}/reports", post(handle_collect_reports))
         .route("/api/peers/connections", get(handle_peer_connections))
         .route("/api/peers/link", post(handle_link_peer))
         .route("/api/peers/{id}", delete(handle_delete_peer))
@@ -1923,6 +1951,52 @@ async fn handle_confirm_peer(
         Ok(()) => Json(json!({ "token": state.peers.issue_access(id) })).into_response(),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PeerReport {
+    environment_id: String,
+    parent_thread_id: String,
+    report: SubagentReport,
+}
+
+/// A thread that was delegated to a paired device finished a run there.
+async fn handle_peer_report(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<PeerReport>,
+) -> Response {
+    let Some(peer) = state.store.get_peer(&body.environment_id) else {
+        return err_json(StatusCode::FORBIDDEN, "尚未配對的裝置");
+    };
+    match state.sessions.receive_remote_report(&peer.peer, &body.parent_thread_id, body.report).await {
+        ReportReceipt::Accepted => Json(json!({ "ok": true })).into_response(),
+        ReportReceipt::Gone => err_json(StatusCode::GONE, "原對話已刪除"),
+        ReportReceipt::Unknown => err_json(StatusCode::CONFLICT, "原對話沒有委派這項工作"),
+    }
+}
+
+#[derive(Deserialize)]
+struct CollectReports {
+    done: Vec<i64>,
+}
+
+/// A paired device picks up its reports itself.
+async fn handle_collect_reports(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<CollectReports>,
+) -> Response {
+    let mut reports: Vec<PendingReport> = state.store.list_pending_reports();
+    reports.retain(|r| r.target.environment_id == id);
+    reports.retain(|r| {
+        let done = body.done.contains(&r.id);
+        if done {
+            state.store.remove_pending_report(r.id);
+        }
+        !done
+    });
+    Json(reports).into_response()
 }
 
 async fn handle_peer_connections(State(state): State<Arc<AppState>>) -> Response {

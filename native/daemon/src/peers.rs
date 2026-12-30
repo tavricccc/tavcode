@@ -1,11 +1,13 @@
 use crate::db::{now_iso, DaemonStore, StoredPeer};
+use crate::mcp::access::RemoteCaller;
 use crate::protocol::{PairingBundle, APP_VERSION};
+use crate::subagent_report::PendingReport;
 use crate::tunnel::TunnelManager;
 use crate::types::EnvironmentPeer;
 use crate::web_notifications::WebPushPayload;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use parking_lot::Mutex;
 use rand::RngCore;
@@ -534,6 +536,7 @@ impl PeerManager {
         env_id_or_name: &str,
         tool_name: &str,
         args: &Value,
+        caller: Option<&RemoteCaller>,
     ) -> Result<Value, String> {
         let starts_work = matches!(tool_name, "thread_create" | "delegate_task");
         if starts_work && args.get("cwd").and_then(|v| v.as_str()).is_none_or(|c| c.trim().is_empty()) {
@@ -543,21 +546,18 @@ impl PeerManager {
         let peer = self
             .get_stored_peer(env_id_or_name)
             .ok_or_else(|| format!("Remote peer \"{env_id_or_name}\" not found"))?;
-        let base_url = if peer.peer.status == "online" && peer.peer.active_url.is_some() {
-            peer.peer.active_url.clone()
-        } else {
-            self.race_peer_health(&peer)
-                .await
-                .and_then(|p| p.active_url)
-        };
-        let Some(url) = base_url else {
+        let Some(url) = self.reachable_url(&peer).await else {
             return Err(format!("No reachable URL for peer \"{}\"", peer.peer.name));
         };
+        let mut params = json!({ "name": tool_name, "arguments": args });
+        if let Some(caller) = caller {
+            params["_meta"] = caller.to_meta();
+        }
         let mut req = self.http.post(format!("{url}/mcp")).json(&json!({
             "jsonrpc": "2.0",
             "id": 1,
             "method": "tools/call",
-            "params": { "name": tool_name, "arguments": args }
+            "params": params
         }));
         if let Some(ref tok) = peer.token {
             req = req.bearer_auth(tok);
@@ -585,6 +585,99 @@ impl PeerManager {
             return Err(msg.to_string());
         }
         Ok(rpc.get("result").cloned().unwrap_or(Value::Null))
+    }
+
+    async fn reachable_url(&self, peer: &StoredPeer) -> Option<String> {
+        if peer.peer.status == "online" && peer.peer.active_url.is_some() {
+            return peer.peer.active_url.clone();
+        }
+        self.race_peer_health(peer).await?.active_url
+    }
+
+    /// Sends queued reports to the devices that delegated the work, for as long as the daemon runs.
+    pub async fn deliver_reports(&self, queued: &tokio::sync::Notify) {
+        const FIRST_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+        const LAST_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
+        let mut retry = FIRST_RETRY;
+        loop {
+            if self.send_pending_reports().await {
+                retry = FIRST_RETRY;
+                queued.notified().await;
+            } else {
+                match tokio::time::timeout(retry, queued.notified()).await {
+                    Ok(()) => retry = FIRST_RETRY,
+                    Err(_) => retry = (retry * 2).min(LAST_RETRY),
+                }
+            }
+        }
+    }
+
+    /// The reports a device holds for this one, after it drops those already `done`.
+    /// Needed because that device may have no address to reach this one.
+    pub async fn collect_reports(&self, peer: &StoredPeer, done: &[i64]) -> Vec<PendingReport> {
+        let (Some(url), Some(token)) = (&peer.peer.active_url, &peer.token) else { return vec![] };
+        let request = self
+            .http
+            .post(format!("{url}/api/peers/{}/reports", self.store.get_environment_id()))
+            .bearer_auth(token)
+            .json(&json!({ "done": done }));
+        // A device with an older version has no such address. That is fine.
+        match request.send().await {
+            Ok(r) if r.status().is_success() => r.json().await.unwrap_or_default(),
+            _ => vec![],
+        }
+    }
+
+    /// Whether nothing is left to send.
+    async fn send_pending_reports(&self) -> bool {
+        let mut offline = HashSet::new();
+        let mut done = true;
+        for pending in self.store.list_pending_reports() {
+            let device = &pending.target.environment_id;
+            let age = DateTime::parse_from_rfc3339(&pending.created_at)
+                .map_or(Duration::MAX, |at| Utc::now().signed_duration_since(at));
+            let peer = self.store.get_peer(device).filter(|_| age < Duration::days(3));
+            let Some((peer, token)) = peer.and_then(|p| Some((p.clone(), p.token?))) else {
+                self.store.remove_pending_report(pending.id);
+                continue;
+            };
+            if offline.contains(device) {
+                done = false;
+                continue;
+            }
+            let Some(url) = self.reachable_url(&peer).await else {
+                offline.insert(device.clone());
+                done = false;
+                continue;
+            };
+            let sent = self
+                .http
+                .post(format!("{url}/api/peers/report"))
+                .bearer_auth(token)
+                .json(&json!({
+                    "environmentId": self.store.get_environment_id(),
+                    "parentThreadId": pending.target.thread_id,
+                    "report": pending.report,
+                }))
+                .send()
+                .await;
+            let finished = match sent.map(|r| r.status().as_u16()) {
+                Ok(200..=299 | 404 | 410) => true,
+                // The other device has not saved the start of this work yet, or never did.
+                Ok(409) => age > Duration::minutes(10),
+                Ok(_) => false,
+                Err(_) => {
+                    offline.insert(device.clone());
+                    false
+                }
+            };
+            if finished {
+                self.store.remove_pending_report(pending.id);
+            } else {
+                done = false;
+            }
+        }
+        done
     }
 }
 

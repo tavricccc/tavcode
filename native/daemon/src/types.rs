@@ -58,7 +58,8 @@ impl ConfigMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Ordered from the fewest to the most permissions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RuntimeMode {
     ApprovalRequired,
@@ -578,6 +579,7 @@ pub struct ScheduledTaskRecord {
     pub max_runs: Option<i64>,
     pub runs: i64,
     pub active: bool,
+    pub paused: bool,
     pub created_at: String,
     pub last_run_at: Option<String>,
 }

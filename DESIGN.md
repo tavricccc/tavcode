@@ -16,9 +16,9 @@
    - `list_instances` (returns named instances, driver, models, remaining quota)
    - `thread_list`
    - `thread_read` (structured overview with cwd, branch, changed files, lineage, last turns + paginated range read; supports `thr_...` copy-paste handoff)
-   - `thread_search` (keyword search inside a thread's history)
+   - `thread_search` (find conversations by title or content, or search inside one)
    - `thread_send` (message another thread or wake a finished subagent)
-   - `delegate_task` (spawn child thread on any named instance + model + thinking level + `isolation: "shared" | "worktree"` + optional `environment`; notifies parent on completion)
+   - `delegate_task` (spawn child thread on any named instance + model + thinking level + `isolation: "shared" | "worktree"` + optional `environment`; keeps within the caller's permission mode; notifies the parent on completion, also from another device)
    - `task_status` / `task_cancel`
    - `register_background_process` (lets agents label intentionally detached long-running servers)
 6. **Background Daemon, Auto-Start & Orphan Process Tracker**:

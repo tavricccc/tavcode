@@ -25,7 +25,7 @@ Native Rust implementation of the `tavcode` non-UI core: HTTP/WebSocket daemon, 
 
 ## MCP Response Compaction & Pagination
 
-Both `apps/daemon` and `native/daemon` serialize MCP JSON payloads compactly (no pretty-printing) and expose identical contracts:
+Both `apps/daemon` and `native/daemon` serialize MCP JSON payloads compactly (no pretty-printing). Permission limits, tools on paired devices, search across conversations and `schedule_update`/`schedule_run_now` exist only in `native/daemon`.
 
 - **`thread_read`**:
   - `mode: "status"` (or `"progress"`): lightweight progress check (`status`, `lastSeq`, `toolCalls`, `totalEvents`, and the single latest compact message). Skips Git and full history scans.
@@ -35,6 +35,10 @@ Both `apps/daemon` and `native/daemon` serialize MCP JSON payloads compactly (no
     - **Raw event retrieval**: default compact mode summarizes `tool_call`/`tool_update` payloads (`toolCallId`, `name`, `status`, `title`, up to 3 `locations`) and marks truncated items with `truncated: true`. To fetch an uncompacted raw event, pass `full: true` with `afterSeq: seq - 1, limit: 1`. **For raw tool events (`tool_call`/`tool_update`/`plan`), you must pass BOTH `includeTools: true` and `full: true`** (and `includeThinking: true` for raw `thinking_delta`).
 - Use only tavcode `delegate_task` for user-requested delegation. Local delegates share the root parent and report there automatically. Never poll unless explicitly asked or proactively read a child after its report. Start essential reads with the latest three text messages. ACP v1 draft `subagent_update` generates one notice per provider child per connection. Child output stays out of the main transcript. Providers without these announcements cannot be reliably detected.
 - **`delegate_status`**: returns the full final report (`lastMessage`) plus `lastSeq`/`toolCalls` by default. With `includeProcess: true` or `includeTools: true`, intermediate events are compacted and bounded by byte budget, and the final assistant message is marked `{ sameAsLastMessage: true }` in `process` when > 120 chars to avoid duplication.
+- **Permission limits**: a new thread gets its caller's `runtimeMode` and cannot get a higher one. `thread_send` and the `schedule_*` tools refuse a thread that runs in a higher mode. Changing MCP servers needs `auto` or `full-access`. Clients that use the device's own access token have no limit.
+- **Paired devices**: `delegate_*` and `thread_*` tools, except `thread_organize`, take `environment`. A delegated thread reports to the conversation on the calling device. The report waits up to three days while that device is off, and is picked up every 30 seconds when that device has no address of its own.
+- **`thread_search`**: without `threadId`, finds conversations by title and content. With it, searches inside one.
+- **`schedule_update`** changes, pauses or resumes a task. **`schedule_run_now`** runs it at once: a cron task keeps its next time, a one-shot task is used up.
 - **`tool_search`**: exact tool name (or up to 3 exact names, or a single fuzzy match) returns full `inputSchema`; broad fuzzy queries return compact `{ name, description }` candidates with a hint to query by exact name.
 - **`list_instances`**: keeps `badge`, `configMode`, models, and quota windows while stripping redundant instance metadata from cached `usage`.
 

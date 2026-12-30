@@ -485,7 +485,7 @@ async fn test_bidirectional_peer_pairing() {
     let refused = daemon_a
         .state
         .peers
-        .forward_mcp_tool_call(&env_b, "thread_create", &json!({ "prompt": "hi" }))
+        .forward_mcp_tool_call(&env_b, "thread_create", &json!({ "prompt": "hi" }), None)
         .await;
     assert!(refused.unwrap_err().contains("cwd is required"));
 

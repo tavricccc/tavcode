@@ -1,3 +1,9 @@
+pub mod access;
+mod remote;
+mod schedules;
+mod search;
+
+use access::Caller;
 use crate::acp::sessions::SessionManager;
 use crate::auth::accepts_token;
 use crate::bash_script::prepare_bash;
@@ -8,10 +14,8 @@ use crate::instances::InstanceManager;
 use crate::peers::PeerManager;
 use crate::processes::ProcessTracker;
 use crate::protocol::{CreateThreadInput, SendMessageInput, APP_VERSION};
-use crate::scheduler::compute_next_cron_run;
-use crate::types::{CustomMcpServerConfig, RuntimeMode, ThinkingLevel, ThreadEvent, ThreadStatus};
+use crate::types::{CustomMcpServerConfig, ThinkingLevel, ThreadEvent, ThreadStatus};
 use crate::usage::UsageProbeService;
-use chrono::{Duration, Local, Utc};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -321,6 +325,11 @@ fn take_newest_within_bytes(items: Vec<Value>, max_bytes: usize) -> (Vec<Value>,
     (selected, false)
 }
 
+/// A trimmed text argument. Empty counts as missing.
+fn str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    args.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+}
+
 fn tool_result(data: Value, is_error: bool) -> Value {
     let text = match &data {
         Value::String(s) => s.clone(),
@@ -404,7 +413,8 @@ impl McpServer {
             "tools/call" => {
                 let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
                 let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                let res = self.call_tool(name, &args, caller_thread_id).await;
+                let caller = Caller::from_request(caller_thread_id, &params);
+                let res = self.call_tool(name, &args, &caller).await;
                 json!({
                     "jsonrpc": "2.0",
                     "id": id,
@@ -423,9 +433,9 @@ impl McpServer {
         &self,
         name: &str,
         args: &Value,
-        caller_thread_id: Option<&str>,
+        caller: &Caller,
     ) -> Value {
-        match self.dispatch_tool(name, args, caller_thread_id).await {
+        match self.dispatch_tool(name, args, caller).await {
             Ok(v) => v,
             Err(e) => tool_result(json!({ "error": e }), true),
         }
@@ -435,8 +445,12 @@ impl McpServer {
         &self,
         name: &str,
         args: &Value,
-        caller_thread_id: Option<&str>,
+        caller: &Caller,
     ) -> Result<Value, String> {
+        if let Some(result) = self.call_on_device(name, args, caller).await {
+            return result;
+        }
+        let caller_thread_id = caller.thread_id.as_deref();
         match name {
             "tool_search" => {
                 let q = args
@@ -544,7 +558,7 @@ impl McpServer {
                     ));
                 }
                 let inner_args = args.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                Box::pin(self.dispatch_tool(target, &inner_args, caller_thread_id)).await
+                Box::pin(self.dispatch_tool(target, &inner_args, caller)).await
             }
             "prepare_bash" => {
                 let cmd = args
@@ -651,10 +665,7 @@ impl McpServer {
                             .get("projectId")
                             .and_then(|v| v.as_str())
                             .map(String::from),
-                        environment_id: args
-                            .get("environmentId")
-                            .and_then(|v| v.as_str())
-                            .map(String::from),
+                        environment_id: None,
                         status: args
                             .get("status")
                             .and_then(|v| v.as_str())
@@ -699,20 +710,6 @@ impl McpServer {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| "threadId is required".to_string())?;
-
-                let local_env = self.store.get_environment_id();
-                if let Some(req_env) = args
-                    .get("environmentId")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && *s != local_env)
-                {
-                    let mut fwd = args.clone();
-                    if let Some(obj) = fwd.as_object_mut() {
-                        obj.remove("environmentId");
-                    }
-                    return self.peers.forward_mcp_tool_call(req_env, "thread_read", &fwd).await;
-                }
 
                 let Some(thread) = self.store.get_thread(tid) else {
                     return Ok(tool_result(
@@ -993,20 +990,22 @@ impl McpServer {
                 Ok(tool_result(Value::Object(resp), false))
             }
             "thread_search" => {
-                let tid = args
-                    .get("threadId")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| "threadId and query are required".to_string())?;
-                let q = args
-                    .get("query")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| "threadId and query are required".to_string())?;
-                let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(25) as usize;
-                let matches = self.store.search_thread_events(tid, q, limit);
+                let q = str_arg(args, "query").ok_or("query is required")?;
+                let limit = args.get("limit").and_then(Value::as_u64).map(|n| n as usize);
+                let Some(tid) = str_arg(args, "threadId") else {
+                    let threads = search::search_all_threads(
+                        &self.store,
+                        q,
+                        str_arg(args, "projectId"),
+                        caller_thread_id,
+                        limit.unwrap_or(10).clamp(1, 50),
+                    );
+                    return Ok(tool_result(
+                        json!({ "query": q, "count": threads.len(), "threads": threads }),
+                        false,
+                    ));
+                };
+                let matches = self.store.search_thread_events(tid, q, limit.unwrap_or(25));
                 Ok(tool_result(
                     json!({
                         "threadId": tid,
@@ -1029,6 +1028,7 @@ impl McpServer {
                     .and_then(|v| v.as_str())
                     .filter(|s| !s.trim().is_empty())
                     .ok_or_else(|| "threadId and message are required".to_string())?;
+                self.check_can_prompt(caller, tid)?;
                 let mode = if args.get("mode").and_then(|v| v.as_str()) == Some("steer") {
                     "steer"
                 } else {
@@ -1061,23 +1061,8 @@ impl McpServer {
                 ))
             }
             "thread_create" => {
-                let local_env = self.store.get_environment_id();
-                if let Some(req_env) = args
-                    .get("environment")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && *s != local_env)
-                {
-                    let mut fwd = args.clone();
-                    if let Some(obj) = fwd.as_object_mut() {
-                        obj.remove("environment");
-                    }
-                    return self
-                        .peers
-                        .forward_mcp_tool_call(req_env, "thread_create", &fwd)
-                        .await;
-                }
-                let caller = caller_thread_id.and_then(|id| self.store.get_thread(id));
+                let runtime_mode = self.new_thread_mode(caller, args)?;
+                let caller_thread = caller_thread_id.and_then(|id| self.store.get_thread(id));
                 let req_inst = args
                     .get("instance")
                     .and_then(|v| v.as_str())
@@ -1088,7 +1073,7 @@ impl McpServer {
                         .instances
                         .get(name)
                         .ok_or_else(|| format!("Provider instance \"{name}\" not found"))?,
-                    None => caller
+                    None => caller_thread
                         .as_ref()
                         .and_then(|c| self.instances.get(&c.provider_instance_id))
                         .or_else(|| self.instances.list().into_iter().find(|i| i.enabled))
@@ -1107,7 +1092,7 @@ impl McpServer {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(String::from)
-                    .or_else(|| caller.as_ref().map(|c| c.cwd.clone()))
+                    .or_else(|| caller_thread.as_ref().map(|c| c.cwd.clone()))
                     .unwrap_or_else(|| {
                         std::env::current_dir()
                             .map(|p| p.to_string_lossy().into_owned())
@@ -1125,7 +1110,7 @@ impl McpServer {
                     .sessions
                     .create_thread(CreateThreadInput {
                         environment_id: None,
-                        project_id: caller.as_ref().and_then(|c| c.project_id.clone()),
+                        project_id: caller_thread.as_ref().and_then(|c| c.project_id.clone()),
                         parent_thread_id: None,
                         title: Some(title),
                         cwd,
@@ -1142,13 +1127,11 @@ impl McpServer {
                             .get("thinkingLevel")
                             .and_then(|v| v.as_str())
                             .and_then(ThinkingLevel::from_str_opt),
-                        runtime_mode: args
-                            .get("runtimeMode")
-                            .and_then(|v| v.as_str())
-                            .and_then(RuntimeMode::from_str_opt),
+                        runtime_mode,
                         initial_prompt: prompt,
                         attachments: None,
                         auto_pull: None,
+                        report_to: None,
                     })
                     .await?;
                 Ok(tool_result(
@@ -1199,22 +1182,6 @@ impl McpServer {
                 }
             }
             "delegate_task" => {
-                let local_env = self.store.get_environment_id();
-                if let Some(req_env) = args
-                    .get("environment")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && *s != local_env)
-                {
-                    let mut fwd = args.clone();
-                    if let Some(obj) = fwd.as_object_mut() {
-                        obj.remove("environment");
-                    }
-                    return self
-                        .peers
-                        .forward_mcp_tool_call(req_env, "delegate_task", &fwd)
-                        .await;
-                }
                 let inst_ref = args
                     .get("instance")
                     .and_then(|v| v.as_str())
@@ -1232,19 +1199,17 @@ impl McpServer {
                     .instances
                     .get(inst_ref)
                     .ok_or_else(|| format!("Provider instance \"{inst_ref}\" not found"))?;
-                let caller = caller_thread_id.and_then(|id| self.store.get_thread(id));
+                let runtime_mode = self.new_thread_mode(caller, args)?;
+                let caller_thread = caller_thread_id.and_then(|id| self.store.get_thread(id));
                 // Preserve the caller's workspace, but attach siblings to the root,
                 // including callers from older, nested conversations.
-                let mut root_id = caller_thread_id.map(str::to_owned);
-                let mut parent_id = caller.as_ref().and_then(|c| c.parent_thread_id.clone());
-                let mut seen = std::collections::HashSet::new();
-                while let Some(id) = parent_id {
-                    if !seen.insert(id.clone()) {
-                        return Err("Cyclic delegation ancestry".into());
-                    }
-                    parent_id = self.store.get_thread(&id).ok_or("Missing delegation parent")?.parent_thread_id;
-                    root_id = Some(id);
-                }
+                let root_id = caller_thread_id.map(|id| self.root_thread_id(id)).transpose()?;
+                let report_to = caller
+                    .remote
+                    .as_ref()
+                    .map(|r| r.thread.clone())
+                    .filter(|t| self.store.get_peer(&t.environment_id).is_some());
+                let reports_back = root_id.is_some() || report_to.is_some();
                 let cwd = args
                     .get("cwd")
                     .and_then(|v| v.as_str())
@@ -1252,7 +1217,7 @@ impl McpServer {
                     .filter(|s| !s.is_empty())
                     .map(String::from)
                     .or_else(|| {
-                        caller
+                        caller_thread
                             .as_ref()
                             .map(|c| c.worktree_path.clone().unwrap_or_else(|| c.cwd.clone()))
                     })
@@ -1272,7 +1237,7 @@ impl McpServer {
                     .sessions
                     .create_thread(CreateThreadInput {
                         environment_id: None,
-                        project_id: caller.as_ref().and_then(|c| c.project_id.clone()),
+                        project_id: caller_thread.as_ref().and_then(|c| c.project_id.clone()),
                         parent_thread_id: root_id,
                         title: Some(title),
                         cwd,
@@ -1289,13 +1254,11 @@ impl McpServer {
                             .get("thinkingLevel")
                             .and_then(|v| v.as_str())
                             .and_then(ThinkingLevel::from_str_opt),
-                        runtime_mode: args
-                            .get("runtimeMode")
-                            .and_then(|v| v.as_str())
-                            .and_then(RuntimeMode::from_str_opt),
+                        runtime_mode,
                         initial_prompt: Some(task.to_string()),
                         attachments: None,
                         auto_pull: None,
+                        report_to,
                     })
                     .await?;
                 Ok(tool_result(
@@ -1303,7 +1266,10 @@ impl McpServer {
                         "ok": true,
                         "childThreadId": child.id,
                         "parentThreadId": child.parent_thread_id,
+                        "reportsBack": reports_back,
                         "providerInstanceName": child.provider_instance_name,
+                        "providerDriver": child.provider_driver,
+                        "providerBadge": child.provider_badge,
                         "model": child.model,
                         "cwd": child.cwd,
                         "worktreePath": child.worktree_path,
@@ -1595,77 +1561,11 @@ impl McpServer {
                     )),
                 }
             }
-            "schedule_task" => {
-                let tid = args
-                    .get("threadId")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .or(caller_thread_id)
-                    .ok_or_else(|| "threadId is required".to_string())?;
-                let prompt = args
-                    .get("prompt")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| "prompt is required".to_string())?;
-                let delay = args.get("delaySeconds").and_then(|v| v.as_i64());
-                let cron = args
-                    .get("cron")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                if delay.is_some() && cron.is_some() {
-                    return Err("Specify either delaySeconds or cron, not both".to_string());
-                }
-                if delay.is_none() && cron.is_none() {
-                    return Err("Either delaySeconds or cron is required".to_string());
-                }
-                let run_at = if let Some(expr) = cron {
-                    compute_next_cron_run(expr, Local::now())
-                        .ok_or_else(|| format!("Invalid 5-field cron expression: {expr}"))?
-                        .with_timezone(&Utc)
-                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-                } else {
-                    let clamped = delay.unwrap().clamp(5, 30 * 86400);
-                    (Utc::now() + Duration::seconds(clamped))
-                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-                };
-                let max_runs = args
-                    .get("maxRuns")
-                    .and_then(|v| v.as_i64())
-                    .filter(|&n| n > 0)
-                    .or_else(|| if cron.is_some() { None } else { Some(1) });
-                let task = self
-                    .store
-                    .create_scheduled_task(tid, prompt, &run_at, cron, max_runs);
-                Ok(tool_result(json!({ "ok": true, "task": task }), false))
-            }
-            "schedule_list" => {
-                let tid = args
-                    .get("threadId")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .or(caller_thread_id);
-                let include_inactive = args
-                    .get("includeInactive")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                let tasks = self.store.list_scheduled_tasks(tid, !include_inactive);
-                Ok(tool_result(json!({ "tasks": tasks }), false))
-            }
-            "schedule_cancel" => {
-                let task_id = args
-                    .get("taskId")
-                    .or_else(|| args.get("id"))
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| "taskId is required".to_string())?;
-                let ok = self.store.cancel_scheduled_task(task_id);
-                Ok(tool_result(json!({ "ok": ok, "taskId": task_id }), false))
-            }
+            "schedule_task" => self.schedule_task(args, caller),
+            "schedule_list" => self.schedule_list(args, caller),
+            "schedule_update" => self.schedule_update(args, caller),
+            "schedule_run_now" => self.schedule_run_now(args, caller).await,
+            "schedule_cancel" => self.schedule_cancel(args),
             "mcp_server_update" => {
                 let action = args
                     .get("action")
@@ -1678,6 +1578,7 @@ impl McpServer {
                         false,
                     ));
                 }
+                self.check_can_change_servers(caller)?;
                 let name = args
                     .get("name")
                     .and_then(|v| v.as_str())
@@ -1763,7 +1664,7 @@ fn eager_tool_schemas() -> Vec<Value> {
                     "cwd": { "type": "string" },
                     "model": { "type": "string" },
                     "thinkingLevel": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"] },
-                    "runtimeMode": { "type": "string", "enum": ["approval-required", "auto-accept-edits", "auto", "full-access"] },
+                    "runtimeMode": { "type": "string", "enum": ["approval-required", "auto-accept-edits", "auto", "full-access"], "description": "Defaults to this thread's mode and cannot exceed it." },
                     "isolation": { "type": "string", "enum": ["shared", "worktree"] },
                     "environment": { "type": "string", "description": "Paired device ID or name. Omit for this device. Requires a cwd that exists there." }
                 },
@@ -1779,7 +1680,8 @@ fn eager_tool_schemas() -> Vec<Value> {
                 "properties": {
                     "threadId": { "type": "string" },
                     "includeProcess": { "type": "boolean" },
-                    "includeTools": { "type": "boolean" }
+                    "includeTools": { "type": "boolean" },
+                    "environment": { "type": "string", "description": "Paired device ID or name. Omit for this device." }
                 },
                 "additionalProperties": false
             }
@@ -1790,7 +1692,7 @@ fn eager_tool_schemas() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "required": ["threadId"],
-                "properties": { "threadId": { "type": "string" } },
+                "properties": { "threadId": { "type": "string" }, "environment": { "type": "string", "description": "Paired device ID or name. Omit for this device." } },
                 "additionalProperties": false
             }
         }),
@@ -1842,7 +1744,7 @@ fn deferred_tool_defs() -> Vec<(Value, &'static str)> {
                         "instance": { "type": "string" },
                         "model": { "type": "string" },
                         "thinkingLevel": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"] },
-                        "runtimeMode": { "type": "string", "enum": ["approval-required", "auto-accept-edits", "auto", "full-access"] },
+                        "runtimeMode": { "type": "string", "enum": ["approval-required", "auto-accept-edits", "auto", "full-access"], "description": "Defaults to this thread's mode and cannot exceed it." },
                         "cwd": { "type": "string" },
                         "isolation": { "type": "string", "enum": ["shared", "worktree"] },
                         "environment": { "type": "string", "description": "Paired device ID or name. Omit for this device. Requires a cwd that exists there." }
@@ -1898,19 +1800,21 @@ fn deferred_tool_defs() -> Vec<(Value, &'static str)> {
         (
             json!({
                 "name": "thread_search",
-                "description": "Keyword search inside a thread's persisted events.",
+                "description": "Find conversations by title or content, newest first. With threadId, search inside that one instead.",
                 "inputSchema": {
                     "type": "object",
-                    "required": ["threadId", "query"],
+                    "required": ["query"],
                     "properties": {
+                        "query": { "type": "string", "description": "A short phrase. When it is nowhere, all of its words must match." },
                         "threadId": { "type": "string" },
-                        "query": { "type": "string" },
-                        "limit": { "type": "number" }
+                        "projectId": { "type": "string", "description": "Only this project. Not with threadId." },
+                        "limit": { "type": "number", "description": "Default 10 conversations, or 25 events with threadId." },
+                        "environment": { "type": "string", "description": "Paired device ID or name. Omit for this device." }
                     },
                     "additionalProperties": false
                 }
             }),
-            "thread search grep",
+            "thread search grep find conversation history 搜尋 找對話",
         ),
         (
             json!({
@@ -1922,7 +1826,8 @@ fn deferred_tool_defs() -> Vec<(Value, &'static str)> {
                     "properties": {
                         "threadId": { "type": "string" },
                         "message": { "type": "string" },
-                        "mode": { "type": "string", "enum": ["queue", "steer"] }
+                        "mode": { "type": "string", "enum": ["queue", "steer"] },
+                        "environment": { "type": "string", "description": "Paired device ID or name. Omit for this device." }
                     },
                     "additionalProperties": false
                 }
@@ -2032,6 +1937,39 @@ fn deferred_tool_defs() -> Vec<(Value, &'static str)> {
                 }
             }),
             "schedule list cron timer",
+        ),
+        (
+            json!({
+                "name": "schedule_update",
+                "description": "Change, pause or resume a scheduled task. Omitted fields stay.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["taskId"],
+                    "properties": {
+                        "taskId": { "type": "string" },
+                        "prompt": { "type": "string" },
+                        "delaySeconds": { "type": "number", "description": "Run once, this long from now." },
+                        "cron": { "type": "string" },
+                        "maxRuns": { "type": "number", "description": "Total runs of a cron task. 0 for no limit." },
+                        "enabled": { "type": "boolean", "description": "false pauses, true resumes." }
+                    },
+                    "additionalProperties": false
+                }
+            }),
+            "schedule update edit pause resume cron timer 排程 修改 暫停",
+        ),
+        (
+            json!({
+                "name": "schedule_run_now",
+                "description": "Run a scheduled task now. A cron task keeps its next time, a one-shot task is used up.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["taskId"],
+                    "properties": { "taskId": { "type": "string" } },
+                    "additionalProperties": false
+                }
+            }),
+            "schedule run now trigger cron timer 排程 立即執行",
         ),
         (
             json!({

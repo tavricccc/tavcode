@@ -20,6 +20,7 @@ pub mod runtimes;
 pub mod scheduler;
 pub mod server;
 pub mod shared;
+pub mod subagent_report;
 pub mod themes;
 pub mod prices;
 pub mod tokens;

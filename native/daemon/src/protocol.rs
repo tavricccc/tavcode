@@ -1,3 +1,4 @@
+use crate::subagent_report::ReportTarget;
 use crate::types::*;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -22,6 +23,9 @@ pub struct CreateThreadInput {
     pub initial_prompt: Option<String>,
     pub attachments: Option<Vec<AttachmentInput>>,
     pub auto_pull: Option<bool>,
+    /// Set by the daemon itself, never by a client.
+    #[serde(skip)]
+    pub report_to: Option<ReportTarget>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
