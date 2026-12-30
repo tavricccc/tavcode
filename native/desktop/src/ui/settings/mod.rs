@@ -127,6 +127,9 @@ pub enum ModalSignal {
         id: String,
     },
     ProviderBusyDone,
+    LoginStarted { env_id: String, id: String },
+    LoginTick,
+    LoginChecked { env_id: String, instance: Box<ProviderInstance> },
     RuntimeBusyDone(DriverKind),
     VoiceSaved {
         env_id: Option<String>,
@@ -178,6 +181,9 @@ pub struct ModalState {
     pub provider_saving: bool,
     pub provider_refreshing: bool,
     pub provider_login_busy: bool,
+    /// Sign-ins under way, by device and account.
+    pub waiting_logins: HashMap<(String, String), providers::WaitingLogin>,
+    pub login_ticking: bool,
     pub runtime_busy: HashSet<DriverKind>,
     pub local_tools: Vec<ToolInfo>,
     pub remote_instances: Vec<ProviderInstance>,
@@ -305,6 +311,8 @@ impl ModalState {
             provider_saving: false,
             provider_refreshing: false,
             provider_login_busy: false,
+            waiting_logins: HashMap::new(),
+            login_ticking: false,
             runtime_busy: HashSet::new(),
             local_tools: Vec::new(),
             remote_instances: Vec::new(),
@@ -604,6 +612,15 @@ pub fn handle_modal_signal(
             app.modal_state.provider_saving = false;
             app.modal_state.provider_refreshing = false;
             app.modal_state.provider_login_busy = false;
+        }
+        ModalSignal::LoginStarted { env_id, id } => providers::wait_for_login(app, env_id, id),
+        ModalSignal::LoginTick => {
+            app.modal_state.login_ticking = false;
+            providers::check_waiting_logins(app);
+            providers::schedule_login_tick(app);
+        }
+        ModalSignal::LoginChecked { env_id, instance } => {
+            providers::login_checked(app, env_id, *instance);
         }
         ModalSignal::RuntimeBusyDone(driver) => {
             app.modal_state.runtime_busy.remove(&driver);

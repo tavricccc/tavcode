@@ -16,7 +16,9 @@ import type {
   ProviderUsageSnapshot,
   TokenUsageReport,
   SendMessageInput,
+  StorageLocation,
   ThemeJsonV1,
+  ToolInfo,
   Thread,
   ThreadEvent,
   TrackedProcess,
@@ -133,6 +135,8 @@ export const api = {
       method: "POST",
       baseUrl,
     }),
+  instanceStorage: (id: string, baseUrl?: string) =>
+    requestJson<StorageLocation[]>(`/api/instances/${encodeURIComponent(id)}/storage`, { baseUrl }),
   refreshInstance: (id: string, baseUrl?: string) =>
     requestJson<{ instance: ProviderInstance; snapshot: ProviderUsageSnapshot | null }>(
       `/api/instances/${encodeURIComponent(id)}/refresh`,
@@ -148,6 +152,15 @@ export const api = {
     requestJson<AcpRuntimeInfo>(`/api/runtimes/${driver}/check`, { method: "POST", baseUrl }),
   updateRuntime: (driver: DriverKind, baseUrl?: string) =>
     requestJson<AcpRuntimeInfo>(`/api/runtimes/${driver}/update`, { method: "POST", baseUrl }),
+  /** Installs Node.js first and returns at once. The runtime list tells when it is done. */
+  installRuntimeWithNode: (driver: DriverKind, baseUrl?: string) =>
+    requestJson<AcpRuntimeInfo>(`/api/runtimes/${driver}/update?installNode=true&background=true`, {
+      method: "POST",
+      baseUrl,
+    }),
+  listTools: (baseUrl?: string) => requestJson<ToolInfo[]>("/api/tools", { baseUrl }),
+  installTool: (id: string, baseUrl?: string) =>
+    requestJson<ToolInfo[]>(`/api/tools/${encodeURIComponent(id)}/install`, { method: "POST", baseUrl }),
   patchRuntime: (driver: DriverKind, patch: { customBinaryPath: string | null }, baseUrl?: string) =>
     requestJson<AcpRuntimeInfo>(`/api/runtimes/${driver}`, {
       method: "PATCH",

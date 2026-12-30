@@ -359,6 +359,8 @@ pub struct TavcodeApp {
     pub focus_handle: FocusHandle,
     pub theme: ThemeTokens,
     pub dark_mode: bool,
+    /// What Windows itself uses, for the "system" choice.
+    system_dark: bool,
     pub theme_id: String,
 
     // Domain state
@@ -766,7 +768,7 @@ impl TavcodeApp {
             .unwrap_or_else(|_| ".".to_string());
 
         let theme = ThemeTokens::builtin("default", false);
-        let app = Self {
+        let mut app = Self {
             rt,
             daemon_cfg,
             api,
@@ -785,6 +787,7 @@ impl TavcodeApp {
             focus_handle: cx.focus_handle(),
             theme,
             dark_mode: false,
+            system_dark: false,
             theme_id: "default".to_string(),
             primary_environment: None,
             asked: HashMap::new(),
@@ -932,7 +935,13 @@ impl TavcodeApp {
         cx.observe_window_activation(window, |this, window, _| {
             if window.is_window_active() {
                 this.probe_connections();
+                modals::settings::providers::check_waiting_logins(this);
             }
+        })
+        .detach();
+        app.follow_system_appearance(window.appearance(), cx);
+        cx.observe_window_appearance(window, |this, window, cx| {
+            this.follow_system_appearance(window.appearance(), cx);
         })
         .detach();
         cx.observe_window_visibility(window, move |_, visibility, _, cx| {
@@ -1094,8 +1103,7 @@ impl TavcodeApp {
     pub fn remove_custom_theme(&mut self, id: String, cx: &mut Context<Self>) {
         self.custom_themes.retain(|(known, _)| *known != id);
         if self.theme_id == id {
-            let mode = if self.dark_mode { "dark" } else { "light" };
-            self.persist_appearance(mode, "default", cx);
+            self.persist_theme("default", cx);
         }
         let (api, tx) = (self.api.clone(), self.ui_tx.clone());
         self.rt.spawn(async move {
@@ -1212,6 +1220,22 @@ impl TavcodeApp {
         }
         self.sync_input_colors(cx);
         cx.notify();
+    }
+
+    fn apply_saved_theme(&mut self, cx: &mut Context<Self>) {
+        let dark = match self.settings.appearance.as_str() {
+            "dark" => true,
+            "light" => false,
+            _ => self.system_dark,
+        };
+        let theme_id = self.settings.active_theme_id.clone();
+        self.apply_theme(&theme_id, dark, cx);
+    }
+
+    fn follow_system_appearance(&mut self, appearance: gpui::WindowAppearance, cx: &mut Context<Self>) {
+        use gpui::WindowAppearance::{Dark, VibrantDark};
+        self.system_dark = matches!(appearance, Dark | VibrantDark);
+        self.apply_saved_theme(cx);
     }
 
     pub fn sync_provider_editor_inputs(&mut self, cx: &mut Context<Self>) {
@@ -1336,8 +1360,7 @@ impl TavcodeApp {
                 self.custom_themes.retain(|(k, _)| k != &id);
                 self.custom_themes.push((id.clone(), theme_json.clone()));
                 self.theme_json_input.update(cx, |i, cx| i.clear(cx));
-                let mode = if self.dark_mode { "dark" } else { "light" };
-                self.persist_appearance(mode, &id, cx);
+                self.persist_theme(&id, cx);
                 let api = self.api.clone();
                 let tx = self.ui_tx.clone();
                 self.rt.spawn(async move {
@@ -1565,9 +1588,7 @@ impl TavcodeApp {
                 self.tunnel_hostname_input
                     .update(cx, |i, cx| i.set_text(tunnel_host, cx));
 
-                let want_dark = self.settings.appearance == "dark";
-                let theme_id = self.settings.active_theme_id.clone();
-                self.apply_theme(&theme_id, want_dark, cx);
+                self.apply_saved_theme(cx);
 
                 if self.selected_provider_id.is_none() {
                     self.selected_provider_id = self.instances.first().map(|i| i.id.clone());
@@ -2089,7 +2110,12 @@ impl TavcodeApp {
                     let minutes = settings.agent_idle_shutdown_minutes.to_string();
                     self.modal_state.idle_minutes_input.update(cx, |i, cx| i.set_text(minutes, cx));
                 }
+                let look = |s: &AppSettings| (s.appearance.clone(), s.active_theme_id.clone());
+                let changed = look(&self.settings) != look(&settings);
                 self.settings = settings;
+                if changed {
+                    self.apply_saved_theme(cx);
+                }
             }
             WsServerMessage::Hello { .. } | WsServerMessage::Pong => {}
         }
@@ -3585,8 +3611,7 @@ impl TavcodeApp {
             return;
         };
         if !self.modal_state.file_preview && file_ref.kind == RefKind::File {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(file_ref.path));
-            self.toast("檔案預覽已關閉，已複製路徑", false);
+            self.open_without_preview(&thread, file_ref, event_id);
             return;
         }
         self.drawer_open = true;
@@ -3609,6 +3634,26 @@ impl TavcodeApp {
             title: file_ref.name.clone(),
         });
         self.open_quick_look_in_drawer_for_thread(Some(thread.id), file_ref, event_id, cx);
+    }
+
+    /// Shows a file of this computer in the file explorer and downloads one of another device.
+    fn open_without_preview(&mut self, thread: &Thread, file: ParsedFileRef, event_id: Option<String>) {
+        let local = self.local_environment.as_ref().is_some_and(|e| !e.id.is_empty() && e.id == thread.environment_id);
+        if !local {
+            match self.base_url_for_env(&thread.environment_id) {
+                Ok(base) => self.download_file(thread.id.clone(), event_id, file.path, None, file.name, base),
+                Err(err) => self.toast(err, true),
+            }
+            return;
+        }
+        let cwd = thread.worktree_path.as_deref().unwrap_or(&thread.cwd);
+        let shown = match resolve_within_workspace(cwd, &file.path) {
+            Some(path) => reveal_local_file_in_explorer(&path.to_string_lossy()).map_err(|e| e.to_string()),
+            None => Err("路徑超出安全範圍".to_string()),
+        };
+        if let Err(error) = shown {
+            self.toast(error, true);
+        }
     }
 
     pub(crate) fn open_quick_look_data_url(
@@ -4096,6 +4141,18 @@ impl TavcodeApp {
                 return;
             }
         };
+        self.download_file(tid, eid, anchor, sub, name, base);
+    }
+
+    fn download_file(
+        &self,
+        tid: String,
+        eid: Option<String>,
+        anchor: String,
+        sub: Option<String>,
+        name: String,
+        base: Option<String>,
+    ) {
         let api = self.api.clone();
         let ui_tx = self.ui_tx.clone();
         self.rt.spawn(async move {
@@ -4128,11 +4185,16 @@ impl TavcodeApp {
         });
     }
 
+    /// Changes the colours and keeps following the system when that is chosen.
+    pub fn persist_theme(&mut self, theme_id: &str, cx: &mut Context<Self>) {
+        let appearance = self.settings.appearance.clone();
+        self.persist_appearance(&appearance, theme_id, cx);
+    }
+
     pub fn persist_appearance(&mut self, appearance: &str, theme_id: &str, cx: &mut Context<Self>) {
-        let dark = appearance == "dark";
         self.settings.appearance = appearance.to_string();
         self.settings.active_theme_id = theme_id.to_string();
-        self.apply_theme(theme_id, dark, cx);
+        self.apply_saved_theme(cx);
         let api = self.api.clone();
         let patch = json!({
             "appearance": appearance,

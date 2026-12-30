@@ -51,6 +51,27 @@ export interface ProviderInstance {
   updatedAt: string;
 }
 
+/** A program on the device that the agents need or can use, such as Node.js. */
+export interface ToolInfo {
+  id: string;
+  label: string;
+  status: "installed" | "missing" | "installing" | "error";
+  version?: string | null;
+  path?: string | null;
+  /** True when tavcode installed this copy itself. */
+  managed: boolean;
+  /** Download progress; absent while preparing or unpacking. */
+  percent?: number | null;
+  error?: string | null;
+}
+
+/** A folder an account reads its settings from or keeps its sign-in in. */
+export interface StorageLocation {
+  kind: "all" | "config" | "account";
+  path: string;
+  exists: boolean;
+}
+
 export interface AcpRuntimeInfo {
   driver: DriverKind;
   label: string;

@@ -118,23 +118,7 @@ pub fn render_appearance_section(
                 cx,
                 |this, mode, cx| {
                     let tid = this.theme_id.clone();
-                    this.settings.appearance = mode.to_string();
-                    let effective = if mode == "dark" {
-                        "dark"
-                    } else if mode == "light" {
-                        "light"
-                    } else {
-                        if this.dark_mode { "dark" } else { "light" }
-                    };
-                    this.persist_appearance(effective, &tid, cx);
-                    if mode == "system" {
-                        let api = this.api.clone();
-                        this.rt.spawn(async move {
-                            let _ = api
-                                .patch_settings(&serde_json::json!({ "appearance": "system" }), None)
-                                .await;
-                        });
-                    }
+                    this.persist_appearance(mode, &tid, cx);
                     cx.notify();
                 },
             )
@@ -242,8 +226,7 @@ pub fn render_appearance_section(
                             .justify_center()
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let mode = if this.dark_mode { "dark" } else { "light" };
-                                this.persist_appearance(mode, &pid, cx);
+                                this.persist_theme(&pid, cx);
                             }))
                             .child(
                                 div()
@@ -288,8 +271,7 @@ fn render_theme_card(
         .cursor_pointer()
         .hover(|s| s.opacity(0.95))
         .on_click(cx.listener(move |this, _, _, cx| {
-            let mode = if this.dark_mode { "dark" } else { "light" };
-            this.persist_appearance(mode, &tid, cx);
+            this.persist_theme(&tid, cx);
         }))
         // Split light/dark preview pill (48x28, rounded 8px)
         .child(
@@ -395,8 +377,7 @@ fn import_theme_from_file(app: &mut TavcodeApp, cx: &mut Context<TavcodeApp>) {
             };
             app.custom_themes.retain(|(existing, _)| existing != &id);
             app.custom_themes.push((id.clone(), theme_json.clone()));
-            let mode = if app.dark_mode { "dark" } else { "light" };
-            app.persist_appearance(mode, &id, cx);
+            app.persist_theme(&id, cx);
             let api = app.api.clone();
             let tx = app.ui_tx.clone();
             app.rt.spawn(async move {

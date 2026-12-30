@@ -20,6 +20,7 @@ import { RowField, Switch } from "./SettingsControls";
 import { MdSelect } from "./MdSelect";
 import { Md3eLoader } from "./Md3eLoader";
 
+import { AccountStorage, RuntimeTools, useRuntimeTools } from "./RuntimeTools";
 import { type SettingsNavigation, useSettingsEdit } from "./useSettingsNavigation";
 
 interface InstanceDraft {
@@ -154,6 +155,10 @@ function ProviderDevice({ navigation, environmentId, targetBaseUrl, localInstanc
   const dirty = detail?.kind === "account"
     ? JSON.stringify(original.current) !== JSON.stringify(draft)
     : Boolean(runtime && customPath !== (runtime.customBinaryPath ?? ""));
+
+  const { tools, install: installTool, refresh: refreshTools } = useRuntimeTools(targetBaseUrl);
+  const node = tools.find((tool) => tool.id === "node");
+  const needsNode = Boolean(runtime && runtime.driver !== "antigravity" && node && node.status !== "installed");
 
   useSettingsEdit(navigation, dirty, saving);
 
@@ -423,6 +428,28 @@ function ProviderDevice({ navigation, environmentId, targetBaseUrl, localInstanc
     }
   };
 
+  /** Installs Node.js and then the runtime, following both until they are done. */
+  const installWithNode = async (driver: DriverKind) => {
+    setRuntimeBusy((prev) => ({ ...prev, [driver]: true }));
+    try {
+      await api.installRuntimeWithNode(driver, targetBaseUrl);
+      for (;;) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        const [list] = await Promise.all([api.listRuntimes(targetBaseUrl), refreshTools()]);
+        const current = list.find((rt) => rt.driver === driver);
+        if (current?.status === "updating") continue;
+        if (current?.error) throw new Error(current.error);
+        break;
+      }
+      appActions.toast("已完成安裝", "success");
+    } catch (err) {
+      appActions.toast(err instanceof Error ? err.message : "安裝失敗", "error");
+    } finally {
+      await reloadCurrentTarget().catch(() => {});
+      setRuntimeBusy((prev) => ({ ...prev, [driver]: false }));
+    }
+  };
+
   const handleSaveCustomPath = async (driver: DriverKind) => {
     setSaving(true);
     try {
@@ -517,6 +544,7 @@ function ProviderDevice({ navigation, environmentId, targetBaseUrl, localInstanc
             ))}
             {!runtimes.length && <div className="md-empty">尚未取得執行環境資訊</div>}
           </div>
+          <RuntimeTools tools={tools} onInstall={(id) => void installTool(id)} />
         </>
       )}
       {detail?.kind === "account" && (
@@ -663,17 +691,7 @@ function ProviderDevice({ navigation, environmentId, targetBaseUrl, localInstanc
 
             {showAdvanced && (
               <div className="mt-2 space-y-1.5 text-[12px]">
-                {/* Read-only folder info for existing instances */}
-                {selectedInst && (selectedInst.configDir || selectedInst.accountDir) && (
-                  <div className="space-y-1 pt-1 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                    {selectedInst.configDir && (
-                      <div className="break-all">設定資料夾：{selectedInst.configDir}</div>
-                    )}
-                    {selectedInst.accountDir && (
-                      <div className="break-all">帳號資料夾：{selectedInst.accountDir}</div>
-                    )}
-                  </div>
-                )}
+                {selectedInst && <AccountStorage instance={selectedInst} baseUrl={targetBaseUrl} />}
 
                 {selectedId === "new" && (
                   <>
@@ -817,13 +835,27 @@ function ProviderDevice({ navigation, environmentId, targetBaseUrl, localInstanc
               onClick={() => void handleRuntimeAction(runtime.driver, "check")}>
               {busy ? <Md3eLoader size={16} /> : <RefreshCw />}
             </button>
-            {runtime.driver !== "antigravity" && (!runtime.installedVersion || runtime.status === "error" ||
+            {!needsNode && runtime.driver !== "antigravity" && (!runtime.installedVersion || runtime.status === "error" ||
               (runtime.latestVersion && runtime.latestVersion !== runtime.installedVersion)) && (
               <button className="md-btn md-btn-filled" onClick={() => void handleRuntimeAction(runtime.driver, "update")}>
                 <Download /> {runtime.installedVersion ? "更新" : "安裝"}
               </button>
             )}
           </div>
+          {needsNode && (
+            <div className="provider-tool">
+              <div className="min-w-0 flex-1">
+                {node?.status === "installing" ? "正在安裝 Node.js" : "需要 Node.js 22 以上版本"}
+                <small>{node?.error || "官方免安裝版，不需要管理員權限，裝好會接著安裝 ACP"}</small>
+              </div>
+              <button className="md-btn md-btn-filled" disabled={node?.status === "installing"}
+                onClick={() => void installWithNode(runtime.driver)}>
+                {node?.status === "installing"
+                  ? <><Md3eLoader size={14} /> {node.percent != null ? `${node.percent}%` : "安裝中…"}</>
+                  : <><Download /> 一鍵安裝</>}
+              </button>
+            </div>
+          )}
           {runtime.error && <div className="minus" role="alert">{runtime.error}</div>}
           <label>
             <span>自訂執行檔路徑</span>

@@ -1368,6 +1368,19 @@
 }
 .provider-list button + button { border-top: 1px solid var(--border); }
 .provider-list button > svg:last-child { width: 15px; color: var(--text-muted); }
+.provider-tool {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 52px;
+}
+.providers .provider-tool small { white-space: normal; overflow-wrap: anywhere; }
+.provider-list .provider-tool { padding: 9px 16px; font-size: 14px; }
+.provider-list .provider-tool + .provider-tool { border-top: 1px solid var(--border); }
+.provider-list .provider-tool button { width: auto; min-height: 0; padding: 0 14px; gap: 6px; font-size: 13px; }
+.provider-list .provider-tool button > svg:last-child { color: inherit; }
+.provider-tool > svg { width: 18px; height: 18px; flex: none; color: var(--text-muted); }
+.provider-tool > svg[data-ok="true"] { color: var(--success); }
 .provider-meta, .providers small {
   font-size: 12px;
   color: var(--text-muted);

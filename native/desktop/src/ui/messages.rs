@@ -4190,6 +4190,85 @@ fn render_turn_alert(
 // BackgroundTaskStrip (matching ChatPane.tsx BackgroundTaskStrip)
 // ---------------------------------------------------------------------------
 
+fn strip_button(
+    id: &'static str,
+    label: &'static str,
+    t: &ThemeTokens,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    let (hover, hover_text) = (t.accent_surface, t.accent_surface_foreground);
+    div()
+        .id(id)
+        .h(px(26.0))
+        .px(px(10.0))
+        .rounded(px(999.0))
+        .bg(t.canvas)
+        .text_size(px(12.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(t.text)
+        .flex()
+        .items_center()
+        .flex_none()
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover).text_color(hover_text))
+        .on_click(on_click)
+        .child(label)
+}
+
+/// Says which subagent the conversation waits for and since when. The loader redraws the time.
+fn render_waiting_strip(
+    app: &TavcodeApp,
+    thread: &Thread,
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+) -> Option<AnyElement> {
+    let child = app.threads.iter().find(|child| {
+        child.parent_thread_id.as_deref() == Some(&thread.id)
+            && matches!(
+                child.status,
+                ThreadStatus::Running | ThreadStatus::NeedsApproval | ThreadStatus::WaitingSubagent
+            )
+    });
+    if child.is_none() && thread.status != ThreadStatus::WaitingSubagent {
+        return None;
+    }
+    let since = chrono::DateTime::parse_from_rfc3339(&child.unwrap_or(thread).updated_at).ok();
+    let elapsed = since.map(|at| (chrono::Utc::now() - at.to_utc()).num_milliseconds().max(0) as u64);
+    let title = child.map(|c| c.title.as_str()).filter(|title| !title.is_empty()).unwrap_or("子代理");
+    let details = child.map(|c| c.id.clone());
+    let stop = details.clone();
+    Some(
+        div()
+            .w_full()
+            .mt(px(8.0))
+            .mb(px(4.0))
+            .min_h(px(36.0))
+            .pl(px(12.0))
+            .pr(px(8.0))
+            .py(px(5.0))
+            .rounded(px(t.radius(18.0)))
+            .bg(t.muted)
+            .flex()
+            .items_center()
+            .gap(px(9.0))
+            .text_size(px(12.5))
+            .text_color(t.text_muted)
+            .child(loader(SharedString::from(format!("waiting-{}", thread.id)), 14.0, t.accent))
+            .child(div().min_w_0().truncate().child(SharedString::from(format!("等待中 · {title}"))))
+            .children(elapsed.map(|ms| div().flex_none().child(SharedString::from(format_elapsed_ms(ms)))))
+            .child(strip_button("waiting-details", "詳情", t, cx.listener(move |this, _, _, cx| {
+                match details.clone() {
+                    Some(id) => this.open_subagent_tab(id, cx),
+                    None => this.open_surface_kind(crate::ui::SurfaceTab::Subagents, cx),
+                }
+            })))
+            .children(stop.map(|id| {
+                strip_button("waiting-stop", "停止", t, cx.listener(move |this, _, _, _| this.stop_thread(&id)))
+            }))
+            .into_any_element(),
+    )
+}
+
 fn render_background_task_strip(
     app: &TavcodeApp,
     thread: &Thread,
@@ -4197,6 +4276,9 @@ fn render_background_task_strip(
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> Option<AnyElement> {
+    if let Some(waiting) = render_waiting_strip(app, thread, t, cx) {
+        return Some(waiting);
+    }
     let tasks = background_tasks(events);
     let active_task = tasks.into_iter().find(|task| task.active)?;
     let details_open = app.timeline_state.bg_task_details_open.contains(&thread.id);
@@ -4262,57 +4344,17 @@ fn render_background_task_strip(
                                 active_task.label
                             ))),
                     )
-                    .child(
-                        div()
-                            .id("bg-task-toggle")
-                            .h(px(26.0))
-                            .px(px(10.0))
-                            .rounded(px(999.0))
-                            .bg(t.canvas)
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(t.text)
-                            .flex()
-                            .items_center()
-                            .flex_none()
-                            .cursor_pointer()
-                            .hover(|s| {
-                                s.bg(t.accent_surface)
-                                    .text_color(t.accent_surface_foreground)
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if !this.timeline_state.bg_task_details_open.remove(&tid) {
-                                    this.timeline_state
-                                        .bg_task_details_open
-                                        .insert(tid.clone());
-                                }
-                                cx.notify();
-                            }))
-                            .child(if details_open { "收合" } else { "詳情" }),
-                    )
-                    .child(
-                        div()
-                            .id("bg-task-all")
-                            .h(px(26.0))
-                            .px(px(10.0))
-                            .rounded(px(999.0))
-                            .bg(t.canvas)
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(t.text)
-                            .flex()
-                            .items_center()
-                            .flex_none()
-                            .cursor_pointer()
-                            .hover(|s| {
-                                s.bg(t.accent_surface)
-                                    .text_color(t.accent_surface_foreground)
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_surface_kind(crate::ui::SurfaceTab::Tasks, cx);
-                            }))
-                            .child("全部作業"),
-                    ),
+                    .child(strip_button("bg-task-toggle", if details_open { "收合" } else { "詳情" }, t, cx.listener(
+                        move |this, _, _, cx| {
+                            if !this.timeline_state.bg_task_details_open.remove(&tid) {
+                                this.timeline_state.bg_task_details_open.insert(tid.clone());
+                            }
+                            cx.notify();
+                        },
+                    )))
+                    .child(strip_button("bg-task-all", "全部作業", t, cx.listener(|this, _, _, cx| {
+                        this.open_surface_kind(crate::ui::SurfaceTab::Tasks, cx);
+                    }))),
             )
             .into_any_element(),
     )
