@@ -1,39 +1,65 @@
-import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Copy, WrapText } from "lucide-react";
 import { copyText } from "../lib/format";
+import { findMatches, inOrder, pickLines, splitLines, type Lines } from "../lib/sourceLines";
 import { appActions } from "../store/useAppStore";
+
+const Row = memo(function Row({ text, line, target, picked, at, length = 0 }: {
+  text: string; line: number; target: boolean; picked: boolean; at?: number; length?: number;
+}) {
+  return <div className="source-line" data-target={target || undefined} data-picked={picked || undefined}>
+    <span className="source-number" data-line={line} />
+    <span>{at === undefined ? text || "\n" :
+      <>{text.slice(0, at)}<mark>{text.slice(at, at + length)}</mark>{text.slice(at + length)}</>}</span>
+  </div>;
+});
 
 export function Source({ text, line, endLine }: { text: string; line?: number; endLine?: number }) {
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const [wrap, setWrap] = useState(true);
-  const focus = useRef<HTMLElement>(null);
-  const matches = useMemo(() => {
-    if (!query) return [];
-    const literal = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const pattern = new RegExp(literal, "giu");
-    const offsets: number[] = [];
-    while (pattern.exec(text)) offsets.push(pattern.lastIndex - query.length);
-    return offsets;
-  }, [text, query]);
-  const range = useMemo(() => {
-    if (!line) return;
-    const lines = text.split("\n");
-    if (line > lines.length) return;
-    const start = lines.slice(0, line - 1).reduce((n, row) => n + row.length + 1, 0);
-    return [start, start + lines.slice(line - 1, Math.max(line, endLine || line)).join("\n").length];
-  }, [line, endLine, text]);
+  const [selected, setSelected] = useState<Lines>();
+  const pre = useRef<HTMLPreElement>(null);
+  const lines = useMemo(() => splitLines(text), [text]);
+  const matches = useMemo(() => findMatches(lines, query), [lines, query]);
   const hit = matches[index];
-  const [start, end] = query ? [hit, hit + query.length] : range ?? [];
+  const missing = Boolean(line && line > lines.length);
+  const target = !query && line && !missing ? [line, Math.max(line, endLine || line)] : undefined;
+  const picked = selected && inOrder(selected);
+  const chosen = picked && lines.slice(picked[0] - 1, picked[1]).join("\n");
+  const pickedLabel = picked && (picked[0] === picked[1] ? `第 ${picked[0]} 行` : `第 ${picked[0]}–${picked[1]} 行`);
+
+  useEffect(() => setSelected(undefined), [text]);
+  useEffect(() => {
+    if (chosen === undefined) return;
+    const onCopy = (e: ClipboardEvent) => {
+      const at = document.activeElement;
+      if (at instanceof HTMLElement && (at.isContentEditable || /^(INPUT|TEXTAREA)$/.test(at.tagName))) return;
+      if (!window.getSelection()?.isCollapsed) return;
+      e.clipboardData?.setData("text/plain", chosen);
+      e.preventDefault();
+    };
+    document.addEventListener("copy", onCopy);
+    return () => document.removeEventListener("copy", onCopy);
+  }, [chosen]);
+
+  const focusLine = hit ? hit.line + 1 : target?.[0];
   useLayoutEffect(() => {
-    const target = focus.current;
-    const panel = target?.closest("article");
-    if (!target || !panel) return;
-    const box = panel.getBoundingClientRect();
-    const rect = target.getBoundingClientRect();
-    panel.scrollTop += rect.top - box.top - box.height / 3;
-    panel.scrollLeft = wrap ? 0 : panel.scrollLeft + rect.left - box.left - 36;
-  }, [start, end, wrap, text]);
+    if (!focusLine) return;
+    const show = () => {
+      const row = pre.current?.children[focusLine - 1];
+      const panel = row?.closest("article");
+      if (!row || !panel) return;
+      const box = panel.getBoundingClientRect();
+      const rect = (row.querySelector("mark") ?? row).getBoundingClientRect();
+      panel.scrollTop += rect.top - box.top - box.height / 3;
+      panel.scrollLeft = wrap || !hit ? 0 : panel.scrollLeft + rect.left - box.left - 80;
+    };
+    show();
+    // Lines off screen only have a guessed height until they are drawn.
+    const frame = requestAnimationFrame(show);
+    return () => cancelAnimationFrame(frame);
+  }, [focusLine, hit, wrap, lines]);
   function step(delta: number) {
     if (matches.length) setIndex(i => (i + delta + matches.length) % matches.length);
   }
@@ -57,12 +83,22 @@ export function Source({ text, line, endLine }: { text: string; line?: number; e
         <button className="file-preview-btn" title="上一筆" disabled={!matches.length} onClick={() => step(-1)}><ChevronUp /></button>
         <button className="file-preview-btn" title="下一筆" disabled={!matches.length} onClick={() => step(1)}><ChevronDown /></button>
       </>}
+      {pickedLabel && <span aria-live="polite">{pickedLabel}</span>}
       <button className="file-preview-btn" title="自動換行" aria-pressed={wrap} onClick={() => setWrap(!wrap)}><WrapText /></button>
-      <button className="file-preview-btn" title="複製預覽文字" onClick={() => void copyText(text).then(ok =>
-        appActions.toast(ok ? "已複製預覽文字" : "複製失敗", ok ? "info" : "error"))}><Copy /></button>
+      <button className="file-preview-btn" title={`複製${pickedLabel ?? "預覽文字"}`} onClick={() => void copyText(chosen ?? text).then(ok =>
+        appActions.toast(ok ? `已複製${pickedLabel ?? "預覽文字"}` : "複製失敗", ok ? "info" : "error"))}><Copy /></button>
     </div>
-    {!query && line && !range && <p>預覽範圍內沒有第 {line} 行</p>}
-    <pre className="source-text" style={{ whiteSpace: wrap ? "pre-wrap" : "pre" }}>{start === undefined ? text :
-      <>{text.slice(0, start)}<mark ref={focus}>{text.slice(start, end) || " "}</mark>{text.slice(end)}</>}</pre>
+    {!query && missing && <p>預覽範圍內沒有第 {line} 行</p>}
+    <pre ref={pre} className="source-text" data-wrap={wrap} style={{ "--digits": String(lines.length).length } as React.CSSProperties}
+      onMouseDown={e => { if (e.shiftKey && (e.target as Element).matches(".source-number")) e.preventDefault(); }}
+      onClick={e => {
+        const number = Number((e.target as HTMLElement).dataset.line);
+        if (number) setSelected(pickLines(selected, number, e.shiftKey));
+      }}>
+      {lines.map((row, i) => <Row key={i} text={row} line={i + 1}
+        target={Boolean(target && i + 1 >= target[0] && i + 1 <= target[1])}
+        picked={Boolean(picked && i + 1 >= picked[0] && i + 1 <= picked[1])}
+        at={hit?.line === i ? hit.at : undefined} length={hit?.line === i ? hit.length : undefined} />)}
+    </pre>
   </>;
 }

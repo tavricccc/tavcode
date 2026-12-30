@@ -1,5 +1,6 @@
 pub mod api;
 pub mod audio;
+pub mod video;
 pub mod daemon;
 pub mod document;
 pub mod file_ref;

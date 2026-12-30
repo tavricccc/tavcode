@@ -5,7 +5,7 @@
 //! - Files: Markdown preview & CSV/TSV table (with `預覽`/`原始碼` toggle),
 //!   monospace source view (with TC fallback), line numbers, click/Shift+click line selection,
 //!   inline text search with match counter & prev/next auto-scroll jump, copy selected/all content.
-//! - PDF pages, office text and tables, HTML pages as pictures, and audio.
+//! - PDF pages, office text and tables, HTML pages as pictures, audio and video.
 //! - Images: smooth wheel zoom (`25%`–`600%`), click-drag pan, double-click fit ↔ 200%,
 //!   full-window Lightbox overlay, gallery prev/next counter, supports daemon files and data URLs.
 //! - Strict local-vs-remote security policy:
@@ -17,6 +17,7 @@ use crate::ui::drawer::{DrawerTabKind, PreviewTarget};
 use crate::ui::messages::{render_markdown_document, rgba_alpha};
 use crate::ui::parts::{CAPTION_SPACE, TooltipExt, alpha, icon, icon_button};
 use crate::audio::{self, AudioPlayer};
+use crate::video::VideoPlayer;
 use crate::document::{MAX_COLUMNS, MAX_ROWS, Section, SectionContent};
 use crate::ui::html_card::{file_key, is_html_name, picture};
 use crate::ui::{QuickLookBody, TavcodeApp};
@@ -1103,7 +1104,14 @@ pub(crate) fn render_quick_look_in_drawer(
                         })
                 }))
                 .into_any_element(),
-            QuickLookBody::Audio(player) => render_audio(player, &t, cx),
+            QuickLookBody::Audio(player) => div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .p(px(20.0))
+                .child(player_controls(player, |p| p, &t, cx))
+                .into_any_element(),
+            QuickLookBody::Video(player) => render_video(player, &t, window, cx),
             QuickLookBody::Folder { entries, .. } => {
                 let root_name = ql
                     .anchor_path
@@ -1502,10 +1510,51 @@ fn render_table(rows: &[Vec<String>], t: &ThemeTokens) -> AnyElement {
         .into_any_element()
 }
 
-fn render_audio(player: Arc<AudioPlayer>, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
+fn render_video(
+    player: Arc<VideoPlayer>,
+    t: &ThemeTokens,
+    window: &mut Window,
+    cx: &mut Context<TavcodeApp>,
+) -> AnyElement {
+    let toggle = player.clone();
+    div()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .p(px(14.0))
+        .gap(px(12.0))
+        .child(
+            div()
+                .id("ql-video")
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .cursor_pointer()
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    toggle.sound.toggle();
+                    cx.notify();
+                }))
+                .children(player.picture(window).map(|picture| {
+                    img(gpui::ImageSource::Render(picture)).absolute().inset_0().size_full().object_fit(ObjectFit::Contain)
+                })),
+        )
+        .child(player_controls(player, |p| &p.sound, t, cx))
+        .into_any_element()
+}
+
+/// Play or pause, the time, and a track to jump along.
+fn player_controls<P: 'static>(
+    owner: Arc<P>,
+    of: fn(&P) -> &AudioPlayer,
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+) -> AnyElement {
+    let player = of(&owner);
     let state = player.state();
     let share = if state.duration > 0.0 { (state.position / state.duration).clamp(0.0, 1.0) } else { 0.0 };
-    let toggle = player.clone();
+    let toggle = owner.clone();
     let time = |seconds: f32| {
         div()
             .w(px(40.0))
@@ -1515,10 +1564,7 @@ fn render_audio(player: Arc<AudioPlayer>, t: &ThemeTokens, cx: &mut Context<Tavc
             .child(SharedString::from(audio::clock(seconds)))
     };
     div()
-        .flex_1()
-        .flex()
-        .items_center()
-        .p(px(20.0))
+        .w_full()
         .child(
             div()
                 .w_full()
@@ -1538,7 +1584,7 @@ fn render_audio(player: Arc<AudioPlayer>, t: &ThemeTokens, cx: &mut Context<Tavc
                         .cursor_pointer()
                         .hover(|s| s.opacity(0.9))
                         .on_click(cx.listener(move |_, _, _, cx| {
-                            toggle.toggle();
+                            of(&toggle).toggle();
                             cx.notify();
                         }))
                         .child(icon(if state.playing { "pause" } else { "play" }, 18.0, t.accent_foreground)),
@@ -1562,13 +1608,14 @@ fn render_audio(player: Arc<AudioPlayer>, t: &ThemeTokens, cx: &mut Context<Tavc
                             canvas(
                                 |_, _, _| (),
                                 move |bounds, _, window, _| {
-                                    if state.playing {
+                                    let player = of(&owner);
+                                    if player.moving() {
                                         window.request_animation_frame();
                                     }
-                                    let player = player.clone();
+                                    let owner = owner.clone();
                                     window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, _| {
                                         if phase == DispatchPhase::Bubble && bounds.contains(&ev.position) {
-                                            player.seek((ev.position.x - bounds.left()) / bounds.size.width);
+                                            of(&owner).seek((ev.position.x - bounds.left()) / bounds.size.width);
                                             window.refresh();
                                         }
                                     });

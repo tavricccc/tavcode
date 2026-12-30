@@ -147,6 +147,7 @@ pub enum QuickLookBody {
     },
     Document(Arc<Vec<crate::document::Section>>),
     Audio(Arc<crate::audio::AudioPlayer>),
+    Video(Arc<crate::video::VideoPlayer>),
     Unsupported {
         reason: String,
     },
@@ -2281,8 +2282,10 @@ impl TavcodeApp {
         // Save outgoing main thread's drawer state and restore incoming thread's state (per main thread)
         let prev_id = self.active_thread_id.clone();
         let prev_ql = self.quick_look.take();
-        if let Some(QuickLookBody::Audio(player)) = prev_ql.as_ref().map(|ql| &ql.body) {
-            player.pause();
+        match prev_ql.as_ref().map(|ql| &ql.body) {
+            Some(QuickLookBody::Audio(player)) => player.pause(),
+            Some(QuickLookBody::Video(player)) => player.sound.pause(),
+            _ => {}
         }
         self.drawer_state
             .save_for(prev_id.as_deref(), self.drawer_open, prev_ql);
@@ -3852,9 +3855,29 @@ impl TavcodeApp {
                     }
 
                     let ext = entry.name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
-                    if crate::audio::is_video(&ext) {
-                        send_ql(false, entry.parent_subpath, entry.path, entry.name,
-                            QuickLookBody::Unsupported { reason: "影片會用系統的播放器開啟。".into() });
+                    if let Some(mime) = crate::audio::video_mime_for(&ext) {
+                        // A video on this computer plays from the disk. One elsewhere is fetched first.
+                        let file = if base.is_none() {
+                            Ok(crate::video::VideoFile::Local(entry.path.clone()))
+                        } else if entry.size.is_some_and(|size| size > crate::video::MAX_REMOTE_BYTES) {
+                            Err("檔案超過預覽上限，請下載原檔".to_string())
+                        } else {
+                            api.get_file_bytes(&thread_id, event_id.as_deref(), &anchor_path, sub_opt, base.as_deref())
+                                .await
+                                .map(|(bytes, _)| crate::video::VideoFile::Bytes(bytes))
+                                .map_err(|e| format!("無法讀取檔案：{e}"))
+                        };
+                        let opened = match file {
+                            Ok(file) => tokio::task::spawn_blocking(move || crate::video::VideoPlayer::open(file, mime))
+                                .await
+                                .unwrap_or_else(|e| Err(e.to_string())),
+                            Err(reason) => Err(reason),
+                        };
+                        let body = match opened {
+                            Ok(player) => QuickLookBody::Video(Arc::new(player)),
+                            Err(reason) => QuickLookBody::Unsupported { reason },
+                        };
+                        send_ql(false, entry.parent_subpath, entry.path, entry.name, body);
                         return;
                     }
 

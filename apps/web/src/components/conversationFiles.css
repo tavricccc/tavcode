@@ -49,6 +49,23 @@
 .file-preview iframe { width:100%; height:100%; background:white; border:0; border-radius:6px }
 .file-preview > article { overscroll-behavior: contain; }
 .file-preview .source-text { user-select: text; tab-size: 4; }
+.file-preview .source-text[data-wrap=false] { width: max-content; min-width: 100%; white-space: pre; overflow-wrap: normal; }
+.source-line { display: flex; }
+.source-line > :last-child { flex: 1; min-width: 0; }
+.source-text[data-wrap=true] .source-line { content-visibility: auto; contain-intrinsic-size: auto 1.65em; }
+.source-number {
+  flex: none;
+  width: calc(var(--digits) * 1ch + 16px);
+  padding-right: 12px;
+  color: var(--text-muted);
+  text-align: right;
+  cursor: pointer;
+  user-select: none;
+}
+.source-number::before { content: attr(data-line); }
+.source-number:hover { color: var(--text); }
+.source-line[data-target] { background: var(--accent-surface); }
+.source-line[data-picked] { background: color-mix(in srgb, var(--accent) 22%, transparent); }
 .source-tools {
   position: sticky;
   top: -14px;
