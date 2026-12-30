@@ -211,6 +211,7 @@ mod pictures {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tavcode_client_ui::platform::MediaPlayer as _;
     use std::time::{Duration, Instant};
 
     /// Two seconds, 64×48: red, then blue.
