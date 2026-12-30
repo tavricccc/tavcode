@@ -3,6 +3,7 @@ use super::{ApiClient, BootstrapSnapshot, DaemonConfig, TavcodeApp, UiSignal, Ws
 use crate::pairing::{
     PairedHostStore, ParsedPairingInput, parse_remote_pairing, redeem_pairing_input,
 };
+use crate::offline_cache::OfflineCache;
 use anyhow::{Context as _, Result, ensure};
 use gpui::Context;
 use tokio::sync::mpsc;
@@ -89,6 +90,9 @@ fn forget(store: &PairedHostStore) -> Result<()> {
                 .delete_credential(url)
                 .context("無法清除鑰匙圈授權")?;
         }
+        OfflineCache::new(&platform().data_dir(), &host.environment_id)
+            .remove()
+            .context("無法清除離線對話")?;
     }
     PairedHostStore::default()
         .save(&platform().data_dir(), false)
@@ -146,6 +150,9 @@ impl TavcodeApp {
                 } else {
                     e.to_string()
                 });
+                if self.remote.retry {
+                    self.enter_offline(cx);
+                }
                 return;
             }
         };

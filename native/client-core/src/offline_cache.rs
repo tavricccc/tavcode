@@ -1,169 +1,199 @@
-//! Offline cache of recent conversations and messages per host environment.
-//! Allows mobile and remote clients to browse recent threads and replies when
-//! the daemon host is temporarily unreachable.
+//! Recent conversations of one host, kept on this device for reading while the host is out of
+//! reach. Each conversation has a file of its own, so a save only writes what changed.
 
 use crate::protocol::{Thread, ThreadEvent};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::HashSet;
+use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-const CACHE_DIR: &str = "offline-cache";
-const MAX_CACHED_THREADS: usize = 24;
-const MAX_EVENTS_PER_THREAD: usize = 300;
+const MAX_THREADS: usize = 24;
+const MAX_EVENTS: usize = 300;
+const MAX_THREAD_BYTES: usize = 1024 * 1024;
+const INDEX: &str = "threads.json";
+const LAST_HOST: &str = "last-host";
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct CachedHostSnapshot {
-    pub environment_id: String,
-    pub saved_at_epoch_secs: u64,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CachedThreads {
+    /// Seconds since 1970.
+    pub saved_at: u64,
     pub threads: Vec<Thread>,
-    pub events_by_thread: HashMap<String, Vec<ThreadEvent>>,
 }
 
-impl CachedHostSnapshot {
-    /// Captures the most recent threads (ordered by `updated_at` descending) and
-    /// trims each thread's event list to the trailing `MAX_EVENTS_PER_THREAD` entries.
-    pub fn from_live(
-        environment_id: impl Into<String>,
-        threads: &[Thread],
-        events_by_thread: &HashMap<String, Vec<ThreadEvent>>,
-        now_epoch_secs: u64,
-    ) -> Self {
-        let mut sorted: Vec<Thread> = threads.to_vec();
-        sorted.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-        sorted.truncate(MAX_CACHED_THREADS);
+/// The conversations worth keeping, newest first.
+pub fn recent(threads: &[Thread]) -> Vec<Thread> {
+    let mut main: Vec<&Thread> = threads.iter().filter(|t| t.parent_thread_id.is_none()).collect();
+    main.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    main.into_iter().take(MAX_THREADS).cloned().collect()
+}
 
-        let mut cached_events = HashMap::with_capacity(sorted.len());
-        for th in &sorted {
-            if let Some(evs) = events_by_thread.get(&th.id) {
-                let slice = if evs.len() > MAX_EVENTS_PER_THREAD {
-                    &evs[evs.len() - MAX_EVENTS_PER_THREAD..]
-                } else {
-                    evs.as_slice()
-                };
-                cached_events.insert(th.id.clone(), slice.to_vec());
+#[derive(Debug, Clone)]
+pub struct OfflineCache {
+    root: PathBuf,
+    host: String,
+}
+
+impl OfflineCache {
+    pub fn new(data_dir: &Path, host: &str) -> Self {
+        Self { root: root(data_dir), host: file_name(host) }
+    }
+
+    /// The host saved last, for a client that has no other way to know which one it had.
+    pub fn last(data_dir: &Path) -> Option<Self> {
+        let host = std::fs::read_to_string(root(data_dir).join(LAST_HOST)).ok()?;
+        Some(Self::new(data_dir, host.trim()))
+    }
+
+    fn dir(&self) -> PathBuf {
+        self.root.join(&self.host)
+    }
+
+    fn events_path(&self, thread_id: &str) -> PathBuf {
+        self.dir().join(format!("{}.events.json", file_name(thread_id)))
+    }
+
+    /// Writes the list and the changed conversations, then removes those no longer in the list.
+    pub fn save(
+        &self,
+        list: &CachedThreads,
+        changed: Vec<(String, Arc<Vec<ThreadEvent>>)>,
+    ) -> io::Result<()> {
+        std::fs::create_dir_all(self.dir())?;
+        for (id, events) in changed {
+            let bytes = newest_events(&events)?;
+            // The interface copies a list it shares, so let go before the slow part.
+            drop(events);
+            write(&self.events_path(&id), &bytes)?;
+        }
+        write(&self.dir().join(INDEX), &serde_json::to_vec(list)?)?;
+        write(&self.root.join(LAST_HOST), self.host.as_bytes())?;
+
+        let kept: HashSet<PathBuf> = list.threads.iter().map(|t| self.events_path(&t.id)).collect();
+        for entry in std::fs::read_dir(self.dir())?.flatten() {
+            let path = entry.path();
+            if path.to_string_lossy().ends_with(".events.json") && !kept.contains(&path) {
+                std::fs::remove_file(path)?;
             }
         }
-
-        Self {
-            environment_id: environment_id.into(),
-            saved_at_epoch_secs: now_epoch_secs,
-            threads: sorted,
-            events_by_thread: cached_events,
-        }
+        Ok(())
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.threads.is_empty()
+    pub fn threads(&self) -> Option<CachedThreads> {
+        read(&self.dir().join(INDEX)).filter(|list: &CachedThreads| !list.threads.is_empty())
+    }
+
+    /// `None` when the conversation was never opened on this device.
+    pub fn events(&self, thread_id: &str) -> Option<Vec<ThreadEvent>> {
+        read(&self.events_path(thread_id))
+    }
+
+    /// Forgets the host, such as after its pairing was removed.
+    pub fn remove(&self) -> io::Result<()> {
+        match std::fs::remove_dir_all(self.dir()) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
     }
 }
 
-fn cache_file_path(data_dir: &Path, environment_id: &str) -> PathBuf {
-    let safe_id: String = environment_id
+fn root(data_dir: &Path) -> PathBuf {
+    data_dir.join("offline-cache")
+}
+
+fn file_name(id: &str) -> String {
+    let name: String = id
         .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
         .collect();
-    let name = if safe_id.is_empty() {
-        "default".to_string()
-    } else {
-        safe_id
-    };
-    data_dir.join(CACHE_DIR).join(format!("{name}.json"))
+    if name.is_empty() { "default".into() } else { name }
 }
 
-/// Saves a host's recent conversation snapshot atomically (write `.part`, then rename).
-pub fn save_host_snapshot(data_dir: &Path, snapshot: &CachedHostSnapshot) -> std::io::Result<()> {
-    let path = cache_file_path(data_dir, &snapshot.environment_id);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+/// The end of a conversation as a JSON list, within the limits.
+fn newest_events(events: &[ThreadEvent]) -> io::Result<Vec<u8>> {
+    let mut size = 2;
+    let mut rows = Vec::new();
+    for event in events.iter().rev().take(MAX_EVENTS) {
+        let row = serde_json::to_string(event)?;
+        size += row.len() + 1;
+        if size > MAX_THREAD_BYTES {
+            break;
+        }
+        rows.push(row);
     }
-    let part = path.with_extension("json.part");
-    let bytes = serde_json::to_vec(snapshot)?;
+    rows.reverse();
+    Ok(format!("[{}]", rows.join(",")).into_bytes())
+}
+
+fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+/// A crash leaves either the old file or the new one.
+fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let part = path.with_extension("part");
     std::fs::write(&part, bytes)?;
-    std::fs::rename(&part, &path)
-}
-
-/// Loads the last saved offline snapshot for `environment_id`, returning `None` if missing or corrupt.
-pub fn load_host_snapshot(data_dir: &Path, environment_id: &str) -> Option<CachedHostSnapshot> {
-    let path = cache_file_path(data_dir, environment_id);
-    let raw = std::fs::read(&path).ok()?;
-    serde_json::from_slice(&raw).ok()
-}
-
-/// Deletes the cached offline snapshot for a removed host.
-pub fn remove_host_snapshot(data_dir: &Path, environment_id: &str) {
-    let path = cache_file_path(data_dir, environment_id);
-    let _ = std::fs::remove_file(path);
+    std::fs::rename(&part, path)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::collections::HashMap;
 
-    fn sample_thread(id: &str, updated_at: &str) -> Thread {
+    fn thread(id: &str, updated_at: &str) -> Thread {
         serde_json::from_value(json!({
-            "id": id,
-            "title": format!("Thread {id}"),
-            "cwd": "/work",
-            "status": "idle",
-            "providerInstanceId": "inst_1",
-            "providerDriver": "codex",
-            "environmentId": "env_home",
-            "environmentName": "Home",
-            "createdAt": "2026-12-30T00:00:00Z",
-            "updatedAt": updated_at
+            "id": id, "title": id, "cwd": "/work", "status": "idle",
+            "providerInstanceId": "inst_1", "providerDriver": "codex",
+            "environmentId": "env_home", "environmentName": "Home",
+            "createdAt": "2026-12-30T00:00:00Z", "updatedAt": updated_at
         }))
         .unwrap()
     }
 
-    fn sample_event(thread_id: &str, seq: i64) -> ThreadEvent {
-        let mut payload = HashMap::new();
-        payload.insert("content".into(), json!(format!("reply {seq}")));
-        ThreadEvent {
+    fn events(thread_id: &str, count: i64, text: &str) -> Arc<Vec<ThreadEvent>> {
+        let event = |seq| ThreadEvent {
             id: format!("ev_{seq}"),
             thread_id: thread_id.into(),
             seq,
             kind: "assistant_message".into(),
-            payload,
+            payload: HashMap::from([("content".into(), json!(text))]),
             created_at: "2026-12-30T00:00:00Z".into(),
-        }
+        };
+        Arc::new((0..count).map(event).collect())
     }
 
     #[test]
-    fn caches_most_recent_threads_and_trailing_events_atomically() {
+    fn keeps_recent_conversations_and_their_newest_messages() {
         let dir = std::env::temp_dir().join(format!("tavcode_offline_cache_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-
-        let threads: Vec<Thread> = (0..30)
-            .map(|i| sample_thread(&format!("t_{i:02}"), &format!("2026-12-30T00:{i:02}:00Z")))
+        let cache = OfflineCache::new(&dir, "env_home");
+        let all: Vec<Thread> = (0..30)
+            .map(|i| thread(&format!("t_{i:02}"), &format!("2026-12-30T00:{i:02}:00Z")))
             .collect();
-        let mut events_map = HashMap::new();
-        events_map.insert(
-            "t_29".to_string(),
-            (0..350).map(|s| sample_event("t_29", s)).collect(),
-        );
+        let list = |threads: &[Thread]| CachedThreads { saved_at: 1, threads: recent(threads) };
 
-        let snap = CachedHostSnapshot::from_live("env_home", &threads, &events_map, 1_798_640_000);
-        assert_eq!(snap.threads.len(), MAX_CACHED_THREADS);
-        assert_eq!(snap.threads[0].id, "t_29");
-        assert_eq!(snap.events_by_thread["t_29"].len(), MAX_EVENTS_PER_THREAD);
-        assert_eq!(snap.events_by_thread["t_29"][0].seq, 50);
+        let first = vec![
+            ("t_29".to_string(), events("t_29", 350, "short")),
+            ("t_28".to_string(), events("t_28", 20, &"x".repeat(100_000))),
+        ];
+        cache.save(&list(&all), first).unwrap();
+        let last = OfflineCache::last(&dir).unwrap();
+        let loaded = last.threads().unwrap();
+        assert_eq!((loaded.threads.len(), loaded.threads[0].id.as_str()), (MAX_THREADS, "t_29"));
+        assert_eq!(last.events("t_29").unwrap().first().unwrap().seq, 50);
+        let large = last.events("t_28").unwrap();
+        assert!(large.len() < 20 && large.last().unwrap().seq == 19);
 
-        save_host_snapshot(&dir, &snap).unwrap();
-        let loaded = load_host_snapshot(&dir, "env_home").unwrap();
-        assert_eq!(loaded.threads.len(), MAX_CACHED_THREADS);
-        assert_eq!(loaded.threads[0].id, "t_29");
-        assert_eq!(loaded.events_by_thread["t_29"].len(), MAX_EVENTS_PER_THREAD);
+        // A save without news keeps what is there, and a removed conversation loses its file.
+        cache.save(&list(&all[..29]), Vec::new()).unwrap();
+        assert!(cache.events("t_29").is_none());
+        assert!(cache.events("t_28").is_some());
 
-        remove_host_snapshot(&dir, "env_home");
-        assert!(load_host_snapshot(&dir, "env_home").is_none());
+        cache.remove().unwrap();
+        assert!(cache.threads().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -5,6 +5,7 @@ pub mod drawer;
 mod attachments;
 mod bundle_page;
 mod forms;
+mod offline;
 mod projects;
 mod welcome;
 mod remote;
@@ -549,8 +550,7 @@ pub struct TavcodeApp {
     preview_size: usize,
     pub paired_hosts: crate::pairing::PairedHostStore,
     remote: remote::RemoteSession,
-    pub offline_cache_active: bool,
-    pub offline_cache_saved_at: Option<u64>,
+    offline: offline::Offline,
     pub dynamic_ui: crate::dynamic_ui::DynamicUi,
     dynamic_ui_confirmed: bool,
     /// Layout class of the whole window, refreshed before every frame.
@@ -986,8 +986,7 @@ impl TavcodeApp {
             preview_size: 0,
             paired_hosts,
             remote: Default::default(),
-            offline_cache_active: false,
-            offline_cache_saved_at: None,
+            offline: Default::default(),
             dynamic_ui,
             dynamic_ui_confirmed: false,
             size_class: tavcode_ui_bundle::SizeClass::Wide,
@@ -1005,6 +1004,9 @@ impl TavcodeApp {
                 }
                 this.probe_connections();
                 modals::settings::providers::check_waiting_logins(this);
+            } else {
+                // A phone may stop the app at any time from here.
+                this.save_offline(false);
             }
         })
         .detach();
@@ -1641,6 +1643,7 @@ impl TavcodeApp {
             }
             UiSignal::Tick => {
                 self.check_ui_update(false);
+                self.save_offline(false);
                 if self.remote.retry {
                     self.resume_pairing();
                 }
@@ -1677,6 +1680,7 @@ impl TavcodeApp {
                 self.threads = snap.threads;
                 self.usage = snap.usage;
                 self.processes = snap.processes;
+                self.leave_offline(cx);
 
                 // Resolve paired remote devices: fetch `/api/peers/connections`, verify
                 // `environmentId` before attaching tokens, and load remote peer threads/usage/processes.
@@ -1714,9 +1718,7 @@ impl TavcodeApp {
                         self.select_thread(id, cx);
                     }
                 }
-                self.offline_cache_active = false;
-                self.offline_cache_saved_at = None;
-                self.persist_offline_cache();
+                self.save_offline(true);
             }
             UiSignal::FormReplyFailed(request_id, error) => {
                 self.timeline_state.forms.busy.remove(&request_id);
@@ -1724,7 +1726,7 @@ impl TavcodeApp {
             }
             UiSignal::BootstrapError(err) => {
                 self.daemon_error = Some(err);
-                self.restore_offline_cache_if_empty(cx);
+                self.enter_offline(cx);
             }
             UiSignal::RemoteReady(result) => self.finish_pairing(*result, cx),
             UiSignal::WsEvent(ev) => match ev {
@@ -1770,6 +1772,7 @@ impl TavcodeApp {
                 }
                 let events = page.commands.into_iter().chain(page.events).collect();
                 self.events_by_thread.insert(thread_id.clone(), Arc::new(replay_thread_events(events)));
+                self.offline.changed.insert(thread_id.clone());
                 self.timeline_state.set_following(&thread_id, true);
                 let env_id = self
                     .threads
@@ -2223,6 +2226,7 @@ impl TavcodeApp {
                     }
                 }
                 self.blocks_cache.remove(&event.thread_id);
+                self.offline.changed.insert(event.thread_id.clone());
                 let entry = self.events_by_thread.entry(event.thread_id.clone()).or_default();
                 merge_thread_event(Arc::make_mut(entry), event);
             }
@@ -2325,6 +2329,9 @@ impl TavcodeApp {
     /// - Returns `Err(reason)` when the peer is missing, removed, or offline — NEVER silently
     ///   falls back to the local daemon!
     pub fn base_url_for_env(&self, env_id: &str) -> Result<Option<String>, String> {
+        if self.offline.active() {
+            return Err("目前離線，只能查看對話".into());
+        }
         if let Some(primary) = &self.primary_environment {
             if !primary.id.is_empty() && primary.id == env_id {
                 return Ok(None);
@@ -2612,6 +2619,9 @@ impl TavcodeApp {
 
     fn request_history(&mut self, thread_id: String, before: Option<i64>) {
         if self.loading_history.get(&thread_id) == Some(&before) { return; }
+        if self.offline.active() {
+            return self.load_offline_history(thread_id);
+        }
         let api = self.api.clone();
         let ui_tx = self.ui_tx.clone();
         let base = match self
@@ -3046,6 +3056,11 @@ impl TavcodeApp {
     ) {
         if self.settings.notifications_enabled {
             platform().prepare_notifications();
+        }
+        if self.offline.active() {
+            self.toast("目前離線，連上電腦後才能傳送", true);
+            cx.notify();
+            return;
         }
         if self.remote.connected && self.ws_state != WsConnectionState::Connected {
             self.toast("正在重新連線，請稍後再傳送", true);
@@ -4883,67 +4898,6 @@ impl TavcodeApp {
         self.toast(format!("視窗大小：{name}"), false);
         cx.notify();
     }
-
-    fn offline_cache_host_id(&self) -> String {
-        self.primary_environment
-            .as_ref()
-            .map(|e| e.id.clone())
-            .or_else(|| self.paired_hosts.active_id.clone())
-            .unwrap_or_else(|| "default".to_string())
-    }
-
-    fn persist_offline_cache(&self) {
-        if self.threads.is_empty() {
-            return;
-        }
-        let host_id = self.offline_cache_host_id();
-        let saved_at = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let events_owned: HashMap<String, Vec<ThreadEvent>> = self
-            .events_by_thread
-            .iter()
-            .map(|(k, v)| (k.clone(), (**v).clone()))
-            .collect();
-        let snap = crate::offline_cache::CachedHostSnapshot::from_live(
-            &host_id,
-            &self.threads,
-            &events_owned,
-            saved_at,
-        );
-        let cache_dir = platform().data_dir().join("offline-cache");
-        self.rt.spawn(async move {
-            let _ = crate::offline_cache::save_host_snapshot(&cache_dir, &snap);
-        });
-    }
-
-    fn restore_offline_cache_if_empty(&mut self, cx: &mut Context<Self>) {
-        if !self.threads.is_empty() {
-            return;
-        }
-        let host_id = self.offline_cache_host_id();
-        let cache_dir = platform().data_dir().join("offline-cache");
-        if let Some(snap) = crate::offline_cache::load_host_snapshot(&cache_dir, &host_id) {
-            if !snap.threads.is_empty() {
-                self.threads = snap.threads;
-                self.events_by_thread = snap
-                    .events_by_thread
-                    .into_iter()
-                    .map(|(k, v)| (k, Arc::new(v)))
-                    .collect();
-                self.offline_cache_active = true;
-                self.offline_cache_saved_at = Some(snap.saved_at_epoch_secs);
-                if self.active_thread_id.is_none() {
-                    if let Some(first) = self.threads.first() {
-                        let id = first.id.clone();
-                        self.select_thread(id, cx);
-                    }
-                }
-                cx.notify();
-            }
-        }
-    }
 }
 
 impl Render for TavcodeApp {
@@ -4980,7 +4934,7 @@ impl Render for TavcodeApp {
             });
             return div().id("disconnecting").size_full().bg(self.theme.canvas);
         }
-        if self.daemon_cfg.is_unpaired() {
+        if self.daemon_cfg.is_unpaired() && !self.offline.active() {
             return self.render_welcome(insets, cx);
         }
         // Record first-interactive ONLY after threads are actually rendered and presented on GPU
@@ -5210,20 +5164,7 @@ impl Render for TavcodeApp {
                             .h_full()
                             .flex()
                             .flex_col()
-                            .when(self.offline_cache_active, |el| {
-                                el.child(
-                                    div()
-                                        .flex_none()
-                                        .px(px(14.0))
-                                        .py(px(6.0))
-                                        .bg(parts::alpha(t.accent, 0.14))
-                                        .border_b_1()
-                                        .border_color(t.border)
-                                        .text_size(px(12.0))
-                                        .text_color(t.text_muted)
-                                        .child("離線唯讀快取：目前無法連線主機，顯示最近快取對話。"),
-                                )
-                            })
+                            .children(self.render_offline_bar(cx))
                             .child(
                                 div()
                                     .flex_1()
