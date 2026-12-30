@@ -3,7 +3,7 @@
 //! turn image galleries, jump-to-latest button, and turns scrubber.
 
 use crate::file_ref::{ParsedFileRef, RefKind};
-use crate::ui::parts::{chevron_icon, disclosure_reveal, driver_mark, ease_out_cubic, icon, loader, pulse_dot};
+use crate::ui::parts::{chevron_icon, disclosure_reveal, driver_mark, ease_out_cubic, icon, loader, reply_dot, reply_dot_size, REPLY_DOT, REPLY_DOT_PULSE};
 use crate::markdown::{Block, Span, SpanKind, parse_markdown, parse_user_text, stabilize_markdown};
 use crate::protocol::{
     ApprovalDecisionInput, DriverKind, FormReply, SecretSubmissionInput, Thread, ThreadEvent,
@@ -302,6 +302,60 @@ struct ParsedReply {
     text: String,
     streaming: bool,
     blocks: Vec<Block>,
+    changed_at: Instant,
+}
+
+/// The dot after the last word of a reply being written. It leaves once the text has been
+/// still for a while, so a long tool call does not look like typing.
+#[derive(Clone, Copy)]
+struct TypingDot {
+    changed_at: Instant,
+    color: Hsla,
+}
+
+impl TypingDot {
+    /// Long enough to bridge the gaps between the chunks agents send.
+    const HOLD: Duration = Duration::from_millis(1200);
+    const FADE: Duration = Duration::from_millis(280);
+    /// Space between the last word and the dot.
+    const GAP: f32 = 4.5;
+
+    fn opacity(still_for: Duration) -> f32 {
+        let gone = still_for.saturating_sub(Self::HOLD).as_secs_f32() / Self::FADE.as_secs_f32();
+        (1.0 - gone).max(0.0)
+    }
+
+    /// Paints the dot in a line starting at `at`, and keeps it moving while it shows.
+    fn paint(self, at: Point<Pixels>, line_height: Pixels, window: &mut Window) {
+        let still_for = self.changed_at.elapsed();
+        let opacity = Self::opacity(still_for);
+        if opacity <= 0.0 {
+            return;
+        }
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        let pulse = REPLY_DOT_PULSE.as_secs_f32();
+        let phase = START.get_or_init(Instant::now).elapsed().as_secs_f32() % pulse / pulse;
+        let size = px(reply_dot_size(phase));
+        let center = point(at.x + px(Self::GAP + REPLY_DOT / 2.0), at.y + line_height * 0.5);
+        let origin = point(center.x - size * 0.5, center.y - size * 0.5);
+        window.paint_quad(
+            fill(Bounds::new(origin, gpui::size(size, size)), self.color.opacity(opacity))
+                .corner_radii(size * 0.5),
+        );
+        window.request_animation_frame();
+    }
+}
+
+/// Whether the dot can follow the last word of this block. Code and tables get it underneath.
+fn ends_in_text(block: &Block) -> bool {
+    match block {
+        Block::Tight(_) | Block::Paragraph(_) | Block::Heading(..) => true,
+        Block::Quote(inner) => inner.last().is_some_and(ends_in_text),
+        Block::List { items, .. } => {
+            items.last().and_then(|item| item.last()).is_some_and(ends_in_text)
+        }
+        Block::Code { .. } | Block::Table { .. } | Block::Rule => false,
+    }
 }
 
 #[derive(Default)]
@@ -322,7 +376,12 @@ impl ReplyCache {
         } else {
             parse_markdown(text)
         };
-        let reply = Rc::new(ParsedReply { text: text.to_owned(), streaming, blocks });
+        let reply = Rc::new(ParsedReply {
+            text: text.to_owned(),
+            streaming,
+            blocks,
+            changed_at: Instant::now(),
+        });
         if let Some(old) = self.entries.remove(id) {
             self.source_bytes -= old.text.len();
         }
@@ -666,9 +725,15 @@ struct RichParagraph {
     on_click: Option<ClickCallback>,
     selection: Rc<RefCell<TextSelectionState>>,
     selection_bg: Hsla,
+    dot: Option<TypingDot>,
 }
 
 impl RichParagraph {
+    fn with_dot(mut self, dot: Option<TypingDot>) -> Self {
+        self.dot = dot;
+        self
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn from_spans(
         id_str: String,
@@ -887,6 +952,7 @@ impl RichParagraph {
             on_click: Some(on_click),
             selection: selection.clone(),
             selection_bg: rgba_alpha(t.accent, if t.dark { 0.35 } else { 0.22 }),
+            dot: None,
         }
     }
 
@@ -911,6 +977,7 @@ impl RichParagraph {
             on_click: None,
             selection: selection.clone(),
             selection_bg: rgba_alpha(t.accent, if t.dark { 0.35 } else { 0.22 }),
+            dot: None,
         }
     }
 }
@@ -1055,7 +1122,7 @@ impl Element for RichParagraph {
         &mut self,
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
-        _bounds: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _: &mut Self::RequestLayoutState,
         hitbox: &mut Self::PrepaintState,
         window: &mut Window,
@@ -1175,6 +1242,10 @@ impl Element for RichParagraph {
 
         // 3. Paint shaped glyphs & decorations
         let _ = layout.paint_foreground(window, cx);
+        if let Some(dot) = self.dot {
+            let end = layout.position_for_index(self.raw_text.len()).unwrap_or(bounds.origin);
+            dot.paint(end, layout.line_height(), window);
+        }
 
         // 4. Register mouse handlers for selection & clickable chips/links
         let current_view = window.current_view();
@@ -1655,11 +1726,7 @@ fn render_timeline_inner(
         rows.push(wrap_row(
             div()
                 .py(px(8.0))
-                .child(pulse_dot(
-                    SharedString::from(format!("wait-dot-{tid}")),
-                    10.0,
-                    t.accent,
-                ))
+                .child(reply_dot(SharedString::from(format!("wait-dot-{tid}")), t.accent))
                 .into_any_element(),
             compact,
         ));
@@ -2414,6 +2481,7 @@ fn render_work_step(
                                 format!("thk-{uid}-{bi}"),
                                 None,
                                 0,
+                                None,
                                 selection,
                                 click_cb,
                                 t,
@@ -2920,6 +2988,7 @@ fn render_event_block(
             event,
             is_final,
             streaming,
+            streaming && !in_work_group,
             idx,
             selection,
             click_cb,
@@ -3272,6 +3341,7 @@ fn render_assistant_message(
     event: &ThreadEvent,
     is_final: bool,
     streaming: bool,
+    typing: bool,
     idx: usize,
     selection: &Rc<RefCell<TextSelectionState>>,
     click_cb: &ClickCallback,
@@ -3280,6 +3350,7 @@ fn render_assistant_message(
 ) -> AnyElement {
     let reply = app.timeline_state.replies.borrow_mut().get(&event.id, event_text_ref(event), streaming);
     let blocks = &reply.blocks;
+    let dot = typing.then(|| TypingDot { changed_at: reply.changed_at, color: t.accent.into() });
     let copy_key = format!("copy-msg-{}", event.id);
     let copied = app.timeline_state.is_copied(&copy_key);
     let clock = format_clock_time(&event.created_at);
@@ -3305,12 +3376,20 @@ fn render_assistant_message(
                         format!("m-{idx}-{bi}"),
                         Some(event.id.clone()),
                         0,
+                        dot.filter(|_| bi + 1 == blocks.len()),
                         selection,
                         click_cb,
                         t,
                         cx,
                     )
-                })),
+                }))
+                .when_some(dot.filter(|_| !blocks.last().is_some_and(ends_in_text)), |el, dot| {
+                    let paint = move |bounds: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
+                        let left = bounds.left() - px(TypingDot::GAP);
+                        dot.paint(point(left, bounds.top()), bounds.size.height, window);
+                    };
+                    el.child(canvas(|_, _, _| (), paint).w_full().h(px(22.8)))
+                }),
         )
         .when(is_final, |el| {
             let text_for_copy = reply.clone();
@@ -4438,6 +4517,7 @@ fn render_md_block(
     uid: String,
     event_id: Option<String>,
     list_depth: usize,
+    dot: Option<TypingDot>,
     selection: &Rc<RefCell<TextSelectionState>>,
     click_cb: &ClickCallback,
     t: &ThemeTokens,
@@ -4454,7 +4534,7 @@ fn render_md_block(
                 selection.clone(),
                 click_cb.clone(),
                 false,
-            ))
+            ).with_dot(dot))
             .into_any_element(),
         Block::Paragraph(spans) => div()
             .min_w_0()
@@ -4467,7 +4547,7 @@ fn render_md_block(
                 selection.clone(),
                 click_cb.clone(),
                 false,
-            ))
+            ).with_dot(dot))
             .into_any_element(),
         Block::Heading(level, spans) => {
             let (sz, lh, mt, mb) = match level {
@@ -4492,7 +4572,7 @@ fn render_md_block(
                     selection.clone(),
                     click_cb.clone(),
                     true,
-                ))
+                ).with_dot(dot))
                 .into_any_element()
         }
         Block::Code { lang, text } => {
@@ -4589,6 +4669,7 @@ fn render_md_block(
                     format!("{uid}-q{i}"),
                     event_id.clone(),
                     list_depth,
+                    dot.filter(|_| i + 1 == inner.len()),
                     selection,
                     click_cb,
                     t,
@@ -4643,6 +4724,9 @@ fn render_md_block(
                                         format!("{uid}-li{i}-{bi}"),
                                         event_id.clone(),
                                         list_depth + 1,
+                                        dot.filter(|_| {
+                                            i + 1 == items.len() && bi + 1 == item_blocks.len()
+                                        }),
                                         selection,
                                         click_cb,
                                         t,
@@ -4755,6 +4839,7 @@ pub(crate) fn render_markdown_document(
                 format!("{uid_prefix}-{bi}"),
                 None,
                 0,
+                None,
                 &selection,
                 &click_cb,
                 t,
@@ -4870,4 +4955,15 @@ fn scrubbing_maps_tick_centres_and_clamps_both_ends() {
     for (y, expected) in [(-5., 0.), (5., 0.), (15., 1.), (20., 1.5), (35., 3.), (60., 3.)] {
         assert_eq!(turn_at_position(y, 40., 4), expected);
     }
+}
+
+#[test]
+fn typing_dot_follows_text_and_leaves_when_it_stops() {
+    let ends = |text: &str| parse_markdown(text).last().is_some_and(ends_in_text);
+    assert!(ends("說明") && ends("## 標題") && ends("- 一\n- 二") && ends("> 引用"));
+    assert!(!ends("```sh\nls\n```") && !ends("| a |\n|---|\n| b |") && !ends(""));
+
+    let at = |ms| TypingDot::opacity(Duration::from_millis(ms));
+    assert_eq!((at(0), at(1200), at(1480), at(60_000)), (1.0, 1.0, 0.0, 0.0));
+    assert!(at(1340) > 0.4 && at(1340) < 0.6);
 }

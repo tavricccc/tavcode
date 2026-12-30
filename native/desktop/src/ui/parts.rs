@@ -367,21 +367,28 @@ pub fn disclosure_reveal(id: impl Into<ElementId>, content: impl IntoElement) ->
         .into_any_element()
 }
 
-/// Smoothly pulsing dot for live waiting indicators.
-pub fn pulse_dot(id: impl Into<ElementId>, size: f32, color: impl Into<Hsla>) -> AnyElement {
-    let color: Hsla = color.into();
+/// Full size of the reply dot, and how long one breath takes (`.stream-dot`).
+pub const REPLY_DOT: f32 = 10.0;
+pub const REPLY_DOT_PULSE: Duration = Duration::from_millis(1400);
+
+/// Size of the reply dot at `phase` (0 to 1) of its breath.
+pub fn reply_dot_size(phase: f32) -> f32 {
+    let wave = 0.5 - 0.5 * (phase * std::f32::consts::TAU).cos();
+    REPLY_DOT * (0.82 + 0.18 * wave)
+}
+
+/// The breathing dot shown while a reply is awaited.
+pub fn reply_dot(id: impl Into<ElementId>, color: impl Into<Hsla>) -> AnyElement {
     div()
-        .size(px(size))
-        .rounded_full()
-        .bg(color)
-        .with_animation(
+        .size(px(REPLY_DOT))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(div().flex_none().rounded_full().bg(color.into()).with_animation(
             id,
-            Animation::new(Duration::from_millis(1200)).repeat(),
-            |el, delta| {
-                let wave = 0.5 - 0.5 * (delta * std::f32::consts::TAU).cos();
-                el.opacity(0.35 + 0.65 * wave)
-            },
-        )
+            Animation::new(REPLY_DOT_PULSE).repeat(),
+            |el, phase| el.size(px(reply_dot_size(phase))),
+        ))
         .into_any_element()
 }
 
