@@ -122,7 +122,7 @@ pub async fn pick_photos(options: PhotoOptions) -> Result<Vec<LocalFile>> {
     let delegate = PhotoDelegate::new(reply, mtm);
     picker.setDelegate(Some(&delegate));
     if let Some(presentation) = picker.presentationController() {
-        presentation.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        unsafe { presentation.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
     }
     let presented = Presented::new(picker.into_super(), None, mtm)?;
     let providers = chosen.await.unwrap_or_default();
@@ -185,7 +185,7 @@ async fn present_documents(
     let delegate = DocumentDelegate::new(reply, mtm);
     picker.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     if let Some(presentation) = picker.presentationController() {
-        presentation.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        unsafe { presentation.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
     }
     let _presented = Presented::new(picker.into_super(), None, mtm)?;
     Ok(chosen.await.unwrap_or_default())

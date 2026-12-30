@@ -57,11 +57,9 @@ pub fn write_image(path: &Path) -> Result<()> {
         .filter(|kind| kind.conformsToType(unsafe { UTTypeImage }))
         .ok_or_else(|| Error::System("not an image file".into()))?;
     let url = NSURL::from_file_path(path).ok_or_else(|| Error::System("invalid path".into()))?;
-    let data = NSData::dataWithContentsOfURL_options_error(
-        &url,
-        NSDataReadingOptions::DataReadingMappedIfSafe,
-    )
-    .map_err(|error| Error::from(&*error))?;
+    let data =
+        NSData::dataWithContentsOfURL_options_error(&url, NSDataReadingOptions::MappedIfSafe)
+            .map_err(|error| Error::from(&*error))?;
     UIPasteboard::generalPasteboard().setData_forPasteboardType(&data, &kind.identifier());
     Ok(())
 }

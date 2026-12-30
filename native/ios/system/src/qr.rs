@@ -187,10 +187,10 @@ impl Scanner {
 
         let hint = UILabel::new(mtm);
         hint.setText(Some(&NSString::from_str(&text.hint)));
-        hint.setTextColor(Some(&UIColor::whiteColor()));
+        unsafe { hint.setTextColor(Some(&UIColor::whiteColor())) };
         hint.setTextAlignment(NSTextAlignment::Center);
         hint.setNumberOfLines(0);
-        hint.setFont(Some(&UIFont::systemFontOfSize(17.)));
+        unsafe { hint.setFont(Some(&UIFont::systemFontOfSize(17.))) };
 
         let on_cancel = {
             let reply = reply.clone();

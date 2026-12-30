@@ -88,7 +88,7 @@ impl TextView {
             bottom: 0.,
             right: 0.,
         });
-        unsafe { input.textContainer() }.setLineFragmentPadding(0.);
+        input.textContainer().setLineFragmentPadding(0.);
         input.setContentInsetAdjustmentBehavior(UIScrollViewContentInsetAdjustmentBehavior::Never);
         input.setAlwaysBounceVertical(false);
         let _: () = unsafe {
