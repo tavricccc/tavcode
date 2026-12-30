@@ -21,7 +21,7 @@ class AppTestCase: XCTestCase {
     }
 
     override func tearDown() {
-        if let run = testRun, !run.hasSucceeded {
+        if let run = testRun, run.totalFailureCount > 0 {
             screenshot("failed-\(name.filter { $0.isLetter || $0.isNumber })")
             print("probe:", (try? String(contentsOf: probeFile, encoding: .utf8)) ?? "none")
             print(app.debugDescription)
