@@ -57,7 +57,7 @@ pub fn render_voice_section(
     if let Some(env) = app.primary_environment.as_ref().or(app.local_environment.as_ref()) {
         device_options.push(SelectOption::new(
             env.id.clone(),
-            format!("{}（本機）", env.name),
+            if app.is_this_machine(&env.id) { format!("{}（本機）", env.name) } else { env.name.clone() },
         ));
     }
     for p in &app.peers {

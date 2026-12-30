@@ -371,7 +371,7 @@ fn render_device_menu(
     let online = app.online_devices();
     let sheet = SheetHandle::default();
     let rows = devices.iter().enumerate().map(|(i, (id, name))| {
-        let here = app.local_environment.as_ref().is_some_and(|e| e.id == *id);
+        let here = app.is_this_machine(id);
         let reachable = online.contains(id);
         let note = if !reachable { "（離線）" } else if here { "（本機）" } else { "" };
         let (id, selected, sheet) = (id.clone(), id == current, sheet.clone());
@@ -469,10 +469,7 @@ fn render_new_chat_view(
     let worktree = app.new_thread_worktree;
     let envs = app.environments();
     let effective_env_id = app.draft_env().unwrap_or_default().to_string();
-    let is_local_draft = app
-        .local_environment
-        .as_ref()
-        .is_some_and(|e| !e.id.is_empty() && e.id == effective_env_id);
+    let is_local_draft = app.is_this_machine(&effective_env_id);
     let base_env_name = envs
         .iter()
         .find(|(id, _)| *id == effective_env_id)

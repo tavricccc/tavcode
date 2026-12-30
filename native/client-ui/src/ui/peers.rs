@@ -133,6 +133,13 @@ impl TavcodeApp {
         }
     }
 
+    /// Whether that environment is the device in the user's hands. A paired computer also calls
+    /// itself local, but it is another machine.
+    pub(crate) fn is_this_machine(&self, environment_id: &str) -> bool {
+        !self.remote.connected
+            && self.local_environment.as_ref().is_some_and(|e| !e.id.is_empty() && e.id == environment_id)
+    }
+
     /// The device a new chat runs on.
     pub fn draft_env(&self) -> Option<&str> {
         self.draft_env_id

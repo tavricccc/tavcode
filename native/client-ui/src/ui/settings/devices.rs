@@ -95,7 +95,7 @@ pub fn render_devices_section(
                                 )
                                 .child(SharedString::from(local_name))
                                 .child(render_md_status(
-                                    "本機",
+                                    if app.remote.connected { "已連線" } else { "本機" },
                                     Some("icons/circle-check.svg"),
                                     StatusTone::Success,
                                     t,

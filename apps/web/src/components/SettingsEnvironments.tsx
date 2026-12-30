@@ -129,7 +129,7 @@ export const EnvironmentsSection = ({ navigation }: { navigation: SettingsNaviga
             <span>{localEnvironment?.name || settings.environmentName}</span>
             <span className="md-status" data-tone="success">
               <CircleCheck size={12} />
-              本機
+              {window.tavcodeDesktop ? "本機" : "已連線"}
             </span>
           </div>
           <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
