@@ -121,6 +121,8 @@ interface StoreState extends ChatLayout {
   activeSurfaceTabId: string | null;
   previewOpenedFromSurface: boolean;
   mobileSubagentStack: MobileSubagentEntry[];
+  /** The last send, so its conversation can show the end again. A new object each time. */
+  lastSend: { threadId: string } | null;
   pendingSubagentListScroll: MobileSubagentListRestore | null;
   autoResumeOverride: Record<string, { key: string; enabled: boolean }>;
 
@@ -286,6 +288,7 @@ let state: StoreState = {
   activeSurfaceTabId: null,
   previewOpenedFromSurface: false,
   mobileSubagentStack: [],
+  lastSend: null,
   pendingSubagentListScroll: null,
   autoResumeOverride: {},
 
@@ -1603,6 +1606,7 @@ export const appActions = {
     const thread = state.threads.find(t => t.id === threadId);
     if (!thread) return false;
     const baseUrl = getPeerBaseUrl(thread.environmentId);
+    setState({ lastSend: { threadId } });
     try {
       await api.sendMessage(
         threadId,

@@ -1171,7 +1171,7 @@ export function TimelineView({
   findFocusNonce = 0,
   onCloseFind,
 }: TimelineViewProps) {
-  const { threads } = useAppStore();
+  const { threads, lastSend } = useAppStore();
   const thread = threads.find((x) => x.id === threadId);
   const isThreadRunning =
     thread?.status === "running" ||
@@ -1203,6 +1203,18 @@ export function TimelineView({
     return () => ro.disconnect();
   }, [threadId, syncBottom]);
   React.useLayoutEffect(syncBottom, [threadId, events, syncBottom]);
+  const toNewest = React.useCallback(() => {
+    follow.current = true;
+    setAway(false);
+    jumpToBottom();
+  }, [jumpToBottom]);
+  // Someone reading further up wants to see the message they just sent and its reply.
+  const seenSend = useRef(lastSend);
+  useEffect(() => {
+    if (lastSend === seenSend.current) return;
+    seenSend.current = lastSend;
+    if (lastSend?.threadId === threadId) toNewest();
+  }, [lastSend, threadId, toNewest]);
   const newest = isThreadRunning ? events.findLast(e => !(e.kind === "user_message" && e.payload.pending)) : undefined;
   const liveId = newest?.kind === "assistant_delta" || newest?.kind === "thinking_delta" ? newest.id : undefined;
   // Opening a thread mid-reply shows what is already written. Only later text is revealed.
@@ -1458,11 +1470,7 @@ export function TimelineView({
         </div>
       </div>
       {jumpButton.mounted && <button type="button" className="jump-latest" data-state={jumpButton.exiting ? "exiting" : "open"} title="回到最新訊息" aria-label="回到最新訊息"
-        onClick={() => {
-          follow.current = true;
-          setAway(false);
-          jumpToBottom();
-        }}><ArrowDown size={17} /></button>}
+        onClick={toNewest}><ArrowDown size={17} /></button>}
       {!compact && turns.length > 1 && (
         <TurnsScrubber
           turns={turns}
