@@ -1757,7 +1757,13 @@ impl TavcodeApp {
                 let input = self.composer_input_for(Some(&thread_id), cx);
                 let list = self.pending_attachments_by_key.entry(thread_id).or_default();
                 let text = restore_draft(draft, input.read(cx).text(), list, &mut self.next_attachment_id);
-                input.update(cx, |i, cx| i.set_text(text, cx));
+                let names: Vec<_> = list.iter().map(|(id, file)| (*id, file.name.clone())).collect();
+                input.update(cx, |i, cx| {
+                    for (id, name) in names {
+                        i.set_image_name(id, name);
+                    }
+                    i.set_text(text, cx);
+                });
             }
             UiSignal::MessageSent {
                 target_key,
@@ -3151,6 +3157,7 @@ impl TavcodeApp {
         if image {
             let input = self.composer_input_for(target, cx);
             input.update(cx, |i, cx| {
+                i.set_image_name(id, name.clone());
                 i.set_image_pending(id, true, cx);
                 i.insert_at_selection(&image_marker(id), cx);
             });

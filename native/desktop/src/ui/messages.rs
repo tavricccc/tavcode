@@ -1648,7 +1648,7 @@ fn render_timeline_inner(
     // Ensure any needed remote/local file gallery images & user-bubble image attachments are fetched asynchronously
     for imgs in galleries.values() {
         for gi in imgs {
-            if gi.data_url.is_none() {
+            if gi.data_url.is_none() || gi.named {
                 app.ensure_gallery_image_loaded(
                     &thread.id,
                     &thread.environment_id,
@@ -2998,11 +2998,16 @@ fn render_turn_gallery(
         .flex_wrap()
         .gap(px(10.0))
         .children(images.iter().enumerate().map(|(i, im)| {
-            let decoded = if let Some(du) = &im.data_url {
-                decode_data_url_image(du).map(CachedGalleryImage::Ready)
+            let embedded = || im.data_url.as_deref().and_then(decode_data_url_image).map(CachedGalleryImage::Ready);
+            let decoded = if im.data_url.is_some() && !im.named {
+                embedded()
             } else {
                 let key = format!("{}:{}", im.thread_id, im.path);
-                app.timeline_state.gallery_images.get(&key).cloned()
+                match app.timeline_state.gallery_images.get(&key).cloned() {
+                    // The file may be gone while the reply still carries its picture.
+                    Some(CachedGalleryImage::Failed(error)) => embedded().or(Some(CachedGalleryImage::Failed(error))),
+                    other => other,
+                }
             };
             let targets = gallery_targets.clone();
             div()

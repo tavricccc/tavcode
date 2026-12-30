@@ -138,7 +138,7 @@ pub fn parse_user_text(source: &str) -> Vec<Block> {
 }
 
 /// The next `[label](file:///...)` in the text.
-fn next_file_link(text: &str) -> Option<(&str, ParsedFileRef, &str)> {
+pub(crate) fn next_file_link(text: &str) -> Option<(&str, ParsedFileRef, &str)> {
     let mut from = 0;
     while let Some(found) = text[from..].find("](") {
         let middle = from + found;
@@ -384,7 +384,12 @@ fn is_external_link(href: &str) -> bool {
 }
 
 fn file_span(style: &Span, file: ParsedFileRef) -> Span {
-    style.like(format!("{}{}", file.name, file.line_badge()), SpanKind::File(Box::new(file)))
+    style.like(file_label(&file), SpanKind::File(Box::new(file)))
+}
+
+/// The name a file or folder is shown by, with its line numbers.
+pub(crate) fn file_label(file: &ParsedFileRef) -> String {
+    format!("{}{}", file.name, file.line_badge())
 }
 
 /// Turns collected inline content into final spans: bold next to CJK text, then references.

@@ -472,6 +472,16 @@ pub fn merge_thread_event(events: &mut Vec<ThreadEvent>, incoming: ThreadEvent) 
             }
             base.payload.insert(key.clone(), value.clone());
         }
+        if match_idx.is_some() {
+            // The service only serves an image through the event that names it.
+            let paths = tool_image_paths(&incoming.payload);
+            if !paths.is_empty() {
+                let sources = base.payload.entry(IMAGE_EVENTS.into()).or_insert_with(|| Value::Object(Default::default()));
+                if let Some(sources) = sources.as_object_mut() {
+                    sources.extend(paths.into_iter().map(|path| (path, Value::String(incoming.id.clone()))));
+                }
+            }
+        }
         if let Some(meta) = incoming.payload.get("_meta").and_then(|v| v.as_object()) {
             if let Some(delta) = meta
                 .get("terminal_output_delta")
@@ -1318,6 +1328,96 @@ fn collect_block_image_refs(blocks: &[Block], out: &mut Vec<String>) {
     }
 }
 
+/// Merged tool payload key: image path to the id of the event that named it.
+const IMAGE_EVENTS: &str = "_imageEvents";
+
+/// Images a tool call names. Port of `toolImagePaths` in `packages/shared/src/messageFiles.ts`.
+fn tool_image_paths(payload: &HashMap<String, Value>) -> Vec<String> {
+    fn inspect(key: &str, value: &Value, depth: usize, out: &mut Vec<String>) {
+        match value {
+            Value::String(raw) => {
+                let key = key.to_ascii_lowercase().replace('_', "");
+                if !matches!(key.as_str(), "path" | "filepath" | "imagepath" | "outputpath" | "uri") {
+                    return;
+                }
+                if let Some(file) = parse_file_ref(raw, "").filter(|f| f.kind == RefKind::Image) {
+                    if !out.contains(&file.path) {
+                        out.push(file.path);
+                    }
+                }
+            }
+            Value::Object(map) if depth <= 5 => map.iter().for_each(|(k, v)| inspect(k, v, depth + 1, out)),
+            Value::Array(items) if depth <= 5 => items.iter().for_each(|v| inspect("", v, depth + 1, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    // A fixed order keeps the gallery from reshuffling between updates.
+    let mut keys: Vec<_> = payload.keys().filter(|key| *key != IMAGE_EVENTS).collect();
+    keys.sort();
+    for key in keys {
+        inspect(key, &payload[key], 1, &mut out);
+    }
+    out
+}
+
+/// Pictures embedded in a tool result, as data URLs with their name if they have one.
+fn embedded_images(value: &Value, depth: usize, out: &mut Vec<(String, Option<String>)>) {
+    if depth > 6 {
+        return;
+    }
+    match value {
+        Value::Object(item) => {
+            let text = |key: &str| item.get(key).and_then(|v| v.as_str());
+            let mime = text("mimeType").or_else(|| text("media_type")).unwrap_or("");
+            let url = match (text("dataUrl"), text("data")) {
+                (Some(url), _) => Some(url.to_string()),
+                (None, Some(data)) if mime.starts_with("image/") => Some(format!("data:{mime};base64,{data}")),
+                _ => None,
+            };
+            if let Some(url) = url.filter(|url| url.starts_with("data:image/")) {
+                if out.iter().all(|(seen, _)| *seen != url) {
+                    out.push((url, text("name").map(String::from)));
+                }
+                return;
+            }
+            item.values().for_each(|child| embedded_images(child, depth + 1, out));
+        }
+        Value::Array(items) => items.iter().for_each(|child| embedded_images(child, depth + 1, out)),
+        _ => {}
+    }
+}
+
+fn tool_images(event: &ThreadEvent) -> Vec<TurnImage> {
+    let paths = tool_image_paths(&event.payload);
+    let mut embedded = Vec::new();
+    for key in ["content", "rawOutput"] {
+        if let Some(value) = event.payload.get(key) {
+            embedded_images(value, 0, &mut embedded);
+        }
+    }
+    let sources = event.payload.get(IMAGE_EVENTS);
+    (0..paths.len().max(embedded.len()))
+        .map(|i| {
+            let (data_url, given) = embedded.get(i).cloned().map_or((None, None), |(url, name)| (Some(url), name));
+            let named = i < paths.len();
+            let path = paths.get(i).cloned().or(given).unwrap_or_else(|| {
+                let kind = data_url.as_deref().and_then(|url| url["data:image/".len()..].split([';', '+', ',']).next());
+                format!("image-{}.{}", i + 1, kind.unwrap_or("png"))
+            });
+            let source = sources.and_then(|s| s.get(&path)).and_then(|v| v.as_str()).unwrap_or(&event.id);
+            TurnImage {
+                thread_id: event.thread_id.clone(),
+                event_id: Some(source.to_string()),
+                name: image_name_of(&path),
+                path,
+                data_url,
+                named,
+            }
+        })
+        .collect()
+}
+
 fn image_name_of(path: &str) -> String {
     let trimmed = path.trim_end_matches(['/', '\\']);
     trimmed
@@ -1380,6 +1480,12 @@ pub fn turn_images(events: &[ThreadEvent]) -> HashMap<String, Vec<TurnImage>> {
             flush(ev.id.clone(), &mut current_order, &mut current_map, &mut groups);
             // User-uploaded attachments render directly inside the user bubble.
             continue;
+        }
+
+        if ev.kind == "tool_call" || ev.kind == "tool_update" {
+            for image in tool_images(ev) {
+                add_img(image, &mut current_order, &mut current_map);
+            }
         }
 
         if ev.kind == "assistant_message" {
@@ -1623,6 +1729,23 @@ mod tests {
         assert_eq!(rows.len(), 3);
         assert_eq!(event_text(&rows[0]), "好好");
         assert_eq!(rows[2].payload["pending"], false);
+    }
+
+    #[test]
+    fn tool_images_join_the_turn_gallery() {
+        let mut events = Vec::new();
+        for event in [
+            ev("t1", "tool_call", json!({ "toolCallId": "a", "title": "Read" })),
+            ev("t2", "tool_update", json!({ "toolCallId": "a", "locations": [{ "path": "C:\\shots\\a.png" }] })),
+            ev("t3", "tool_call", json!({ "toolCallId": "b", "content": [{ "type": "content", "content": { "type": "image", "mimeType": "image/png", "data": "AAAA" } }] })),
+        ] {
+            merge_thread_event(&mut events, event);
+        }
+        let groups = turn_images(&events);
+        let images = &groups[""];
+        assert_eq!(images.len(), 2);
+        assert_eq!((images[0].path.as_str(), images[0].event_id.as_deref()), ("C:/shots/a.png", Some("t2")));
+        assert_eq!(images[1].data_url.as_deref(), Some("data:image/png;base64,AAAA"));
     }
 
     #[test]

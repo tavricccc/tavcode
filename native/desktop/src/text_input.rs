@@ -7,7 +7,9 @@ use gpui::{
     Rgba, ScrollEvent, SharedString, Style, Task, TextRun, UTF16Selection, UnderlineStyle,
     Window, WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
 };
-use std::collections::HashSet;
+use crate::file_ref::find_bare_paths;
+use crate::markdown::{file_label, next_file_link};
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -80,6 +82,7 @@ struct Snapshot {
 
 /// Geometry of the last painted frame, used to map between text and screen positions.
 struct Layout {
+    map: TokenMap,
     lines: Rc<Vec<(usize, WrappedLine)>>,
     bounds: Bounds<Pixels>,
     line_height: Pixels,
@@ -87,6 +90,7 @@ struct Layout {
 
 impl Layout {
     fn position(&self, index: usize) -> Point<Pixels> {
+        let index = self.map.to_shown(index);
         let mut y = px(0.0);
         for (start, line) in self.lines.iter() {
             if index <= start + line.len() {
@@ -118,7 +122,7 @@ impl Layout {
                 let ix = match line.closest_index_for_position(local, self.line_height) {
                     Ok(ix) | Err(ix) => ix,
                 };
-                return start + ix.min(line.len());
+                return self.map.to_text(start + ix.min(line.len()));
             }
             y += height;
         }
@@ -155,7 +159,10 @@ pub struct TextInput {
     redo: Vec<Snapshot>,
     /// Images that are still uploading.
     pending_images: HashSet<u64>,
+    image_names: HashMap<u64, String>,
     typing: bool,
+    /// The user is typing at the cursor, so a path that ends there stays as text.
+    editing: bool,
     menu_open: bool,
     cursor_on: bool,
     blink: Option<Task<()>>,
@@ -171,9 +178,90 @@ fn image_markers(text: &str) -> impl Iterator<Item = (Range<usize>, u64)> + '_ {
     })
 }
 
-/// An image is one unit: no cursor position inside its marker, only before and after it.
-fn image_around(text: &str, offset: usize) -> Option<Range<usize>> {
-    image_markers(text).map(|(range, _)| range).find(|r| r.start < offset && offset < r.end)
+/// A picture or file shown as an icon and a name in place of its text.
+struct InlineToken {
+    range: Range<usize>,
+    label: String,
+    icon: SharedString,
+    image: Option<u64>,
+}
+
+impl InlineToken {
+    /// The brackets leave room for the marks painted over them.
+    fn shown(&self) -> String {
+        format!("【{}{}", self.label, if self.image.is_some() { "】" } else { "" })
+    }
+}
+
+/// Finds the same files and folders a sent message shows, plus the pasted pictures.
+fn inline_tokens(text: &str, image_names: &HashMap<u64, String>) -> Vec<InlineToken> {
+    let mut tokens: Vec<_> = image_markers(text)
+        .map(|(range, id)| InlineToken {
+            range,
+            label: image_names.get(&id).cloned().unwrap_or_else(|| format!("圖片 {id}")),
+            icon: "icons/file-image.svg".into(),
+            image: Some(id),
+        })
+        .collect();
+    let mut files = Vec::new();
+    let mut from = 0;
+    while let Some((before, file, after)) = next_file_link(&text[from..]) {
+        let end = text.len() - after.len();
+        files.push((from + before.len()..end, file));
+        from = end;
+    }
+    files.extend(find_bare_paths(text));
+    for (range, file) in files {
+        if tokens.iter().all(|t| range.end <= t.range.start || range.start >= t.range.end) {
+            let icon = format!("icons/{}.svg", file.icon()).into();
+            tokens.push(InlineToken { range, label: file_label(&file), icon, image: None });
+        }
+    }
+    tokens.sort_by_key(|t| t.range.start);
+    tokens
+}
+
+/// A token is one unit: no cursor position inside it, only before and after it.
+fn token_around(tokens: &[InlineToken], offset: usize) -> Option<Range<usize>> {
+    tokens.iter().map(|t| &t.range).find(|r| r.start < offset && offset < r.end).cloned()
+}
+
+/// Where each token sits in the text and in what is painted.
+#[derive(Default)]
+struct TokenMap(Vec<(Range<usize>, Range<usize>)>);
+
+impl TokenMap {
+    fn new(text: &str, tokens: &[InlineToken]) -> (String, Self) {
+        let mut shown = String::with_capacity(text.len());
+        let mut map = Vec::with_capacity(tokens.len());
+        let mut from = 0;
+        for token in tokens {
+            shown.push_str(&text[from..token.range.start]);
+            let start = shown.len();
+            shown.push_str(&token.shown());
+            map.push((token.range.clone(), start..shown.len()));
+            from = token.range.end;
+        }
+        shown.push_str(&text[from..]);
+        (shown, Self(map))
+    }
+
+    fn to_shown(&self, index: usize) -> usize {
+        match self.0.iter().rev().find(|(text, _)| text.start < index) {
+            Some((text, shown)) if index >= text.end => shown.end + (index - text.end),
+            Some((_, shown)) => shown.start,
+            None => index,
+        }
+    }
+
+    fn to_text(&self, index: usize) -> usize {
+        match self.0.iter().rev().find(|(_, shown)| shown.start < index) {
+            Some((text, shown)) if index >= shown.end => text.end + (index - shown.end),
+            Some((text, shown)) if index - shown.start < shown.end - index => text.start,
+            Some((text, _)) => text.end,
+            None => index,
+        }
+    }
 }
 
 /// Text for a later start, when the uploaded images are gone.
@@ -191,11 +279,23 @@ pub fn without_images(text: &str) -> String {
 fn images_are_one_unit() {
     let text = "前【圖片 1】後";
     let marker = text.find('【').unwrap()..text.find('後').unwrap();
-    assert_eq!(image_around(text, marker.start + 3), Some(marker.clone()));
-    assert_eq!(image_around(text, marker.start), None);
-    assert_eq!(image_around(text, marker.end), None);
+    let tokens = inline_tokens(text, &HashMap::new());
+    assert_eq!(token_around(&tokens, marker.start + 3), Some(marker.clone()));
+    assert_eq!(token_around(&tokens, marker.start), None);
+    assert_eq!(token_around(&tokens, marker.end), None);
     assert_eq!(without_images(text), "前後");
     assert_eq!(without_images("【圖片 1"), "【圖片 1");
+}
+
+#[test]
+fn files_show_their_name_and_keep_text_positions() {
+    let text = "看【圖片 1】和 C:/a/projects裡面";
+    let tokens = inline_tokens(text, &HashMap::from([(1, "a.png".to_string())]));
+    let (shown, map) = TokenMap::new(text, &tokens);
+    assert_eq!(shown, "看【a.png】和 【projects裡面");
+    for at in [0, text.find('【').unwrap(), text.find('和').unwrap(), text.find('裡').unwrap(), text.len()] {
+        assert_eq!(map.to_text(map.to_shown(at)), at);
+    }
 }
 
 #[test]
@@ -230,7 +330,9 @@ impl TextInput {
             undo: Vec::new(),
             redo: Vec::new(),
             pending_images: HashSet::new(),
+            image_names: HashMap::new(),
             typing: false,
+            editing: false,
             menu_open: false,
             cursor_on: true,
             blink: None,
@@ -284,6 +386,11 @@ impl TextInput {
         self.replace(self.selected_range.clone(), text, cx);
     }
 
+    /// The file name shown for an image marker.
+    pub fn set_image_name(&mut self, id: u64, name: String) {
+        self.image_names.insert(id, name);
+    }
+
     pub fn set_image_pending(&mut self, id: u64, pending: bool, cx: &mut Context<Self>) {
         let changed = if pending { self.pending_images.insert(id) } else { self.pending_images.remove(&id) };
         if changed {
@@ -302,7 +409,27 @@ impl TextInput {
     /// Replaces a byte range and leaves the cursor behind the new text.
     pub fn replace(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
         self.remember(false);
+        self.editing = false;
         self.splice(range, text, cx);
+    }
+
+    fn tokens(&self) -> Vec<InlineToken> {
+        if !self.multiline || self.plain_enter {
+            return Vec::new();
+        }
+        let cursor = self.cursor_offset();
+        let mut tokens = inline_tokens(&self.content, &self.image_names);
+        tokens.retain(|t| {
+            let composing = self.marked_range.as_ref().is_some_and(|m| m.start < t.range.end && t.range.start < m.end);
+            let being_typed = self.editing
+                && self.content.get(t.range.end..cursor).is_some_and(|tail| tail.bytes().all(|b| b.is_ascii_graphic()));
+            t.image.is_some() || !(composing || being_typed)
+        });
+        tokens
+    }
+
+    fn token_around(&self, offset: usize) -> Option<Range<usize>> {
+        token_around(&self.tokens(), offset)
     }
 
     fn cursor_offset(&self) -> usize {
@@ -311,12 +438,12 @@ impl TextInput {
 
     fn previous_boundary(&self, offset: usize) -> usize {
         let at = self.content[..offset].grapheme_indices(true).next_back().map_or(0, |(i, _)| i);
-        image_around(&self.content, at).map_or(at, |image| image.start)
+        self.token_around(at).map_or(at, |image| image.start)
     }
 
     fn next_boundary(&self, offset: usize) -> usize {
         let at = self.content[offset..].graphemes(true).next().map_or(offset, |g| offset + g.len());
-        image_around(&self.content, at).map_or(at, |image| image.end)
+        self.token_around(at).map_or(at, |image| image.end)
     }
 
     fn previous_word(&self, offset: usize) -> usize {
@@ -325,7 +452,7 @@ impl TextInput {
             .rev()
             .find(|(_, w)| !w.trim().is_empty())
             .map_or(0, |(i, _)| i);
-        image_around(&self.content, at).map_or(at, |image| image.start)
+        self.token_around(at).map_or(at, |image| image.start)
     }
 
     fn next_word(&self, offset: usize) -> usize {
@@ -333,11 +460,11 @@ impl TextInput {
             .split_word_bound_indices()
             .find(|(_, w)| !w.trim().is_empty())
             .map_or(self.content.len(), |(i, w)| offset + i + w.len());
-        image_around(&self.content, at).map_or(at, |image| image.end)
+        self.token_around(at).map_or(at, |image| image.end)
     }
 
-    fn outside_image(&self, offset: usize) -> usize {
-        image_around(&self.content, offset).map_or(offset, |image| {
+    fn outside_token(&self, offset: usize) -> usize {
+        self.token_around(offset).map_or(offset, |image| {
             if offset - image.start < image.end - offset { image.start } else { image.end }
         })
     }
@@ -376,7 +503,8 @@ impl TextInput {
     }
 
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
-        let offset = self.outside_image(offset);
+        self.editing = false;
+        let offset = self.outside_token(offset);
         self.selected_range = offset..offset;
         self.selection_reversed = false;
         self.marked_range = None;
@@ -386,7 +514,8 @@ impl TextInput {
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
-        let offset = self.outside_image(offset);
+        self.editing = false;
+        let offset = self.outside_token(offset);
         let anchor = if self.selection_reversed { self.selected_range.end } else { self.selected_range.start };
         self.selection_reversed = offset < anchor;
         self.selected_range = offset.min(anchor)..offset.max(anchor);
@@ -474,7 +603,10 @@ impl TextInput {
             self.selected_range.clone()
         };
         if !range.is_empty() {
+            // Correcting a path while typing it must not turn it into one unit.
+            let editing = self.editing;
             self.replace(range, "", cx);
+            self.editing = editing;
         }
     }
 
@@ -555,11 +687,13 @@ impl TextInput {
         }
         match event.click_count {
             2 => {
-                let word = self
-                    .content
-                    .split_word_bound_indices()
-                    .find(|(i, w)| idx < i + w.len())
-                    .map_or(idx..idx, |(i, w)| i..i + w.len());
+                let token = self.tokens().into_iter().map(|t| t.range).find(|r| r.contains(&idx));
+                let word = token.unwrap_or_else(|| {
+                    self.content
+                        .split_word_bound_indices()
+                        .find(|(i, w)| idx < i + w.len())
+                        .map_or(idx..idx, |(i, w)| i..i + w.len())
+                });
                 self.move_to(word.start, cx);
                 self.select_to(word.end, cx);
             }
@@ -660,6 +794,7 @@ impl EntityInputHandler for TextInput {
         if !composing {
             self.remember(range.is_empty() && !new_text.contains([' ', '\n']));
         }
+        self.editing = true;
         self.splice(range, new_text, cx);
     }
 
@@ -745,90 +880,82 @@ struct InputTextElement {
 }
 
 impl InputTextElement {
-    fn shape(input: &TextInput, width: Option<Pixels>, window: &mut Window) -> Vec<(usize, WrappedLine)> {
+    fn shape(input: &TextInput, width: Option<Pixels>, window: &mut Window) -> (Vec<(usize, WrappedLine)>, TokenMap) {
         let style = window.text_style();
-        let (text, color): (SharedString, Hsla) = if input.content.is_empty() {
-            (input.placeholder.clone(), input.placeholder_color.into())
+        let empty = input.content.is_empty();
+        let tokens = if empty { Vec::new() } else { input.tokens() };
+        let (text, map): (SharedString, TokenMap) = if empty {
+            (input.placeholder.clone(), TokenMap::default())
+        } else if tokens.is_empty() {
+            (input.content.clone(), TokenMap::default())
         } else {
-            (input.content.clone(), input.text_color.into())
+            let (shown, map) = TokenMap::new(&input.content, &tokens);
+            (shown.into(), map)
         };
-        let run = |len: usize, marked: bool| TextRun {
+        let color: Hsla = if empty { input.placeholder_color } else { input.text_color }.into();
+        let accent: Hsla = input.cursor_color.into();
+        let run = |len: usize| TextRun {
             len,
             font: style.font(),
             color,
             background_color: None,
-            underline: marked.then_some(UnderlineStyle { color: Some(color), thickness: px(1.0), wavy: false }),
+            underline: None,
             strikethrough: None,
         };
-        let runs = match &input.marked_range {
-            Some(m) if !input.content.is_empty() => {
-                let clamp_boundary = |mut ix: usize| {
-                    ix = ix.min(text.len());
-                    while ix > 0 && !text.is_char_boundary(ix) {
-                        ix -= 1;
-                    }
-                    ix
-                };
-                let s = clamp_boundary(m.start);
-                let e = clamp_boundary(m.end).max(s);
-                let mut out = Vec::with_capacity(3);
-                if s > 0 {
-                    out.push(run(s, false));
-                }
-                if e > s {
-                    out.push(run(e - s, true));
-                }
-                if text.len() > e {
-                    out.push(run(text.len() - e, false));
-                }
-                if out.is_empty() {
-                    out.push(run(text.len(), false));
-                }
-                out
+        // Everything that differs from plain text, in order and without overlap.
+        let mut styled: Vec<(usize, TextRun)> = Vec::new();
+        let bracket = '【'.len_utf8();
+        for (token, (_, shown)) in tokens.iter().zip(&map.0) {
+            let hidden = TextRun { color: gpui::transparent_black(), ..run(bracket) };
+            let mut name = TextRun { color: accent, ..run(token.label.len()) };
+            name.font.weight = gpui::FontWeight::MEDIUM;
+            styled.push((shown.start, hidden.clone()));
+            styled.push((shown.start + bracket, name));
+            if token.image.is_some() {
+                styled.push((shown.end - bracket, hidden));
             }
-            _ if input.multiline && !input.content.is_empty() && (text.contains("thr_") || text.contains("【圖片 ")) => {
-                let mut runs = Vec::new();
-                let mut start = 0;
-                let mut tokens: Vec<_> = crate::markdown::find_thread_ids(&text).into_iter().map(|r| (r, 4)).collect();
-                tokens.extend(image_markers(&text).map(|(r, _)| (r, 0)));
-                tokens.sort_by_key(|(r, _)| r.start);
-                for (id, prefix_len) in tokens {
-                    if start < id.start {
-                        runs.push(run(id.start - start, false));
-                    }
-                    if prefix_len == 0 {
-                        // The brackets leave room for the picture and close marks painted over them.
-                        let bracket = '【'.len_utf8();
-                        for (len, shown) in [(bracket, false), (id.len() - 2 * bracket, true), (bracket, false)] {
-                            let mut part = run(len, false);
-                            part.color = if shown { input.cursor_color.into() } else { gpui::transparent_black() };
-                            runs.push(part);
-                        }
-                        start = id.end;
-                        continue;
-                    }
-                    let mut prefix = run(prefix_len, false);
-                    prefix.color = input.cursor_color.into();
-                    prefix.background_color = Some(input.selection_color);
-                    runs.push(prefix);
-                    if id.len() > prefix_len {
-                        let mut suffix = run(id.len() - prefix_len, false);
-                        suffix.color = input.cursor_color.into();
-                        runs.push(suffix);
-                    }
-                    start = id.end;
+        }
+        if let Some(marked) = input.marked_range.as_ref().filter(|_| !empty) {
+            let boundary = |ix: usize| {
+                let mut ix = map.to_shown(ix).min(text.len());
+                while !text.is_char_boundary(ix) {
+                    ix -= 1;
                 }
-                if start < text.len() {
-                    runs.push(run(text.len() - start, false));
+                ix
+            };
+            let start = boundary(marked.start);
+            let underline = UnderlineStyle { color: Some(color), thickness: px(1.0), wavy: false };
+            let len = boundary(marked.end).saturating_sub(start);
+            styled.push((start, TextRun { underline: Some(underline), ..run(len) }));
+        }
+        if input.multiline && !empty {
+            for id in crate::markdown::find_thread_ids(&text) {
+                if styled.iter().any(|(at, other)| id.start < at + other.len && *at < id.end) {
+                    continue;
                 }
-                runs
+                let prefix = "thr_".len();
+                styled.push((id.start, TextRun { color: accent, background_color: Some(input.selection_color), ..run(prefix) }));
+                styled.push((id.start + prefix, TextRun { color: accent, ..run(id.len() - prefix) }));
             }
-            _ => vec![run(text.len(), false)],
-        };
+        }
+        styled.retain(|(_, part)| part.len > 0);
+        styled.sort_by_key(|(at, _)| *at);
+        let mut runs = Vec::with_capacity(styled.len() * 2 + 1);
+        let mut from = 0;
+        for (at, part) in styled {
+            if at > from {
+                runs.push(run(at - from));
+            }
+            from = at + part.len;
+            runs.push(part);
+        }
+        if from < text.len() || runs.is_empty() {
+            runs.push(run(text.len() - from));
+        }
         let font_size = style.font_size.to_pixels(window.rem_size());
         let wrap = if input.multiline { width } else { None };
         let mut start = 0;
-        window
+        let lines = window
             .text_system()
             .shape_text(text, font_size, &runs, wrap, None)
             .unwrap_or_default()
@@ -838,7 +965,8 @@ impl InputTextElement {
                 start += line.len() + 1;
                 (at, line)
             })
-            .collect()
+            .collect();
+        (lines, map)
     }
 }
 
@@ -846,15 +974,14 @@ struct PrepaintState {
     lines: Rc<Vec<(usize, WrappedLine)>>,
     cursor: Option<Bounds<Pixels>>,
     selection: Vec<Bounds<Pixels>>,
-    images: Vec<ImageChip>,
+    marks: Vec<TokenMark>,
 }
 
-struct ImageChip {
-    /// One area, or one per row when the marker wraps.
-    rows: Vec<Bounds<Pixels>>,
-    icon: Bounds<Pixels>,
-    close: Bounds<Pixels>,
-    pending: bool,
+/// An icon painted over the room a token leaves for it.
+struct TokenMark {
+    area: Bounds<Pixels>,
+    icon: SharedString,
+    opacity: f32,
 }
 
 impl Element for InputTextElement {
@@ -901,6 +1028,7 @@ impl Element for InputTextElement {
                 |window| {
                     let input = input.read(cx);
                     let height = Self::shape(input, width, window)
+                        .0
                         .iter()
                         .fold(px(0.0), |h, (_, l)| h + l.size(line_height).height);
                     size(width.unwrap_or_default(), height.clamp(line_height, input.max_height))
@@ -921,8 +1049,8 @@ impl Element for InputTextElement {
     ) -> PrepaintState {
         let line_height = window.line_height();
         self.input.update(cx, |input, _| {
-            let lines = Rc::new(Self::shape(input, Some(bounds.size.width), window));
-            let layout = Layout { lines, bounds, line_height };
+            let (lines, map) = Self::shape(input, Some(bounds.size.width), window);
+            let layout = Layout { map, lines: Rc::new(lines), bounds, line_height };
             let empty = input.content.is_empty();
             let at = |i: usize| if empty { Point::default() } else { layout.position(i) };
 
@@ -960,27 +1088,29 @@ impl Element for InputTextElement {
                 rows
             };
             let selection = if input.selected_range.is_empty() || empty { Vec::new() } else { rows(&input.selected_range) };
-            let mut images = Vec::new();
+            let mut marks = Vec::new();
             let mut areas = Vec::new();
             if input.multiline && !empty {
                 let mark = window.text_style().font_size.to_pixels(window.rem_size());
-                for (range, id) in image_markers(&input.content) {
-                    let rows: Vec<_> = rows(&range).into_iter().filter(|r| r.size.width > px(3.0)).collect();
+                for token in input.tokens() {
+                    let rows: Vec<_> = rows(&token.range).into_iter().filter(|r| r.size.width > px(3.0)).collect();
                     let (Some(first), Some(last)) = (rows.first(), rows.last()) else { continue };
-                    let end = point(last.right() - mark, last.top());
-                    let close = Bounds::new(end, size(mark, line_height));
                     let centered = |corner: Point<Pixels>, side: Pixels| Bounds::new(
                         corner + point((mark - side) / 2.0, (line_height - side) / 2.0),
                         size(side, side),
                     );
-                    areas.push((close, id, true));
-                    areas.extend(rows.iter().map(|row| (*row, id, false)));
-                    images.push(ImageChip {
-                        icon: centered(first.origin + point(px(2.0), px(0.0)), mark * 0.9),
-                        close: centered(end - point(px(1.0), px(0.0)), mark * 0.72),
-                        rows,
-                        pending: input.pending_images.contains(&id),
+                    let pending = token.image.is_some_and(|id| input.pending_images.contains(&id));
+                    marks.push(TokenMark {
+                        area: centered(first.origin, mark * 0.95),
+                        icon: token.icon,
+                        opacity: if pending { 0.4 } else { 1.0 },
                     });
+                    if let Some(id) = token.image {
+                        let end = point(last.right() - mark, last.top());
+                        areas.push((Bounds::new(end, size(mark, line_height)), id, true));
+                        areas.extend(rows.iter().map(|row| (*row, id, false)));
+                        marks.push(TokenMark { area: centered(end, mark * 0.72), icon: "icons/x.svg".into(), opacity: 0.7 });
+                    }
                 }
             }
             input.images = areas;
@@ -992,7 +1122,7 @@ impl Element for InputTextElement {
             let cursor = input.selected_range.is_empty().then_some(cursor);
             let lines = layout.lines.clone();
             input.layout = Some(Layout { bounds: Bounds::new(point(origin.x, bounds.top()), bounds.size), ..layout });
-            PrepaintState { lines, cursor, selection, images }
+            PrepaintState { lines, cursor, selection, marks }
         })
     }
 
@@ -1016,13 +1146,6 @@ impl Element for InputTextElement {
         // Let the caret show at either edge.
         let mask = Bounds::new(bounds.origin - point(px(1.0), px(0.0)), bounds.size + size(px(2.0), px(0.0)));
         window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
-            for chip in &prepaint.images {
-                let color = Hsla::from(cursor_color).opacity(if chip.pending { 0.06 } else { 0.13 });
-                for row in &chip.rows {
-                    let area = Bounds::new(row.origin + point(px(0.0), px(1.0)), row.size - size(px(0.0), px(2.0)));
-                    window.paint_quad(fill(area, color).corner_radii(px(7.0)));
-                }
-            }
             for quad in prepaint.selection.drain(..) {
                 window.paint_quad(fill(quad, selection_color));
             }
@@ -1030,16 +1153,10 @@ impl Element for InputTextElement {
                 let _ = line.paint(point(left, y), line_height, gpui::TextAlign::Left, None, window, cx);
                 y += line.size(line_height).height;
             }
-            for chip in &prepaint.images {
-                let color = Hsla::from(cursor_color);
-                let marks = [
-                    (chip.icon, "icons/file-image.svg", if chip.pending { 0.4 } else { 1.0 }),
-                    (chip.close, "icons/x.svg", 0.7),
-                ];
-                for (area, path, opacity) in marks {
-                    let unchanged = gpui::TransformationMatrix::unit();
-                    let _ = window.paint_svg(area, path.into(), None, unchanged, color.opacity(opacity), cx);
-                }
+            for mark in &prepaint.marks {
+                let color = Hsla::from(cursor_color).opacity(mark.opacity);
+                let unchanged = gpui::TransformationMatrix::unit();
+                let _ = window.paint_svg(mark.area, mark.icon.clone(), None, unchanged, color, cx);
             }
             if focus_handle.is_focused(window) && window.is_window_active() {
                 if let Some(cursor) = prepaint.cursor.take().filter(|_| cursor_on) {
