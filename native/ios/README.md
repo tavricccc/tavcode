@@ -1,6 +1,6 @@
 # tavcode for iPhone and iPad
 
-The device build opens the same GPUI `TavcodeApp` as Windows. First launch shows the pairing form. Subsequent launches restore the remote connection from Keychain and open the shared conversation list. The phone never starts a local daemon.
+The device build opens the same GPUI `TavcodeApp` as Windows. First launch shows the pairing form. Subsequent launches restore the remote connection from Keychain and open the shared conversation list. The phone never starts a local daemon. Phones and upright iPads show it as pages and bottom sheets, after the PWA (`client-ui/src/ui/phone`). From 900 points of width it shows the desktop layout.
 
 The simulator also contains a system test shell. Only the system and input tests launch it with `TAVCODE_PROBE`. `ClientTests` opens the normal app, checks the guide and back button, rotates the display and brings the app back to the foreground. Look for `client-*.png` in the iPhone and iPad screenshot artifacts.
 
@@ -21,7 +21,7 @@ Every build runs in the `iOS` GitHub Actions workflow, which needs no Apple acco
 
 On first launch, enter the computer URL and the eight hexadecimal digits from
 Settings → Devices → Generate pairing code. The phone stores the token in Keychain
-and verifies the computer ID before reconnecting. Use the sidebar to forget the
+and verifies the computer ID before reconnecting. Use Settings → Devices to forget the
 computer on this phone. This does not rotate the computer's shared token.
 
 On a Mac with Xcode:
