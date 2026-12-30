@@ -9,7 +9,11 @@ import { resolveDaemonPaths } from "../src/paths.js";
 import {
   parseAgyLoginEmail,
   parseClaudeAuthStatus,
+  codexQuotaWindows,
+  parseClaudeUsageJson,
   parseCodexAccount,
+  retryAfterMs,
+  UsageProbeService,
 } from "../src/usage/probes.js";
 
 describe("Provider account parsing & Antigravity isolation", () => {
@@ -239,6 +243,71 @@ describe("Provider account parsing & Antigravity isolation", () => {
       store.close();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Quota probes", () => {
+  it("reads quotas that cover one model", () => {
+    const claude = parseClaudeUsageJson({
+      seven_day: { utilization: 20 },
+      seven_day_opus: { utilization: 5 },
+      limits: [
+        { kind: "weekly_scoped", percent: 100, is_active: false, resets_at: "2027-01-01T00:00:00Z",
+          scope: { model: { id: null, display_name: "Fable" } } },
+        { kind: "weekly_scoped", percent: 9, scope: { model: { display_name: "Opus" } } },
+        { kind: "weekly_scoped", percent: 9, scope: { model: { display_name: "All models" } } },
+        { kind: "weekly_all", percent: 20, scope: null },
+      ],
+    });
+    assert.deepEqual(claude.map((w) => [w.label, w.model]), [
+      ["每週", undefined], ["每週 Opus", "Opus"], ["每週 Fable", "Fable"],
+    ]);
+    const codex = codexQuotaWindows({
+      rateLimits: { limitId: "codex", primary: { usedPercent: 15, windowDurationMins: 300 } },
+      rateLimitsByLimitId: {
+        codex: { primary: { usedPercent: 15, windowDurationMins: 300 } },
+        spark: { limitName: "GPT-Spark", primary: { usedPercent: 100, windowDurationMins: 10080 } },
+      },
+    });
+    assert.deepEqual(codex.map((w) => [w.id, w.model]), [["primary", undefined], ["spark_primary", "GPT-Spark"]]);
+  });
+
+  it("waits as long as the server asks, or five minutes", () => {
+    const now = Date.parse("2026-12-30T00:00:00Z");
+    assert.equal(retryAfterMs("90", now) - now, 90_000);
+    assert.equal(retryAfterMs("Wed, 30 Dec 2026 00:10:00 GMT", now) - now, 600_000);
+    for (const header of [null, "0", "soon"]) assert.equal(retryAfterMs(header, now) - now, 300_000);
+  });
+
+  it("keeps the last Claude quota and stops asking while rate limited", async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tavcode-cooldown-"));
+    const paths = resolveDaemonPaths(dir);
+    const store = new DaemonStore(paths.dbPath);
+    try {
+      const manager = new InstanceManager(store, paths, { hostHome: path.join(dir, "host") });
+      const inst = manager.create({ name: "claude-cool", driver: "claude", configMode: "isolated" });
+      const configDir = manager.buildEnv(inst).CLAUDE_CONFIG_DIR!;
+      const signIn = (accessToken: string) =>
+        fs.writeFileSync(path.join(configDir, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken } }));
+      signIn("first");
+      const replies = [
+        new Response(JSON.stringify({ five_hour: { utilization: 40 } })),
+        new Response("", { status: 429, headers: { "retry-after": "600" } }),
+        new Response(JSON.stringify({ five_hour: { utilization: 70 } })),
+      ];
+      const request = t.mock.method(globalThis, "fetch", async () => replies.shift()!);
+      const service = new UsageProbeService(store, manager);
+      const probe = async () => (await service.refreshInstance(inst.id))?.windows[0]?.usedPercent;
+      assert.equal(await probe(), 40);
+      assert.equal(await probe(), 40);
+      assert.equal(await probe(), 40);
+      assert.equal(request.mock.callCount(), 2);
+      signIn("second");
+      assert.equal(await probe(), 70);
+    } finally {
+      store.close();
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
     }
   });
 });

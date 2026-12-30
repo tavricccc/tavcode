@@ -176,6 +176,8 @@ export interface UsageWindow {
   label: string;
   usedPercent: number;
   resetsAt?: string;
+  /** Set when the quota covers one model only, so other models can keep running. */
+  model?: string;
 }
 
 export interface ProviderUsageSnapshot {

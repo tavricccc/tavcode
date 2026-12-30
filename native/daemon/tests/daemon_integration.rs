@@ -1337,6 +1337,7 @@ async fn test_mcp_compaction_pagination_and_utf8_sizes() {
             label: "5h".to_string(),
             used_percent: 22.0,
             resets_at: Some("2026-12-29T12:00:00Z".to_string()),
+            model: None,
         }],
         checked_at: "2026-12-29T09:00:00Z".to_string(),
     });

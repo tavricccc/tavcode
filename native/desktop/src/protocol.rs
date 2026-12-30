@@ -321,6 +321,8 @@ pub struct UsageWindow {
     pub used_percent: f64,
     #[serde(default)]
     pub resets_at: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -12,7 +12,7 @@ use crate::processes::ProcessTracker;
 use crate::protocol::{ApprovalDecisionInput, CreateThreadInput, SendMessageInput};
 use crate::runtimes::RuntimeManager;
 use crate::scheduler::compute_next_cron_run;
-use crate::shared::{exhausted_reset_at, strip_agent_notices};
+use crate::shared::{exhausted_reset_at, has_recovered_quota, strip_agent_notices};
 use crate::types::*;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -179,6 +179,8 @@ pub struct SessionManager {
     mcp_tokens: Arc<Mutex<HashMap<String, String>>>,
     stopped_threads: Arc<Mutex<HashSet<String>>>,
     active_turns: Arc<Mutex<HashSet<String>>>,
+    /// Threads resumed before their reset time because quota looked available.
+    early_resumes: Mutex<HashSet<String>>,
 }
 
 fn resume_item(content: String, attachments: Option<Vec<AttachmentInput>>, ts: &str) -> AutoResumeItem {
@@ -215,6 +217,7 @@ impl SessionManager {
             mcp_tokens: Arc::new(Mutex::new(HashMap::new())),
             stopped_threads: Arc::new(Mutex::new(HashSet::new())),
             active_turns: Arc::new(Mutex::new(HashSet::new())),
+            early_resumes: Mutex::new(HashSet::new()),
         }
     }
 
@@ -779,6 +782,7 @@ impl SessionManager {
 
         match prompt_res {
             Ok(res_val) => {
+                self.early_resumes.lock().remove(thread_id);
                 if let Some(ctx) = extract_context_usage(&res_val) {
                     let _ = self.store.update_thread(
                         thread_id,
@@ -1792,7 +1796,7 @@ impl SessionManager {
         let snapshots = self.store.list_usage_snapshots();
         let snap = snapshots.iter().find(|s| s.provider_instance_id == thread.provider_instance_id);
         let now = Utc::now();
-        let resume_at = exhausted_reset_at(snap, now.timestamp_millis()).unwrap_or_else(||
+        let resume_at = exhausted_reset_at(snap, now.timestamp_millis(), &thread.model).unwrap_or_else(||
             (now + Duration::minutes(15)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
         let ts = now_iso();
         let retry = if worked || (input.content.trim().is_empty() && input.attachments.as_ref().is_none_or(Vec::is_empty)) {
@@ -1817,7 +1821,8 @@ impl SessionManager {
         let schedule = ThreadAutoResume {
             resume_at, reason: "limit_reached".into(), detail: Some(error.to_owned()),
             provider_instance_id: thread.provider_instance_id.clone(), items,
-            retry_count: None, created_at: ts.clone(), updated_at: ts,
+            // A failed early resume waits for the reset time instead of retrying on every probe.
+            retry_count: self.early_resumes.lock().remove(&thread.id).then_some(1), created_at: ts.clone(), updated_at: ts,
         };
         if let Some(updated) = self.store.update_thread(&thread.id, ThreadPatch {
             auto_resume: Some(Some(schedule)), ..Default::default()
@@ -1966,15 +1971,38 @@ impl SessionManager {
         Ok(self.store.get_thread(thread_id))
     }
 
-    pub fn reconcile_auto_resumes_with_usage(&self, usage: &[ProviderUsageSnapshot]) {
+    pub fn reconcile_auto_resumes_with_usage(self: &Arc<Self>, usage: &[ProviderUsageSnapshot]) {
         let now_ms = Utc::now().timestamp_millis();
+        let global_enabled = self.store.get_app_settings().auto_resume_enabled;
         for thread in self.store.list_auto_resume_threads() {
             let Some(mut ar) = thread.auto_resume.clone() else { continue };
             if ar.reason == "manual" || ar.provider_instance_id != thread.provider_instance_id { continue; }
             let snap = usage
                 .iter()
                 .find(|u| u.provider_instance_id == ar.provider_instance_id);
-            if let Some(reset_at) = exhausted_reset_at(snap, now_ms) {
+            let measured_since = |s: &ProviderUsageSnapshot| {
+                let time = |raw: &str| DateTime::parse_from_rfc3339(raw).ok();
+                time(&s.checked_at).zip(time(&ar.updated_at)).is_some_and(|(probe, plan)| probe > plan)
+            };
+            let busy = matches!(
+                thread.status,
+                ThreadStatus::Running | ThreadStatus::WaitingSubagent | ThreadStatus::NeedsApproval
+            );
+            if global_enabled
+                && !busy
+                && ar.retry_count.is_none()
+                && snap.is_some_and(|s| measured_since(s) && has_recovered_quota(s))
+            {
+                self.early_resumes.lock().insert(thread.id.clone());
+                let sessions = self.clone();
+                tokio::spawn(async move {
+                    if sessions.trigger_auto_resume_now(&thread.id).await.is_err() {
+                        sessions.early_resumes.lock().remove(&thread.id);
+                    }
+                });
+                continue;
+            }
+            if let Some(reset_at) = exhausted_reset_at(snap, now_ms, &thread.model) {
                 if ar.resume_at != reset_at {
                     ar.resume_at = reset_at;
                     ar.updated_at = now_iso();

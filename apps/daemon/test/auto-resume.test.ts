@@ -103,6 +103,20 @@ test("resolveResumeAt aligns to next minute, detects recovered quota, and return
   ];
   assert.equal(hasRecoveredQuota(recoveredSnapshots, "inst_codex"), true);
 
+  // A quota for one model holds back only conversations that may use that model
+  const opusOut: ProviderUsageSnapshot[] = [{
+    ...recoveredSnapshots[0],
+    windows: [{ id: "o", kind: "scoped", label: "每週 Opus", usedPercent: 100, resetsAt: "2026-12-30T00:00:00.000Z", model: "Opus" }],
+  }];
+  for (const model of ["claude-opus-5-6", "default", ""]) {
+    assert.equal(isQuotaExhaustedInUsage(opusOut, "inst_codex", NOW, model), true);
+  }
+  assert.equal(isQuotaExhaustedInUsage(opusOut, "inst_codex", NOW, "claude-sonnet-5-6"), false);
+  assert.equal(isQuotaExhaustedInUsage(opusOut, "inst_codex", NOW), false);
+
+  // The provider's own verdict outranks percentages
+  assert.equal(hasRecoveredQuota([{ ...recoveredSnapshots[0], reason: "usage_blocked" }], "inst_codex"), false);
+
   // When no usage snapshot exists for the instance, return null instead of guessing
   assert.equal(resolveResumeAt(null, [], "inst_unknown", NOW), null);
 

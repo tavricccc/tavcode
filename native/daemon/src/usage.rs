@@ -1,9 +1,11 @@
 use crate::db::{now_iso, DaemonStore};
 use crate::instances::InstanceManager;
 use crate::types::{DriverKind, ProviderInstance, ProviderUsageSnapshot, UsageWindow};
+use chrono::{DateTime, Duration, Utc};
 use futures_util::{stream, StreamExt};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::Arc;
 use tokio::process::Command;
@@ -12,6 +14,8 @@ pub struct UsageProbeService {
     store: Arc<DaemonStore>,
     instances: Arc<InstanceManager>,
     on_usage_updated: Mutex<Option<Arc<dyn Fn(Vec<ProviderUsageSnapshot>) + Send + Sync>>>,
+    /// Claude tokens the usage endpoint is rate limiting, and until when.
+    claude_cooldowns: Mutex<HashMap<String, DateTime<Utc>>>,
 }
 
 impl UsageProbeService {
@@ -20,6 +24,7 @@ impl UsageProbeService {
             store,
             instances,
             on_usage_updated: Mutex::new(None),
+            claude_cooldowns: Mutex::new(HashMap::new()),
         }
     }
 
@@ -61,9 +66,7 @@ impl UsageProbeService {
             .buffered(4)
             .collect::<Vec<_>>()
             .await;
-        for snap in &results {
-            self.store.upsert_usage_snapshot(snap);
-        }
+        let results = self.save(results);
         self.notify();
         results
     }
@@ -71,9 +74,24 @@ impl UsageProbeService {
     pub async fn refresh_instance(&self, id: &str) -> Option<ProviderUsageSnapshot> {
         let inst = self.instances.get(id)?;
         let snap = self.probe_instance(&inst).await;
-        self.store.upsert_usage_snapshot(&snap);
+        let saved = self.save(vec![snap]).pop();
         self.notify();
-        Some(snap)
+        saved
+    }
+
+    /// Stores probe results. A failed probe keeps the last known quota and its age.
+    fn save(&self, results: Vec<ProviderUsageSnapshot>) -> Vec<ProviderUsageSnapshot> {
+        let previous = self.store.list_usage_snapshots();
+        results
+            .into_iter()
+            .map(|snap| {
+                let id = &snap.provider_instance_id;
+                let last = previous.iter().find(|p| p.provider_instance_id == *id);
+                let snap = keep_last_quota(snap, last);
+                self.store.upsert_usage_snapshot(&snap);
+                snap
+            })
+            .collect()
     }
 
     async fn probe_instance(&self, inst: &ProviderInstance) -> ProviderUsageSnapshot {
@@ -179,14 +197,44 @@ impl UsageProbeService {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
+                let cooling = {
+                    let mut cooldowns = self.claude_cooldowns.lock();
+                    cooldowns.retain(|_, until| *until > Utc::now());
+                    cooldowns.contains_key(token)
+                };
+                if cooling {
+                    return unavailable_snapshot(
+                        inst,
+                        env_id,
+                        env_name,
+                        checked_at,
+                        "probe_failed",
+                        CLAUDE_RATE_LIMITED,
+                    );
+                }
                 let result = reqwest::Client::new()
                     .get("https://api.anthropic.com/api/oauth/usage")
                     .bearer_auth(token)
                     .header("anthropic-beta", "oauth-2025-04-20")
                     .timeout(std::time::Duration::from_secs(8))
                     .send()
-                    .await
-                    .and_then(reqwest::Response::error_for_status);
+                    .await;
+                if let Ok(response) = &result {
+                    if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                        let header = response.headers().get(reqwest::header::RETRY_AFTER);
+                        let until = retry_after(header.and_then(|v| v.to_str().ok()), Utc::now());
+                        self.claude_cooldowns.lock().insert(token.to_owned(), until);
+                        return unavailable_snapshot(
+                            inst,
+                            env_id,
+                            env_name,
+                            checked_at,
+                            "probe_failed",
+                            CLAUDE_RATE_LIMITED,
+                        );
+                    }
+                }
+                let result = result.and_then(reqwest::Response::error_for_status);
                 let message = match result {
                     Ok(response) => match response.json::<Value>().await {
                         Ok(data) => {
@@ -322,13 +370,14 @@ impl UsageProbeService {
         .await;
         client.dispose().await;
         match result {
-            Ok(data) => snapshot(
-                inst,
-                env_id,
-                env_name,
-                checked_at,
-                codex_windows(&data["rateLimits"]),
-            ),
+            Ok(data) => {
+                let mut snap =
+                    snapshot(inst, env_id, env_name, checked_at, codex_quota_windows(&data));
+                if data["ordinaryUsageAllowed"] == json!(false) {
+                    snap.reason = Some("usage_blocked".into());
+                }
+                snap
+            }
             Err(_) => unavailable_snapshot(
                 inst,
                 env_id,
@@ -338,6 +387,38 @@ impl UsageProbeService {
                 "無法取得 Codex 額度，請確認登入狀態",
             ),
         }
+    }
+}
+
+const CLAUDE_RATE_LIMITED: &str = "Claude 額度查詢過於頻繁（429），稍後重試";
+
+/// When a rate-limited quota endpoint may be asked again. Defaults to five minutes.
+fn retry_after(header: Option<&str>, now: DateTime<Utc>) -> DateTime<Utc> {
+    header
+        .map(str::trim)
+        .and_then(|raw| match raw.parse::<i64>() {
+            Ok(seconds) => now.checked_add_signed(Duration::try_seconds(seconds)?),
+            Err(_) => DateTime::parse_from_rfc2822(raw).ok().map(|at| at.with_timezone(&Utc)),
+        })
+        .filter(|until| *until > now)
+        .unwrap_or_else(|| now + Duration::minutes(5))
+}
+
+fn keep_last_quota(
+    snap: ProviderUsageSnapshot,
+    last: Option<&ProviderUsageSnapshot>,
+) -> ProviderUsageSnapshot {
+    match last {
+        Some(last) if snap.reason.as_deref() == Some("probe_failed") && !last.windows.is_empty() => {
+            ProviderUsageSnapshot {
+                available: last.available,
+                reason: last.reason.clone(),
+                windows: last.windows.clone(),
+                checked_at: last.checked_at.clone(),
+                ..snap
+            }
+        }
+        _ => snap,
     }
 }
 
@@ -394,20 +475,42 @@ fn codex_windows(data: &Value) -> Vec<UsageWindow> {
                 label,
                 used_percent,
                 resets_at,
+                model: None,
             })
         })
         .collect()
 }
 
+/// The main Codex quota plus the separately metered ones, such as a single model's.
+fn codex_quota_windows(data: &Value) -> Vec<UsageWindow> {
+    let main = &data["rateLimits"];
+    let main_id = main["limitId"].as_str().unwrap_or("codex");
+    let mut windows = codex_windows(main);
+    for (id, limits) in data["rateLimitsByLimitId"].as_object().into_iter().flatten() {
+        if id == main_id {
+            continue;
+        }
+        let name = limits["limitName"].as_str().map(str::trim).filter(|n| !n.is_empty()).unwrap_or(id);
+        windows.extend(codex_windows(limits).into_iter().map(|w| UsageWindow {
+            id: format!("{id}_{}", w.id),
+            kind: "scoped".into(),
+            label: format!("{name} {}", w.label),
+            model: Some(name.into()),
+            ..w
+        }));
+    }
+    windows
+}
+
 fn claude_windows(data: &Value) -> Vec<UsageWindow> {
-    [
-        ("five_hour", "session", "5 小時"),
-        ("seven_day", "weekly", "每週"),
-        ("seven_day_opus", "scoped", "每週 Opus"),
-        ("seven_day_sonnet", "scoped", "每週 Sonnet"),
+    let mut windows: Vec<UsageWindow> = [
+        ("five_hour", "session", "5 小時", None),
+        ("seven_day", "weekly", "每週", None),
+        ("seven_day_opus", "scoped", "每週 Opus", Some("Opus")),
+        ("seven_day_sonnet", "scoped", "每週 Sonnet", Some("Sonnet")),
     ]
     .into_iter()
-    .filter_map(|(id, kind, label)| {
+    .filter_map(|(id, kind, label, model)| {
         let bucket = &data[id];
         let used_percent = bucket["utilization_precise"]
             .as_f64()
@@ -419,9 +522,35 @@ fn claude_windows(data: &Value) -> Vec<UsageWindow> {
             label: label.into(),
             used_percent,
             resets_at: bucket["resets_at"].as_str().map(String::from),
+            model: model.map(String::from),
         })
     })
-    .collect()
+    .collect();
+    // Newer per-model quotas arrive in `limits`. `is_active` can be false on enforced ones.
+    for entry in data["limits"].as_array().into_iter().flatten() {
+        if entry["kind"] != "weekly_scoped" {
+            continue;
+        }
+        let name = entry.pointer("/scope/model/display_name").and_then(Value::as_str).map(str::trim);
+        let (Some(name), Some(percent)) = (name.filter(|n| !n.is_empty()), entry["percent"].as_f64())
+        else {
+            continue;
+        };
+        let slug = name.to_lowercase().replace(|c: char| !c.is_ascii_alphanumeric(), "_");
+        let listed = |w: &UsageWindow| w.model.as_ref().is_some_and(|m| m.eq_ignore_ascii_case(name));
+        if slug == "all_models" || windows.iter().any(listed) {
+            continue;
+        }
+        windows.push(UsageWindow {
+            id: format!("weekly_{slug}"),
+            kind: "scoped".into(),
+            label: format!("每週 {name}"),
+            used_percent: percent.clamp(0., 100.),
+            resets_at: entry["resets_at"].as_str().map(String::from),
+            model: Some(name.into()),
+        });
+    }
+    windows
 }
 
 fn agy_windows(val: &Value) -> Vec<UsageWindow> {
@@ -483,6 +612,7 @@ fn agy_windows(val: &Value) -> Vec<UsageWindow> {
                     ],
                 )
                 .map(String::from),
+                model: None,
             });
         }
     }
@@ -514,6 +644,90 @@ fn provider_quota_formats() {
         .as_ref()
         .unwrap()
         .starts_with("2023-11-14"));
+}
+
+#[test]
+fn reads_quotas_that_cover_one_model() {
+    let claude = claude_windows(&json!({
+        "seven_day": {"utilization": 20}, "seven_day_opus": {"utilization": 5},
+        "limits": [
+            {"kind":"weekly_scoped","group":"weekly","percent":100,"is_active":false,
+             "resets_at":"2027-01-01T00:00:00Z","scope":{"model":{"id":null,"display_name":"Fable"}}},
+            {"kind":"weekly_scoped","percent":9,"scope":{"model":{"display_name":"Opus"}}},
+            {"kind":"weekly_scoped","percent":9,"scope":{"model":{"display_name":"All models"}}},
+            {"kind":"weekly_all","percent":20,"scope":null}
+        ]
+    }));
+    let labels: Vec<_> = claude.iter().map(|w| w.label.as_str()).collect();
+    assert_eq!(labels, ["每週", "每週 Opus", "每週 Fable"]);
+
+    let codex = codex_quota_windows(&json!({
+        "rateLimits": {"limitId":"codex","primary":{"usedPercent":15,"windowDurationMins":300}},
+        "rateLimitsByLimitId": {
+            "codex": {"primary":{"usedPercent":15,"windowDurationMins":300}},
+            "spark": {"limitName":"GPT-Spark","primary":{"usedPercent":100,"windowDurationMins":10080}}
+        }
+    }));
+    assert_eq!(codex.len(), 2);
+    assert_eq!((codex[1].id.as_str(), codex[1].label.as_str()), ("spark_primary", "GPT-Spark 每週"));
+
+    let mut snap = test_snapshot(claude);
+    let now = "2026-12-30T00:00:00Z".parse::<DateTime<Utc>>().unwrap().timestamp_millis();
+    let reset = |snap: &ProviderUsageSnapshot, model| {
+        crate::shared::exhausted_reset_at(Some(snap), now, model)
+    };
+    assert!(reset(&snap, "claude-fable-5-2").is_some());
+    assert!(reset(&snap, "default").is_some());
+    assert!(reset(&snap, "claude-sonnet-5-6").is_none());
+    assert!(!crate::shared::has_recovered_quota(&snap));
+    snap.windows.pop();
+    assert!(crate::shared::has_recovered_quota(&snap));
+    snap.reason = Some("usage_blocked".into());
+    assert!(!crate::shared::has_recovered_quota(&snap));
+}
+
+#[test]
+fn failed_probe_keeps_the_last_quota() {
+    let good = test_snapshot(claude_windows(&json!({"five_hour":{"utilization":40}})));
+    let mut failed = test_snapshot(vec![]);
+    failed.available = false;
+    failed.reason = Some("probe_failed".into());
+    failed.checked_at = "2026-12-30T01:00:00Z".into();
+    let kept = keep_last_quota(failed.clone(), Some(&good));
+    assert!(kept.available && kept.windows.len() == 1);
+    assert_eq!(kept.checked_at, good.checked_at);
+    assert!(keep_last_quota(failed.clone(), None).windows.is_empty());
+    failed.reason = Some("not_signed_in".into());
+    assert!(keep_last_quota(failed, Some(&good)).windows.is_empty());
+}
+
+#[test]
+fn rate_limit_wait_follows_the_server() {
+    let now = "2026-12-30T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+    let wait = |header| (retry_after(header, now) - now).num_seconds();
+    assert_eq!(wait(Some("90")), 90);
+    assert_eq!(wait(Some("Wed, 30 Dec 2026 00:10:00 GMT")), 600);
+    for unusable in [None, Some("0"), Some("soon"), Some("9223372036854775807")] {
+        assert_eq!(wait(unusable), 300);
+    }
+}
+
+#[cfg(test)]
+fn test_snapshot(windows: Vec<UsageWindow>) -> ProviderUsageSnapshot {
+    ProviderUsageSnapshot {
+        environment_id: "env".into(),
+        environment_name: "PC".into(),
+        provider_instance_id: "inst".into(),
+        provider_instance_name: "claude".into(),
+        driver: DriverKind::Claude,
+        display_name: "Claude".into(),
+        badge: "CL".into(),
+        available: true,
+        reason: None,
+        message: None,
+        windows,
+        checked_at: "2026-12-30T00:00:00Z".into(),
+    }
 }
 
 fn unavailable_snapshot(

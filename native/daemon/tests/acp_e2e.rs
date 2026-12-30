@@ -375,6 +375,36 @@ async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate()
     assert!(rows.iter().any(|e| e.payload["messageId"] == queued["event"]["id"]
         && e.payload["status"] == "withdrawn"));
 
+    // Quota measured before the schedule is ignored. Recovered quota resumes early, once.
+    let store = &daemon.state.store;
+    let current = store.get_thread(&thread_id).unwrap();
+    let mut recovered: tavcode_daemon::types::ProviderUsageSnapshot = serde_json::from_value(json!({
+        "environmentId": current.environment_id, "environmentName": "PC",
+        "providerInstanceId": current.provider_instance_id, "providerInstanceName": "mock",
+        "driver": current.provider_driver, "displayName": "Mock", "badge": "MK", "available": true,
+        "windows": [{"id":"a","kind":"session","label":"5h","usedPercent":3}],
+        "checkedAt": "2020-01-01T00:00:00Z"
+    })).unwrap();
+    let sessions = &daemon.state.sessions;
+    sessions.remove_auto_resume_item(&thread_id, items[1]["id"].as_str().unwrap());
+    sessions.reconcile_auto_resumes_with_usage(std::slice::from_ref(&recovered));
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let user_messages = || store.get_thread_events(&thread_id, 0, 2000, 0).iter()
+        .filter(|e| e.kind == "user_message").count();
+    let before = user_messages();
+    recovered.checked_at = "2099-01-01T00:00:00Z".into();
+    sessions.reconcile_auto_resumes_with_usage(std::slice::from_ref(&recovered));
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while store.get_thread(&thread_id).unwrap().auto_resume.is_none_or(|ar| ar.retry_count.is_none()) {
+        assert!(tokio::time::Instant::now() < deadline, "recovered quota did not resume the thread");
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    }
+    wait_thread_status(&client, &daemon.url, &thread_id, &["error"]).await;
+    assert_eq!(user_messages(), before + 1);
+    sessions.reconcile_auto_resumes_with_usage(std::slice::from_ref(&recovered));
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(user_messages(), before + 1, "a failed early resume must wait for the reset time");
+
     // Trigger manual cancel of auto-resume
     let cleared: Value = client
         .delete(format!("{}/api/threads/{thread_id}/auto-resume", daemon.url))

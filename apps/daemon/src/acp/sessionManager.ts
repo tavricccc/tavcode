@@ -918,9 +918,9 @@ export class SessionManager {
       const snapshots = this.store.listUsageSnapshots();
       const now = Date.now();
       const limitHit = detectRateLimitFromError(err, thread.providerDriver, now,
-        isQuotaExhaustedInUsage(snapshots, thread.providerInstanceId, now));
+        isQuotaExhaustedInUsage(snapshots, thread.providerInstanceId, now, thread.model));
       const isRateLimit = limitHit.isLimitReached;
-      const resetAt = isRateLimit ? resolveResumeAt(limitHit.resumeAt, snapshots, thread.providerInstanceId, now) : null;
+      const resetAt = isRateLimit ? resolveResumeAt(limitHit.resumeAt, snapshots, thread.providerInstanceId, now, thread.model) : null;
       const latest = this.markThreadError(threadId, message, {
         reason: isRateLimit ? "rate_limit" : undefined,
         errorCode: err instanceof AcpRpcError ? err.code : undefined,
@@ -1860,7 +1860,7 @@ export class SessionManager {
       const seq = this.store.getLatestEventSeq(threadId);
       void this.usageRefresh?.(thread.providerInstanceId).then(snapshot => {
         if (!snapshot) return;
-        const reset = resolveResumeAtFromUsage([snapshot], thread.providerInstanceId);
+        const reset = resolveResumeAtFromUsage([snapshot], thread.providerInstanceId, Date.now(), thread.model);
         if (!reset) return;
         const current = this.store.getThread(threadId);
         if (!current || current.status !== "error" || current.providerInstanceId !== thread.providerInstanceId ||
@@ -1930,7 +1930,7 @@ export class SessionManager {
     }
     // Appending must not round a stored deadline again or shorten a retry delay.
     const resumeAt = existing?.resumeAt ??
-      resolveResumeAt(input.resumeAt, this.store.listUsageSnapshots(), thread.providerInstanceId);
+      resolveResumeAt(input.resumeAt, this.store.listUsageSnapshots(), thread.providerInstanceId, Date.now(), thread.model);
     if (!resumeAt) {
       throw new Error("目前無額度重置時間資料，無法排程自動恢復");
     }
@@ -2093,7 +2093,7 @@ export class SessionManager {
         continue;
       }
 
-      const resolved = resolveResumeAtFromUsage(snapshots, thread.providerInstanceId, nowMs);
+      const resolved = resolveResumeAtFromUsage(snapshots, thread.providerInstanceId, nowMs, thread.model);
       if (!resolved) continue;
       const currentMs = Date.parse(ar.resumeAt);
       const nextMs = Date.parse(resolved);

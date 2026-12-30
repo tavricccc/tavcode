@@ -1,4 +1,4 @@
-use crate::types::{ProviderUsageSnapshot, ThreadAutoResume, ThreadEvent};
+use crate::types::{ProviderUsageSnapshot, ThreadAutoResume, ThreadEvent, UsageWindow};
 use chrono::DateTime;
 use percent_encoding::percent_decode_str;
 use regex::Regex;
@@ -408,9 +408,19 @@ pub fn mentions_file(event: &ThreadEvent, requested: &str) -> bool {
     event.kind == "assistant_message" && message_files(text).contains(&normalized)
 }
 
+/// Whether `window` limits a conversation using `model`.
+fn window_applies(window: &UsageWindow, model: &str) -> bool {
+    let key = |name: &str| name.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
+    let Some(scope) = &window.model else { return true };
+    let model = key(model);
+    // The CLI picks the model for "default", so any model quota may be the cause.
+    model.is_empty() || model == "default" || model.contains(&key(scope))
+}
+
 pub fn exhausted_reset_at(
     snapshot: Option<&ProviderUsageSnapshot>,
     now_ms: i64,
+    model: &str,
 ) -> Option<String> {
     let snap = snapshot?;
     if !snap.available {
@@ -419,7 +429,7 @@ pub fn exhausted_reset_at(
     let mut latest = now_ms;
     let mut reset_at: Option<String> = None;
     for w in &snap.windows {
-        if w.used_percent < 99.5 {
+        if w.used_percent < 99.5 || !window_applies(w, model) {
             continue;
         }
         let Some(ref r) = w.resets_at else { continue };
@@ -432,6 +442,14 @@ pub fn exhausted_reset_at(
         }
     }
     reset_at
+}
+
+/// True when every quota has room again and the provider does not report usage as blocked.
+pub fn has_recovered_quota(snap: &ProviderUsageSnapshot) -> bool {
+    snap.available
+        && snap.reason.as_deref() != Some("usage_blocked")
+        && !snap.windows.is_empty()
+        && snap.windows.iter().all(|w| w.used_percent < 98.)
 }
 
 pub fn failure_notice(schedule: Option<&ThreadAutoResume>) -> &'static str {

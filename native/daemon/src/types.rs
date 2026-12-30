@@ -337,6 +337,9 @@ pub struct UsageWindow {
     pub used_percent: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<String>,
+    /// Set when the quota covers one model only, so other models can keep running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

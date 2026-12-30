@@ -26,7 +26,8 @@ pub(crate) fn exhausted_reset_at(
     let account = usage.iter().find(|u| u.available && u.environment_id == environment
         && u.provider_instance_id == provider)?;
     account.windows.iter()
-        .filter(|w| w.used_percent >= 99.5)
+        // One model running out must not hold back messages for the others.
+        .filter(|w| w.model.is_none() && w.used_percent >= 99.5)
         .filter_map(|w| {
             let raw = w.resets_at.as_ref()?;
             let reset = DateTime::parse_from_rfc3339(raw).ok()?;
@@ -581,6 +582,8 @@ fn waits_for_every_exhausted_window_on_the_selected_device() {
     let now = "2026-12-30T00:00:00Z".parse().unwrap();
     assert_eq!(exhausted_reset_at(&usage, "local", "shared", now).as_deref(), Some("2027-01-01T00:00:00Z"));
     assert!(exhausted_reset_at(&usage, "peer", "shared", now).is_none());
+    usage[0].windows[1].model = Some("Opus".into());
+    assert_eq!(exhausted_reset_at(&usage, "local", "shared", now).as_deref(), Some("2026-12-30T12:00:00Z"));
     usage[0].available = false;
     assert!(exhausted_reset_at(&usage, "local", "shared", now).is_none());
 }

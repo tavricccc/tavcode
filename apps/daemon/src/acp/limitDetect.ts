@@ -226,19 +226,20 @@ export function resolveResumeAtFromUsage(
   snapshots: ProviderUsageSnapshot[],
   providerInstanceId: string,
   nowMs = Date.now(),
+  model?: string,
 ): string | null {
   const snap = snapshots.find((s) => s.providerInstanceId === providerInstanceId);
-  const reset = exhaustedResetAt(snap, nowMs);
+  const reset = exhaustedResetAt(snap, nowMs, model);
   return reset ? roundToNextMinute(Date.parse(reset)) : null;
 }
 
-/** Returns true when usage snapshot is valid and every window has recovered quota (< 98% used). */
+/** Returns true when usage snapshot is valid and every window has recovered quota (< 98% used) and the provider does not report usage as blocked. */
 export function hasRecoveredQuota(
   snapshots: ProviderUsageSnapshot[],
   providerInstanceId: string,
 ): boolean {
   const snap = snapshots.find((s) => s.providerInstanceId === providerInstanceId);
-  if (!snap || !snap.available || !snap.windows.length) return false;
+  if (!snap || !snap.available || snap.reason === "usage_blocked" || !snap.windows.length) return false;
   return snap.windows.every((w) => w.usedPercent < 98);
 }
 
@@ -247,9 +248,10 @@ export function isQuotaExhaustedInUsage(
   snapshots: ProviderUsageSnapshot[],
   providerInstanceId: string,
   nowMs = Date.now(),
+  model?: string,
 ): boolean {
   const snap = snapshots.find((s) => s.providerInstanceId === providerInstanceId);
-  return Boolean(exhaustedResetAt(snap, nowMs));
+  return Boolean(exhaustedResetAt(snap, nowMs, model));
 }
 
 export function resolveResumeAt(
@@ -257,10 +259,11 @@ export function resolveResumeAt(
   snapshots: ProviderUsageSnapshot[],
   providerInstanceId: string,
   nowMs = Date.now(),
+  model?: string,
 ): string | null {
   if (parsedResumeAt) {
     const ms = Date.parse(parsedResumeAt);
     if (Number.isFinite(ms) && ms > nowMs) return roundToNextMinute(ms);
   }
-  return resolveResumeAtFromUsage(snapshots, providerInstanceId, nowMs);
+  return resolveResumeAtFromUsage(snapshots, providerInstanceId, nowMs, model);
 }

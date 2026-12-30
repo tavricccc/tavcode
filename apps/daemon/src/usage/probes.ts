@@ -147,20 +147,55 @@ export function codexWindows(limits: Record<string, RateLimit | null>): UsageWin
   }
   return windows;
 }
+
+interface CodexLimits {
+  limitId?: string | null;
+  limitName?: string | null;
+  primary?: RateLimit | null;
+  secondary?: RateLimit | null;
+}
+
+/** The main Codex quota plus the separately metered ones, such as a single model's. */
+export function codexQuotaWindows(result: {
+  rateLimits?: CodexLimits | null;
+  rateLimitsByLimitId?: Record<string, CodexLimits | null> | null;
+}): UsageWindow[] {
+  const pair = (limits: CodexLimits) =>
+    codexWindows({ primary: limits.primary ?? null, secondary: limits.secondary ?? null });
+  const main = result.rateLimits ?? {};
+  const mainId = main.limitId || "codex";
+  const windows = pair(main);
+  for (const [id, limits] of Object.entries(result.rateLimitsByLimitId ?? {})) {
+    if (id === mainId || !limits) continue;
+    const name = limits.limitName?.trim() || id;
+    for (const w of pair(limits)) {
+      windows.push({ ...w, id: `${id}_${w.id}`, kind: "scoped", label: `${name} ${w.label}`, model: name });
+    }
+  }
+  return windows;
+}
+
 interface ClaudeBucket {
   utilization?: number | null;
   utilization_precise?: number | null;
   resets_at?: string | null;
 }
 
+interface ClaudeLimit {
+  kind?: string;
+  percent?: number | null;
+  resets_at?: string | null;
+  scope?: { model?: { display_name?: string | null } | null } | null;
+}
+
 export function parseClaudeUsageJson(raw: unknown): UsageWindow[] {
   if (!raw || typeof raw !== "object") return [];
   const data = raw as Record<string, unknown>;
-  const specs: Array<{ key: string; kind: UsageWindow["kind"]; label: string }> = [
+  const specs: Array<{ key: string; kind: UsageWindow["kind"]; label: string; model?: string }> = [
     { key: "five_hour", kind: "session", label: "5 小時" },
     { key: "seven_day", kind: "weekly", label: "每週" },
-    { key: "seven_day_opus", kind: "scoped", label: "每週 Opus" },
-    { key: "seven_day_sonnet", kind: "scoped", label: "每週 Sonnet" },
+    { key: "seven_day_opus", kind: "scoped", label: "每週 Opus", model: "Opus" },
+    { key: "seven_day_sonnet", kind: "scoped", label: "每週 Sonnet", model: "Sonnet" },
   ];
   const windows: UsageWindow[] = [];
   for (const spec of specs) {
@@ -180,9 +215,36 @@ export function parseClaudeUsageJson(raw: unknown): UsageWindow[] {
       label: spec.label,
       usedPercent: Math.max(0, Math.min(100, pct)),
       resetsAt: typeof bucket.resets_at === "string" ? bucket.resets_at : undefined,
+      model: spec.model,
+    });
+  }
+  // Newer per-model quotas arrive in `limits`. `is_active` can be false on enforced ones.
+  for (const entry of Array.isArray(data.limits) ? (data.limits as Array<ClaudeLimit | null>) : []) {
+    if (entry?.kind !== "weekly_scoped") continue;
+    const model = entry.scope?.model?.display_name?.trim();
+    const pct = entry.percent;
+    if (!model || /^all[\s_-]*models$/i.test(model) || typeof pct !== "number" || !Number.isFinite(pct)) continue;
+    if (windows.some((w) => w.model?.toLowerCase() === model.toLowerCase())) continue;
+    windows.push({
+      id: `weekly_${model.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`,
+      kind: "scoped",
+      label: `每週 ${model}`,
+      usedPercent: Math.max(0, Math.min(100, Math.round(pct * 10) / 10)),
+      resetsAt: entry.resets_at ?? undefined,
+      model,
     });
   }
   return windows;
+}
+
+const CLAUDE_RATE_LIMITED = "Claude 額度查詢過於頻繁（429），稍後重試";
+const DEFAULT_COOLDOWN_MS = 5 * 60_000;
+
+/** When a rate-limited quota endpoint may be asked again. */
+export function retryAfterMs(header: string | null, nowMs = Date.now()): number {
+  const value = header?.trim() ?? "";
+  const until = /^\d+$/.test(value) ? nowMs + Number(value) * 1000 : Date.parse(value);
+  return until > nowMs ? until : nowMs + DEFAULT_COOLDOWN_MS;
 }
 
 async function readClaudeOAuthToken(env: NodeJS.ProcessEnv): Promise<string | null> {
@@ -298,6 +360,8 @@ export class UsageProbeService {
   private refreshing?: Promise<ProviderUsageSnapshot[]>;
   private readonly refreshingByInstance = new Map<string, Promise<ProviderUsageSnapshot | null>>();
   private readonly loginWatchers = new Map<string, LoginWatcher>();
+  /** Claude tokens the usage endpoint is rate limiting, and until when. */
+  private readonly claudeCooldowns = new Map<string, number>();
 
   refreshAll(): Promise<ProviderUsageSnapshot[]> {
     return this.refreshing ??= this.probeAll().finally(() => { this.refreshing = undefined; });
@@ -575,14 +639,21 @@ export class UsageProbeService {
       client.notify("initialized", {});
       const [result, accountRes] = await Promise.all([
         client.request("account/rateLimits/read", {}) as Promise<{
-          rateLimits?: Record<string, RateLimit | null>;
+          rateLimits?: CodexLimits | null;
+          rateLimitsByLimitId?: Record<string, CodexLimits | null> | null;
+          ordinaryUsageAllowed?: boolean | null;
         }>,
         client.request("account/read", {}).catch(() => null),
       ]);
-      const windows = codexWindows(result.rateLimits ?? {});
+      const windows = codexQuotaWindows(result);
       const { email, planLabel } = parseCodexAccount(accountRes);
       return {
-        snapshot: { ...base, windows, available: windows.length > 0 },
+        snapshot: {
+          ...base,
+          windows,
+          available: windows.length > 0,
+          reason: result.ordinaryUsageAllowed === false ? "usage_blocked" : undefined,
+        },
         accountEmail: email ?? undefined,
         planLabel: planLabel ?? undefined,
       };
@@ -612,6 +683,17 @@ export class UsageProbeService {
       : Promise.resolve(null);
 
     if (token) {
+      const now = Date.now();
+      for (const [key, until] of this.claudeCooldowns) if (until <= now) this.claudeCooldowns.delete(key);
+      if (this.claudeCooldowns.has(token)) {
+        const authRes = await authStatusPromise;
+        const parsedAuth = authRes ? parseClaudeAuthStatus((authRes.stdout || authRes.stderr).trim()) : null;
+        return {
+          snapshot: { ...base, reason: "probe_failed", message: CLAUDE_RATE_LIMITED },
+          accountEmail: parsedAuth?.email ?? undefined,
+          planLabel: parsedAuth?.planLabel ?? undefined,
+        };
+      }
       try {
         const res = await fetch("https://api.anthropic.com/api/oauth/usage", {
           headers: {
@@ -637,7 +719,8 @@ export class UsageProbeService {
             planLabel: parsedAuth?.planLabel ?? undefined,
           };
         }
-        if (res.status === 401 || res.status === 403) {
+        // An idle account's access token expires until its CLI next runs. That is not a sign-out.
+        if ((res.status === 401 || res.status === 403) && !parsedAuth?.loggedIn) {
           return {
             snapshot: {
               ...base,
@@ -648,11 +731,12 @@ export class UsageProbeService {
           };
         }
         if (res.status === 429) {
+          this.claudeCooldowns.set(token, retryAfterMs(res.headers.get("retry-after")));
           return {
             snapshot: {
               ...base,
               reason: "probe_failed",
-              message: "Claude 額度查詢過於頻繁（429），稍後重試",
+              message: CLAUDE_RATE_LIMITED,
             },
             accountEmail: parsedAuth?.email ?? undefined,
             planLabel: parsedAuth?.planLabel ?? undefined,
