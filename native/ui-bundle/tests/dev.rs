@@ -83,7 +83,7 @@ async fn saves_reach_the_device_and_mistakes_do_not() {
 
     set_radius(&files, "\"big\"");
     let state = until(&ui, "the mistake", |s| !s.problems.is_empty()).await;
-    assert_eq!((radius(&state), state.snapshot.revision), (40.0, 1));
+    assert_eq!((radius(&state), state.snapshot.revision), (40.0, BundleFiles::embedded().meta.revision));
     assert_eq!((state.problems[0].file.as_str(), state.problems[0].line), ("components/composer.json", Some(2)));
     event(&mut server, "broken", |e| matches!(e, DevEvent::Broken { revision: 2, .. })).await;
 
