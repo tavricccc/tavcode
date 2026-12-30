@@ -505,6 +505,8 @@ fn render_composer_box(
     let has_text = !text.trim().is_empty();
     let can_send = (has_text || !attachments.is_empty()) && !app.sending.contains(key)
         && !attachments.iter().any(|a| a.2);
+    // Images already show inside the text.
+    let files: Vec<_> = attachments.into_iter().filter(|a| !a.3).map(|(id, name, uploading, _)| (id, name, uploading)).collect();
     let target_id_opt = thread.map(|thr| thr.id.clone());
 
     let (inst_id, model_id, thinking_lvl) = if let Some(thr) = thread {
@@ -656,7 +658,7 @@ fn render_composer_box(
             )
         })
         // Pending attachment chips
-        .when(!attachments.is_empty(), |el| {
+        .when(!files.is_empty(), |el| {
             el.child(
                 div()
                     .flex()
@@ -664,11 +666,10 @@ fn render_composer_box(
                     .gap(px(6.0))
                     .px(px(14.0))
                     .pt(px(12.0))
-                    .children(attachments.into_iter().enumerate().map(|(i, (aid, name, uploading, image))| {
+                    .children(files.into_iter().enumerate().map(|(i, (aid, name, uploading))| {
                         let k = key_owned.clone();
-                        let preview_key = k.clone();
-                        let label = if image { format!("圖片 {aid}") } else { name };
-                        let label = if uploading { format!("{label} · 上傳中") } else { label };
+                        let mark = crate::icons::file_icon(&name);
+                        let label = if uploading { format!("{name} · 上傳中") } else { name };
                         div()
                             .h(px(28.0))
                             .pl(px(8.0))
@@ -682,16 +683,8 @@ fn render_composer_box(
                             .flex()
                             .items_center()
                             .gap(px(6.0))
-                            .child(icon(
-                                if image { "file-image" } else { crate::icons::file_icon(&label) },
-                                13.0,
-                                t.accent,
-                            ))
-                            .child(div().id(("preview-attachment", aid as usize)).max_w(px(180.0)).truncate()
-                                .when(image && !uploading, |el| el.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                                    this.preview_attachment(&preview_key, aid, cx);
-                                })))
-                                .child(SharedString::from(label)))
+                            .child(icon(mark, 13.0, t.accent))
+                            .child(div().max_w(px(180.0)).truncate().child(SharedString::from(label)))
                             .child(
                                 div()
                                     .id(SharedString::from(format!("att-rm-{k}-{i}")))

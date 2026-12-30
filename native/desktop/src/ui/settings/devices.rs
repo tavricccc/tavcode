@@ -34,6 +34,7 @@ pub fn render_devices_section(
 
     let remote_peers: Vec<_> = app.peers.iter().filter(|p| !p.is_local).cloned().collect();
     let pwa_origin = app.modal_state.pwa_origin_input.read(cx).text().trim().to_string();
+    let pair_url_text = app.peer_url_input.read(cx).text().trim().to_string();
     let pair_code_text = app.peer_code_input.read(cx).text().trim().to_string();
 
     let qr_payload = app.active_pair_bundle.as_ref().and_then(|bundle| {
@@ -283,7 +284,7 @@ pub fn render_devices_section(
                                     None,
                                     BtnVariant::Filled,
                                     false,
-                                    app.modal_state.devices_linking || pair_code_text.is_empty(),
+                                    app.modal_state.devices_linking || pair_code_text.is_empty() || pair_url_text.is_empty(),
                                     t,
                                     cx.listener(|this, _, _, cx| {
                                         link_peer_from_settings(this, cx);
@@ -511,6 +512,24 @@ pub fn render_devices_section(
                         div()
                             .flex()
                             .justify_end()
+                            .gap(px(8.0))
+                            .when(tunnel_running, |el| el.child(render_md_btn(
+                                "dev-tunnel-stop",
+                                "停用",
+                                None,
+                                BtnVariant::Secondary,
+                                false,
+                                app.modal_state.devices_tunnel_busy,
+                                t,
+                                cx.listener(|this, _, _, cx| {
+                                    this.modal_state.confirm = Some(PendingConfirm {
+                                        message: "停用後，其他裝置會連不上這台電腦".to_string(),
+                                        confirm_label: "停用".to_string(),
+                                        action: ConfirmActionKind::StopTunnel,
+                                    });
+                                    cx.notify();
+                                }),
+                            )))
                             .child(render_md_btn(
                                 "dev-tunnel-restart",
                                 if app.modal_state.devices_tunnel_busy {
@@ -635,15 +654,8 @@ fn link_peer_from_settings(app: &mut TavcodeApp, cx: &mut Context<TavcodeApp>) {
         .text()
         .trim()
         .to_string();
-    if code.is_empty() {
-        app.toast("請輸入配對碼", true);
-        cx.notify();
-        return;
-    }
+    // The fields are cleared once it worked, so a typo does not cost the whole form.
     app.modal_state.devices_linking = true;
-    app.peer_url_input.update(cx, |i, cx| i.clear(cx));
-    app.peer_code_input.update(cx, |i, cx| i.clear(cx));
-    app.modal_state.peer_name_input.update(cx, |i, cx| i.clear(cx));
     let api = app.api.clone();
     let tx = app.ui_tx.clone();
     app.rt.spawn(async move {
@@ -663,6 +675,18 @@ fn link_peer_from_settings(app: &mut TavcodeApp, cx: &mut Context<TavcodeApp>) {
         let _ = tx.send(UiSignal::ModalSignal(ModalSignal::DevicesBusyDone));
     });
     cx.notify();
+}
+
+pub(super) fn stop_tunnel(app: &mut TavcodeApp) {
+    app.settings.tunnel_enabled = false;
+    app.modal_state.devices_tunnel_busy = true;
+    let (api, tx) = (app.api.clone(), app.ui_tx.clone());
+    app.rt.spawn(async move {
+        if let Err(e) = api.patch_settings(&json!({ "tunnelEnabled": false }), None).await {
+            let _ = tx.send(UiSignal::Toast { text: format!("停用 Tunnel 失敗：{e}"), is_error: true });
+        }
+        let _ = tx.send(UiSignal::ModalSignal(ModalSignal::DevicesBusyDone));
+    });
 }
 
 fn restart_tunnel_from_settings(app: &mut TavcodeApp, cx: &mut Context<TavcodeApp>) {
@@ -691,10 +715,15 @@ fn restart_tunnel_from_settings(app: &mut TavcodeApp, cx: &mut Context<TavcodeAp
             return;
         }
         match api.restart_tunnel().await {
-            Ok(_) => {
+            Ok(status) => {
+                let failed = status.running == Some(false);
                 let _ = tx.send(UiSignal::Toast {
-                    text: "已重啟 Cloudflare Tunnel".to_string(),
-                    is_error: false,
+                    text: if failed {
+                        status.error.unwrap_or_else(|| "Tunnel 未啟動".to_string())
+                    } else {
+                        "已啟動 Cloudflare Tunnel".to_string()
+                    },
+                    is_error: failed,
                 });
             }
             Err(e) => {

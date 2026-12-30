@@ -349,6 +349,10 @@ export const MobileShell: React.FC = () => {
     window.addEventListener("tavcode-open-chat", open);
     return () => window.removeEventListener("tavcode-open-chat", open);
   }, []);
+  useEffect(() => {
+    act.setMobileChatOpen(chatOpen);
+    return () => act.setMobileChatOpen(false);
+  }, [chatOpen]);
   // A restored desktop drawer can become visible after resizing or switching threads.
   // Route it through the same page navigation as a tap on a mobile conversation.
   const restoredTab = surfaceOpen ? surfaceTabs.find(t => t.id === activeSurfaceTabId) : undefined;

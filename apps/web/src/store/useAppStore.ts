@@ -344,6 +344,22 @@ function upsertThread(thread: Thread) {
   if (threads !== state.threads) setState({ threads });
 }
 
+let mobileChatOpen = false;
+
+/** Tells the thread's device that its reply was seen, so every other device shows it read too. */
+function markViewedRead() {
+  const thread = state.threads.find((t) => t.id === state.activeThreadId);
+  if (!thread?.unread || state.settingsOpen || state.usageOpen) return;
+  // A phone keeps the last thread selected while it only shows the list.
+  if (window.innerWidth < 900 && !mobileChatOpen) return;
+  if (document.visibilityState !== "visible" || !document.hasFocus()) return;
+  const baseUrl = getPeerBaseUrl(thread.environmentId);
+  // Out of reach, it stays unread here as well: the other devices still show it so.
+  if (baseUrl === "offline://device") return;
+  upsertThread({ ...thread, unread: false });
+  api.updateThread(thread.id, { unread: false }, baseUrl).then(upsertThread).catch(() => {});
+}
+
 type HistoryWindow = Omit<HistoryPage, "events">;
 const windows = new Map<string, HistoryWindow>();
 const previews = new Map<string, ThreadEvent[]>();
@@ -602,21 +618,7 @@ function handleWsMessage(msg: WsServerMessage, sourceEnvId?: string) {
             });
           }
         }
-        const viewingInDesktop =
-          t.unread &&
-          t.status === "idle" &&
-          t.id === state.activeThreadId &&
-          typeof window !== "undefined" &&
-          window.innerWidth >= 900 &&
-          document.visibilityState === "visible" &&
-          document.hasFocus();
-        if (viewingInDesktop) {
-          const baseUrl = getPeerBaseUrl(t.environmentId);
-          api.updateThread(t.id, { unread: false }, baseUrl).catch(() => {});
-          upsertThread({ ...t, unread: false });
-        } else {
-          upsertThread(t);
-        }
+        upsertThread(t);
         tryFulfillPendingNotificationTarget();
       }
       break;
@@ -778,12 +780,13 @@ async function syncPeerConnections(peers: EnvironmentPeer[], refreshId?: string)
   }
   const activeRemoteIds = new Set<string>();
 
-  for (const peer of peers) {
-    if (peer.isLocal || peer.status !== "online" || !peer.activeUrl) continue;
+  // One slow device must not hold up the others.
+  await Promise.all(peers.map(async (peer) => {
+    if (peer.isLocal || peer.status !== "online" || !peer.activeUrl) return;
     activeRemoteIds.add(peer.id);
     const baseUrl = peer.activeUrl.replace(/\/$/, "");
 
-    if (live.get(peer.id) === baseUrl && !peersToRefresh.has(peer.id)) continue;
+    if (live.get(peer.id) === baseUrl && !peersToRefresh.has(peer.id)) return;
 
     // Fetch remote snapshot safely
     try {
@@ -817,7 +820,7 @@ async function syncPeerConnections(peers: EnvironmentPeer[], refreshId?: string)
       if (generation !== peerGeneration) return;
       activeRemoteIds.delete(peer.id);
       setState({ peers: state.peers.map((p) => p.id === peer.id ? { ...p, status: "offline", activeUrl: null } : p) });
-      continue;
+      return;
     }
     if (peerOrigins.get(peer.id) !== baseUrl) {
       for (const t of state.threads) if (t.environmentId === peer.id) stopWatching(t.id);
@@ -841,7 +844,8 @@ async function syncPeerConnections(peers: EnvironmentPeer[], refreshId?: string)
       peerSockets.set(peer.id, ps);
     }
     watchOpenThreads(peer.id);
-  }
+  }));
+  if (generation !== peerGeneration) return;
 
   for (const [id, ps] of peerSockets.entries()) {
     if (!activeRemoteIds.has(id)) {
@@ -927,6 +931,10 @@ export const appActions = {
   async init() {
     if (state.initialized) return;
     bindSystemMedia();
+    // Any change can bring an unread thread into view: selecting it, a finished reply, a new snapshot.
+    subscribeAll(markViewedRead);
+    window.addEventListener("focus", markViewedRead);
+    document.addEventListener("visibilitychange", markViewedRead);
     setState({ loading: true, error: null, initialized: true });
 
     const invite = new URLSearchParams(location.hash.slice(1));
@@ -1266,12 +1274,12 @@ export const appActions = {
     if (switched) for (const id of watchedSubagents()) void appActions.loadThreadEvents(id);
     if (threadId) {
       void appActions.loadThreadEvents(threadId);
-      if (t?.unread) {
-        const baseUrl = getPeerBaseUrl(t.environmentId);
-        api.updateThread(threadId, { unread: false }, baseUrl).catch(() => {});
-        upsertThread({ ...t, unread: false });
-      }
     }
+  },
+
+  setMobileChatOpen(open: boolean) {
+    mobileChatOpen = open;
+    markViewedRead();
   },
 
   openThreadFromNotification(threadId: string, environmentId?: string | null) {
@@ -2036,7 +2044,8 @@ export const appActions = {
 
   async refreshPeers() {
     try {
-      const peers = await api.listPeers();
+      const { local, peers } = await api.listPeers();
+      if (local?.id === state.localEnvironment?.id) setState({ localEnvironment: local });
       await syncPeerConnections(peers);
     } catch {
       // ignore

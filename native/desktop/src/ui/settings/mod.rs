@@ -33,6 +33,8 @@ pub enum ConfirmActionKind {
     KillProcess { id: String, env_id: String },
     KillOrphans,
     RemoveTheme { id: String },
+    QuitApp,
+    StopTunnel,
 }
 
 #[derive(Debug, Clone)]
@@ -625,7 +627,9 @@ pub fn handle_modal_signal(
         ModalSignal::DevicesBusyDone => {
             app.modal_state.devices_generating_pair = false;
             app.modal_state.devices_linking = false;
-            app.modal_state.devices_tunnel_busy = false;
+            if std::mem::take(&mut app.modal_state.devices_tunnel_busy) {
+                app.refresh_primary();
+            }
         }
         ModalSignal::ProcessesBusyDone => {
             app.modal_state.process_refreshing = false;
@@ -1272,6 +1276,8 @@ fn execute_confirmed_action(
 ) {
     match action {
         ConfirmActionKind::RemoveTheme { id } => app.remove_custom_theme(id, cx),
+        ConfirmActionKind::StopTunnel => devices::stop_tunnel(app),
+        ConfirmActionKind::QuitApp => app.handle_tray(crate::system::TrayAction::QuitAndStopDaemon, cx),
         ConfirmActionKind::DeleteProvider { id, base_url } => {
             providers::delete_provider_confirmed(app, id, base_url);
         }

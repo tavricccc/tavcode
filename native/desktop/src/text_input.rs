@@ -7,6 +7,7 @@ use gpui::{
     Rgba, ScrollEvent, SharedString, Style, Task, TextRun, UTF16Selection, UnderlineStyle,
     Window, WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
 };
+use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -68,6 +69,7 @@ pub enum TextInputEvent {
     PastedFiles(Vec<PathBuf>),
     PastedImage(gpui::Image),
     PreviewImage(u64),
+    RemoveImage(u64),
 }
 
 #[derive(Clone)]
@@ -143,12 +145,16 @@ pub struct TextInput {
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
     layout: Option<Layout>,
+    /// Clickable areas of the images as last painted. True removes the image.
+    images: Vec<(Bounds<Pixels>, u64, bool)>,
     scroll: Pixels,
     follow_cursor: bool,
     goal_x: Option<Pixels>,
     is_selecting: bool,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
+    /// Images that are still uploading.
+    pending_images: HashSet<u64>,
     typing: bool,
     menu_open: bool,
     cursor_on: bool,
@@ -163,6 +169,33 @@ fn image_markers(text: &str) -> impl Iterator<Item = (Range<usize>, u64)> + '_ {
         let id = digits.parse().ok()?;
         Some((start..start + prefix.len() + digits.len() + '】'.len_utf8(), id))
     })
+}
+
+/// An image is one unit: no cursor position inside its marker, only before and after it.
+fn image_around(text: &str, offset: usize) -> Option<Range<usize>> {
+    image_markers(text).map(|(range, _)| range).find(|r| r.start < offset && offset < r.end)
+}
+
+/// Text for a later start, when the uploaded images are gone.
+pub fn without_images(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for (range, _) in image_markers(text) {
+        out.push_str(&text[from..range.start]);
+        from = range.end;
+    }
+    out + &text[from..]
+}
+
+#[test]
+fn images_are_one_unit() {
+    let text = "前【圖片 1】後";
+    let marker = text.find('【').unwrap()..text.find('後').unwrap();
+    assert_eq!(image_around(text, marker.start + 3), Some(marker.clone()));
+    assert_eq!(image_around(text, marker.start), None);
+    assert_eq!(image_around(text, marker.end), None);
+    assert_eq!(without_images(text), "前後");
+    assert_eq!(without_images("【圖片 1"), "【圖片 1");
 }
 
 #[test]
@@ -189,12 +222,14 @@ impl TextInput {
             selection_reversed: false,
             marked_range: None,
             layout: None,
+            images: Vec::new(),
             scroll: px(0.0),
             follow_cursor: true,
             goal_x: None,
             is_selecting: false,
             undo: Vec::new(),
             redo: Vec::new(),
+            pending_images: HashSet::new(),
             typing: false,
             menu_open: false,
             cursor_on: true,
@@ -249,6 +284,13 @@ impl TextInput {
         self.replace(self.selected_range.clone(), text, cx);
     }
 
+    pub fn set_image_pending(&mut self, id: u64, pending: bool, cx: &mut Context<Self>) {
+        let changed = if pending { self.pending_images.insert(id) } else { self.pending_images.remove(&id) };
+        if changed {
+            cx.notify();
+        }
+    }
+
     pub fn remove_marker(&mut self, marker: &str, cx: &mut Context<Self>) {
         if let Some(start) = self.content.find(marker) {
             let cursor = self.cursor_offset();
@@ -268,26 +310,36 @@ impl TextInput {
     }
 
     fn previous_boundary(&self, offset: usize) -> usize {
-        self.content[..offset].grapheme_indices(true).next_back().map_or(0, |(i, _)| i)
+        let at = self.content[..offset].grapheme_indices(true).next_back().map_or(0, |(i, _)| i);
+        image_around(&self.content, at).map_or(at, |image| image.start)
     }
 
     fn next_boundary(&self, offset: usize) -> usize {
-        self.content[offset..].graphemes(true).next().map_or(offset, |g| offset + g.len())
+        let at = self.content[offset..].graphemes(true).next().map_or(offset, |g| offset + g.len());
+        image_around(&self.content, at).map_or(at, |image| image.end)
     }
 
     fn previous_word(&self, offset: usize) -> usize {
-        self.content[..offset]
+        let at = self.content[..offset]
             .split_word_bound_indices()
             .rev()
             .find(|(_, w)| !w.trim().is_empty())
-            .map_or(0, |(i, _)| i)
+            .map_or(0, |(i, _)| i);
+        image_around(&self.content, at).map_or(at, |image| image.start)
     }
 
     fn next_word(&self, offset: usize) -> usize {
-        self.content[offset..]
+        let at = self.content[offset..]
             .split_word_bound_indices()
             .find(|(_, w)| !w.trim().is_empty())
-            .map_or(self.content.len(), |(i, w)| offset + i + w.len())
+            .map_or(self.content.len(), |(i, w)| offset + i + w.len());
+        image_around(&self.content, at).map_or(at, |image| image.end)
+    }
+
+    fn outside_image(&self, offset: usize) -> usize {
+        image_around(&self.content, offset).map_or(offset, |image| {
+            if offset - image.start < image.end - offset { image.start } else { image.end }
+        })
     }
 
     /// Start or end of the visual row the cursor is on.
@@ -324,6 +376,7 @@ impl TextInput {
     }
 
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        let offset = self.outside_image(offset);
         self.selected_range = offset..offset;
         self.selection_reversed = false;
         self.marked_range = None;
@@ -333,6 +386,7 @@ impl TextInput {
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        let offset = self.outside_image(offset);
         let anchor = if self.selection_reversed { self.selected_range.end } else { self.selected_range.start };
         self.selection_reversed = offset < anchor;
         self.selected_range = offset.min(anchor)..offset.max(anchor);
@@ -493,8 +547,9 @@ impl TextInput {
         self.marked_range = None;
         let idx = self.index_for_mouse(event.position);
         if self.multiline && event.click_count == 1 && !event.modifiers.shift {
-            if let Some((_, id)) = image_markers(&self.content).find(|(range, _)| range.contains(&idx)) {
-                cx.emit(TextInputEvent::PreviewImage(id));
+            if let Some((_, id, remove)) = self.images.iter().find(|(area, ..)| area.contains(&event.position)) {
+                let event = if *remove { TextInputEvent::RemoveImage(*id) } else { TextInputEvent::PreviewImage(*id) };
+                cx.emit(event);
                 return;
             }
         }
@@ -735,11 +790,22 @@ impl InputTextElement {
                 let mut runs = Vec::new();
                 let mut start = 0;
                 let mut tokens: Vec<_> = crate::markdown::find_thread_ids(&text).into_iter().map(|r| (r, 4)).collect();
-                tokens.extend(image_markers(&text).map(|(r, _)| { let len = r.len(); (r, len) }));
+                tokens.extend(image_markers(&text).map(|(r, _)| (r, 0)));
                 tokens.sort_by_key(|(r, _)| r.start);
                 for (id, prefix_len) in tokens {
                     if start < id.start {
                         runs.push(run(id.start - start, false));
+                    }
+                    if prefix_len == 0 {
+                        // The brackets leave room for the picture and close marks painted over them.
+                        let bracket = '【'.len_utf8();
+                        for (len, shown) in [(bracket, false), (id.len() - 2 * bracket, true), (bracket, false)] {
+                            let mut part = run(len, false);
+                            part.color = if shown { input.cursor_color.into() } else { gpui::transparent_black() };
+                            runs.push(part);
+                        }
+                        start = id.end;
+                        continue;
                     }
                     let mut prefix = run(prefix_len, false);
                     prefix.color = input.cursor_color.into();
@@ -780,6 +846,15 @@ struct PrepaintState {
     lines: Rc<Vec<(usize, WrappedLine)>>,
     cursor: Option<Bounds<Pixels>>,
     selection: Vec<Bounds<Pixels>>,
+    images: Vec<ImageChip>,
+}
+
+struct ImageChip {
+    /// One area, or one per row when the marker wraps.
+    rows: Vec<Bounds<Pixels>>,
+    icon: Bounds<Pixels>,
+    close: Bounds<Pixels>,
+    pending: bool,
 }
 
 impl Element for InputTextElement {
@@ -869,20 +944,46 @@ impl Element for InputTextElement {
             };
             let origin = point(bounds.left() - shift, bounds.top() - input.scroll);
 
-            let mut selection = Vec::new();
-            if !input.selected_range.is_empty() && !empty {
-                let (a, b) = (at(input.selected_range.start), at(input.selected_range.end));
+            let rows = |range: &Range<usize>| {
+                let (a, b) = (at(range.start), at(range.end));
+                let mut rows = Vec::new();
                 let mut y = a.y;
                 while y <= b.y + px(0.5) {
                     let left = if (y - a.y).abs() < px(0.5) { a.x } else { px(0.0) };
                     let right = if (y - b.y).abs() < px(0.5) { b.x } else { bounds.size.width };
-                    selection.push(Bounds::new(
+                    rows.push(Bounds::new(
                         origin + point(left, y),
                         size((right - left).max(px(3.0)), line_height),
                     ));
                     y += line_height;
                 }
+                rows
+            };
+            let selection = if input.selected_range.is_empty() || empty { Vec::new() } else { rows(&input.selected_range) };
+            let mut images = Vec::new();
+            let mut areas = Vec::new();
+            if input.multiline && !empty {
+                let mark = window.text_style().font_size.to_pixels(window.rem_size());
+                for (range, id) in image_markers(&input.content) {
+                    let rows: Vec<_> = rows(&range).into_iter().filter(|r| r.size.width > px(3.0)).collect();
+                    let (Some(first), Some(last)) = (rows.first(), rows.last()) else { continue };
+                    let end = point(last.right() - mark, last.top());
+                    let close = Bounds::new(end, size(mark, line_height));
+                    let centered = |corner: Point<Pixels>, side: Pixels| Bounds::new(
+                        corner + point((mark - side) / 2.0, (line_height - side) / 2.0),
+                        size(side, side),
+                    );
+                    areas.push((close, id, true));
+                    areas.extend(rows.iter().map(|row| (*row, id, false)));
+                    images.push(ImageChip {
+                        icon: centered(first.origin + point(px(2.0), px(0.0)), mark * 0.9),
+                        close: centered(end - point(px(1.0), px(0.0)), mark * 0.72),
+                        rows,
+                        pending: input.pending_images.contains(&id),
+                    });
+                }
             }
+            input.images = areas;
             let caret = line_height * 0.82;
             let cursor = Bounds::new(
                 origin + point(cursor.x, cursor.y + (line_height - caret) / 2.0),
@@ -891,7 +992,7 @@ impl Element for InputTextElement {
             let cursor = input.selected_range.is_empty().then_some(cursor);
             let lines = layout.lines.clone();
             input.layout = Some(Layout { bounds: Bounds::new(point(origin.x, bounds.top()), bounds.size), ..layout });
-            PrepaintState { lines, cursor, selection }
+            PrepaintState { lines, cursor, selection, images }
         })
     }
 
@@ -915,12 +1016,30 @@ impl Element for InputTextElement {
         // Let the caret show at either edge.
         let mask = Bounds::new(bounds.origin - point(px(1.0), px(0.0)), bounds.size + size(px(2.0), px(0.0)));
         window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
+            for chip in &prepaint.images {
+                let color = Hsla::from(cursor_color).opacity(if chip.pending { 0.06 } else { 0.13 });
+                for row in &chip.rows {
+                    let area = Bounds::new(row.origin + point(px(0.0), px(1.0)), row.size - size(px(0.0), px(2.0)));
+                    window.paint_quad(fill(area, color).corner_radii(px(7.0)));
+                }
+            }
             for quad in prepaint.selection.drain(..) {
                 window.paint_quad(fill(quad, selection_color));
             }
             for (_, line) in prepaint.lines.iter() {
                 let _ = line.paint(point(left, y), line_height, gpui::TextAlign::Left, None, window, cx);
                 y += line.size(line_height).height;
+            }
+            for chip in &prepaint.images {
+                let color = Hsla::from(cursor_color);
+                let marks = [
+                    (chip.icon, "icons/file-image.svg", if chip.pending { 0.4 } else { 1.0 }),
+                    (chip.close, "icons/x.svg", 0.7),
+                ];
+                for (area, path, opacity) in marks {
+                    let unchanged = gpui::TransformationMatrix::unit();
+                    let _ = window.paint_svg(area, path.into(), None, unchanged, color.opacity(opacity), cx);
+                }
             }
             if focus_handle.is_focused(window) && window.is_window_active() {
                 if let Some(cursor) = prepaint.cursor.take().filter(|_| cursor_on) {

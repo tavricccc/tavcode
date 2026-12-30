@@ -936,10 +936,16 @@ impl TavcodeApp {
                 .unwrap_or(false);
             if to_tray {
                 hide_window(window);
-            } else {
-                cx.quit();
+                return false;
             }
-            !to_tray
+            // The window is still in use here, so leave it to the next turn of the event loop.
+            let weak = weak.clone();
+            cx.defer(move |cx| {
+                if weak.update(cx, |app, cx| app.close_app(cx)).is_err() {
+                    cx.quit();
+                }
+            });
+            false
         });
 
         let mut app = app;
@@ -983,6 +989,9 @@ impl TavcodeApp {
             }
             TextInputEvent::PreviewImage(id) => {
                 this.preview_attachment(&composer_key(tid.as_deref()), *id, cx);
+            }
+            TextInputEvent::RemoveImage(id) => {
+                this.remove_attachment(&composer_key(tid.as_deref()), *id, cx);
             }
             TextInputEvent::PastedFiles(paths) => {
                 this.upload_local_paths_for_target(tid.clone(), paths.clone(), cx);
@@ -1037,9 +1046,9 @@ impl TavcodeApp {
         let mut drafts = self.unopened_drafts.clone();
         let open = self.composer_inputs.iter().map(|(id, input)| (id.as_str(), input));
         for (id, input) in open.chain([("", &self.composer_input)]) {
-            let text = input.read(cx).text();
+            let text = crate::text_input::without_images(input.read(cx).text());
             if !text.trim().is_empty() {
-                drafts.insert(id.to_owned(), text.to_owned());
+                drafts.insert(id.to_owned(), text);
             }
         }
         let favorite_models = self.favorite_models.iter().cloned().collect();
@@ -1397,7 +1406,32 @@ impl TavcodeApp {
         cx.quit();
     }
 
-    fn handle_tray(&mut self, action: TrayAction, cx: &mut Context<Self>) {
+    /// Closing the window without the tray ends everything. A background service left
+    /// behind would have no window and no icon to stop it with.
+    fn close_app(&mut self, cx: &mut Context<Self>) {
+        if self.daemon_cfg.no_spawn || !self.daemon_cfg.is_local_loopback() || self.daemon_error.is_some() {
+            // Someone else runs that service, or there is none to stop.
+            self.quit(cx);
+            return;
+        }
+        let local = self.primary_environment.as_ref().map(|env| env.id.as_str());
+        let busy = self.threads.iter()
+            .filter(|t| t.parent_thread_id.is_none() && Some(t.environment_id.as_str()) == local)
+            .filter(|t| matches!(t.status, ThreadStatus::Running | ThreadStatus::WaitingSubagent | ThreadStatus::NeedsApproval))
+            .count();
+        if busy == 0 {
+            self.handle_tray(TrayAction::QuitAndStopDaemon, cx);
+            return;
+        }
+        self.modal_state.confirm = Some(modals::settings::PendingConfirm {
+            message: format!("還有 {busy} 個對話在執行，關閉後會停止"),
+            confirm_label: "關閉".to_string(),
+            action: modals::settings::ConfirmActionKind::QuitApp,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn handle_tray(&mut self, action: TrayAction, cx: &mut Context<Self>) {
         match action {
             TrayAction::ShowWindow => self.show_main_window(cx),
             TrayAction::OpenInBrowser => {
@@ -1815,6 +1849,9 @@ impl TavcodeApp {
                 self.toast("已更新剩餘額度", false);
             }
             UiSignal::AttachmentUploaded { target_key, id, result } => {
+                if let Some(input) = self.composer_input_existing((target_key != "new").then_some(&target_key)) {
+                    input.update(cx, |i, cx| i.set_image_pending(id, false, cx));
+                }
                 if let Some((_, file)) = self.pending_attachments_by_key.get_mut(&target_key)
                     .and_then(|list| list.iter_mut().find(|(aid, _)| *aid == id))
                 {
@@ -1837,6 +1874,7 @@ impl TavcodeApp {
             UiSignal::PeerLinked(peer) => {
                 self.peer_url_input.update(cx, |i, cx| i.clear(cx));
                 self.peer_code_input.update(cx, |i, cx| i.clear(cx));
+                self.modal_state.peer_name_input.update(cx, |i, cx| i.clear(cx));
                 self.toast("已成功配對遠端裝置", false);
                 self.handle_peer_linked(*peer);
             }
@@ -1994,10 +2032,34 @@ impl TavcodeApp {
 
     fn upsert_thread(&mut self, thread: Thread) {
         if let Some(slot) = self.threads.iter_mut().find(|t| t.id == thread.id) {
-            *slot = thread;
+            // A slow answer to an earlier request must not undo a newer update.
+            if slot.updated_at <= thread.updated_at {
+                *slot = thread;
+            }
         } else {
             self.threads.insert(0, thread);
         }
+    }
+
+    /// Tells the thread's device that its reply was seen, so every other device shows it read too.
+    fn mark_viewed_read(&mut self, window: &Window) {
+        if !window.is_window_active() || !matches!(self.active_modal, ActiveModal::None) {
+            return;
+        }
+        let Some(thread) = self.active_thread().filter(|t| t.unread) else { return };
+        // Out of reach, it stays unread here as well: the other devices still show it so.
+        let Ok(base) = self.base_url_for_env(&thread.environment_id) else { return };
+        let id = thread.id.clone();
+        if let Some(thread) = self.threads.iter_mut().find(|t| t.id == id) {
+            thread.unread = false;
+        }
+        let (api, tx) = (self.api.clone(), self.ui_tx.clone());
+        self.rt.spawn(async move {
+            let patch = serde_json::json!({ "unread": false });
+            if let Ok(updated) = api.update_thread(&id, &patch, base.as_deref()).await {
+                let _ = tx.send(UiSignal::ThreadUpdated(Box::new(updated)));
+            }
+        });
     }
 
     pub fn active_thread(&self) -> Option<&Thread> {
@@ -2122,8 +2184,7 @@ impl TavcodeApp {
             // nor of a closed one whose files are already on its device.
             let draft_follows = !self.has_open_draft() && self.attachments_for("new").is_empty();
             let mut draft_target = None;
-            if let Some(t) = self.threads.iter_mut().find(|t| t.id == thread_id) {
-                t.unread = false;
+            if let Some(t) = self.threads.iter().find(|t| t.id == thread_id) {
                 target_env_id = Some(t.environment_id.clone());
                 if draft_follows {
                     self.selected_provider_instance_id = Some(t.provider_instance_id.clone());
@@ -3083,7 +3144,10 @@ impl TavcodeApp {
         let image = mime.starts_with("image/");
         if image {
             let input = self.composer_input_for(target, cx);
-            input.update(cx, |i, cx| i.insert_at_selection(&image_marker(id), cx));
+            input.update(cx, |i, cx| {
+                i.set_image_pending(id, true, cx);
+                i.insert_at_selection(&image_marker(id), cx);
+            });
         }
         self.pending_attachments_by_key.entry(target_key.clone()).or_default().push((id, AttachmentInput {
             name: name.clone(), mime_type: mime.into(), path: None, data_url: None,
@@ -3286,31 +3350,6 @@ impl TavcodeApp {
                 Err(e) => {
                     let _ = ui_tx.send(UiSignal::Toast {
                         text: format!("產生配對碼失敗：{e}"),
-                        is_error: true,
-                    });
-                }
-            }
-        });
-    }
-
-    pub fn link_peer_now(&mut self, cx: &mut Context<Self>) {
-        let url = self.peer_url_input.read(cx).text().trim().to_string();
-        let code = self.peer_code_input.read(cx).text().trim().to_string();
-        if url.is_empty() || code.is_empty() {
-            self.toast("請輸入遠端裝置網址與配對碼", true);
-            cx.notify();
-            return;
-        }
-        let api = self.api.clone();
-        let ui_tx = self.ui_tx.clone();
-        self.rt.spawn(async move {
-            match api.link_peer(Some(&url), &code, None).await {
-                Ok(peer) => {
-                    let _ = ui_tx.send(UiSignal::PeerLinked(Box::new(peer)));
-                }
-                Err(e) => {
-                    let _ = ui_tx.send(UiSignal::Toast {
-                        text: format!("配對裝置失敗：{e}"),
                         is_error: true,
                     });
                 }
@@ -4450,6 +4489,7 @@ impl Render for TavcodeApp {
                 }
             });
         }
+        self.mark_viewed_read(window);
         self.display_scale = window.scale_factor();
         let t = self.theme.clone();
         let now = Instant::now();
