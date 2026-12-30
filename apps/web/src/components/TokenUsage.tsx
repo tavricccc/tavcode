@@ -1,56 +1,107 @@
 import { useMemo, useState, type PointerEvent } from "react";
+import { Server, X } from "lucide-react";
 import {
-  costLabel, dayLabel, formatTokens, summarizeTokens, tokenParts, tokenTotal, type TokenRank, type TokenSums,
+  costLabel, formatTokens, metricOf, summarizeTokens, TOKEN_COLORS, tokenParts, tokenTotal,
+  type TokenBar, type TokenFocus, type TokenGroup, type TokenMetric, type TokenRank, type TokenSums,
 } from "../lib/tokens";
 import { useAppStore } from "../store/useAppStore";
 import { Md3eLoader } from "./Md3eLoader";
 import { DriverIcon } from "./ProviderIcons";
 
-const ranges = [[1, "今天"], [7, "7 天"], [30, "30 天"]] as const;
+const ranges = [[1, "今天"], [7, "7 天"], [30, "30 天"], [0, "全部"]] as const;
+const metrics = [["tokens", "Token"], ["cost", "金額"]] as const;
+const groups = [["model", "模型"], ["driver", "Agent"], ["account", "帳號"], ["device", "裝置"]] as const;
+const tipRows = 5;
 
-function Days({ days }: { days: { day: string; sums: TokenSums }[] }) {
-  const [picked, setPicked] = useState<number | null>(null);
-  const totals = days.map((d) => tokenTotal(d.sums));
-  const max = Math.max(1, ...totals);
+const color = (slot: number) => `var(--token-${slot})`;
+const percent = (part: number) => part > 0 && part < .01 ? "< 1%" : `${Math.round(part * 100)}%`;
+const amount = (sums: TokenSums, metric: TokenMetric) => metric === "cost" ? costLabel(sums) : formatTokens(tokenTotal(sums));
+
+function Segmented<T extends string | number>({ label, options, value, onChange }: {
+  label: string;
+  options: readonly (readonly [T, string])[];
+  value: T;
+  onChange: (value: T) => void;
+}) {
+  return (
+    <div className="md-segmented" role="group" aria-label={label}>
+      {options.map(([option, text]) => (
+        <button key={option} type="button" aria-pressed={value === option} onClick={() => onChange(option)}>{text}</button>
+      ))}
+    </div>
+  );
+}
+
+function Bars({ bars, metric, picked, onPick }: {
+  bars: TokenBar[];
+  metric: TokenMetric;
+  picked: string | null;
+  onPick: (key: string | null) => void;
+}) {
+  const [hovered, setHovered] = useState<number | null>(null);
+  const totals = bars.map((bar) => metricOf(bar.sums, metric));
+  const max = Math.max(...totals) || 1;
   const peak = totals.lastIndexOf(max);
-  const step = days.length > 10 ? 7 : 1;
-  const shown = picked === null ? undefined : days[picked];
-  const pick = (e: PointerEvent<HTMLElement>) => {
+  const step = bars.length > 10 ? Math.max(7, Math.ceil(bars.length / 6)) : 1;
+  const shown = hovered === null ? undefined : bars[hovered];
+  const hover = (e: PointerEvent<HTMLElement>) => {
     const { left, width } = e.currentTarget.getBoundingClientRect();
-    const at = Math.floor(((e.clientX - left) / width) * days.length);
-    setPicked(Math.max(0, Math.min(days.length - 1, at)));
+    const at = Math.floor(((e.clientX - left) / width) * bars.length);
+    setHovered(Math.max(0, Math.min(bars.length - 1, at)));
   };
   return (
-    <div className="token-days" onPointerLeave={() => setPicked(null)}
-      // By position, so a finger can slide along the days.
-      onPointerDown={pick} onPointerMove={pick}>
-      {days.map(({ day, sums }, i) => (
-        <button key={day} type="button" aria-label={`${dayLabel(day)}，${formatTokens(totals[i])}，${costLabel(sums)}`}
-          data-picked={picked === i || undefined}
-          onFocus={() => setPicked(i)} onBlur={() => setPicked(null)}>
-          <span className="token-bar">
-            {i === peak && picked === null && <small>{formatTokens(max)}</small>}
-            <i style={{ height: totals[i] ? `max(2px, ${(totals[i] / max) * 150}px)` : 0 }} />
-          </span>
-          <small>{(days.length - 1 - i) % step === 0 && dayLabel(day)}</small>
-        </button>
-      ))}
-      {shown && picked !== null && (
+    <div className="token-days" onPointerLeave={() => setHovered(null)}
+      // By position, so a finger can slide along the bars.
+      onPointerDown={hover} onPointerMove={hover}>
+      {bars.map((bar, i) => {
+        const stack = Array<number>(TOKEN_COLORS + 1).fill(0);
+        for (const rank of bar.ranks) stack[rank.color] += metricOf(rank.sums, metric);
+        const height = totals[i] ? Math.max(2, (totals[i] / max) * 150) : 0;
+        // Slivers too thin to see would only leave a gap.
+        const visible = (value: number) => value > 0 && (value / totals[i]) * height >= .5;
+        return (
+          <button key={bar.key} type="button" aria-pressed={picked === bar.key}
+            aria-label={`${bar.title}，${formatTokens(tokenTotal(bar.sums))}，${costLabel(bar.sums)}`}
+            data-hovered={hovered === i || undefined} data-dimmed={(picked !== null && picked !== bar.key) || undefined}
+            onClick={() => onPick(picked === bar.key ? null : bar.key)}
+            onFocus={(e) => e.currentTarget.matches(":focus-visible") && setHovered(i)} onBlur={() => setHovered(null)}>
+            <span className="token-bar">
+              {i === peak && hovered === null && totals[i] > 0 && <small>{amount(bar.sums, metric)}</small>}
+              <span style={{ height }}>
+                {stack.map((value, slot) => visible(value) && <i key={slot} style={{ flexGrow: value, background: color(slot) }} />)}
+              </span>
+            </span>
+            <small>{(bars.length - 1 - i) % step === 0 && bar.label}</small>
+          </button>
+        );
+      })}
+      {shown && hovered !== null && (
         <div className="token-tip" role="status"
-          style={{ left: `clamp(84px, ${((picked + 0.5) / days.length) * 100}%, calc(100% - 84px))` }}>
-          <div><span>{dayLabel(shown.day)}</span><b>{formatTokens(tokenTotal(shown.sums))}</b></div>
-          <div><span>估算</span><b>{costLabel(shown.sums)}</b></div>
-          {tokenParts.map(([label, key]) => (
-            <div key={key}><span>{label}</span><span>{formatTokens(shown.sums[key])}</span></div>
+          style={{ left: `clamp(112px, ${((hovered + 0.5) / bars.length) * 100}%, calc(100% - 112px))` }}>
+          <div><span>{shown.title}</span><b>{formatTokens(tokenTotal(shown.sums))}　{costLabel(shown.sums)}</b></div>
+          {shown.ranks.slice(0, tipRows).map((rank) => (
+            <div key={rank.key}>
+              <span><i style={{ background: color(rank.color) }} />{rank.name}</span>
+              <span>{amount(rank.sums, metric)}</span>
+            </div>
           ))}
+          {shown.ranks.length > tipRows && <div><span>還有 {shown.ranks.length - tipRows} 項</span></div>}
         </div>
       )}
     </div>
   );
 }
 
-function Ranking({ title, rows }: { title: string; rows: TokenRank[] }) {
-  const max = Math.max(1, ...rows.map((r) => tokenTotal(r.sums)));
+function Ranking({ title, rows, metric, focused, onFocus }: {
+  title: string;
+  rows: TokenRank[];
+  metric: TokenMetric;
+  focused?: string;
+  onFocus: (row: TokenRank) => void;
+}) {
+  const values = rows.map((r) => metricOf(r.sums, metric));
+  const max = Math.max(...values) || 1;
+  const sum = values.reduce((a, b) => a + b, 0) || 1;
   return (
     <table className="token-ranking">
       <thead>
@@ -62,16 +113,16 @@ function Ranking({ title, rows }: { title: string; rows: TokenRank[] }) {
         </tr>
       </thead>
       <tbody>
-        {rows.map((row) => (
-          <tr key={row.key}>
+        {rows.map((row, i) => (
+          <tr key={row.key} data-dimmed={(focused !== undefined && focused !== row.key) || undefined} onClick={() => onFocus(row)}>
             <th scope="row">
-              <div>
-                <DriverIcon driver={row.driver} />
+              <button type="button" aria-pressed={focused === row.key}>
+                {row.driver ? <DriverIcon driver={row.driver} /> : <Server />}
                 <div>
-                  <span><b>{row.name}</b>{row.device && <small>{row.device}</small>}</span>
-                  <i><i style={{ width: `max(2px, ${(tokenTotal(row.sums) / max) * 100}%)` }} /></i>
+                  <span><b>{row.name}</b>{row.device && <small>{row.device}</small>}<small>{percent(values[i] / sum)}</small></span>
+                  <i><i style={{ width: `max(2px, ${(values[i] / max) * 100}%)`, background: color(row.color) }} /></i>
                 </div>
-              </div>
+              </button>
             </th>
             {tokenParts.map(([, key]) => <td key={key} className="token-split">{formatTokens(row.sums[key])}</td>)}
             <td><b>{formatTokens(tokenTotal(row.sums))}</b></td>
@@ -90,11 +141,24 @@ export function TokenUsage({ environment, driver, loading }: {
 }) {
   const { tokenReports } = useAppStore();
   const [range, setRange] = useState(30);
-  const { all, days, models, accounts } = useMemo(
-    () => summarizeTokens(Object.values(tokenReports), environment, driver, range),
-    [tokenReports, environment, driver, range],
+  const [group, setGroup] = useState<TokenGroup>("model");
+  const [metric, setMetric] = useState<TokenMetric>("tokens");
+  const [focus, setFocus] = useState<TokenFocus>({});
+  const [picked, setPicked] = useState<string | null>(null);
+  const reports = useMemo(() => Object.values(tokenReports), [tokenReports]);
+  const { all, activeDays, bars, ranks } = useMemo(
+    () => summarizeTokens(reports, { device: environment, driver, range, group, metric, focus, picked }),
+    [reports, environment, driver, range, group, metric, focus, picked],
   );
   const empty = tokenTotal(all) === 0;
+  const pickedBar = bars.find((bar) => bar.key === picked);
+  const toggle = (row: TokenRank) =>
+    setFocus((now) => ({ ...now, [group]: now[group]?.key === row.key ? undefined : { key: row.key, name: row.name } }));
+  const chips = [
+    ...(picked ? [{ key: "day", name: pickedBar?.title ?? picked, clear: () => setPicked(null) }] : []),
+    ...groups.flatMap(([g]) => focus[g]
+      ? [{ key: g, name: focus[g].name, clear: () => setFocus((now) => ({ ...now, [g]: undefined })) }] : []),
+  ];
   return (
     <div className="tokens">
       <div className="token-head">
@@ -102,28 +166,43 @@ export function TokenUsage({ environment, driver, loading }: {
           <div>
             <strong>{formatTokens(tokenTotal(all))}</strong>
             <strong>{costLabel(all)}</strong>
-            {/* Subscriptions do not charge per token, so the amount must not read like a bill. */}
-            <small>依 API 牌價估算{all.unpriced > 0 && `，${formatTokens(all.unpriced)} 查無價格`}</small>
+            {all.unpriced > 0 && <small>{formatTokens(all.unpriced)} 查無價格</small>}
           </div>
         )}
-        <div className="md-segmented" role="group" aria-label="期間">
-          {ranges.map(([value, label]) => (
-            <button key={value} type="button" aria-pressed={range === value} onClick={() => setRange(value)}>{label}</button>
+        <Segmented label="期間" options={ranges} value={range} onChange={(value) => { setRange(value); setPicked(null); }} />
+      </div>
+      <div className="token-controls">
+        <Segmented label="分類" options={reports.length > 1 ? groups : groups.slice(0, 3)} value={group} onChange={setGroup} />
+        <Segmented label="圖表數值" options={metrics} value={metric} onChange={setMetric} />
+      </div>
+      {chips.length > 0 && (
+        <div className="token-chips">
+          {chips.map((chip) => (
+            <button key={chip.key} type="button" aria-label={`取消篩選 ${chip.name}`} onClick={chip.clear}><span>{chip.name}</span><X /></button>
           ))}
         </div>
-      </div>
-      {empty ? (
+      )}
+      {empty && !picked ? (
         <div className="empty">
-          {loading ? <Md3eLoader size={20} contained label="讀取對話紀錄中…" /> : "這段期間沒有使用紀錄"}
+          {loading ? <Md3eLoader size={20} contained label="讀取對話紀錄中…" />
+            : chips.length ? "沒有符合篩選條件的紀錄" : "這段期間沒有使用紀錄"}
         </div>
       ) : (
         <>
           <dl className="token-parts">
             {tokenParts.map(([label, key]) => <div key={key}><dt>{label}</dt><dd>{formatTokens(all[key])}</dd></div>)}
+            {activeDays > 1 && (
+              <>
+                <div><dt>使用天數</dt><dd>{activeDays} 天</dd></div>
+                <div><dt>使用日平均</dt><dd>{metric === "cost" ? costLabel({ ...all, cost: all.cost / activeDays }) : formatTokens(Math.round(tokenTotal(all) / activeDays))}</dd></div>
+              </>
+            )}
           </dl>
-          {range > 1 && <Days days={days} />}
-          <Ranking title="模型" rows={models} />
-          <Ranking title="帳號" rows={accounts} />
+          {bars.length > 1 && <Bars bars={bars} metric={metric} picked={picked} onPick={setPicked} />}
+          {ranks.length > 0 && (
+            <Ranking title={groups.find(([g]) => g === group)![1]} rows={ranks} metric={metric}
+              focused={focus[group]?.key} onFocus={toggle} />
+          )}
         </>
       )}
     </div>

@@ -418,7 +418,7 @@ pub struct TavcodeApp {
     pub usage_env_filter: String,
     pub usage_driver_filter: String,
     pub usage_tokens_open: bool,
-    pub token_range: u32,
+    pub token_view: tokens::TokenView,
     pub token_reports: HashMap<String, TokenUsageReport>,
     pub auto_start_enabled: bool,
     pub update_state: UpdateState,
@@ -818,7 +818,7 @@ impl TavcodeApp {
             usage_env_filter: "all".to_string(),
             usage_driver_filter: "all".to_string(),
             usage_tokens_open: std::env::var("TAVCODE_OPEN_MODAL").is_ok_and(|v| v == "tokens"),
-            token_range: tokens::TOKEN_DAYS,
+            token_view: tokens::TokenView::default(),
             token_reports: HashMap::new(),
             auto_start_enabled: get_auto_start(),
             update_state: UpdateState {

@@ -97,7 +97,7 @@ impl TokenUsageService {
     }
 
     pub fn report(&self, days: u32) -> TokenUsageReport {
-        self.store.token_usage_report(days.clamp(1, 366), |record| self.prices.cost(record))
+        self.store.token_usage_report(days.clamp(1, 36_500), |record| self.prices.cost(record))
     }
 }
 

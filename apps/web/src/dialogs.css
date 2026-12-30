@@ -1509,7 +1509,10 @@
   grid-template-columns: minmax(0, 1fr);
   gap: 22px;
   font-variant-numeric: tabular-nums;
+  --token-0: #257de0; --token-1: #f47230; --token-2: #00b894; --token-3: #f2a600; --token-4: #ee7fac; --token-5: #008a17; --token-6: #6a4ce2;
+  --token-7: color-mix(in srgb, var(--text) 38%, var(--canvas));
 }
+.dark .tokens { --token-0: #338ced; --token-1: #e76624; --token-2: #00a888; --token-3: #d28e05; --token-4: #e24d8b; --token-5: #0aac23; --token-6: #9887ef; }
 .tokens .empty { display: grid; justify-items: center; padding-block: 28px; }
 .tokens small { color: var(--text-muted); font-size: 12px; font-weight: 400; }
 .token-head {
@@ -1523,6 +1526,23 @@
 .token-head strong { font-size: 30px; line-height: 36px; font-weight: 600; letter-spacing: -.02em; }
 .token-head strong + strong { margin-left: 12px; }
 .token-head .md-segmented { margin-left: auto; background: var(--muted); }
+.token-controls { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; margin-inline: 4px; }
+.token-controls .md-segmented { background: var(--muted); }
+.token-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-inline: 4px; }
+.token-chips button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 0 10px 0 13px;
+  border-radius: var(--pill);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  font-size: 12.5px;
+}
+.token-chips button:hover { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.token-chips span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.token-chips svg { flex: none; width: 14px; height: 14px; }
 .token-parts { display: flex; flex-wrap: wrap; gap: 10px 36px; margin: 0 4px; }
 .token-parts dt { color: var(--text-muted); font-size: 12px; }
 .token-parts dd { margin: 0; font-size: 15px; font-weight: 500; }
@@ -1532,9 +1552,10 @@
   min-width: 0;
   padding: 0;
   border-radius: 6px;
-  cursor: default;
+  cursor: pointer;
 }
-.token-days > button[data-picked] { background: color-mix(in srgb, var(--text) 6%, transparent); }
+.token-days > button[data-dimmed] .token-bar > span { opacity: .35; }
+.token-days > button:is([data-hovered], [aria-pressed="true"]) { background: color-mix(in srgb, var(--text) 6%, transparent); }
 .token-bar {
   display: flex;
   flex-direction: column;
@@ -1545,17 +1566,21 @@
 }
 .token-days small { display: block; height: 18px; font-size: 11px; line-height: 18px; white-space: nowrap; }
 .token-days > button > small { display: flex; justify-content: center; margin-top: 2px; }
-.token-bar i {
+.token-bar > span {
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 1px;
   width: 62%;
   max-width: 24px;
+  overflow: hidden;
   border-radius: 4px 4px 0 0;
-  background: color-mix(in srgb, var(--accent) 80%, var(--canvas));
 }
+.token-bar i { flex: 0 1 0; }
 .token-tip {
   position: absolute;
   bottom: calc(100% - 12px);
   z-index: 2;
-  width: 164px;
+  width: 220px;
   padding: 9px 12px;
   border: 1px solid var(--border);
   border-radius: calc(12px * var(--round));
@@ -1568,8 +1593,10 @@
   pointer-events: none;
 }
 .token-tip > div { display: flex; justify-content: space-between; gap: 12px; }
-.token-tip span { color: var(--text-muted); }
-.token-tip b { font-weight: 600; }
+.token-tip span { color: var(--text-muted); white-space: nowrap; }
+.token-tip span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.token-tip i { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 3px; }
+.token-tip b { font-weight: 600; white-space: nowrap; }
 .token-ranking { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: 13px; }
 .token-ranking th, .token-ranking td { padding: 0; text-align: right; font-weight: 400; }
 .token-ranking th:first-child { text-align: left; }
@@ -1586,28 +1613,34 @@
 .token-ranking tbody tr:last-child > :last-child { border-bottom-right-radius: calc(18px * var(--round)); }
 .token-ranking td.token-split { color: var(--text-muted); }
 .token-ranking td b { font-weight: 600; }
-.token-ranking tbody th > div { display: flex; align-items: center; gap: 10px; }
-.token-ranking tbody th > div > div { flex: 1; min-width: 0; }
+.token-ranking tbody tr { cursor: pointer; }
+.token-ranking tbody tr:hover > * { background: color-mix(in srgb, var(--text) 4%, var(--muted)); }
+.token-ranking tbody tr[data-dimmed] > * > * { opacity: .45; }
+.token-ranking tbody th > button { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; }
+.token-ranking tbody th > button > svg { flex: none; width: 16px; height: 16px; }
+.token-ranking tbody th > button > div { flex: 1; min-width: 0; }
 .token-ranking tbody th span { display: flex; align-items: baseline; gap: 8px; }
 /* Fills the row: iOS can measure a name narrower than it draws it, and would cut off its end. */
 .token-ranking tbody th b { flex: 1; min-width: 0; overflow: hidden; font-size: 14px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
-.token-ranking tbody th small { flex: none; }
+.token-ranking tbody th small { flex: none; white-space: nowrap; }
 .token-ranking tbody th i {
   display: block;
   height: 4px;
   border-radius: 4px;
   background: color-mix(in srgb, var(--text) 9%, transparent);
 }
-.token-ranking tbody th > div > div > i { margin-top: 5px; }
-.token-ranking tbody th i i { background: color-mix(in srgb, var(--accent) 80%, var(--muted)); }
+.token-ranking tbody th > button > div > i { margin-top: 5px; }
 @media (max-width: 760px) {
   .token-split { display: none; }
 }
 @media (max-width: 640px) {
   .tokens { gap: 18px; }
   .token-head .md-segmented { margin-left: 0; }
-  .token-head .md-segmented button { height: 38px; padding-inline: 16px; font-size: 13px; }
-  .token-parts { justify-content: space-between; gap: 10px 14px; }
+  .token-head .md-segmented button { height: 38px; font-size: 13px; }
+  .token-head .md-segmented button { padding-inline: 14px; }
+  .token-controls .md-segmented button { height: 38px; padding-inline: 12px; font-size: 13px; }
+  .token-parts { display: grid; grid-template-columns: repeat(3, auto); justify-content: space-between; gap: 10px 14px; }
+  .token-parts:not(:has(> :nth-child(5))) { grid-template-columns: repeat(4, auto); }
   .token-ranking :is(th, td):not(:first-child) { width: 70px; }
   .token-ranking :is(th, td):last-child { width: 78px; padding-right: 14px; }
   .token-ranking tbody th { padding-inline: 14px 10px; }
