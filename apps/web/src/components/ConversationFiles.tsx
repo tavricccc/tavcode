@@ -75,17 +75,21 @@ export async function download(file: ConversationFile, cached?: Blob, isFolderOv
   const isFolder = isFolderOverride ?? (file.kind === "folder" && !file.subpath);
   const { base, caps } = resolveFileDevice(file, isFolder);
   if (!caps.canDownload) return;
+  const name = fileName(file);
+  const notice = appActions.runningToast(`正在下載 ${name}…`);
   try {
-    const blob = cached ?? loadedImages.get(file) ?? await readFile(file, base || undefined);
+    const blob = cached ?? loadedImages.get(file) ?? await readFile(file, base || undefined, undefined, Infinity,
+      percent => notice.update(`正在下載 ${name}… ${percent}%`));
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
-    link.download = fileName(file);
+    link.download = name;
     document.body.append(link);
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    notice.finish(`已下載 ${name}`, "success");
   } catch (err) {
-    report(err);
+    notice.finish(`下載失敗：${err instanceof Error ? err.message : String(err)}`, "error");
   }
 }
 
@@ -124,7 +128,7 @@ export function useFileBlob(file: ConversationFile, limit: number, load = true) 
   const base = resolveFileDevice(file, false).base;
   const { threadId, eventId, path, subpath, src } = file;
   const requestKey = JSON.stringify([base, threadId, eventId ?? "", path, subpath ?? "", src ?? "", limit]);
-  const [result, setResult] = useState<{ key: string; blob?: Blob; url?: string; error?: string }>({ key: requestKey });
+  const [result, setResult] = useState<{ key: string; blob?: Blob; url?: string; error?: string; percent?: number }>({ key: requestKey });
   useEffect(() => {
     if (!load) {
       setResult({ key: requestKey });
@@ -133,7 +137,9 @@ export function useFileBlob(file: ConversationFile, limit: number, load = true) 
     const request = new AbortController();
     let url = "";
     setResult({ key: requestKey });
-    readFile({ threadId, eventId, path, subpath, src }, base || undefined, request.signal, limit).then(blob => {
+    readFile({ threadId, eventId, path, subpath, src }, base || undefined, request.signal, limit, percent => {
+      if (!request.signal.aborted) setResult({ key: requestKey, percent });
+    }).then(blob => {
       if (request.signal.aborted) return;
       url = URL.createObjectURL(blob);
       setResult({ key: requestKey, blob, url });
@@ -143,7 +149,7 @@ export function useFileBlob(file: ConversationFile, limit: number, load = true) 
     return () => { request.abort(); if (url) URL.revokeObjectURL(url); };
   }, [requestKey, base, threadId, eventId, path, subpath, src, limit, load]);
   if (!load || result.key !== requestKey) return {};
-  return { blob: result.blob, url: result.url, error: result.error };
+  return { blob: result.blob, url: result.url, error: result.error, percent: result.percent };
 }
 
 function ImageTile({ file, group }: { file: ConversationFile; group: ConversationFile[] }) {

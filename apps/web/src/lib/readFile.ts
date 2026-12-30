@@ -44,13 +44,14 @@ export async function inspectEntry(
   return (await response.json()) as ThreadEntryResponse;
 }
 
-export async function readFile(file: ConversationFile, base = entry(), signal?: AbortSignal, limit = Infinity) {
+export async function readFile(file: ConversationFile, base = entry(), signal?: AbortSignal, limit = Infinity,
+  onProgress?: (percent: number) => void) {
   if (!file.src && base === "offline://device") throw new Error("執行裝置離線，無法讀取此檔案");
   const route = file.eventId ? "messages/" + encodeURIComponent(file.eventId) + "/file" : "file/raw";
   const subpathQuery = file.subpath ? "&subpath=" + encodeURIComponent(file.subpath) : "";
   const url = file.src || base + "/api/threads/" + encodeURIComponent(file.threadId) + "/" + route +
     "?path=" + encodeURIComponent(file.path) + subpathQuery;
-  return fetchFile(url, file.src ? undefined : authFor(base), limit, signal);
+  return fetchFile(url, file.src ? undefined : authFor(base), limit, signal, onProgress);
 }
 
 export function readMedia(path: string, base = entry(), signal?: AbortSignal) {
@@ -58,12 +59,13 @@ export function readMedia(path: string, base = entry(), signal?: AbortSignal) {
   return fetchFile(base + "/api/media?path=" + encodeURIComponent(path), authFor(base), 64 * 1024 * 1024, signal);
 }
 
-async function fetchFile(url: string, token: string | undefined, limit: number, signal?: AbortSignal) {
+async function fetchFile(url: string, token: string | undefined, limit: number, signal?: AbortSignal,
+  onProgress?: (percent: number) => void) {
   const response = await fetch(url, {
     headers: token ? { Authorization: "Bearer " + token } : {}, redirect: "error", signal,
   });
   if (!response.ok) {
     throw new Error(await readErrorMessage(response, "檔案讀取失敗"));
   }
-  return responseBlob(response, limit);
+  return responseBlob(response, limit, onProgress);
 }

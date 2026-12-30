@@ -1014,7 +1014,12 @@ pub(crate) fn render_quick_look_in_drawer(
                 .flex_1()
                 .p(px(14.0))
                 .text_color(t.text_muted)
-                .child("讀取中…")
+                .child(match app.preview_progress {
+                    Some((id, percent)) if id == ql.request_id && percent < 100 => {
+                        SharedString::from(format!("讀取中… {percent}%"))
+                    }
+                    _ => "讀取中…".into(),
+                })
                 .into_any_element(),
             QuickLookBody::Error(err) => div()
                 .flex_1()

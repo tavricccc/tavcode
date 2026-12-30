@@ -4768,7 +4768,7 @@ impl TavcodeApp {
         let p = path.to_string();
         self.rt.spawn(async move {
             match api
-                .get_file_bytes(&tid, eid.as_deref(), &p, None, base.as_deref())
+                .get_file_bytes(&tid, eid.as_deref(), &p, None, base.as_deref(), |_| {})
                 .await
             {
                 Ok((bytes, mime)) => {

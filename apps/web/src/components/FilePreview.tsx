@@ -245,7 +245,7 @@ export function FilePreview({
     [activeFile, entry],
   );
   const shouldLoadBlob = Boolean(file.src || (!inspectLoading && entry?.kind === "file"));
-  const { url, blob, error: blobError } = useFileBlob(resolvedFile, 64 * 1024 * 1024, shouldLoadBlob);
+  const { url, blob, error: blobError, percent } = useFileBlob(resolvedFile, 64 * 1024 * 1024, shouldLoadBlob);
 
   const dev = resolveFileDevice(resolvedFile, isDirectory);
   const unsupportedHint = unsupportedPreviewHint(dev.caps);
@@ -472,7 +472,7 @@ export function FilePreview({
         ) : isDirectory && entry ? (
           <FolderView entry={entry} onNavigate={setActiveSubpath} />
         ) : (
-          (url && body) || "讀取中…"
+          (url && body) || (percent && percent < 100 ? `讀取中… ${percent}%` : "讀取中…")
         )}
       </article>
     </div>

@@ -676,6 +676,7 @@ impl ApiClient {
         file_path: &str,
         subpath: Option<&str>,
         base: Option<&str>,
+        on_progress: impl Fn(u8) + Send,
     ) -> Result<(Vec<u8>, String)> {
         let mut endpoint = if let Some(eid) = event_id {
             format!(
@@ -722,8 +723,7 @@ impl ApiClient {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("application/octet-stream")
             .to_string();
-        let bytes = resp.bytes().await?.to_vec();
-        Ok((bytes, content_type))
+        Ok((read_in_steps(resp, on_progress).await?, content_type))
     }
 
     // --- Providers, Runtimes, Tools, Usage, Processes, Settings ---
@@ -952,6 +952,21 @@ pub fn build_ws_url(base_url: &str, auth_token: Option<&str>) -> Result<String> 
 /// A large file over a slow connection takes far longer than any other request.
 const FILE_TIMEOUT: Duration = Duration::from_secs(600);
 
+/// Reads an answer and tells how much of it is here, when its size is known.
+async fn read_in_steps(mut resp: reqwest::Response, on_progress: impl Fn(u8) + Send) -> Result<Vec<u8>> {
+    let total = resp.content_length().unwrap_or(0);
+    let (mut bytes, mut told) = (Vec::new(), 0);
+    while let Some(chunk) = resp.chunk().await? {
+        bytes.extend_from_slice(&chunk);
+        let percent = (bytes.len() as u64 * 100).checked_div(total).unwrap_or(0).min(100) as u8;
+        if percent > told {
+            told = percent;
+            on_progress(percent);
+        }
+    }
+    Ok(bytes)
+}
+
 /// Hands out a file in pieces and tells how much is gone. The answer still has to arrive after the
 /// last piece, so this stops at 99.
 fn in_steps(
@@ -1023,4 +1038,37 @@ async fn an_upload_arrives_whole_and_tells_its_progress() {
     assert!(got == sent);
     let told = told.lock().unwrap();
     assert!(told.len() > 3 && told.is_sorted() && *told.last().unwrap() <= 99, "{told:?}");
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_download_tells_its_progress_and_fails_when_cut_off() {
+    use std::sync::Mutex;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const SIZE: usize = 700_000;
+    for sent in [SIZE, SIZE / 2] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = socket.read(&mut [0; 4096]).await.unwrap();
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {SIZE}\r\n\r\n");
+            socket.write_all(head.as_bytes()).await.unwrap();
+            for piece in vec![7u8; sent].chunks(50_000) {
+                socket.write_all(piece).await.unwrap();
+            }
+        });
+        let told = Mutex::new(Vec::new());
+        let got = ApiClient::new(format!("http://{address}"), None)
+            .get_file_bytes("t", None, "a.bin", None, None, |p| told.lock().unwrap().push(p))
+            .await;
+        let told = told.into_inner().unwrap();
+        assert!(told.len() > 3 && told.is_sorted(), "{told:?}");
+        if sent == SIZE {
+            assert_eq!((got.unwrap().0.len(), told.last()), (SIZE, Some(&100)));
+        } else {
+            assert!(got.is_err() && *told.last().unwrap() <= 50);
+        }
+    }
 }

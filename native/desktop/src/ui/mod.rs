@@ -39,7 +39,7 @@ use gpui::{
 };
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
@@ -181,6 +181,15 @@ pub struct ToastMessage {
     pub text: String,
     pub is_error: bool,
     pub created: Instant,
+    /// Set while it tells about something that still runs, so it does not time out.
+    pub running: Option<u64>,
+}
+
+impl ToastMessage {
+    /// Stays the same while the text of a running one changes, so it slides in only once.
+    fn key(&self) -> String {
+        self.running.map_or_else(|| self.text.clone(), |id| format!("running-{id}"))
+    }
 }
 
 pub enum UiSignal {
@@ -263,6 +272,9 @@ pub enum UiSignal {
     TokenUsageDone(Option<String>),
     PeerProcesses(String, Vec<TrackedProcess>),
     UploadProgress { target_key: String, id: u64, percent: u8 },
+    PreviewProgress { request_id: u64, percent: u8 },
+    /// A notice that stays while something runs. No text takes it away.
+    RunningNotice { id: u64, text: Option<String> },
     AttachmentUploaded {
         target_key: String,
         id: u64,
@@ -471,6 +483,8 @@ pub struct TavcodeApp {
     pub ws_state: WsConnectionState,
     pub daemon_error: Option<String>,
     pub toasts: Vec<ToastMessage>,
+    /// How much of the file being opened is here, by its request.
+    pub preview_progress: Option<(u64, u8)>,
     pub boot_started_at: Instant,
     pub t_rt_ms: f64,
     pub t_win_open_ms: f64,
@@ -899,6 +913,7 @@ impl TavcodeApp {
             ws_state: WsConnectionState::Connecting,
             daemon_error: None,
             toasts: Vec::new(),
+            preview_progress: None,
             boot_started_at,
             t_rt_ms,
             t_win_open_ms,
@@ -1455,6 +1470,7 @@ impl TavcodeApp {
             text: text.into(),
             is_error,
             created: Instant::now(),
+            running: None,
         });
         let tx = self.ui_tx.clone();
         self.rt.spawn(async move {
@@ -1549,7 +1565,7 @@ impl TavcodeApp {
                 self.toast(format!("未能停止背景服務：{e}"), true);
             }
             UiSignal::Tick => {
-                self.toasts.retain(|t| t.created.elapsed() < TOAST_LIFETIME);
+                self.toasts.retain(|t| t.running.is_some() || t.created.elapsed() < TOAST_LIFETIME);
                 // The event log is enough to rebuild inactive timelines on demand.
                 self.blocks_cache.retain(|id, _| {
                     self.layout.panes.iter().flatten().any(|pane| pane == id)
@@ -1927,6 +1943,25 @@ impl TavcodeApp {
                 self.replace_primary_usage(u);
                 self.modal_state.usage_refreshing = false;
                 self.toast("已更新剩餘額度", false);
+            }
+            UiSignal::PreviewProgress { request_id, percent } => {
+                self.preview_progress = Some((request_id, percent));
+            }
+            UiSignal::RunningNotice { id, text } => {
+                let at = self.toasts.iter().position(|t| t.running == Some(id));
+                match (at, text) {
+                    (Some(at), Some(text)) => self.toasts[at].text = text,
+                    (Some(at), None) => {
+                        self.toasts.remove(at);
+                    }
+                    (None, Some(text)) => self.toasts.push(ToastMessage {
+                        text,
+                        is_error: false,
+                        created: Instant::now(),
+                        running: Some(id),
+                    }),
+                    (None, None) => {}
+                }
             }
             UiSignal::UploadProgress { target_key, id, percent } => {
                 if let Some(input) = self.composer_input_existing((target_key != "new").then_some(&target_key)) {
@@ -3762,6 +3797,9 @@ impl TavcodeApp {
         let base_res = self.base_url_for_env(&env_id);
 
         self.rt.spawn(async move {
+            let on_progress = |percent| {
+                let _ = ui_tx.send(UiSignal::PreviewProgress { request_id, percent });
+            };
             let send_ql = |is_folder: bool,
                            parent_subpath: Option<String>,
                            resolved_path: String,
@@ -3820,7 +3858,7 @@ impl TavcodeApp {
                     // File entry
                     if entry.is_image.unwrap_or(false) {
                         match api
-                            .get_file_bytes(&thread_id, event_id.as_deref(), &anchor_path, sub_opt, base.as_deref())
+                            .get_file_bytes(&thread_id, event_id.as_deref(), &anchor_path, sub_opt, base.as_deref(), &on_progress)
                             .await
                         {
                             Ok((bytes, mime_type)) => {
@@ -3862,7 +3900,7 @@ impl TavcodeApp {
                         } else if entry.size.is_some_and(|size| size > crate::video::MAX_REMOTE_BYTES) {
                             Err("檔案超過預覽上限，請下載原檔".to_string())
                         } else {
-                            api.get_file_bytes(&thread_id, event_id.as_deref(), &anchor_path, sub_opt, base.as_deref())
+                            api.get_file_bytes(&thread_id, event_id.as_deref(), &anchor_path, sub_opt, base.as_deref(), &on_progress)
                                 .await
                                 .map(|(bytes, _)| crate::video::VideoFile::Bytes(bytes))
                                 .map_err(|e| format!("無法讀取檔案：{e}"))
@@ -3883,7 +3921,7 @@ impl TavcodeApp {
 
                     // Non-image file: read raw bytes via message-verified endpoint (supports external-to-workspace!)
                     match api
-                        .get_file_bytes(&thread_id, event_id.as_deref(), &anchor_path, sub_opt, base.as_deref())
+                        .get_file_bytes(&thread_id, event_id.as_deref(), &anchor_path, sub_opt, base.as_deref(), &on_progress)
                         .await
                     {
                         Ok((bytes, _)) if is_rich_file(&ext) => {
@@ -4085,11 +4123,20 @@ impl TavcodeApp {
     ) {
         let api = self.api.clone();
         let ui_tx = self.ui_tx.clone();
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         self.rt.spawn(async move {
-            match api
-                .get_file_bytes(&tid, eid.as_deref(), &anchor, sub.as_deref(), base.as_deref())
-                .await
-            {
+            let notice = |text| {
+                let _ = ui_tx.send(UiSignal::RunningNotice { id, text });
+            };
+            notice(Some(format!("正在下載 {name}…")));
+            let fetched = api
+                .get_file_bytes(&tid, eid.as_deref(), &anchor, sub.as_deref(), base.as_deref(), |percent| {
+                    notice(Some(format!("正在下載 {name}… {percent}%")))
+                })
+                .await;
+            notice(None);
+            match fetched {
                 Ok((bytes, _)) => match save_remote_download(&name, &bytes) {
                     Ok(Some(saved)) => {
                         let _ = ui_tx.send(UiSignal::Toast {
@@ -4901,7 +4948,7 @@ impl Render for TavcodeApp {
                         .gap(px(7.0))
                         .children(self.toasts.iter().enumerate().map(|(i, toast)| {
                             div()
-                                .id(SharedString::from(format!("toast-{i}-{}", toast.text)))
+                                .id(SharedString::from(format!("toast-{i}-{}", toast.key())))
                                 .px(px(14.0))
                                 .py(px(9.0))
                                 .rounded(px(t.radius(20.0)))
@@ -4912,7 +4959,7 @@ impl Render for TavcodeApp {
                                 .text_color(if toast.is_error { t.error } else { t.text })
                                 .child(SharedString::from(toast.text.clone()))
                                 .with_animation(
-                                    SharedString::from(format!("toast-in-{i}-{}", toast.text)),
+                                    SharedString::from(format!("toast-in-{i}-{}", toast.key())),
                                     gpui::Animation::new(Duration::from_millis(180)),
                                     |el, delta| {
                                         let p = parts::ease_out_cubic(delta);

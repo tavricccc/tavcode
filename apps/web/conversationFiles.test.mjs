@@ -19,6 +19,10 @@ test("preview limits apply to actual bytes even without a reliable length header
   assert.equal(blob.type,"image/png");
   assert.equal(await blob.text(),"abcd");
   assert.equal((await responseBlob(new Response("abcd"),Infinity)).size,4);
+  const told = [];
+  const parts = new ReadableStream({ start(c) { for (const n of [1, 1, 2]) c.enqueue(new Uint8Array(n)); c.close(); } });
+  await responseBlob(new Response(parts, { headers: { "Content-Length": "4" } }), Infinity, p => told.push(p));
+  assert.deepEqual(told, [25, 50, 100]);
 });
 
 test("composer file references round-trip punctuation and preserve source locations", () => {

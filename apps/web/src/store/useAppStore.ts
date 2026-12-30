@@ -337,6 +337,21 @@ function pushToast(message: string, tone: ToastNotice["tone"] = "info") {
   }, 3200);
 }
 
+/** A notice that stays while something runs, until it is told how that ended. */
+function runningToast(message: string) {
+  const id = `toast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  setState({ toasts: [...state.toasts.slice(-3), { id, message, tone: "info" }] });
+  return {
+    update(message: string) {
+      setState({ toasts: state.toasts.map(t => t.id === id ? { ...t, message } : t) });
+    },
+    finish(message: string, tone: ToastNotice["tone"]) {
+      setState({ toasts: state.toasts.filter(t => t.id !== id) });
+      pushToast(message, tone);
+    },
+  };
+}
+
 function upsertThread(thread: Thread) {
   const project = state.projects.find((p) => p.environmentId === thread.environmentId && p.id === thread.projectId);
   if (project?.repoKey) thread = { ...thread, projectName: project.name };
@@ -2111,6 +2126,7 @@ export const appActions = {
   },
 
   toast: pushToast,
+  runningToast,
   dismissToast(id: string) {
     setState({ toasts: state.toasts.filter((t) => t.id !== id) });
   },
