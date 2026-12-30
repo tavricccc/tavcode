@@ -342,6 +342,31 @@ pub struct UsageWindow {
     pub model: Option<String>,
 }
 
+/// Tokens one account used with one model on one local calendar day.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenUsageRow {
+    pub day: String,
+    pub driver: DriverKind,
+    /// Accounts that share a log folder share a source.
+    pub source: String,
+    pub account: String,
+    pub model: String,
+    pub input: i64,
+    pub output: i64,
+    pub cache_read: i64,
+    pub cache_write: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenUsageReport {
+    pub environment_id: String,
+    pub environment_name: String,
+    pub today: String,
+    pub rows: Vec<TokenUsageRow>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderUsageSnapshot {

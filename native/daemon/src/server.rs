@@ -23,6 +23,7 @@ use crate::protocol::{
 };
 use crate::runtimes::RuntimeManager;
 use crate::themes::ThemeManager;
+use crate::tokens::TokenUsageService;
 use crate::toolchain::{Tool, ToolManager};
 use crate::tunnel::TunnelManager;
 use crate::types::*;
@@ -112,6 +113,7 @@ pub struct AppState {
     pub tracker: Arc<ProcessTracker>,
     pub themes: Arc<ThemeManager>,
     pub usage: Arc<UsageProbeService>,
+    pub tokens: Arc<TokenUsageService>,
     pub tunnel: Arc<TunnelManager>,
     pub peers: Arc<PeerManager>,
     pub sessions: Arc<SessionManager>,
@@ -264,6 +266,7 @@ pub async fn start_daemon(options: DaemonServerOptions) -> Result<RunningDaemon,
         tracker: tracker.clone(),
         themes,
         usage: usage.clone(),
+        tokens: Arc::new(TokenUsageService::new(store.clone(), instances.clone())),
         tunnel: tunnel.clone(),
         peers: peers.clone(),
         sessions: sessions.clone(),
@@ -472,6 +475,17 @@ fn spawn_background_timers(state: Arc<AppState>) {
         }
     });
 
+    // Token statistics every 5 minutes. Agent CLIs delete old logs, so read them in time.
+    let st_tokens = state.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+        while !st_tokens.stopping.load(Ordering::Relaxed) {
+            let tokens = st_tokens.tokens.clone();
+            let _ = tokio::task::spawn_blocking(move || tokens.scan()).await;
+            tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+        }
+    });
+
     // Hourly cleanup
     let st_hr = state.clone();
     tokio::spawn(async move {
@@ -574,6 +588,8 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/voice/transcribe", post(handle_voice_transcribe))
         .route("/api/usage", get(handle_get_usage))
         .route("/api/usage/refresh", post(handle_refresh_usage))
+        .route("/api/usage/tokens", get(handle_get_token_usage))
+        .route("/api/usage/tokens/refresh", post(handle_refresh_token_usage))
         .route("/api/processes", get(handle_list_processes))
         .route("/api/processes/kill-orphans", post(handle_kill_orphans))
         .route("/api/processes/{id}/kill", post(handle_kill_process))
@@ -1683,6 +1699,33 @@ async fn handle_get_usage(State(state): State<Arc<AppState>>) -> Response {
 
 async fn handle_refresh_usage(State(state): State<Arc<AppState>>) -> Response {
     Json(state.usage.refresh_all().await).into_response()
+}
+
+#[derive(Deserialize)]
+struct TokenUsageQuery {
+    days: Option<u32>,
+}
+
+async fn handle_get_token_usage(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<TokenUsageQuery>,
+) -> Response {
+    Json(state.tokens.report(query.days.unwrap_or(30))).into_response()
+}
+
+async fn handle_refresh_token_usage(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<TokenUsageQuery>,
+) -> Response {
+    let tokens = state.tokens.clone();
+    let report = tokio::task::spawn_blocking(move || {
+        tokens.scan();
+        tokens.report(query.days.unwrap_or(30))
+    });
+    match report.await {
+        Ok(report) => Json(report).into_response(),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
 }
 
 async fn handle_list_processes(State(state): State<Arc<AppState>>) -> Response {

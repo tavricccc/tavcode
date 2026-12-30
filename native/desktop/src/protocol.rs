@@ -348,6 +348,30 @@ pub struct ProviderUsageSnapshot {
     pub checked_at: String,
 }
 
+/// What one model used from one conversation folder on one day.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenUsageRow {
+    pub day: String,
+    pub driver: DriverKind,
+    pub source: String,
+    pub account: String,
+    pub model: String,
+    pub input: i64,
+    pub output: i64,
+    pub cache_read: i64,
+    pub cache_write: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenUsageReport {
+    pub environment_id: String,
+    pub environment_name: String,
+    pub today: String,
+    pub rows: Vec<TokenUsageRow>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackedProcess {

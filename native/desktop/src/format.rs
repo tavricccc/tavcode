@@ -98,6 +98,24 @@ pub fn remaining_percent(used_percent: f64) -> f64 {
     (100.0 - used_percent).clamp(0.0, 100.0)
 }
 
+/// Large counts in 萬 and 億, with about three digits.
+pub fn format_tokens(n: i64) -> String {
+    let (value, unit) = match n {
+        ..10_000 => return n.to_string(),
+        // From here 萬 would round up to 10000.
+        ..99_995_000 => (n as f64 / 1e4, "萬"),
+        _ => (n as f64 / 1e8, "億"),
+    };
+    let digits = if value < 9.995 { 2 } else if value < 99.95 { 1 } else { 0 };
+    format!("{value:.digits$} {unit}")
+}
+
+#[test]
+fn token_counts_change_unit_without_rounding_past_it() {
+    let shown = [9_999, 12_345, 123_456, 99_994_999, 99_995_000, 2_091_808_432].map(format_tokens);
+    assert_eq!(shown, ["9999", "1.23 萬", "12.3 萬", "9999 萬", "1.00 億", "20.9 億"]);
+}
+
 pub fn format_compact_count(n: i64) -> String {
     let short = |v: f64, unit: &str| {
         let text = if v.abs() >= 10.0 {

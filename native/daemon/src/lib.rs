@@ -18,6 +18,7 @@ pub mod scheduler;
 pub mod server;
 pub mod shared;
 pub mod themes;
+pub mod tokens;
 pub mod toolchain;
 pub mod tunnel;
 pub mod types;

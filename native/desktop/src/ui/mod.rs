@@ -10,6 +10,7 @@ pub mod panes;
 pub mod parts;
 pub mod quick_look;
 pub mod sidebar;
+pub mod tokens;
 
 use crate::api::ApiClient;
 use crate::daemon::{DaemonConfig, ensure_daemon_started, stop_local_daemon, write_pid_file};
@@ -253,6 +254,8 @@ pub enum UiSignal {
     UsageRefreshed(Vec<ProviderUsageSnapshot>),
     UsageRefreshFailed(String),
     PeerUsage(String, Vec<ProviderUsageSnapshot>),
+    TokenUsage(TokenUsageReport),
+    TokenUsageDone(Option<String>),
     PeerProcesses(String, Vec<TrackedProcess>),
     AttachmentUploaded {
         target_key: String,
@@ -386,6 +389,9 @@ pub struct TavcodeApp {
     pub resizing_drawer: bool,
     pub usage_env_filter: String,
     pub usage_driver_filter: String,
+    pub usage_tokens_open: bool,
+    pub token_range: u32,
+    pub token_reports: HashMap<String, TokenUsageReport>,
     pub auto_start_enabled: bool,
     pub update_state: UpdateState,
 
@@ -681,7 +687,7 @@ impl TavcodeApp {
         let initial_modal = match std::env::var("TAVCODE_OPEN_MODAL").ok().as_deref() {
             Some("settings") | Some("general") => ActiveModal::Settings(SettingsSection::General),
             Some("providers") => ActiveModal::Settings(SettingsSection::Providers),
-            Some("usage") => ActiveModal::Usage,
+            Some("usage") | Some("tokens") => ActiveModal::Usage,
             Some("appearance") => ActiveModal::Settings(SettingsSection::Appearance),
             Some("voice") => ActiveModal::Settings(SettingsSection::Voice),
             Some("devices") | Some("environments") => ActiveModal::Settings(SettingsSection::Devices),
@@ -774,6 +780,9 @@ impl TavcodeApp {
             resizing_drawer: false,
             usage_env_filter: "all".to_string(),
             usage_driver_filter: "all".to_string(),
+            usage_tokens_open: std::env::var("TAVCODE_OPEN_MODAL").is_ok_and(|v| v == "tokens"),
+            token_range: tokens::TOKEN_DAYS,
+            token_reports: HashMap::new(),
             auto_start_enabled: get_auto_start(),
             update_state: UpdateState {
                 version: crate::APP_VERSION.to_string(),
@@ -1282,6 +1291,9 @@ impl TavcodeApp {
                 // `environmentId` before attaching tokens, and load remote peer threads/usage/processes.
                 self.sync_peer_connections();
                 self.fetch_custom_themes();
+                if self.usage_tokens_open {
+                    self.refresh_token_usage();
+                }
                 let tunnel_host = self.settings.tunnel_hostname.clone();
                 self.tunnel_hostname_input
                     .update(cx, |i, cx| i.set_text(tunnel_host, cx));
@@ -1553,6 +1565,18 @@ impl TavcodeApp {
                 if self.peer_ws_txs.contains_key(&id) {
                     self.usage.retain(|row| row.environment_id != id);
                     self.usage.extend(usage.into_iter().filter(|row| row.environment_id == id));
+                }
+            }
+            UiSignal::TokenUsage(report) => {
+                self.token_reports.insert(report.environment_id.clone(), report);
+            }
+            UiSignal::TokenUsageDone(error) => {
+                self.modal_state.tokens_refreshing = false;
+                match error.as_deref() {
+                    // What a device answers when its tavcode is older than this page.
+                    Some("Not found") => self.toast("有裝置的 tavcode 版本太舊，沒有算進 Token 統計", true),
+                    Some(error) => self.toast(format!("讀取 Token 用量失敗：{error}"), true),
+                    None => {}
                 }
             }
             UiSignal::UsageRefreshFailed(error) => {
@@ -3895,6 +3919,44 @@ impl TavcodeApp {
         });
         self.rt.spawn(async move {
             let _ = api.patch_settings(&patch, None).await;
+        });
+    }
+
+    /// Opens the usage dialog on the quotas.
+    pub fn open_quota(&mut self) {
+        self.usage_tokens_open = false;
+        self.active_modal = ActiveModal::Usage;
+    }
+
+    /// Shows what each device already counted, then what its newest logs add.
+    pub fn refresh_token_usage(&mut self) {
+        if self.modal_state.tokens_refreshing {
+            return;
+        }
+        self.modal_state.tokens_refreshing = true;
+        self.token_reports.retain(|id, _| {
+            self.peer_ws_txs.contains_key(id)
+                || self.primary_environment.as_ref().is_some_and(|env| env.id == *id)
+        });
+        let mut devices = vec![None];
+        devices.extend(
+            self.peer_ws_txs.keys().filter_map(|id| self.base_url_for_env(id).ok()?).map(Some),
+        );
+        let api = self.api.clone();
+        let ui_tx = self.ui_tx.clone();
+        self.rt.spawn(async move {
+            let results = futures_util::future::join_all(devices.iter().map(|base| {
+                let (api, tx, base) = (&api, &ui_tx, base.as_deref());
+                async move {
+                    let days = tokens::TOKEN_DAYS;
+                    let _ = tx.send(UiSignal::TokenUsage(api.token_usage(days, base).await?));
+                    let _ = tx.send(UiSignal::TokenUsage(api.refresh_token_usage(days, base).await?));
+                    Ok::<_, anyhow::Error>(())
+                }
+            }))
+            .await;
+            let error = results.into_iter().find_map(Result::err).map(|e| e.to_string());
+            let _ = ui_tx.send(UiSignal::TokenUsageDone(error));
         });
     }
 

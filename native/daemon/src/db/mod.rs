@@ -1,6 +1,7 @@
 pub mod compaction;
 
 use crate::protocol::{derive_badge, make_short_thread_id, normalize_instance_name};
+use crate::tokens::{TokenRecord, TokenSource};
 use crate::types::*;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -225,6 +226,12 @@ fn is_searchable_kind(kind: &str) -> bool {
         kind,
         "user_message" | "assistant_message" | "tool_call" | "error" | "system_notice"
     )
+}
+
+/// How much of a log the token statistics already cover.
+pub struct TokenFile {
+    pub stamp: String,
+    pub offset: u64,
 }
 
 pub struct DaemonStore {
@@ -2746,6 +2753,110 @@ impl DaemonStore {
         );
     }
 
+    // -------------------- Token statistics --------------------
+
+    pub fn save_token_source(&self, id: &str, driver: DriverKind, label: &str) {
+        let _ = self.writer.lock().execute(
+            "INSERT INTO token_sources (id, driver, label) VALUES (?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET label = excluded.label WHERE label <> excluded.label",
+            params![id, driver.as_str(), label],
+        );
+    }
+
+    pub fn token_files(&self, source: &str) -> HashMap<String, TokenFile> {
+        let conn = self.read_conn();
+        let Ok(mut stmt) = conn.prepare("SELECT path, stamp, offset FROM token_files WHERE source = ?1") else {
+            return HashMap::new();
+        };
+        stmt.query_map([source], |r| {
+            Ok((r.get(0)?, TokenFile { stamp: r.get(1)?, offset: r.get::<_, i64>(2)? as u64 }))
+        })
+        .map(|rows| rows.filter_map(Result::ok).collect())
+        .unwrap_or_default()
+    }
+
+    /// Saves one log's responses together with how far it was read.
+    pub fn save_token_records(&self, source: &TokenSource, path: &str, file: &TokenFile, records: &[TokenRecord]) {
+        let mut conn = self.writer.lock();
+        let mut save = || -> rusqlite::Result<()> {
+            let tx = conn.transaction()?;
+            {
+                // A response repeats while it streams, each time with fuller counts. Uncached
+                // input is the exception: a copy without cache counts reports the whole prompt.
+                let mut stmt = tx.prepare_cached(
+                    "INSERT INTO token_usage (driver, key, source, at, model, input, output, cache_read, cache_write)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                     ON CONFLICT(driver, key) DO UPDATE SET
+                        input = CASE
+                            WHEN token_usage.cache_read + token_usage.cache_write > 0
+                                AND excluded.cache_read + excluded.cache_write = 0 THEN token_usage.input
+                            WHEN token_usage.cache_read + token_usage.cache_write = 0
+                                AND excluded.cache_read + excluded.cache_write > 0 THEN excluded.input
+                            ELSE max(token_usage.input, excluded.input) END,
+                        output = max(token_usage.output, excluded.output),
+                        cache_read = max(token_usage.cache_read, excluded.cache_read),
+                        cache_write = max(token_usage.cache_write, excluded.cache_write)",
+                )?;
+                for r in records {
+                    stmt.execute(params![
+                        source.driver.as_str(), r.key, source.id, r.at, r.model,
+                        r.input, r.output, r.cache_read, r.cache_write
+                    ])?;
+                }
+            }
+            tx.execute(
+                "INSERT INTO token_files (source, path, stamp, offset) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(source, path) DO UPDATE SET stamp = excluded.stamp, offset = excluded.offset",
+                params![source.id, path, file.stamp, file.offset as i64],
+            )?;
+            tx.commit()
+        };
+        if let Err(e) = save() {
+            eprintln!("[tavcode-daemon] could not save token usage from {path}: {e}");
+        }
+    }
+
+    pub fn token_usage_report(&self, days: u32) -> TokenUsageReport {
+        let today = chrono::Local::now().date_naive();
+        let since = today - chrono::Days::new(u64::from(days.saturating_sub(1)));
+        let start = since.and_time(chrono::NaiveTime::MIN).and_local_timezone(chrono::Local).earliest();
+        let conn = self.read_conn();
+        let read = || -> rusqlite::Result<Vec<TokenUsageRow>> {
+            let mut stmt = conn.prepare(
+                "SELECT date(u.at / 1000, 'unixepoch', 'localtime') AS day, u.driver, u.source,
+                        coalesce(s.label, ''), u.model,
+                        sum(u.input), sum(u.output), sum(u.cache_read), sum(u.cache_write)
+                 FROM token_usage u LEFT JOIN token_sources s ON s.id = u.source
+                 WHERE u.at >= ?1 GROUP BY day, u.driver, u.source, u.model ORDER BY day",
+            )?;
+            let rows = stmt.query_map([start.map_or(0, |t| t.timestamp_millis())], |r| {
+                Ok(TokenUsageRow {
+                    day: r.get(0)?,
+                    driver: DriverKind::from_str_opt(&r.get::<_, String>(1)?).unwrap_or(DriverKind::Claude),
+                    source: r.get(2)?,
+                    account: r.get(3)?,
+                    model: r.get(4)?,
+                    input: r.get(5)?,
+                    output: r.get(6)?,
+                    cache_read: r.get(7)?,
+                    cache_write: r.get(8)?,
+                })
+            })?;
+            rows.collect()
+        };
+        let rows = read().unwrap_or_else(|e| {
+            eprintln!("[tavcode-daemon] could not read token usage: {e}");
+            Vec::new()
+        });
+        drop(conn);
+        TokenUsageReport {
+            environment_id: self.get_environment_id(),
+            environment_name: self.get_app_settings().environment_name,
+            today: today.to_string(),
+            rows,
+        }
+    }
+
     // -------------------- Tracked Processes --------------------
 
     pub fn list_tracked_processes(&self) -> Vec<TrackedProcess> {
@@ -3112,6 +3223,35 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             windows_json TEXT NOT NULL,
             checked_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS token_sources (
+            id TEXT PRIMARY KEY,
+            driver TEXT NOT NULL,
+            label TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS token_files (
+            source TEXT NOT NULL,
+            path TEXT NOT NULL,
+            stamp TEXT NOT NULL,
+            offset INTEGER NOT NULL,
+            PRIMARY KEY (source, path)
+        ) WITHOUT ROWID;
+
+        CREATE TABLE IF NOT EXISTS token_usage (
+            driver TEXT NOT NULL,
+            key TEXT NOT NULL,
+            source TEXT NOT NULL,
+            at INTEGER NOT NULL,
+            model TEXT NOT NULL,
+            input INTEGER NOT NULL,
+            output INTEGER NOT NULL,
+            cache_read INTEGER NOT NULL,
+            cache_write INTEGER NOT NULL,
+            PRIMARY KEY (driver, key)
+        ) WITHOUT ROWID;
+
+        CREATE INDEX IF NOT EXISTS idx_token_usage_at ON token_usage(at);
 
         CREATE TABLE IF NOT EXISTS tracked_processes (
             id TEXT PRIMARY KEY,

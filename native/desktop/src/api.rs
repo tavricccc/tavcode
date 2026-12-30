@@ -818,6 +818,25 @@ impl ApiClient {
         self.post_empty("/api/usage/refresh", base).await
     }
 
+    pub async fn token_usage(&self, days: u32, base: Option<&str>) -> Result<TokenUsageReport> {
+        self.get_json(&format!("/api/usage/tokens?days={days}"), base).await
+    }
+
+    /// Reads new conversation logs first; the very first read of a long history takes a while.
+    pub async fn refresh_token_usage(
+        &self,
+        days: u32,
+        base: Option<&str>,
+    ) -> Result<TokenUsageReport> {
+        let url = self.resolve_url(&format!("/api/usage/tokens/refresh?days={days}"), base)?;
+        let mut req = self.http.post(&url).timeout(Duration::from_secs(180));
+        if let Some(tok) = self.token_for_url(&url) {
+            req = req.bearer_auth(tok);
+        }
+        let resp = req.send().await.with_context(|| format!("POST {url}"))?;
+        self.parse_response(resp).await
+    }
+
     pub async fn kill_process(&self, id: &str, base: Option<&str>) -> Result<Value> {
         let path = format!("/api/processes/{}/kill", encode_segment(id));
         self.post_empty(&path, base).await

@@ -1668,3 +1668,40 @@ async fn test_mcp_compaction_pagination_and_utf8_sizes() {
         })
     );
 }
+
+#[tokio::test]
+async fn token_usage_reads_new_logs_and_outlives_them() {
+    let dir = TempDir::new().unwrap();
+    let logs = dir.path().join("host-home/.claude/projects/demo");
+    std::fs::create_dir_all(&logs).unwrap();
+    let line = json!({
+        "type": "assistant", "requestId": "r1", "timestamp": chrono::Utc::now().to_rfc3339(),
+        "message": { "id": "m1", "model": "claude-opus-5-6", "usage": {
+            "input_tokens": 3, "output_tokens": 5,
+            "cache_read_input_tokens": 7, "cache_creation_input_tokens": 11 } }
+    });
+    // The CLI repeats one response on several lines.
+    std::fs::write(logs.join("a.jsonl"), format!("{line}\n{line}\n")).unwrap();
+
+    let daemon = start_daemon(isolated_options(&dir)).await.unwrap();
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/usage/tokens", daemon.url);
+    let before: Value = client.get(&url).send().await.unwrap().json().await.unwrap();
+    assert_eq!(before["rows"], json!([]));
+
+    let refresh = || async {
+        let sent = client.post(format!("{url}/refresh?days=7")).send().await.unwrap();
+        sent.json::<Value>().await.unwrap()
+    };
+    let first = refresh().await;
+    let rows = first["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (&rows[0]["input"], &rows[0]["output"], &rows[0]["cacheRead"], &rows[0]["cacheWrite"]),
+        (&json!(3), &json!(5), &json!(7), &json!(11))
+    );
+    assert_eq!(rows[0]["day"], first["today"]);
+
+    std::fs::remove_file(logs.join("a.jsonl")).unwrap();
+    assert_eq!(refresh().await["rows"], first["rows"]);
+}

@@ -6,7 +6,7 @@ use crate::ui::parts::driver_mark;
 use crate::protocol::{DriverKind, ProviderUsageSnapshot, UsageWindow};
 use crate::theme::ThemeTokens;
 use crate::ui::modals::settings::{
-    SelectOption, mix_color, render_md_btn, render_md_select, with_alpha, BtnVariant,
+    SelectOption, mix_color, render_md_btn, render_md_segmented, render_md_select, with_alpha, BtnVariant,
 };
 use crate::ui::{ActiveModal, TavcodeApp};
 use chrono::{DateTime, Utc};
@@ -109,7 +109,9 @@ pub fn render_usage_dialog(
 
     let show_env_select = devices.len() > 1 || env_filter != "all";
     let show_env_name = devices.len() > 1 && env_filter == "all";
-    let refreshing = app.modal_state.usage_refreshing;
+    let tokens = app.usage_tokens_open;
+    let refreshing =
+        if tokens { app.modal_state.tokens_refreshing } else { app.modal_state.usage_refreshing };
 
     div()
         .id("usage-dialog")
@@ -150,8 +152,21 @@ pub fn render_usage_dialog(
                 .gap(px(10.0))
                 .text_size(px(14.0))
                 .font_weight(FontWeight::MEDIUM)
-                .child("剩餘額度")
-                .child(div().text_color(t.text_muted).child("/"))
+                .child(render_md_segmented(
+                    "usage-tab",
+                    &[("quota", "剩餘額度"), ("tokens", "Token")],
+                    if tokens { "tokens" } else { "quota" },
+                    Some(t.muted),
+                    t,
+                    cx,
+                    |this, tab, cx| {
+                        this.usage_tokens_open = tab == "tokens";
+                        if this.usage_tokens_open {
+                            this.refresh_token_usage();
+                        }
+                        cx.notify();
+                    },
+                ))
                 .when(show_env_select, |el| {
                     el.child(render_md_select(
                         app,
@@ -196,11 +211,12 @@ pub fn render_usage_dialog(
                         })
                         .when(refreshing, |s| s.opacity(0.55))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if this.modal_state.usage_refreshing {
-                                return;
+                            if this.usage_tokens_open {
+                                this.refresh_token_usage();
+                            } else if !this.modal_state.usage_refreshing {
+                                this.modal_state.usage_refreshing = true;
+                                this.refresh_usage_now();
                             }
-                            this.modal_state.usage_refreshing = true;
-                            this.refresh_usage_now();
                             cx.notify();
                         }))
                         .child(
@@ -245,7 +261,10 @@ pub fn render_usage_dialog(
                         .flex()
                         .flex_col()
                         .gap(px(22.0))
-                        .when(groups.is_empty(), |el| {
+                        .when(tokens, |el| {
+                            el.child(crate::ui::tokens::render_token_usage(app, dialog_w, t, cx))
+                        })
+                        .when(!tokens && groups.is_empty(), |el| {
                             el.child(
                                 div()
                                     .py(px(28.0))
@@ -281,9 +300,11 @@ pub fn render_usage_dialog(
                                     }),
                             )
                         })
-                        .children(groups.into_iter().map(|(driver, accounts)| {
-                            render_usage_group(driver, &accounts, show_env_name, now, t)
-                        })),
+                        .when(!tokens, |el| {
+                            el.children(groups.into_iter().map(|(driver, accounts)| {
+                                render_usage_group(driver, &accounts, show_env_name, now, t)
+                            }))
+                        }),
                 ),
         )
         .into_any_element()

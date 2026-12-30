@@ -10,7 +10,7 @@ use crate::ui::header::context_percent;
 use crate::ui::parts::{
     TooltipExt, alpha, chevron_icon, disclosure_reveal, driver_mark, icon, loader, quota_track,
 };
-use crate::ui::{ActiveModal, SurfaceTab, TavcodeApp};
+use crate::ui::{SurfaceTab, TavcodeApp};
 use gpui::{Context, FontWeight, MouseButton, SharedString, Window, div, prelude::*, px, rgb};
 
 pub fn render_context_card(
@@ -460,7 +460,7 @@ pub fn render_context_card(
                             this.context_limits_open = !this.context_limits_open;
                         } else {
                             this.floating_card = None;
-                            this.active_modal = ActiveModal::Usage;
+                            this.open_quota();
                         }
                         cx.notify();
                     }))
@@ -511,7 +511,7 @@ pub fn render_context_card(
                         .tip(label.clone(), &t)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.floating_card = None;
-                            this.active_modal = ActiveModal::Usage;
+                            this.open_quota();
                             cx.notify();
                         }))
                         .child(

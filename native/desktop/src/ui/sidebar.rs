@@ -437,7 +437,7 @@ fn render_footer(dark: bool, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> i
             cx.notify();
         })))
         .child(icon_button("open-usage", "chart-column", "用量", 34.0, false, t, cx.listener(|this, _, _, cx| {
-            this.active_modal = ActiveModal::Usage;
+            this.open_quota();
             cx.notify();
         })))
         .child(icon_button(

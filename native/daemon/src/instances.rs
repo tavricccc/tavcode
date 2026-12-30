@@ -153,6 +153,10 @@ impl InstanceManager {
         deleted
     }
 
+    pub fn host_home(&self) -> &Path {
+        &self.host_home
+    }
+
     fn isolated_base_dir(&self, inst: &ProviderInstance) -> PathBuf {
         custom_dir(&inst.account_dir)
             .or_else(|| custom_dir(&inst.config_dir))

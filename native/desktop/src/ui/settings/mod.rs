@@ -144,6 +144,7 @@ pub struct ModalState {
     pub open_select: Option<&'static str>,
     pub confirm: Option<PendingConfirm>,
     pub usage_refreshing: bool,
+    pub tokens_refreshing: bool,
 
     // General preferences state
     pub general_env_name_input: Entity<TextInput>,
@@ -273,6 +274,7 @@ impl ModalState {
             open_select: None,
             confirm: None,
             usage_refreshing: false,
+            tokens_refreshing: false,
             general_env_name_input,
             auto_pull: prefs["autoPull"].as_bool().unwrap_or(true),
             file_preview: prefs["filePreview"].as_bool().unwrap_or(true),
