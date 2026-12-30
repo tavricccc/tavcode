@@ -25,7 +25,7 @@ xcrun simctl bootstatus "$id" -b >/dev/null
 set_global() { xcrun simctl spawn "$id" defaults write .GlobalPreferences "$@"; }
 set_global AppleLanguages -array zh-Hant-TW en-TW
 set_global AppleLocale zh_TW
-set_global AppleKeyboards -array 'en_US@sw=QWERTY;hw=Automatic' 'zh_Hant-Zhuyin@sw=Zhuyin;hw=Automatic' 'zh_Hant-Pinyin@sw=Pinyin10-Traditional;hw=Automatic'
+set_global AppleKeyboards -array 'en_US@sw=QWERTY;hw=Automatic' 'zh_Hant-Zhuyin@sw=Zhuyin;hw=Automatic' 'zh_Hant-Pinyin@sw=Pinyin-Traditional;hw=Automatic'
 set_global AppleKeyboardsExpanded -int 1
 xcrun simctl spawn "$id" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool true
 xcrun simctl shutdown "$id"
@@ -39,7 +39,9 @@ xcrun simctl privacy "$id" grant microphone "$bundle"
 xcrun simctl launch --stdout="$shots/stdout.txt" --stderr="$shots/stderr.txt" "$id" "$bundle"
 sleep 8
 xcrun simctl io "$id" screenshot "$shots/00-launch.png"
-if ! xcrun simctl spawn "$id" launchctl list | grep -q "$bundle"; then
+# Read in full first: grep -q would close the pipe early and look like a crash.
+running="$(xcrun simctl spawn "$id" launchctl list)"
+if ! grep -q "$bundle" <<<"$running"; then
     echo "The app crashed after launch" >&2
     cat "$shots/stderr.txt" >&2
     find ~/Library/Logs/DiagnosticReports -name 'tavcode-ios*' -exec head -c 20000 {} + >&2

@@ -34,17 +34,17 @@ class InputTests: AppTestCase {
         pause(1)
     }
 
-    /// Pinyin has the Latin keys of the English keyboard and a Chinese return key.
-    private var isPinyin: Bool {
-        key("q").exists && keyboard.buttons["換行"].exists
+    private enum Layout { case english, zhuyin, pinyin }
+
+    /// Pinyin has the keys of the English keyboard and a Chinese return key.
+    private var layout: Layout {
+        if key("ㄋ").exists { return .zhuyin }
+        return keyboard.buttons["換行"].exists ? .pinyin : .english
     }
 
-    private func switchKeyboard(until label: String) {
-        for _ in 0..<4 {
-            if key(label).waitForExistence(timeout: 2) { return }
-            nextKeyboard()
-        }
-        XCTFail("no keyboard has the key \(label)")
+    private func use(_ wanted: Layout) {
+        for taps in 1...5 where layout != wanted { nextKeyboard(taps: taps) }
+        XCTAssertEqual(layout, wanted)
     }
 
     private func type(_ keys: [String]) {
@@ -66,7 +66,7 @@ class InputTests: AppTestCase {
     }
 
     func testZhuyinComposition() {
-        switchKeyboard(until: "ㄋ")
+        use(.zhuyin)
         type(["ㄋ", "ㄧ", "三聲、"])
         wait("composition") { self.flag("\(self.page).composing") }
         screenshot("\(page)-zhuyin-composing")
@@ -80,8 +80,7 @@ class InputTests: AppTestCase {
     }
 
     func testPinyinComposition() {
-        for taps in 1...4 where !isPinyin { nextKeyboard(taps: taps) }
-        XCTAssertTrue(isPinyin, "no pinyin keyboard")
+        use(.pinyin)
         print(keyboard.debugDescription)
         screenshot("\(page)-pinyin-keyboard")
         for letter in ["n", "i"] {
@@ -97,7 +96,7 @@ class InputTests: AppTestCase {
     }
 
     func testReturnInsertsNewline() {
-        switchKeyboard(until: "o")
+        use(.english)
         type(["o", "k"])
         pressReturn()
         wait("a newline") { self.content.hasSuffix("\n") }
@@ -106,7 +105,7 @@ class InputTests: AppTestCase {
     }
 
     func testAutocorrect() {
-        switchKeyboard(until: "t")
+        use(.english)
         let space = keyboard.keys.matching(
             NSPredicate(format: "label IN {'空格', 'space'} OR identifier == 'space'")).firstMatch
         type(["t", "e", "h"])
@@ -119,15 +118,15 @@ class InputTests: AppTestCase {
     }
 
     func testDeleteAtStart() {
-        switchKeyboard(until: "o")
-        type(["o", "k"])
-        wait("text") { self.content.lowercased() == "ok" }
+        use(.english)
+        type(["h", "i"])
+        wait("text") { self.content.lowercased() == "hi" }
         point("start").tap()
         wait("the caret at the start") { self.numbers("\(self.page).selection") == [0, 0] }
         let edits = number("gpui.edits")
         pressDelete()
         pause(1)
-        XCTAssertEqual(content.lowercased(), "ok")
+        XCTAssertEqual(content.lowercased(), "hi")
         checkDeleteAtStart(editsBefore: edits)
     }
 
@@ -136,9 +135,9 @@ class InputTests: AppTestCase {
     }
 
     func testSelection() {
-        switchKeyboard(until: "o")
-        type(["o", "k"])
-        wait("text") { self.content.lowercased() == "ok" }
+        use(.english)
+        type(["h", "i"])
+        wait("text") { self.content.lowercased() == "hi" }
         let word = point("input", x: 0, y: 0).withOffset(CGVector(dx: 26, dy: 28))
         word.doubleTap()
         wait("a selection") { self.numbers("\(self.page).selection") == [0, 2] }
