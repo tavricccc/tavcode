@@ -101,7 +101,7 @@ npm test
 npm run package:win
 ```
 
-安裝檔會輸出在 `release/tavcode Setup <version>.exe`。打包不會自動發布。發布新版時，請提高桌面版版本號，並將同一次建置的安裝檔、`.blockmap` 與 `latest.yml` 一起放到 GitHub 的正式 Release。
+安裝檔會輸出在 `release/tavcode Setup <version>.exe`。打包不會自動發布。Electron 版已暫停開發，不再發布。發布新版時，請提高版本號，並將 `release/native/` 裡同一次建置的原生版安裝檔和 `latest.yml` 放到 GitHub 的正式 Release。Electron 版會讀取 `latest.yml`，更新成原生版。
 
 Electron 版可在「設定 → 一般」檢查更新。自動更新預設開啟，啟動後和每六小時檢查並下載新版，完整結束程式與背景服務時安裝。也可以選「重新啟動並安裝」。仍有對話執行或等待核准時會延後安裝。
 
