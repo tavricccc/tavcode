@@ -399,6 +399,72 @@ impl ApiClient {
         self.parse_response(resp).await
     }
 
+    /// Streams an attachment directly from disk in 64 KiB chunks without loading the whole file
+    /// into RAM (critical for mobile devices uploading photos or videos).
+    pub async fn upload_temp_file_from_path(
+        &self,
+        file_path: &std::path::Path,
+        name: &str,
+        mime_type: &str,
+        base: Option<&str>,
+        on_progress: impl Fn(u8) + Send + 'static,
+    ) -> Result<UploadTempResponse> {
+        use tokio::io::AsyncReadExt;
+
+        let meta = tokio::fs::metadata(file_path)
+            .await
+            .with_context(|| format!("無法讀取檔案資訊：{}", file_path.display()))?;
+        let total_len = meta.len();
+        let file = tokio::fs::File::open(file_path)
+            .await
+            .with_context(|| format!("無法開啟檔案：{}", file_path.display()))?;
+
+        let path = format!(
+            "/api/uploads/temp?name={}&mimeType={}",
+            encode_query(name),
+            encode_query(mime_type)
+        );
+        let url = self.resolve_url(&path, base)?;
+        on_progress(0);
+        let stream = futures_util::stream::unfold(
+            (file, 0u64, 0u8, on_progress),
+            move |(mut f, mut sent, mut last_pct, cb)| async move {
+                let mut buf = vec![0u8; 64 * 1024];
+                match f.read(&mut buf).await {
+                    Ok(0) => None,
+                    Ok(n) => {
+                        buf.truncate(n);
+                        sent += n as u64;
+                        let pct = if total_len == 0 {
+                            100
+                        } else {
+                            ((sent.saturating_mul(100)) / total_len).min(100) as u8
+                        };
+                        if pct != last_pct {
+                            last_pct = pct;
+                            cb(pct);
+                        }
+                        Some((Ok::<Vec<u8>, std::io::Error>(buf), (f, sent, last_pct, cb)))
+                    }
+                    Err(e) => Some((Err(e), (f, sent, last_pct, cb))),
+                }
+            },
+        );
+        let mut req = self
+            .http
+            .post(&url)
+            .timeout(FILE_TIMEOUT)
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/octet-stream")
+            .header("Content-Length", total_len)
+            .body(reqwest::Body::wrap_stream(stream));
+        if let Some(tok) = self.token_for_url(&url) {
+            req = req.bearer_auth(tok);
+        }
+        let resp = req.send().await.with_context(|| format!("POST {url}"))?;
+        self.parse_response(resp).await
+    }
+
     pub async fn create_instance(
         &self,
         input: &CreateInstanceInput,
@@ -409,6 +475,45 @@ impl ApiClient {
 
     pub async fn generate_pair_code(&self) -> Result<PairingBundle> {
         self.post_empty("/api/peers/pair-code", None).await
+    }
+
+    /// Redeems a pairing code against a daemon host (`POST /api/peers/redeem`).
+    pub async fn redeem_pair_code(
+        &self,
+        pairing_code: &str,
+        base: Option<&str>,
+    ) -> Result<RedeemedPairing> {
+        self.post_json(
+            "/api/peers/redeem",
+            &json!({ "pairingCode": pairing_code.trim() }),
+            base,
+        )
+        .await
+    }
+
+    /// Verifies that the stored origin token for `base_url` is accepted by the host.
+    /// Returns `Ok(true)` on 2xx, `Ok(false)` on 401/403, and `Err` on transport/5xx failure.
+    pub async fn verify_host_auth(&self, base_url: &str) -> Result<bool> {
+        let url = self.resolve_url("/api/peers", Some(base_url))?;
+        let mut req = self
+            .http
+            .get(&url)
+            .header("Accept", "application/json")
+            .timeout(Duration::from_secs(6));
+        if let Some(tok) = self.token_for_url(&url) {
+            req = req.bearer_auth(tok);
+        }
+        let resp = req.send().await.with_context(|| format!("GET {url}"))?;
+        let status = resp.status();
+        if status.is_success() {
+            Ok(true)
+        } else if status == reqwest::StatusCode::UNAUTHORIZED
+            || status == reqwest::StatusCode::FORBIDDEN
+        {
+            Ok(false)
+        } else {
+            Err(anyhow!("主機驗證回應 {status}"))
+        }
     }
 
     pub async fn get_peer_connections(&self) -> Result<Vec<PeerConnectionGrant>> {

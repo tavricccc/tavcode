@@ -9,6 +9,8 @@ pub mod format;
 pub mod markdown;
 pub mod media;
 pub mod notice;
+pub mod offline_cache;
+pub mod pairing;
 #[path = "../../project_paths.rs"]
 pub mod project_paths;
 pub mod protocol;

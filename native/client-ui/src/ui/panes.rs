@@ -140,14 +140,18 @@ impl Render for ThreadDrag {
 
 impl TavcodeApp {
     pub fn workspace_width(&self, window: &Window) -> f32 {
-        let mut width = f32::from(window.viewport_size().width);
-        if self.sidebar_open {
+        let spec = self.responsive_spec(window);
+        let mut width = crate::ui::responsive::effective_viewport_width(
+            f32::from(window.viewport_size().width),
+            self.dev_viewport,
+        );
+        if self.sidebar_open && !spec.sidebar_overlay {
             width -= self.sidebar_width_in(window);
         }
-        if self.drawer_open {
+        if self.drawer_open && !spec.drawer_overlay {
             width -= self.drawer_width_in(window);
         }
-        width
+        width.max(320.0)
     }
 
     pub fn open_beside(&mut self, id: PaneId, window: &Window, cx: &mut Context<Self>) {
@@ -156,7 +160,8 @@ impl TavcodeApp {
     }
 
     pub fn drop_into_pane(&mut self, id: PaneId, target: PaneId, after: bool, window: &Window, cx: &mut Context<Self>) {
-        let limit = capacity(self.workspace_width(window));
+        let spec = self.responsive_spec(window);
+        let limit = capacity(self.workspace_width(window)).min(spec.max_panes);
         if self.layout.insert(&id, &target, after, limit) {
             self.focus_pane(id, cx);
         } else {
@@ -182,10 +187,11 @@ impl TavcodeApp {
 
 pub fn render_workspace(app: &mut TavcodeApp, window: &mut Window, cx: &mut Context<TavcodeApp>) -> impl IntoElement {
     let t = app.theme.clone();
+    let spec = app.responsive_spec(window);
     let width = app.workspace_width(window);
     let count = app.layout.panes.len();
     let active = app.layout.index(&app.active_thread_id).unwrap_or(0);
-    let shown = capacity(width).min(count);
+    let shown = capacity(width).min(spec.max_panes).min(count).max(1);
     app.first_pane = first_visible(active, count, shown, app.first_pane);
     let first = app.first_pane;
     let visible = app.layout.panes[first..first + shown].to_vec();
