@@ -266,17 +266,19 @@ pub fn render_composer_zone(
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> impl IntoElement {
-    let pad_x = if pane_width < 610.0 { 13.0 } else { 27.0 };
+    let snap = app.dynamic_ui.snapshot();
+    let style = snap.components.composer.get(snap.tokens.breakpoints.size_class(pane_width));
+    let pad_x = if pane_width < style.narrow_below { style.outer_padding_x_narrow } else { style.outer_padding_x };
     div()
         .flex_none()
         .w_full()
         .px(px(pad_x))
-        .pt(px(4.0))
-        .pb(px(20.0))
+        .pt(px(style.outer_padding_top))
+        .pb(px(style.outer_padding_bottom))
         .child(
             div()
                 .w_full()
-                .max_w(px(720.0))
+                .max_w(px(style.max_width))
                 .mx_auto()
                 .relative()
                 .child(render_composer_box_with_pet(app, thread, pane_width, t, cx)),
@@ -317,15 +319,17 @@ pub fn render_composer_box_with_pet(
         (r.text().to_string(), r.cursor())
     };
     let ac = detect_autocomplete(app, thread, &text, cursor);
+    let snap = app.dynamic_ui.snapshot();
+    let style = snap.components.composer.get(snap.tokens.breakpoints.size_class(pane_width));
     let menu_open = ac.is_some();
     input.update(cx, |i, _| i.set_menu_open(menu_open));
 
     div()
         .w_full()
         .relative()
-        .child(render_mochi_pet(SharedString::from(format!("mochi-{key}")), is_running, app))
+        .when(style.show_pet, |el| el.child(render_mochi_pet(SharedString::from(format!("mochi-{key}")), is_running, app)))
         .child(render_auto_resume_card(app, thread, t, cx))
-        .child(render_composer_box(app, thread, &key, input, &text, is_running, t, cx))
+        .child(render_composer_box(app, thread, &key, input, &text, is_running, style, t, cx))
         .when_some(ac, |el, kind| {
             el.child(
                 deferred(render_composer_autocomplete(
@@ -496,6 +500,7 @@ fn render_composer_box(
     input: gpui::Entity<crate::text_input::TextInput>,
     text: &str,
     is_running: bool,
+    style: &tavcode_ui_bundle::ComposerStyle,
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> impl IntoElement {
@@ -569,8 +574,8 @@ fn render_composer_box(
     div()
         .id(SharedString::from(format!("composer-drop-{key}")))
         .w_full()
-        .min_h(px(117.0))
-        .rounded(px(t.radius(31.0)))
+        .min_h(px(style.min_height))
+        .rounded(px(t.radius(style.radius)))
         .bg(t.message_surface)
         .on_drop::<ExternalPaths>(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
             this.upload_local_paths_for_target(drop_target.clone(), paths.paths().to_vec(), cx);
@@ -657,23 +662,23 @@ fn render_composer_box(
         .child(
             div()
                 .w_full()
-                .px(px(16.0))
-                .pt(px(14.0))
-                .pb(px(6.0))
-                .min_h(px(58.0))
-                .text_size(px(14.0))
-                .line_height(px(21.7))
+                .px(px(style.editor_padding_x))
+                .pt(px(style.editor_padding_top))
+                .pb(px(style.editor_padding_bottom))
+                .min_h(px(style.editor_min_height))
+                .text_size(px(style.editor_font_size))
+                .line_height(px(style.editor_line_height))
                 .child(input.clone()),
         )
         // Controls bar (`.controls`)
         .child(
             div()
-                .px(px(9.0))
-                .pb(px(9.0))
+                .px(px(style.controls_padding))
+                .pb(px(style.controls_padding))
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(4.0))
+                .gap(px(style.controls_gap))
                 // Left: paperclip + steer/queue toggle while running
                 .child(
                     div()

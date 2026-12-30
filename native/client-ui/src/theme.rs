@@ -197,8 +197,67 @@ impl ThemeTokens {
         }
     }
 
+    /// Builds `ThemeTokens` from the active dynamic UI bundle's `Palette` for `(theme_id, dark)`.
+    pub fn from_bundle_palette(
+        theme_id: &str,
+        dark: bool,
+        palette: &tavcode_ui_bundle::Palette,
+        name: Option<&str>,
+    ) -> Self {
+        let c = |color: tavcode_ui_bundle::Color| -> Rgba {
+            if color.alpha() < 0.999 {
+                rgba(color.0)
+            } else {
+                rgb(color.rgb())
+            }
+        };
+        Self {
+            id: theme_id.to_string(),
+            name: name.unwrap_or("紫").to_string(),
+            dark,
+            round: 1.0,
+            canvas: c(palette.canvas),
+            chrome: c(palette.chrome),
+            toolbar: c(palette.toolbar),
+            sidebar: c(palette.sidebar),
+            sidebar_foreground: c(palette.sidebar_foreground),
+            sidebar_muted_foreground: c(palette.sidebar_muted_foreground),
+            sidebar_control_surface: c(palette.sidebar_control_surface),
+            sidebar_row_hover: c(palette.sidebar_row_hover),
+            sidebar_row_active: c(palette.sidebar_row_active),
+            sidebar_border: c(palette.sidebar_border),
+            surface: c(palette.surface),
+            surface_raised: c(palette.surface_raised),
+            surface_overlay: c(palette.surface_overlay),
+            text: c(palette.text),
+            text_muted: c(palette.text_muted),
+            placeholder: c(palette.placeholder),
+            secondary: c(palette.secondary),
+            secondary_foreground: c(palette.secondary_foreground),
+            muted: c(palette.muted),
+            border: c(palette.border),
+            input: c(palette.input),
+            focus: c(palette.focus),
+            accent: c(palette.accent),
+            accent_foreground: c(palette.accent_foreground),
+            accent_surface: c(palette.accent_surface),
+            accent_surface_foreground: c(palette.accent_surface_foreground),
+            message_surface: c(palette.message_surface),
+            message_foreground: c(palette.message_foreground),
+            code_background: c(palette.code_background),
+            code_foreground: c(palette.code_foreground),
+            error: c(palette.error),
+            warning: c(palette.warning),
+            success: c(palette.success),
+        }
+    }
+
     pub fn from_theme_json(id: &str, json: &ThemeJsonV1, dark: bool) -> Self {
-        let mut base = Self::builtin("default", dark);
+        Self::from_theme_json_with_base(id, json, Self::builtin("default", dark))
+    }
+
+    pub fn from_theme_json_with_base(id: &str, json: &ThemeJsonV1, mut base: Self) -> Self {
+        let dark = base.dark;
         base.id = id.to_string();
         base.name = json.name.clone();
         if let Some(css) = &json.css {

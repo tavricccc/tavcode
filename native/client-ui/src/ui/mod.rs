@@ -7,6 +7,7 @@ mod forms;
 mod projects;
 mod welcome;
 mod remote;
+mod ui_updates;
 pub mod header;
 pub mod loader_shapes;
 pub mod messages;
@@ -207,6 +208,7 @@ pub struct ClickedEntry {
 pub enum UiSignal {
     Tray(TrayAction),
     DynamicUiUpdated,
+    UiCheckFinished(Result<String, String>),
     DaemonStopped(Result<(), String>),
     HtmlShotLoaded {
         key: String,
@@ -544,6 +546,7 @@ pub struct TavcodeApp {
     pub offline_cache_saved_at: Option<u64>,
     pub dynamic_ui: crate::dynamic_ui::DynamicUi,
     dynamic_ui_confirmed: bool,
+    ui_check: ui_updates::UiCheck,
 }
 
 const TOAST_LIFETIME: Duration = Duration::from_secs(4);
@@ -975,6 +978,7 @@ impl TavcodeApp {
             offline_cache_saved_at: None,
             dynamic_ui,
             dynamic_ui_confirmed: false,
+            ui_check: Default::default(),
         };
 
         // This process owns one GPUI window. Suspend decorative frames while it
@@ -1086,7 +1090,7 @@ impl TavcodeApp {
         if let Some(existing) = self.composer_inputs.get(tid) {
             return existing.clone();
         }
-        let inp = cx.new(|cx| TextInput::new(cx, "輸入訊息，/ 開啟指令，@ 引用對話", true));
+        let inp = cx.new(|cx| TextInput::new(cx, self.dynamic_ui.snapshot().text.composer.placeholder.to_string(), true));
         let mut sel: gpui::Hsla = self.theme.accent.into();
         sel.a = 0.25;
         let (t, p, a) = (self.theme.text, self.theme.placeholder, self.theme.accent);
@@ -1248,13 +1252,21 @@ impl TavcodeApp {
         let t = self.theme.text;
         let p = self.theme.placeholder;
         let a = self.theme.accent;
-        self.search_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
+        let snapshot = self.dynamic_ui.snapshot();
+        self.search_input.update(cx, |inp, cx| {
+            inp.set_placeholder(snapshot.text.sidebar.search_placeholder.to_string());
+            inp.set_colors(t, p, a, sel);
+            cx.notify();
+        });
         self.find_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         self.ql_find_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         self.model_search_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
-        self.composer_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
-        for inp in self.composer_inputs.values() {
-            inp.update(cx, |i, _| i.set_colors(t, p, a, sel));
+        for inp in std::iter::once(&self.composer_input).chain(self.composer_inputs.values()) {
+            inp.update(cx, |i, cx| {
+                i.set_placeholder(snapshot.text.composer.placeholder.to_string());
+                i.set_colors(t, p, a, sel);
+                cx.notify();
+            });
         }
         for inp in self.timeline_state.forms.inputs() {
             inp.update(cx, |i, _| i.set_colors(t, p, a, sel));
@@ -1277,11 +1289,11 @@ impl TavcodeApp {
     pub fn apply_theme(&mut self, theme_id: &str, dark: bool, cx: &mut Context<Self>) {
         self.theme_id = theme_id.to_string();
         self.dark_mode = dark;
-        if let Some((_, custom)) = self.custom_themes.iter().find(|(id, _)| id == theme_id) {
-            self.theme = ThemeTokens::from_theme_json(theme_id, custom, dark);
-        } else {
-            self.theme = ThemeTokens::builtin(theme_id, dark);
-        }
+        let base = self.bundle_theme(theme_id, dark);
+        self.theme = match self.custom_themes.iter().find(|(id, _)| id == theme_id) {
+            Some((_, custom)) => ThemeTokens::from_theme_json_with_base(theme_id, custom, base),
+            None => base,
+        };
         self.sync_input_colors(cx);
         cx.notify();
     }
@@ -1600,6 +1612,11 @@ impl TavcodeApp {
             UiSignal::Tray(action) => self.handle_tray(action, cx),
             UiSignal::DynamicUiUpdated => {
                 self.dynamic_ui_confirmed = false;
+                self.apply_saved_theme(cx);
+                cx.notify();
+            }
+            UiSignal::UiCheckFinished(result) => {
+                self.ui_check.finish(result);
                 cx.notify();
             }
             UiSignal::DaemonStopped(Ok(())) => self.quit(cx),
@@ -1609,6 +1626,7 @@ impl TavcodeApp {
                 self.toast(format!("未能停止背景服務：{e}"), true);
             }
             UiSignal::Tick => {
+                self.check_ui_update(false);
                 if self.remote.retry {
                     self.resume_pairing();
                 }
@@ -1702,6 +1720,9 @@ impl TavcodeApp {
                         tray.set_daemon_online(s == WsConnectionState::Connected);
                     }
                     self.ws_state = s;
+                    if s == WsConnectionState::Connected {
+                        self.check_ui_update(false);
+                    }
                     if s == WsConnectionState::Disconnected {
                         self.primary_was_lost = true;
                     } else if s == WsConnectionState::Connected
@@ -4756,7 +4777,15 @@ fn pdf_body(bytes: Arc<Vec<u8>>, page: u32) -> QuickLookBody {
 
 impl TavcodeApp {
     pub fn responsive_spec(&self, window: &Window) -> responsive::ResponsiveSpec {
-        responsive::resolve_responsive(f32::from(window.viewport_size().width), self.dev_viewport)
+        use responsive::ViewportClass;
+        use tavcode_ui_bundle::SizeClass;
+        let width = responsive::effective_viewport_width(f32::from(window.viewport_size().width), self.dev_viewport);
+        match self.dynamic_ui.snapshot().tokens.breakpoints.size_class(width) {
+            SizeClass::Compact => ViewportClass::Compact,
+            SizeClass::Medium => ViewportClass::Medium,
+            SizeClass::Expanded => ViewportClass::Expanded,
+            SizeClass::Wide => ViewportClass::Wide,
+        }.spec()
     }
 
     fn on_cycle_viewport_preset(&mut self, _: &CycleViewportPreset, _window: &mut Window, cx: &mut Context<Self>) {
@@ -4832,8 +4861,11 @@ impl Render for TavcodeApp {
         if !self.dynamic_ui_confirmed {
             self.dynamic_ui_confirmed = true;
             let dynamic_ui = self.dynamic_ui.clone();
+            let shown = dynamic_ui.snapshot();
             window.on_next_frame(move |_window, _cx| {
-                dynamic_ui.confirm_shown();
+                if Arc::ptr_eq(&shown, &dynamic_ui.snapshot()) {
+                    dynamic_ui.confirm_shown();
+                }
             });
         }
         let insets = window.insets().effective();

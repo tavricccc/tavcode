@@ -54,9 +54,25 @@ impl DynamicUi {
         self.runtime.state().problems
     }
 
+    pub async fn update_from_host(&self, api: crate::api::ApiClient) -> Result<String, String> {
+        use tavcode_ui_bundle::UpdateCheck;
+        let host = HostFiles { api, absent: Default::default() };
+        match self.runtime.check_paired(&host).await {
+            Ok(UpdateCheck::Ready { version, revision }) => {
+                self.runtime.apply_update().map_err(|e| e.to_string())?;
+                Ok(format!("已套用 {version} · r{revision}"))
+            }
+            Ok(UpdateCheck::UpToDate) => Ok("已是最新版本".into()),
+            Err(_) if host.absent.into_inner() => Ok("電腦尚未提供介面更新".into()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
     /// Marks the currently shown installed bundle as healthy after its first frame renders.
     pub fn confirm_shown(&self) {
-        let _ = self.runtime.confirm_shown();
+        if let Err(e) = self.runtime.confirm_shown() {
+            eprintln!("無法確認介面啟動：{e}");
+        }
     }
 
     /// Resolves an asset path from the active UI bundle snapshot.
@@ -92,6 +108,25 @@ impl DynamicUi {
                 })
                 .await;
         });
+    }
+}
+
+struct HostFiles {
+    api: crate::api::ApiClient,
+    absent: std::sync::atomic::AtomicBool,
+}
+
+impl tavcode_ui_bundle::Fetcher for HostFiles {
+    async fn fetch(&self, path: &str, limit: u64) -> Result<Vec<u8>, tavcode_ui_bundle::UiError> {
+        use tavcode_ui_bundle::UiError;
+        let name = path.strip_prefix('/').ok_or_else(|| UiError::Config("介面路徑無效".into()))?;
+        match self.api.ui_file(name, limit).await.map_err(|e| UiError::Fetch(e.to_string()))? {
+            Some(bytes) => Ok(bytes),
+            None => {
+                self.absent.store(true, std::sync::atomic::Ordering::Relaxed);
+                Err(UiError::Fetch("電腦尚未提供介面更新".into()))
+            }
+        }
     }
 }
 

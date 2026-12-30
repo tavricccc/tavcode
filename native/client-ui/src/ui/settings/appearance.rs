@@ -10,6 +10,41 @@ use crate::ui::parts::icon_button;
 use crate::ui::{TavcodeApp, UiSignal};
 use gpui::{AnyElement, Context, FontWeight, Rgba, SharedString, div, prelude::*, px, rgb, svg};
 
+fn update_controls(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
+    use tavcode_ui_bundle::UiSource;
+    let state = app.dynamic_ui.state();
+    let label = match state.source {
+        UiSource::Builtin => "內建介面",
+        UiSource::Installed => "已安裝介面",
+        UiSource::Dev => "開發介面",
+    };
+    let check = &app.ui_check;
+    let mut group = div().flex().flex_col().gap(px(8.0))
+        .child(format!("{label} {} · r{}", state.snapshot.version, state.snapshot.revision));
+    if let Some(problem) = state.problems.first() {
+        group = group.child(div().text_color(t.error).child(problem.to_string()));
+    }
+    if !check.message.is_empty() {
+        group = group.child(div().text_color(t.text_muted).text_size(px(13.0)).child(check.message.clone()));
+    }
+    if state.source != UiSource::Dev {
+        group = group.child(div().flex().flex_wrap().gap(px(8.0))
+            .child(render_md_btn("ui-check", "檢查介面更新", None, BtnVariant::Tonal, false, check.busy, t,
+                cx.listener(|this, _, _, cx| {
+                    this.check_ui_update(true);
+                    cx.notify();
+                })))
+            .when(state.source == UiSource::Installed, |el| {
+                el.child(render_md_btn("ui-rollback", "退回上一版", None, BtnVariant::Secondary, false, check.busy, t,
+                    cx.listener(|this, _, _, cx| {
+                        this.rollback_ui();
+                        cx.notify();
+                    })))
+            }));
+    }
+    group.into_any_element()
+}
+
 pub fn render_appearance_section(
     app: &TavcodeApp,
     t: &ThemeTokens,
@@ -27,11 +62,11 @@ pub fn render_appearance_section(
 
     // Build theme card entries: builtin MD3 Expressive + any custom themes
     let mut cards: Vec<(String, String, Rgba, Rgba, Rgba, Rgba, bool)> = Vec::new();
-    let builtin_light = ThemeTokens::builtin(
+    let builtin_light = app.bundle_theme(
         if is_builtin_active { cur_theme_id } else { "default" },
         false,
     );
-    let builtin_dark = ThemeTokens::builtin(
+    let builtin_dark = app.bundle_theme(
         if is_builtin_active { cur_theme_id } else { "default" },
         true,
     );
@@ -127,6 +162,7 @@ pub fn render_appearance_section(
             true,
             t,
         )]))
+        .child(update_controls(app, t, cx))
         // 主題 header + grid
         .child(
             div()

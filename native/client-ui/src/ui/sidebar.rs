@@ -183,12 +183,14 @@ fn render_list(
 ) -> AnyElement {
     let frame = div().flex_1().min_h_0().w_full().relative().overflow_hidden();
     if threads.is_empty() {
+        let snapshot = app.dynamic_ui.snapshot();
+        let labels = &snapshot.text.sidebar;
         let message = if app.threads.is_empty() {
-            "尚無對話"
+            &labels.empty
         } else if app.search_loading {
-            "搜尋中…"
+            &labels.searching
         } else {
-            "找不到符合的對話"
+            &labels.no_match
         };
         return frame
             .child(
@@ -198,10 +200,10 @@ fn render_list(
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(px(snapshot.tokens.spacing.sm))
                     .text_size(px(13.0))
                     .text_color(t.text_muted)
-                    .child(message)
+                    .child(message.to_string())
                     .when(app.has_filter(), |el| {
                         el.child(
                             div()
