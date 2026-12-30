@@ -2100,6 +2100,17 @@ impl SessionManager {
         Ok(self.store.get_thread(thread_id))
     }
 
+    /// Accounts whose quota decides when a conversation goes on.
+    pub fn accounts_waited_for(&self) -> std::collections::HashSet<String> {
+        self.store
+            .list_auto_resume_threads()
+            .into_iter()
+            .filter_map(|thread| thread.auto_resume)
+            .filter(|resume| resume.reason != "manual")
+            .map(|resume| resume.provider_instance_id)
+            .collect()
+    }
+
     pub fn reconcile_auto_resumes_with_usage(self: &Arc<Self>, usage: &[ProviderUsageSnapshot]) {
         let now_ms = Utc::now().timestamp_millis();
         let global_enabled = self.store.get_app_settings().auto_resume_enabled;

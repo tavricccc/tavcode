@@ -1,21 +1,40 @@
 use crate::db::{now_iso, DaemonStore};
 use crate::instances::InstanceManager;
-use crate::types::{DriverKind, ProviderInstance, ProviderUsageSnapshot, UsageWindow};
+use crate::types::{DriverKind, ProviderInstance, ProviderUsageSnapshot, Thread, ThreadStatus, UsageWindow};
 use chrono::{DateTime, Duration, Utc};
 use futures_util::{stream, StreamExt};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
 use std::sync::Arc;
+use std::time::Instant;
 use tokio::process::Command;
 
+/// How old a reading may get while someone can see it, or a conversation waits for it.
+pub const WATCHED_AGE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+/// The shortest time between two automatic readings of one account.
+const SHORTEST_AGE: std::time::Duration = std::time::Duration::from_secs(60);
+
+#[derive(Clone, Copy)]
+struct Attempt {
+    finished: Instant,
+    failed: bool,
+}
+
+/// Reads the quota of each account when it is likely to have changed: after a conversation used
+/// it, after it was reset, and every few minutes while someone is there to see it.
 pub struct UsageProbeService {
     store: Arc<DaemonStore>,
     instances: Arc<InstanceManager>,
     on_usage_updated: Mutex<Option<Arc<dyn Fn(Vec<ProviderUsageSnapshot>) + Send + Sync>>>,
     /// Claude tokens the usage endpoint is rate limiting, and until when.
     claude_cooldowns: Mutex<HashMap<String, DateTime<Utc>>>,
+    /// The last reading of each account. Its lock is held while a reading runs.
+    attempts: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<Attempt>>>>>,
+    running_threads: Mutex<HashSet<String>>,
+    /// Accounts a conversation used since their last reading.
+    used: Mutex<HashSet<String>>,
 }
 
 impl UsageProbeService {
@@ -25,6 +44,9 @@ impl UsageProbeService {
             instances,
             on_usage_updated: Mutex::new(None),
             claude_cooldowns: Mutex::new(HashMap::new()),
+            attempts: Mutex::new(HashMap::new()),
+            running_threads: Mutex::new(HashSet::new()),
+            used: Mutex::new(HashSet::new()),
         }
     }
 
@@ -53,45 +75,100 @@ impl UsageProbeService {
             .collect()
     }
 
+    fn shown(&self) -> Vec<ProviderInstance> {
+        self.instances.list().into_iter().filter(|i| i.enabled && i.show_in_usage).collect()
+    }
+
+    /// Reads every account now.
     pub async fn refresh_all(&self) -> Vec<ProviderUsageSnapshot> {
-        let list: Vec<ProviderInstance> = self
-            .instances
-            .list()
-            .into_iter()
-            .filter(|i| i.enabled && i.show_in_usage)
-            .collect();
-        // Bound concurrent CLI/network probes while preserving account order.
-        let results = stream::iter(list)
-            .map(|inst| async move { self.probe_instance(&inst).await })
-            .buffered(4)
-            .collect::<Vec<_>>()
-            .await;
-        let results = self.save(results);
-        self.notify();
-        results
+        self.refresh_older_than(std::time::Duration::ZERO).await
+    }
+
+    /// Reads the accounts whose last reading is older than `age`, and returns all of them.
+    pub async fn refresh_older_than(&self, age: std::time::Duration) -> Vec<ProviderUsageSnapshot> {
+        self.refresh(self.shown().into_iter().map(|inst| (inst, age)).collect()).await;
+        self.list_cached()
     }
 
     pub async fn refresh_instance(&self, id: &str) -> Option<ProviderUsageSnapshot> {
         let inst = self.instances.get(id)?;
-        let snap = self.probe_instance(&inst).await;
-        let saved = self.save(vec![snap]).pop();
-        self.notify();
-        saved
+        self.refresh(vec![(inst, std::time::Duration::ZERO)]).await;
+        self.store.list_usage_snapshots().into_iter().find(|s| s.provider_instance_id == id)
     }
 
-    /// Stores probe results. A failed probe keeps the last known quota and its age.
-    fn save(&self, results: Vec<ProviderUsageSnapshot>) -> Vec<ProviderUsageSnapshot> {
-        let previous = self.store.list_usage_snapshots();
-        results
+    /// Follows a conversation. True when it just stopped using its account.
+    pub fn turn_ended(&self, thread: &Thread) -> bool {
+        let mut running = self.running_threads.lock();
+        match thread.status {
+            ThreadStatus::Running => {
+                running.insert(thread.id.clone());
+                false
+            }
+            ThreadStatus::WaitingSubagent | ThreadStatus::NeedsApproval => false,
+            _ => {
+                let ended = running.remove(&thread.id);
+                if ended {
+                    self.used.lock().insert(thread.provider_instance_id.clone());
+                }
+                ended
+            }
+        }
+    }
+
+    /// Reads the accounts that are due. `watched` tells whether an app is connected, and
+    /// `waiting` which accounts a conversation waits for.
+    pub async fn refresh_due(&self, watched: bool, waiting: &HashSet<String>) {
+        let snapshots = self.store.list_usage_snapshots();
+        let now = Utc::now();
+        let due = self
+            .shown()
             .into_iter()
-            .map(|snap| {
-                let id = &snap.provider_instance_id;
-                let last = previous.iter().find(|p| p.provider_instance_id == *id);
-                let snap = keep_last_quota(snap, last);
-                self.store.upsert_usage_snapshot(&snap);
-                snap
+            .filter_map(|inst| {
+                let used = self.used.lock().contains(&inst.id);
+                let wanted = watched || waiting.contains(&inst.id);
+                let snap = snapshots.iter().find(|s| s.provider_instance_id == inst.id);
+                let reset = snap.is_some_and(|s| was_reset(s, now));
+                Some((inst, longest_age(used, wanted, reset)?))
             })
-            .collect()
+            .collect();
+        self.refresh(due).await;
+    }
+
+    async fn refresh(&self, list: Vec<(ProviderInstance, std::time::Duration)>) {
+        // Bound concurrent CLI/network probes.
+        let read = stream::iter(list)
+            .map(|(inst, age)| async move { self.read(&inst, age).await })
+            .buffer_unordered(4)
+            .filter(|read| std::future::ready(*read))
+            .count()
+            .await;
+        if read > 0 {
+            self.notify();
+        }
+    }
+
+    /// Reads one account unless its last reading is recent enough. Requests that arrive during
+    /// a reading share it.
+    async fn read(&self, inst: &ProviderInstance, age: std::time::Duration) -> bool {
+        let asked = Instant::now();
+        let slot = self.attempts.lock().entry(inst.id.clone()).or_default().clone();
+        let mut last = slot.lock().await;
+        if last.is_some_and(|last| !may_read(last, asked, age)) {
+            return false;
+        }
+        self.used.lock().remove(&inst.id);
+        let snap = self.probe_instance(inst).await;
+        let failed = snap.reason.as_deref() == Some("probe_failed");
+        self.save(snap);
+        *last = Some(Attempt { finished: Instant::now(), failed });
+        true
+    }
+
+    /// Stores a reading. A failed one keeps the last known quota and its age.
+    fn save(&self, snap: ProviderUsageSnapshot) {
+        let previous = self.store.list_usage_snapshots();
+        let last = previous.iter().find(|p| p.provider_instance_id == snap.provider_instance_id);
+        self.store.upsert_usage_snapshot(&keep_last_quota(snap, last));
     }
 
     async fn probe_instance(&self, inst: &ProviderInstance) -> ProviderUsageSnapshot {
@@ -388,6 +465,34 @@ impl UsageProbeService {
             ),
         }
     }
+}
+
+/// How old the last reading may be before an automatic one. `None` when nobody needs it.
+fn longest_age(used: bool, wanted: bool, reset: bool) -> Option<std::time::Duration> {
+    match (used, wanted, reset) {
+        (true, ..) | (_, true, true) => Some(SHORTEST_AGE),
+        (_, true, _) => Some(WATCHED_AGE),
+        _ => None,
+    }
+}
+
+fn may_read(last: Attempt, asked: Instant, age: std::time::Duration) -> bool {
+    if last.finished >= asked {
+        return false;
+    }
+    // A failing service gets a rest, but a person asking gets a new try.
+    let age = if last.failed && !age.is_zero() { age.max(WATCHED_AGE) } else { age };
+    asked - last.finished >= age
+}
+
+/// Whether a quota was reset after it was read.
+fn was_reset(snap: &ProviderUsageSnapshot, now: DateTime<Utc>) -> bool {
+    let time = |raw: &str| DateTime::parse_from_rfc3339(raw).ok().map(|at| at.with_timezone(&Utc));
+    let Some(checked) = time(&snap.checked_at) else { return false };
+    snap.windows
+        .iter()
+        .filter_map(|w| time(w.resets_at.as_deref()?))
+        .any(|reset| reset > checked && reset <= now)
 }
 
 const CLAUDE_RATE_LIMITED: &str = "Claude 額度查詢過於頻繁（429），稍後重試";
@@ -752,4 +857,22 @@ fn unavailable_snapshot(
         windows: vec![],
         checked_at: checked_at.to_string(),
     }
+}
+
+#[test]
+fn reads_quotas_when_they_can_have_changed() {
+    assert_eq!(longest_age(false, false, true), None);
+    assert_eq!(longest_age(false, true, false), Some(WATCHED_AGE));
+    assert_eq!(longest_age(false, true, true), Some(SHORTEST_AGE));
+    assert_eq!(longest_age(true, false, false), Some(SHORTEST_AGE));
+
+    let asked = Instant::now() + WATCHED_AGE;
+    let ago = |age, failed| Attempt { finished: asked - age, failed };
+    assert!(may_read(ago(SHORTEST_AGE, false), asked, SHORTEST_AGE));
+    assert!(!may_read(ago(SHORTEST_AGE, false), asked, WATCHED_AGE));
+    assert!(!may_read(ago(SHORTEST_AGE, true), asked, SHORTEST_AGE));
+    let now = std::time::Duration::ZERO;
+    assert!(may_read(ago(SHORTEST_AGE, true), asked, now));
+    // Finished while this request waited for it.
+    assert!(!may_read(Attempt { finished: asked, failed: false }, asked, now));
 }

@@ -989,6 +989,11 @@ impl ApiClient {
         self.post_empty("/api/usage/refresh", base).await
     }
 
+    /// For a view that opened: the service only reads again what is a few minutes old.
+    pub async fn refresh_old_usage(&self, base: Option<&str>) -> Result<Vec<ProviderUsageSnapshot>> {
+        self.post_empty("/api/usage/refresh?automatic=true", base).await
+    }
+
     pub async fn token_usage(&self, days: u32, base: Option<&str>) -> Result<TokenUsageReport> {
         self.get_json(&format!("/api/usage/tokens?days={days}"), base).await
     }

@@ -315,8 +315,9 @@ export const api = {
 
   // Usage
   getUsage: (baseUrl?: string) => requestJson<ProviderUsageSnapshot[]>("/api/usage", { baseUrl }),
-  refreshUsage: (baseUrl?: string) =>
-    requestJson<ProviderUsageSnapshot[]>("/api/usage/refresh", { method: "POST", baseUrl }),
+  /** With `automatic`, only what is a few minutes old is read again. */
+  refreshUsage: (baseUrl?: string, automatic = false) =>
+    requestJson<ProviderUsageSnapshot[]>(`/api/usage/refresh${automatic ? "?automatic=true" : ""}`, { method: "POST", baseUrl }),
   tokenUsage: (days: number, baseUrl?: string) =>
     requestJson<TokenUsageReport>(`/api/usage/tokens?days=${days}`, { baseUrl }),
   /** Reads the logs again first. The first time on a device can take minutes. */

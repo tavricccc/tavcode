@@ -4368,6 +4368,21 @@ impl TavcodeApp {
     pub fn open_quota(&mut self) {
         self.usage_tokens_open = false;
         self.active_modal = ActiveModal::Usage;
+        self.refresh_old_usage();
+    }
+
+    /// Brings quotas on screen up to date without a message. New ones arrive as live updates.
+    pub fn refresh_old_usage(&self) {
+        let mut devices = vec![None];
+        devices.extend(self.peer_links.keys().filter_map(|id| self.base_url_for_env(id).ok()?).map(Some));
+        for base in devices {
+            let api = self.api.clone();
+            self.rt.spawn(async move {
+                if let Err(error) = api.refresh_old_usage(base.as_deref()).await {
+                    eprintln!("[usage] {error}");
+                }
+            });
+        }
     }
 
     /// Shows what each device already counted, then what its newest logs add.

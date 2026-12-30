@@ -173,6 +173,11 @@ impl AppState {
         }
     }
 
+    async fn refresh_due_usage(&self) {
+        let watched = !self.ws_clients.lock().is_empty();
+        self.usage.refresh_due(watched, &self.sessions.accounts_waited_for()).await;
+    }
+
     fn begin_write(&self) -> Option<PendingWrite<'_>> {
         let mut count = self.pending_writes.lock();
         if self.stopping.load(Ordering::SeqCst) {
@@ -433,6 +438,10 @@ pub async fn start_daemon(options: DaemonServerOptions) -> Result<RunningDaemon,
         let st3 = state.clone();
         sessions.set_callbacks(SessionCallbacks {
             on_thread_upsert: Arc::new(move |thread| {
+                if st1.usage.turn_ended(&thread) {
+                    let st = st1.clone();
+                    tokio::spawn(async move { st.refresh_due_usage().await });
+                }
                 let reply = st1.notifications.changed(&thread);
                 st1.broadcast(&WsServerMessage::ThreadUpsert { thread, reply });
             }),
@@ -600,17 +609,16 @@ fn spawn_background_timers(state: Arc<AppState>) {
         }
     });
 
-    // Usage refresh every 180s
-    let st_180 = state.clone();
+    let st_usage = state.clone();
     tokio::spawn(async move {
-        let mut tick = tokio::time::interval(std::time::Duration::from_secs(180));
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
         tick.tick().await;
         loop {
             tick.tick().await;
-            if st_180.stopping.load(Ordering::Relaxed) {
+            if st_usage.stopping.load(Ordering::Relaxed) {
                 break;
             }
-            let _ = st_180.usage.refresh_all().await;
+            st_usage.refresh_due_usage().await;
         }
     });
 
@@ -1853,8 +1861,23 @@ async fn handle_get_usage(State(state): State<Arc<AppState>>) -> Response {
     Json(state.usage.list_cached()).into_response()
 }
 
-async fn handle_refresh_usage(State(state): State<Arc<AppState>>) -> Response {
-    Json(state.usage.refresh_all().await).into_response()
+#[derive(Deserialize)]
+struct RefreshUsageQuery {
+    /// Set when a view opened, rather than a person asking for new numbers.
+    #[serde(default)]
+    automatic: bool,
+}
+
+async fn handle_refresh_usage(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<RefreshUsageQuery>,
+) -> Response {
+    let usage = if query.automatic {
+        state.usage.refresh_older_than(crate::usage::WATCHED_AGE).await
+    } else {
+        state.usage.refresh_all().await
+    };
+    Json(usage).into_response()
 }
 
 #[derive(Deserialize)]

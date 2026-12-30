@@ -1966,18 +1966,20 @@ export const appActions = {
 
   openUsage() {
     setState({ usageOpen: true });
+    void appActions.refreshUsage(true);
   },
   closeUsage() {
     setState({ usageOpen: false });
   },
 
-  async refreshUsage() {
+  /** `automatic` is for a view that opened: quiet, and only for old numbers. */
+  async refreshUsage(automatic = false) {
     try {
       const onlinePeers = state.peers.filter((p) => !p.isLocal && p.status === "online" && p.activeUrl);
       const [localUsage, ...peerResults] = await Promise.all([
-        api.refreshUsage(),
+        api.refreshUsage(undefined, automatic),
         ...onlinePeers.map((p) =>
-          api.refreshUsage(p.activeUrl!.replace(/\/$/, "")).catch(() => null),
+          api.refreshUsage(p.activeUrl!.replace(/\/$/, ""), automatic).catch(() => null),
         ),
       ]);
       const refreshedPeerIds = new Set<string>();
@@ -1995,7 +1997,7 @@ export const appActions = {
       );
       setState({ usage: [...localUsage, ...refreshedRemote, ...keptOther] });
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : "重新整理額度失敗", "error");
+      if (!automatic) pushToast(err instanceof Error ? err.message : "重新整理額度失敗", "error");
     }
   },
 
