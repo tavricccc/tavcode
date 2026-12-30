@@ -20,6 +20,6 @@ objc2-foundation = "0.3.2"
 objc2-photos-ui = "0.3.2"
 objc2-quartz-core = "0.3.2"
 objc2-security = "0.3.2"
-objc2-ui-kit = "0.3.2"
+objc2-ui-kit = { version = "0.3.2", features = ["objc2-uniform-type-identifiers"] }
 objc2-uniform-type-identifiers = "0.3.2"
 objc2-user-notifications = "0.3.2"

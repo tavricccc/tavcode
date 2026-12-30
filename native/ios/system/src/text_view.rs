@@ -9,7 +9,7 @@ use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
-    runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel},
+    runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject, Sel},
     sel,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
@@ -143,6 +143,7 @@ impl TextView {
         let _: () = unsafe { msg_send![&*self.input, insertText: &*NSString::from_str(text)] };
     }
 
+    #[allow(deprecated)] // `selectedRanges` requires iOS 18.
     pub fn selection(&self) -> Selection {
         let range = self.input.selectedRange();
         Selection {
@@ -151,6 +152,7 @@ impl TextView {
         }
     }
 
+    #[allow(deprecated)] // `setSelectedRanges` requires iOS 18.
     pub fn set_selection(&self, selection: Selection) {
         let length = self.input.text().length();
         let start = selection.start.min(length);
@@ -237,6 +239,7 @@ define_class!(
     impl Input {
         #[unsafe(method(deleteBackward))]
         fn delete_backward(&self) {
+            #[allow(deprecated)] // `selectedRanges` requires iOS 18.
             let at_start = self.selectedRange() == NSRange::new(0, 0);
             let _: () = unsafe { msg_send![super(self), deleteBackward] };
             if at_start {
@@ -245,9 +248,9 @@ define_class!(
         }
 
         #[unsafe(method(canPerformAction:withSender:))]
-        fn can_perform_action(&self, action: Sel, sender: Option<&AnyObject>) -> bool {
+        fn can_perform_action(&self, action: Sel, sender: Option<&AnyObject>) -> Bool {
             if action == sel!(paste:) && self.isEditable() && has_only_image() {
-                return true;
+                return Bool::YES;
             }
             unsafe { msg_send![super(self), canPerformAction: action, withSender: sender] }
         }

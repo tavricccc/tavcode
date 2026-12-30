@@ -25,6 +25,7 @@ pub async fn request(permission: Permission) -> Result<()> {
                 AVCaptureDevice::requestAccessForMediaType_completionHandler(media, &block);
             }
             // AVAudioApplication replaces this from iOS 17; the app supports 16.
+            #[allow(deprecated)]
             Permission::Microphone => {
                 AVAudioSession::sharedInstance().requestRecordPermission(&block)
             }

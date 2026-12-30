@@ -3,7 +3,7 @@
 use std::{fs, path::Path};
 
 use objc2_foundation::{NSData, NSDataReadingOptions, NSString, NSURL};
-use objc2_ui_kit::{UIImagePNGRepresentation, UIPasteboard};
+use objc2_ui_kit::{UIImage, UIPasteboard};
 use objc2_uniform_type_identifiers::{UTType, UTTypeImage};
 
 use crate::{
@@ -44,7 +44,8 @@ pub fn read_image() -> Result<Option<LocalFile>> {
     // SAFETY: the pasteboard returns an immutable image.
     let image = unsafe { pasteboard.image() };
     image
-        .and_then(|image| UIImagePNGRepresentation(&image))
+        .as_deref()
+        .and_then(UIImage::png_representation)
         .map(|data| save(&data, "png"))
         .transpose()
 }

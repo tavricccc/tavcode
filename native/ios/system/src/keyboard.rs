@@ -64,7 +64,7 @@ fn frame(notification: &NSNotification) -> Option<CGRect> {
     let value = notification
         .userInfo()?
         .objectForKey(unsafe { UIKeyboardFrameEndUserInfoKey })?;
-    Some(value.downcast_ref::<NSValue>()?.CGRectValue())
+    Some(unsafe { value.downcast_ref::<NSValue>()?.CGRectValue() })
 }
 
 fn duration(notification: &NSNotification) -> Duration {

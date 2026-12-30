@@ -10,12 +10,13 @@ use objc2::{
     runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject},
     sel,
 };
+#[allow(deprecated)] // `AVCaptureDeviceRotationCoordinator` requires iOS 17.
+use objc2_av_foundation::AVCaptureVideoOrientation;
 use objc2_av_foundation::{
     AVCaptureConnection, AVCaptureDevice, AVCaptureDeviceInput, AVCaptureMetadataOutput,
     AVCaptureMetadataOutputObjectsDelegate, AVCaptureOutput, AVCaptureSession,
-    AVCaptureVideoOrientation, AVCaptureVideoPreviewLayer, AVLayerVideoGravityResizeAspectFill,
-    AVMediaTypeVideo, AVMetadataMachineReadableCodeObject, AVMetadataObject,
-    AVMetadataObjectTypeQRCode,
+    AVCaptureVideoPreviewLayer, AVLayerVideoGravityResizeAspectFill, AVMediaTypeVideo,
+    AVMetadataMachineReadableCodeObject, AVMetadataObject, AVMetadataObjectTypeQRCode,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_image::{

@@ -17,7 +17,7 @@ use objc2_photos_ui::{
 };
 use objc2_ui_kit::{
     UIAdaptivePresentationControllerDelegate, UIDocumentPickerDelegate,
-    UIDocumentPickerViewController, UIImage, UIImageJPEGRepresentation, UIImagePickerController,
+    UIDocumentPickerViewController, UIImage, UIImagePickerController,
     UIImagePickerControllerDelegate, UIImagePickerControllerInfoKey,
     UIImagePickerControllerOriginalImage, UIImagePickerControllerSourceType,
     UINavigationControllerDelegate, UIPresentationController, UIResponder, UIViewController,
@@ -88,9 +88,10 @@ pub async fn pick_files(options: FileOptions) -> Result<Vec<LocalFile>> {
 /// Shows the save dialog. The user picks the folder; `false` when cancelled.
 pub async fn save_files(paths: &[PathBuf]) -> Result<bool> {
     let mtm = main_thread()?;
+    let urls = file_urls(paths)?;
     let picker = UIDocumentPickerViewController::initForExportingURLs_asCopy(
         UIDocumentPickerViewController::alloc(mtm),
-        &file_urls(paths)?,
+        &urls,
         true,
     );
     Ok(!present_documents(picker, mtm).await?.is_empty())
@@ -159,7 +160,8 @@ pub async fn take_photo() -> Result<Option<LocalFile>> {
     let Some(image) = taken.await.unwrap_or_default() else {
         return Ok(None);
     };
-    let data = UIImageJPEGRepresentation(&image, PHOTO_QUALITY)
+    let data = image
+        .jpeg_representation(PHOTO_QUALITY)
         .ok_or_else(|| Error::System("the photo could not be encoded".into()))?;
     let path = files::temporary_path("photo.jpg")?;
     std::fs::write(&path, data.to_vec())?;
@@ -329,6 +331,7 @@ extern_class!(
     struct PHPickerViewController;
 );
 
+#[allow(non_snake_case)]
 impl PHPickerViewController {
     extern_methods!(
         #[unsafe(method(initWithConfiguration:))]
