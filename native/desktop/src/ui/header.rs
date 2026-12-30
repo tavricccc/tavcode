@@ -117,7 +117,13 @@ pub(super) fn render_chat_header(
                             cx.notify();
                         }))
                         .tip(format!("複製對話 ID · {}", thread.id), t)
-                        .child(div().min_w_0().truncate().child(thread.title.clone()))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .max_w(px(160.0))
+                                .truncate()
+                                .child(thread.title.split_whitespace().collect::<Vec<_>>().join(" ")),
+                        )
                         .when(!compact, |el| {
                             el.child(
                                 div()
