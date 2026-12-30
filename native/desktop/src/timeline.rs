@@ -1216,7 +1216,17 @@ pub fn summarize_work_group(events: &[ThreadEvent]) -> String {
 /// Port of `apps/web/src/lib/backgroundTasks.ts`.
 pub fn background_tasks(events: &[ThreadEvent]) -> Vec<BackgroundTask> {
     let mut tasks = Vec::new();
-    for ev in events {
+    // AGY can resume speaking before its command returns. Only infer live
+    // work in the latest turn, since merged updates lose their original order.
+    let mut current_turn = true;
+    let mut spoke_after = false;
+    for ev in events.iter().rev() {
+        if ev.kind == "user_message" {
+            current_turn = false;
+        }
+        if current_turn && !spoke_after && matches!(ev.kind.as_str(), "assistant_delta" | "assistant_message") {
+            spoke_after = !event_text_ref(ev).trim().is_empty();
+        }
         if ev.kind != "tool_call" && ev.kind != "tool_update" {
             continue;
         }
@@ -1231,7 +1241,11 @@ pub fn background_tasks(events: &[ThreadEvent]) -> Vec<BackgroundTask> {
                 == Some(true)
             || ev.payload.get("background").and_then(|v| v.as_bool()) == Some(true)
             || ev.payload.get("kind").and_then(|v| v.as_str()) == Some("background_task");
-        if !is_bg {
+        let live_agy = current_turn && spoke_after
+            && ev.payload.get("kind").and_then(Value::as_str) == Some("execute")
+            && input.is_some_and(|m| m.contains_key("WaitMsBeforeAsync") && m.contains_key("CommandLine"))
+            && matches!(ev.payload.get("status").and_then(Value::as_str), Some("in_progress" | "running"));
+        if !is_bg && !live_agy {
             continue;
         }
         let raw_status = ev
@@ -1279,7 +1293,6 @@ pub fn background_tasks(events: &[ThreadEvent]) -> Vec<BackgroundTask> {
             active,
         });
     }
-    tasks.reverse();
     tasks
 }
 
@@ -1768,6 +1781,19 @@ mod tests {
         assert_eq!(merged[0].payload.get("rawOutput").and_then(|v| v.as_str()), Some("TS2304"));
         assert_eq!(merged[1].payload.get("resolved").and_then(|v| v.as_bool()), Some(true));
         assert_eq!(merged[1].payload.get("decision").and_then(|v| v.as_str()), Some("approve"));
+    }
+
+    #[test]
+    fn agy_command_is_background_only_while_running_after_a_reply() {
+        let mut events = vec![ev("c", "tool_call", json!({
+            "kind": "execute", "status": "in_progress",
+            "rawInput": { "CommandLine": "test", "WaitMsBeforeAsync": 500 }
+        }))];
+        assert!(background_tasks(&events).is_empty());
+        events.push(ev("a", "assistant_message", json!({"content": "started"})));
+        assert_eq!(background_tasks(&events)[0].label, "test");
+        events[0].payload.insert("status".into(), json!("completed"));
+        assert!(background_tasks(&events).is_empty());
     }
 
     #[test]
