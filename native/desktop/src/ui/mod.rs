@@ -712,7 +712,7 @@ impl TavcodeApp {
                 if applied.is_err() {
                     break;
                 }
-                cx.background_executor().timer(Duration::from_millis(8)).await;
+                cx.background_executor().timer(Duration::from_millis(24)).await;
             }
         })
         .detach();
@@ -885,6 +885,14 @@ impl TavcodeApp {
             sidebar_scroll: UniformListScrollHandle::new(),
             ql_scroll: ScrollHandle::new(),
         };
+
+        // This process owns one GPUI window. Suspend decorative frames while it
+        // is covered or minimized, retaining the original motion preference.
+        let reduced = cx.reduce_motion();
+        cx.observe_window_visibility(window, move |_, visibility, _, cx| {
+            cx.set_reduce_motion(reduced || !visibility.is_visible());
+            cx.notify();
+        }).detach();
 
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -1370,7 +1378,16 @@ impl TavcodeApp {
                 self.show_main_window(cx);
                 self.toast(format!("未能停止背景服務：{e}"), true);
             }
-            UiSignal::Tick => self.toasts.retain(|t| t.created.elapsed() < TOAST_LIFETIME),
+            UiSignal::Tick => {
+                self.toasts.retain(|t| t.created.elapsed() < TOAST_LIFETIME);
+                // The event log is enough to rebuild inactive timelines on demand.
+                self.blocks_cache.retain(|id, _| {
+                    self.layout.panes.iter().flatten().any(|pane| pane == id)
+                        || self.drawer_state.tabs.iter().any(|tab| matches!(
+                            &tab.kind, drawer::DrawerTabKind::Subagent { thread_id } if thread_id == id
+                        ))
+                });
+            }
             UiSignal::BootstrapLoaded(snap) => {
                 if self.t_bootstrap_ms.is_none() {
                     self.t_bootstrap_ms =

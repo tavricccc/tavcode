@@ -2,7 +2,8 @@ param(
     [int]$Runs = 5,
     [string]$OutDir = "",
     [ValidateRange(0, 3600)][int]$NativeIdleSeconds = 0,
-    [string]$NativeBinary = ""
+    [string]$NativeBinary = "",
+    [switch]$WithActiveAgent
 )
 $ErrorActionPreference = "Stop"
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..\..")
@@ -47,6 +48,16 @@ function Median([double[]]$arr) {
     return [math]::Round(($s[$n/2 - 1] + $s[$n/2]) / 2.0, 2)
 }
 
+function Get-RenderSample([int]$ProcessId) {
+    $engines = @(Get-CimInstance Win32_PerfRawData_GPUPerformanceCounters_GPUEngine -Filter "Name LIKE 'pid_${ProcessId}_%engtype_3D'")
+    if (!$engines.Count) { throw "No Windows 3D GPU counter for PID $ProcessId" }
+    [PSCustomObject]@{
+        Running = ($engines | Measure-Object RunningTime -Sum).Sum
+        Time = $engines[0].Timestamp_Sys100NS
+    }
+}
+
+if ($WithActiveAgent -and !$NativeIdleSeconds) { throw 'Specify -NativeIdleSeconds to measure a running agent' }
 $daemonPort = Get-FreePort
 $daemonUrl = "http://127.0.0.1:$daemonPort"
 $daemonData = Join-Path $OutDir "daemon_data"
@@ -75,6 +86,17 @@ try {
 
     $boot = Invoke-RestMethod "$daemonUrl/api/bootstrap" -TimeoutSec 3
     $instId = if ($boot.instances -and $boot.instances.Count -gt 0) { $boot.instances[0].id } else { $null }
+    if ($WithActiveAgent) {
+        $mock = Invoke-RestMethod -Method Post "$daemonUrl/api/instances" -ContentType "application/json" -Body (@{
+            name = "bench-mock"
+            displayName = "Benchmark fixture"
+            driver = "claude"
+            configMode = "isolated"
+            command = (Get-Command node).Source
+            launchArgs = @("$RepoRoot/native/daemon/tests/fixtures/mock_acp.mjs")
+        } | ConvertTo-Json)
+        $instId = $mock.id
+    }
     if (-not $instId) {
         $created = Invoke-RestMethod -Method Post "$daemonUrl/api/instances" -ContentType "application/json" -Body (@{
             name = "bench-claude"
@@ -88,7 +110,7 @@ try {
         $instId = $created.id
     }
     for ($t = 1; $t -le 10; $t++) {
-        $null = Invoke-RestMethod -Method Post "$daemonUrl/api/threads" -ContentType "application/json" -Body (@{
+        $seed = Invoke-RestMethod -Method Post "$daemonUrl/api/threads" -ContentType "application/json" -Body (@{
             title = "Benchmark Thread #$t"
             cwd = "$RepoRoot"
             providerInstanceId = $instId
@@ -96,6 +118,11 @@ try {
         } | ConvertTo-Json)
     }
 
+    if ($WithActiveAgent) {
+        $runningUrl = "$daemonUrl/api/threads/$($seed.id)"
+        $null = Invoke-RestMethod -Method Post "$runningUrl/messages" -ContentType "application/json" -Body '{"content":"benchmark_wait"}'
+    }
+    $idleGpu = @()
     $idleCpu = @(); $idleWs = @(); $idlePrivate = @()
     $nativeWall = @(); $nativeInternal = @(); $nativeRss = @()
     $nativeRt = @(); $nativeWin = @(); $nativeBoot = @()
@@ -128,6 +155,7 @@ try {
             if ($NativeIdleSeconds) {
                 Start-Sleep -Seconds 2
                 $p.Refresh()
+                $gpuStart = Get-RenderSample $p.Id
                 $initial = $p.TotalProcessorTime
                 $timer = [Diagnostics.Stopwatch]::StartNew()
                 Start-Sleep -Seconds $NativeIdleSeconds
@@ -137,7 +165,10 @@ try {
                 $idleCpu += $cpu
                 $idleWs += [math]::Round($p.WorkingSet64 / 1MB, 2)
                 $idlePrivate += [math]::Round($p.PrivateMemorySize64 / 1MB, 2)
-                Write-Host "RUN $r idle CPU $cpu ms/s, WS $($idleWs[-1]) MiB, private $($idlePrivate[-1]) MiB"
+                $gpuEnd = Get-RenderSample $p.Id
+                $idleGpu += [math]::Round(1000 * ($gpuEnd.Running - $gpuStart.Running) / ($gpuEnd.Time - $gpuStart.Time), 3)
+                if ($WithActiveAgent -and (Invoke-RestMethod $runningUrl).status -ne 'running') { throw 'Mock agent exited' }
+                Write-Host "RUN $r GPU $($idleGpu[-1]) ms/s, CPU $cpu ms/s, WS $($idleWs[-1]) MiB, private $($idlePrivate[-1]) MiB"
                 continue
             }
             $nativeWall += [math]::Round($sw.Elapsed.TotalMilliseconds, 2)
@@ -186,6 +217,8 @@ try {
         [ordered]@{
             runs = $Runs
             seconds_per_run = $NativeIdleSeconds
+            active_mock_agent = [bool]$WithActiveAgent
+            gpu_3d_ms_per_second = Median $idleGpu
             cpu_ms_per_second = Median $idleCpu
             working_set_mib = Median $idleWs
             private_mib = Median $idlePrivate
@@ -225,6 +258,10 @@ try {
     Write-Host "Saved summary: $summaryPath"
     Get-Content $summaryPath
 } finally {
-    if (-not $daemonProc.HasExited) { $daemonProc.Kill() }
+    if (-not $daemonProc.HasExited) {
+        try {
+            if ($runningUrl) { $null = Invoke-RestMethod -Method Post "$runningUrl/stop" -TimeoutSec 10 }
+        } finally { $daemonProc.Kill($true) }
+    }
     $daemonProc.WaitForExit(3000) | Out-Null
 }

@@ -294,12 +294,19 @@ impl Tone {
     }
 }
 
+/// Align decorative loops to the same 50 ms boundaries. GPUI can then paint
+/// a spinner, a waiting dot and the composer in one frame even on 144 Hz displays.
+pub(super) fn activity_animation(period: Duration) -> Animation {
+    let steps = (period.as_millis() / 50).max(1) as usize;
+    Animation::new(period).repeat_synced().with_steps(steps)
+}
+
 /// Morphing & spinning Material Design 3 Expressive loader (`md3e-loader-shape`).
 pub fn loader(id: impl Into<ElementId>, size: f32, color: impl Into<Hsla>) -> impl IntoElement {
     let color: Hsla = color.into();
     div().size(px(size)).flex_none().with_animation(
         id,
-        Animation::new(Duration::from_millis(2800)).repeat(),
+        activity_animation(Duration::from_millis(2800)),
         move |el, delta| {
             let phase = (delta * SHAPES.len() as f32) % SHAPES.len() as f32;
             let a = (phase.floor() as usize) % SHAPES.len();
@@ -386,7 +393,7 @@ pub fn reply_dot(id: impl Into<ElementId>, color: impl Into<Hsla>) -> AnyElement
         .justify_center()
         .child(div().flex_none().rounded_full().bg(color.into()).with_animation(
             id,
-            Animation::new(REPLY_DOT_PULSE).repeat(),
+            activity_animation(REPLY_DOT_PULSE),
             |el, phase| el.size(px(reply_dot_size(phase))),
         ))
         .into_any_element()

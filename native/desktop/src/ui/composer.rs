@@ -9,7 +9,7 @@ use crate::text_input::MenuKey;
 use crate::protocol::ThreadEvent;
 use serde_json::Value;
 use crate::theme::ThemeTokens;
-use crate::ui::parts::{TooltipExt, alpha, icon, icon_button, loader, mix, popup, popup_row};
+use crate::ui::parts::{TooltipExt, activity_animation, alpha, icon, icon_button, loader, mix, popup, popup_row};
 use crate::ui::{ActiveModal, SettingsSection, SurfaceTab, TavcodeApp, composer_key};
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, ExternalPaths, Focusable, FontWeight, PathBuilder, Rgba,
@@ -363,9 +363,9 @@ fn render_mochi_pet(id: SharedString, running: bool, app: &TavcodeApp) -> impl I
     let shadow_color = alpha(rgb(0x432064), 0.12);
     // A single idle greeting avoids redrawing the whole workspace at display refresh rate.
     let motion = if running {
-        Animation::new(Duration::from_millis(1600)).repeat()
+        activity_animation(Duration::from_millis(1600))
     } else {
-        Animation::new(Duration::from_millis(1100))
+        Animation::new(Duration::from_millis(1100)).with_max_fps(24.0)
     };
 
     div()
@@ -887,7 +887,7 @@ fn render_composer_box(
                                         icon("send-scallop", 39.0, bg)
                                             .with_animation(
                                                 SharedString::from(format!("stop-spin-{key}")),
-                                                Animation::new(Duration::from_millis(5500)).repeat(),
+                                                activity_animation(Duration::from_millis(5500)),
                                                 |el, delta| {
                                                     el.with_transformation(Transformation::rotate(
                                                         percentage(delta),

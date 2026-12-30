@@ -3,7 +3,7 @@
 //! turn image galleries, jump-to-latest button, and turns scrubber.
 
 use crate::file_ref::ParsedFileRef;
-use crate::ui::parts::{chevron_icon, disclosure_reveal, driver_mark, ease_out_cubic, icon, loader, reply_dot, reply_dot_size, REPLY_DOT, REPLY_DOT_PULSE};
+use crate::ui::parts::{activity_animation, chevron_icon, disclosure_reveal, driver_mark, ease_out_cubic, icon, loader, reply_dot, reply_dot_size, REPLY_DOT, REPLY_DOT_PULSE};
 use crate::markdown::{Block, Span, SpanKind, parse_markdown, parse_user_text, stabilize_markdown};
 use crate::protocol::{
     ApprovalDecisionInput, DriverKind, FormReply, SecretSubmissionInput, Thread, ThreadEvent,
@@ -415,7 +415,6 @@ impl TypingDot {
             fill(Bounds::new(origin, gpui::size(size, size)), self.color.opacity(opacity))
                 .corner_radii(size * 0.5),
         );
-        window.request_animation_frame();
     }
 }
 
@@ -433,6 +432,7 @@ fn ends_in_text(block: &Block) -> bool {
 
 #[derive(Default)]
 struct ReplyCache {
+    reduce_motion: bool,
     entries: HashMap<String, Rc<ParsedReply>>,
     source_bytes: usize,
 }
@@ -441,7 +441,9 @@ impl ReplyCache {
     /// `fresh` types a reply out that was not seen before, instead of showing it at once.
     fn get(&mut self, id: &str, text: &str, streaming: bool, fresh: bool, now: Instant) -> Rc<ParsedReply> {
         let all = Reveal { shown: text.len(), owed: 0.0, at: now };
+        let can_cache = self.entries.len() < 256 && self.source_bytes + text.len() <= 2 * 1024 * 1024;
         let reveal = match self.entries.get(id) {
+            _ if self.reduce_motion || (!can_cache && !self.entries.contains_key(id)) => all,
             Some(entry) if entry.text == text => {
                 if entry.streaming == streaming && !entry.is_typing() {
                     return entry.clone();
@@ -3450,15 +3452,18 @@ fn render_assistant_message(
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> AnyElement {
-    let reply = app.timeline_state.replies.borrow_mut().get(
+    let mut replies = app.timeline_state.replies.borrow_mut();
+    replies.reduce_motion = cx.reduce_motion();
+    let reply = replies.get(
         &event.id,
         event_text_ref(event),
         streaming,
         is_fresh(&event.created_at),
         Instant::now(),
     );
+    drop(replies);
     let blocks = &reply.blocks;
-    let dot = (typing || reply.is_typing()).then(|| TypingDot { changed_at: reply.changed_at, color: t.accent.into() });
+    let dot = (!cx.reduce_motion() && (typing || reply.is_typing())).then(|| TypingDot { changed_at: reply.changed_at, color: t.accent.into() });
     let copy_key = format!("copy-msg-{}", event.id);
     let copied = app.timeline_state.is_copied(&copy_key);
     let clock = format_clock_time(&event.created_at);
@@ -3468,9 +3473,14 @@ fn render_assistant_message(
         .my(px(6.0))
         .flex()
         .flex_col()
-        .when(reply.is_typing(), |el| {
-            let next = |_, _, window: &mut Window, _: &mut App| window.request_animation_frame();
-            el.child(canvas(|_, _, _| (), next).absolute().size_0())
+        .when(reply.is_typing() || dot.is_some_and(|d| TypingDot::opacity(d.changed_at.elapsed()) > 0.), |el| {
+            // Reveal advances by elapsed time. Reuse the status animation clock
+            // while text catches up or the final dot fades out.
+            el.child(div().absolute().size_0().with_animation(
+                SharedString::from(format!("reveal-{}", event.id)),
+                activity_animation(REPLY_DOT_PULSE),
+                |el, _| el,
+            ))
         })
         .child(
             div()
@@ -5089,6 +5099,9 @@ fn replies_type_out_evenly_and_never_split_a_character() {
     assert!(!cache.get("b", "old", true, false, start).is_typing());
     let more = cache.get("b", "old and new", true, false, at(60_000));
     assert_eq!(more.reveal.shown, 3);
+    cache.reduce_motion = true;
+    assert!(!cache.get("b", "old and new", true, true, at(60_001)).is_typing());
+    assert!(!cache.get("fresh", "incoming", true, true, start).is_typing());
 }
 
 #[test]
