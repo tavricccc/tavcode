@@ -62,10 +62,10 @@ pub struct ParsedFileRef {
 pub fn parse_file_ref(raw: &str, label: &str) -> Option<ParsedFileRef> {
     let mut value = raw.trim().replace('\\', "/");
     let mut has_file_scheme = false;
-    if value.len() >= 7 && value[..7].eq_ignore_ascii_case("file://") {
+    if value.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("file://")) {
         has_file_scheme = true;
         value = value[7..].to_string();
-        if value.len() >= 10 && value[..10].eq_ignore_ascii_case("localhost/") {
+        if value.get(..10).is_some_and(|p| p.eq_ignore_ascii_case("localhost/")) {
             value = value[9..].to_string();
         } else if !value.starts_with('/') {
             return None;
@@ -211,7 +211,7 @@ pub fn parse_codespan_file_ref(raw: &str) -> Option<ParsedFileRef> {
     if trimmed.is_empty() || trimmed.contains('\r') || trimmed.contains('\n') {
         return None;
     }
-    let is_file_uri = trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("file://");
+    let is_file_uri = trimmed.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("file://"));
     if !is_file_uri
         && (trimmed.contains("=>")
             || trimmed.contains("===")
@@ -462,4 +462,12 @@ pub fn failure_notice(schedule: Option<&ThreadAutoResume>) -> &'static str {
         }
     }
     "執行失敗"
+}
+
+#[test]
+fn chinese_file_names_are_not_cut_inside_a_character() {
+    for name in ["./文件.pdf", "文件.pdf", "file:///C:/文件.pdf", "file:///台北.png"] {
+        assert!(parse_file_ref(name, "").is_some_and(|f| f.name.contains(['件', '北'])), "{name}");
+    }
+    assert!(crate::git::normalize_local_file_path("./文件.pdf").is_none());
 }

@@ -1049,7 +1049,7 @@ pub fn normalize_local_file_path(raw: &str) -> Option<String> {
     if s.is_empty() {
         return None;
     }
-    if s.len() >= 7 && s[..7].eq_ignore_ascii_case("file://") {
+    if s.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("file://")) {
         s = s[7..].to_string();
         if s.len() >= 4
             && s.as_bytes()[0] == b'/'

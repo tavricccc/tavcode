@@ -159,5 +159,14 @@ fn reads_the_length_of_a_wav_and_seeks() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!((player.state().position - 1.0).abs() < 0.1, "{:?}", player.state());
+    // Jumping back and forth works while it plays, too.
+    player.seek(0.0);
+    player.toggle();
+    while !player.state().playing && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    player.seek(0.75);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(player.state().position > 1.4, "{:?}", player.state());
     assert_eq!(clock(75.4), "1:15");
 }

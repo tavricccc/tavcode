@@ -25,7 +25,7 @@ pub enum HtmlShot {
 }
 
 const CARD_WIDTH: u32 = 728;
-const FILE_WIDTH: u32 = 1000;
+const FILE_WIDTH: u32 = 640;
 
 pub(crate) fn file_key(request_id: u64) -> String {
     format!("file:{request_id}")
@@ -128,10 +128,12 @@ pub(super) fn picture(shot: Option<&HtmlShot>, scale: f32, t: &ThemeTokens) -> A
             .into_any_element()
     };
     match shot {
-        Some(HtmlShot::Ready { image, size: (w, h), .. }) => img(image.clone())
+        Some(HtmlShot::Ready { image, size: (w, h), .. }) => div()
+            .relative()
             .w_full()
             .max_w(px(*w as f32 / scale))
             .aspect_ratio(*w as f32 / (*h).max(1) as f32)
+            .child(img(image.clone()).absolute().inset_0().size_full())
             .into_any_element(),
         Some(HtmlShot::Failed(error)) => note(error.clone()),
         _ => note("繪製中…".into()),
