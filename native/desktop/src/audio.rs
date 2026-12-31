@@ -1,16 +1,16 @@
 //! Plays one audio file for the preview, through the decoders Windows ships.
 
 use std::{
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tavcode_client_core::media::Playback;
 use tavcode_client_ui::platform::MediaPlayer as _;
 use windows::{
-    Foundation::TimeSpan,
+    Foundation::{TimeSpan, TypedEventHandler},
     Media::{
         Core::MediaSource,
-        Playback::{MediaPlaybackState, MediaPlayer},
+        Playback::{MediaPlaybackState, MediaPlayer, MediaPlayerFailedEventArgs},
     },
     Storage::Streams::{DataWriter, InMemoryRandomAccessStream},
     core::HSTRING,
@@ -45,10 +45,19 @@ impl AudioPlayer {
         source: impl FnOnce() -> windows::core::Result<MediaSource>,
         set_up: impl FnOnce(&MediaPlayer) -> windows::core::Result<()>,
     ) -> Result<Self, String> {
+        let failure = Arc::new(Mutex::new(None));
+        let failed = failure.clone();
         let open = || -> windows::core::Result<Self> {
             let player = Self { player: MediaPlayer::new()?, touched: Mutex::new(None) };
             // Media keys belong to the user's music, not to a file preview.
             player.player.CommandManager()?.SetIsEnabled(false)?;
+            player.player.MediaFailed(&TypedEventHandler::new(
+                move |_, args: windows::core::Ref<MediaPlayerFailedEventArgs>| {
+                    let args = args.ok()?;
+                    *failed.lock().unwrap() = Some((args.Error()?, args.ExtendedErrorCode()?));
+                    Ok(())
+                },
+            ))?;
             set_up(&player.player)?;
             player.player.SetSource(&source()?)?;
             Ok(player)
@@ -57,7 +66,9 @@ impl AudioPlayer {
         // The length is known once Windows has decoded the start. Without it, it cannot play.
         let until = Instant::now() + Duration::from_secs(5);
         while player.state().duration <= 0.0 {
-            if Instant::now() > until {
+            let failure = *failure.lock().unwrap();
+            if failure.is_some() || Instant::now() > until {
+                eprintln!("Windows could not open the media: {failure:?}");
                 return Err("無法播放這種格式".into());
             }
             std::thread::sleep(Duration::from_millis(20));
