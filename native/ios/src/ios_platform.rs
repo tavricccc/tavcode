@@ -143,6 +143,10 @@ impl Platform for IosPlatform {
         tavcode_ios_system::frame_rate::boost();
     }
 
+    fn reduce_motion(&self) -> bool {
+        tavcode_ios_system::reduce_motion()
+    }
+
     fn haptic(&self, haptic: Haptic) {
         use tavcode_ios_system::haptics::{self, Haptic as Felt};
         let felt = match haptic {

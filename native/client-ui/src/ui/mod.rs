@@ -1043,11 +1043,9 @@ impl TavcodeApp {
             ui_check: Default::default(),
         };
 
-        // This process owns one GPUI window. Suspend decorative frames while it
-        // is covered or minimized, retaining the original motion preference.
-        let reduced = cx.reduce_motion();
-        cx.observe_window_activation(window, |this, window, _| {
+        cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
+                cx.set_reduce_motion(!window.visibility().is_visible() || platform().reduce_motion());
                 if this.remote.retry {
                     this.resume_pairing();
                 }
@@ -1064,8 +1062,8 @@ impl TavcodeApp {
             this.follow_system_appearance(window.appearance(), cx);
         })
         .detach();
-        cx.observe_window_visibility(window, move |_, visibility, _, cx| {
-            cx.set_reduce_motion(reduced || !visibility.is_visible());
+        cx.observe_window_visibility(window, |_, visibility, _, cx| {
+            cx.set_reduce_motion(!visibility.is_visible() || platform().reduce_motion());
             cx.notify();
         }).detach();
 
@@ -5051,7 +5049,9 @@ impl TavcodeApp {
 
 impl Render for TavcodeApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::platform::platform().frame_drawn();
+        // A single window owns GPUI's motion flag. Never restore a snapshot taken while hidden.
+        cx.set_reduce_motion(!window.visibility().is_visible() || platform().reduce_motion());
+        platform().frame_drawn();
         if !self.dynamic_ui_confirmed {
             self.dynamic_ui_confirmed = true;
             let dynamic_ui = self.dynamic_ui.clone();

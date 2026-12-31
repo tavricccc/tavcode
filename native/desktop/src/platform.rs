@@ -25,6 +25,15 @@ async fn ask<T: Send + 'static>(dialog: impl FnOnce() -> T + Send + 'static) -> 
 }
 
 impl Platform for DesktopPlatform {
+    #[cfg(windows)]
+    fn reduce_motion(&self) -> bool {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
+        let mut enabled = 1i32;
+        // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL to the supplied address.
+        let ok = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut enabled).cast(), 0) };
+        ok != 0 && enabled == 0
+    }
+
     fn supports(&self, feature: Feature) -> bool {
         match feature {
             Feature::SystemViewer => false,

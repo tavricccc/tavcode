@@ -35,3 +35,8 @@ pub mod viewer;
 
 pub use error::{Error, Result};
 pub use observer::Observation;
+
+/// Read on the main thread, including after the app returns from Settings.
+pub fn reduce_motion() -> bool {
+    objc2_ui_kit::UIAccessibilityIsReduceMotionEnabled()
+}

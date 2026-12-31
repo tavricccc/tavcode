@@ -152,6 +152,9 @@ pub trait Platform: Send + Sync + 'static {
     /// go faster while something moves.
     fn frame_drawn(&self) {}
 
+    /// The current system preference. It can change while the app is in the background.
+    fn reduce_motion(&self) -> bool { false }
+
     /// Only phones can be felt.
     fn haptic(&self, _haptic: Haptic) {}
 
