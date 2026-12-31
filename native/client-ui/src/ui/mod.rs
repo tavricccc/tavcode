@@ -3,6 +3,7 @@ pub mod composer;
 pub mod context_card;
 pub mod drawer;
 mod attachments;
+mod bounce;
 mod bundle_page;
 mod forms;
 mod offline;

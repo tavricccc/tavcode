@@ -4,6 +4,7 @@ use crate::format::{format_compact_count, format_relative_time};
 use crate::icons::brand_logo_image;
 use crate::protocol::Thread;
 use crate::theme::ThemeTokens;
+use crate::ui::bounce::{Scrolled, bouncy, bouncy_area};
 use crate::ui::panes::ThreadDrag;
 use crate::ui::parts::{TooltipExt, alpha, drag_area, dropdown, fade_in, icon, icon_button, long_press_area, popup, popup_row, project_mark, title_bar};
 use crate::ui::phone::sheet::SheetHandle;
@@ -289,20 +290,20 @@ pub(super) fn render_list(
     // Matched text makes a row taller, and `uniform_list` needs equal heights.
     let snippets = has_query && threads.iter().any(|t| app.search_matches.contains_key(&t.id));
     let list = if snippets {
-        div()
+        let rows = div()
             .id("thread-results")
             .size_full()
             .overflow_y_scroll()
             .pt(px(2.0))
             .pb(end)
-            .children(threads.iter().map(|thread| render_row(app, thread, t, cx)))
-            .into_any_element()
+            .children(threads.iter().map(|thread| render_row(app, thread, t, cx)));
+        bouncy_area("thread-results-bounce", rows).into_any_element()
     } else {
         let row_height = app.dynamic_ui.snapshot().components.sidebar.get(app.size_class).row_height;
         // `uniform_list` leaves out the rows that only show in its bottom padding, which here is
         // the part behind the dock. They hang below the last row it asks for.
         let behind = (f32::from(end) / row_height).ceil() as usize;
-        uniform_list(
+        let rows = uniform_list(
             "thread-list",
             threads.len(),
             cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
@@ -326,8 +327,9 @@ pub(super) fn render_list(
         .size_full()
         .pt(px(2.0))
         .pb(end)
-        .track_scroll(&app.sidebar_scroll)
-        .into_any_element()
+        .track_scroll(&app.sidebar_scroll);
+        let handle = app.sidebar_scroll.0.borrow().base_handle.clone();
+        bouncy("thread-list-bounce", Scrolled::Area(handle), rows).into_any_element()
     };
     let snap = app.dynamic_ui.snapshot();
     let style = snap.components.sidebar.get(app.size_class);

@@ -189,7 +189,7 @@ impl TavcodeApp {
                         .child(t.ui.text.phone.settings.to_string()),
                 ),
             )
-            .child(page_body("settings-list").pt(px(4.0)).px(px(style.page_padding_x)).pb(bottom).children(groups.into_iter().map(
+            .child(crate::ui::bounce::bouncy_area("settings-list-bounce", page_body("settings-list").pt(px(4.0)).px(px(style.page_padding_x)).pb(bottom).children(groups.into_iter().map(
                 |(name, rows)| {
                     let (outer, last) = (px(t.radius(style.list_radius)), rows.len() - 1);
                     // Clipping would keep square corners, so the first and last row are rounded themselves.
@@ -204,7 +204,7 @@ impl TavcodeApp {
                         })
                         .child(div().flex().flex_col().gap(px(1.0)).children(rows))
                 },
-            )))
+            ))))
             .into_any_element()
     }
 

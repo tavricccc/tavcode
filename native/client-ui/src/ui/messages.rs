@@ -2965,13 +2965,17 @@ fn render_timeline_inner(
         .flex()
         .flex_col()
         .child(
-            list(list_state, move |ix, _window, cx| {
-                let ctx = render_ctx.clone();
-                view_entity.update(cx, |app, cx| render_virtual_row(app, &ctx, ix, cx))
-            })
-            .flex_1()
-            .min_h_0()
-            .w_full(),
+            crate::ui::bounce::bouncy(
+                SharedString::from(format!("bounce-{scope}")),
+                crate::ui::bounce::Scrolled::List(list_state.clone()),
+                list(list_state, move |ix, _window, cx| {
+                    let ctx = render_ctx.clone();
+                    view_entity.update(cx, |app, cx| render_virtual_row(app, &ctx, ix, cx))
+                })
+                .flex_1()
+                .min_h_0()
+                .w_full(),
+            ),
         )
         // Fade only the scroll edge. The last line stays above this overlay at rest.
         .child(

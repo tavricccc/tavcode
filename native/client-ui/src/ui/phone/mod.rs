@@ -5,6 +5,7 @@ mod home;
 pub mod sheet;
 
 use crate::theme::ThemeTokens;
+use crate::ui::bounce::bouncy_area;
 use crate::ui::chat::{PaneInfo, render_chat_pane};
 use crate::ui::modals::settings::leave::Leave;
 use crate::ui::modals::{self, settings::ProviderDetail, usage};
@@ -323,11 +324,11 @@ impl TavcodeApp {
                     .child(tap_while_gliding()),
             )
             .child(
-                page_body(SharedString::from(format!("phone-modal-{}", open.key())))
+                bouncy_area(SharedString::from(format!("phone-modal-bounce-{}", open.key())), page_body(SharedString::from(format!("phone-modal-{}", open.key())))
                     .pt(px(10.0))
                     .px(px(style.page_padding_x))
                     .pb(window.insets().effective().bottom + px(28.0))
-                    .child(modals::render_section(self, open, t, window, cx)),
+                    .child(modals::render_section(self, open, t, window, cx))),
             )
             .children(bundle_page::render_sheet(self, t, cx))
             .into_any_element()
@@ -371,11 +372,11 @@ impl TavcodeApp {
                 el.child(crate::ui::parts::fade_in(chips, "usage-filters-in"))
             })
             .child(
-                page_body("phone-usage-body")
+                bouncy_area("phone-usage-bounce", page_body("phone-usage-body")
                     .pt(px(4.0))
                     .px(px(style.page_padding_x))
                     .pb(bottom)
-                    .child(usage::render_usage_body(self, width, t, cx)),
+                    .child(usage::render_usage_body(self, width, t, cx))),
             )
             .into_any_element()
     }
