@@ -12,30 +12,13 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 shots="$root/build/screenshots/$name"
 mkdir -p "$shots"
 
-newest_runtime() {
-    xcrun simctl list runtimes -j | python3 -c '
+# An image can hold two builds of one iOS version, one of them only for a newer device, in any order.
+runtime="$(xcrun simctl list runtimes -j | python3 -c '
 import json, sys
-found = [r for r in json.load(sys.stdin)["runtimes"] if r["isAvailable"] and r["platform"] == "iOS"]
-print(max(found, key=lambda r: [int(n) for n in r["version"].split(".")])["identifier"])'
-}
-
-# A runner that has just started sometimes refuses the device ("Incompatible device") although
-# the same image accepts it elsewhere. Look again for a minute, and show what it offers.
-id=""
-for attempt in 1 2 3 4 5 6 7; do
-    runtime="$(newest_runtime)" || runtime=""
-    if [ -n "$runtime" ] && id="$(xcrun simctl create "tavcode-$name" "$device" "$runtime")"; then
-        break
-    fi
-    id=""
-    echo "Attempt $attempt: no $device on ${runtime:-any iOS runtime}" >&2
-    xcrun simctl list runtimes >&2 || true
-    [ "$attempt" = 7 ] || sleep 10
-done
-if [ -z "$id" ]; then
-    echo "The simulator could not be created" >&2
-    exit 1
-fi
+found = [r for r in json.load(sys.stdin)["runtimes"] if r["isAvailable"] and r["platform"] == "iOS"
+         and any(d["name"] == sys.argv[1] for d in r["supportedDeviceTypes"])]
+print(max(found, key=lambda r: [int(n) for n in r["version"].split(".")])["identifier"])' "$device")"
+id="$(xcrun simctl create "tavcode-$name" "$device" "$runtime")"
 trap 'xcrun simctl delete "$id" || true' EXIT
 echo "$device on $runtime"
 

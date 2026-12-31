@@ -18,12 +18,17 @@ final class SystemTests: AppTestCase {
     }
 
     func testNotification() {
-        let outcome = run("notify", timeout: 30) {
+        var outcome = run("notify", timeout: 30) {
             let alert = self.springboard.alerts.firstMatch
             if alert.waitForExistence(timeout: 10) {
                 self.screenshot("notification-permission")
                 alert.buttons.element(boundBy: 1).tap()
             }
+        }
+        // iOS can still refuse the first notification in the second after permission is given.
+        if outcome.first == "failed", outcome.last?.contains("not authorized") == true {
+            pause(3)
+            outcome = run("notify", timeout: 30) { self.pause(1) }
         }
         XCTAssertEqual(outcome, ["done", "已送出"])
         let banner = springboard.descendants(matching: .any)
