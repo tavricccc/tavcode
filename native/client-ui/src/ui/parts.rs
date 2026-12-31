@@ -271,6 +271,7 @@ impl TavcodeApp {
             ThreadStatus::WaitingSubagent => (Some("clock-3"), "等待中", Tone::Muted),
             ThreadStatus::NeedsApproval => (Some("shield-question"), "待核准", Tone::Warning),
             ThreadStatus::Error => (Some("circle-alert"), "錯誤", Tone::Error),
+            ThreadStatus::Idle if thread.awaits_background() => (Some("clock-3"), "等待中", Tone::Muted),
             ThreadStatus::Idle if !show_idle => return None,
             ThreadStatus::Idle => (Some("circle-check"), "已完成", Tone::Success),
             ThreadStatus::Stopped => (Some("circle-stop"), "已停止", Tone::Muted),

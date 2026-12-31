@@ -381,6 +381,15 @@ impl ApiClient {
         self.post_empty(&path, base).await
     }
 
+    pub async fn stop_background_task(&self, thread_id: &str, task_id: &str, base: Option<&str>) -> Result<Value> {
+        let path = format!(
+            "/api/threads/{}/background-tasks/{}/stop",
+            encode_segment(thread_id),
+            encode_segment(task_id)
+        );
+        self.post_empty(&path, base).await
+    }
+
     pub async fn approve(
         &self,
         thread_id: &str,

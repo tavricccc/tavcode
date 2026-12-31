@@ -12,14 +12,14 @@ use crate::ui::parts::{activity_animation, chevron_icon, drag_area, driver_mark,
 use crate::markdown::{Block, Span, SpanKind, parse_markdown, parse_user_text, stabilize_markdown};
 use crate::protocol::{
     ApprovalDecisionInput, DriverKind, FormReply, SecretSubmissionInput, Thread, ThreadEvent,
-    ThreadStatus,
+    ThreadBackgroundTask, ThreadStatus,
 };
 use crate::platform::open_web_url;
 use crate::theme::{FONT_MONO, FONT_SANS, ThemeTokens};
 use crate::timeline::{
-    TimelineBlock, ToolCategory, Turn, TurnImage, WorkItem, background_tasks, build_timeline_blocks, clean_single_line,
+    BackgroundTask, TimelineBlock, ToolCategory, Turn, TurnImage, WorkItem, background_tasks, build_timeline_blocks, clean_single_line,
     event_text, event_text_ref, extract_tool_meta, find_text_matches, format_clock_time, format_duration, format_elapsed_ms,
-    join_selected_segments, summarize_work_group, turn_images,
+    join_selected_segments, summarize_work_group, turn_images, turn_cause_label,
 };
 use crate::ui::drawer::PreviewTarget;
 use crate::ui::timeline_virtual::{
@@ -1721,7 +1721,9 @@ pub(super) struct TimelineContent {
     galleries: HashMap<String, Vec<TurnImage>>,
     secret_status: HashMap<String, String>,
     pending_forms: Vec<ThreadEvent>,
-    background_tasks: usize,
+    background_tasks: Vec<BackgroundTask>,
+    /// What the computer said was running when `background_tasks` was made.
+    live_tasks: Vec<ThreadBackgroundTask>,
 }
 
 /// How each request for a secret was answered.
@@ -1759,7 +1761,6 @@ struct VirtualRenderCtx {
     rows: Vec<VirtualRowSpec>,
     replies_by_event: HashMap<String, Rc<ParsedReply>>,
     live_id: Option<String>,
-    events: Arc<Vec<ThreadEvent>>,
     selection: Rc<RefCell<TextSelectionState>>,
     click_cb: ClickCallback,
     reduce_motion: bool,
@@ -2142,6 +2143,7 @@ fn render_virtual_row(
         VirtualRow::WorkGroup { block_idx } => {
             if let Some(TimelineBlock::Work {
                 id,
+                turn_id,
                 items,
                 active,
                 timing,
@@ -2150,6 +2152,7 @@ fn render_virtual_row(
                 let el = render_work_block(
                     app,
                     id,
+                    turn_id,
                     items,
                     *active,
                     timing.as_ref(),
@@ -2179,7 +2182,7 @@ fn render_virtual_row(
         ),
         VirtualRow::BackgroundTaskStrip => {
             if let Some(strip) =
-                render_background_task_strip(app, &ctx.thread, &ctx.events, t, cx)
+                render_background_task_strip(app, &ctx.thread, &ctx.content.background_tasks, t, cx)
             {
                 wrap_virtual_row(strip, compact, narrow)
             } else {
@@ -2389,7 +2392,7 @@ fn render_timeline_inner(
     if app
         .blocks_cache
         .get(&tid)
-        .is_some_and(|cached| cached.running != is_running)
+        .is_some_and(|cached| cached.running != is_running || cached.live_tasks != thread.background_tasks)
     {
         app.blocks_cache.remove(&tid);
     }
@@ -2403,7 +2406,8 @@ fn render_timeline_inner(
                 galleries: turn_images(&events),
                 secret_status: secret_status(&events),
                 pending_forms: pending_forms(&events),
-                background_tasks: background_tasks(&events).len(),
+                background_tasks: background_tasks(&events, &thread.background_tasks),
+                live_tasks: thread.background_tasks.clone(),
             })
         })
         .clone();
@@ -2562,7 +2566,7 @@ fn render_timeline_inner(
                         &mut rows,
                         &mut doc_texts,
                         &mut order_to_row,
-                        row_key_hash(4, &(&event.id, user.source.len(), pending, cancelled)),
+                        row_key_hash(4, &(&event.id, user.source.len(), pending, cancelled, is_sent(event))),
                         VirtualRow::EventBlock {
                             block_idx: bi,
                             is_final: *is_final,
@@ -2694,7 +2698,7 @@ fn render_timeline_inner(
                     let is_visible_event = match event.kind.as_str() {
                         "user_message" => false,
                         "status_change" => {
-                            event.payload.get("status").and_then(|v| v.as_str()) == Some("stopped")
+                            matches!(event.payload.get("status").and_then(|v| v.as_str()), Some("stopped" | "turn_started"))
                         }
                         "html_render"
                         | "approval_request"
@@ -2714,11 +2718,8 @@ fn render_timeline_inner(
                                 texts.push(desc.into());
                             }
                         }
-                        let resolved = event
-                            .payload
-                            .get("resolved")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false);
+                        let set = |key: &str| event.payload.get(key).and_then(|v| v.as_bool()).unwrap_or(false);
+                        let resolved = set("resolved") || set("running");
                         let expanded = app.timeline_state.expanded_alerts.contains(&event.id);
                         push_row(
                             &mut rows,
@@ -2736,13 +2737,14 @@ fn render_timeline_inner(
             }
             TimelineBlock::Work {
                 id,
+                turn_id,
                 items,
                 active,
                 timing,
             } => {
                 let prev_active = app.timeline_state.work_last_active.insert(id.clone(), *active);
                 if prev_active == Some(true) && !*active {
-                    app.timeline_state.work_toggles.remove(id);
+                    app.timeline_state.work_toggles.remove(turn_id);
                     for item in items {
                         if let WorkItem::Batch(batch_events) = item {
                             if let Some(first) = batch_events.first() {
@@ -2756,17 +2758,10 @@ fn render_timeline_inner(
                         }
                     }
                 }
-                let toggled = app.timeline_state.work_toggles.get(id).copied();
-                let open = timing.is_none() || toggled.unwrap_or(*active);
+                let open = app.timeline_state.work_toggles.get(turn_id).copied().unwrap_or(*active);
                 let live = timing.as_ref().is_some_and(|turn| turn.live);
-                if live && reduce_motion && app.timeline_state.clock.is_none() {
-                    app.timeline_state.clock = Some(cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(Duration::from_secs(1)).await;
-                        let _ = this.update(cx, |this, cx| {
-                            this.timeline_state.clock = None;
-                            cx.notify();
-                        });
-                    }));
+                if live && reduce_motion {
+                    tick_clock(app, cx);
                 }
                 // A closing group keeps its texts until it is gone from the screen.
                 let texts = if app.timeline_state.disclosures.shown(&format!("work-{id}"), open) {
@@ -2845,13 +2840,16 @@ fn render_timeline_inner(
         );
     }
 
-    if content.background_tasks > 0 {
+    if !content.background_tasks.is_empty() {
+        if content.background_tasks.iter().any(|task| task.active) {
+            tick_clock(app, cx);
+        }
         let details_open = app.timeline_state.bg_task_details_open.contains(&tid);
         push_row(
             &mut rows,
             &mut doc_texts,
             &mut order_to_row,
-            row_key_hash(13, &(content.background_tasks, details_open)),
+            row_key_hash(13, &(content.background_tasks.iter().filter(|task| task.active).count(), details_open)),
             VirtualRow::BackgroundTaskStrip,
             Vec::new(),
         );
@@ -3019,7 +3017,6 @@ fn render_timeline_inner(
         rows,
         replies_by_event,
         live_id,
-        events,
         selection,
         click_cb,
         reduce_motion,
@@ -3306,6 +3303,7 @@ fn render_turns_scrubber(
 fn render_work_block(
     app: &TavcodeApp,
     id: &str,
+    turn_id: &str,
     items: &[WorkItem],
     active: bool,
     timing: Option<&Turn>,
@@ -3351,22 +3349,20 @@ fn render_work_block(
             .collect()
     };
 
-    let Some(turn) = timing else {
-        return div()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .children(render_items(cx))
-            .into_any_element();
-    };
-
     let expanded = app
         .timeline_state
         .work_toggles
-        .get(id)
+        .get(turn_id)
         .copied()
         .unwrap_or(active);
-    let toggle_id = id.to_string();
+    let Some(turn) = timing else {
+        return div()
+            .children(disclosure(app, format!("work-{id}"), expanded, cx, |cx| {
+                div().flex().flex_col().gap(px(2.0)).children(render_items(cx)).into_any_element()
+            }))
+            .into_any_element();
+    };
+    let toggle_id = turn_id.to_string();
     let phone = t.is_compact();
     let label = div()
         .child(SharedString::from(format!(
@@ -4235,7 +4231,9 @@ fn render_event_block(
                 .get("afterTokens")
                 .or_else(|| event.payload.get("after"))
                 .and_then(|v| v.as_u64());
+            let running = event.payload.get("running").and_then(|v| v.as_bool()) == Some(true);
             let label = match (before, after) {
+                _ if running => "正在壓縮上下文".to_string(),
                 (Some(b), Some(a)) => format!("已壓縮上下文 {b} → {a}"),
                 _ => "已壓縮上下文".to_string(),
             };
@@ -4286,7 +4284,10 @@ fn render_event_block(
             Some(render_turn_notice(icon, text, t))
         }
         "status_change" => {
-            if event.payload.get("status").and_then(|v| v.as_str()) == Some("stopped") {
+            let status = event.payload.get("status").and_then(|v| v.as_str());
+            if status == Some("turn_started") {
+                Some(render_turn_notice("icons/activity.svg", turn_cause_label(&event.payload), t))
+            } else if status == Some("stopped") {
                 let reason = event
                     .payload
                     .get("reason")
@@ -4311,6 +4312,11 @@ fn render_event_block(
     }
 }
 
+/// The agent has the message, so it can no longer be taken back.
+fn is_sent(event: &ThreadEvent) -> bool {
+    event.payload.get("sent").and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
 fn render_user_bubble(
     app: &TavcodeApp,
     event: &ThreadEvent,
@@ -4332,6 +4338,7 @@ fn render_user_bubble(
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let waiting = is_pending || is_cancelled;
+    let is_sent = is_pending && is_sent(event);
     let attachments = event
         .payload
         .get("attachments")
@@ -4367,8 +4374,14 @@ fn render_user_bubble(
                 .gap(px(6.0))
                 .when(waiting, |el| el.child(
                     div().flex().items_center().gap(px(8.0)).text_size(t.font(12.0)).text_color(t.text_muted)
-                        .child(if is_pending { "排隊中" } else { "已取消，未送出" })
-                        .when(is_pending, |row| {
+                        .child(if is_sent {
+                            "等待 agent 讀取"
+                        } else if is_pending {
+                            "排隊中"
+                        } else {
+                            "已取消，未送出"
+                        })
+                        .when(is_pending && !is_sent, |row| {
                             let tid = event.thread_id.clone();
                             let id = event.id.clone();
                             row.child(div().id(SharedString::from(format!("withdraw-{id}")))
@@ -5177,18 +5190,52 @@ fn render_waiting_strip(
     )
 }
 
+/// Redraws once a second while something on screen shows the time.
+fn tick_clock(app: &mut TavcodeApp, cx: &mut Context<TavcodeApp>) {
+    if app.timeline_state.clock.is_some() {
+        return;
+    }
+    app.timeline_state.clock = Some(cx.spawn(async move |this, cx| {
+        cx.background_executor().timer(Duration::from_secs(1)).await;
+        let _ = this.update(cx, |this, cx| {
+            this.timeline_state.clock = None;
+            cx.notify();
+        });
+    }));
+}
+
+/// The task the conversation waits for, or else the newest one that still runs.
+fn shown_task<'a>(thread: &Thread, tasks: &'a [BackgroundTask]) -> Option<(&'a BackgroundTask, bool)> {
+    if thread.awaits_background()
+        && let Some(task) = tasks.iter().find(|task| task.active && task.wakes)
+    {
+        return Some((task, true));
+    }
+    tasks.iter().find(|task| task.active).map(|task| (task, false))
+}
+
 fn render_background_task_strip(
     app: &TavcodeApp,
     thread: &Thread,
-    events: &[ThreadEvent],
+    tasks: &[BackgroundTask],
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> Option<AnyElement> {
     if let Some(waiting) = render_waiting_strip(app, thread, t, cx) {
         return Some(waiting);
     }
-    let tasks = background_tasks(events);
-    let active_task = tasks.into_iter().find(|task| task.active)?;
+    let (active_task, waiting) = shown_task(thread, tasks)?;
+    let others = tasks.iter().filter(|task| task.active).count() - 1;
+    let label = format!(
+        "{} · {}{}",
+        if waiting { "等待中" } else { "背景執行" },
+        clean_single_line(&active_task.label),
+        if others > 0 { format!("，另有 {others} 項") } else { String::new() },
+    );
+    let elapsed = chrono::DateTime::parse_from_rfc3339(&active_task.created_at)
+        .ok()
+        .map(|at| (chrono::Utc::now() - at.to_utc()).num_milliseconds().max(0) as u64);
+    let stop = active_task.stop_id.clone().map(|task| (thread.id.clone(), task));
     let details_open = app.timeline_state.bg_task_details_open.contains(&thread.id);
     let tid = thread.id.clone();
 
@@ -5247,11 +5294,9 @@ fn render_background_task_strip(
                         div()
                             .min_w_0()
                             .truncate()
-                            .child(SharedString::from(format!(
-                                "背景執行 · {}",
-                                active_task.label
-                            ))),
+                            .child(SharedString::from(label)),
                     )
+                    .children(elapsed.map(|ms| div().flex_none().child(SharedString::from(format_elapsed_ms(ms)))))
                     .child(strip_button("bg-task-toggle", if details_open { "收合" } else { "詳情" }, t, cx.listener(
                         move |this, _, _, cx| {
                             if !this.timeline_state.bg_task_details_open.remove(&tid) {
@@ -5260,6 +5305,11 @@ fn render_background_task_strip(
                             cx.notify();
                         },
                     )))
+                    .children(stop.map(|(thread, task)| {
+                        strip_button("bg-task-stop", "停止", t, cx.listener(move |this, _, _, _| {
+                            this.stop_background_task(&thread, &task);
+                        }))
+                    }))
                     .child(strip_button("bg-task-all", "全部作業", t, cx.listener(|this, _, _, cx| {
                         this.open_surface_kind(crate::ui::SurfaceTab::Tasks, cx);
                     }))),

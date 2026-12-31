@@ -1371,7 +1371,7 @@ fn render_tasks_surface(
         .get(&thread.id)
         .map(|v| v.as_slice())
         .unwrap_or(&[]);
-    let tasks = background_tasks(events);
+    let tasks = background_tasks(events, &thread.background_tasks);
 
     crate::ui::bounce::bouncy_area("drawer-tasks-scroll-bounce", div()
         .id("drawer-tasks-scroll")
@@ -1472,7 +1472,18 @@ fn render_tasks_surface(
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(t.text)
                                         .child(SharedString::from(task.label)),
-                                ),
+                                )
+                                .children(task.stop_id.map(|task| {
+                                    let tid = thread.id.clone();
+                                    crate::ui::modals::settings::render_md_btn(
+                                        SharedString::from(format!("dtask-stop-{i}")), "停止", None,
+                                        crate::ui::modals::settings::BtnVariant::Secondary, true, false, t,
+                                        cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.stop_background_task(&tid, &task);
+                                        }),
+                                    )
+                                })),
                         )
                         .children(disclosure(app, format!("task-{}", task.id), open, cx, |_| {
                             let task_out = div()

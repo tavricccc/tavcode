@@ -252,6 +252,31 @@ pub struct ThreadAutoResume {
     pub updated_at: String,
 }
 
+/// Something the agent left running, which outlives its answer.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadBackgroundTask {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub started_at: String,
+    /// The agent continues by itself when the task ends.
+    #[serde(default)]
+    pub wakes: bool,
+    #[serde(default)]
+    pub can_stop: bool,
+}
+
+impl Thread {
+    /// The agent has answered, but goes on when something in the background ends.
+    pub fn awaits_background(&self) -> bool {
+        self.status == ThreadStatus::Idle && self.background_tasks.iter().any(|task| task.wakes)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Thread {
@@ -310,6 +335,8 @@ pub struct Thread {
     pub context_used: i64,
     #[serde(default)]
     pub context_max: i64,
+    #[serde(default)]
+    pub background_tasks: Vec<ThreadBackgroundTask>,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]

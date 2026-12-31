@@ -3,7 +3,7 @@
 
 use crate::file_ref::{RefKind, find_bare_paths, parse_codespan_file_ref, parse_file_ref};
 use crate::markdown::{Block, Span, SpanKind, parse_markdown, parse_user_text};
-use crate::protocol::ThreadEvent;
+use crate::protocol::{ThreadBackgroundTask, ThreadEvent};
 use chrono::{DateTime, Local, Timelike, Utc};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -22,6 +22,8 @@ pub enum TimelineBlock {
     },
     Work {
         id: String,
+        /// The first work group of the turn. All groups of a turn open and close with it.
+        turn_id: String,
         items: Vec<WorkItem>,
         active: bool,
         /// Only the first work group in a turn has a header, with the time the turn took.
@@ -77,6 +79,10 @@ pub struct BackgroundTask {
     pub raw_status: String,
     pub status: &'static str,
     pub active: bool,
+    /// The agent continues by itself when the task ends.
+    pub wakes: bool,
+    /// What the computer needs to stop this task alone.
+    pub stop_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -248,9 +254,24 @@ pub fn prepend_history(current: &mut Vec<ThreadEvent>, older: Vec<ThreadEvent>) 
     *current = prefix;
 }
 
-fn is_command_menu(event: &ThreadEvent) -> bool {
-    event.kind == "status_change" && event.payload.get("status").and_then(Value::as_str) == Some("commands")
+fn is_status(event: &ThreadEvent, status: &str) -> bool {
+    event.kind == "status_change" && text_field(event, "status") == Some(status)
 }
+
+fn text_field<'a>(event: &'a ThreadEvent, key: &str) -> Option<&'a str> {
+    event.payload.get(key).and_then(Value::as_str)
+}
+
+fn flag(event: &ThreadEvent, key: &str) -> bool {
+    event.payload.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn is_command_menu(event: &ThreadEvent) -> bool {
+    is_status(event, "commands")
+}
+
+/// Marks a message that was sent while the agent worked on an earlier one.
+const WAITED: &str = "_waited";
 
 /// Merge an incoming streaming or persisted `ThreadEvent` into an existing event list.
 /// Faithfully mirrors `apps/web/src/lib/mergeEvent.ts`.
@@ -324,7 +345,23 @@ pub fn merge_thread_event(events: &mut Vec<ThreadEvent>, incoming: ThreadEvent) 
         }
     }
 
-    if incoming.kind == "form_resolved"
+    if is_status(&incoming, "background_task") {
+        let task = incoming.payload.get("taskId");
+        if let Some(old) = events
+            .iter_mut()
+            .rev()
+            .find(|e| is_status(e, "background_task") && e.payload.get("taskId") == task)
+        {
+            old.seq = incoming.seq;
+            old.payload.extend(incoming.payload);
+        } else {
+            // It must not split a reply that is still being written.
+            let streaming = events
+                .last()
+                .is_some_and(|e| matches!(e.kind.as_str(), "assistant_delta" | "thinking_delta"));
+            events.insert(events.len() - usize::from(streaming), incoming);
+        }
+    } else if incoming.kind == "form_resolved"
         && events
             .last()
             .is_some_and(|e| e.kind == "assistant_delta")
@@ -337,14 +374,17 @@ pub fn merge_thread_event(events: &mut Vec<ThreadEvent>, incoming: ThreadEvent) 
             .get("messageId")
             .and_then(|v| v.as_str())
             .unwrap_or("");
+        let status = incoming.payload.get("status").and_then(|v| v.as_str()).unwrap_or("");
         if let Some(idx) = waiting.iter().position(|w| w.id == target_id) {
+            // The agent has the message, but still works on what came before it.
+            if status == "sent" {
+                waiting[idx].payload.insert("sent".into(), Value::Bool(true));
+                events.extend(waiting);
+                return;
+            }
             let mut item = waiting.remove(idx);
-            let status = incoming
-                .payload
-                .get("status")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
             if status != "withdrawn" {
+                item.payload.insert(WAITED.into(), Value::Bool(true));
                 item.created_at = incoming.created_at.clone();
                 item.payload.insert("pending".into(), Value::Bool(false));
                 item.payload
@@ -651,196 +691,279 @@ fn subagent_result(start: &ThreadEvent, end: &ThreadEvent) -> ThreadEvent {
     result
 }
 
-/// Gives the first work group of a turn its time.
-fn finish_turn(blocks: &mut [TimelineBlock], first_group: Option<usize>, turn: Option<Turn>) {
-    if let Some(TimelineBlock::Work { timing, .. }) = first_group.and_then(|at| blocks.get_mut(at)) {
-        *timing = turn;
+fn is_work(kind: &str) -> bool {
+    matches!(
+        kind,
+        "thinking_delta" | "plan" | "form_request" | "tool_call" | "tool_update" | "subagent_spawned"
+    )
+}
+
+fn is_text(event: &ThreadEvent) -> bool {
+    matches!(event.kind.as_str(), "assistant_delta" | "assistant_message")
+}
+
+/// Agents report that they summarize the conversation as if it were a tool.
+fn is_compaction(event: &ThreadEvent) -> bool {
+    matches!(event.kind.as_str(), "tool_call" | "tool_update")
+        && (text_field(event, "title") == Some("Compact conversation")
+            || event.payload.get("_meta").is_some_and(|meta| {
+                meta.pointer("/jetbrains/air/contextCompaction").is_some_and(|v| !v.is_null())
+            }))
+}
+
+/// Not yet read by the agent, or never sent to it.
+fn is_unread_message(event: &ThreadEvent) -> bool {
+    event.kind == "user_message" && (flag(event, "pending") || flag(event, "cancelled"))
+}
+
+/// Read by the agent in the middle of its work, and thus part of that work.
+fn is_steer(event: &ThreadEvent) -> bool {
+    event.kind == "user_message" && text_field(event, "mode") == Some("steer") && flag(event, WAITED)
+}
+
+/// Length of a text, where a Chinese character says about as much as two letters.
+fn text_weight(event: &ThreadEvent) -> usize {
+    event_text_ref(event).trim().chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum()
+}
+
+/// One uninterrupted piece of work, and the positions of its events.
+struct TurnSpan {
+    members: Vec<usize>,
+    /// The agent said that it had finished. Whatever it does next, it began by itself.
+    closed: bool,
+}
+
+fn split_turns(events: &[ThreadEvent]) -> Vec<TurnSpan> {
+    let mut turns: Vec<TurnSpan> = Vec::new();
+    // An interruption ends the turn as well, but its last output can still arrive.
+    let mut interrupted = false;
+    for (index, event) in events.iter().enumerate() {
+        let closed = turns.last().is_some_and(|turn| turn.closed);
+        let starts = if event.kind == "user_message" {
+            !is_unread_message(event) && !(is_steer(event) && !closed && !interrupted)
+        } else {
+            is_status(event, "turn_started")
+                || closed
+                    && !is_compaction(event)
+                    && (is_work(&event.kind) || is_text(event) && !event_text_ref(event).trim().is_empty())
+        };
+        if starts || turns.is_empty() {
+            turns.push(TurnSpan { members: Vec::new(), closed: false });
+            interrupted = false;
+        }
+        let Some(turn) = turns.last_mut() else { continue };
+        turn.members.push(index);
+        turn.closed |= is_status(event, "turn_ended")
+            || event.kind == "assistant_message" && text_field(event, "stopReason") == Some("end_turn");
+        interrupted |= event.kind == "error" || is_status(event, "stopped");
+    }
+    turns
+}
+
+/// Answers that stay on screen although the agent worked on after them.
+/// `texts` and `work` are positions in `members`.
+fn retained_answers(
+    events: &[ThreadEvent],
+    members: &[usize],
+    texts: &[usize],
+    work: &[usize],
+    finished: bool,
+) -> HashSet<usize> {
+    const ANSWER: usize = 120;
+    const LONG_ANSWER: usize = 400;
+    const SIGN_OFF: usize = 260;
+
+    let mut kept = HashSet::new();
+    for (at, &text) in texts.iter().enumerate() {
+        let event = &events[members[text]];
+        if event.kind != "assistant_message" {
+            continue;
+        }
+        match text_field(event, "phase") {
+            Some("final_answer") => {
+                kept.insert(text);
+                continue;
+            }
+            Some("commentary") => continue,
+            _ => {}
+        }
+        // What the user had read when they sent the next message.
+        let before_steer = members[text + 1..]
+            .iter()
+            .map(|&i| &events[i])
+            .find(|e| is_work(&e.kind) || is_text(e) || e.kind == "user_message")
+            .is_some_and(is_steer);
+        if before_steer && text_weight(event) >= ANSWER {
+            kept.insert(text);
+        }
+        // A full answer, one last tool, and then only a short closing line.
+        if finished && at + 2 == texts.len() {
+            let last = texts[at + 1];
+            let tools = work
+                .iter()
+                .filter(|&&w| w > text && events[members[w]].kind != "thinking_delta")
+                .count();
+            let (answer, closing) = (text_weight(event), text_weight(&events[members[last]]));
+            if tools <= 1 && work.iter().all(|&w| w < last)
+                && answer >= LONG_ANSWER && closing <= SIGN_OFF && answer * 2 >= closing * 3
+            {
+                kept.insert(text);
+            }
+        }
+    }
+    kept
+}
+
+/// How long the turn worked, and whether an answer has begun since its last work.
+fn turn_clock(events: &[ThreadEvent], members: &[usize]) -> Option<(Turn, bool)> {
+    let mut clock: Option<Turn> = None;
+    let mut answering = false;
+    for event in members.iter().map(|&i| &events[i]) {
+        let counts = !is_unread_message(event)
+            && !(is_compaction(event) && (answering || clock.is_none()))
+            && (event.kind != "status_change" || is_status(event, "stopped") || is_status(event, "turn_started"))
+            && event.kind != "form_resolved";
+        if !counts {
+            continue;
+        }
+        let turn = clock.get_or_insert_with(|| Turn {
+            start: event.created_at.clone(),
+            end: event.created_at.clone(),
+            live: false,
+        });
+        // Agents also write progress messages. Further work resumes the clock.
+        if is_work(&event.kind) || event.kind == "user_message" {
+            answering = false;
+        }
+        if !answering {
+            let began = text_field(event, "_streamStartedAt").filter(|_| is_text(event));
+            turn.end = began.unwrap_or(&event.created_at).to_string();
+            answering = is_text(event);
+        }
+    }
+    clock.map(|turn| (turn, answering))
+}
+
+/// Groups events the way they are read: every turn folds its work under one row,
+/// while its messages, answers and cards stay in place.
+pub fn build_timeline_blocks(events: &[ThreadEvent], running: bool) -> Vec<TimelineBlock> {
+    let mut blocks = Vec::with_capacity(events.len().min(64));
+    let pairs = subagent_pairs(events);
+    let turns = split_turns(events);
+    for (at, turn) in turns.iter().enumerate() {
+        let working = running && at + 1 == turns.len() && !turn.closed;
+        push_turn(&mut blocks, events, &turn.members, &pairs, working);
+    }
+    blocks
+}
+
+fn push_turn(
+    blocks: &mut Vec<TimelineBlock>,
+    events: &[ThreadEvent],
+    members: &[usize],
+    pairs: &HashMap<usize, usize>,
+    working: bool,
+) {
+    let positions = |wanted: &dyn Fn(usize, &ThreadEvent) -> bool| -> Vec<usize> {
+        (0..members.len()).filter(|&at| wanted(members[at], &events[members[at]])).collect()
+    };
+    // A completed subagent run has one standalone result, even with work expanded.
+    let has_result = |index: usize, event: &ThreadEvent| {
+        event.kind == "subagent_spawned" && pairs.contains_key(&index)
+    };
+    let work = positions(&|i, e| is_work(&e.kind) && !is_compaction(e) && !has_result(i, e));
+    let texts = positions(&|_, e| is_text(e));
+    let last_work = work.last().copied();
+    let kept = retained_answers(events, members, &texts, &work, !working);
+
+    // Older native replies omitted stopReason. Further work or an interruption
+    // still means that the last text is not the answer.
+    let answer = texts.last().copied().filter(|&text| {
+        let event = &events[members[text]];
+        !working
+            && event.kind == "assistant_message"
+            && matches!(text_field(event, "stopReason"), None | Some("end_turn"))
+            && !members[text + 1..].iter().map(|&i| &events[i]).any(|e| {
+                is_work(&e.kind) && !is_compaction(e) || e.kind == "error" || is_status(e, "stopped")
+            })
+    });
+
+    let clock = turn_clock(events, members).map(|(mut turn, answering)| {
+        turn.live = working && !answering;
+        turn
+    });
+    let mut turn_id: Option<String> = None;
+    let mut group: Option<usize> = None;
+    for (at, &index) in members.iter().enumerate() {
+        let event = &events[index];
+        let hidden = has_result(index, event)
+            || event.kind == "form_resolved"
+            || event.kind == "status_change" && !is_status(event, "stopped") && !is_status(event, "turn_started")
+            || event.kind == "user_message" && text_field(event, "source") == Some("subagent") && !is_unread_message(event);
+        if hidden {
+            continue;
+        }
+        let folded = work.binary_search(&at).is_ok()
+            || is_text(event) && last_work.is_some_and(|last| at < last) && !kept.contains(&at);
+        if folded {
+            let slot = *group.get_or_insert_with(|| {
+                let first = turn_id.is_none();
+                blocks.push(TimelineBlock::Work {
+                    id: event.id.clone(),
+                    turn_id: turn_id.get_or_insert_with(|| event.id.clone()).clone(),
+                    items: Vec::new(),
+                    active: working,
+                    timing: clock.clone().filter(|_| first),
+                });
+                blocks.len() - 1
+            });
+            if let TimelineBlock::Work { items, .. } = &mut blocks[slot] {
+                if is_text(event) || event.kind == "subagent_spawned" {
+                    items.push(WorkItem::Event(event.clone()));
+                } else if let Some(WorkItem::Batch(batch)) = items.last_mut() {
+                    batch.push(event.clone());
+                } else {
+                    items.push(WorkItem::Batch(vec![event.clone()]));
+                }
+            }
+            continue;
+        }
+        group = None;
+        let event = if is_compaction(event) {
+            compaction_notice(event)
+        } else {
+            match pairs.get(&index) {
+                Some(&start) => subagent_result(&events[start], event),
+                None => event.clone(),
+            }
+        };
+        blocks.push(TimelineBlock::Event { event, is_final: answer == Some(at) || kept.contains(&at) });
     }
 }
 
-pub fn build_timeline_blocks(events: &[ThreadEvent], running: bool) -> Vec<TimelineBlock> {
-    let mut blocks: Vec<TimelineBlock> = Vec::with_capacity(events.len().min(64));
-    let mut report_idx: Option<usize> = None;
-    let mut group_idx: Option<usize> = None;
-    let mut turn: Option<Turn> = None;
-    let mut answering = false;
-    let mut first_batch = true;
-    let mut active_turn_work_idx: Option<usize> = None;
+fn compaction_notice(event: &ThreadEvent) -> ThreadEvent {
+    let running = matches!(text_field(event, "status"), Some("pending" | "in_progress" | "running"));
+    let mut notice = event.clone();
+    notice.kind = "context_compacted".into();
+    notice.payload = HashMap::from([("running".to_string(), Value::Bool(running))]);
+    notice
+}
 
-    let pairs = subagent_pairs(events);
-    for (index, event) in events.iter().enumerate() {
-        let kind = event.kind.as_str();
-        if kind == "form_resolved" {
-            continue;
-        }
-
-        let is_pending = event
-            .payload
-            .get("pending")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let is_cancelled = event
-            .payload
-            .get("cancelled")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-
-        if kind == "user_message" && (is_pending || is_cancelled) {
-            group_idx = None;
-            blocks.push(TimelineBlock::Event {
-                event: event.clone(),
-                is_final: false,
-            });
-            continue;
-        }
-
-        if turn.is_none() || kind == "user_message" {
-            finish_turn(&mut blocks, active_turn_work_idx, turn.take());
-            if let Some(idx) = report_idx.take() {
-                if let Some(TimelineBlock::Event { is_final, .. }) = blocks.get_mut(idx) {
-                    *is_final = true;
-                }
-            }
-            turn = Some(Turn { start: event.created_at.clone(), end: event.created_at.clone(), live: false });
-            answering = false;
-            group_idx = None;
-            first_batch = true;
-            active_turn_work_idx = None;
-            if kind == "user_message"
-                && event
-                    .payload
-                    .get("source")
-                    .and_then(|v| v.as_str())
-                    == Some("subagent")
-            {
-                continue;
-            }
-        }
-
-        let is_work = matches!(
-            kind,
-            "thinking_delta"
-                | "plan"
-                | "form_request"
-                | "tool_call"
-                | "tool_update"
-                | "subagent_spawned"
-        );
-        let status_stopped =
-            event.payload.get("status").and_then(|v| v.as_str()) == Some("stopped");
-
-        if is_work || kind == "error" || status_stopped {
-            report_idx = None;
-        }
-        // Agents also write progress messages. Further work resumes the clock.
-        if is_work {
-            answering = false;
-        }
-        // A completed run has one standalone result, even with work expanded.
-        if kind == "subagent_spawned" && pairs.contains_key(&index) {
-            continue;
-        }
-
-        let is_text = matches!(kind, "assistant_delta" | "assistant_message");
-        if let Some(turn) = turn.as_mut().filter(|_| !answering) {
-            let began = event.payload.get("_streamStartedAt").and_then(Value::as_str).filter(|_| is_text);
-            turn.end = began.unwrap_or(&event.created_at).to_string();
-            answering = is_text;
-        }
-        if kind == "status_change" && !status_stopped {
-            continue;
-        }
-
-        if is_work {
-            if let Some(g_idx) = group_idx {
-                let trailing: Vec<TimelineBlock> = blocks.drain((g_idx + 1)..).collect();
-                if let Some(TimelineBlock::Work { items, .. }) = blocks.get_mut(g_idx) {
-                    for prog in trailing {
-                        if let TimelineBlock::Event { event: pe, .. } = prog {
-                            items.push(WorkItem::Event(pe));
-                        }
-                    }
-                    if kind == "subagent_spawned" {
-                        items.push(WorkItem::Event(event.clone()));
-                    } else if let Some(WorkItem::Batch(batch)) = items.last_mut() {
-                        batch.push(event.clone());
-                    } else {
-                        items.push(WorkItem::Batch(vec![event.clone()]));
-                    }
-                }
-            } else {
-                let mut prefix: Vec<WorkItem> = Vec::new();
-                while let Some(TimelineBlock::Event { event: last_ev, .. }) = blocks.last() {
-                    if !matches!(
-                        last_ev.kind.as_str(),
-                        "assistant_delta" | "assistant_message"
-                    ) {
-                        break;
-                    }
-                    if let Some(TimelineBlock::Event { event: popped, .. }) = blocks.pop() {
-                        prefix.insert(0, WorkItem::Event(popped));
-                    }
-                }
-                prefix.push(if kind == "subagent_spawned" {
-                    WorkItem::Event(event.clone())
-                } else {
-                    WorkItem::Batch(vec![event.clone()])
-                });
-                let new_idx = blocks.len();
-                group_idx = Some(new_idx);
-                if first_batch {
-                    active_turn_work_idx = Some(new_idx);
-                }
-                blocks.push(TimelineBlock::Work {
-                    id: event.id.clone(),
-                    items: prefix,
-                    active: false,
-                    timing: None,
-                });
-                first_batch = false;
-            }
-        } else {
-            if !is_text {
-                group_idx = None;
-            }
-            let new_idx = blocks.len();
-            if is_text {
-                // Older native replies omitted stopReason. Further work or an
-                // interruption still clears this candidate before the turn ends.
-                let reason = event.payload.get("stopReason").and_then(Value::as_str);
-                report_idx = (kind == "assistant_message" && matches!(reason, None | Some("end_turn")))
-                    .then_some(new_idx);
-            }
-            let event = match pairs.get(&index) {
-                Some(&start) => subagent_result(&events[start], event),
-                None => event.clone(),
-            };
-            blocks.push(TimelineBlock::Event { event, is_final: false });
-        }
+/// Why the agent began to work without a message from the user.
+pub fn turn_cause_label(payload: &HashMap<String, Value>) -> String {
+    let field = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or("").trim();
+    let base = match (field("cause"), field("state")) {
+        ("goal", _) => "繼續處理目標",
+        ("task", "failed") => "背景工作失敗",
+        ("task", "stopped") => "背景工作已停止",
+        ("task", "running") => "背景工作有新進度",
+        ("task", _) => "背景工作完成",
+        _ => "自動繼續",
+    };
+    match field("detail") {
+        "" => base.to_string(),
+        detail => format!("{base} · {}", clean_single_line(detail)),
     }
-
-    if !running {
-        if let Some(idx) = report_idx {
-            if let Some(TimelineBlock::Event { is_final, .. }) = blocks.get_mut(idx) {
-                *is_final = true;
-            }
-        }
-    }
-
-    if let Some(turn) = &mut turn {
-        turn.live = running && !answering;
-    }
-    finish_turn(&mut blocks, active_turn_work_idx, turn);
-
-    if let Some(first) = active_turn_work_idx.filter(|_| running) {
-        for block in &mut blocks[first..] {
-            if let TimelineBlock::Work { active, .. } = block {
-                *active = true;
-            }
-        }
-    }
-
-    blocks
 }
 
 /// Port of `apps/web/src/lib/editPaths.ts`.
@@ -1268,9 +1391,96 @@ pub fn summarize_work_group(events: &[ThreadEvent]) -> String {
     }
 }
 
-/// Port of `apps/web/src/lib/backgroundTasks.ts`.
-pub fn background_tasks(events: &[ThreadEvent]) -> Vec<BackgroundTask> {
-    let mut tasks = Vec::new();
+fn tool_output(payload: &HashMap<String, Value>) -> String {
+    let raw = payload
+        .get("terminalOutput")
+        .or_else(|| payload.get("rawOutput"))
+        .or_else(|| payload.get("output"));
+    match raw {
+        Some(Value::String(s)) => s.clone(),
+        Some(v) if !v.is_null() => serde_json::to_string_pretty(v).unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+fn task_status(raw: &str) -> &'static str {
+    match raw {
+        "completed" => "已完成",
+        "failed" => "失敗",
+        "cancelled" | "canceled" => "已取消",
+        "stopped" => "已停止",
+        "pending" => "等待中",
+        _ => "執行中",
+    }
+}
+
+fn task_label(name: &str) -> String {
+    if name.is_empty() { "背景作業".into() } else { name.into() }
+}
+
+/// Tasks the agent itself keeps track of, newest first, and the tool calls that began them.
+/// `live` is what the computer reports now: a restart ends tasks without an event.
+fn reported_tasks<'a>(
+    events: &'a [ThreadEvent],
+    live: &[ThreadBackgroundTask],
+) -> (Vec<BackgroundTask>, HashSet<&'a str>) {
+    let mut calls = HashSet::new();
+    let known: HashSet<_> = events
+        .iter()
+        .filter(|e| is_status(e, "background_task"))
+        .filter_map(|e| text_field(e, "taskId"))
+        .collect();
+    // A task can be older than the loaded part of the conversation.
+    let mut tasks: Vec<_> = live
+        .iter()
+        .filter(|task| !known.contains(task.id.as_str()))
+        .map(|task| BackgroundTask {
+            id: task.id.clone(),
+            created_at: task.started_at.clone(),
+            label: task_label(&task.name),
+            output: String::new(),
+            raw_status: "running".into(),
+            status: if task.wakes { "等待中" } else { task_status("running") },
+            active: true,
+            wakes: task.wakes,
+            stop_id: Some(task.id.clone()).filter(|_| task.can_stop),
+        })
+        .collect();
+    for event in events.iter().rev().filter(|e| is_status(e, "background_task")) {
+        let id = text_field(event, "taskId").unwrap_or(&event.id);
+        let call = text_field(event, "toolCallId").filter(|call| !call.is_empty());
+        let output = call
+            .and_then(|call| {
+                calls.insert(call);
+                events.iter().rev().find(|e| {
+                    matches!(e.kind.as_str(), "tool_call" | "tool_update") && text_field(e, "toolCallId") == Some(call)
+                })
+            })
+            .map(|e| extract_tool_meta(&e.payload, true).output_text)
+            .unwrap_or_default();
+        let active = live.iter().any(|task| task.id == id);
+        let raw_status = match text_field(event, "state").unwrap_or("running") {
+            "running" | "paused" if !active => "stopped",
+            state => state,
+        };
+        tasks.push(BackgroundTask {
+            id: event.id.clone(),
+            created_at: event.created_at.clone(),
+            label: task_label(text_field(event, "name").unwrap_or("")),
+            output,
+            raw_status: raw_status.to_string(),
+            status: if active && flag(event, "wakes") { "等待中" } else { task_status(raw_status) },
+            active,
+            wakes: flag(event, "wakes"),
+            stop_id: Some(id.to_string()).filter(|_| active && flag(event, "canStop")),
+        });
+    }
+    (tasks, calls)
+}
+
+/// Port of `apps/web/src/lib/backgroundTasks.ts`, with the tasks that agents report themselves.
+pub fn background_tasks(events: &[ThreadEvent], live: &[ThreadBackgroundTask]) -> Vec<BackgroundTask> {
+    let (mut tasks, reported_calls) = reported_tasks(events, live);
     // AGY can resume speaking before its command returns. Only infer live
     // work in the latest turn, since merged updates lose their original order.
     let mut current_turn = true;
@@ -1283,6 +1493,9 @@ pub fn background_tasks(events: &[ThreadEvent]) -> Vec<BackgroundTask> {
             spoke_after = !event_text_ref(ev).trim().is_empty();
         }
         if ev.kind != "tool_call" && ev.kind != "tool_update" {
+            continue;
+        }
+        if text_field(ev, "toolCallId").is_some_and(|call| reported_calls.contains(call)) {
             continue;
         }
         let input = ev.payload.get("rawInput").and_then(|v| v.as_object());
@@ -1319,24 +1532,8 @@ pub fn background_tasks(events: &[ThreadEvent]) -> Vec<BackgroundTask> {
             .filter(|s| !s.is_empty())
             .unwrap_or("背景作業")
             .to_string();
-        let raw_out = ev
-            .payload
-            .get("terminalOutput")
-            .or_else(|| ev.payload.get("rawOutput"))
-            .or_else(|| ev.payload.get("output"));
-        let output = match raw_out {
-            Some(Value::String(s)) => s.clone(),
-            Some(v) if !v.is_null() => serde_json::to_string_pretty(v).unwrap_or_default(),
-            _ => String::new(),
-        };
-        let status = match raw_status.as_str() {
-            "completed" => "已完成",
-            "failed" => "失敗",
-            "cancelled" | "canceled" => "已取消",
-            "stopped" => "已停止",
-            "pending" => "等待中",
-            _ => "執行中",
-        };
+        let output = tool_output(&ev.payload);
+        let status = task_status(&raw_status);
         let active = matches!(raw_status.as_str(), "pending" | "running" | "in_progress");
         tasks.push(BackgroundTask {
             id: ev.id.clone(),
@@ -1346,6 +1543,8 @@ pub fn background_tasks(events: &[ThreadEvent]) -> Vec<BackgroundTask> {
             raw_status,
             status,
             active,
+            wakes: false,
+            stop_id: None,
         });
     }
     tasks
@@ -1536,6 +1735,7 @@ pub fn turn_images(events: &[ThreadEvent]) -> HashMap<String, Vec<TurnImage>> {
     for ev in events {
         if ev.kind == "user_message"
             && ev.payload.get("source").and_then(|v| v.as_str()) != Some("subagent")
+            || is_status(ev, "turn_started")
         {
             flush(ev.id.clone(), &mut current_order, &mut current_map, &mut groups);
             // User-uploaded attachments render directly inside the user bubble.
@@ -1874,11 +2074,11 @@ mod tests {
             "kind": "execute", "status": "in_progress",
             "rawInput": { "CommandLine": "test", "WaitMsBeforeAsync": 500 }
         }))];
-        assert!(background_tasks(&events).is_empty());
+        assert!(background_tasks(&events, &[]).is_empty());
         events.push(ev("a", "assistant_message", json!({"content": "started"})));
-        assert_eq!(background_tasks(&events)[0].label, "test");
+        assert_eq!(background_tasks(&events, &[])[0].label, "test");
         events[0].payload.insert("status".into(), json!("completed"));
-        assert!(background_tasks(&events).is_empty());
+        assert!(background_tasks(&events, &[]).is_empty());
     }
 
     #[test]
@@ -1887,7 +2087,7 @@ mod tests {
             ev("e1", "tool_call", json!({ "toolCallId": "r4", "kind": "execute", "status": "in_progress", "rawInput": { "command": "npm run dev", "run_in_background": true }, "rawOutput": "ready" })),
             ev("e2", "tool_call", json!({ "toolCallId": "r5", "kind": "execute", "status": "failed", "rawInput": { "command": "npm run e2e", "run_in_background": true }, "rawOutput": "1 failed" })),
         ];
-        let tasks = background_tasks(&events);
+        let tasks = background_tasks(&events, &[]);
         assert_eq!(tasks.len(), 2);
         assert_eq!(tasks[0].raw_status, "failed");
         assert_eq!(tasks[0].status, "失敗");
@@ -1933,5 +2133,219 @@ mod tests {
             ("下一行", "\n"),
         ]);
         assert_eq!(joined, "第一段 code\n\n欄位一\t欄位二\n下一行");
+    }
+
+    fn at(id: &str, kind: &str, second: u32, payload: Value) -> ThreadEvent {
+        let mut event = ev(id, kind, payload);
+        event.created_at = format!("2026-12-29T13:{:02}:{:02}Z", second / 60, second % 60);
+        event
+    }
+
+    /// `+` marks a block with a header or an answer with actions; `*` marks open work.
+    fn outline(blocks: &[TimelineBlock]) -> Vec<String> {
+        blocks
+            .iter()
+            .map(|block| match block {
+                TimelineBlock::Event { event, is_final } => {
+                    format!("{}{}", event.id, if *is_final { "+" } else { "" })
+                }
+                TimelineBlock::Work { turn_id, items, active, timing, .. } => {
+                    let ids: Vec<_> = items
+                        .iter()
+                        .flat_map(|item| match item {
+                            WorkItem::Event(e) => std::slice::from_ref(e),
+                            WorkItem::Batch(batch) => batch.as_slice(),
+                        })
+                        .map(|e| e.id.as_str())
+                        .collect();
+                    format!(
+                        "{turn_id}({}){}{}",
+                        ids.join(" "),
+                        if timing.is_some() { "+" } else { "" },
+                        if *active { "*" } else { "" }
+                    )
+                }
+            })
+            .collect()
+    }
+
+    fn seconds(blocks: &[TimelineBlock]) -> Vec<u64> {
+        let now = "2026-12-29T14:00:00Z".parse().unwrap();
+        blocks
+            .iter()
+            .filter_map(|block| match block {
+                TimelineBlock::Work { timing: Some(turn), .. } => Some(turn.elapsed_ms(now) / 1000),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn end(id: &str, second: u32) -> ThreadEvent {
+        at(id, "assistant_message", second, json!({"content": "done", "stopReason": "end_turn"}))
+    }
+
+    #[test]
+    fn work_the_agent_begins_by_itself_is_a_turn_of_its_own() {
+        let mut events = vec![at("q", "user_message", 0, json!({})), at("t", "tool_call", 5, json!({})), end("a", 10)];
+        // Before computers marked these turns, only the finished answer tells them apart.
+        let legacy = [at("t2", "tool_call", 600, json!({})), at("t3", "tool_call", 610, json!({}))];
+        let blocks = build_timeline_blocks(&[&events[..], &legacy[..]].concat(), false);
+        assert_eq!(outline(&blocks), ["q", "t(t)+", "a+", "t2(t2 t3)+"]);
+        assert_eq!(seconds(&blocks), [10, 10]);
+
+        events.extend([
+            at("w", "status_change", 598, json!({"status": "turn_started", "cause": "task", "detail": "CI"})),
+            at("t2", "tool_call", 600, json!({})),
+        ]);
+        assert_eq!(outline(&build_timeline_blocks(&events, true)), ["q", "t(t)+", "a+", "w", "t2(t2)+*"]);
+        events.extend([
+            at("a2", "assistant_message", 620, json!({"content": "green", "stopReason": "end_turn"})),
+            at("w2", "status_change", 621, json!({"status": "turn_ended"})),
+        ]);
+        let blocks = build_timeline_blocks(&events, false);
+        assert_eq!(outline(&blocks), ["q", "t(t)+", "a+", "w", "t2(t2)+", "a2+"]);
+        assert_eq!(seconds(&blocks), [10, 22]);
+        // The status can lag behind the end of the turn.
+        assert_eq!(outline(&build_timeline_blocks(&events, true)), outline(&blocks));
+    }
+
+    #[test]
+    fn summarizing_an_idle_conversation_is_not_work() {
+        let events = [
+            at("q", "user_message", 0, json!({})),
+            at("t", "tool_call", 5, json!({})),
+            end("a", 10),
+            at("c", "tool_call", 3000, json!({"title": "Compact conversation", "status": "completed"})),
+        ];
+        let blocks = build_timeline_blocks(&events, false);
+        assert_eq!(outline(&blocks), ["q", "t(t)+", "a+", "c"]);
+        assert_eq!(seconds(&blocks), [10]);
+        assert!(matches!(&blocks[3], TimelineBlock::Event { event, .. } if event.kind == "context_compacted"));
+    }
+
+    #[test]
+    fn cards_do_not_split_a_turn_into_separate_folds() {
+        let events = [
+            at("q", "user_message", 0, json!({})),
+            at("t", "tool_call", 1, json!({})),
+            at("say", "assistant_message", 2, json!({"content": "next"})),
+            at("ok", "approval_request", 3, json!({})),
+            at("t2", "tool_call", 4, json!({})),
+            at("note", "system_notice", 5, json!({})),
+            at("t3", "tool_call", 6, json!({})),
+            end("a", 7),
+        ];
+        assert_eq!(
+            outline(&build_timeline_blocks(&events, false)),
+            ["q", "t(t say)+", "ok", "t(t2)", "note", "t(t3)", "a+"]
+        );
+    }
+
+    fn steer(id: &str, second: u32) -> ThreadEvent {
+        at(id, "user_message", second, json!({"content": id, "mode": "steer", "pending": true}))
+    }
+
+    fn status_of(id: &str, message: &str, status: &str, second: u32) -> ThreadEvent {
+        at(id, "status_change", second, json!({"messageId": message, "status": status}))
+    }
+
+    #[test]
+    fn a_steer_belongs_to_the_work_it_interrupts() {
+        let long = "字".repeat(80);
+        let mut raw = vec![
+            at("q", "user_message", 0, json!({})),
+            at("t", "tool_call", 1, json!({"toolCallId": "t"})),
+            steer("s", 2),
+            status_of("s1", "s", "sent", 3),
+            // Still about the first message, although the second was already sent.
+            at("late", "assistant_message", 4, json!({"content": long})),
+        ];
+        let events = replay_thread_events(raw.clone());
+        assert_eq!(events.last().unwrap().id, "s");
+        assert_eq!(events.last().unwrap().payload["sent"], true);
+        assert_eq!(outline(&build_timeline_blocks(&events, true)), ["q", "t(t)+*", "late", "s"]);
+
+        raw.push(status_of("s2", "s", "delivered", 5));
+        raw.push(at("t2", "tool_call", 6, json!({"toolCallId": "t2"})));
+        let events = replay_thread_events(raw.clone());
+        assert_eq!(outline(&build_timeline_blocks(&events, true)), ["q", "t(t)+*", "late+", "s", "t(t2)*"]);
+
+        raw.push(end("a", 9));
+        let events = replay_thread_events(raw);
+        let blocks = build_timeline_blocks(&events, false);
+        assert_eq!(outline(&blocks), ["q", "t(t)+", "late+", "s", "t(t2)", "a+"]);
+        assert_eq!(seconds(&blocks), [9]);
+    }
+
+    #[test]
+    fn a_steer_that_missed_the_work_begins_a_turn() {
+        let work = [at("q", "user_message", 0, json!({})), at("t", "tool_call", 1, json!({}))];
+        for last in [end("a", 3), at("a", "error", 3, json!({}))] {
+            let mut raw = work.to_vec();
+            raw.extend([
+                last,
+                steer("s", 4),
+                status_of("s1", "s", "delivered", 5),
+                at("t2", "tool_call", 6, json!({})),
+            ]);
+            let blocks = build_timeline_blocks(&replay_thread_events(raw), true);
+            assert_eq!(outline(&blocks).last().unwrap(), "t2(t2)+*");
+        }
+        // A queued message always waits for the work to end.
+        let mut raw = work.to_vec();
+        let mut queued = steer("s", 2);
+        queued.payload.insert("mode".into(), json!("queue"));
+        raw.extend([queued, status_of("s1", "s", "delivered", 5), at("t2", "tool_call", 6, json!({}))]);
+        let blocks = build_timeline_blocks(&replay_thread_events(raw), true);
+        assert_eq!(outline(&blocks), ["q", "t(t)+", "s", "t2(t2)+*"]);
+    }
+
+    #[test]
+    fn a_long_answer_survives_its_closing_line() {
+        let text = |id: &str, second, length: usize, extra: Value| {
+            let mut event = at(id, "assistant_message", second, json!({"content": "x".repeat(length)}));
+            event.payload.extend(extra.as_object().unwrap().clone());
+            event
+        };
+        let turn = |tools: usize, answer: ThreadEvent| {
+            let mut events = vec![at("q", "user_message", 0, json!({})), at("t", "tool_call", 1, json!({})), answer];
+            events.extend((0..tools).map(|_| at("x", "tool_call", 3, json!({}))));
+            events.push(text("bye", 4, 40, json!({"stopReason": "end_turn"})));
+            outline(&build_timeline_blocks(&events, false))
+        };
+        assert_eq!(turn(1, text("a", 2, 500, json!({}))), ["q", "t(t)+", "a+", "t(x)", "bye+"]);
+        assert_eq!(turn(2, text("a", 2, 500, json!({}))), ["q", "t(t a x x)+", "bye+"]);
+        assert_eq!(turn(1, text("a", 2, 90, json!({}))), ["q", "t(t a x)+", "bye+"]);
+        assert_eq!(turn(1, text("a", 2, 500, json!({"phase": "commentary"}))), ["q", "t(t a x)+", "bye+"]);
+        assert_eq!(turn(2, text("a", 2, 90, json!({"phase": "final_answer"}))), ["q", "t(t)+", "a+", "t(x x)", "bye+"]);
+    }
+
+    #[test]
+    fn reported_tasks_replace_the_guess_from_their_tool_call() {
+        let task = |id: &str, state: &str| at(id, "status_change", 3, json!({
+            "status": "background_task", "taskId": "b1", "name": "CI", "state": state,
+            "toolCallId": "c", "wakes": true, "canStop": true,
+        }));
+        let live = [ThreadBackgroundTask { id: "b1".into(), name: "CI".into(), wakes: true, ..Default::default() }];
+        let mut events = replay_thread_events(vec![
+            at("c", "tool_call", 1, json!({
+                "toolCallId": "c", "status": "completed", "rawOutput": "started",
+                "rawInput": {"command": "gh run watch", "run_in_background": true},
+            })),
+            at("d", "assistant_delta", 2, json!({"text": "I "})),
+            task("k", "running"),
+            at("d2", "assistant_delta", 4, json!({"text": "wait"})),
+        ]);
+        assert_eq!(event_text(events.last().unwrap()), "I wait");
+        let tasks = background_tasks(&events, &live);
+        assert_eq!(tasks.len(), 1);
+        assert_eq!((tasks[0].label.as_str(), tasks[0].status, tasks[0].output.as_str()), ("CI", "等待中", "started"));
+        assert_eq!(tasks[0].stop_id.as_deref(), Some("b1"));
+        assert_eq!(background_tasks(&[], &live)[0].label, "CI");
+        // The computer restarted and nobody was left to report the end.
+        assert_eq!(background_tasks(&events, &[])[0].status, "已停止");
+        merge_thread_event(&mut events, task("k2", "completed"));
+        let tasks = background_tasks(&events, &[]);
+        assert_eq!((tasks.len(), tasks[0].status, tasks[0].active), (1, "已完成", false));
     }
 }

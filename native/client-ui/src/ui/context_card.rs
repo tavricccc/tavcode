@@ -291,7 +291,7 @@ pub fn render_context_card(
 
     // Section 3: Background tasks (per-thread background tasks, matching ContextCard.tsx)
     let bg_tasks = parent_events
-        .map(|evs| background_tasks(evs))
+        .map(|evs| background_tasks(evs, &thread.background_tasks))
         .unwrap_or_default();
     if !bg_tasks.is_empty() {
         let active_count = bg_tasks.iter().filter(|task| task.active).count();

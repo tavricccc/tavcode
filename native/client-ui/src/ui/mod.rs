@@ -3650,6 +3650,27 @@ impl TavcodeApp {
         });
     }
 
+    pub fn stop_background_task(&self, thread_id: &str, task_id: &str) {
+        let Some(thread) = self.threads.iter().find(|t| t.id == thread_id).cloned() else {
+            return;
+        };
+        let api = self.api.clone();
+        let ui_tx = self.ui_tx.clone();
+        let task_id = task_id.to_string();
+        let base = match self.base_url_for_env(&thread.environment_id) {
+            Ok(base) => base,
+            Err(text) => {
+                let _ = ui_tx.send(UiSignal::Toast { text, is_error: true });
+                return;
+            }
+        };
+        self.rt.spawn(async move {
+            if let Err(e) = api.stop_background_task(&thread.id, &task_id, base.as_deref()).await {
+                let _ = ui_tx.send(UiSignal::Toast { text: format!("停止失敗：{e}"), is_error: true });
+            }
+        });
+    }
+
     pub fn stop_thread(&self, thread_id: &str) {
         let Some(thread) = self.threads.iter().find(|t| t.id == thread_id).cloned() else {
             return;
