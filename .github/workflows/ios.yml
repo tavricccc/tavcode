@@ -41,7 +41,7 @@ jobs:
           && '[{"kind":"device","target":"aarch64-apple-ios"}]'
           || '[{"kind":"device","target":"aarch64-apple-ios"},{"kind":"simulator","target":"aarch64-apple-ios-sim"}]') }}
     name: ${{ matrix.kind }}
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 90
     defaults:
       run:
@@ -188,7 +188,7 @@ jobs:
             device: iPad (A16)
             tests: UITests/ClientTests UITests/ShellTests UITests/SystemTests/testShare
     name: ${{ matrix.name }}
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 45
     defaults:
       run:
