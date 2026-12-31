@@ -8,15 +8,15 @@
 | `native/client-ui` | 各平台共用的 GPUI 介面，平台差異集中在 `platform` 模組 | 開發中 |
 | `native/desktop` | Windows 桌面外殼：啟動、視窗、系統匣、更新與安裝 | 開發中 |
 | `native/daemon` | 原生背景服務（Rust） | 開發中 |
-| `apps/web` | 網頁版與手機 PWA，也會打包進原生版 | 開發中 |
-| `packages/shared` | 網頁版用的共用型別 | 開發中 |
+| `apps/web` | 網頁版與手機 PWA，也會打包進原生版 | **暫停** |
+| `packages/shared` | 網頁版用的共用型別 | **暫停** |
 | `apps/desktop`、`apps/daemon` | Electron 桌面版與它的 Node.js 背景服務 | **暫停** |
 
-- 暫停的部分不加功能、不修介面、不補齊原生版的新功能。只有使用者明確要求時才改。
-- 使用者看得到的改動要同時考慮原生桌面版和網頁版。只做一邊時，在回報中說明。
-- 使用者確認 iPhone App 能取代手機 PWA 之後，`apps/web` 只修錯，不再加新功能，也不刪除。確認之前照上一條做。
+- 使用者沒有明確要求時，不要改 Electron 版和網頁版：不加功能、不修錯、不調介面、不補齊原生版的新功能。
+- 使用者看得到的改動要同時考慮原生桌面版和 iPhone、iPad 版。只做一邊時，在回報中說明。
+- 網頁版保留，不刪除。
 - `client-core` 和 `client-ui` 要能為 iOS 編譯。只有桌面能用的套件放在 `native/desktop`，介面要用到時先在 `platform` 加方法。
-- 網頁版接的是原生背景服務。新的 API 寫在 `native/daemon`，舊背景服務回 404 時，網頁版要能正常顯示。
+- 網頁版接的是原生背景服務。新的 API 寫在 `native/daemon`，改動既有 API 時不要讓網頁版壞掉。
 
 ## 發布
 
