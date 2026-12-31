@@ -329,7 +329,8 @@ pub enum UiSignal {
     NetworkChanged,
     RemoteSocket(u64, WsEvent),
     MemberReady(u64, Box<remote::Connection>, peers::ThreadVersions),
-    MobileMembers(u64, Vec<String>),
+    GroupMembers(u64, crate::protocol::GroupMembers),
+    LeftGroup(Result<(), String>),
     GroupGrants(u64, Vec<crate::protocol::PeerConnectionGrant>),
     PeerSyncDone {
         sync_gen: u64,
@@ -2155,6 +2156,7 @@ impl TavcodeApp {
                 if id.starts_with("mobile_") {
                     self.remote.mobiles.retain(|member| member != &id);
                 } else {
+                    self.remove_saved_member(&id);
                     self.forget_peer(&id, cx);
                 }
                 self.toast("已移除裝置", false);
@@ -2164,9 +2166,29 @@ impl TavcodeApp {
                 self.handle_peer_snapshot(sync_gen, peer_id, active_url, *snapshot, &before, cx);
             }
             UiSignal::PeerOffline { sync_gen, peer_id } => self.handle_peer_offline(sync_gen, &peer_id),
-            UiSignal::MobileMembers(generation, ids) => {
+            UiSignal::LeftGroup(result) => {
+                self.remote.busy = false;
+                self.remote.confirm_forget = false;
+                match result {
+                    Ok(()) => {
+                        self.remote.mobiles.clear();
+                        self.active_pair_bundle = None;
+                        self.toast("已離開群組", false);
+                    }
+                    Err(error) => self.toast(error, true),
+                }
+            }
+            UiSignal::GroupMembers(generation, members) => {
                 if generation == self.peer_sync_gen {
-                    self.remote.mobiles = ids;
+                    self.remote.mobiles = members.mobiles;
+                    if self.remote.connected {
+                        for id in members.revoked {
+                            if self.paired_hosts.host(&id).is_some() {
+                                self.remove_saved_member(&id);
+                                self.forget_peer(&id, cx);
+                            }
+                        }
+                    }
                 }
             }
             UiSignal::GroupGrants(generation, grants) => {

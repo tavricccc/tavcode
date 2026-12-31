@@ -126,6 +126,18 @@ fn forget(store: &DeviceGroup) -> Result<()> {
 }
 
 impl TavcodeApp {
+    pub(super) fn remove_saved_member(&mut self, id: &str) {
+        if !self.remote.connected { return; }
+        self.remote.generation += 1;
+        self.paired_hosts.hosts.retain(|host| host.environment_id != id);
+        if let Err(e) = self.paired_hosts.save(&platform().data_dir(), false) {
+            self.toast(format!("無法儲存群組：{e}"), true);
+        }
+        if let Err(e) = platform().delete_credential(&format!("member:{id}")) {
+            self.toast(format!("無法清除裝置授權：{e}"), true);
+        }
+    }
+
     pub(super) fn remember_members(&mut self, grants: &[crate::protocol::PeerConnectionGrant]) -> Result<()> {
         let mut group = self.paired_hosts.clone();
         group.merge_peer_grants(grants);
@@ -305,7 +317,23 @@ impl TavcodeApp {
         self.remote.retry = false;
         if !self.remote.confirm_forget {
             self.remote.confirm_forget = true;
+        } else if self.local_environment.is_some() {
+            self.remote.busy = true;
+            let api = self.api.clone();
+            let tx = self.ui_tx.clone();
+            self.rt.spawn(async move {
+                let result = api.leave_group().await.map(|_| ()).map_err(|e| e.to_string());
+                let _ = tx.send(UiSignal::LeftGroup(result));
+            });
         } else {
+            if self.remote.connected {
+                let api = self.api.clone();
+                self.rt.spawn(async move {
+                    if let Err(error) = api.leave_group().await {
+                        eprintln!("could not notify the group of local departure: {error}");
+                    }
+                });
+            }
             match forget(&self.paired_hosts) {
                 Ok(()) => self.remote.reset = Some(None),
                 Err(e) if self.remote.connected => self.toast(e.to_string(), true),

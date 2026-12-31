@@ -78,6 +78,14 @@ impl PeerManager {
                 self.store.set_kv(&key, &format!("{id}.{}", random_key()));
             }
         }
+        for id in &group.revoked {
+            if id.starts_with("mobile_") {
+                let key = format!("mobileKey:{id}");
+                if !self.store.get_kv(&key, String::new()).is_empty() {
+                    self.store.set_kv(&key, &"");
+                }
+            }
+        }
         self.store.set_kv("deviceGroup", &group);
         group
     }
@@ -89,6 +97,20 @@ impl PeerManager {
             ..Default::default()
         });
         self.store.get_kv(&format!("mobileKey:{id}"), String::new())
+    }
+
+    pub fn leave_group(&self) {
+        for peer in self.store.list_peers() {
+            self.delete_peer(&peer.peer.id, true);
+        }
+        let _guard = self.group_lock.lock();
+        for id in self.read_group().mobiles {
+            self.store.set_kv(&format!("mobileKey:{id}"), &"");
+        }
+        self.store.set_kv("deviceGroup", &Group {
+            group_id: format!("group_{}", random_key()),
+            ..Default::default()
+        });
     }
 
     pub fn revoke_member(&self, id: &str) {
@@ -110,6 +132,10 @@ impl PeerManager {
         }
         let local = self.store.get_environment_id();
         if sync.group.revoked.contains(&local) {
+            return None;
+        }
+        if self.group().revoked.contains(&sync.sender) || sync.group.revoked.contains(&sync.sender)
+        {
             return None;
         }
         let group = self.merge_group(sync.group);
@@ -213,5 +239,69 @@ mod tests {
         b.merge_group(old);
         assert!(mobile_id(&b.store, &direct).is_none());
         assert!(mobile_id(&a.store, &second).is_some());
+    }
+
+    #[test]
+    fn third_computer_gets_a_direct_link_and_can_authorize_the_phone_without_the_inviter() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = |id: &str| {
+            let store = Arc::new(DaemonStore::open(&dir.path().join(id)).unwrap());
+            store.set_kv("environmentId", &id);
+            PeerManager::new(store.clone(), Arc::new(TunnelManager::new(store)))
+        };
+        let a = manager("env_A");
+        let b = manager("env_B");
+        let c = manager("env_C");
+        let link = |first: &PeerManager, second: &PeerManager| {
+            let id = first.store.get_environment_id();
+            let other = second.store.get_environment_id();
+            first
+                .accept_peer(&other, &other, &[], &second.issue_access(&id))
+                .unwrap();
+            second
+                .accept_peer(&id, &id, &[], &first.issue_access(&other))
+                .unwrap();
+        };
+        link(&a, &b);
+        link(&a, &c);
+        let phone = a.enroll_mobile();
+        let mobile = mobile_id(&a.store, &phone).unwrap();
+        let announce = |target: &PeerManager, introductions: BTreeMap<String, String>| {
+            let sender = a.store.get_environment_id();
+            let key = target.issue_access(&sender);
+            target
+                .receive_group(
+                    Sync {
+                        sender,
+                        group: a.group(),
+                        computers: a.list_peers(),
+                        introductions,
+                    },
+                    &key,
+                )
+                .unwrap()
+        };
+        let from_b = announce(&b, BTreeMap::new());
+        let from_c = announce(&c, BTreeMap::new());
+        announce(
+            &b,
+            [("env_C".into(), from_c.introductions["env_B"].clone())].into(),
+        );
+        announce(
+            &c,
+            [("env_B".into(), from_b.introductions["env_C"].clone())].into(),
+        );
+        assert!(b.delete_peer("env_A", false));
+        assert!(c.delete_peer("env_A", false));
+        let token = b.store.get_peer("env_C").unwrap().token.unwrap();
+        assert!(crate::auth::accepts_token(&c.store, &token));
+        assert!(crate::auth::accepts_token(
+            &b.store,
+            &from_b.mobiles[&mobile]
+        ));
+        assert!(!crate::auth::accepts_token(
+            &c.store,
+            &from_b.mobiles[&mobile]
+        ));
     }
 }

@@ -616,7 +616,7 @@ pub fn render_devices_section(
                     )
                 }),
         )
-        .when(app.remote.connected, |el| el.child(render_unpair(app, t, cx)))
+        .when(app.remote.connected || (app.local_environment.is_some() && (!app.remote.mobiles.is_empty() || app.peers.iter().any(|p| !p.is_local))), |el| el.child(render_unpair(app, t, cx)))
         .into_any_element()
 }
 

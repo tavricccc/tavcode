@@ -342,6 +342,13 @@ impl TavcodeApp {
     /// The background service reports its own view every 30 seconds. A connection that works
     /// from here outranks it, and must survive it.
     pub fn handle_peers_updated(&mut self, mut peers: Vec<EnvironmentPeer>, cx: &mut Context<Self>) {
+        if self.remote.connected {
+            for old in &self.peers {
+                if self.paired_hosts.host(&old.id).is_some() && !peers.iter().any(|p| p.id == old.id) {
+                    peers.push(old.clone());
+                }
+            }
+        }
         for peer in &mut peers {
             if let Some(link) = self.peer_links.get(&peer.id).filter(|l| l.connected) {
                 peer.status = "online".into();
@@ -451,8 +458,8 @@ impl TavcodeApp {
         let before = self.thread_versions();
 
         self.rt.spawn(async move {
-            if let Ok(ids) = api.mobile_members().await {
-                let _ = ui_tx.send(UiSignal::MobileMembers(sync_gen, ids));
+            if let Ok(ids) = api.group_members().await {
+                let _ = ui_tx.send(UiSignal::GroupMembers(sync_gen, ids));
             }
             let Ok(grants) = api.get_peer_connections().await else { return };
             let _ = ui_tx.send(UiSignal::GroupGrants(sync_gen, grants.clone()));

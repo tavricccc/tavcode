@@ -140,6 +140,10 @@ pub fn is_authorized_request(
     remote_addr: SocketAddr,
     store: &DaemonStore,
 ) -> bool {
+    let provided = extract_auth_token(headers, uri);
+    if let Some(token) = provided.as_deref().filter(|t| t.starts_with("mobile_") && t.contains('.')) {
+        return crate::peers::group::mobile_id(store, token).is_some();
+    }
     let origin = headers.get("origin").and_then(|v| v.to_str().ok());
     let host = headers.get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
     let same_origin = match origin {
@@ -157,7 +161,7 @@ pub fn is_authorized_request(
     if !store.get_app_settings().remote_auth_enabled && is_loopback_ip(remote_addr.ip()) {
         return true;
     }
-    let Some(provided) = extract_auth_token(headers, uri) else {
+    let Some(provided) = provided else {
         return false;
     };
     accepts_token(store, &provided)

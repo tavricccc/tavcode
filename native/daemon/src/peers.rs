@@ -225,6 +225,7 @@ impl PeerManager {
     }
 
     pub fn issue_access(&self, id: &str) -> String {
+        let _guard = self.group_lock.lock();
         let key = format!("access:{id}");
         let existing = self.store.get_kv::<String>(&key, String::new());
         if !existing.is_empty() {

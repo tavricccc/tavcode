@@ -750,7 +750,7 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/peers/confirm", post(handle_confirm_peer))
         .route("/api/peers/report", post(handle_peer_report))
         .route("/api/peers/{id}/reports", post(handle_collect_reports))
-        .route("/api/group", get(handle_group))
+        .route("/api/group", get(handle_group).delete(handle_leave_group))
         .route("/api/group/sync", post(handle_group_sync))
         .route("/api/group/members/{id}", delete(handle_revoke_member))
         .route("/api/peers/connections", get(handle_peer_connections))
@@ -2051,11 +2051,28 @@ async fn handle_collect_reports(
     Json(reports).into_response()
 }
 
+async fn handle_leave_group(
+    State(state): State<Arc<AppState>>, ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap, uri: Uri,
+) -> Response {
+    let token = extract_auth_token(&headers, &uri).unwrap_or_default();
+    if let Some(id) = crate::peers::group::mobile_id(&state.store, &token) {
+        state.peers.revoke_member(&id);
+    } else if is_direct_local_request(&headers, addr) {
+        state.peers.leave_group();
+    } else {
+        return err_json(StatusCode::FORBIDDEN, "僅能讓自己的裝置離開群組");
+    }
+    state.drop_revoked_clients();
+    Json(json!({"ok": true})).into_response()
+}
+
 async fn handle_group(State(state): State<Arc<AppState>>) -> Response {
     let group = state.peers.group();
     Json(json!({
         "groupId": group.group_id,
         "mobiles": group.mobiles,
+        "revoked": group.revoked,
         "computers": state.peers.list_peers(),
         "local": state.peers.get_local_environment_fast()
     })).into_response()
@@ -2539,11 +2556,10 @@ async fn handle_ws(
     }
     let explicit_subs = q.get("subscriptions").map(|s| s.as_str()) == Some("explicit");
     let last_event_seq = q.get("lastEventSeq").and_then(|s| s.parse::<i64>().ok());
-    let token = if is_direct_local_request(&headers, remote_addr) || !state.store.get_app_settings().remote_auth_enabled {
-        None
-    } else {
-        extract_auth_token(&headers, &uri)
-    };
+    let token = extract_auth_token(&headers, &uri).filter(|token| {
+        token.starts_with("mobile_")
+            || (!is_direct_local_request(&headers, remote_addr) && state.store.get_app_settings().remote_auth_enabled)
+    });
     let lan = !is_loopback_ip(remote_addr.ip());
     ws.on_upgrade(move |socket| {
         ws_connection_loop(socket, state, explicit_subs, last_event_seq, token, lan)

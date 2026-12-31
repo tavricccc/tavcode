@@ -641,10 +641,12 @@ impl ApiClient {
         }
     }
 
-    pub async fn mobile_members(&self) -> Result<Vec<String>> {
-        #[derive(serde::Deserialize)]
-        struct Group { mobiles: Vec<String> }
-        Ok(self.get_json::<Group>("/api/group", None).await?.mobiles)
+    pub async fn group_members(&self) -> Result<GroupMembers> {
+        self.get_json("/api/group", None).await
+    }
+
+    pub async fn leave_group(&self) -> Result<Value> {
+        self.delete_json("/api/group", None).await
     }
 
     pub async fn delete_peer(&self, peer_id: &str) -> Result<Value> {

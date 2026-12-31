@@ -1,6 +1,6 @@
 # tavcode for iPhone and iPad
 
-The device build opens the same GPUI `TavcodeApp` as Windows. First launch shows the pairing form. Subsequent launches restore the remote connection from Keychain and open the shared conversation list. The phone never starts a local daemon. Phones and upright iPads show it as pages and bottom sheets, after the PWA (`client-ui/src/ui/phone`). From 900 points of width it shows the desktop layout.
+The device build opens the same GPUI `TavcodeApp` as Windows. First launch offers QR scanning and manual pairing. Subsequent launches show the group cache while the phone verifies saved computers in parallel using credentials from Keychain. The phone never starts a local daemon. Phones and upright iPads show it as pages and bottom sheets, after the PWA (`client-ui/src/ui/phone`). From 900 points of width it shows the desktop layout.
 
 The simulator also contains a system test shell. Only the system and input tests launch it with `TAVCODE_PROBE`. `ClientTests` opens the normal app, checks the guide and back button, rotates the display and brings the app back to the foreground. Look for `client-*.png` in the iPhone and iPad screenshot artifacts.
 
@@ -19,10 +19,15 @@ Every build runs in the `iOS` GitHub Actions workflow, which needs no Apple acco
 - `tavcode-ios-unsigned-ipa`: the device build. Sign it with your own Apple ID using a sideloading tool.
 - `tavcode-ios-simulator` contains the app for x86sim. Pushes to `tavcode/pure-hill` only build the two artifacts. Run the workflow manually for XCTest and `tavcode-ios-screenshots-*`.
 
-On first launch, enter the computer URL and the eight hexadecimal digits from
-Settings → Devices → Generate pairing code. The phone stores the token in Keychain
-and verifies the computer ID before reconnecting. Use Settings → Devices to forget the
-computer on this phone. This does not rotate the computer's shared token.
+Generate an invitation in Settings → Devices on a group computer. Scan the QR code or
+enter its URL and eight-digit code. Keep the inviting computer online until the
+other computers have appeared and connected at least once. The phone can then
+reconnect to them directly. On a network change it probes saved routes again and
+resumes subscriptions from the last received sequence number.
+
+Leaving clears local pairing credentials and the conversation cache. If the phone
+is offline, remove its entry on a computer to revoke its server-side credentials.
+Older installations with a shared token need a new invitation for individual revocation.
 
 On a Mac with Xcode:
 

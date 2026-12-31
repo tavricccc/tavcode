@@ -56,3 +56,19 @@ cargo build --release --offline --manifest-path native/daemon/Cargo.toml
 # Run head-to-head benchmark against the Node.js daemon (isolated temp data)
 node native/daemon/benches/compare.mjs
 ```
+
+## Native device groups
+
+Native mobile clients redeem an invitation with `mobile: true`. Each computer
+issues a separate credential for that mobile ID. Legacy clients can still use
+`/api/peers/*`. A newly enrolled phone obtains direct credentials through
+`GET /api/peers/connections` after the computers have exchanged membership.
+
+- `GET /api/group` lists computers, mobile IDs and revocations without credentials.
+- `POST /api/group/sync` requires the sending computer’s own peer credential.
+  Computers exchange membership, addresses and introductions on peer refresh.
+- `DELETE /api/group/members/{id}` revokes a member. Revocations take precedence
+  over older membership records. Offline computers apply them upon synchronization.
+- `DELETE /api/group` leaves from a local computer or a mobile session.
+
+Revocation cannot reach an isolated computer until a remaining member can contact it.

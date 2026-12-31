@@ -425,6 +425,14 @@ pub struct TrackedProcess {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct GroupMembers {
+    pub mobiles: Vec<String>,
+    #[serde(default)]
+    pub revoked: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PeerConnectionGrant {
     pub id: String,
     #[serde(default)]

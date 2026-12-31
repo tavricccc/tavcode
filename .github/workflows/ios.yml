@@ -128,6 +128,7 @@ jobs:
       - name: Test group membership
         working-directory: native/daemon
         run: cargo test --locked --lib peers::group
+      - run: rustup component add clippy
       - name: Check native crates with Clippy
         run: |
           foreach ($crate in 'daemon','client-core','client-ui') {
