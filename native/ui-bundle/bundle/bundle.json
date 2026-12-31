@@ -1,7 +1,7 @@
 {
   "$schema": "../schema/bundle.schema.json",
-  "bundleVersion": "0.5.6",
-  "revision": 14,
+  "bundleVersion": "0.5.7",
+  "revision": 15,
   "runtime": {
     "maxExclusive": "3.0.0",
     "min": "2.0.0"
