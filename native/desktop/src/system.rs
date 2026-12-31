@@ -178,6 +178,39 @@ pub fn set_app_user_model_id() {
     }
 }
 
+/// The caret of the input method, in UTF-16 units from the start of the composed text.
+/// GPUI moves it to the end of the text whenever it is beside converted characters, which hides
+/// where the arrow keys went in Zhuyin and similar input methods.
+pub fn composition_caret(window: &gpui::Window) -> Option<usize> {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows_sys::Win32::UI::Input::Ime::{
+            GCS_CURSORPOS, ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext,
+        };
+        let RawWindowHandle::Win32(h) = HasWindowHandle::window_handle(window).ok()?.as_raw() else {
+            return None;
+        };
+        let hwnd = h.hwnd.get() as _;
+        let caret = unsafe {
+            let context = ImmGetContext(hwnd);
+            if context.is_null() {
+                return None;
+            }
+            let caret = ImmGetCompositionStringW(context, GCS_CURSORPOS, std::ptr::null_mut(), 0);
+            ImmReleaseContext(hwnd, context);
+            caret
+        };
+        // Negative values are errors.
+        usize::try_from(caret).ok()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        None
+    }
+}
+
 /// Hides the window without closing it, so the tray can bring it back with its state.
 pub fn hide_window(window: &gpui::Window) {
     #[cfg(windows)]

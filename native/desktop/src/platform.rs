@@ -165,6 +165,10 @@ impl Platform for DesktopPlatform {
         );
     }
 
+    fn composition_caret(&self, window: &Window) -> Option<usize> {
+        system::composition_caret(window)
+    }
+
     fn hide_window(&self, window: &Window) {
         system::hide_window(window);
     }

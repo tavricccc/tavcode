@@ -232,6 +232,12 @@ pub trait Platform: Send + Sync + 'static {
         Box::pin(std::future::ready(None))
     }
 
+    /// Where the input method has its caret, in UTF-16 units from the start of the text being
+    /// composed. `None` leaves it to what GPUI reports.
+    fn composition_caret(&self, _window: &Window) -> Option<usize> {
+        None
+    }
+
     // --- Notifications ---
 
     /// Called when the user starts something worth a notification later. Asks for permission
@@ -387,4 +393,9 @@ pub fn open_web_url(url: &str) -> Result<()> {
 /// Whether to leave the menu over selected text to the system. False before [`install`].
 pub fn has_text_menu() -> bool {
     PLATFORM.get().is_some_and(|platform| platform.has_text_menu())
+}
+
+/// See [`Platform::composition_caret`]. `None` before [`install`].
+pub fn composition_caret(window: &Window) -> Option<usize> {
+    PLATFORM.get().and_then(|platform| platform.composition_caret(window))
 }

@@ -1114,7 +1114,7 @@ impl EntityInputHandler for TextInput {
         range_utf16: Option<Range<usize>>,
         new_text: &str,
         new_selected_range_utf16: Option<Range<usize>>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.marked_range.is_none() {
@@ -1129,7 +1129,8 @@ impl EntityInputHandler for TextInput {
         if !new_text.is_empty() {
             self.marked_range = Some(range.start..range.start + new_text.len());
         }
-        if let Some(sel) = new_selected_range_utf16 {
+        let caret = crate::platform::composition_caret(window).filter(|_| !new_text.is_empty());
+        if let Some(sel) = caret.map(|at| at..at).or(new_selected_range_utf16) {
             // The IME reports its caret relative to the text it just inserted.
             let at = |units: usize| {
                 let mut seen = 0;
