@@ -532,7 +532,7 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
             }
             ThreadRowItem::Place => div().flex_1().min_w_0().truncate().child(place.clone()).into_any_element(),
             ThreadRowItem::SubagentCount => {
-                if thread.total_subagents <= 0 {
+                if thread.total_subagents == 0 {
                     return None;
                 }
                 div()

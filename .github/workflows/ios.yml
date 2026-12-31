@@ -138,6 +138,7 @@ jobs:
             Pop-Location
           }
       - name: Test shared crates
+        if: ${{ !cancelled() }}
         run: |
           foreach ($crate in 'ui-bundle','client-core','client-ui') {
             Push-Location "native/$crate"
@@ -146,6 +147,7 @@ jobs:
             Pop-Location
           }
       - name: Test desktop
+        if: ${{ !cancelled() }}
         working-directory: native/desktop
         run: cargo test --locked
 
