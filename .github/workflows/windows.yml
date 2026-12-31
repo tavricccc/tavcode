@@ -4,6 +4,11 @@ name: Windows
 # made by hand, because every installed app updates itself from the newest one.
 on:
   workflow_dispatch:
+    inputs:
+      installer_only:
+        description: Build the installer without running tests
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -99,6 +104,7 @@ jobs:
           compression-level: 0
 
   daemon:
+    if: ${{ !inputs.installer_only }}
     runs-on: windows-latest
     timeout-minutes: 40
     env:
