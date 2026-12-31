@@ -1089,7 +1089,7 @@ pub(crate) fn render_quick_look_in_drawer(
                 .into_any_element(),
             // Already turned into an image above.
             QuickLookBody::Pdf { .. } => div().into_any_element(),
-            QuickLookBody::Document(sections) => div()
+            QuickLookBody::Document(sections) => crate::ui::bounce::bouncy("ql-doc-scroll-bounce", crate::ui::bounce::Scrolled::Area(app.ql_scroll.clone()), div()
                 .id("ql-doc-scroll")
                 .track_scroll(&app.ql_scroll)
                 .flex_1()
@@ -1126,7 +1126,7 @@ pub(crate) fn render_quick_look_in_drawer(
                                 }))
                                 .into_any_element(),
                         })
-                }))
+                })))
                 .into_any_element(),
             QuickLookBody::Audio(player) => div()
                 .flex_1()
@@ -1227,7 +1227,7 @@ pub(crate) fn render_quick_look_in_drawer(
                     )
                     // Folder entry list
                     .child(
-                        div()
+                        crate::ui::bounce::bouncy("ql-folder-scroll-bounce", crate::ui::bounce::Scrolled::Area(app.ql_scroll.clone()), div()
                             .id("ql-folder-scroll")
                             .track_scroll(&app.ql_scroll)
                             .flex_1()
@@ -1308,7 +1308,7 @@ pub(crate) fn render_quick_look_in_drawer(
                                             })
                                     }))
                                     .into_any_element()
-                            }),
+                            })),
                     )
                     .into_any_element()
             }
@@ -1400,31 +1400,31 @@ pub(crate) fn render_quick_look_in_drawer(
             } => {
                 // Rich Markdown preview when `!source_mode`
                 if !source_mode && is_markdown_name(&ql.display_name) {
-                    div()
+                    crate::ui::bounce::bouncy("ql-md-scroll-bounce", crate::ui::bounce::Scrolled::Area(app.ql_scroll.clone()), div()
                         .id("ql-md-scroll")
                         .track_scroll(&app.ql_scroll)
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
                         .p(px(14.0))
-                        .child(render_markdown_document(app, &content, "ql-md", &t, cx))
+                        .child(render_markdown_document(app, &content, "ql-md", &t, cx)))
                         .into_any_element()
                 } else if !source_mode && is_html_name(&ql.display_name) {
                     let shot = app.timeline_state.html_shots.get(&file_key(ql.request_id));
-                    div()
+                    crate::ui::bounce::bouncy("ql-html-scroll-bounce", crate::ui::bounce::Scrolled::Area(app.ql_scroll.clone()), div()
                         .id("ql-html-scroll")
                         .track_scroll(&app.ql_scroll)
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .child(picture(shot, app.display_scale, &t))
+                        .child(picture(shot, app.display_scale, &t)))
                         .into_any_element()
                 } else if let Some(sep) =
                     (!source_mode).then(|| is_csv_or_tsv(&ql.display_name)).flatten()
                 {
                     // Rich CSV/TSV table preview when `!source_mode`
                     let rows = parse_delimited(&content, sep);
-                    div()
+                    crate::ui::bounce::bouncy("ql-csv-scroll-bounce", crate::ui::bounce::Scrolled::Area(app.ql_scroll.clone()), div()
                         .id("ql-csv-scroll")
                         .track_scroll(&app.ql_scroll)
                         .flex_1()
@@ -1433,7 +1433,7 @@ pub(crate) fn render_quick_look_in_drawer(
                         .p(px(14.0))
                         .flex()
                         .flex_col()
-                        .child(render_table(&rows, &t))
+                        .child(render_table(&rows, &t)))
                         .into_any_element()
                 } else {
                     render_source_preview(
@@ -1701,7 +1701,7 @@ fn render_source_preview(
     let no_wrap = app.drawer_state.ql_no_wrap;
     let sel_range = app.drawer_state.ql_selected_lines.map(|(a, b)| (a.min(b), a.max(b)));
 
-    div()
+    crate::ui::bounce::bouncy("ql-body-scroll-bounce", crate::ui::bounce::Scrolled::Area(app.ql_scroll.clone()), div()
         .id("ql-body-scroll")
         .track_scroll(&app.ql_scroll)
         .flex_1()
@@ -1802,6 +1802,6 @@ fn render_source_preview(
                             line_str
                         })),
                 )
-        }))
+        })))
         .into_any_element()
 }

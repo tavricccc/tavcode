@@ -313,7 +313,7 @@ fn render_settings_dialog(
                 )
                 // Nav items
                 .child(
-                    div()
+                    crate::ui::bounce::bouncy_area("settings-nav-scroll-bounce", div()
                         .id("settings-nav-scroll")
                         .flex_1()
                         .min_h_0()
@@ -386,7 +386,7 @@ fn render_settings_dialog(
                                         )
                                         .child(page.label),
                                 )
-                        })),
+                        }))),
                 ),
         )
         // Right content area
@@ -483,7 +483,7 @@ fn render_settings_dialog(
                 )
                 // Scrollable section -> centered article (max-width: 828px)
                 .child(
-                    div()
+                    crate::ui::bounce::bouncy_area("settings-body-scroll-bounce", div()
                         .id("settings-body-scroll")
                         .flex_1()
                         .min_h_0()
@@ -495,7 +495,7 @@ fn render_settings_dialog(
                                 .max_w(px(828.0))
                                 .mx_auto()
                                 .child(render_section(app, open, t, window, cx)),
-                        ),
+                        )),
                 ),
         )
         .children(bundle_page::render_sheet(app, t, cx))

@@ -2,8 +2,9 @@
 //! GPUI stops at the ends and leaves this to the container.
 
 use gpui::{
-    AnyElement, App, ElementId, Entity, Hitbox, HitboxBehavior, ListState, Pixels, ScrollEvent, ScrollHandle, ScrollSource,
-    Stateful, TouchPhase, Window, canvas, div, prelude::*, px,
+    AnyElement, App, Bounds, Element, ElementId, Entity, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, LayoutId,
+    ListState, Pixels, ScrollEvent, ScrollHandle, ScrollSource, Stateful, StyleRefinement, TouchPhase, Window, canvas, div,
+    point, prelude::*, px,
 };
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -30,6 +31,14 @@ impl Scrolled {
             Self::Area(area) => (area.offset().y, area.max_offset().y),
         };
         (offset > px(-0.5), -offset > max - px(0.5))
+    }
+
+    /// Whether there is more than fits.
+    fn scrolls(&self) -> bool {
+        match self {
+            Self::List(list) => list.max_offset_for_scrollbar().y > px(0.0),
+            Self::Area(area) => area.max_offset().y > px(0.0),
+        }
     }
 }
 
@@ -134,15 +143,34 @@ pub fn bouncy_area(id: impl Into<ElementId>, area: Stateful<gpui::Div>) -> impl 
     Bouncy { id: id.into(), scrolled: None, child: Child::Area(area) }
 }
 
-thread_local! {
-    /// Areas that scroll by themselves inside a bouncing one. Each lives as long as its frame.
-    static INNER: RefCell<Vec<Weak<(Hitbox, ScrollHandle)>>> = const { RefCell::new(Vec::new()) };
+/// For a menu, card or box: only what is in it moves, and only when there is more than fits.
+/// Style `shell` first; what is added afterwards bounces.
+pub fn bouncy_box(id: impl Into<ElementId>, shell: Stateful<gpui::Div>) -> BouncyBox {
+    BouncyBox { id: id.into(), shell, scroll: None, children: Vec::new() }
 }
 
-/// Whether a scroll here belongs to an area inside, which has something to scroll.
-fn inner_takes(window: &Window) -> bool {
-    INNER.with_borrow(|areas| {
-        areas.iter().filter_map(Weak::upgrade).any(|area| area.1.max_offset().y > px(0.0) && area.0.should_handle_scroll(window))
+type Area = Rc<(Hitbox, Scrolled)>;
+
+thread_local! {
+    /// What scrolls by itself, outer areas before the ones inside. Each lives as long as its frame.
+    static AREAS: RefCell<Vec<Weak<(Hitbox, Scrolled)>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Call this while painting, before the content of the area.
+fn add_area(hitbox: Hitbox, scrolled: Scrolled) -> Area {
+    let area = Rc::new((hitbox, scrolled));
+    AREAS.with_borrow_mut(|areas| {
+        areas.retain(|area| area.strong_count() > 0);
+        areas.push(Rc::downgrade(&area));
+    });
+    area
+}
+
+/// Whether a scroll here belongs to an area inside this one, which has something to scroll.
+fn inner_takes(outer: &Area, window: &Window) -> bool {
+    AREAS.with_borrow(|areas| {
+        let mut areas = areas.iter().filter_map(Weak::upgrade).skip_while(|area| !Rc::ptr_eq(area, outer)).skip(1);
+        areas.any(|area| area.1.scrolls() && area.0.should_handle_scroll(window))
     })
 }
 
@@ -152,13 +180,9 @@ pub fn contain_scroll(area: ScrollHandle) -> impl IntoElement {
     canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
         move |_, hitbox, window, _| {
-            let area = Rc::new((hitbox, area));
-            INNER.with_borrow_mut(|areas| {
-                areas.retain(|area| area.strong_count() > 0);
-                areas.push(Rc::downgrade(&area));
-            });
+            let area = add_area(hitbox, Scrolled::Area(area));
             window.on_mouse_event(move |_: &ScrollEvent, pass, window, cx| {
-                if pass.bubble() && area.1.max_offset().y > px(0.0) && area.0.should_handle_scroll(window) {
+                if pass.bubble() && area.1.scrolls() && area.0.should_handle_scroll(window) {
                     cx.stop_propagation();
                 }
             });
@@ -182,22 +206,14 @@ struct Bouncy {
 
 impl RenderOnce for Bouncy {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = window.use_keyed_state(self.id, cx, |_, _| (Bounce::default(), ScrollHandle::new(), px(0.0)));
+        let state = bounce_state(self.id, window, cx);
         let own = state.read(cx).1.clone();
         let child = match self.child {
             Child::Any(child) => child,
             Child::Area(area) => area.track_scroll(&own).into_any_element(),
         };
         let scrolled = self.scrolled.unwrap_or(Scrolled::Area(own));
-        let now = Instant::now();
-        let (offset, moving) = state.update(cx, |(bounce, _, height), _| {
-            let height = f32::from(*height);
-            let moving = bounce.settle(height, now);
-            (bounce.offset(height, now), moving)
-        });
-        if moving {
-            window.request_animation_frame();
-        }
+        let offset = current_offset(&state, window, cx);
         div()
             .relative()
             .size_full()
@@ -209,45 +225,183 @@ impl RenderOnce for Bouncy {
     }
 }
 
-fn watch(state: Entity<(Bounce, ScrollHandle, Pixels)>, scrolled: Scrolled) -> impl IntoElement {
+/// How it bounces, a handle for an area without one, and the height of the area.
+type BounceState = Entity<(Bounce, ScrollHandle, Pixels)>;
+
+fn bounce_state(id: ElementId, window: &mut Window, cx: &mut App) -> BounceState {
+    window.use_keyed_state(id, cx, |_, _| (Bounce::default(), ScrollHandle::new(), px(0.0)))
+}
+
+/// How far the content is from its place in this frame. Asks for the next one while it springs.
+fn current_offset(state: &BounceState, window: &mut Window, cx: &mut App) -> f32 {
+    let now = Instant::now();
+    let (offset, moving) = state.update(cx, |(bounce, _, height), _| {
+        let height = f32::from(*height);
+        let moving = bounce.settle(height, now);
+        (bounce.offset(height, now), moving)
+    });
+    if moving {
+        window.request_animation_frame();
+    }
+    offset
+}
+
+fn watch(state: BounceState, scrolled: Scrolled) -> impl IntoElement {
     canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-        move |bounds, hitbox, window, cx| {
-            let height = bounds.size.height;
-            state.update(cx, |state, _| state.2 = height);
-            let view = window.current_view();
-            window.on_mouse_event(move |event: &ScrollEvent, pass, window, cx| {
-                if !pass.capture() || event.source != ScrollSource::Touch || !hitbox.should_handle_scroll(window) {
-                    return;
-                }
-                if event.touch_phase == TouchPhase::Started {
-                    // Reading on puts the keyboard away.
-                    window.blur(cx);
-                }
-                if inner_takes(window) {
-                    return;
-                }
-                let delta = f32::from(event.delta.pixel_delta(px(20.0)).y);
-                let still = cx.reduce_motion();
-                let (taken, moved) = state.update(cx, |(bounce, ..), _| {
-                    if still {
-                        *bounce = Bounce::default();
-                        return (false, false);
-                    }
-                    let taken = bounce.step(delta, event.touch_phase, scrolled.ends(), height.into(), Instant::now());
-                    (taken, !matches!(bounce.pull, Pull::Rest))
-                });
-                if taken {
-                    cx.stop_propagation();
-                }
-                if taken || moved {
-                    cx.notify(view);
-                }
-            });
-        },
+        move |_, hitbox, window, cx| listen(state, hitbox, scrolled, Kind::Page, window, cx),
     )
     .absolute()
     .inset_0()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    /// Bounces even when all of it fits, and puts the keyboard away.
+    Page,
+    Box,
+}
+
+/// Follows the finger on an area. Call this while painting, before its content.
+fn listen(state: BounceState, hitbox: Hitbox, scrolled: Scrolled, kind: Kind, window: &mut Window, cx: &mut App) {
+    let height = hitbox.bounds.size.height;
+    state.update(cx, |state, _| state.2 = height);
+    let view = window.current_view();
+    let area = add_area(hitbox, scrolled);
+    window.on_mouse_event(move |event: &ScrollEvent, pass, window, cx| {
+        if !pass.capture() || event.source != ScrollSource::Touch || !area.0.should_handle_scroll(window) {
+            return;
+        }
+        if kind == Kind::Page && event.touch_phase == TouchPhase::Started {
+            // Reading on puts the keyboard away.
+            window.blur(cx);
+        }
+        if (kind == Kind::Box && !area.1.scrolls()) || inner_takes(&area, window) {
+            return;
+        }
+        let delta = f32::from(event.delta.pixel_delta(px(20.0)).y);
+        let still = cx.reduce_motion();
+        let (taken, moved) = state.update(cx, |(bounce, ..), _| {
+            if still {
+                *bounce = Bounce::default();
+                return (false, false);
+            }
+            let taken = bounce.step(delta, event.touch_phase, area.1.ends(), height.into(), Instant::now());
+            (taken, !matches!(bounce.pull, Pull::Rest))
+        });
+        if taken {
+            cx.stop_propagation();
+        }
+        if taken || moved {
+            cx.notify(view);
+        }
+    });
+}
+
+/// See [`bouncy_box`].
+#[derive(IntoElement)]
+pub struct BouncyBox {
+    id: ElementId,
+    shell: Stateful<gpui::Div>,
+    scroll: Option<ScrollHandle>,
+    children: Vec<AnyElement>,
+}
+
+impl BouncyBox {
+    /// Uses this handle, as `track_scroll` does. Do not set one on the shell itself.
+    pub fn track(mut self, scroll: &ScrollHandle) -> Self {
+        self.scroll = Some(scroll.clone());
+        self
+    }
+}
+
+impl Styled for BouncyBox {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.shell.style()
+    }
+}
+
+impl ParentElement for BouncyBox {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for BouncyBox {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = bounce_state(self.id, window, cx);
+        let scroll = self.scroll.unwrap_or_else(|| state.read(cx).1.clone());
+        let offset = px(current_offset(&state, window, cx));
+        // The first child listens for all of them: it is painted inside the shell, before the rest.
+        let mut listener = Some((state, scroll.clone()));
+        self.shell.track_scroll(&scroll).children(self.children.into_iter().map(move |child| Shifted {
+            child,
+            offset,
+            listener: listener.take(),
+        }))
+    }
+}
+
+/// Draws `child` away from its place. The layout does not know, so sizes and scrolling stay right.
+struct Shifted {
+    child: AnyElement,
+    offset: Pixels,
+    listener: Option<(BounceState, ScrollHandle)>,
+}
+
+impl Element for Shifted {
+    type RequestLayoutState = ();
+    type PrepaintState = Option<Hitbox>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Hitbox> {
+        // The shell has already told the handle where it is in this frame.
+        let hitbox =
+            self.listener.as_ref().map(|(_, scroll)| window.insert_hitbox(scroll.bounds(), HitboxBehavior::Normal));
+        window.with_element_offset(point(px(0.0), self.offset), |window| self.child.prepaint(window, cx));
+        hitbox
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        hitbox: &mut Option<Hitbox>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let (Some((state, scroll)), Some(hitbox)) = (self.listener.take(), hitbox.take()) {
+            listen(state, hitbox, Scrolled::Area(scroll), Kind::Box, window, cx);
+        }
+        self.child.paint(window, cx);
+    }
 }
 
 #[cfg(test)]
@@ -300,5 +454,56 @@ mod tests {
         let now = Instant::now();
         assert!(!bounce.step(50.0, TouchPhase::Started, (false, false), HEIGHT, now));
         assert_eq!(bounce.offset(HEIGHT, now), 0.0);
+    }
+
+    struct Nested(ScrollHandle, ScrollHandle);
+    impl gpui::Render for Nested {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let row = |name: &'static str| div().debug_selector(move || name.into()).h(px(200.0)).flex_none();
+            let inner = bouncy_box("inner-bounce", div().id("inner").h(px(100.0)).flex_none().overflow_y_scroll().p(px(10.0)))
+                .track(&self.1)
+                .child(row("inner-row"));
+            let inner = div().relative().flex_none().child(contain_scroll(self.1.clone())).child(inner);
+            let page = div().id("page").size_full().overflow_y_scroll().flex().flex_col();
+            let page = page.track_scroll(&self.0).child(inner).child(row("page-row")).child(row("last"));
+            div().size(px(300.0)).flex().flex_col().child(bouncy("page-bounce", Scrolled::Area(self.0.clone()), page))
+        }
+    }
+
+    fn pan(cx: &mut gpui::VisualTestContext, y: f32, delta: f32, touch_phase: TouchPhase) {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(50.0), px(y)),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(delta))),
+            touch_phase,
+            source: ScrollSource::Touch,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn only_the_area_under_the_finger_bounces(cx: &mut gpui::TestAppContext) {
+        let (page, inner) = (ScrollHandle::new(), ScrollHandle::new());
+        let handles = (page.clone(), inner.clone());
+        let (_, cx) = cx.add_window_view(|_, _| Nested(handles.0, handles.1));
+        cx.run_until_parked();
+        let top = |cx: &mut gpui::VisualTestContext, name| f32::from(cx.debug_bounds(name).unwrap().origin.y);
+        assert_eq!((top(cx, "inner-row"), top(cx, "page-row")), (10.0, 100.0));
+        assert_eq!(inner.max_offset().y, px(120.0));
+
+        pan(cx, 50.0, 40.0, TouchPhase::Started);
+        assert!(top(cx, "inner-row") > 20.0);
+        assert_eq!(top(cx, "page-row"), 100.0);
+        // Neither the size of the content nor the shell changes while it is pulled.
+        assert_eq!((inner.max_offset().y, inner.bounds().origin.y), (px(120.0), px(0.0)));
+        pan(cx, 50.0, -60.0, TouchPhase::Moved);
+        assert_eq!(top(cx, "inner-row"), 10.0);
+        pan(cx, 50.0, -30.0, TouchPhase::Moved);
+        assert_eq!(inner.offset().y, px(-30.0));
+        assert_eq!(page.offset().y, px(0.0));
+
+        pan(cx, 200.0, 40.0, TouchPhase::Started);
+        assert!(top(cx, "page-row") > 110.0);
+        assert_eq!(page.offset().y, px(0.0));
     }
 }

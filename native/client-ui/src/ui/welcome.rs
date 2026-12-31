@@ -167,7 +167,7 @@ impl TavcodeApp {
                         }),
                 )
         };
-        div()
+        let page = crate::ui::bounce::bouncy_box("welcome-bounce", div()
             .id("welcome")
             .size_full()
             .bg(t.canvas)
@@ -181,7 +181,7 @@ impl TavcodeApp {
             .flex()
             .flex_col()
             .items_center()
-            .overflow_y_scroll()
+            .overflow_y_scroll())
             .child(
                 div()
                     .min_h_full()
@@ -232,6 +232,7 @@ impl TavcodeApp {
                                 "解除配對"
                             }),
                     ),
-            )
+            );
+        div().id("welcome-page").size_full().child(page)
     }
 }

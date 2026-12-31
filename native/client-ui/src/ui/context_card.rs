@@ -80,7 +80,7 @@ pub fn render_context_card(
     let in_sheet = app.phone.active();
     // Rows, padding of a section, and icons (`.context-in-sheet`).
     let (row_height, pad_x, pad_y, mark) = if in_sheet { (44.0, 12.0, 4.0, 17.0) } else { (32.0, 10.0, 8.0, 15.0) };
-    let mut card = div()
+    let card = div()
         .id("context-card")
         .map(|el| if in_sheet {
             el.w_full()
@@ -104,6 +104,7 @@ pub fn render_context_card(
         .when(floating && !in_sheet, |el| {
             el.shadow(t.shadow(tavcode_ui_bundle::ShadowToken::FloatingCard))
         });
+    let mut card = crate::ui::bounce::bouncy_box("context-card-bounce", card);
 
     let mut has_section = false;
     let section = |with_border: bool| {

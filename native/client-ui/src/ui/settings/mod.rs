@@ -1073,7 +1073,7 @@ pub fn render_select(
             let t_menu = t.clone();
             el.child(
                 deferred(crate::ui::parts::fade_in(
-                    div()
+                    crate::ui::bounce::bouncy_box(SharedString::from(format!("sel-menu-bounce-{select_id}")), div()
                         .id(SharedString::from(format!("sel-menu-{select_id}")))
                         .occlude()
                         .absolute()
@@ -1093,7 +1093,7 @@ pub fn render_select(
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                         .on_scroll(|_, _, cx| cx.stop_propagation())
-                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .on_click(|_, _, cx| cx.stop_propagation()))
                         .children(options.into_iter().enumerate().map(|(i, opt)| {
                             let active = opt.value == selected_owned;
                             let val = opt.value.clone();

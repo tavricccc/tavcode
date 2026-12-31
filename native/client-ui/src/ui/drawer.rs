@@ -954,13 +954,13 @@ fn render_files_surface(
         }
     };
 
-    div()
+    crate::ui::bounce::bouncy_area("drawer-files-scroll-bounce", div()
         .id("drawer-files-scroll")
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
         .p(px(8.0))
-        .child(content)
+        .child(content))
         .into_any_element()
 }
 
@@ -1154,7 +1154,7 @@ fn render_diff_surface(
         )
         // Diff file list
         .child(
-            div()
+            crate::ui::bounce::bouncy_area("drawer-diff-scroll-bounce", div()
                 .id("drawer-diff-scroll")
                 .flex_1()
                 .min_h_0()
@@ -1353,7 +1353,7 @@ fn render_diff_surface(
                                 }))
                         }))
                         .into_any_element()
-                }),
+                })),
         )
         .into_any_element()
 }
@@ -1375,7 +1375,7 @@ fn render_tasks_surface(
         .unwrap_or(&[]);
     let tasks = background_tasks(events);
 
-    div()
+    crate::ui::bounce::bouncy_area("drawer-tasks-scroll-bounce", div()
         .id("drawer-tasks-scroll")
         .flex_1()
         .min_h_0()
@@ -1496,7 +1496,7 @@ fn render_tasks_surface(
                         }))
                 }))
                 .into_any_element()
-        })
+        }))
         .into_any_element()
 }
 
@@ -1619,7 +1619,7 @@ fn render_subagents_list(
         .flex()
         .flex_col()
         .child(
-            div()
+            crate::ui::bounce::bouncy_area("drawer-subagents-scroll-bounce", div()
                 .id("drawer-subagents-scroll")
                 .flex_1()
                 .min_h_0()
@@ -1751,7 +1751,7 @@ fn render_subagents_list(
                                 )
                         }))
                         .into_any_element()
-                }),
+                })),
         )
         // Footer summary
         .child(

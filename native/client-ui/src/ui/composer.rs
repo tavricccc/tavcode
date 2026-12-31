@@ -1176,14 +1176,14 @@ fn render_model_picker_popover(
                         .flex_col()
                         .gap(px(3.0))
                         .child(
-                            div()
+                            crate::ui::bounce::bouncy_box("mp-rail-bounce", div()
                                 .id("mp-rail-scroll")
                                 .flex_1()
                                 .min_h_0()
                                 .overflow_y_scroll()
                                 .flex()
                                 .flex_col()
-                                .gap(px(3.0))
+                                .gap(px(3.0)))
                                 .child(
                                     rail_button("mp-rail-fav".into(), rail.is_none(), t.ui.text.phone.favorites.to_string())
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1468,7 +1468,7 @@ fn render_composer_autocomplete(
     let menu = match kind {
         AutocompleteKind::Slash(commands) => {
             let selected = app.autocomplete_index.min(commands.len().saturating_sub(1));
-            popup("slash-autocomplete", t)
+            crate::ui::bounce::bouncy_box("slash-bounce", popup("slash-autocomplete", t)
                 .absolute()
                 .bottom(gpui::relative(1.0))
                 .mb(px(8.0))
@@ -1476,9 +1476,8 @@ fn render_composer_autocomplete(
                 .right(px(8.0))
                 .max_h(px(244.0))
                 .overflow_y_scroll()
-                .track_scroll(&app.autocomplete_scroll)
                 .border_1()
-                .border_color(t.border)
+                .border_color(t.border)).track(&app.autocomplete_scroll)
                 .children(commands.into_iter().enumerate().map(|(i, command)| {
                     let tid_c = tid_owned.clone();
                     let name = format!("/{}", command.name);
@@ -1509,14 +1508,14 @@ fn render_composer_autocomplete(
         }
         AutocompleteKind::Mention { start, end, matches } => {
             let selected = app.autocomplete_index.min(matches.len().saturating_sub(1));
-            popup("mention-autocomplete", t)
+            crate::ui::bounce::bouncy_box("mention-bounce", popup("mention-autocomplete", t)
                 .absolute()
                 .bottom(gpui::relative(1.0))
                 .mb(px(8.0))
                 .left(px(8.0))
                 .right(px(8.0))
                 .border_1()
-                .border_color(t.border)
+                .border_color(t.border))
                 .child(
                     div()
                         .px(px(10.0))
@@ -1706,13 +1705,13 @@ pub fn render_auto_resume_card(
                 )
                 .when(!items.is_empty(), |el| {
                     el.child(
-                        div()
+                        crate::ui::bounce::bouncy_box(SharedString::from(format!("schedule-bounce-{tid}")), div()
                             .flex()
                             .flex_col()
                             .gap(px(4.0))
                             .id(SharedString::from(format!("schedule-items-{tid}")))
                             .max_h(px(120.0))
-                            .overflow_y_scroll()
+                            .overflow_y_scroll())
                             .children(items.into_iter().enumerate().map(|(idx, item)| {
                                 let item_id = item.id.clone();
                                 let tid_rm = tid.clone();

@@ -270,7 +270,7 @@ impl RenderOnce for Sheet {
             .map(|el| match height {
                 Some(_) => el.child(div().flex_1().min_h_0().w_full().flex().flex_col().children(self.body)),
                 None => el.child(
-                    div().id("sheet-body").min_h_0().w_full().overflow_y_scroll().flex().flex_col().children(self.body),
+                    crate::ui::bounce::bouncy_box("sheet-body-bounce", div().id("sheet-body").min_h_0().w_full().overflow_y_scroll().flex().flex_col()).children(self.body),
                 ),
             });
 

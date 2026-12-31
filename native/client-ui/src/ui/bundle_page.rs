@@ -68,7 +68,7 @@ pub fn render_sheet(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeA
                 cx.notify();
             }))
             .child(
-                div()
+                crate::ui::bounce::bouncy_box("page-sheet-bounce", div()
                     .id("page-sheet")
                     .occlude()
                     .w_full()
@@ -83,7 +83,7 @@ pub fn render_sheet(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeA
                     .flex_col()
                     .gap(px(12.0))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .on_click(|_, _, cx| cx.stop_propagation()))
                     .child(
                         div()
                             .flex()
@@ -143,7 +143,7 @@ impl Painter<'_> {
                     .children(rows.map(|(i, row)| div().when(i > 0, |s| s.border_t_1().border_color(t.border)).child(row)))
                     .into_any_element()
             }
-            Node::Scroll(n) => div()
+            Node::Scroll(n) => crate::ui::bounce::bouncy_box(SharedString::from(format!("{at}/bounce")), div()
                 .id(SharedString::from(n.id.to_string()))
                 .flex_1()
                 .min_h_0()
@@ -151,7 +151,7 @@ impl Painter<'_> {
                 .flex()
                 .flex_col()
                 .gap(self.space(n.gap))
-                .p(self.space(n.padding))
+                .p(self.space(n.padding)))
                 .children(self.nodes(&n.children, at, cx))
                 .into_any_element(),
             Node::Spacer(n) => match n.size {

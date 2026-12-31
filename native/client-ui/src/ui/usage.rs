@@ -235,13 +235,13 @@ pub fn render_usage_dialog(
                 }))),
         )
         .child(
-            div()
+            crate::ui::bounce::bouncy_area("usage-body-scroll-bounce", div()
                 .id("usage-body-scroll")
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
                 .p(px(24.0))
-                .child(div().w_full().max_w(px(958.0)).mx_auto().child(render_usage_body(app, dialog_w, t, cx))),
+                .child(div().w_full().max_w(px(958.0)).mx_auto().child(render_usage_body(app, dialog_w, t, cx)))),
         )
         .into_any_element()
 }

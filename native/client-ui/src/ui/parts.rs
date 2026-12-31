@@ -1,5 +1,6 @@
 //! Small building blocks shared by every screen: icons, buttons, marks, chips and the window buttons.
 
+use crate::ui::bounce::bouncy_box;
 use crate::format::format_short_countdown;
 use crate::platform::{Feature, supports};
 use crate::theme::monogram_tone;
@@ -640,7 +641,8 @@ pub fn dropdown(
     let menu = place(popup(id, t)).on_mouse_down_out(cx.listener(move |this, _, _, cx| {
         close(this);
         cx.notify();
-    })).children(rows);
+    }));
+    let menu = bouncy_box(SharedString::from(format!("{id}-bounce")), menu).children(rows);
     deferred(enter(menu, SharedString::from(format!("{id}-in")), &t.motion().context_card))
     .with_priority(3)
     .into_any_element()

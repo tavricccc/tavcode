@@ -3550,14 +3550,13 @@ fn render_work_steps(
             // The first step comes in with its group.
             .map(|step| if si == 0 { step } else { arrive(app, &ev.id, step) })
     });
-    let steps = div()
+    let steps = crate::ui::bounce::bouncy_box(SharedString::from(format!("work-steps-bounce-{batch_id}")), div()
         .id(SharedString::from(format!("work-steps-{batch_id}")))
-        .track_scroll(&scroll)
         .max_h(px(room))
         .overflow_y_scroll()
         .pl(px(12.0))
         .flex()
-        .flex_col()
+        .flex_col()).track(&scroll)
         .children(steps.map(|step| div().flex_none().child(step)));
     // The conversation stays where it is while the list scrolls, also at its ends.
     div()
@@ -3829,9 +3828,8 @@ fn render_work_step(
                 )
             })
             .child(div().relative().child(contain_scroll(scroll.clone())).child(
-                div()
+                crate::ui::bounce::bouncy_box(SharedString::from(format!("tool-output-bounce-{}", ev.id)), div()
                     .id(SharedString::from(format!("tool-output-{}", ev.id)))
-                    .track_scroll(&scroll)
                     .max_h(px(280.0))
                     .overflow_y_scroll()
                     .px(px(10.0))
@@ -3839,7 +3837,7 @@ fn render_work_step(
                     .font_family(FONT_MONO)
                     .text_size(px(11.5))
                     .line_height(px(16.5))
-                    .text_color(t.code_foreground)
+                    .text_color(t.code_foreground)).track(&scroll)
                     .child(RichParagraph::plain_selectable(
                         format!("tool-out-{uid}"),
                         body_text,
