@@ -8,6 +8,7 @@ use crate::ui::controls::BtnVariant;
 use crate::ui::modals::settings::render_md_btn;
 use crate::ui::disclosure::{Disclosures, disclosure};
 use crate::ui::slide::{Slide, curve};
+use crate::ui::scroll::TimelineMotion;
 use crate::ui::parts::{activity_animation, chevron_icon, drag_area, driver_mark, fade_in, full_width_of_content, icon, icon_button, loader, reply_dot, reply_dot_size, REPLY_DOT, REPLY_DOT_PULSE};
 use crate::markdown::{Block, Span, SpanKind, parse_markdown, parse_user_text, stabilize_markdown};
 use crate::protocol::{
@@ -353,29 +354,6 @@ fn clamp_char_boundary(s: &str, idx: usize) -> usize {
     i
 }
 
-#[derive(Debug, Clone)]
-pub struct ScrollFollowState {
-    pub following: bool,
-    pub instant_until: Instant,
-    pub last_top: f32,
-    pub smooth_target: Option<f32>,
-    pub allow_long_glide: bool,
-    pub gliding: bool,
-}
-
-impl Default for ScrollFollowState {
-    fn default() -> Self {
-        Self {
-            following: true,
-            instant_until: Instant::now() + Duration::from_millis(600),
-            last_top: 0.0,
-            smooth_target: None,
-            allow_long_glide: false,
-            gliding: false,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct FindResultSnapshot {
     pub query: String,
@@ -613,7 +591,7 @@ pub struct TimelineState {
     pub main_scrolls: HashMap<String, ScrollHandle>,
     pub subagent_scrolls: HashMap<String, ScrollHandle>,
     pub virtual_lists: HashMap<String, VirtualListEntry>,
-    pub follow_states: HashMap<String, ScrollFollowState>,
+    follow_states: HashMap<String, Rc<RefCell<TimelineMotion>>>,
     pub find_results: HashMap<String, FindResultSnapshot>,
     pub last_find_jump_nonce: HashMap<String, u64>,
     pub(super) disclosures: Disclosures,
@@ -747,7 +725,7 @@ impl TimelineState {
     pub fn is_following_scope(&self, scope: &str) -> bool {
         self.follow_states
             .get(scope)
-            .map(|s| s.following)
+            .map(|s| s.borrow().following())
             .unwrap_or(true)
     }
 
@@ -756,18 +734,7 @@ impl TimelineState {
     }
 
     pub fn set_following_scope(&mut self, scope: &str, follow: bool, instant: bool) {
-        let st = self.follow_states.entry(scope.to_string()).or_default();
-        st.following = follow;
-        if follow {
-            st.smooth_target = None;
-            st.instant_until = if instant {
-                Instant::now() + Duration::from_millis(600)
-            } else {
-                Instant::now()
-            };
-        } else {
-            st.allow_long_glide = false;
-        }
+        self.follow_states.entry(scope.to_string()).or_default().borrow_mut().follow(follow, instant);
     }
 
     pub fn set_following(&mut self, thread_id: &str, follow: bool) {
@@ -783,18 +750,7 @@ impl TimelineState {
     }
 
     pub fn cancel_follow_and_glide(&mut self, scope: &str) {
-        let st = self.follow_states.entry(scope.to_string()).or_default();
-        st.following = false;
-        st.smooth_target = None;
-        st.allow_long_glide = false;
-        st.gliding = false;
-    }
-
-    pub fn set_smooth_target(&mut self, scope: &str, target_top: f32) {
-        let st = self.follow_states.entry(scope.to_string()).or_default();
-        st.following = false;
-        st.smooth_target = Some(target_top.max(0.0));
-        st.allow_long_glide = true;
+        self.set_following_scope(scope, false, false);
     }
 
     /// Maps a window Y coordinate to a virtualized turn row and scrolls directly to it.
@@ -2370,7 +2326,6 @@ fn render_timeline_inner(
             .find
             .as_ref()
             .is_some_and(|f| f.thread_id == tid && !f.query.trim().is_empty());
-    let follow = !searching && app.timeline_state.is_following_scope(&scope);
 
     let events = app
         .events_by_thread
@@ -2918,6 +2873,11 @@ fn render_timeline_inner(
     // 5. Synchronize GPUI ListState with minimal diffing
     let new_keys: Vec<u64> = rows.iter().map(|r| r.key).collect();
     let scope_for_scroll = scope.clone();
+    let motion = app.timeline_state.follow_states.entry(scope.clone()).or_default().clone();
+    if motion.borrow().wheeling() {
+        app.timeline_state.selection.borrow_mut().quote_at = None;
+    }
+    let manual = motion.clone();
     let view_for_scroll = cx.entity().downgrade();
     let entry = app
         .timeline_state
@@ -2927,7 +2887,7 @@ fn render_timeline_inner(
             let state = ListState::new(0, ListAlignment::Top, px(360.0));
             state.set_follow_mode(FollowMode::Tail);
             state.set_scroll_handler(move |ev: &ListScrollEvent, _, cx| {
-                let is_following = ev.is_following_tail;
+                manual.borrow_mut().manual();
                 let vis_end = ev.visible_range.end;
                 let _ = view_for_scroll.update(cx, |this, cx| {
                     this.timeline_state.selection.borrow_mut().quote_at = None;
@@ -2935,15 +2895,7 @@ fn render_timeline_inner(
                     {
                         entry.last_visible_end = vis_end;
                     }
-                    let st = this
-                        .timeline_state
-                        .follow_states
-                        .entry(scope_for_scroll.clone())
-                        .or_default();
-                    if st.following != is_following {
-                        st.following = is_following;
-                        cx.notify();
-                    }
+                    cx.notify();
                 });
             });
             VirtualListEntry {
@@ -2975,20 +2927,13 @@ fn render_timeline_inner(
     let list_state = entry.state.clone();
     let last_visible_end = entry.last_visible_end;
 
-    if let Some(target_row) = pending_find_jump_row {
-        list_state.pause_following_tail();
-        list_state.scroll_to_reveal_item(target_row);
-    } else if follow {
-        if !list_state.is_following_tail() {
-            list_state.set_follow_mode(FollowMode::Tail);
-        }
-        list_state.scroll_to_end();
-    }
+    motion.borrow_mut().prepare(&list_state, pending_find_jump_row, searching, reduce_motion, now);
+    let follow = !searching && motion.borrow().following();
 
     let row_count = rows.len();
     let show_jump = !follow
         && row_count > 2
-        && (list_state.is_scrolled_to_end() == Some(false)
+        && (list_state.max_offset_for_scrollbar().y + list_state.scroll_px_offset_for_scrollbar().y > px(1.0)
             || (last_visible_end > 0 && last_visible_end < row_count));
 
     let turn_row_indices: Vec<usize> = turn_stops.iter().map(|(r, _, _)| *r).collect();
@@ -3000,7 +2945,6 @@ fn render_timeline_inner(
 
     let tid_jump = tid.clone();
     let scope_jump = scope.clone();
-    let list_state_jump = list_state.clone();
 
     let click_cb = make_rich_click_cb(cx);
     let render_ctx = Rc::new(VirtualRenderCtx {
@@ -3029,7 +2973,7 @@ fn render_timeline_inner(
         .child(
             crate::ui::bounce::bouncy(
                 SharedString::from(format!("bounce-{scope}")),
-                crate::ui::bounce::Scrolled::List(list_state.clone()),
+                crate::ui::bounce::Scrolled::List(list_state.clone(), motion),
                 list(list_state, move |ix, _window, cx| {
                     let ctx = render_ctx.clone();
                     view_entity.update(cx, |app, cx| render_virtual_row(app, &ctx, ix, cx))
@@ -3074,8 +3018,6 @@ fn render_timeline_inner(
                     .hover(|s| s.bg(t.accent_surface))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.timeline_state.set_following_scope(&scope_jump, true, false);
-                        list_state_jump.set_follow_mode(FollowMode::Tail);
-                        list_state_jump.scroll_to_end();
                         cx.notify();
                     }))
                     .child(

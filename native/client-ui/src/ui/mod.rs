@@ -27,6 +27,7 @@ pub mod phone;
 pub mod responsive;
 pub mod sidebar;
 mod disclosure;
+mod scroll;
 mod slide;
 mod touch_selection;
 pub(crate) mod timeline_virtual;

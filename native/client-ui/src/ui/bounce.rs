@@ -9,6 +9,7 @@ use gpui::{
 use crate::platform::{Haptic, platform};
 use crate::ui::controls::slide_to;
 use crate::ui::parts::loader;
+use crate::ui::scroll::{TimelineMotion, Wheel};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
@@ -25,7 +26,7 @@ const REFRESH_ROOM: f32 = 50.0;
 /// What is scrolled, to know when it is at an end.
 #[derive(Clone)]
 pub enum Scrolled {
-    List(ListState),
+    List(ListState, Rc<RefCell<TimelineMotion>>),
     Area(ScrollHandle),
 }
 
@@ -33,7 +34,7 @@ impl Scrolled {
     /// Whether it is at the top, and at the bottom.
     fn ends(&self) -> (bool, bool) {
         let (offset, max) = match self {
-            Self::List(list) => (list.scroll_px_offset_for_scrollbar().y, list.max_offset_for_scrollbar().y),
+            Self::List(list, _) => (list.scroll_px_offset_for_scrollbar().y, list.max_offset_for_scrollbar().y),
             Self::Area(area) => (area.offset().y, area.max_offset().y),
         };
         (offset > px(-0.5), -offset > max - px(0.5))
@@ -42,7 +43,7 @@ impl Scrolled {
     /// Whether there is more than fits.
     fn scrolls(&self) -> bool {
         match self {
-            Self::List(list) => list.max_offset_for_scrollbar().y > px(0.0),
+            Self::List(list, _) => list.max_offset_for_scrollbar().y > px(0.0),
             Self::Area(area) => area.max_offset().y > px(0.0),
         }
     }
@@ -59,6 +60,7 @@ enum Pull {
 
 #[derive(Default)]
 struct Bounce {
+    wheel: Wheel,
     pull: Pull,
     finger_down: bool,
     /// This fling has already hit the end.
@@ -301,7 +303,10 @@ fn bounce_state(id: ElementId, window: &mut Window, cx: &mut App) -> BounceState
 /// How far the content is from its place in this frame. Asks for the next one while it springs.
 fn current_offset(state: &BounceState, window: &mut Window, cx: &mut App) -> f32 {
     let now = Instant::now();
-    let (offset, moving) = state.update(cx, |(bounce, _, height), _| {
+    let (offset, moving) = state.update(cx, |(bounce, _, height), cx| {
+        if cx.reduce_motion() {
+            bounce.pull = Pull::Rest;
+        }
         let height = f32::from(*height);
         let moving = bounce.settle(height, now);
         (bounce.offset(height, now), moving)
@@ -328,6 +333,23 @@ enum Kind {
     Box,
 }
 
+/// The bounds of the scrollable content are known after layout, including wrapping and new rows.
+fn advance_scroll(state: &BounceState, scrolled: &Scrolled, cx: &mut App) -> bool {
+    let now = Instant::now();
+    match scrolled {
+        Scrolled::List(list, motion) => motion.borrow_mut().tick(list, now, cx.reduce_motion()),
+        Scrolled::Area(scroll) => state.update(cx, |(bounce, ..), cx| {
+            let mut offset = scroll.offset();
+            let top = -f32::from(offset.y);
+            let max = f32::from(scroll.max_offset().y);
+            let Some(step) = bounce.wheel.step(now, cx.reduce_motion(), top, max) else { return false };
+            offset.y -= px(step);
+            scroll.set_offset(offset);
+            true
+        }),
+    }
+}
+
 /// Follows the finger on an area. Call this while painting, before its content.
 fn listen(
     state: BounceState,
@@ -340,13 +362,16 @@ fn listen(
 ) {
     let height = hitbox.bounds.size.height;
     state.update(cx, |state, _| state.2 = height);
+    if advance_scroll(&state, &scrolled, cx) {
+        window.request_animation_frame();
+    }
     let view = window.current_view();
     let area = add_area(hitbox, scrolled);
     window.on_mouse_event(move |event: &ScrollEvent, pass, window, cx| {
-        if !pass.capture() || event.source != ScrollSource::Touch || !area.0.should_handle_scroll(window) {
+        if !pass.capture() || !area.0.should_handle_scroll(window) {
             return;
         }
-        if kind == Kind::Page && event.touch_phase == TouchPhase::Started {
+        if kind == Kind::Page && event.source == ScrollSource::Touch && event.touch_phase == TouchPhase::Started {
             // Reading on puts the keyboard away.
             window.blur(cx);
         }
@@ -355,6 +380,25 @@ fn listen(
         }
         let delta = f32::from(event.delta.pixel_delta(px(20.0)).y);
         let still = cx.reduce_motion();
+        // A trackpad already delivers its own curve in pixels. Let those events, modified
+        // wheel gestures and touch pans go through GPUI's normal event path.
+        if event.source == ScrollSource::Pointer && !still && !event.modifiers.modified()
+            && matches!(event.delta, gpui::ScrollDelta::Lines(lines) if lines.x == 0.0 && lines.y != 0.0)
+            && area.1.scrolls()
+        {
+            let now = Instant::now();
+            match &area.1 {
+                Scrolled::List(_, motion) => motion.borrow_mut().wheel(-delta, now),
+                Scrolled::Area(_) => state.update(cx, |(bounce, ..), _| bounce.wheel.push(-delta, now)),
+            }
+            cx.stop_propagation();
+            cx.notify(view);
+            return;
+        }
+        state.update(cx, |(bounce, ..), _| bounce.wheel = Wheel::default());
+        if event.source != ScrollSource::Touch {
+            return;
+        }
         let (taken, moved, (armed, let_go)) = state.update(cx, |(bounce, ..), _| {
             if still {
                 *bounce = Bounce::default();
