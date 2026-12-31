@@ -171,7 +171,7 @@ pub(super) fn render(
     div()
         .w_full()
         .my(px(8.0))
-        .rounded(px(t.radius(12.0)))
+        .rounded(px(t.card_radius()))
         .border_1()
         .border_color(t.border)
         .overflow_hidden()

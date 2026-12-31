@@ -5,6 +5,8 @@
 //! - Nested expandable file tree, inline collapsible unified diff viewer, background tasks, subagents list,
 //!   subagent live view (reusing `composer::render_composer_zone`), and in-drawer Quick Look preview tab.
 
+use crate::ui::shapes::{Divided, group_corners};
+use crate::ui::parts::Tactile;
 use crate::ui::disclosure::disclosure;
 use crate::file_ref::{ParsedFileRef, RefKind, parse_file_ref};
 use crate::format::format_compact_count;
@@ -560,7 +562,7 @@ pub fn render_surface_drawer(
                                 .max_w(px(165.0))
                                 .h(px(26.0))
                                 .px(px(5.0))
-                                .rounded(px(t.radius(18.0)))
+                                .rounded_full()
                                 .flex()
                                 .items_center()
                                 .gap(px(2.0))
@@ -603,7 +605,7 @@ pub fn render_surface_drawer(
                                         .items_center()
                                         .gap(px(4.0))
                                         .text_size(t.font(12.0))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                        .on_tap(cx.listener(move |this, _, _, cx| {
                                             this.drawer_state.active_tab_id =
                                                 Some(tid_sel.clone());
                                             this.refresh_drawer_data();
@@ -639,7 +641,7 @@ pub fn render_surface_drawer(
                                             .hover(|s| s.bg(t.hover_overlay()))
                                             .active(|s| s.bg(t.press_overlay()))
                                             .tip("關閉分頁", &t)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                            .on_tap(cx.listener(move |this, _, _, cx| {
                                                 let last = if tid_close == PREVIEW_TAB { this.close_preview() } else { !this.drawer_state.close_tab(&tid_close) };
                                                 this.drawer_open &= !last;
                                                 cx.notify();
@@ -753,8 +755,6 @@ pub(super) fn render_surface_sheet(
                     .flex_none()
                     .px(px(10.0))
                     .pb(px(8.0))
-                    .border_b_1()
-                    .border_color(t.border)
                     .flex()
                     .items_center()
                     .gap(px(6.0))
@@ -774,7 +774,7 @@ pub(super) fn render_surface_sheet(
                                     .text_size(t.font(13.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .map(|s| if picked { s.bg(t.canvas).text_color(t.text) } else { s.text_color(t.text_muted) })
-                                    .on_click(cx.listener(move |this, _, _, cx| this.open_surface_kind(kind, cx)))
+                                    .on_pick(cx.listener(move |this, _, _, cx| this.open_surface_kind(kind, cx)))
                                     .child(label)
                             }),
                         ),
@@ -880,7 +880,7 @@ fn render_launcher(t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement 
                         .id(SharedString::from(format!("launch-item-{i}")))
                         .h(px(34.0))
                         .px(px(10.0))
-                        .rounded(px(t.radius(12.0)))
+                        .rounded(px(t.control_radius()))
                         .flex()
                         .items_center()
                         .gap(px(11.0))
@@ -888,7 +888,7 @@ fn render_launcher(t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement 
                         .text_color(t.text)
                         .hover(|s| s.bg(t.hover_overlay()))
                         .active(|s| s.bg(t.press_overlay()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_tap(cx.listener(move |this, _, _, cx| {
                             this.open_surface_kind(k, cx);
                         }))
                         .child(svg().path(crate::icons::svg_path(*icon)).size(px(16.0)).text_color(t.text_muted))
@@ -897,7 +897,7 @@ fn render_launcher(t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement 
                             div()
                                 .px(px(5.0))
                                 .py(px(1.0))
-                                .rounded(px(8.0))
+                                .rounded_full()
                                 .bg(t.hover_overlay())
                                 .text_size(t.font(12.0))
                                 .text_color(t.text_muted)
@@ -1010,7 +1010,7 @@ fn collect_file_tree_rows(
                 .pl(px((depth as f32) * 16.0 + 10.0))
                 .pr(px(10.0))
                 .py(px(6.0))
-                .rounded(px(t.radius(12.0)))
+                .rounded(px(t.control_radius()))
                 .flex()
                 .items_center()
                 .gap(px(8.0))
@@ -1018,7 +1018,7 @@ fn collect_file_tree_rows(
                 .text_color(t.text)
                 .hover(|s| s.bg(t.hover_overlay()))
                 .active(|s| s.bg(t.press_overlay()))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_tap(cx.listener(move |this, _, _, cx| {
                     if is_dir {
                         this.toggle_files_dir(tid.clone(), path.clone(), cx);
                     } else {
@@ -1079,8 +1079,6 @@ fn render_diff_surface(
                 .h(px(36.0))
                 .flex_none()
                 .px(px(12.0))
-                .border_b_1()
-                .border_color(t.border)
                 .flex()
                 .items_center()
                 .justify_between()
@@ -1134,7 +1132,7 @@ fn render_diff_surface(
                         .justify_center()
                         .hover(|s| s.bg(t.hover_overlay()))
                         .active(|s| s.bg(t.press_overlay()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_tap(cx.listener(move |this, _, _, cx| {
                             this.drawer_state.diff_expanded.remove(&tid_refresh);
                             this.drawer_state
                                 .diff_contents
@@ -1205,7 +1203,7 @@ fn render_diff_surface(
                                 .cloned();
 
                             div()
-                                .rounded(px(t.radius(12.0)))
+                                .rounded(px(t.card_radius()))
                                 .overflow_hidden()
                                 .flex()
                                 .flex_col()
@@ -1215,7 +1213,7 @@ fn render_diff_surface(
                                         .w_full()
                                         .px(px(10.0))
                                         .py(px(8.0))
-                                        .rounded(px(t.radius(12.0)))
+                                        .rounded(px(t.card_radius()))
                                         .flex()
                                         .items_center()
                                         .justify_between()
@@ -1223,7 +1221,7 @@ fn render_diff_surface(
                                         .text_size(t.font(12.5))
                                         .hover(|s| s.bg(t.hover_overlay()))
                                         .active(|s| s.bg(t.press_overlay()))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                        .on_tap(cx.listener(move |this, _, _, cx| {
                                             this.toggle_diff_file(
                                                 tid_click.clone(),
                                                 path_click.clone(),
@@ -1285,7 +1283,7 @@ fn render_diff_surface(
                                         .mb(px(8.0))
                                         .mt(px(4.0))
                                         .py(px(6.0))
-                                        .rounded(px(t.radius(18.0)))
+                                        .rounded(px(t.nested_radius(t.card_radius(), 4.0)))
                                         .bg(t.code_background)
                                         .overflow_x_scroll()
                                         .font(font_mono())
@@ -1389,13 +1387,15 @@ fn render_tasks_surface(
                 .child("此對話沒有背景作業")
                 .into_any_element()
         } else {
+            let count = tasks.len();
             div()
-                .rounded(px(t.radius(24.0)))
+                .rounded(px(t.card_radius()))
                 .overflow_hidden()
                 .flex()
                 .flex_col()
                 .gap(px(3.0))
                 .children(tasks.into_iter().enumerate().map(|(i, task)| {
+                    let corners = group_corners(i, count, t.card_radius(), t.dialog().row_inner_radius);
                     let open = app.drawer_state.expanded_tasks.contains(&task.id);
                     let toggle_id = task.id.clone();
                     let task_stop_label = task.stop_label;
@@ -1428,7 +1428,8 @@ fn render_tasks_surface(
 
                     div()
                         .bg(t.muted)
-                        .rounded(px(8.0))
+                        .rounded_t(corners.top_left)
+                        .rounded_b(corners.bottom_left)
                         .px(px(14.0))
                         .py(px(12.0))
                         .text_size(t.font(13.0))
@@ -1440,7 +1441,7 @@ fn render_tasks_surface(
                                 .flex()
                                 .items_center()
                                 .gap(px(8.0))
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_tap(cx.listener(move |this, _, _, cx| {
                                     if !this.drawer_state.expanded_tasks.remove(&toggle_id) {
                                         this.drawer_state
                                             .expanded_tasks
@@ -1490,7 +1491,7 @@ fn render_tasks_surface(
                             let task_out = div()
                                 .mt(px(8.0))
                                 .p(px(12.0))
-                                .rounded(px(t.radius(18.0)))
+                                .rounded(px(t.nested_radius(t.card_radius(), 12.0)))
                                 .bg(t.code_background)
                                 .font(font_mono())
                                 .text_size(px(11.5))
@@ -1677,13 +1678,13 @@ fn render_subagents_list(
                                 .min_h(px(54.0))
                                 .px(px(10.0))
                                 .py(px(8.0))
-                                .rounded(px(t.radius(18.0)))
+                                .rounded(px(t.card_radius()))
                                 .flex()
                                 .items_center()
                                 .gap(px(12.0))
                                 .hover(|s| s.bg(t.hover_overlay()))
                                 .active(|s| s.bg(t.press_overlay()))
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_tap(cx.listener(move |this, _, _, cx| {
                                     this.open_subagent_tab(cid.clone(), cx);
                                 }))
                                 // Provider icon + status dot
@@ -1766,8 +1767,7 @@ fn render_subagents_list(
         .child(
             div()
                 .flex_none()
-                .border_t_1()
-                .border_color(t.border)
+                .divided_above(12.0, t.border)
                 .px(px(12.0))
                 .py(px(7.0))
                 .text_size(t.font(12.0))
@@ -1796,8 +1796,6 @@ fn render_subagent_live_view(
         .child(
             div()
                 .flex_none()
-                .border_b_1()
-                .border_color(t.border)
                 .px(px(12.0))
                 .py(px(7.0))
                 .flex()
@@ -1826,7 +1824,7 @@ fn render_subagent_live_view(
                         .text_size(t.font(13.0))
                         .text_color(t.text)
                         .tip(format!("複製對話 ID · {}", child.id), t)
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_tap(cx.listener(move |this, _, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(cid_copy.clone()));
                             this.toast(format!("已複製對話 ID：{cid_copy}"), false);
                             cx.notify();

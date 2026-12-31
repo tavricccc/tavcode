@@ -1,5 +1,7 @@
 //! Questions an agent asks in a conversation (matching apps/web/src/components/PendingForms.tsx).
 
+use crate::ui::shapes::{Smooth, Divided};
+use crate::ui::parts::Tactile;
 use super::TavcodeApp;
 use crate::protocol::{Thread, ThreadEvent};
 use crate::text_input::{TextInput, TextInputEvent};
@@ -236,17 +238,14 @@ pub(super) fn render_pending_forms(
     div()
         .w_full()
         .mt(px(12.0))
-        .rounded(px(t.radius(18.0)))
-        .border_1()
-        .border_color(t.border)
-        .bg(t.canvas)
+        .smooth_bordered(t.card_radius(), t.canvas, t.border)
         .text_size(t.font(14.0))
         .flex()
         .flex_col()
         .overflow_hidden()
         .children(forms.iter().enumerate().map(|(index, event)| {
             render_form(app, thread, event, t, cx)
-                .when(index > 0, |s| s.border_t_1().border_color(t.border))
+                .when(index > 0, |s| s.divided_above(12.0, t.border))
         }))
         .into_any_element()
 }
@@ -338,7 +337,7 @@ fn render_field(
                 .px(px(12.0))
                 .py(px(9.0))
                 .mb(px(4.0))
-                .rounded(px(t.radius(12.0)))
+                .rounded(px(t.control_radius()))
                 .bg(t.muted)
                 .child(input.clone())
         });
@@ -361,7 +360,7 @@ fn render_field(
                     .gap(px(6.0))
                     .text_size(t.font(13.0))
                     .text_color(t.text_muted)
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_tap(cx.listener(move |this, _, window, cx| {
                         let open = &mut this.timeline_state.forms.notes_open;
                         if !open.remove(&key) {
                             open.insert(key.clone());
@@ -443,7 +442,7 @@ fn render_choice(
         .px(px(12.0))
         .py(px(8.0))
         .mb(px(4.0))
-        .rounded(px(t.radius(12.0)))
+        .rounded(px(t.control_radius()))
         .border_1()
         .border_color(if checked { t.accent } else { t.muted })
         .bg(if checked { t.accent_surface } else { t.muted })
@@ -452,7 +451,7 @@ fn render_choice(
         .items_center()
         .justify_between()
         .gap(px(8.0))
-        .on_click(cx.listener(move |this, _, _, cx| {
+        .on_tap(cx.listener(move |this, _, _, cx| {
             this.timeline_state.forms.set(&rid, &fid, next.clone());
             cx.notify();
         }))

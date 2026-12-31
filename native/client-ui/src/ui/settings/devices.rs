@@ -1,5 +1,7 @@
 //! Devices & Connections settings section — exact parity with `EnvironmentsSection` in `SettingsEnvironments.tsx`.
 
+use crate::ui::shapes::{Smooth, group_corners};
+use crate::ui::parts::Tactile;
 use crate::theme::ThemeTokens;
 use crate::ui::modals::settings::qr::encode_qr;
 use crate::ui::modals::settings::{
@@ -70,8 +72,7 @@ pub fn render_devices_section(
         // === 群組內的電腦 ===
         .when(!remote_peers.is_empty(), |el| {
             let count = remote_peers.len();
-            let outer = px(t.radius(24.0));
-            let inner = px(6.0);
+            let (outer, inner) = (t.radius(t.dialog().row_outer_radius), t.dialog().row_inner_radius);
             el.child(
                 div()
                     .flex()
@@ -90,8 +91,6 @@ pub fn render_devices_section(
                             .flex_col()
                             .gap(px(3.0))
                             .children(remote_peers.into_iter().enumerate().map(|(i, peer)| {
-                                let is_first = i == 0;
-                                let is_last = i + 1 == count;
                                 let removable = !app.is_primary_env(&peer.id)
                                     || (app.remote.connected && app.online_devices().iter().any(|id| id != &peer.id));
                                 let pid = peer.id.clone();
@@ -111,11 +110,7 @@ pub fn render_devices_section(
                                 div()
                                     .px(px(16.0))
                                     .py(px(14.0))
-                                    .bg(t.muted)
-                                    .rounded_tl(if is_first { outer } else { inner })
-                                    .rounded_tr(if is_first { outer } else { inner })
-                                    .rounded_bl(if is_last { outer } else { inner })
-                                    .rounded_br(if is_last { outer } else { inner })
+                                    .smooth_corners(group_corners(i, count, outer, inner), t.muted)
                                     .flex()
                                     .items_center()
                                     .justify_between()
@@ -206,7 +201,7 @@ pub fn render_devices_section(
                 let id = id.clone();
                 let label = format!("行動裝置 · {}", id.trim_start_matches("mobile_").chars().take(6).collect::<String>());
                 div().flex().items_center().justify_between().px(px(16.0)).py(px(10.0))
-                    .rounded(px(14.0)).bg(t.muted).child(label.clone())
+                    .smooth(t.card_radius(), t.muted).child(label.clone())
                     .child(render_md_icon_btn(
                         SharedString::from(format!("remove-mobile-{i}")), "icons/trash-2.svg",
                         BtnVariant::Danger, true, false, t,
@@ -224,8 +219,7 @@ pub fn render_devices_section(
         .child(
             div()
                 .p(px(16.0))
-                .rounded(px(t.radius(24.0)))
-                .bg(t.muted)
+                .smooth(t.card_radius(), t.muted)
                 .flex()
                 .flex_col()
                 .gap(px(12.0))
@@ -318,7 +312,7 @@ pub fn render_devices_section(
                             .items_center()
                             .gap(px(12.0))
                             .child(match (&qr_payload, pwa_valid) {
-                                (Some(payload), true) => render_qr_widget(payload, 148.0),
+                                (Some(payload), true) => render_qr_widget(payload, 148.0, t.nested_radius(t.card_radius(), 16.0)),
                                 _ => div()
                                     .text_size(t.font(12.5))
                                     .text_color(t.text_muted)
@@ -355,8 +349,7 @@ pub fn render_devices_section(
             div()
                 .px(px(16.0))
                 .when(link_open, |s| s.pb(px(16.0)))
-                .rounded(px(t.radius(24.0)))
-                .bg(t.muted)
+                .smooth(t.card_radius(), t.muted)
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
@@ -370,7 +363,7 @@ pub fn render_devices_section(
                         .justify_between()
                         .gap(px(8.0))
                         .font_weight(FontWeight::MEDIUM)
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_tap(cx.listener(|this, _, _, cx| {
                             this.modal_state.devices_link_open =
                                 !this.modal_state.devices_link_open;
                             cx.notify();
@@ -424,8 +417,7 @@ pub fn render_devices_section(
             div()
                 .px(px(16.0))
                 .when(tunnel_open, |s| s.pb(px(16.0)))
-                .rounded(px(t.radius(24.0)))
-                .bg(t.muted)
+                .smooth(t.card_radius(), t.muted)
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
@@ -437,7 +429,7 @@ pub fn render_devices_section(
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_tap(cx.listener(|this, _, _, cx| {
                             this.modal_state.devices_tunnel_open =
                                 !this.modal_state.devices_tunnel_open;
                             cx.notify();
@@ -578,8 +570,7 @@ pub fn render_devices_section(
             div()
                 .px(px(16.0))
                 .when(pwa_open, |s| s.pb(px(16.0)))
-                .rounded(px(t.radius(24.0)))
-                .bg(t.muted)
+                .smooth(t.card_radius(), t.muted)
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
@@ -593,7 +584,7 @@ pub fn render_devices_section(
                         .justify_between()
                         .gap(px(8.0))
                         .font_weight(FontWeight::MEDIUM)
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_tap(cx.listener(|this, _, _, cx| {
                             this.modal_state.devices_pwa_open =
                                 !this.modal_state.devices_pwa_open;
                             cx.notify();
@@ -649,7 +640,7 @@ fn render_unpair(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeApp>
     ))
 }
 
-fn render_qr_widget(value: &str, size: f32) -> AnyElement {
+fn render_qr_widget(value: &str, size: f32, radius: f32) -> AnyElement {
     let Some(qr) = encode_qr(value) else {
         return div().into_any_element();
     };
@@ -657,8 +648,7 @@ fn render_qr_widget(value: &str, size: f32) -> AnyElement {
     let inner_size = cell * qr.size as f32;
     div()
         .p(px(8.0))
-        .rounded(px(8.0))
-        .bg(rgb(0xFFFFFF))
+        .smooth(radius, rgb(0xFFFFFF))
         .child(
             div()
                 .w(px(inner_size))

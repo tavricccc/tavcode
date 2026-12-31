@@ -1,6 +1,8 @@
 //! Floating top-right Context Card (`274px`, radius `27px`, bg `var(--muted)`)
 //! aligned with `apps/web/src/components/ContextCard.tsx` and `workspace.css`.
 
+use crate::ui::shapes::Divided;
+use crate::ui::parts::Tactile;
 use crate::format::{
     editor_display_name, format_compact_count, format_short_duration, remaining_percent,
 };
@@ -80,6 +82,7 @@ pub fn render_context_card(
     let in_sheet = app.phone.active();
     // Rows, padding of a section, and icons (`.context-in-sheet`).
     let (row_height, pad_x, pad_y, mark) = if in_sheet { (44.0, 12.0, 4.0, 17.0) } else { (32.0, 10.0, 8.0, 15.0) };
+    let row_radius = t.nested_radius(t.panel_radius(), pad_x);
     let card = div()
         .id("context-card")
         .map(|el| if in_sheet {
@@ -111,7 +114,7 @@ pub fn render_context_card(
         div()
             .px(px(pad_x))
             .py(px(pad_y))
-            .when(with_border, |s| s.border_t_1().border_color(t.border))
+            .when(with_border, |s| s.divided_above(10.0, t.border))
             .flex()
             .flex_col()
             .gap(px(2.0))
@@ -173,14 +176,14 @@ pub fn render_context_card(
                     .id("ctx-open-files")
                     .h(px(row_height))
                     .px(px(10.0))
-                    .rounded(px(t.radius(12.0)))
+                    .rounded(px(row_radius))
                     .flex()
                     .items_center()
                     .gap(px(10.0))
                     .hover(|s| s.bg(t.hover_overlay()))
                     .active(|s| s.bg(t.press_overlay()))
                     .tip(dir.clone(), &t)
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_tap(cx.listener(|this, _, _, cx| {
                         this.floating_card = None;
                         this.open_surface(SurfaceTab::Files, cx);
                     }))
@@ -194,14 +197,14 @@ pub fn render_context_card(
                         .id("ctx-open-local-folder")
                         .h(px(row_height))
                         .px(px(10.0))
-                        .rounded(px(t.radius(12.0)))
+                        .rounded(px(row_radius))
                         .flex()
                         .items_center()
                         .gap(px(10.0))
                         .hover(|s| s.bg(t.hover_overlay()))
                         .active(|s| s.bg(t.press_overlay()))
                         .tip(dir_folder.clone(), &t)
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_tap(cx.listener(move |this, _, _, cx| {
                             this.open_folder_in_os(&dir_folder);
                             cx.notify();
                         }))
@@ -213,13 +216,13 @@ pub fn render_context_card(
                         .id("ctx-open-editor")
                         .h(px(row_height))
                         .px(px(10.0))
-                        .rounded(px(t.radius(12.0)))
+                        .rounded(px(row_radius))
                         .flex()
                         .items_center()
                         .gap(px(10.0))
                         .hover(|s| s.bg(t.hover_overlay()))
                         .active(|s| s.bg(t.press_overlay()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_tap(cx.listener(move |this, _, _, cx| {
                             this.open_in_editor(&dir_editor);
                             cx.notify();
                         }))
@@ -255,13 +258,13 @@ pub fn render_context_card(
                         .id("ctx-open-diff")
                         .h(px(row_height))
                         .px(px(10.0))
-                        .rounded(px(t.radius(12.0)))
+                        .rounded(px(row_radius))
                         .flex()
                         .items_center()
                         .gap(px(10.0))
                         .hover(|s| s.bg(t.hover_overlay()))
                         .active(|s| s.bg(t.press_overlay()))
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_tap(cx.listener(|this, _, _, cx| {
                             this.floating_card = None;
                             this.open_surface(SurfaceTab::Diff, cx);
                         }))
@@ -301,13 +304,13 @@ pub fn render_context_card(
                     .id("ctx-bg-tasks")
                     .h(px(row_height))
                     .px(px(10.0))
-                    .rounded(px(t.radius(12.0)))
+                    .rounded(px(row_radius))
                     .flex()
                     .items_center()
                     .gap(px(10.0))
                     .hover(|s| s.bg(t.hover_overlay()))
                     .active(|s| s.bg(t.press_overlay()))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_tap(cx.listener(|this, _, _, cx| {
                         this.floating_card = None;
                         this.open_surface(SurfaceTab::Tasks, cx);
                     }))
@@ -341,13 +344,13 @@ pub fn render_context_card(
                                 .min_w_0()
                                 .h(px(row_height))
                                 .px(px(10.0))
-                                .rounded(px(t.radius(12.0)))
+                                .rounded(px(row_radius))
                                 .flex()
                                 .items_center()
                                 .gap(px(10.0))
                                 .hover(|s| s.bg(t.hover_overlay()))
                                 .active(|s| s.bg(t.press_overlay()))
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_tap(cx.listener(|this, _, _, cx| {
                                     this.subagents_expanded = !this.subagents_expanded;
                                     cx.notify();
                                 }))
@@ -368,7 +371,7 @@ pub fn render_context_card(
                                 .hover(|s| s.bg(t.hover_overlay()))
                                 .active(|s| s.bg(t.press_overlay()))
                                 .tip("開啟子代理面板", &t)
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_tap(cx.listener(|this, _, _, cx| {
                                     this.floating_card = None;
                                     this.open_surface(SurfaceTab::Subagents, cx);
                                 }))
@@ -391,13 +394,13 @@ pub fn render_context_card(
                             .id(("ctx-sub", i))
                             .h(px(row_height))
                             .px(px(10.0))
-                            .rounded(px(t.radius(12.0)))
+                            .rounded(px(row_radius))
                             .flex()
                             .items_center()
                             .gap(px(8.0))
                             .hover(|s| s.bg(t.hover_overlay()))
                             .active(|s| s.bg(t.press_overlay()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_tap(cx.listener(move |this, _, _, cx| {
                                 this.floating_card = None;
                                 this.open_subagent_tab(sub_id.clone(), cx);
                             }))
@@ -454,13 +457,13 @@ pub fn render_context_card(
                     .id("ctx-open-usage")
                     .h(px(row_height))
                     .px(px(10.0))
-                    .rounded(px(t.radius(12.0)))
+                    .rounded(px(row_radius))
                     .flex()
                     .items_center()
                     .gap(px(10.0))
                     .hover(|s| s.bg(t.hover_overlay()))
                     .active(|s| s.bg(t.press_overlay()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_tap(cx.listener(move |this, _, _, cx| {
                         if has_windows {
                             this.context_limits_open = !this.context_limits_open;
                         } else {
@@ -509,14 +512,14 @@ pub fn render_context_card(
                         .min_w_0()
                         .p(px(6.0))
                         .when(in_sheet, |s| s.min_h(px(44.0)).justify_center())
-                        .rounded(px(t.radius(12.0)))
+                        .rounded(px(t.nested_radius(t.panel_radius(), pad_x + 6.0)))
                         .flex()
                         .flex_col()
                         .gap(px(4.0))
                         .hover(|s| s.bg(t.hover_overlay()))
                         .active(|s| s.bg(t.press_overlay()))
                         .tip(label.clone(), &t)
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_tap(cx.listener(|this, _, _, cx| {
                             this.floating_card = None;
                             this.open_quota();
                             cx.notify();

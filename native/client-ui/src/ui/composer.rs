@@ -4,6 +4,9 @@
 //! Explicitly targets `Option<&Thread>` (`Some(thread)` or `None` for new chat),
 //! so split panes and subagent drawers share one implementation without ever misrouting sends.
 
+use crate::ui::shapes::{Smooth, Divided, divider, upright_divider};
+use crate::ui::parts::{Tactile, FACE_GROUP, face};
+use crate::platform::{Haptic, feel};
 use crate::platform::{Feature, supports};
 use crate::protocol::{DriverKind, ProviderInstance, ProviderModelInfo, RuntimeMode, ThinkingLevel, Thread, ThreadStatus};
 use crate::text_input::MenuKey;
@@ -631,7 +634,7 @@ fn render_composer_box(
                                 s.text_color(t.text_muted).hover(|h| h.bg(t.hover_overlay()))
                             }
                         })
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_pick(cx.listener(move |this, _, _, cx| {
                             this.set_send_mode_for(&key, mode);
                             cx.notify();
                         }))
@@ -665,15 +668,15 @@ fn render_composer_box(
                     .min_w_0()
                     .h(px(style.model_picker_height))
                     .px(px(style.model_picker_padding_x))
-                    .rounded_full()
+                    .group(FACE_GROUP)
+                    .relative()
                     .flex()
                     .items_center()
                     .gap(px(if phone { 3.0 } else { 6.0 }))
                     .when(phone, |s| s.flex_none().justify_center().min_w(px(style.voice_button_size)))
-                    .hover(|s| s.bg(t.hover_overlay()))
-                    .active(|s| s.opacity(0.72))
+                    .child(face(style.model_picker_height, None, style.model_picker_height, None, t))
                     .tip(labels.choose_model.to_string(), t)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_tap(cx.listener(move |this, _, _, cx| {
                         if this.model_picker_target.as_deref() == Some(picker_key.as_str()) {
                             this.model_picker_target = None;
                             this.model_picker_open = false;
@@ -740,7 +743,7 @@ fn render_composer_box(
                     .hover(|s| s.opacity(0.92))
                     .active(|s| s.opacity(0.75))
                     .tip(labels.stop.to_string(), t)
-                    .on_click(cx.listener(move |this, _, _, _| {
+                    .on_felt(Haptic::Medium, cx.listener(move |this, _, _, _| {
                         if let Some(tid) = stop_id.as_deref() {
                             this.stop_thread(tid);
                         }
@@ -791,7 +794,7 @@ fn render_composer_box(
                         .justify_center()
                         .gap(px(5.0))
                         .active(|s| s.opacity(0.72))
-                        .on_click(cx.listener(|this, _, _, cx| this.retry_voice_transcription(cx)))
+                        .on_tap(cx.listener(|this, _, _, cx| this.retry_voice_transcription(cx)))
                         .child(icon("rotate-cw", 14.0, t.accent_surface_foreground))
                         .child(labels.voice_retry.to_string());
                     return Some(fade_in(retry, SharedString::from(format!("voice-retry-in-{key}"))));
@@ -828,7 +831,7 @@ fn render_composer_box(
                         .gap(px(5.0))
                         .active(|s| s.opacity(0.72))
                         .tip(labels.voice_stop.to_string(), t)
-                        .on_click(toggle)
+                        .on_felt(Haptic::Medium, toggle)
                         .child(div().size(px(17.0)).flex().items_center().justify_center().child(
                             div().rounded_full().flex_none().with_animation(
                                 SharedString::from(format!("voice-dot-{key}")),
@@ -899,11 +902,12 @@ fn render_composer_box(
                         s.hover(|h| h.opacity(0.92)).active(|h| h.opacity(0.75))
                     })
                     .tip(if scheduled_send { labels.send_scheduled.to_string() } else { labels.send.to_string() }, t)
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_tap(cx.listener(move |this, _, window, cx| {
                         if !can_send || inp_send.read(cx).submit_blocked_by_ime() {
                             return;
                         }
                         let txt = inp_send.read(cx).text().trim().to_string();
+                        feel(Haptic::Medium);
                         this.send_message_for_thread(send_target.clone(), txt, cx);
                         if this.phone.active() {
                             window.blur(cx);
@@ -932,8 +936,7 @@ fn render_composer_box(
     let form = div()
         .id(SharedString::from(format!("composer-drop-{key}")))
         .w_full()
-        .rounded(px(t.radius(style.radius)))
-        .bg(t.message_surface)
+        .smooth(t.radius(style.radius), t.message_surface)
         .on_drop::<ExternalPaths>(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
             this.upload_local_paths_for_target(drop_target.clone(), paths.paths().to_vec(), cx);
         }))
@@ -973,6 +976,9 @@ fn render_composer_box(
         )
         .child(tap_while_gliding())
 }
+
+/// Space around the accounts beside the models.
+const RAIL_PADDING: f32 = 5.0;
 
 fn render_model_picker_popover(
     app: &TavcodeApp,
@@ -1073,7 +1079,7 @@ fn render_model_picker_popover(
             .w_full()
             .h(px(style.rail_row_height))
             .flex_none()
-            .rounded(px(t.radius(style.row_radius)))
+            .rounded(px(t.nested_radius(t.radius(style.radius), RAIL_PADDING)))
             .flex()
             .items_center()
             .justify_center()
@@ -1119,7 +1125,7 @@ fn render_model_picker_popover(
                 },
             );
             el.child(option_row("思考程度", select.into_any_element()))
-                .child(div().h(px(1.0)).ml(px(12.0)).bg(t.border))
+                .child(div().px(px(12.0)).child(divider(t.border)))
         })
         .child({
             let select = render_select(
@@ -1154,9 +1160,9 @@ fn render_model_picker_popover(
                     div()
                         .w(px(style.rail_width))
                         .flex_none()
-                        .p(px(5.0))
-                        .border_r_1()
-                        .border_color(t.border)
+                        .p(px(RAIL_PADDING))
+                        .relative()
+                        .child(upright_divider(t.border).h_auto().absolute().top(px(8.0)).bottom(px(8.0)).right_0())
                         .flex()
                         .flex_col()
                         .gap(px(3.0))
@@ -1171,7 +1177,7 @@ fn render_model_picker_popover(
                                 .gap(px(3.0)))
                                 .child(
                                     rail_button("mp-rail-fav".into(), rail.is_none(), t.ui.text.phone.favorites.to_string())
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                        .on_pick(cx.listener(|this, _, _, cx| {
                                             this.model_picker_rail = None;
                                             cx.notify();
                                         }))
@@ -1180,7 +1186,7 @@ fn render_model_picker_popover(
                                 .children(providers.iter().enumerate().map(|(i, inst)| {
                                     let id = inst.id.clone();
                                     rail_button(("mp-inst", i).into(), rail.as_deref() == Some(inst.id.as_str()), inst.display_name.clone())
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                        .on_pick(cx.listener(move |this, _, _, cx| {
                                             this.model_picker_rail = Some(id.clone());
                                             cx.notify();
                                         }))
@@ -1189,7 +1195,7 @@ fn render_model_picker_popover(
                         )
                         .child(
                             rail_button("mp-manage".into(), false, "管理供應商".into())
-                                .on_click(cx.listener(move |this, _, window, cx| {
+                                .on_tap(cx.listener(move |this, _, window, cx| {
                                     this.dismiss(&manage_sheet, close_model_picker, window);
                                     this.open_settings(SettingsSection::Providers, cx);
                                     if let Some(id) = &manage_env {
@@ -1306,7 +1312,7 @@ fn render_model_picker_popover(
                                                 .flex()
                                                 .items_center()
                                                 .gap(px(6.0))
-                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                .on_pick(cx.listener(move |this, _, window, cx| {
                                                     this.update_thread_model(
                                                         tid.as_deref(),
                                                         Some(iid.clone()),
@@ -1333,15 +1339,15 @@ fn render_model_picker_popover(
                                         .child(
                                             div()
                                                 .id(("mp-fav", i))
+                                                .group(FACE_GROUP)
+                                                .relative()
                                                 .size(px((style.row_height - 6.0).max(22.0)))
                                                 .flex_none()
-                                                .rounded_full()
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
-                                                .hover(|s| s.bg(t.hover_overlay()))
-                                                .active(|s| s.bg(t.press_overlay()))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                .child(face(style.row_height - 6.0, Some(style.row_height - 6.0), style.row_height, None, t))
+                                                .on_tap(cx.listener(move |this, _, _, cx| {
                                                     if !this.favorite_models.remove(&fav_key) {
                                                         this.favorite_models.insert(fav_key.clone());
                                                     }
@@ -1367,13 +1373,12 @@ fn render_model_picker_popover(
             div()
                 .flex_none()
                 .p(px(8.0))
-                .border_t_1()
-                .border_color(t.border)
+                .divided_above(12.0, t.border)
                 .child(
                     div()
                         .h(px(style.search_height))
                         .px(px(14.0))
-                        .rounded_full()
+                        .rounded(px(t.control_radius()))
                         .bg(if phone { t.muted } else { t.canvas })
                         .flex()
                         .items_center()

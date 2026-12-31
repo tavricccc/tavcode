@@ -1,5 +1,7 @@
 //! The three tabs behind the dock: conversations, usage and settings.
 
+use crate::ui::shapes::{Smooth, group_corners};
+use crate::ui::parts::Tactile;
 use super::{PhoneTab, chip_line, filter_chip, page_body, page_frame, toolbar_buttons, top_bar};
 use crate::theme::ThemeTokens;
 use crate::ui::modals;
@@ -119,7 +121,7 @@ impl TavcodeApp {
         let devices = self.environments();
         let toggle = |id: &'static str, label: &str, on: bool, flip: fn(&mut Self), cx: &mut Context<Self>| {
             filter_chip(id, label.to_string(), on, false, t)
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_tap(cx.listener(move |this, _, _, cx| {
                     flip(this);
                     cx.notify();
                 }))
@@ -175,14 +177,12 @@ impl TavcodeApp {
                 .w_full()
                 .min_h(px(style.list_row_height))
                 .px(px(14.0))
-                .rounded(px(6.0))
                 .flex()
                 .items_center()
                 .gap(px(12.0))
-                .bg(t.muted)
                 .text_size(px(style.list_font_size))
-                .active(|s| s.bg(crate::ui::parts::mix(t.text, t.muted, 0.08)))
-                .on_click(cx.listener(move |this, _, _, cx| modals::go(this, &target, cx)))
+                .active(|s| s.bg(alpha(t.text, 0.08)))
+                .on_pick(cx.listener(move |this, _, _, cx| modals::go(this, &target, cx)))
                 .child(gpui::svg().path(crate::icons::svg_path(&page.icon)).size(px(18.0)).text_color(t.text_muted))
                 .child(div().flex_1().min_w_0().truncate().child(page.label))
                 .child(icon("chevron-right", 16.0, alpha(t.text_muted, 0.6)));
@@ -200,10 +200,12 @@ impl TavcodeApp {
             .children(self.render_offline_bar(cx))
             .child(crate::ui::bounce::bouncy_area("settings-list-bounce", page_body("settings-list").pt(px(4.0)).px(px(style.page_padding_x)).pb(bottom).children(groups.into_iter().map(
                 |(name, rows)| {
-                    let (outer, last) = (px(t.radius(style.list_radius)), rows.len() - 1);
-                    // Clipping would keep square corners, so the first and last row are rounded themselves.
+                    let count = rows.len();
+                    // Clipping would keep square corners, so every row is rounded itself.
                     let rows = rows.into_iter().enumerate().map(|(i, row)| {
-                        row.when(i == 0, |s| s.rounded_t(outer)).when(i == last, |s| s.rounded_b(outer))
+                        let corners = group_corners(i, count, t.radius(style.list_radius), t.dialog().row_inner_radius);
+                        let row = row.rounded_t(corners.top_left).rounded_b(corners.bottom_left);
+                        div().smooth_corners(corners, t.muted).child(row)
                     });
                     div()
                         .flex_none()
@@ -211,7 +213,7 @@ impl TavcodeApp {
                         .when(!name.is_empty(), |el| {
                             el.child(div().ml(px(14.0)).mb(px(8.0)).text_size(t.font(12.0)).font_weight(FontWeight::MEDIUM).text_color(t.text_muted).child(name))
                         })
-                        .child(div().flex().flex_col().gap(px(1.0)).children(rows))
+                        .child(div().flex().flex_col().gap(px(t.dialog().row_gap)).children(rows))
                 },
             ))).track(&self.phone.settings_scroll))
             .into_any_element()
@@ -237,7 +239,7 @@ impl TavcodeApp {
                             .flex_none()
                             .justify_center()
                             .active(|s| s.opacity(0.8))
-                            .on_click(cx.listener(|this, _, window, cx| {
+                            .on_tap(cx.listener(|this, _, window, cx| {
                                 window.blur(cx);
                                 this.start_new_chat(cx);
                             }))
@@ -287,7 +289,7 @@ impl TavcodeApp {
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                        .on_pick(cx.listener(move |this, _, window, cx| {
                                             window.blur(cx);
                                             if this.phone.tab == tab {
                                                 let from = f32::from(this.tab_scroll(tab).offset().y);

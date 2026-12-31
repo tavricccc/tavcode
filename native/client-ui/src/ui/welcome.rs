@@ -1,4 +1,5 @@
 //! First launch on clients that need a remote computer.
+use crate::ui::parts::Tactile;
 use super::TavcodeApp;
 use crate::{icons::brand_logo_image, theme::font_sans};
 use gpui::{Context, Div, Edges, FontWeight, Pixels, Stateful, div, img, prelude::*, px};
@@ -21,9 +22,9 @@ impl TavcodeApp {
                     div().absolute().bottom(insets.bottom + px(24.0)).flex().gap(px(24.0))
                         .text_color(t.text_muted)
                         .child(quiet_action("retry-group", "重試", t)
-                            .on_click(cx.listener(|app, _, _, cx| app.pair(cx))))
+                            .on_tap(cx.listener(|app, _, _, cx| app.pair(cx))))
                         .child(quiet_action("leave-group", if self.remote.confirm_forget { "確認離開群組" } else { "離開群組" }, t)
-                            .on_click(cx.listener(|app, _, _, cx| app.forget_pairing(cx))))
+                            .on_tap(cx.listener(|app, _, _, cx| app.forget_pairing(cx))))
                 ));
         }
         let content = div().w_full().flex().flex_col().items_center();
@@ -89,7 +90,7 @@ impl TavcodeApp {
                                         .flex()
                                         .items_center()
                                         .overflow_hidden()
-                                        .rounded(px(14.0))
+                                        .rounded(px(t.control_radius()))
                                         .border_1()
                                         .border_color(t.border)
                                         .text_size(px(16.0))
@@ -100,7 +101,7 @@ impl TavcodeApp {
                 })
                 .when(saved.is_none() && !busy, |el| {
                     el.child(quiet_action("scan-pair", "掃描配對 QR Code", t).mt(px(8.0)).text_color(t.accent)
-                        .on_click(cx.listener(|_, _, window, cx| {
+                        .on_tap(cx.listener(|_, _, window, cx| {
                             window.blur(cx);
                             let Some(scan) = crate::platform::platform().pairing_scanner() else { return };
                             cx.spawn(async move |this, cx| {
@@ -129,7 +130,7 @@ impl TavcodeApp {
                 })
                 .when(!self.remote.manual, |el| el.child(
                     quiet_action("manual-pair", "手動輸入", t)
-                        .on_click(cx.listener(|app, _, _, cx| { app.remote.manual = true; cx.notify(); }))
+                        .on_tap(cx.listener(|app, _, _, cx| { app.remote.manual = true; cx.notify(); }))
                 ))
                 .when(self.remote.manual, |el| el.child(
                     div()
@@ -137,7 +138,7 @@ impl TavcodeApp {
                         .mt(px(20.0))
                         .h(px(48.0))
                         .w_full()
-                        .rounded(px(24.0))
+                        .rounded(px(t.control_radius()))
                         .flex()
                         .justify_center()
                         .items_center()
@@ -146,7 +147,7 @@ impl TavcodeApp {
                         .text_color(t.accent_foreground)
                         .when(busy, |s| s.opacity(0.6))
                         .active(|s| s.opacity(0.8))
-                        .on_click(cx.listener(|app, _, window, cx| {
+                        .on_tap(cx.listener(|app, _, window, cx| {
                             if app.remote.busy
                                 || app.peer_code_input.read(cx).submit_blocked_by_ime()
                                 || app.peer_url_input.read(cx).submit_blocked_by_ime()
@@ -201,11 +202,11 @@ impl TavcodeApp {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(px(t.radius(24.0)))
+                            .rounded(px(t.control_radius()))
                             .text_color(t.text_muted)
                             .font_weight(FontWeight::SEMIBOLD)
                             .active(|s| s.opacity(0.8))
-                            .on_click(cx.listener(|app, _, window, cx| {
+                            .on_tap(cx.listener(|app, _, window, cx| {
                                 if app.remote.busy {
                                     return;
                                 }
@@ -240,7 +241,7 @@ fn quiet_action(id: &'static str, label: &'static str, t: &crate::theme::ThemeTo
         .id(id)
         .h(px(44.0))
         .px(px(18.0))
-        .rounded_full()
+        .rounded(px(t.control_radius()))
         .flex()
         .items_center()
         .text_size(t.font(14.0))

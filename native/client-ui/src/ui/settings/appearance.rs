@@ -1,5 +1,7 @@
 //! The native parts of the appearance page. `pages/settings.appearance.json` arranges them.
 
+use crate::ui::shapes::Smooth;
+use crate::ui::parts::Tactile;
 use crate::protocol::ThemeJsonV1;
 use crate::theme::{ThemeTokens, parse_hex_color};
 use crate::ui::modals::settings::{BtnVariant, ConfirmActionKind, PendingConfirm, render_md_btn};
@@ -159,7 +161,7 @@ pub fn scheme_picker(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<Tavcode
             .flex()
             .items_center()
             .justify_center()
-            .on_click(cx.listener(move |this, _, _, cx| this.persist_theme(&id, cx)))
+            .on_pick(cx.listener(move |this, _, _, cx| this.persist_theme(&id, cx)))
             .tip(scheme.name.to_string(), t)
             .child(div().size(px(22.0)).rounded_full().bg(swatch))
     });
@@ -179,8 +181,7 @@ fn render_theme_card(
         .flex_1()
         .min_w_0()
         .p(px(12.0))
-        .rounded(px(t.radius(24.0)))
-        .bg(if active { t.accent_surface } else { t.muted })
+        .smooth(t.card_radius(), if active { t.accent_surface } else { t.muted })
         .text_color(if active {
             t.accent_surface_foreground
         } else {
@@ -190,16 +191,16 @@ fn render_theme_card(
         .items_center()
         .gap(px(10.0))
         .hover(|s| s.opacity(0.95))
-        .on_click(cx.listener(move |this, _, _, cx| {
+        .on_pick(cx.listener(move |this, _, _, cx| {
             this.persist_theme(&tid, cx);
         }))
-        // Split light/dark preview pill (48x28, rounded 8px)
+        // Split light/dark preview pill (48x28, rounded to its card)
         .child(
             div()
                 .w(px(48.0))
                 .h(px(28.0))
                 .flex_none()
-                .rounded(px(8.0))
+                .rounded(px(t.nested_radius(t.card_radius(), 12.0)))
                 .border_1()
                 .border_color(t.border)
                 .overflow_hidden()
@@ -209,7 +210,7 @@ fn render_theme_card(
                     div()
                         .w(gpui::relative(0.5))
                         .h_full()
-                        .rounded_l(px(7.0))
+                        .rounded_l(px(t.nested_radius(4.0, 1.0)))
                         .bg(lc)
                         .flex()
                         .items_center()
@@ -220,7 +221,7 @@ fn render_theme_card(
                     div()
                         .w(gpui::relative(0.5))
                         .h_full()
-                        .rounded_r(px(7.0))
+                        .rounded_r(px(t.nested_radius(4.0, 1.0)))
                         .bg(dc)
                         .flex()
                         .items_center()

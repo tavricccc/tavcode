@@ -1,5 +1,6 @@
 //! Voice input settings section — exact parity with `VoiceSection` in `SettingsPreferences.tsx`.
 
+use crate::ui::shapes::{Smooth, group_corners};
 use crate::theme::ThemeTokens;
 use crate::ui::modals::settings::{
     BtnVariant, ConfirmActionKind, ModalSignal, PendingConfirm, SelectOption, local_env_id,
@@ -108,8 +109,7 @@ pub fn render_voice_section(
         active.voice_thinking_level.as_str()
     };
 
-    let outer = px(t.radius(24.0));
-    let inner = px(7.0);
+    let (outer, inner) = (t.radius(t.dialog().row_outer_radius), t.dialog().row_inner_radius);
 
     div()
         .flex()
@@ -147,8 +147,7 @@ pub fn render_voice_section(
         )
         .child(if !is_local && app.modal_state.voice_remote_settings.is_none() {
             div()
-                .rounded(px(t.radius(24.0)))
-                .bg(t.muted)
+                .smooth(t.card_radius(), t.muted)
                 .py(px(28.0))
                 .px(px(16.0))
                 .flex()
@@ -292,11 +291,7 @@ pub fn render_voice_section(
                 div()
                     .px(px(16.0))
                     .py(px(13.0))
-                    .bg(t.muted)
-                    .rounded_tl(inner)
-                    .rounded_tr(inner)
-                    .rounded_bl(outer)
-                    .rounded_br(outer)
+                    .smooth_corners(group_corners(1, 2, outer, inner), t.muted)
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
@@ -307,7 +302,7 @@ pub fn render_voice_section(
                             .text_color(t.text)
                             .child("轉錄指令"),
                     )
-                    .child(div().w_full().min_h(px(76.)).p(px(10.)).rounded(px(12.))
+                    .child(div().w_full().min_h(px(76.)).p(px(10.)).rounded(px(t.control_radius()))
                         .bg(t.canvas).border_1().border_color(t.border)
                         .child(app.modal_state.voice_prompt_input.clone()))
                     .child(

@@ -34,8 +34,64 @@ pub enum PhoneTab {
 enum Page {
     Chat,
     Subagent,
+    /// A child conversation opened from another one.
+    Nested,
     /// Settings, usage or a page of the UI bundle.
     Modal,
+    /// An account or runtime opened from its list in the settings.
+    Detail,
+}
+
+/// The two child conversations a slide needs: the one that stays and the one that moves over it.
+struct Nested {
+    below: Option<String>,
+    above: Option<String>,
+    /// Whether `above` is in front, or on its way there.
+    open: bool,
+    /// How many were open in the last frame.
+    depth: usize,
+    slide: Slide,
+}
+
+impl Nested {
+    /// Puts the last of `open` in front without a slide, ready for the next one.
+    fn settle(&mut self, open: &[String]) {
+        self.depth = open.len();
+        let Some(top) = open.last() else { return };
+        self.open = open.len() > 1;
+        if self.open {
+            self.below = Some(open[open.len() - 2].clone());
+            self.above = Some(top.clone());
+        } else {
+            self.below = Some(top.clone());
+        }
+        self.slide.hold(f32::from(u8::from(self.open)));
+    }
+
+    /// Starts a slide when another conversation came to the front.
+    fn follow(&mut self, open: &[String]) {
+        let before = std::mem::replace(&mut self.depth, open.len());
+        let Some(top) = open.last() else { return };
+        let front = if self.open { &self.above } else { &self.below };
+        if before == 0 || (front.as_ref() == Some(top) && !self.slide.running()) {
+            return self.settle(open);
+        }
+        if front.as_ref() == Some(top) {
+            return;
+        }
+        let front = front.clone();
+        if open.len() < before {
+            if self.below.as_ref() != Some(top) {
+                (self.below, self.above) = (Some(top.clone()), front);
+                self.slide.hold(1.0);
+            }
+            self.open = false;
+        } else {
+            (self.below, self.above) = (front, Some(top.clone()));
+            self.slide.hold(0.0);
+            self.open = true;
+        }
+    }
 }
 
 pub struct PhoneState {
@@ -56,10 +112,12 @@ pub struct PhoneState {
     tab_slide: Slide,
     chat: Slide,
     subagent: Slide,
+    nested: Nested,
     modal: Slide,
+    detail: Slide,
     /// What the pages showed last, for while they slide away.
-    last_subagent: Option<String>,
     last_modal: ActiveModal,
+    last_detail: Option<ProviderDetail>,
     /// The page under the finger, and how far it was pushed away.
     back: Option<(Page, f32)>,
     /// What was in front in the last frame, to put the keyboard away when it changes.
@@ -87,9 +145,11 @@ impl Default for PhoneState {
             tab_slide: Slide::new(0.0),
             chat: page_slide(),
             subagent: page_slide(),
+            nested: Nested { below: None, above: None, open: false, depth: 0, slide: page_slide() },
             modal: page_slide(),
-            last_subagent: None,
+            detail: page_slide(),
             last_modal: ActiveModal::None,
+            last_detail: None,
             back: None,
             front: (None, 0, false),
         }
@@ -105,7 +165,9 @@ impl PhoneState {
         match page {
             Page::Chat => &mut self.chat,
             Page::Subagent => &mut self.subagent,
+            Page::Nested => &mut self.nested.slide,
             Page::Modal => &mut self.modal,
+            Page::Detail => &mut self.detail,
         }
     }
 }
@@ -147,25 +209,28 @@ impl TavcodeApp {
 
     fn top_page(&self) -> Option<Page> {
         if !matches!(self.active_modal, ActiveModal::None) {
-            Some(Page::Modal)
+            Some(if self.detail_open() { Page::Detail } else { Page::Modal })
         } else if !self.phone.chat_open {
             None
         } else if self.phone.subagents.is_empty() {
             Some(Page::Chat)
         } else {
-            Some(Page::Subagent)
+            Some(if self.phone.subagents.len() > 1 { Page::Nested } else { Page::Subagent })
         }
+    }
+
+    fn detail_open(&self) -> bool {
+        self.modal_state.provider_detail.is_some()
+            && modals::Open::of(&self.active_modal).is_some_and(|open| open.is_providers())
     }
 
     fn leave_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.timeline_state.selection.borrow_mut().clear();
         window.blur(cx);
         match page {
-            Page::Modal => {
-                let detail = self.modal_state.provider_detail.is_some();
-                self.leave_settings(if detail { Leave::ProviderList } else { Leave::Close }, cx);
-            }
-            Page::Subagent => {
+            Page::Modal => self.leave_settings(Leave::Close, cx),
+            Page::Detail => self.leave_settings(Leave::ProviderList, cx),
+            Page::Subagent | Page::Nested => {
                 self.phone.subagents.pop();
             }
             Page::Chat => {
@@ -186,6 +251,8 @@ impl TavcodeApp {
     fn on_back_gesture(&mut self, event: &BackGestureEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event.phase {
             BackGesturePhase::Started => {
+                // A slide still on its way ends here, so the finger takes the page that is in front.
+                self.phone.nested.settle(&self.phone.subagents);
                 self.phone.back = (!self.covers_page()).then(|| self.top_page()).flatten().map(|page| (page, 0.0));
             }
             BackGesturePhase::Progressed => {
@@ -195,7 +262,7 @@ impl TavcodeApp {
             }
             BackGesturePhase::Committed => match self.phone.back.take() {
                 Some((page, progress)) => {
-                    // A page that stays, such as the list of accounts, comes back to its place.
+                    // A page that stays, such as one with unsaved edits, comes back to its place.
                     self.phone.slide(page).hold(1.0 - progress);
                     self.leave_page(page, window, cx);
                 }
@@ -225,9 +292,12 @@ impl TavcodeApp {
         if modal_open {
             self.phone.last_modal = self.active_modal.clone();
         }
-        if let Some(id) = self.phone.subagents.last() {
-            self.phone.last_subagent = Some(id.clone());
+        let detail_open = self.detail_open();
+        if detail_open {
+            self.phone.last_detail = self.modal_state.provider_detail.clone();
         }
+        self.phone.nested.follow(&self.phone.subagents);
+        let nested_open = self.phone.nested.open;
         let chat_open = self.phone.chat_open;
         let subagent_open = self.phone.chat_open && !self.phone.subagents.is_empty();
         let back = self.phone.back;
@@ -248,7 +318,9 @@ impl TavcodeApp {
         };
         let chat = place(Page::Chat, chat_open);
         let subagent = place(Page::Subagent, subagent_open);
+        let nested = place(Page::Nested, nested_open);
         let modal = place(Page::Modal, modal_open);
+        let detail = place(Page::Detail, detail_open);
 
         // A page that is fully covered is not drawn.
         let (over_chat, over_tabs) = (subagent.max(modal), chat.max(modal));
@@ -263,19 +335,33 @@ impl TavcodeApp {
                 .child(div().flex_1().min_h_0().w_full().flex().child(panes::render_workspace(self, window, cx)));
             layers.push(layer);
         }
-        if subagent > 0.0
-            && modal < 1.0
-            && let Some(id) = self.phone.last_subagent.clone()
-        {
-            let pane = PaneInfo { id: Some(id), width, focused: true, last: true, split: false, hidden: 0 };
-            let layer = page_layer("phone-subagent", 1.0 - subagent, modal, width, &t, window)
-                .pb(window.insets().effective().bottom)
-                .child(render_chat_pane(self, pane, window, cx));
-            layers.push(layer);
+        // Both move together when the first one goes, so the one above keeps its distance to it.
+        for (page, id, away, pushed) in [
+            ("phone-subagent", self.phone.nested.below.clone(), 1.0 - subagent, nested.max(modal)),
+            ("phone-nested", self.phone.nested.above.clone(), 1.0 - nested.min(subagent), modal),
+        ] {
+            if let Some(id) = id.filter(|_| away < 1.0 && pushed < 1.0) {
+                let pane = PaneInfo { id: Some(id), width, focused: true, last: true, split: false, hidden: 0 };
+                let layer = page_layer(page, away, pushed, width, &t, window)
+                    .pb(window.insets().effective().bottom)
+                    .child(render_chat_pane(self, pane, window, cx));
+                layers.push(layer);
+            }
         }
         if modal > 0.0 {
-            let page = self.render_modal_page(&self.phone.last_modal.clone(), window, cx);
-            layers.push(page_layer("phone-modal", 1.0 - modal, 0.0, width, &t, window).child(page));
+            let shown = self.phone.last_modal.clone();
+            // The list and the detail are drawn from the same state, each with its own choice in it.
+            let current = self.modal_state.provider_detail.take();
+            if detail < 1.0 {
+                let page = self.render_modal_page(&shown, window, cx);
+                layers.push(page_layer("phone-modal", 1.0 - modal, detail, width, &t, window).child(page));
+            }
+            if detail > 0.0 {
+                self.modal_state.provider_detail = self.phone.last_detail.clone();
+                let page = self.render_modal_page(&shown, window, cx);
+                layers.push(page_layer("phone-detail", 1.0 - detail.min(modal), 0.0, width, &t, window).child(page));
+            }
+            self.modal_state.provider_detail = current;
         }
 
         div()
@@ -331,8 +417,6 @@ impl TavcodeApp {
                     .px(px(6.0))
                     .pr(px(6.0 + caption_space()))
                     .gap(px(6.0))
-                    .border_b_1()
-                    .border_color(t.border)
                     .child(back(window, cx))
                     .child(
                         div()
@@ -510,7 +594,7 @@ pub(super) fn filter_chip(
             div()
                 .h(px(style.chip_height))
                 .px(px(style.chip_padding_x))
-                .rounded(px(t.radius(8.0)))
+                .rounded_full()
                 .flex()
                 .items_center()
                 .gap(px(3.0))
@@ -523,6 +607,34 @@ pub(super) fn filter_chip(
                 .child(div().max_w(px(88.0)).truncate().child(label.into()))
                 .when(dropdown, |s| s.child(icon("chevron-down", 11.0, fg))),
         )
+}
+
+#[test]
+fn conversations_slide_over_each_other_and_back() {
+    let ids = |open: &[&str]| open.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+    let mut nested = Nested { below: None, above: None, open: false, depth: 0, slide: page_slide() };
+    let shown = |n: &Nested| (n.below.clone().unwrap_or_default(), n.above.clone().unwrap_or_default(), n.open);
+    let rest = Duration::from_secs(1);
+
+    nested.follow(&ids(&["a"]));
+    assert_eq!((nested.below.as_deref(), nested.open), (Some("a"), false));
+    let mut now = Instant::now();
+    for (open, expected) in [
+        (&["a", "b"][..], ("a", "b", true)),
+        (&["a", "b", "c"], ("b", "c", true)),
+        (&["a", "b"], ("b", "c", false)),
+        (&["a"], ("a", "b", false)),
+    ] {
+        nested.follow(&ids(open));
+        assert_eq!(shown(&nested), (expected.0.to_owned(), expected.1.to_owned(), expected.2));
+        let target = nested.open;
+        nested.slide.sample(target, now);
+        assert!(nested.slide.running(), "{open:?} has to slide");
+        now += rest;
+        nested.slide.sample(target, now);
+        nested.follow(&ids(open));
+    }
+    assert_eq!((nested.below.as_deref(), nested.open), (Some("a"), false));
 }
 
 #[gpui::test]

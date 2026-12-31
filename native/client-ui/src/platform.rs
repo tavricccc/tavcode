@@ -134,6 +134,22 @@ pub enum Haptic {
     Medium,
     Success,
     Warning,
+    Error,
+}
+
+/// One tap gives one answer: a handler that has something special to say speaks before the button does.
+pub fn feel(haptic: Haptic) {
+    const APART: std::time::Duration = std::time::Duration::from_millis(60);
+    thread_local! {
+        static LAST: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+    }
+    // Interface tests run without a shell.
+    let Some(platform) = PLATFORM.get() else { return };
+    let now = std::time::Instant::now();
+    if LAST.get().is_none_or(|last| now.duration_since(last) >= APART) {
+        LAST.set(Some(now));
+        platform.haptic(haptic);
+    }
 }
 
 /// The system below the interface. Unless noted, methods are called on the main thread.
@@ -155,7 +171,7 @@ pub trait Platform: Send + Sync + 'static {
     /// The current system preference. It can change while the app is in the background.
     fn reduce_motion(&self) -> bool { false }
 
-    /// Only phones can be felt.
+    /// Only phones can be felt. Call [`feel`] instead, which keeps one tap from being felt twice.
     fn haptic(&self, _haptic: Haptic) {}
 
     // --- Opening things elsewhere ---

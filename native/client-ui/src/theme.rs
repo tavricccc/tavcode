@@ -96,6 +96,31 @@ impl ThemeTokens {
         (base_px * self.round).max(0.0)
     }
 
+    /// Small rows, and links within a text.
+    pub fn small_radius(&self) -> f32 {
+        self.radius(self.ui.tokens.radius.sm)
+    }
+
+    /// Buttons and inputs.
+    pub fn control_radius(&self) -> f32 {
+        self.radius(self.ui.tokens.radius.md)
+    }
+
+    pub fn card_radius(&self) -> f32 {
+        self.radius(self.ui.tokens.radius.lg)
+    }
+
+    /// Dialogs, floating panels and bottom sheets.
+    pub fn panel_radius(&self) -> f32 {
+        self.radius(self.ui.tokens.radius.xl)
+    }
+
+    /// Corners of a surface `padding` inside one with the corners `outer`, so the gap keeps its width
+    /// around the bend. Never below 4, unless the theme asks for square corners.
+    pub fn nested_radius(&self, outer: f32, padding: f32) -> f32 {
+        (outer - padding).max(outer.min(4.0))
+    }
+
     /// A text size of the app: whole steps on a desktop, the exact size on a sharper phone screen.
     pub fn font(&self, base: f32) -> Pixels {
         px(if self.is_compact() { base } else { base.round() })

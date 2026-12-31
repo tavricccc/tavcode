@@ -1,6 +1,7 @@
 //! Pulls a row of a list aside with a finger to reach its most used actions, as in the mail app of a phone.
 
-use crate::platform::{Haptic, platform};
+use crate::ui::parts::Tactile;
+use crate::platform::{Haptic, feel};
 use crate::theme::ThemeTokens;
 use crate::ui::parts::{icon, mix};
 use crate::ui::slide::Slide;
@@ -131,7 +132,7 @@ impl RenderOnce for SwipeRow {
                     }
                     if let Some(opened) = state.step(&id, event, width) {
                         if opened {
-                            platform().haptic(Haptic::Light);
+                            feel(Haptic::Light);
                         }
                         cx.stop_propagation();
                         cx.notify(view);
@@ -167,7 +168,7 @@ impl RenderOnce for SwipeRow {
                         .active(|s| s.bg(mix(color, background, 0.16)))
                         .text_size(t.font(12.0))
                         .text_color(color)
-                        .on_click(move |_, window, cx| {
+                        .on_felt(Haptic::Medium, move |_, window, cx| {
                             state.close();
                             act(window, cx);
                             window.refresh();

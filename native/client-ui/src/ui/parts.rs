@@ -2,13 +2,14 @@
 
 use crate::ui::bounce::bouncy_box;
 use crate::format::format_short_countdown;
-use crate::platform::{Feature, supports};
+use crate::platform::{Feature, Haptic, feel, supports};
 use crate::theme::monogram_tone;
 use crate::icons::driver_mark_image;
 use crate::protocol::{DriverKind, Thread, ThreadStatus};
 use crate::theme::ThemeTokens;
 use crate::ui::TavcodeApp;
 use crate::ui::loader_shapes::SHAPES;
+use crate::ui::shapes::Smooth;
 use crate::ui::slide::Slide;
 use crate::ui::phone::sheet::{Sheet, SheetHandle, sheet_rows};
 use gpui::{
@@ -100,7 +101,7 @@ impl gpui::Render for Tooltip {
                     el.child(div()
                         .flex_none()
                         .px(px(5.0))
-                        .rounded(px(t.radius(4.0)))
+                        .rounded(px(t.nested_radius(t.radius(style.tooltip_radius), 5.0)))
                         .bg(alpha(fg, 0.13))
                         .text_size(px(style.tooltip_font_size - 1.0))
                         .child(keys))
@@ -119,6 +120,51 @@ pub trait TooltipExt: StatefulInteractiveElement + Sized {
 }
 impl<E: StatefulInteractiveElement> TooltipExt for E {}
 
+/// Clicks that can be felt on a phone. `on_click` stays for areas that only close or shield something.
+pub trait Tactile: StatefulInteractiveElement + Sized {
+    /// Does something or opens something.
+    fn on_tap(self, act: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_felt(Haptic::Light, act)
+    }
+
+    /// Moves to another choice.
+    fn on_pick(self, act: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_felt(Haptic::Selection, act)
+    }
+
+    fn on_felt(self, haptic: Haptic, act: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click(move |event, window, cx| {
+            act(event, window, cx);
+            feel(haptic);
+        })
+    }
+}
+impl<E: StatefulInteractiveElement> Tactile for E {}
+
+/// Tallest fill a small button shows. A finger may hit more than that.
+const FACE: f32 = 30.0;
+/// The nearest element of this group answers for a [`face`].
+pub const FACE_GROUP: &str = "face";
+
+/// What a button in a taller touch target shows: under the pointer, pressed, or all the time with `fill`.
+/// First child of an element of the group [`FACE_GROUP`]. `width` is there for square buttons.
+pub fn face(height: f32, width: Option<f32>, radius: f32, fill: Option<Rgba>, t: &ThemeTokens) -> impl IntoElement {
+    let inset = |size: f32| px(((size - FACE) / 2.0).max(0.0));
+    div()
+        .id("face")
+        .absolute()
+        .top(inset(height))
+        .bottom(inset(height))
+        .left(width.map_or(px(0.0), inset))
+        .right(width.map_or(px(0.0), inset))
+        .rounded(px(radius))
+        .map(|s| match fill {
+            Some(fill) => s.bg(fill),
+            None => s.group_hover(FACE_GROUP, |s| s.bg(t.hover_overlay())),
+        })
+        .group_active(FACE_GROUP, |s| s.bg(t.press_overlay()))
+}
+
 /// `occlude` keeps a button clickable where a bar is also the window's drag area.
 pub fn icon_button(
     id: impl Into<ElementId>,
@@ -129,19 +175,34 @@ pub fn icon_button(
     t: &ThemeTokens,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    rounded_icon_button(id, name, tip, size, t.control_radius(), pressed, t, on_click)
+}
+
+/// An [`icon_button`] close to the corner of something, with corners that follow it.
+#[allow(clippy::too_many_arguments)]
+pub fn rounded_icon_button(
+    id: impl Into<ElementId>,
+    name: &str,
+    tip: impl Into<SharedString>,
+    size: f32,
+    radius: f32,
+    pressed: bool,
+    t: &ThemeTokens,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
     div()
         .id(id)
+        .group(FACE_GROUP)
         .occlude()
+        .relative()
         .size(px(size))
         .flex_none()
-        .rounded(px(t.radius(9.0)))
         .flex()
         .items_center()
         .justify_center()
-        .map(|s| if pressed { s.bg(t.accent_surface) } else { s.hover(|h| h.bg(t.hover_overlay())) })
-        .active(|s| s.bg(t.press_overlay()))
-        .on_click(on_click)
+        .on_tap(on_click)
         .tip(tip, t)
+        .child(face(size, Some(size), radius, pressed.then_some(t.accent_surface), t))
         .child(icon(name, 16.0, if pressed { t.accent_surface_foreground } else { t.text_muted }))
 }
 
@@ -217,8 +278,7 @@ pub fn project_mark(thread: &Thread, t: &ThemeTokens, fallback_size: f32) -> Any
     div()
         .size(px(15.0))
         .flex_none()
-        .rounded(px(4.0))
-        .bg(bg)
+        .smooth(4.0, bg)
         .text_color(if t.dark { mix(tone, rgb(0xFFFFFF), 0.45) } else { tone })
         .text_size(px(8.0))
         .line_height(px(15.0))
@@ -254,7 +314,7 @@ impl TavcodeApp {
                         .left(px(size * 0.68))
                         .bottom(px(-4.0))
                         .px(px(3.0))
-                        .rounded(px(4.0))
+                        .rounded_full()
                         .bg(t.secondary)
                         .border_1()
                         .border_color(t.surface)
@@ -329,7 +389,7 @@ impl Tone {
             .gap(px(c.chip_gap))
             .h(px(c.chip_height))
             .px(px(5.0))
-            .rounded(px(t.radius(6.0)))
+            .rounded_full()
             .bg(bg)
             .text_color(fg)
             .text_size(px(c.chip_font_size))
@@ -655,7 +715,7 @@ pub fn popup_row(
         .line_height(px(menu.row_line_height))
         .whitespace_nowrap()
         .map(|row| choice_state(row, pressed, t))
-        .on_click(on_click)
+        .on_pick(on_click)
 }
 
 /// Rows to choose from: a menu beside its button, or a sheet on a phone. `close` drops the state that

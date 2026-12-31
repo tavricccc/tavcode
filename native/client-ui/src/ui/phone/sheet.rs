@@ -1,6 +1,8 @@
 //! Panel that comes up from the bottom of the screen (`BottomSheet.tsx`). A tap beside it, the back
 //! gesture or a pull down closes it, and it slides away before its content goes.
 
+use crate::ui::shapes::Smooth;
+use crate::ui::parts::Tactile;
 use crate::theme::ThemeTokens;
 use crate::ui::parts::{alpha, choice_state, icon, icon_button};
 use crate::ui::slide::Slide;
@@ -187,6 +189,7 @@ impl RenderOnce for Sheet {
         let button = handle.clone();
         let titled = self.title.is_some();
         let radius = px(t.radius(style.sheet_radius));
+        let corners = gpui::Corners { top_left: radius, top_right: radius, ..Default::default() };
 
         let head = div()
             .relative()
@@ -205,8 +208,6 @@ impl RenderOnce for Sheet {
                         .min_h(px(style.top_button_size))
                         .pl(px(16.0))
                         .pr(px(6.0))
-                        .border_b_1()
-                        .border_color(alpha(t.text, 0.07))
                         .flex()
                         .items_center()
                         .child(
@@ -251,9 +252,7 @@ impl RenderOnce for Sheet {
                 None => el.max_h(px(room)),
             })
             .pb(insets.bottom)
-            .rounded_tl(radius)
-            .rounded_tr(radius)
-            .bg(t.canvas)
+            .smooth_corners(corners, t.canvas)
             .text_color(t.text)
             .shadow(t.shadow(tavcode_ui_bundle::ShadowToken::Dialog))
             .overflow_hidden()
@@ -366,6 +365,6 @@ pub fn sheet_row(
         .text_color(color)
         .map(|row| choice_state(row, picked, t))
         .when(picked, |s| s.font_weight(FontWeight::MEDIUM))
-        .on_click(on_click)
+        .on_pick(on_click)
         .children(symbol.map(|name| icon(name, 18.0, if picked { color } else { t.text_muted })))
 }

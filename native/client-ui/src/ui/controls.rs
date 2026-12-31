@@ -1,8 +1,8 @@
 //! Buttons, switches and the pill of side-by-side options, with the states every screen shares.
 
-use crate::platform::{Haptic, platform};
+use crate::platform::Haptic;
 use crate::theme::ThemeTokens;
-use crate::ui::parts::{alpha, loader, mix};
+use crate::ui::parts::{Tactile, alpha, loader, mix};
 use crate::ui::slide::Slide;
 use gpui::{
     App, Bounds, ClickEvent, Div, ElementId, FontWeight, Hsla, Pixels, Rgba, SharedString, Stateful, Window,
@@ -35,6 +35,16 @@ impl BtnVariant {
     }
 }
 
+impl BtnVariant {
+    fn haptic(self) -> Haptic {
+        match self {
+            Self::Filled => Haptic::Medium,
+            Self::Danger | Self::DangerFilled => Haptic::Warning,
+            Self::Secondary | Self::Tonal | Self::Text => Haptic::Light,
+        }
+    }
+}
+
 /// `background` with some of the text colour over it, for a button under the pointer or a finger.
 fn tinted(background: Hsla, text: Rgba, share: f32) -> Hsla {
     if background.a == 0.0 { alpha(text, share) } else { mix(text, background.into(), share).into() }
@@ -59,7 +69,7 @@ fn shell(id: SharedString, variant: BtnVariant, disabled: bool, t: &ThemeTokens,
             if disabled {
                 s.opacity(0.45)
             } else {
-                s.hover(move |h| h.bg(hover)).active(move |a| a.bg(pressed)).on_click(on_click)
+                s.hover(move |h| h.bg(hover)).active(move |a| a.bg(pressed)).on_felt(variant.haptic(), on_click)
             }
         })
 }
@@ -87,7 +97,7 @@ pub fn button(
     };
     let spinner = SharedString::from(format!("{id}-busy"));
     shell(id, variant, disabled || busy, t, Box::new(on_click))
-        .rounded(px(t.radius(9.0)))
+        .rounded(px(t.control_radius()))
         .when(busy, |s| s.opacity(0.8))
         .h(px(height))
         .px(px(padding))
@@ -184,10 +194,7 @@ impl RenderOnce for Switch {
                 if self.disabled {
                     return s.opacity(0.45);
                 }
-                s.active(|s| s.opacity(0.8)).on_click(move |event, window, cx| {
-                    platform().haptic(Haptic::Light);
-                    on_click(event, window, cx);
-                })
+                s.active(|s| s.opacity(0.8)).on_tap(on_click)
             })
             .child(
                 div()

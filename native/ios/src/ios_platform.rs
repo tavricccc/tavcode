@@ -155,6 +155,7 @@ impl Platform for IosPlatform {
             Haptic::Medium => Felt::Medium,
             Haptic::Success => Felt::Success,
             Haptic::Warning => Felt::Warning,
+            Haptic::Error => Felt::Error,
         };
         // A missed tap is not worth a message.
         let _ = haptics::play(felt);

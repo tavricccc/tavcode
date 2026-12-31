@@ -28,6 +28,7 @@ pub mod responsive;
 pub mod sidebar;
 mod disclosure;
 mod scroll;
+mod shapes;
 mod slide;
 mod touch_selection;
 pub(crate) mod timeline_virtual;
@@ -1269,6 +1270,11 @@ impl TavcodeApp {
 
     fn show_notice(&self, thread: &Thread, body: &str, cx: &mut Context<Self>) {
         if cx.active_window().is_some() {
+            if self.thread_in_sight() && self.active_thread_id.as_ref() == Some(&thread.id) {
+                // The reply on screen ended, or asks for something.
+                let done = thread.status == ThreadStatus::Idle;
+                crate::platform::feel(if done { crate::platform::Haptic::Success } else { crate::platform::Haptic::Warning });
+            }
             return;
         }
         let local = self.primary_environment.as_ref().is_none_or(|env| env.id == thread.environment_id);
@@ -1582,6 +1588,9 @@ impl TavcodeApp {
     }
 
     pub fn toast(&mut self, text: impl Into<String>, is_error: bool) {
+        if is_error {
+            crate::platform::feel(crate::platform::Haptic::Error);
+        }
         self.toasts.push(ToastMessage {
             text: text.into(),
             is_error,
@@ -4938,7 +4947,7 @@ impl TavcodeApp {
             .id(id)
             .flex_1()
             .h_full()
-            .rounded(px(t.radius(t.menu().row_radius)))
+            .rounded(px(t.nested_radius(t.radius(t.menu().radius), 3.0)))
             .flex()
             .items_center()
             .justify_center()
@@ -5300,7 +5309,7 @@ impl Render for TavcodeApp {
                         ),
                 )
             })
-            // 2. Main Conversation Workspace (rounded left corners 27px when persistent sidebar is open)
+            // 2. Main Conversation Workspace (rounded left corners when persistent sidebar is open)
             .when(!spec.overlay, |el| el.child(
                 div()
                     .flex_1()

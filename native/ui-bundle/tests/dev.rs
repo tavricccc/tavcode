@@ -92,7 +92,7 @@ async fn saves_reach_the_device_and_mistakes_do_not() {
     link.abort();
     let _ = link.await;
     ui.leave_dev();
-    assert_eq!((radius(&ui.state()), ui.state().source, ui.state().dev), (31.0, UiSource::Builtin, DevStatus::Off));
+    assert_eq!((radius(&ui.state()), ui.state().source, ui.state().dev), (24.0, UiSource::Builtin, DevStatus::Off));
 }
 
 #[tokio::test(flavor = "multi_thread")]

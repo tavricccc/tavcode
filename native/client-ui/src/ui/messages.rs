@@ -2,6 +2,9 @@
 //! and mouse text selection, code blocks, work groups, subagent rows, approvals/secrets/forms,
 //! turn image galleries, jump-to-latest button, and turns scrubber.
 
+use crate::ui::shapes::{Smooth, Divided, divider};
+use crate::ui::parts::Tactile;
+use crate::platform::{Haptic, feel};
 use crate::file_ref::ParsedFileRef;
 use crate::ui::bounce::contain_scroll;
 use crate::ui::controls::BtnVariant;
@@ -814,6 +817,7 @@ impl TimelineState {
     }
 
     pub fn mark_copied(&mut self, key: String) {
+        feel(Haptic::Success);
         self.copied_at.insert(key, Instant::now());
     }
 
@@ -1050,7 +1054,7 @@ impl RichParagraph {
                         inner_start,
                         bg: t.code_background.into(),
                         border: None,
-                        radius: t.radius(8.0),
+                        radius: t.small_radius(),
                         v_inset: 1.0,
                         mini_badge: None,
                     });
@@ -1780,7 +1784,7 @@ fn render_assistant_code_chunk(
 ) -> AnyElement {
     let is_first = chunk_idx == 0;
     let is_last = chunk_idx + 1 == total_chunks;
-    let r = px(t.radius(18.0));
+    let r = px(t.card_radius());
     let copy_key = format!("code-{uid}");
     let copied = app.timeline_state.is_copied(&copy_key);
     let reply = reply.clone();
@@ -1807,8 +1811,7 @@ fn render_assistant_code_chunk(
                     .px(px(14.0))
                     .py(px(7.0))
                     .bg(mix_rgba(t.code_background, t.muted, 0.85))
-                    .border_b_1()
-                    .border_color(t.border)
+                    .rounded_t(px(t.nested_radius(t.card_radius(), 1.0)))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -1824,7 +1827,7 @@ fn render_assistant_code_chunk(
                             .rounded_full()
                             .hover(|s| s.bg(t.hover_overlay()))
                             .active(|s| s.bg(t.press_overlay()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_tap(cx.listener(move |this, _, _, cx| {
                                 if let Some(Block::Code { text, .. }) = reply.blocks.get(md_block_idx) {
                                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                                 }
@@ -1902,7 +1905,7 @@ fn render_virtual_row(
                         .when(!loading, |el| {
                             el
                                 .hover(|s| s.bg(t.muted))
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_tap(cx.listener(move |this, _, _, cx| {
                                     this.timeline_state.cancel_follow_and_glide(&target_scope);
                                     if let Some(entry) =
                                         this.timeline_state.virtual_lists.get(&target_scope)
@@ -3016,7 +3019,7 @@ fn render_timeline_inner(
                     .items_center()
                     .justify_center()
                     .hover(|s| s.bg(t.accent_surface))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_tap(cx.listener(move |this, _, _, cx| {
                         this.timeline_state.set_following_scope(&scope_jump, true, false);
                         cx.notify();
                     }))
@@ -3336,15 +3339,14 @@ fn render_work_block(
                 .pb(px(if phone { 4.0 } else { 5.0 }))
                 .px(px(2.0))
                 .when(phone, |s| s.min_h(px(38.0)))
-                .border_b_1()
-                .border_color(rgba_alpha(t.border, 0.72))
+                .divided_below(0.0, t.border)
                 .flex()
                 .items_center()
                 .gap(px(7.0))
                 .text_size(t.font(13.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if phone { t.text_muted } else { t.text })
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_tap(cx.listener(move |this, _, _, cx| {
                     let cur = this
                         .timeline_state
                         .work_toggles
@@ -3415,14 +3417,14 @@ fn render_work_batch(
                 .min_h(px(if t.is_compact() { 34.0 } else { 28.0 }))
                 .px(px(6.0))
                 .py(px(2.0))
-                .rounded(px(t.radius(8.0)))
+                .rounded(px(t.small_radius()))
                 .flex()
                 .items_center()
                 .gap(px(9.0))
                 .text_size(t.font(13.0))
                 .text_color(row_color)
                 .hover(|s| s.bg(t.hover_overlay()).text_color(t.text))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_tap(cx.listener(move |this, _, _, cx| {
                     if !this.timeline_state.expanded_batches.remove(&toggle_id) {
                         this.timeline_state
                             .expanded_batches
@@ -3531,8 +3533,7 @@ fn render_work_step(
                 .my(px(2.0))
                 .px(px(12.0))
                 .py(px(6.0))
-                .rounded(px(t.radius(18.0)))
-                .bg(t.muted)
+                .smooth(t.card_radius(), t.muted)
                 .flex()
                 .flex_col()
                 .children(entries.into_iter().filter_map(|item| {
@@ -3598,7 +3599,7 @@ fn render_work_step(
                 .my(px(2.0))
                 .px(px(10.0))
                 .py(px(6.0))
-                .rounded(px(t.radius(12.0)))
+                .rounded(px(t.card_radius()))
                 .bg(t.muted)
                 .text_size(t.font(12.5))
                 .text_color(row_color)
@@ -3618,14 +3619,14 @@ fn render_work_step(
                         .min_h(px(step_height(t)))
                         .px(px(8.0))
                         .py(px(2.0))
-                        .rounded(px(t.radius(8.0)))
+                        .rounded(px(t.small_radius()))
                         .flex()
                         .items_center()
                         .gap(px(9.0))
                         .text_size(t.font(13.0))
                         .text_color(row_color)
                         .hover(|s| s.bg(t.hover_overlay()).text_color(t.text))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_tap(cx.listener(move |this, _, _, cx| {
                             if !this.timeline_state.expanded_steps.remove(&toggle_id) {
                                 this.timeline_state
                                     .expanded_steps
@@ -3671,14 +3672,14 @@ fn render_work_step(
                         .min_h(px(step_height(t)))
                         .px(px(8.0))
                         .py(px(2.0))
-                        .rounded(px(t.radius(8.0)))
+                        .rounded(px(t.small_radius()))
                         .flex()
                         .items_center()
                         .gap(px(9.0))
                         .text_size(t.font(13.0))
                         .text_color(row_color)
                         .hover(|s| s.bg(t.hover_overlay()).text_color(t.text))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_tap(cx.listener(move |this, _, _, cx| {
                             this.open_quick_look(fr.clone(), eid.clone(), cx);
                         }))
                         .child(
@@ -3717,7 +3718,7 @@ fn render_work_step(
             .ml(px(8.0))
             .mt(px(2.0))
             .mb(px(5.0))
-            .rounded(px(t.radius(12.0)))
+            .rounded(px(t.card_radius()))
             .border_1()
             .border_color(t.border)
             .bg(t.muted)
@@ -3729,10 +3730,8 @@ fn render_work_step(
                     div()
                         .px(px(10.0))
                         .py(px(5.0))
-                        .rounded_t(px(t.radius(13.0)))
+                        .rounded_t(px(t.nested_radius(t.card_radius(), 1.0)))
                         .bg(mix_rgba(t.secondary, t.muted, 0.72))
-                        .border_b_1()
-                        .border_color(t.border)
                         .flex()
                         .items_start()
                         .gap(px(8.0))
@@ -3779,7 +3778,7 @@ fn render_work_step(
                     .min_h(px(step_height(t)))
                     .px(px(8.0))
                     .py(px(2.0))
-                    .rounded(px(t.radius(8.0)))
+                    .rounded(px(t.small_radius()))
                     .flex()
                     .items_center()
                     .gap(px(9.0))
@@ -3788,7 +3787,7 @@ fn render_work_step(
                     .when(has_details, |s| {
                         s
                             .hover(|h| h.bg(t.hover_overlay()).text_color(t.text))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_tap(cx.listener(move |this, _, _, cx| {
                                 if !this.timeline_state.expanded_steps.remove(&toggle_id) {
                                     this.timeline_state
                                         .expanded_steps
@@ -3933,21 +3932,21 @@ pub(super) fn render_subagent_row(
             s.my(px(6.0))
                 .px(px(12.0))
                 .py(px(6.0))
-                .rounded(px(t.radius(18.0)))
+                .rounded(px(t.card_radius()))
                 .bg(t.muted)
                 .hover(|h| h.bg(t.secondary))
         })
         .when(in_work_group, |s| {
             s.px(px(10.0))
                 .py(px(4.0))
-                .rounded(px(t.radius(12.0)))
+                .rounded(px(t.control_radius()))
                 .hover(|h| h.bg(t.hover_overlay()))
         })
         .flex()
         .items_center()
         .gap(px(8.0))
         .text_size(t.font(13.0))
-        .on_click(cx.listener(move |this, _, _, cx| {
+        .on_tap(cx.listener(move |this, _, _, cx| {
             if !open_child_id.is_empty() && this.threads.iter().any(|x| x.id == open_child_id) {
                 this.open_subagent_tab(open_child_id.clone(), cx);
             } else {
@@ -4050,7 +4049,7 @@ fn render_turn_gallery(
             div()
                 .id(SharedString::from(format!("gal-{uid}-{i}")))
                 .w(px(148.0))
-                .rounded(px(t.radius(12.0)))
+                .rounded(px(t.card_radius()))
                 .bg(t.surface)
                 .border_1()
                 .border_color(t.border)
@@ -4058,7 +4057,7 @@ fn render_turn_gallery(
                 .flex()
                 .flex_col()
                 .hover(|s| s.border_color(mix_rgba(t.accent, t.border, 0.45)))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_tap(cx.listener(move |this, _, _, cx| {
                     this.open_preview_gallery(targets.clone(), i, cx);
                 }))
                 .child(
@@ -4289,8 +4288,8 @@ fn render_user_bubble(
         Some(Block::Tight(s)) | Some(Block::Paragraph(s)) => s,
         _ => Vec::new(),
     };
-    let (pad_x, pad_y, radius, leading) =
-        if t.is_compact() { (13.0, 9.0, 20.0, 1.52) } else { (18.0, 12.0, 24.0, 1.65) };
+    let (pad_x, pad_y, leading) = if t.is_compact() { (13.0, 9.0, 1.52) } else { (18.0, 12.0, 1.65) };
+    let bubble = t.card_radius();
 
     div()
         .w_full()
@@ -4302,8 +4301,7 @@ fn render_user_bubble(
                 .min_w_0()
                 .px(px(pad_x))
                 .py(px(pad_y))
-                .rounded(px(t.radius(radius)))
-                .bg(t.message_surface)
+                .smooth(bubble, t.message_surface)
                 .text_color(t.message_foreground)
                 .text_size(t.font(14.0))
                 .line_height(gpui::relative(leading))
@@ -4326,7 +4324,7 @@ fn render_user_bubble(
                                 .rounded_full().px(px(6.0)).text_color(t.accent)
                                 .hover(|s| s.bg(t.hover_overlay()))
                                 .active(|s| s.bg(t.press_overlay()))
-                                .on_click(cx.listener(move |this, _, _, _| this.withdraw_queued_message(&tid, &id)))
+                                .on_tap(cx.listener(move |this, _, _, _| this.withdraw_queued_message(&tid, &id)))
                                 .child("撤回編輯"))
                         })
                 ))
@@ -4381,9 +4379,9 @@ fn render_user_bubble(
                                             .id(SharedString::from(format!("uimg-{idx}-{ai}")))
                                             .w(px(fit_w))
                                             .h(px(fit_h))
-                                            .rounded(px(t.radius(12.0)))
+                                            .rounded(px(t.nested_radius(bubble, pad_y)))
                                             .overflow_hidden()
-                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                            .on_tap(cx.listener(move |this, _, _, cx| {
                                                 this.open_preview_gallery(vec![target.clone()], 0, cx);
                                             }))
                                             .child(if let Some(arc_img) = img_opt {
@@ -4419,12 +4417,12 @@ fn render_user_bubble(
                                                 .id(SharedString::from(format!("uimg-p-{idx}-{ai}")))
                                                 .w(px(156.0))
                                                 .h(px(112.0))
-                                                .rounded(px(t.radius(12.0)))
+                                                .rounded(px(t.nested_radius(bubble, pad_y)))
                                                 .border_1()
                                                 .border_color(t.border)
                                                 .bg(t.muted)
                                                 .overflow_hidden()
-                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                .on_tap(cx.listener(move |this, _, _, cx| {
                                                     this.open_preview_gallery(vec![target.clone()], 0, cx);
                                                 }))
                                                 .child(
@@ -4444,7 +4442,7 @@ fn render_user_bubble(
                                         .id(SharedString::from(format!("ufile-{idx}-{ai}")))
                                         .h(px(26.0))
                                         .px(px(8.0))
-                                        .rounded(px(t.radius(8.0)))
+                                        .rounded(px(t.nested_radius(bubble, pad_y)))
                                         .bg(rgba_alpha(t.accent, 0.10))
                                         .border_1()
                                         .border_color(rgba_alpha(t.accent, 0.20))
@@ -4455,7 +4453,7 @@ fn render_user_bubble(
                                         .text_size(t.font(12.5))
                                         .font_weight(FontWeight::MEDIUM)
                                         .hover(|s| s.bg(rgba_alpha(t.accent, 0.16)))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                        .on_tap(cx.listener(move |this, _, _, cx| {
                                             this.open_quick_look(fr.clone(), eid.clone(), cx);
                                         }))
                                         .child(icon(
@@ -4659,10 +4657,10 @@ fn render_approval_card(
         .my(px(12.0))
         .px(px(16.0))
         .py(px(15.0))
-        .rounded(px(t.radius(24.0)))
-        .bg(t.muted)
-        .when(!resolved, |s| {
-            s.border_1().border_color(rgba_alpha(t.accent, 0.42))
+        .map(|s| if resolved {
+            s.smooth(t.card_radius(), t.muted)
+        } else {
+            s.smooth_bordered(t.card_radius(), t.muted, rgba_alpha(t.accent, 0.42))
         })
         .text_size(t.font(13.0))
         .flex()
@@ -4726,8 +4724,7 @@ fn render_approval_card(
                     .mt(px(10.0))
                     .px(px(12.0))
                     .py(px(10.0))
-                    .rounded(px(t.radius(18.0)))
-                    .bg(t.code_background)
+                    .smooth(t.nested_radius(t.card_radius(), 15.0), t.code_background)
                     .font_family(FONT_MONO)
                     .text_size(px(11.5))
                     .line_height(px(17.8))
@@ -4823,10 +4820,10 @@ fn render_secret_card(
         .my(px(12.0))
         .px(px(16.0))
         .py(px(15.0))
-        .rounded(px(t.radius(24.0)))
-        .bg(t.muted)
-        .when(!resolved, |s| {
-            s.border_1().border_color(rgba_alpha(t.accent, 0.42))
+        .map(|s| if resolved {
+            s.smooth(t.card_radius(), t.muted)
+        } else {
+            s.smooth_bordered(t.card_radius(), t.muted, rgba_alpha(t.accent, 0.42))
         })
         .text_size(t.font(13.0))
         .flex()
@@ -4927,7 +4924,7 @@ fn render_secret_card(
                             .min_w(px(180.0))
                             .h(px(34.0))
                             .px(px(14.0))
-                            .rounded(px(t.radius(18.0)))
+                            .rounded(px(t.control_radius()))
                             .bg(t.canvas)
                             .flex()
                             .items_center()
@@ -4964,7 +4961,7 @@ fn render_turn_notice(icon: &'static str, label: String, t: &ThemeTokens) -> Any
             div()
                 .px(px(14.0))
                 .py(px(8.0))
-                .rounded(px(t.radius(18.0)))
+                .rounded_full()
                 .bg(t.muted)
                 .text_color(t.text_muted)
                 .text_size(t.font(12.5))
@@ -5006,8 +5003,7 @@ fn render_turn_alert(
     div()
         .w_full()
         .my(px(14.0))
-        .rounded(px(t.radius(24.0)))
-        .bg(mix_rgba(tone, t.muted, 0.08))
+        .smooth(t.card_radius(), mix_rgba(tone, t.muted, 0.08))
         .text_color(t.text)
         .flex()
         .flex_col()
@@ -5025,7 +5021,7 @@ fn render_turn_alert(
                 .text_size(t.font(14.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .hover(|s| s.bg(rgba_alpha(tone, 0.07)))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_tap(cx.listener(move |this, _, _, cx| {
                     if !this.timeline_state.expanded_alerts.remove(&toggle_id) {
                         this.timeline_state
                             .expanded_alerts
@@ -5105,8 +5101,7 @@ fn render_waiting_strip(
             .pl(px(12.0))
             .pr(px(8.0))
             .py(px(5.0))
-            .rounded(px(t.radius(18.0)))
-            .bg(t.muted)
+            .smooth(t.card_radius(), t.muted)
             .flex()
             .items_center()
             .gap(px(9.0))
@@ -5192,10 +5187,7 @@ fn render_background_task_strip(
                         .w_full()
                         .px(px(12.0))
                         .py(px(10.0))
-                        .rounded(px(t.radius(12.0)))
-                        .border_1()
-                        .border_color(t.border)
-                        .bg(t.muted)
+                        .smooth_bordered(t.card_radius(), t.muted, t.border)
                         .font_family(FONT_MONO)
                         .text_size(px(11.5))
                         .line_height(gpui::relative(1.4))
@@ -5214,8 +5206,7 @@ fn render_background_task_strip(
                     .pl(px(12.0))
                     .pr(px(8.0))
                     .py(px(5.0))
-                    .rounded(px(t.radius(18.0)))
-                    .bg(t.muted)
+                    .smooth(t.card_radius(), t.muted)
                     .flex()
                     .items_center()
                     .gap(px(9.0))
@@ -5385,10 +5376,7 @@ fn render_md_block(
             };
             div()
                 .w_full()
-                .rounded(px(t.radius(18.0)))
-                .bg(t.code_background)
-                .border_1()
-                .border_color(t.border)
+                .smooth_bordered(t.card_radius(), t.code_background, t.border)
                 .overflow_hidden()
                 .flex()
                 .flex_col()
@@ -5398,8 +5386,7 @@ fn render_md_block(
                         .px(px(14.0))
                         .py(px(7.0))
                         .bg(mix_rgba(t.code_background, t.muted, 0.85))
-                        .border_b_1()
-                        .border_color(t.border)
+                        .rounded_t(px(t.nested_radius(t.card_radius(), 1.0)))
                         .flex()
                         .items_center()
                         .justify_between()
@@ -5415,7 +5402,7 @@ fn render_md_block(
                             .rounded_full()
                                 .hover(|s| s.bg(t.hover_overlay()))
                                 .active(|s| s.bg(t.press_overlay()))
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_tap(cx.listener(move |this, _, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
                                         copy_code.clone(),
                                     ));
@@ -5456,8 +5443,8 @@ fn render_md_block(
             .py(px(3.5))
             .border_l(px(3.0))
             .border_color(mix_rgba(t.accent, t.border, 0.45))
-            .rounded_tr(px(t.radius(8.0)))
-            .rounded_br(px(t.radius(8.0)))
+            .rounded_tr(px(t.small_radius()))
+            .rounded_br(px(t.small_radius()))
             .text_color(t.text_muted)
             .child(render_md_blocks(
                 app, inner, |i| format!("{uid}-q{i}"), event_id.as_deref(), list_depth, false, dot, selection, click_cb, t, cx,
@@ -5507,7 +5494,7 @@ fn render_md_block(
                 .into_any_element()
         }
         Block::Table { head, rows } => {
-            // Borderless outer table with 1.5px header underline and 1px row underlines (last row no border)
+            // Borderless outer table with a wavy line below the header and every row but the last
             let row_count = rows.len();
             div()
                 .w_full()
@@ -5521,8 +5508,7 @@ fn render_md_block(
                             .w_full()
                             .flex()
                             .flex_row()
-                            .border_b(px(1.5))
-                            .border_color(t.border)
+                            .divided_below(0.0, t.border)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.text)
                             .children(head.iter().enumerate().map(|(ci, cell)| {
@@ -5549,7 +5535,7 @@ fn render_md_block(
                         .w_full()
                         .flex()
                         .flex_row()
-                        .when(!is_last, |s| s.border_b_1().border_color(t.border))
+                        .when(!is_last, |s| s.divided_below(0.0, t.border))
                         .children(row.iter().enumerate().map(|(ci, cell)| {
                             div()
                                 .flex_1()
@@ -5569,11 +5555,7 @@ fn render_md_block(
                 }))
                 .into_any_element()
         }
-        Block::Rule => div()
-            .w_full()
-            .h(px(1.0))
-            .bg(t.border)
-            .into_any_element(),
+        Block::Rule => divider(t.border).into_any_element(),
     }
 }
 

@@ -1,6 +1,8 @@
 //! Conversation pane: 40px header, in-thread find bar, scrollable timeline,
 //! responsive floating ContextCard, shared Composer, and New Chat view.
 
+use crate::ui::shapes::Smooth;
+use crate::ui::parts::{Tactile, rounded_icon_button};
 use crate::protocol::Thread;
 use crate::ui::projects::{ProjectChoice, collect_project_choices};
 use crate::theme::ThemeTokens;
@@ -8,7 +10,7 @@ use crate::ui::composer::{render_composer_with_menus, render_composer_zone};
 use crate::ui::header::render_chat_header;
 use crate::ui::messages::render_thread_timeline;
 use crate::ui::panes::PaneId;
-use crate::ui::parts::{TooltipExt, alpha, dropdown, icon, icon_button, popup_row};
+use crate::ui::parts::{TooltipExt, alpha, dropdown, icon, popup_row};
 use crate::ui::phone::sheet::{Sheet, SheetHandle};
 use crate::ui::{TavcodeApp, context_card};
 use gpui::{AnyElement, Context, FontWeight, SharedString, Window, div, prelude::*, px};
@@ -92,7 +94,7 @@ pub fn render_chat_pane(
                     .mt(px(4.0))
                     .px(px(10.0))
                     .py(px(7.0))
-                    .rounded(px(t.radius(9.0)))
+                    .rounded(px(t.card_radius()))
                     .bg(alpha(t.error, 0.07))
                     .flex()
                     .items_center()
@@ -149,7 +151,7 @@ pub fn render_chat_pane(
                                         .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
                                         .on_mouse_down(gpui::MouseButton::Middle, |_, _, cx| cx.stop_propagation())
                                         .on_scroll(|_, _, cx| cx.stop_propagation())
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                        .on_tap(cx.listener(|this, _, _, cx| {
                                             this.floating_card = None;
                                             cx.notify();
                                         })),
@@ -203,6 +205,7 @@ fn render_find_bar(
     let available = (pane_width - 2.0 * margin).max(0.0);
     let width = if t.is_compact() { available } else { style.find_bar_width.min(available) };
     let button = if phone { 38.0 } else { 24.0 };
+    let inner = t.nested_radius(t.control_radius(), 4.0);
     let bar = div()
         .id("in-thread-find")
         .occlude()
@@ -213,7 +216,7 @@ fn render_find_bar(
         .h(px(style.find_bar_height))
         .pl(px(10.0))
         .pr(px(4.0))
-        .rounded(px(t.radius(12.0)))
+        .rounded(px(t.control_radius()))
         .bg(t.surface_raised)
         .border_1()
         .border_color(t.border)
@@ -232,11 +235,12 @@ fn render_find_bar(
                     .child(SharedString::from(label)),
             )
         })
-        .child(icon_button(
+        .child(rounded_icon_button(
             "find-prev",
             "chevron-up",
             "上一筆",
             button,
+            inner,
             false,
             t,
             cx.listener(|this, _, _, cx| {
@@ -244,11 +248,12 @@ fn render_find_bar(
                 cx.notify();
             }),
         ))
-        .child(icon_button(
+        .child(rounded_icon_button(
             "find-next",
             "chevron-down",
             "下一筆",
             button,
+            inner,
             false,
             t,
             cx.listener(|this, _, _, cx| {
@@ -256,11 +261,12 @@ fn render_find_bar(
                 cx.notify();
             }),
         ))
-        .child(icon_button(
+        .child(rounded_icon_button(
             "find-close",
             "x",
             "關閉搜尋",
             button,
+            inner,
             false,
             t,
             cx.listener(|this, _, _, cx| {
@@ -301,7 +307,7 @@ fn folder_rows(app: &TavcodeApp, sheet: &SheetHandle, t: &ThemeTokens, cx: &mut 
             .mb(px(4.0))
             .px(px(10.0))
             .py(px(6.0))
-            .rounded(px(t.radius(12.0)))
+            .rounded(px(t.control_radius()))
             .bg(t.muted)
             .child(app.folder_path_input.clone())
             .into_any_element(),
@@ -325,7 +331,7 @@ fn folder_rows(app: &TavcodeApp, sheet: &SheetHandle, t: &ThemeTokens, cx: &mut 
                 } else {
                     s.bg(t.muted).text_color(t.text).hover(|h| h.bg(t.hover_overlay()))
                 })
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_tap(cx.listener(move |this, _, _, cx| {
                     this.browse_folder(env_id.clone(), root.clone(), cx);
                 }))
                 .when(i == 0, |s| s.child(icon("house", 12.0, t.text_muted)))
@@ -512,7 +518,7 @@ fn render_new_chat_view(
     // Working directory, device and worktree (`.cwd`)
     let target = div()
         .relative()
-        .map(|s| if phone { s.mb(px(8.0)) } else { s.mt(px(12.0)).px(px(8.0)).py(px(6.0)).rounded(px(t.radius(14.0))).bg(t.muted) })
+        .map(|s| if phone { s.mb(px(8.0)) } else { s.mt(px(12.0)).px(px(8.0)).py(px(6.0)).smooth(t.card_radius(), t.muted) })
         .flex()
         .items_center()
         .flex_wrap()
@@ -525,7 +531,7 @@ fn render_new_chat_view(
                 .map(|s| if phone { s.flex_1().min_w(px(155.0)).bg(t.muted) } else { s.max_w(px(320.0)) })
                 .h(px(chip))
                 .px(px(10.0))
-                .rounded(px(t.radius(9.0)))
+                .rounded(px(t.control_radius()))
                 .flex()
                 .items_center()
                 .gap(px(6.0))
@@ -533,7 +539,7 @@ fn render_new_chat_view(
                 .hover(|s| s.bg(t.hover_overlay()))
                 .active(|s| s.bg(t.press_overlay()))
                 .tip(if cwd_display.is_empty() { "選擇專案或資料夾".to_string() } else { cwd_display.clone() }, t)
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_tap(cx.listener(move |this, _, _, cx| {
                     if has_projects || this.project_menu_open {
                         this.project_menu_open = !this.project_menu_open;
                         this.folder_browse = None;
@@ -552,7 +558,7 @@ fn render_new_chat_view(
                 .id("btn-draft-env")
                 .h(px(chip))
                 .px(px(8.0))
-                .rounded(px(t.radius(9.0)))
+                .rounded(px(t.control_radius()))
                 .flex()
                 .items_center()
                 .gap(px(6.0))
@@ -563,7 +569,7 @@ fn render_new_chat_view(
                         .hover(|s| s.bg(t.hover_overlay()))
                         .active(|s| s.bg(t.press_overlay()))
                         .tip("執行裝置", t)
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_tap(cx.listener(|this, _, _, cx| {
                             this.device_menu_open = !this.device_menu_open;
                             cx.notify();
                         }))
@@ -584,7 +590,7 @@ fn render_new_chat_view(
                 .id("btn-toggle-worktree")
                 .h(px(chip))
                 .px(px(10.0))
-                .rounded(px(t.radius(9.0)))
+                .rounded(px(t.control_radius()))
                 .flex()
                 .items_center()
                 .gap(px(6.0))
@@ -596,7 +602,7 @@ fn render_new_chat_view(
                     }
                 })
                 .tip("自動建立獨立的 Git Worktree", t)
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_tap(cx.listener(|this, _, _, cx| {
                     this.new_thread_worktree = !this.new_thread_worktree;
                     cx.notify();
                 }))

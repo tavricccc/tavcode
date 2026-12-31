@@ -3,7 +3,7 @@
   "regular": {
     "background": "messageSurface",
     "minHeight": 120,
-    "radius": 31,
+    "radius": 24,
     "maxWidth": 720,
     "outerPaddingX": 27,
     "outerPaddingXNarrow": 13,

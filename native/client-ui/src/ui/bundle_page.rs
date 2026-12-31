@@ -1,5 +1,6 @@
 //! Draws the pages a UI bundle describes, from a fixed set of elements.
 
+use crate::ui::shapes::{Smooth, Divided, divider};
 use crate::theme::ThemeTokens;
 use crate::ui::modals::settings::{
     BtnVariant, SelectOption, appearance, general::patch_local_setting, leave::Leave, render_md_btn, render_md_select,
@@ -75,7 +76,7 @@ pub fn render_sheet(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeA
                     .max_w(px(480.0))
                     .max_h_full()
                     .p(px(20.0))
-                    .rounded(px(t.radius(24.0)))
+                    .rounded(px(t.panel_radius()))
                     .bg(t.surface_overlay)
                     .shadow(t.shadow(ShadowToken::Alert))
                     .overflow_y_scroll()
@@ -128,7 +129,7 @@ impl Painter<'_> {
             Node::Row(n) => self.container(n, div().flex().flex_row()).children(self.nodes(&n.children, at, cx)).into_any_element(),
             Node::Column(n) => self.container(n, div().flex().flex_col()).children(self.nodes(&n.children, at, cx)).into_any_element(),
             Node::Card(n) => {
-                let card = div().flex().flex_col().p(px(16.0)).rounded(px(t.radius(t.dialog().row_outer_radius))).bg(t.muted);
+                let card = div().flex().flex_col().p(px(16.0)).smooth(t.radius(t.dialog().row_outer_radius), t.muted);
                 self.container(n, card).children(self.nodes(&n.children, at, cx)).into_any_element()
             }
             Node::Stack(n) => {
@@ -140,7 +141,7 @@ impl Painter<'_> {
             Node::List(n) => {
                 let rows = self.nodes(&n.children, at, cx).into_iter().enumerate();
                 self.container(n, div().flex().flex_col())
-                    .children(rows.map(|(i, row)| div().when(i > 0, |s| s.border_t_1().border_color(t.border)).child(row)))
+                    .children(rows.map(|(i, row)| div().when(i > 0, |s| s.divided_above(0.0, t.border)).child(row)))
                     .into_any_element()
             }
             Node::Scroll(n) => crate::ui::bounce::bouncy_box(SharedString::from(format!("{at}/bounce")), div()
@@ -158,7 +159,7 @@ impl Painter<'_> {
                 Some(size) => div().flex_none().size(self.space(size)).into_any_element(),
                 None => div().flex_1().into_any_element(),
             },
-            Node::Divider(_) => div().w_full().h(px(1.0)).flex_none().bg(t.border).into_any_element(),
+            Node::Divider(_) => divider(t.border).into_any_element(),
             Node::Text(n) => self.text(n),
             Node::Icon(n) => {
                 icon(&n.name, n.size.unwrap_or(t.controls().icon_size), n.color.map_or(t.text, |c| t.color(c))).into_any_element()

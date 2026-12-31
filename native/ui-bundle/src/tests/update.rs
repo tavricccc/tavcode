@@ -111,7 +111,7 @@ impl Device {
 }
 
 fn builtin() -> (u64, u32) {
-    (BundleFiles::embedded().meta.revision, 31)
+    (BundleFiles::embedded().meta.revision, 24)
 }
 
 /// The value the test releases change, and the revision it belongs to.

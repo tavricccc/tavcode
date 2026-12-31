@@ -3,6 +3,8 @@
 //! #2 (Windows PowerShell 7 status & one-click install in shared environment check UI),
 //! and #3 (daemon-computed actual storage locations per instance).
 
+use crate::ui::shapes::{Smooth, Divided};
+use crate::ui::parts::Tactile;
 use crate::ui::parts::driver_mark;
 use crate::protocol::*;
 use crate::platform::platform;
@@ -398,8 +400,7 @@ pub fn render_providers_section(
             };
             el.child(
                 div()
-                    .rounded(px(t.radius(24.0)))
-                    .bg(t.muted)
+                    .smooth(t.card_radius(), t.muted)
                     .py(px(28.0))
                     .px(px(16.0))
                     .flex()
@@ -495,8 +496,7 @@ fn render_providers_list(
         // === Accounts list ===
         .child(
             div()
-                .rounded(px(t.radius(18.0)))
-                .bg(t.muted)
+                .smooth(t.card_radius(), t.muted)
                 .overflow_hidden()
                 .flex()
                 .flex_col()
@@ -543,7 +543,9 @@ fn render_providers_list(
 
                     div()
                         .id(SharedString::from(format!("prov-row-{idx}")))
-                        .when(idx > 0, |s| s.border_t_1().border_color(t.border))
+                        .when(idx == 0, |s| s.rounded_t(px(t.card_radius())))
+                        .when(idx + 1 == instances.len(), |s| s.rounded_b(px(t.card_radius())))
+                        .when(idx > 0, |s| s.divided_above(16.0, t.border))
                         .min_h(px(44.0))
                         .px(px(16.0))
                         .py(px(9.0))
@@ -552,7 +554,7 @@ fn render_providers_list(
                         .gap(px(14.0))
                         .hover(|s| s.bg(t.hover_overlay()))
                         .active(|s| s.bg(t.press_overlay()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_tap(cx.listener(move |this, _, _, cx| {
                             open_account_detail(this, Some(&inst_clone), &dev_id, cx);
                         }))
                         .child(
@@ -568,7 +570,7 @@ fn render_providers_list(
                                         div()
                                             .px(px(4.0))
                                             .py(px(1.0))
-                                            .rounded(px(4.0))
+                                            .rounded_full()
                                             .bg(t.secondary)
                                             .text_size(px(10.0))
                                             .font_weight(FontWeight::SEMIBOLD)
@@ -628,8 +630,7 @@ fn render_providers_list(
         )
         .child(
             div()
-                .rounded(px(t.radius(18.0)))
-                .bg(t.muted)
+                .smooth(t.card_radius(), t.muted)
                 .overflow_hidden()
                 .flex()
                 .flex_col()
@@ -680,7 +681,9 @@ fn render_providers_list(
 
                     div()
                         .id(SharedString::from(format!("rt-row-{idx}")))
-                        .when(idx > 0, |s| s.border_t_1().border_color(t.border))
+                        .when(idx == 0, |s| s.rounded_t(px(t.card_radius())))
+                        .when(idx + 1 == runtimes.len(), |s| s.rounded_b(px(t.card_radius())))
+                        .when(idx > 0, |s| s.divided_above(16.0, t.border))
                         .min_h(px(44.0))
                         .px(px(16.0))
                         .py(px(9.0))
@@ -689,7 +692,7 @@ fn render_providers_list(
                         .gap(px(14.0))
                         .hover(|s| s.bg(t.hover_overlay()))
                         .active(|s| s.bg(t.press_overlay()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_tap(cx.listener(move |this, _, _, cx| {
                             this.selected_runtime_driver = drv;
                             this.runtime_custom_bin_input
                                 .update(cx, |i, cx| i.set_text(custom_bin.clone(), cx));
@@ -739,8 +742,7 @@ fn render_providers_list(
             )
             .child(
                 div()
-                    .rounded(px(t.radius(18.0)))
-                    .bg(t.muted)
+                    .smooth(t.card_radius(), t.muted)
                     .overflow_hidden()
                     .flex()
                     .flex_col()
@@ -789,7 +791,7 @@ fn render_tool_row(
     let track_bg = with_alpha(t.text, 0.09);
 
     div()
-        .when(idx > 0, |s| s.border_t_1().border_color(t.border))
+        .when(idx > 0, |s| s.divided_above(16.0, t.border))
         .min_h(px(52.0))
         .px(px(16.0))
         .py(px(10.0))
@@ -1013,8 +1015,7 @@ fn render_account_detail(
 
     div()
         .p(px(18.0))
-        .rounded(px(t.radius(18.0)))
-        .bg(t.muted)
+        .smooth(t.card_radius(), t.muted)
         .flex()
         .flex_col()
         .gap(px(10.0))
@@ -1262,7 +1263,7 @@ fn render_account_detail(
                         .text_size(t.font(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(t.text_muted)
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_tap(cx.listener(|this, _, _, cx| {
                             this.modal_state.provider_draft.show_advanced =
                                 !this.modal_state.provider_draft.show_advanced;
                             cx.notify();
@@ -1499,9 +1500,8 @@ fn render_storage_locations_block(
     let multi = locations.is_some_and(|l| l.len() > 1);
 
     div()
-        .border_t_1()
-        .border_color(t.border)
-        .pt(px(12.0))
+        .divided_above(0.0, t.border)
+        .pt(px(14.0))
         .pb(px(4.0))
         .flex()
         .flex_col()
@@ -1540,8 +1540,7 @@ fn render_storage_locations_block(
 
                     div()
                         .p(px(10.0))
-                        .rounded(px(t.radius(12.0)))
-                        .bg(t.canvas)
+                        .smooth(t.nested_radius(t.card_radius(), 18.0), t.canvas)
                         .flex()
                         .flex_col()
                         .gap(px(6.0))
@@ -1685,8 +1684,7 @@ fn render_runtime_detail(
 
     div()
         .p(px(18.0))
-        .rounded(px(t.radius(18.0)))
-        .bg(t.muted)
+        .smooth(t.card_radius(), t.muted)
         .flex()
         .flex_col()
         .gap(px(12.0))
@@ -1758,10 +1756,7 @@ fn render_runtime_detail(
             el.child(
                 div()
                     .p(px(12.0))
-                    .rounded(px(t.radius(12.0)))
-                    .bg(t.canvas)
-                    .border_1()
-                    .border_color(t.border)
+                    .smooth_bordered(t.nested_radius(t.card_radius(), 18.0), t.canvas, t.border)
                     .flex()
                     .flex_col()
                     .gap(px(8.0))

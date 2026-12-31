@@ -16,8 +16,8 @@
     "rowPaddingX": 16,
     "rowPaddingY": 13,
     "rowContentGap": 16,
-    "rowOuterRadius": 23,
-    "rowInnerRadius": 7,
+    "rowOuterRadius": 16,
+    "rowInnerRadius": 4,
     "rowLabelFontSize": 14,
     "rowDetailFontSize": 12
   },

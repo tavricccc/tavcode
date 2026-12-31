@@ -9,10 +9,12 @@ pub mod providers;
 pub mod qr;
 pub mod voice;
 
+use crate::ui::shapes::Smooth;
+use crate::ui::parts::{Tactile, FACE_GROUP, face};
+use crate::platform::{Haptic, feel};
 use crate::protocol::*;
 use crate::text_input::TextInput;
 use crate::theme::ThemeTokens;
-use crate::platform::{Haptic, platform};
 use crate::ui::controls;
 use crate::ui::parts::{icon, popup, popup_row};
 use crate::ui::phone::sheet::{Sheet, SheetHandle, sheet_row, sheet_rows};
@@ -843,7 +845,7 @@ pub fn render_segments<V: AsRef<str> + Clone + 'static>(
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if !is_active {
-                        platform().haptic(Haptic::Selection);
+                        feel(Haptic::Selection);
                     }
                     cb(this, val.clone(), cx);
                 }))
@@ -926,7 +928,8 @@ pub fn render_select(
             .id(id)
             .h(px(h))
             .px(px(if field_style { 12.0 } else { 10.0 }))
-            .rounded(px(t.radius(9.0)))
+            .group(FACE_GROUP)
+            .relative()
             .flex()
             .items_center()
             .justify_between()
@@ -934,9 +937,15 @@ pub fn render_select(
             .text_size(px(c.select_font_size))
             .font_weight(FontWeight::NORMAL)
             .text_color(if look == SelectLook::Row { t.text_muted } else { t.text })
-            .when(field_style, |s| s.min_w(px(180.0)).bg(t.canvas))
-            .when(is_open, |s| s.bg(t.accent_surface).text_color(t.accent_surface_foreground))
-            .when(!is_open, |s| s.hover(|s| s.bg(if field_style { t.surface_raised.into() } else { t.hover_overlay() })))
+            .when(is_open, |s| s.text_color(t.accent_surface_foreground))
+            .map(|s| if field_style {
+                s.min_w(px(180.0))
+                    .rounded(px(t.control_radius()))
+                    .bg(if is_open { t.accent_surface } else { t.canvas })
+                    .when(!is_open, |s| s.hover(|s| s.bg(t.surface_raised)))
+            } else {
+                s.child(face(h, None, t.control_radius(), is_open.then_some(t.accent_surface), t))
+            })
             .active(|s| s.opacity(0.7))
             .child(div().min_w_0().truncate().child(SharedString::from(current_label)))
             .child(icon("chevron-down", 13.0, t.text_muted))
@@ -950,7 +959,7 @@ pub fn render_select(
         .child(
             trigger
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_tap(cx.listener(move |this, _, _, cx| {
                     if this.modal_state.open_select == Some(select_id) {
                         this.modal_state.open_select = None;
                     } else {
@@ -1060,17 +1069,15 @@ pub fn render_setting_row(
     t: &ThemeTokens,
 ) -> AnyElement {
     let d = t.dialog();
-    let outer = px(t.radius(d.row_outer_radius));
-    let inner = px(d.row_inner_radius);
+    let (top, bottom) = (
+        px(if is_first { t.radius(d.row_outer_radius) } else { d.row_inner_radius }),
+        px(if is_last { t.radius(d.row_outer_radius) } else { d.row_inner_radius }),
+    );
     div()
         .min_h(px(d.row_min_height))
         .px(px(d.row_padding_x))
         .py(px(d.row_padding_y))
-        .bg(t.muted)
-        .rounded_tl(if is_first { outer } else { inner })
-        .rounded_tr(if is_first { outer } else { inner })
-        .rounded_bl(if is_last { outer } else { inner })
-        .rounded_br(if is_last { outer } else { inner })
+        .smooth_corners(gpui::Corners { top_left: top, top_right: top, bottom_right: bottom, bottom_left: bottom }, t.muted)
         .flex()
         .items_center()
         .justify_between()
@@ -1119,7 +1126,7 @@ pub fn render_pill_input(
         .when_some(width, |s, w| s.w(px(w)))
         .when(width.is_none(), |s| s.w_full())
         .px(px(c.field_padding_x))
-        .rounded(px(t.radius(9.0)))
+        .rounded(px(t.control_radius()))
         .bg(t.canvas)
         .border_1()
         .border_color(with_alpha(t.text, 0.08))
@@ -1155,8 +1162,7 @@ pub fn render_confirm_overlay(
         .w(px(360.0))
         .max_w(gpui::relative(0.90))
         .p(px(20.0))
-        .rounded(px(t.radius(16.0)))
-        .bg(t.surface_raised)
+        .smooth(t.panel_radius(), t.surface_raised)
         .text_color(t.text)
         .shadow(t.shadow(tavcode_ui_bundle::ShadowToken::Alert))
         .flex()
@@ -1227,7 +1233,6 @@ fn render_confirm_sheet(message: SharedString, label: SharedString, t: &ThemeTok
                 .child(div().px(px(8.0)).pb(px(8.0)).text_center().text_size(t.font(14.0)).line_height(px(21.0)).text_color(t.text).child(message))
                 .child(wide(render_md_btn("confirm-ok", label, None, BtnVariant::Danger, false, false, t, cx.listener(
                     move |this, _, window, _| {
-                        platform().haptic(Haptic::Warning);
                         this.modal_state.confirm_accepted = true;
                         accept.close(window);
                     },

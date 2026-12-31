@@ -12,6 +12,7 @@
 //!   * Local desktop (`is_local_device`): NEVER shows Download; files offer Open & Reveal; folders offer Open Folder.
 //!   * Remote device (`!is_local_device`): offers Download for files and NEVER opens a local path.
 
+use crate::ui::parts::Tactile;
 use crate::theme::{ThemeTokens, font_mono};
 use crate::ui::phone::sheet::SheetHandle;
 use crate::ui::drawer::{DrawerTabKind, PreviewTarget};
@@ -224,7 +225,7 @@ pub fn render_quick_look_lightbox(
             .hover(|s| s.bg(alpha(rgb(0xFFFFFF), 0.14)))
             .active(|s| s.opacity(0.72))
             .tip(tip_text, &t)
-            .on_click(move |ev, w, cx| on_click(ev, w, cx))
+            .on_tap(move |ev, w, cx| on_click(ev, w, cx))
             .child(icon(icon_name, 16.0, rgb(0xF4F4F6)))
     };
 
@@ -352,7 +353,7 @@ pub fn render_quick_look_lightbox(
                                 .text_color(rgb(0xF4F4F6))
                                 .hover(|s| s.bg(alpha(rgb(0xFFFFFF), 0.14)))
                                 .tip("重設為適應視窗", &t)
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_tap(cx.listener(|this, _, _, cx| {
                                     this.ql_reset_zoom();
                                     cx.notify();
                                 }))
@@ -591,8 +592,6 @@ pub(crate) fn render_quick_look_in_drawer(
                 .flex_none()
                 .px(px(10.0))
                 .py(px(7.0))
-                .border_b_1()
-                .border_color(t.border)
                 .flex()
                 .items_center()
                 .gap(px(4.0))
@@ -716,7 +715,7 @@ pub(crate) fn render_quick_look_in_drawer(
                                     .text_color(t.text_muted)
                                     .hover(|s| s.bg(t.hover_overlay()).text_color(t.text))
                                     .tip("重設為適應寬度", &t)
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_tap(cx.listener(|this, _, _, cx| {
                                         this.ql_reset_zoom();
                                         cx.notify();
                                     }))
@@ -812,7 +811,7 @@ pub(crate) fn render_quick_look_in_drawer(
                                         },
                                         &t,
                                     )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_tap(cx.listener(move |this, _, _, cx| {
                                         if let Some(sel) = this.ql_selected_text() {
                                             cx.write_to_clipboard(ClipboardItem::new_string(sel));
                                             this.toast("已複製選取內容", false);
@@ -841,7 +840,7 @@ pub(crate) fn render_quick_look_in_drawer(
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(t.text_muted)
                                     .hover(|s| s.bg(t.hover_overlay()).text_color(t.text))
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_tap(cx.listener(|this, _, _, cx| {
                                         this.drawer_state.ql_source_mode =
                                             !this.drawer_state.ql_source_mode;
                                         cx.notify();
@@ -948,8 +947,6 @@ pub(crate) fn render_quick_look_in_drawer(
                     .flex_none()
                     .px(px(10.0))
                     .py(px(6.0))
-                    .border_b_1()
-                    .border_color(t.border)
                     .bg(t.muted)
                     .flex()
                     .items_center()
@@ -1030,7 +1027,7 @@ pub(crate) fn render_quick_look_in_drawer(
                 .child(
                     div()
                         .p(px(14.0))
-                        .rounded(px(t.radius(8.0)))
+                        .rounded(px(t.card_radius()))
                         .bg(rgba_alpha(t.error, 0.10))
                         .text_color(t.error)
                         .text_size(t.font(13.0))
@@ -1156,8 +1153,6 @@ pub(crate) fn render_quick_look_in_drawer(
                             .flex_none()
                             .px(px(12.0))
                             .py(px(8.0))
-                            .border_b_1()
-                            .border_color(t.border)
                             .flex()
                             .flex_wrap()
                             .items_center()
@@ -1169,13 +1164,13 @@ pub(crate) fn render_quick_look_in_drawer(
                                     .id("ql-crumb-root")
                                     .px(px(6.0))
                                     .py(px(2.0))
-                                    .rounded(px(8.0))
+                                    .rounded(px(t.small_radius()))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(if at_root { t.text } else { t.text_muted })
                                     .when(!at_root, |s| {
                                         s
                                             .hover(|h| h.bg(t.muted).text_color(t.text))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                            .on_tap(cx.listener(move |this, _, _, cx| {
                                                 this.navigate_quick_look_subpath(
                                                     String::new(),
                                                     rname.clone(),
@@ -1197,13 +1192,13 @@ pub(crate) fn render_quick_look_in_drawer(
                                         .id(SharedString::from(format!("ql-crumb-{si}")))
                                         .px(px(6.0))
                                         .py(px(2.0))
-                                        .rounded(px(8.0))
+                                        .rounded(px(t.small_radius()))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(if is_cur { t.text } else { t.text_muted })
                                         .when(!is_cur, |s| {
                                             s
                                                 .hover(|h| h.bg(t.muted).text_color(t.text))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                .on_tap(cx.listener(move |this, _, _, cx| {
                                                     this.navigate_quick_look_subpath(
                                                         target_sub.clone(),
                                                         target_name.clone(),
@@ -1257,13 +1252,13 @@ pub(crate) fn render_quick_look_in_drawer(
                                             .w_full()
                                             .px(px(10.0))
                                             .py(px(7.0))
-                                            .rounded(px(t.radius(8.0)))
+                                            .rounded(px(t.control_radius()))
                                             .flex()
                                             .items_center()
                                             .gap(px(9.0))
                                             .text_size(t.font(13.0))
                                             .hover(|s| s.bg(t.muted))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                            .on_tap(cx.listener(move |this, _, _, cx| {
                                                 this.navigate_quick_look_subpath(
                                                     next_sub.clone(),
                                                     next_name.clone(),
@@ -1543,7 +1538,7 @@ fn render_video(
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .on_click(cx.listener(move |_, _, _, cx| {
+                .on_tap(cx.listener(move |_, _, _, cx| {
                     toggle.player().toggle();
                     cx.notify();
                 }))
@@ -1593,7 +1588,7 @@ fn player_controls<P: ?Sized + 'static>(
                         .items_center()
                         .justify_center()
                         .hover(|s| s.opacity(0.9))
-                        .on_click(cx.listener(move |_, _, _, cx| {
+                        .on_tap(cx.listener(move |_, _, _, cx| {
                             of(&toggle).toggle();
                             cx.notify();
                         }))

@@ -1,6 +1,7 @@
 //! Usage dialog — aligned with `apps/web/src/components/UsageModal.tsx`,
 //! `apps/web/src/lib/usage.ts`, and `apps/web/src/dialogs.css`.
 
+use crate::ui::shapes::{Smooth, Divided};
 use crate::format::remaining_percent;
 use crate::ui::parts::{driver_mark, icon_button};
 use crate::protocol::{DriverKind, ProviderUsageSnapshot, UsageWindow};
@@ -208,8 +209,7 @@ pub fn render_usage_dialog(
         .occlude()
         .w(px(dialog_w))
         .h(px(dialog_h))
-        .rounded(px(radius))
-        .bg(t.canvas)
+        .smooth(radius, t.canvas)
         .text_color(t.text)
         .shadow(t.shadow(t.dialog().shadow))
         .flex()
@@ -228,8 +228,6 @@ pub fn render_usage_dialog(
                 .min_h(px(48.0))
                 .pl(px(20.0))
                 .pr(px(15.0))
-                .border_b_1()
-                .border_color(t.border)
                 .flex()
                 .items_center()
                 .gap(px(10.0))
@@ -284,17 +282,16 @@ fn render_usage_group(
                 .child(driver.label()),
         )
         .child(
-            // .usage-accounts: radius 18px, bg muted, padding 0 16px
+            // .usage-accounts: bg muted, padding 0 16px
             div()
-                .rounded(px(t.radius(18.0)))
-                .bg(t.muted)
+                .smooth(t.card_radius(), t.muted)
                 .px(px(16.0))
                 .flex()
                 .flex_col()
                 .children(accounts.iter().enumerate().map(|(idx, acct)| {
                     let label = account_label(acct, accounts);
                     div()
-                        .when(idx > 0, |s| s.border_t_1().border_color(t.border))
+                        .when(idx > 0, |s| s.divided_above(0.0, t.border))
                         .py(px(14.0))
                         .flex()
                         .map(|s| if narrow { s.flex_col().gap(px(10.0)) } else { s.items_center().gap(px(20.0)) })

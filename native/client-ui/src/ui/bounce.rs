@@ -1,12 +1,12 @@
 //! Lets a list follow the finger past its first and last row, and springs it back.
 //! GPUI stops at the ends and leaves this to the container.
 
+use crate::platform::{Haptic, feel};
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, Entity, GlobalElementId, Hitbox, Hsla, HitboxBehavior, InspectorElementId, LayoutId,
     ListState, Pixels, ScrollEvent, ScrollHandle, ScrollSource, Stateful, StyleRefinement, TouchPhase, Window, canvas, div,
     point, prelude::*, px,
 };
-use crate::platform::{Haptic, platform};
 use crate::ui::controls::slide_to;
 use crate::ui::parts::loader;
 use crate::ui::scroll::{TimelineMotion, Wheel};
@@ -412,7 +412,7 @@ fn listen(
             (taken, !matches!(bounce.pull, Pull::Rest), pull)
         });
         if armed {
-            platform().haptic(Haptic::Light);
+            feel(Haptic::Light);
         }
         if let Some(refresh) = refresh.as_ref().filter(|_| let_go) {
             refresh(window, cx);

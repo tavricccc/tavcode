@@ -41,7 +41,7 @@ fn the_embedded_bundle_looks_like_the_desktop_app() {
     // The dark theme keeps its grays in every scheme.
     let (dark, blue) = (ui.tokens.colors.palette("default", true), ui.tokens.colors.palette("default/blue", true));
     assert_eq!((dark.canvas, dark.accent == blue.accent), (blue.canvas, false));
-    assert_eq!(ui.components.composer.regular.radius, 31.0);
+    assert_eq!(ui.components.composer.regular.radius, 24.0);
     assert_eq!(ui.tokens.motion.modal.duration, 160);
     assert_eq!(ui.tokens.shadows.popup[0].color, Color(0x1710232B));
     assert!(ui.icon("mic").unwrap().starts_with("icons/mic.svg?"));
@@ -58,7 +58,7 @@ fn compact_values_start_from_the_regular_ones() {
     .unwrap();
     let (regular, compact) = (&ui.components.composer.regular, &ui.components.composer.compact);
     assert_eq!((regular.send_icon_size, compact.send_icon_size), (20.0, 20.0));
-    assert_eq!((regular.radius, compact.radius, compact.editor_font_size), (31.0, 10.0, 16.0));
+    assert_eq!((regular.radius, compact.radius, compact.editor_font_size), (24.0, 10.0, 16.0));
 }
 
 #[test]
@@ -86,9 +86,9 @@ fn mistakes_name_the_file_the_line_and_the_right_name() {
     assert_eq!(problem.line, line_with(&text, "editorPadingX"));
     assert_eq!(problem.suggestion.as_deref(), Some("editorPaddingX"));
 
-    let text = replaced(path, "\"radius\": 31", "\"radius\": 310");
+    let text = replaced(path, "\"radius\": 24", "\"radius\": 240");
     let problem = only(path, &text);
-    assert_eq!(problem.line, line_with(&text, "310"));
+    assert_eq!(problem.line, line_with(&text, "240"));
     assert!(problem.message.contains("0 到 64"), "{}", problem.message);
 
     let path = "tokens/colors.json";

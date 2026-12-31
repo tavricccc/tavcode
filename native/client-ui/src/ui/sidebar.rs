@@ -1,8 +1,10 @@
 //! Left sidebar: search, filters, conversation list and app-level buttons (`Sidebar.tsx`, `ThreadRows.tsx`).
 
+use crate::ui::shapes::Divided;
+use crate::ui::parts::{Tactile, rounded_icon_button};
+use crate::platform::{Haptic, feel};
 use crate::format::{format_compact_count, format_relative_time};
 use crate::icons::brand_logo_image;
-use crate::platform::{Haptic, platform};
 use crate::protocol::Thread;
 use crate::theme::ThemeTokens;
 use crate::ui::bounce::{Scrolled, bouncy, bouncy_area};
@@ -158,7 +160,7 @@ pub(super) fn render_part(app: &TavcodeApp, item: SidebarItem, has_query: bool, 
                 .min_w_0()
                 .h(px(style.search_height))
                 .px(px(style.search_padding_x))
-                .rounded(px(t.radius(11.0)))
+                .rounded(px(t.control_radius()))
                 .bg(t.color(style.search_background))
                 .flex()
                 .items_center()
@@ -167,7 +169,7 @@ pub(super) fn render_part(app: &TavcodeApp, item: SidebarItem, has_query: bool, 
                 .child(icon("search", 15.0, t.text_muted))
                 .child(app.search_input.clone())
                 .when(has_query, |el| {
-                    el.child(icon_button("search-clear", "x", labels.search_clear.to_string(), 28.0, false, t, cx.listener(|this, _, _, cx| {
+                    el.child(rounded_icon_button("search-clear", "x", labels.search_clear.to_string(), 28.0, t.nested_radius(t.control_radius(), (style.search_height - 28.0) / 2.0), false, t, cx.listener(|this, _, _, cx| {
                         this.search_input.update(cx, |i, cx| i.clear(cx));
                     })))
                 })
@@ -198,7 +200,7 @@ pub(super) fn render_part(app: &TavcodeApp, item: SidebarItem, has_query: bool, 
                 .justify_center()
                 .hover(|s| s.opacity(0.92))
                 .active(|s| s.opacity(0.72))
-                .on_click(cx.listener(|this, _, _, cx| this.start_new_chat(cx)))
+                .on_tap(cx.listener(|this, _, _, cx| this.start_new_chat(cx)))
                 .tip(labels.new_thread.to_string(), t)
                 .child(icon("square-pen", 16.0, t.accent_foreground))
             .into_any_element()
@@ -274,7 +276,7 @@ pub(super) fn render_list(
                                 .px(px(12.0))
                                 .py(px(8.0))
                                 .text_color(t.accent)
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_tap(cx.listener(|this, _, _, cx| {
                                     this.reset_filters();
                                     cx.notify();
                                 }))
@@ -596,7 +598,7 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                 .when(in_pane, |s| {
                     s.child(div().absolute().left_0().top_0().bottom_0().w(px(3.0)).bg(crate::ui::parts::alpha(t.accent, 0.5)))
                 })
-                .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                .on_tap(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                     if this.row_swipe.close() {
                         cx.notify();
                     } else if ev.modifiers().shift {
@@ -612,7 +614,7 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                 }))
                 .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
                 // Rows without space between them are told apart by a line.
-                .when(style.row_gap == 0.0, |s| s.border_b_1().border_color(crate::ui::parts::alpha(t.border, 0.65)))
+                .when(style.row_gap == 0.0, |s| s.divided_below(style.row_padding_x, t.border))
                 .child(
                     line()
                         .when(one_line, |el| el.h(px(style.row_title_line_height)))
@@ -638,7 +640,7 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                 )
                 .child(long_press_area(move |at, _, cx| {
                     let _ = press.update(cx, |this, cx| {
-                        platform().haptic(Haptic::Medium);
+                        feel(Haptic::Medium);
                         this.row_menu = Some((at, press_id.clone()));
                         cx.notify();
                     });

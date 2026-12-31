@@ -1,5 +1,6 @@
 //! Reading recent conversations while the computer is out of reach.
 
+use crate::ui::parts::Tactile;
 use super::{TavcodeApp, UiSignal, parts, platform};
 use crate::offline_cache::{CachedThreads, OfflineCache, recent};
 use crate::protocol::HistoryPageResponse;
@@ -157,7 +158,7 @@ impl TavcodeApp {
                     el
                         .hover(|s| s.bg(t.hover_overlay()))
                         .active(|s| s.bg(t.press_overlay()))
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_tap(cx.listener(|this, _, _, cx| {
                             this.resume_pairing();
                             cx.notify();
                         }))

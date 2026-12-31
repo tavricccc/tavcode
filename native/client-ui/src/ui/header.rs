@@ -1,5 +1,6 @@
 //! 40px conversation header, which is also the window's title bar.
 
+use crate::ui::parts::{Tactile, FACE_GROUP, face};
 use crate::format::format_compact_count;
 use crate::protocol::Thread;
 use crate::theme::ThemeTokens;
@@ -119,19 +120,18 @@ pub(super) fn render_chat_header(
                 let id = thread.id.clone();
                 div()
                     .id("thread-title")
-                    .group("thread-title")
+                    .group(FACE_GROUP)
+                    .relative()
                     .occlude()
                     .min_w_0()
                     .h(px(style.button_size))
                     .px(px(style.title_padding_x))
-                    .rounded(px(t.radius(9.0)))
                     .flex()
                     .items_center()
                     .gap(px(6.0))
                     .text_color(t.text)
-                    .hover(|s| s.bg(t.hover_overlay()))
-                    .active(|s| s.opacity(0.72))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .child(face(style.button_size, None, t.control_radius(), None, t))
+                    .on_tap(cx.listener(move |this, _, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(id.clone()));
                         this.toast("已複製對話 ID", false);
                         cx.notify();
@@ -150,7 +150,7 @@ pub(super) fn render_chat_header(
                             div()
                                 .flex_none()
                                 .invisible()
-                                .group_hover("thread-title", |s| s.visible())
+                                .group_hover(FACE_GROUP, |s| s.visible())
                                 .child(icon("copy", 13.0, t.text)),
                         )
                     })
@@ -205,21 +205,21 @@ pub(super) fn render_chat_header(
                 None => icon_button("details", "square-menu", labels.details.to_string(), style.button_size, card_visible, t, toggle),
                 Some(p) => div()
                     .id("details")
+                    .group(FACE_GROUP)
                     .occlude()
+                    .relative()
                     .h(px(style.button_size))
                     .px(px(if app.phone.active() { 5.0 } else { 7.0 }))
                     .min_w(px(style.button_size))
                     .flex_none()
-                    .rounded(px(t.radius(9.0)))
                     .flex()
                     .items_center()
                     .justify_center()
                     .gap(px(if app.phone.active() { 3.0 } else { 5.0 }))
                     .text_size(px(style.counter_font_size))
                     .text_color(if card_visible { t.accent_surface_foreground } else { t.text_muted })
-                    .map(|s| if card_visible { s.bg(t.accent_surface) } else { s.hover(|h| h.bg(t.hover_overlay())) })
-                    .active(|s| s.opacity(0.72))
-                    .on_click(toggle)
+                    .child(face(style.button_size, None, t.control_radius(), card_visible.then_some(t.accent_surface), t))
+                    .on_tap(toggle)
                     .tip(
                         format!(
                             "{} · 上下文已用 {p}%（{} / {}）",
@@ -242,18 +242,18 @@ pub(super) fn render_chat_header(
                 let active_idx = app.layout.index(&app.active_thread_id).unwrap_or(0) + 1;
                 div()
                     .id("pane-cycle")
+                    .group(FACE_GROUP)
                     .occlude()
+                    .relative()
                     .h(px(size))
                     .px(px(6.0))
                     .flex_none()
-                    .rounded(px(t.radius(9.0)))
                     .flex()
                     .items_center()
                     .text_size(px(style.counter_font_size))
                     .text_color(t.text_muted)
-                    .hover(|s| s.bg(t.hover_overlay()))
-                    .active(|s| s.bg(t.press_overlay()))
-                    .on_click(cx.listener(|this, _, _, cx| this.focus_neighbour(true, cx)))
+                    .child(face(size, None, t.control_radius(), None, t))
+                    .on_tap(cx.listener(|this, _, _, cx| this.focus_neighbour(true, cx)))
                     .tip(labels.switch_pane.to_string(), t)
                     .child(format!("{active_idx} / {total}"))
                     .into_any_element()
@@ -306,7 +306,7 @@ pub(super) fn render_chat_header(
         .text_size(px(style.font_size))
         .font_weight(FontWeight(f32::from(style.font_weight)))
         .when(pane.split, |el| {
-            el.border_b_1().border_color(t.border).when(pane.focused, |el| {
+            el.when(pane.focused, |el| {
                 el.bg(focus_bg)
                     .child(div().absolute().left_0().right_0().bottom_0().h(px(style.focus_line_height)).bg(t.accent))
             })

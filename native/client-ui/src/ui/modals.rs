@@ -6,6 +6,8 @@ pub mod settings;
 #[path = "usage.rs"]
 pub mod usage;
 
+use crate::ui::shapes::Smooth;
+use crate::ui::parts::Tactile;
 use crate::ui::bundle_page;
 use settings::leave::Leave;
 use std::sync::Arc;
@@ -221,6 +223,17 @@ pub fn render_section(app: &TavcodeApp, open: Open, t: &ThemeTokens, window: &mu
     }
 }
 
+/// A page of the settings comes in from the side, as does a page opened from it.
+fn page_in(id: SharedString, page: AnyElement) -> impl IntoElement {
+    use gpui::AnimationExt as _;
+    const COME_IN: std::time::Duration = std::time::Duration::from_millis(240);
+    div().relative().w_full().child(page).with_animation(
+        id,
+        gpui::Animation::new(COME_IN).with_easing(crate::ui::slide::curve),
+        |el, progress| el.opacity(progress).left(px(24.0 * (1.0 - progress))),
+    )
+}
+
 fn render_settings_dialog(
     app: &TavcodeApp,
     open: Open,
@@ -243,14 +256,14 @@ fn render_settings_dialog(
     };
 
     let no_match = items.is_empty();
+    let page_id = SharedString::from(format!("settings-page-{}-{}", open.key(), detail_title.as_deref().unwrap_or_default()));
 
     div()
         .id("settings-dialog")
         .occlude()
         .w(px(dialog_w))
         .h(px(dialog_h))
-        .rounded(px(modal_radius))
-        .bg(t.canvas)
+        .smooth(modal_radius, t.canvas)
         .text_color(t.text)
         .shadow(t.shadow(t.dialog().shadow))
         .overflow_hidden()
@@ -270,11 +283,7 @@ fn render_settings_dialog(
                 .w(px(t.dialog().nav_width))
                 .flex_none()
                 .h_full()
-                .rounded_tl(px(modal_radius))
-                .rounded_bl(px(modal_radius))
-                .bg(t.sidebar)
-                .border_r_1()
-                .border_color(t.border)
+                .smooth_corners(gpui::Corners { top_left: px(modal_radius), bottom_left: px(modal_radius), ..Default::default() }, t.sidebar)
                 .px(px(8.0))
                 .flex()
                 .flex_col()
@@ -304,7 +313,7 @@ fn render_settings_dialog(
                             div()
                                 .px(px(5.0))
                                 .py(px(1.0))
-                                .rounded(px(8.0))
+                                .rounded_full()
                                 .bg(t.hover_overlay())
                                 .text_size(t.font(12.0))
                                 .text_color(t.text_muted)
@@ -356,7 +365,7 @@ fn render_settings_dialog(
                                         .py(px(6.0))
                                         .px(px(11.0))
                                         .mb(px(3.0))
-                                        .rounded(px(t.radius(18.0)))
+                                        .rounded(px(t.nested_radius(t.radius(t.dialog().radius), 8.0)))
                                         .flex()
                                         .items_center()
                                         .gap(px(10.0))
@@ -370,7 +379,7 @@ fn render_settings_dialog(
                                                 h.bg(t.hover_overlay()).text_color(t.text)
                                             })
                                         })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                        .on_pick(cx.listener(move |this, _, _, cx| {
                                             go(this, &target, cx);
                                         }))
                                         .child(
@@ -395,9 +404,6 @@ fn render_settings_dialog(
                 .min_w_0()
                 .min_h_0()
                 .h_full()
-                .rounded_tr(px(modal_radius))
-                .rounded_br(px(modal_radius))
-                .bg(t.canvas)
                 .flex()
                 .flex_col()
                 // Header: min-height 48px, padding 0 15px 0 20px, gap 10px, font-weight 500
@@ -406,8 +412,6 @@ fn render_settings_dialog(
                         .min_h(px(48.0))
                         .pl(px(20.0))
                         .pr(px(15.0))
-                        .border_b_1()
-                        .border_color(t.border)
                         .flex()
                         .items_center()
                         .gap(px(10.0))
@@ -425,14 +429,14 @@ fn render_settings_dialog(
                                         .id("settings-back-btn")
                                         .h(px(30.0))
                                         .px(px(10.0))
-                                        .rounded(px(t.radius(18.0)))
+                                        .rounded(px(t.control_radius()))
                                         .flex()
                                         .flex_none()
                                         .items_center()
                                         .gap(px(6.0))
                                         .text_color(t.text_muted)
                                         .hover(|s| s.bg(t.hover_overlay()).text_color(t.text))
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                        .on_tap(cx.listener(|this, _, _, cx| {
                                             this.leave_settings(Leave::ProviderList, cx);
                                         }))
                                         .child(
@@ -473,7 +477,7 @@ fn render_settings_dialog(
                                 .justify_center()
                                 .hover(|s| s.bg(t.hover_overlay()))
                                 .active(|s| s.bg(t.press_overlay()))
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_tap(cx.listener(|this, _, _, cx| {
                                     this.leave_settings(Leave::Close, cx);
                                 }))
                                 .child(svg().path(crate::icons::svg_path("icons/x.svg")).size(px(16.0)).text_color(t.text)),
@@ -492,7 +496,7 @@ fn render_settings_dialog(
                                 .w_full()
                                 .max_w(px(828.0))
                                 .mx_auto()
-                                .child(render_section(app, open, t, window, cx)),
+                                .child(page_in(page_id, render_section(app, open, t, window, cx))),
                         )),
                 ),
         )

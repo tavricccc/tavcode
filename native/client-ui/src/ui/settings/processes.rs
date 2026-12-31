@@ -1,5 +1,7 @@
 //! Processes settings section — exact parity with `ProcessesSection` in `SettingsProcesses.tsx`.
 
+use crate::ui::shapes::Smooth;
+use crate::ui::parts::Tactile;
 use crate::api::ApiClient;
 use crate::ui::parts::driver_mark;
 use crate::protocol::{DriverKind, Thread, TrackedProcess};
@@ -276,8 +278,7 @@ pub fn render_processes_section(
         // Body
         .child(if total == 0 {
             div()
-                .rounded(px(t.radius(24.0)))
-                .bg(t.muted)
+                .smooth(t.card_radius(), t.muted)
                 .py(px(28.0))
                 .px(px(16.0))
                 .flex()
@@ -304,8 +305,7 @@ pub fn render_processes_section(
                     };
 
                     div()
-                        .rounded(px(t.radius(24.0)))
-                        .bg(t.muted)
+                        .smooth(t.card_radius(), t.muted)
                         .overflow_hidden()
                         .flex()
                         .flex_col()
@@ -319,7 +319,7 @@ pub fn render_processes_section(
                                 .gap(px(10.0))
                                 .text_size(t.font(13.5))
                                 .font_weight(FontWeight::MEDIUM)
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_tap(cx.listener(move |this, _, _, cx| {
                                     if !this
                                         .modal_state
                                         .process_collapsed_groups
@@ -409,8 +409,7 @@ pub fn render_processes_section(
                                             div()
                                                 .px(px(14.0))
                                                 .py(px(12.0))
-                                                .rounded(px(t.radius(18.0)))
-                                                .bg(t.canvas)
+                                                .smooth(t.nested_radius(t.card_radius(), 8.0), t.canvas)
                                                 .flex()
                                                 .items_center()
                                                 .justify_between()

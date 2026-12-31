@@ -1,5 +1,6 @@
 //! Messages that wait for a quota to reset: the card above the reply box and what its buttons do.
 
+use crate::ui::shapes::Smooth;
 use crate::format::{format_reset_time, format_wait};
 use crate::protocol::{AutoResumeItem, Thread, WithdrawnMessage};
 use crate::theme::ThemeTokens;
@@ -150,10 +151,7 @@ fn card(t: &ThemeTokens) -> gpui::Div {
         .mb(px(8.0))
         .px(px(14.0))
         .py(px(12.0))
-        .rounded(px(t.radius(18.0)))
-        .bg(t.muted)
-        .border_1()
-        .border_color(t.border)
+        .smooth_bordered(t.card_radius(), t.muted, t.border)
         .flex()
         .flex_col()
         .gap(px(10.0))
@@ -283,7 +281,7 @@ fn render_schedule(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut 
                 .pl(px(12.0))
                 .pr(px(4.0))
                 .py(px(2.0))
-                .rounded(px(t.radius(12.0)))
+                .rounded(px(t.nested_radius(t.card_radius(), 12.0)))
                 .bg(t.canvas)
                 .flex()
                 .items_center()

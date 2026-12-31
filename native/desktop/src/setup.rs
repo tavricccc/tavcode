@@ -272,7 +272,7 @@ impl Render for Setup {
             .child(
                 div()
                     .flex_1()
-                    .rounded(px(28.))
+                    .rounded(px(t.panel_radius()))
                     .bg(t.accent_surface)
                     .p(px(24.))
                     .flex()

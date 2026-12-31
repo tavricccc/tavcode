@@ -1,5 +1,7 @@
 //! Token tab of the usage dialog: what every account on every device has used.
 
+use crate::ui::shapes::{Smooth, Divided};
+use crate::ui::parts::Tactile;
 use crate::format::{format_tokens, format_usd};
 use crate::protocol::{DriverKind, TokenUsageReport, TokenUsageRow};
 use crate::theme::ThemeTokens;
@@ -446,7 +448,7 @@ pub fn render_token_usage(
                         .items_center()
                         .gap(px(6.0))
                         .text_size(px(12.5))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_pick(cx.listener(move |this, _, _, cx| {
                             match group {
                                 Some(group) => drop(this.token_view.focus.remove(&group)),
                                 None => this.token_view.picked = None,
@@ -552,11 +554,11 @@ fn render_bars(
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .rounded(px(8.0))
+                .rounded(px(t.small_radius()))
                 .when(picked, |s| s.bg(t.hover_overlay()))
                 .hover(|s| s.bg(t.hover_overlay()))
                 .active(|s| s.bg(t.press_overlay()))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_pick(cx.listener(move |this, _, _, cx| {
                     this.token_view.picked = (!picked).then(|| key.clone());
                     cx.notify();
                 }))
@@ -677,8 +679,7 @@ fn render_ranking(
         )
         .child(
             div()
-                .rounded(px(t.radius(18.0)))
-                .bg(t.muted)
+                .smooth(t.card_radius(), t.muted)
                 .overflow_hidden()
                 .flex()
                 .flex_col()
@@ -696,12 +697,12 @@ fn render_ranking(
                     div()
                         .id(("token-rank", i))
                         .px(px(16.0))
-                        .when(i == 0, |s| s.rounded_t(px(t.radius(18.0))))
-                        .when(i + 1 == rows.len(), |s| s.rounded_b(px(t.radius(18.0))))
+                        .when(i == 0, |s| s.rounded_t(px(t.card_radius())))
+                        .when(i + 1 == rows.len(), |s| s.rounded_b(px(t.card_radius())))
                         .hover(|s| s.bg(t.hover_overlay()))
                         .active(|s| s.bg(t.press_overlay()))
                         .when(focused.is_some() && !picked, |s| s.opacity(0.45))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_pick(cx.listener(move |this, _, _, cx| {
                             if picked {
                                 this.token_view.focus.remove(&group);
                             } else {
@@ -709,7 +710,7 @@ fn render_ranking(
                             }
                             cx.notify();
                         }))
-                        .when(i > 0, |s| s.border_t_1().border_color(t.border))
+                        .when(i > 0, |s| s.divided_above(16.0, t.border))
                         .py(px(11.0))
                         .flex()
                         .items_center()
