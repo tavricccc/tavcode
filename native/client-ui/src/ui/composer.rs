@@ -24,7 +24,7 @@ use std::time::Duration;
 use tavcode_ui_bundle::ComposerItem;
 
 /// Space beside the text of a reply box that is one row.
-const ONE_ROW_PADDING: f32 = 8.0;
+const ONE_ROW_PADDING: f32 = 6.0;
 const SLASH_COMMANDS: &[(&str, &str, bool)] = &[
     ("attach", "加入附件", false),
     ("new", "開新對話", true),
@@ -566,7 +566,16 @@ fn render_composer_box(
                 .into_any_element()
             }
             ComposerItem::DraftEditor => {
+                let focus = input.focus_handle(cx);
                 div()
+                    .id(SharedString::from(format!("draft-editor-{key}")))
+                    .cursor(gpui::CursorStyle::IBeam)
+                    .on_click(move |_, window, cx| {
+                        if !focus.is_focused(window) {
+                            window.focus(&focus, cx);
+                            window.request_virtual_keyboard();
+                        }
+                    })
                     .map(|el| {
                         if one_row {
                             return el.flex_1().min_w_0().px(px(ONE_ROW_PADDING));
@@ -938,7 +947,7 @@ fn render_composer_box(
             .items_center()
             .gap(px(style.controls_gap))
             .px(px(style.controls_padding))
-            .py(px(5.0))
+            .py(px(style.controls_padding))
             .children(leading)
             .children(content)
             .children(rest)
