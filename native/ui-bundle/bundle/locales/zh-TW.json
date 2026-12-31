@@ -52,7 +52,7 @@
     "filterRunning": "執行中",
     "filterWaiting": "等待中",
     "filterError": "發生錯誤",
-    "includeSubagents": "包含子代理",
+    "includeSubagents": "含子代理",
     "includeSettled": "含已結案"
   },
   "threadMenu": {

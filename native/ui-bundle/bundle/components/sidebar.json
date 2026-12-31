@@ -41,7 +41,7 @@
     "background": "canvas",
     "maxWidth": 1200,
     "maxShare": 1,
-    "brandFontSize": 19,
+    "brandFontSize": 17,
     "searchBackground": "muted",
     "searchHeight": 38,
     "searchPaddingX": 14,

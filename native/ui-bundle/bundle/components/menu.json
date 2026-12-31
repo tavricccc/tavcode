@@ -5,12 +5,12 @@
     "shadow": "popup",
     "padding": 6,
     "gap": 2,
-    "radius": 20,
-    "fontSize": 14,
+    "radius": 14,
+    "fontSize": 13,
     "rowPaddingX": 10,
     "rowPaddingY": 6,
     "rowGap": 9,
-    "rowRadius": 12,
+    "rowRadius": 8,
     "rowLineHeight": 21,
     "iconSize": 16,
     "filterWidth": 200,
@@ -18,6 +18,6 @@
   },
   "compact": {
     "rowPaddingY": 11,
-    "fontSize": 14.5
+    "fontSize": 14
   }
 }

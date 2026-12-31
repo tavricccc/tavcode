@@ -23,7 +23,10 @@
     "height": 44,
     "narrowPaddingX": 6,
     "paddingRight": 6,
-    "fontSize": 15.5,
+    "fontSize": 13.5,
+    "counterFontSize": 11,
+    "contextRingSize": 13,
+    "titlePaddingX": 4,
     "buttonSize": 40,
     "titleMaxWidth": 600
   }

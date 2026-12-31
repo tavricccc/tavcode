@@ -25,13 +25,13 @@
     "fieldFontSize": 13,
     "sliderTrackHeight": 4,
     "sliderThumbSize": 16,
-    "chipHeight": 22,
-    "chipFontSize": 11.5,
-    "chipGap": 5,
-    "chipIconSize": 12,
+    "chipHeight": 19,
+    "chipFontSize": 11,
+    "chipGap": 3,
+    "chipIconSize": 11,
     "tooltipFontSize": 12,
     "tooltipRadius": 8,
-    "tooltipMaxWidth": 420
+    "tooltipMaxWidth": 340
   },
   "compact": {
     "iconSize": 18,

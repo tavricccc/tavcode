@@ -15,10 +15,10 @@
     "findBarHeight": 38,
     "toastMargin": 14,
     "toastGap": 7,
-    "toastPaddingX": 14,
-    "toastPaddingY": 9,
-    "toastRadius": 20,
-    "toastFontSize": 13
+    "toastPaddingX": 12,
+    "toastPaddingY": 8,
+    "toastRadius": 12,
+    "toastFontSize": 12.5
   },
   "compact": {
     "radius": 0,
