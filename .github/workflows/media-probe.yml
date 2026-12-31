@@ -4,27 +4,38 @@ on:
     branches: [media-probe]
 permissions:
   contents: read
+  actions: read
 jobs:
-  probe:
+  test:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, windows-2022]
-    runs-on: ${{ matrix.os }}
-    env:
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      _LINK_: /DEBUG:NONE
+        include:
+          - { name: iphone-system, tests: UITests/SystemTests }
+          - { name: iphone-uikit-input, tests: UITests/InputTests }
+          - { name: iphone-gpui-input, tests: UITests/GpuiInputTests }
+    name: ${{ matrix.name }}
+    runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: native/ios
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: rustup default 1.100.1
-      - name: Add media playback
-        shell: pwsh
-        run: Install-WindowsFeature Server-Media-Foundation | Format-List Success,RestartNeeded,ExitCode
-      - name: Add a sound device
-        uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925 # v1.0.6
-      - name: Test
-        working-directory: native/desktop
-        run: cargo test --locked --lib -- --nocapture --test-threads=1 audio video
+      - uses: actions/download-artifact@v8
+        with:
+          name: tavcode-ios-simulator
+          path: native/ios/build
+          run-id: 52900448162
+          github-token: ${{ github.token }}
+      - run: |
+          mkdir -p build/simulator
+          tar -C build/simulator -xzf build/tavcode-simulator.tar.gz
+          scripts/simulator-test.sh ${{ matrix.name }} "iPhone 17" ${{ matrix.tests }}
+      - if: "!cancelled()"
+        uses: actions/upload-artifact@v7
+        with:
+          name: shots-${{ matrix.name }}
+          path: native/ios/build/screenshots

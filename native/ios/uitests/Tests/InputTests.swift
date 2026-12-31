@@ -54,6 +54,11 @@ class InputTests: AppTestCase {
         }
     }
 
+    private var space: XCUIElement {
+        keyboard.keys.matching(
+            NSPredicate(format: "label IN {'空格', 'space'} OR identifier == 'space'")).firstMatch
+    }
+
     private func pressReturn() {
         keyboard.buttons.matching(
             NSPredicate(format: "label IN {'換行', 'return', 'Return', '傳送'} OR identifier == 'Return'")
@@ -63,6 +68,15 @@ class InputTests: AppTestCase {
     private func pressDelete() {
         keyboard.keys.matching(
             NSPredicate(format: "label IN {'刪除', 'delete'} OR identifier == 'delete'")).firstMatch.tap()
+    }
+
+    /// Types a word and a space. Until then the keyboard may still have a correction waiting,
+    /// which it applies on the next tap and moves the caret back to the end.
+    private func typeSettledWord() {
+        type(["h", "i"])
+        space.tap()
+        wait("text") { self.content.lowercased() == "hi " }
+        pause(1)
     }
 
     func testZhuyinComposition() {
@@ -106,8 +120,6 @@ class InputTests: AppTestCase {
 
     func testAutocorrect() {
         use(.english)
-        let space = keyboard.keys.matching(
-            NSPredicate(format: "label IN {'空格', 'space'} OR identifier == 'space'")).firstMatch
         type(["t", "e", "h"])
         pause(1)
         screenshot("\(page)-autocorrect-pending")
@@ -119,14 +131,13 @@ class InputTests: AppTestCase {
 
     func testDeleteAtStart() {
         use(.english)
-        type(["h", "i"])
-        wait("text") { self.content.lowercased() == "hi" }
+        typeSettledWord()
         point("start").tap()
         wait("the caret at the start") { self.numbers("\(self.page).selection") == [0, 0] }
         let edits = number("gpui.edits")
         pressDelete()
         pause(1)
-        XCTAssertEqual(content.lowercased(), "hi")
+        XCTAssertEqual(content.lowercased(), "hi ")
         checkDeleteAtStart(editsBefore: edits)
     }
 
@@ -136,8 +147,7 @@ class InputTests: AppTestCase {
 
     func testSelection() {
         use(.english)
-        type(["h", "i"])
-        wait("text") { self.content.lowercased() == "hi" }
+        typeSettledWord()
         let word = point("input", x: 0, y: 0).withOffset(CGVector(dx: 26, dy: 28))
         word.doubleTap()
         wait("a selection") { self.numbers("\(self.page).selection") == [0, 2] }

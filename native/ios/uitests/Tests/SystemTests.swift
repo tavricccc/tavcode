@@ -68,8 +68,10 @@ final class SystemTests: AppTestCase {
                 NSPredicate(format: "label CONTAINS 'tavcode 測試'")).firstMatch
             // It can open on the recent files, which a new simulator does not fill.
             if !file.waitForExistence(timeout: 10) {
-                self.app.buttons.matching(
-                    NSPredicate(format: "label IN {'瀏覽', 'Browse'}")).firstMatch.tap()
+                let browse = self.app.buttons.matching(
+                    NSPredicate(format: "label IN {'瀏覽', 'Browse'}")).firstMatch
+                XCTAssertTrue(browse.waitForExistence(timeout: 60))
+                browse.tap()
             }
             let device = self.app.cells.matching(
                 NSPredicate(format: "label CONTAINS 'iPhone' OR label CONTAINS 'iPad'")).firstMatch
