@@ -90,6 +90,12 @@ impl UsageProbeService {
         self.list_cached()
     }
 
+    /// Reads these accounts again before a conversation goes on with them.
+    pub async fn refresh_accounts(&self, ids: &HashSet<String>) {
+        let list = self.instances.list().into_iter().filter(|i| i.enabled && ids.contains(&i.id));
+        self.refresh(list.map(|inst| (inst, SHORTEST_AGE)).collect()).await;
+    }
+
     pub async fn refresh_instance(&self, id: &str) -> Option<ProviderUsageSnapshot> {
         let inst = self.instances.get(id)?;
         self.refresh(vec![(inst, std::time::Duration::ZERO)]).await;
@@ -120,9 +126,12 @@ impl UsageProbeService {
     pub async fn refresh_due(&self, watched: bool, waiting: &HashSet<String>) {
         let snapshots = self.store.list_usage_snapshots();
         let now = Utc::now();
+        let shown: HashSet<String> = self.shown().into_iter().map(|inst| inst.id).collect();
         let due = self
-            .shown()
+            .instances
+            .list()
             .into_iter()
+            .filter(|inst| shown.contains(&inst.id) || (inst.enabled && waiting.contains(&inst.id)))
             .filter_map(|inst| {
                 let used = self.used.lock().contains(&inst.id);
                 let wanted = watched || waiting.contains(&inst.id);
@@ -784,11 +793,11 @@ fn reads_quotas_that_cover_one_model() {
     assert!(reset(&snap, "claude-fable-5-2").is_some());
     assert!(reset(&snap, "default").is_some());
     assert!(reset(&snap, "claude-sonnet-5-6").is_none());
-    assert!(!crate::shared::has_recovered_quota(&snap));
+    assert!(!crate::shared::has_recovered_quota(&snap, ""));
     snap.windows.pop();
-    assert!(crate::shared::has_recovered_quota(&snap));
+    assert!(crate::shared::has_recovered_quota(&snap, ""));
     snap.reason = Some("usage_blocked".into());
-    assert!(!crate::shared::has_recovered_quota(&snap));
+    assert!(!crate::shared::has_recovered_quota(&snap, ""));
 }
 
 #[test]

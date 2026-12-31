@@ -417,6 +417,33 @@ async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate()
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert_eq!(user_messages(), before + 1, "a failed early resume must wait for the reset time");
 
+    // A quota somebody checked is still used up: the time is corrected and nothing is sent.
+    let reset_in = |hours| (chrono::Utc::now() + chrono::Duration::hours(hours)).to_rfc3339();
+    let mut empty = recovered.clone();
+    empty.windows[0].used_percent = 100.;
+    empty.windows[0].resets_at = Some(reset_in(2));
+    let asked = chrono::Utc::now().to_rfc3339();
+    let checked = sessions.check_auto_resume(&thread_id, &asked, Some(&empty)).await.unwrap().unwrap();
+    assert_eq!(Some(&checked.auto_resume.unwrap().resume_at), empty.windows[0].resets_at.as_ref());
+    // An older reading says nothing about now.
+    empty.checked_at = "2020-01-01T00:00:00Z".into();
+    assert!(sessions.check_auto_resume(&thread_id, &asked, Some(&empty)).await.is_err());
+
+    // The time has come but the quota is still used up, so the message keeps waiting.
+    empty.checked_at = "2099-01-01T00:00:00Z".into();
+    empty.windows[0].resets_at = Some(reset_in(3));
+    let mut due = store.get_thread(&thread_id).unwrap().auto_resume.unwrap();
+    due.resume_at = "2020-01-01T00:00:00Z".into();
+    store.upsert_usage_snapshot(&empty);
+    store.update_thread(&thread_id, tavcode_daemon::db::ThreadPatch { auto_resume: Some(Some(due)), ..Default::default() });
+    sessions.run_due_auto_resumes().await;
+    let waiting = store.get_thread(&thread_id).unwrap().auto_resume.unwrap();
+    assert_eq!(Some(&waiting.resume_at), empty.windows[0].resets_at.as_ref());
+    assert_eq!(user_messages(), before + 1);
+    // The next steps are about schedules without a known quota.
+    empty.available = false;
+    store.upsert_usage_snapshot(&empty);
+
     // Trigger manual cancel of auto-resume
     let cleared: Value = client
         .delete(format!("{}/api/threads/{thread_id}/auto-resume", daemon.url))

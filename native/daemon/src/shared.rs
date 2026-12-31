@@ -456,12 +456,24 @@ pub fn exhausted_reset_at(
     reset_at
 }
 
-/// True when every quota has room again and the provider does not report usage as blocked.
-pub fn has_recovered_quota(snap: &ProviderUsageSnapshot) -> bool {
+/// True when every quota `model` counts against has room again and usage is not blocked.
+pub fn has_recovered_quota(snap: &ProviderUsageSnapshot, model: &str) -> bool {
     snap.available
         && snap.reason.as_deref() != Some("usage_blocked")
         && !snap.windows.is_empty()
-        && snap.windows.iter().all(|w| w.used_percent < 98.)
+        && snap.windows.iter().filter(|w| window_applies(w, model)).all(|w| w.used_percent < 98.)
+}
+
+/// True when `model` cannot be used now, also when nothing says until when.
+pub fn is_quota_exhausted(snap: &ProviderUsageSnapshot, model: &str) -> bool {
+    snap.reason.as_deref() == Some("usage_blocked")
+        || (snap.available && snap.windows.iter().any(|w| w.used_percent >= 99.5 && window_applies(w, model)))
+}
+
+/// Whether the quota was read after `when`.
+pub fn measured_after(snap: &ProviderUsageSnapshot, when: &str) -> bool {
+    let time = |raw: &str| DateTime::parse_from_rfc3339(raw).ok();
+    time(&snap.checked_at).zip(time(when)).is_some_and(|(read, when)| read > when)
 }
 
 pub fn failure_notice(schedule: Option<&ThreadAutoResume>) -> &'static str {

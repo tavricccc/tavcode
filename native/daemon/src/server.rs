@@ -544,7 +544,7 @@ fn spawn_background_timers(state: Arc<AppState>) {
         let _ = st_tunnel.tunnel.start_if_configured().await;
     });
 
-    // Scheduler + Auto-resume + Process scan every 15s
+    // Scheduler + Process scan every 15s
     let st_15 = state.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(15));
@@ -557,7 +557,25 @@ fn spawn_background_timers(state: Arc<AppState>) {
             st_15.tracker.scan().await;
             let Some(_write) = st_15.begin_write() else { break };
             st_15.sessions.run_due_scheduled_tasks().await;
-            st_15.sessions.run_due_auto_resumes().await;
+        }
+    });
+
+    // Schedules waiting for a quota. Apart from the rest, because reading a quota can take a while.
+    let st_resume = state.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(5));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            if st_resume.stopping.load(Ordering::Relaxed) {
+                break;
+            }
+            let accounts = st_resume.sessions.accounts_due();
+            if !accounts.is_empty() {
+                st_resume.usage.refresh_accounts(&accounts).await;
+            }
+            let Some(_write) = st_resume.begin_write() else { break };
+            st_resume.sessions.run_due_auto_resumes().await;
         }
     });
 
@@ -712,6 +730,10 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/threads/{id}/auto-resume/now",
             post(handle_trigger_auto_resume_now),
+        )
+        .route(
+            "/api/threads/{id}/auto-resume/check",
+            post(handle_check_auto_resume),
         )
         .route("/api/threads/{id}/history", get(handle_thread_history))
         .route("/api/threads/{id}/events", get(handle_thread_events))
@@ -1253,7 +1275,14 @@ async fn handle_queue_auto_resume(
         .sessions
         .queue_auto_resume(&id, content, attachments, reason, resume_at, detail)
     {
-        Ok(Some(t)) => Json(t).into_response(),
+        Ok(Some(t)) => {
+            // The app may have decided on an old reading. A new one sends the message if there is room.
+            if let Some(schedule) = t.auto_resume.as_ref().filter(|s| s.reason != "manual") {
+                let (st, account) = (state.clone(), schedule.provider_instance_id.clone());
+                tokio::spawn(async move { st.usage.refresh_instance(&account).await });
+            }
+            Json(t).into_response()
+        }
         Ok(None) => err_json(StatusCode::NOT_FOUND, "Thread not found"),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }
@@ -1279,6 +1308,27 @@ async fn handle_remove_auto_resume_item(
     }
 }
 
+/// Reads the quota a conversation waits for and acts on it at once.
+async fn handle_check_auto_resume(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let Some(thread) = state.store.get_thread(&id) else {
+        return err_json(StatusCode::NOT_FOUND, "Thread not found");
+    };
+    let Some(schedule) = &thread.auto_resume else { return Json(thread).into_response() };
+    if schedule.provider_instance_id != thread.provider_instance_id {
+        return err_json(StatusCode::CONFLICT, "請先切回排程使用的供應商");
+    }
+    let asked_at = crate::db::now_iso();
+    let snap = state.usage.refresh_instance(&schedule.provider_instance_id).await;
+    match state.sessions.check_auto_resume(&id, &asked_at, snap.as_ref()).await {
+        Ok(Some(t)) => Json(t).into_response(),
+        Ok(None) => err_json(StatusCode::NOT_FOUND, "Thread not found"),
+        Err(e) => err_json(StatusCode::CONFLICT, e),
+    }
+}
+
 async fn handle_trigger_auto_resume_now(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
@@ -1286,7 +1336,7 @@ async fn handle_trigger_auto_resume_now(
     match state.sessions.trigger_auto_resume_now(&id).await {
         Ok(Some(t)) => Json(t).into_response(),
         Ok(None) => err_json(StatusCode::NOT_FOUND, "Thread not found"),
-        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => err_json(StatusCode::CONFLICT, e),
     }
 }
 

@@ -12,7 +12,9 @@ use crate::processes::ProcessTracker;
 use crate::protocol::{ApprovalDecisionInput, CreateThreadInput, SendMessageInput};
 use crate::runtimes::RuntimeManager;
 use crate::scheduler::compute_next_cron_run;
-use crate::shared::{exhausted_reset_at, has_recovered_quota, strip_agent_notices};
+use crate::shared::{
+    exhausted_reset_at, has_recovered_quota, is_quota_exhausted, measured_after, strip_agent_notices,
+};
 use crate::subagent_report::{ReportReceipt, SubagentReport};
 use crate::types::*;
 use base64::engine::general_purpose::STANDARD;
@@ -190,6 +192,8 @@ pub struct SessionManager {
     receiving_report: tokio::sync::Mutex<()>,
     /// Threads resumed before their reset time because quota looked available.
     early_resumes: Mutex<HashSet<String>>,
+    /// Schedules being sent right now, so two triggers cannot send one twice.
+    resuming: Mutex<HashSet<String>>,
 }
 
 fn resume_item(content: String, attachments: Option<Vec<AttachmentInput>>, ts: &str) -> AutoResumeItem {
@@ -230,6 +234,7 @@ impl SessionManager {
             report_queued: Default::default(),
             receiving_report: Default::default(),
             early_resumes: Mutex::new(HashSet::new()),
+            resuming: Mutex::new(HashSet::new()),
         }
     }
 
@@ -1986,6 +1991,7 @@ impl SessionManager {
         }
         let ts = now_iso();
         let next_resume = resume_at
+            .filter(|at| DateTime::parse_from_rfc3339(at).is_ok())
             .map(String::from)
             .unwrap_or_else(|| (Utc::now() + Duration::minutes(15)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
         let item = resume_item(content.to_owned(), attachments, &ts);
@@ -1999,7 +2005,10 @@ impl SessionManager {
             created_at: ts.clone(),
             updated_at: ts.clone(),
         });
-        schedule.resume_at = next_resume;
+        // The daemon keeps the time of a quota up to date, and an app may still show an older one.
+        if schedule.reason == "manual" && resume_at.is_some() {
+            schedule.resume_at = next_resume;
+        }
         schedule.updated_at = ts;
         if let Some(d) = detail {
             schedule.detail = Some(d.to_string());
@@ -2052,6 +2061,15 @@ impl SessionManager {
     }
 
     pub async fn trigger_auto_resume_now(self: &Arc<Self>, thread_id: &str) -> Result<Option<Thread>, String> {
+        if !self.resuming.lock().insert(thread_id.to_owned()) {
+            return Ok(self.store.get_thread(thread_id));
+        }
+        let result = self.send_schedule(thread_id).await;
+        self.resuming.lock().remove(thread_id);
+        result
+    }
+
+    async fn send_schedule(self: &Arc<Self>, thread_id: &str) -> Result<Option<Thread>, String> {
         let Some(thread) = self.store.get_thread(thread_id) else {
             return Ok(None);
         };
@@ -2121,15 +2139,11 @@ impl SessionManager {
         let now_ms = Utc::now().timestamp_millis();
         let global_enabled = self.store.get_app_settings().auto_resume_enabled;
         for thread in self.store.list_auto_resume_threads() {
-            let Some(mut ar) = thread.auto_resume.clone() else { continue };
+            let Some(ar) = thread.auto_resume.clone() else { continue };
             if ar.reason == "manual" || ar.provider_instance_id != thread.provider_instance_id { continue; }
             let snap = usage
                 .iter()
                 .find(|u| u.provider_instance_id == ar.provider_instance_id);
-            let measured_since = |s: &ProviderUsageSnapshot| {
-                let time = |raw: &str| DateTime::parse_from_rfc3339(raw).ok();
-                time(&s.checked_at).zip(time(&ar.updated_at)).is_some_and(|(probe, plan)| probe > plan)
-            };
             let busy = matches!(
                 thread.status,
                 ThreadStatus::Running | ThreadStatus::WaitingSubagent | ThreadStatus::NeedsApproval
@@ -2137,7 +2151,7 @@ impl SessionManager {
             if global_enabled
                 && !busy
                 && ar.retry_count.is_none()
-                && snap.is_some_and(|s| measured_since(s) && has_recovered_quota(s))
+                && snap.is_some_and(|s| measured_after(s, &ar.updated_at) && has_recovered_quota(s, &thread.model))
             {
                 self.early_resumes.lock().insert(thread.id.clone());
                 let sessions = self.clone();
@@ -2150,45 +2164,112 @@ impl SessionManager {
             }
             if let Some(reset_at) = exhausted_reset_at(snap, now_ms, &thread.model) {
                 if ar.resume_at != reset_at {
-                    ar.resume_at = reset_at;
-                    ar.updated_at = now_iso();
-                    if let Some(u) = self.store.update_thread(
-                        &thread.id,
-                        ThreadPatch {
-                            auto_resume: Some(Some(ar)),
-                            ..Default::default()
-                        },
-                    ) {
-                        self.emit_thread_upsert(u);
-                    }
+                    self.postpone_auto_resume(&thread.id, reset_at, None);
                 }
             }
         }
     }
 
-    pub async fn run_due_auto_resumes(self: &Arc<Self>) {
+    /// Moves a schedule, unless it was sent or cancelled in the meantime.
+    fn postpone_auto_resume(&self, thread_id: &str, resume_at: String, detail: Option<String>) {
+        let Some(mut schedule) = self.store.get_thread(thread_id).and_then(|thread| thread.auto_resume) else { return };
+        schedule.resume_at = resume_at;
+        schedule.updated_at = now_iso();
+        if detail.is_some() {
+            schedule.detail = detail;
+        }
+        let patch = ThreadPatch { auto_resume: Some(Some(schedule)), ..Default::default() };
+        if let Some(updated) = self.store.update_thread(thread_id, patch) {
+            self.emit_thread_upsert(updated);
+        }
+    }
+
+    /// Schedules whose time has come and that nothing holds back.
+    fn due_auto_resumes(&self) -> Vec<(Thread, ThreadAutoResume)> {
         let now = Utc::now();
-        let global_enabled = self.store.get_app_settings().auto_resume_enabled;
-        for thread in self.store.list_auto_resume_threads() {
-            let Some(ref ar) = thread.auto_resume else { continue };
-            if ar.reason != "manual" && !global_enabled {
-                continue;
-            }
-            if ar.provider_instance_id != thread.provider_instance_id {
-                continue;
-            }
-            if matches!(
-                thread.status,
-                ThreadStatus::Running | ThreadStatus::WaitingSubagent | ThreadStatus::NeedsApproval
-            ) {
-                continue;
-            }
-            if let Ok(dt) = DateTime::parse_from_rfc3339(&ar.resume_at) {
-                if dt.with_timezone(&Utc) <= now {
-                    let _ = self.trigger_auto_resume_now(&thread.id).await;
+        let enabled = self.store.get_app_settings().auto_resume_enabled;
+        self.store
+            .list_auto_resume_threads()
+            .into_iter()
+            .filter_map(|thread| {
+                let schedule = thread.auto_resume.clone()?;
+                let ready = (schedule.reason == "manual" || enabled)
+                    && schedule.provider_instance_id == thread.provider_instance_id
+                    && !matches!(
+                        thread.status,
+                        ThreadStatus::Running | ThreadStatus::WaitingSubagent | ThreadStatus::NeedsApproval
+                    )
+                    && !self.active_turns.lock().contains(&thread.id)
+                    // A time that cannot be read would otherwise wait forever.
+                    && DateTime::parse_from_rfc3339(&schedule.resume_at).map_or(true, |at| at <= now);
+                ready.then_some((thread, schedule))
+            })
+            .collect()
+    }
+
+    /// Accounts to read again before their conversations go on.
+    pub fn accounts_due(&self) -> HashSet<String> {
+        self.due_auto_resumes()
+            .into_iter()
+            .filter(|(_, schedule)| schedule.reason != "manual")
+            .map(|(_, schedule)| schedule.provider_instance_id)
+            .collect()
+    }
+
+    /// Sends what is due. A quota that is still used up moves its schedule instead of failing the turn.
+    pub async fn run_due_auto_resumes(self: &Arc<Self>) {
+        let after = |minutes| (Utc::now() + Duration::minutes(minutes)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let usage = self.store.list_usage_snapshots();
+        for (thread, schedule) in self.due_auto_resumes() {
+            if schedule.reason != "manual" {
+                let snap = usage.iter().find(|s| s.provider_instance_id == schedule.provider_instance_id);
+                if let Some(reset_at) = exhausted_reset_at(snap, Utc::now().timestamp_millis(), &thread.model) {
+                    self.postpone_auto_resume(&thread.id, reset_at, None);
+                    continue;
+                }
+                // The last reading is from before the reset. Give a new one a moment to arrive.
+                let overdue = DateTime::parse_from_rfc3339(&schedule.resume_at)
+                    .map_or(i64::MAX, |at| (Utc::now() - at.to_utc()).num_seconds());
+                if overdue < 90 && snap.is_some_and(|s| s.available && !measured_after(s, &schedule.resume_at)) {
+                    continue;
+                }
+                // Providers can be a little late with a reset they announced.
+                if snap.is_some_and(|s| measured_after(s, &schedule.resume_at) && is_quota_exhausted(s, &thread.model)) {
+                    self.postpone_auto_resume(&thread.id, after(1), None);
+                    continue;
                 }
             }
+            if let Err(error) = self.trigger_auto_resume_now(&thread.id).await {
+                self.postpone_auto_resume(&thread.id, after(5), Some(format!("自動送出失敗：{error}")));
+            }
         }
+    }
+
+    /// Acts on a quota somebody asked to read again: sends when there is room, or corrects the time.
+    pub async fn check_auto_resume(
+        self: &Arc<Self>,
+        thread_id: &str,
+        asked_at: &str,
+        snap: Option<&ProviderUsageSnapshot>,
+    ) -> Result<Option<Thread>, String> {
+        let Some(thread) = self.store.get_thread(thread_id) else { return Ok(None) };
+        // The new reading may already have sent it.
+        if thread.auto_resume.is_none() {
+            return Ok(Some(thread));
+        }
+        let snap = snap.filter(|s| measured_after(s, asked_at)).ok_or("暫時讀不到額度，請稍後再試")?;
+        if has_recovered_quota(snap, &thread.model) {
+            self.early_resumes.lock().insert(thread_id.to_owned());
+            let sent = self.trigger_auto_resume_now(thread_id).await;
+            if sent.is_err() {
+                self.early_resumes.lock().remove(thread_id);
+            }
+            return sent;
+        }
+        if let Some(reset_at) = exhausted_reset_at(Some(snap), Utc::now().timestamp_millis(), &thread.model) {
+            self.postpone_auto_resume(thread_id, reset_at, None);
+        }
+        Ok(self.store.get_thread(thread_id))
     }
 
     pub async fn run_due_scheduled_tasks(self: &Arc<Self>) {
