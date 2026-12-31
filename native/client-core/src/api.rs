@@ -1069,7 +1069,7 @@ pub struct HtmlPicture {
     pub document: Option<String>,
 }
 
-pub fn build_ws_url(base_url: &str, auth_token: Option<&str>) -> Result<String> {
+pub fn build_ws_url(base_url: &str) -> Result<String> {
     let mut parsed = Url::parse(base_url).with_context(|| format!("Invalid daemon URL {base_url}"))?;
     let scheme = if parsed.scheme() == "https" {
         "wss"
@@ -1084,9 +1084,6 @@ pub fn build_ws_url(base_url: &str, auth_token: Option<&str>) -> Result<String> 
         let mut pairs = parsed.query_pairs_mut();
         pairs.clear();
         pairs.append_pair("subscriptions", "explicit");
-        if let Some(tok) = auth_token {
-            pairs.append_pair("token", tok);
-        }
     }
     Ok(parsed.to_string())
 }

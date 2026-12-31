@@ -62,7 +62,7 @@ pub fn spawn_socket(
             if cmd_rx.is_closed() || ev_tx.send(WsEvent::State(WsConnectionState::Connecting)).is_err() {
                 return;
             }
-            let ws_url = match build_ws_url(&base_url, auth_token.as_deref()) {
+            let ws_url = match build_ws_url(&base_url) {
                 Ok(u) => u,
                 Err(_) => {
                     let _ = ev_tx.send(WsEvent::State(WsConnectionState::Disconnected));
@@ -77,7 +77,14 @@ pub fn spawn_socket(
                         return Ok::<_, anyhow::Error>(None);
                     }
                 }
-                Ok(Some(tokio_tungstenite::connect_async(&ws_url).await?))
+                use tokio_tungstenite::tungstenite::{client::IntoClientRequest, http::header::AUTHORIZATION};
+                let mut request = ws_url.into_client_request()?;
+                if let Some(token) = &auth_token {
+                    let mut value = format!("Bearer {token}").parse::<tokio_tungstenite::tungstenite::http::HeaderValue>()?;
+                    value.set_sensitive(true);
+                    request.headers_mut().insert(AUTHORIZATION, value);
+                }
+                Ok(Some(tokio_tungstenite::connect_async(request).await?))
             }).await;
 
             let (ws_stream, _) = match connect_res {

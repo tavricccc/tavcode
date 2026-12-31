@@ -1,4 +1,4 @@
-//! Mobile pairing input parsing, multi-host credential storage, and failover state machine.
+//! Mobile pairing input parsing, multi-host credential storage, and parallel route verification.
 //! Mirrors `apps/web/src/lib/connections.ts` and `apps/web/src/lib/api.ts` (`redeemPairCode`),
 //! while keeping tokens separated from disk when the platform supplies secure storage.
 
@@ -7,7 +7,6 @@ use crate::protocol::{PeerConnectionGrant, RedeemedPairing};
 use anyhow::{Context, Result, anyhow};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::path::Path;
 use url::{Host, Url};
 
@@ -253,12 +252,6 @@ pub struct PairedHost {
     /// Kept in memory (or file fallback when `persist_tokens_in_file` is true).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
-    /// True when this device redeemed a pairing code directly against this host.
-    #[serde(default)]
-    pub direct: bool,
-    /// Environment ID of the host that shared this peer grant via `/api/peers/connections`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub via: Option<String>,
 }
 
 impl PairedHost {
@@ -275,53 +268,23 @@ impl PairedHost {
     }
 }
 
-/// Persistent registry of paired hosts and the user's preferred primary host.
+/// One stable cache namespace, independent of which member answers first.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct PairedHostStore {
-    /// Preferred host environment ID chosen by the user.
-    pub primary_id: Option<String>,
-    /// Temporary active host environment ID during failover (not persisted across restarts if different).
-    #[serde(skip)]
-    pub active_id: Option<String>,
+pub struct DeviceGroup {
+    #[serde(alias = "primaryId")]
+    pub group_id: Option<String>,
     pub hosts: Vec<PairedHost>,
 }
 
-/// Result of probing or failing over across paired hosts.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FailoverOutcome {
-    /// Connected to the preferred primary host (possibly on a backup URL).
-    ConnectedPrimary {
-        environment_id: String,
-        url: String,
-        switched_url: bool,
-    },
-    /// Preferred host was unreachable; failed over to another paired host.
-    FailedOver {
-        environment_id: String,
-        name: String,
-        url: String,
-    },
-    /// A host answered `/api/health`, but rejected our token (401/403).
-    AuthExpired {
-        environment_id: String,
-        name: String,
-        url: String,
-    },
-    /// No paired hosts exist yet.
-    Unpaired,
-    /// None of the paired hosts could be reached.
-    AllOffline,
-}
-
-impl PairedHostStore {
+impl DeviceGroup {
     pub fn load(data_dir: &Path) -> Self {
         let raw = std::fs::read_to_string(data_dir.join(HOSTS_FILE));
         let mut store: Self = raw
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
-        store.active_id = store.primary_id.clone();
+        store.group_id = store.group_id.or_else(|| store.hosts.first().map(|h| h.environment_id.clone()));
         store
     }
 
@@ -344,23 +307,11 @@ impl PairedHostStore {
         self.hosts.is_empty()
     }
 
-    pub fn current_id(&self) -> Option<&str> {
-        self.active_id
-            .as_deref()
-            .or(self.primary_id.as_deref())
-            .or_else(|| self.hosts.first().map(|h| h.environment_id.as_str()))
-    }
-
-    pub fn current_host(&self) -> Option<&PairedHost> {
-        let id = self.current_id()?;
-        self.hosts.iter().find(|h| h.environment_id == id)
-    }
-
     pub fn host(&self, env_id: &str) -> Option<&PairedHost> {
         self.hosts.iter().find(|h| h.environment_id == env_id)
     }
 
-    /// Records a newly redeemed pairing and makes it the primary host.
+    /// Records a newly redeemed pairing and keeps the existing group namespace.
     pub fn remember_redeemed(
         &mut self,
         redeemed: &RedeemedPairing,
@@ -404,238 +355,50 @@ impl PairedHostStore {
             urls,
             active_url: active,
             token: Some(redeemed.token.clone()),
-            direct: true,
-            via: None,
         };
         self.hosts.retain(|h| h.environment_id != host.environment_id);
         self.hosts.insert(0, host.clone());
-        self.primary_id = Some(host.environment_id.clone());
-        self.active_id = Some(host.environment_id.clone());
+        self.group_id.get_or_insert_with(|| host.environment_id.clone());
         host
     }
 
-    /// Merges `/api/peers/connections` grants from `via_env_id` without revoking direct pairings.
-    pub fn merge_peer_grants(
-        &mut self,
-        via_env_id: &str,
-        grants: &[PeerConnectionGrant],
-        known_names: &[(String, String)],
-        allow_loopback: bool,
-    ) {
-        let grant_ids: HashSet<&str> = grants.iter().map(|g| g.id.as_str()).collect();
-        self.hosts.retain(|h| {
-            h.direct
-                || h.via.as_deref() != Some(via_env_id)
-                || grant_ids.contains(h.environment_id.as_str())
-        });
-
+    pub fn merge_peer_grants(&mut self, grants: &[PeerConnectionGrant]) {
         for grant in grants {
-            let clean_urls: Vec<String> = grant
-                .urls
-                .iter()
-                .filter_map(|u| normalize_host_url(u).ok())
-                .filter(|u| allow_loopback || !is_loopback_url(u))
-                .collect();
-            if clean_urls.is_empty() {
+            let urls: Vec<_> = grant.urls.iter().filter_map(|u| normalize_host_url(u).ok())
+                .filter(|u| !is_loopback_url(u)).collect();
+            if urls.is_empty() || grant.token.is_empty() || self.host(&grant.id).is_some() {
                 continue;
             }
-            let peer_name = known_names
-                .iter()
-                .find(|(id, _)| id == &grant.id)
-                .map(|(_, n)| n.clone())
-                .unwrap_or_else(|| grant.id.clone());
+            self.hosts.push(PairedHost {
+                environment_id: grant.id.clone(),
+                name: grant.id.clone(),
+                urls,
+                active_url: None,
+                token: Some(grant.token.clone()),
+            });
+        }
+    }
 
-            if let Some(own) = self.hosts.iter_mut().find(|h| h.environment_id == grant.id && h.direct) {
-                for u in clean_urls {
-                    if !own.urls.contains(&u) {
-                        own.urls.push(u);
+    /// Probe identities without credentials. Each route gets its own client so two
+    /// machines advertising the same address can never overwrite each other's token.
+    pub fn verified_routes(&self, allow_loopback: bool) -> impl futures_util::Stream<Item = (String, String, String)> + use<> {
+        let probes = FuturesUnordered::new();
+        for host in &self.hosts {
+            let Some(token) = &host.token else { continue };
+            for url in host.usable_urls(allow_loopback) {
+                let id = host.environment_id.clone();
+                let token = token.clone();
+                probes.push(async move {
+                    let api = ApiClient::new(&url, Some(token.clone()));
+                    if api.matches_host(&id, &url).await.ok()? && api.verify_host_auth(&url).await.ok()? {
+                        Some((id, url, token))
+                    } else {
+                        None
                     }
-                }
-                if own.name.is_empty() {
-                    own.name = peer_name;
-                }
-            } else {
-                self.hosts.retain(|h| h.environment_id != grant.id);
-                self.hosts.push(PairedHost {
-                    environment_id: grant.id.clone(),
-                    name: peer_name,
-                    active_url: clean_urls.first().cloned(),
-                    urls: clean_urls,
-                    token: (!grant.token.trim().is_empty()).then(|| grant.token.clone()),
-                    direct: false,
-                    via: Some(via_env_id.to_string()),
                 });
             }
         }
-    }
-
-    /// Explicitly switches the preferred primary host.
-    pub fn select_primary(&mut self, env_id: &str) -> bool {
-        if self.hosts.iter().any(|h| h.environment_id == env_id) {
-            self.primary_id = Some(env_id.to_string());
-            self.active_id = Some(env_id.to_string());
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Removes a paired host and returns its origins so credentials can be purged.
-    pub fn remove_host(&mut self, env_id: &str) -> Vec<String> {
-        let mut origins = Vec::new();
-        if let Some(pos) = self.hosts.iter().position(|h| h.environment_id == env_id) {
-            let removed = self.hosts.remove(pos);
-            for u in removed.active_url.iter().chain(&removed.urls) {
-                if let Some(orig) = origin_of(u) {
-                    if !origins.contains(&orig) {
-                        origins.push(orig);
-                    }
-                }
-            }
-        }
-        if self.primary_id.as_deref() == Some(env_id) {
-            self.primary_id = self.hosts.first().map(|h| h.environment_id.clone());
-        }
-        if self.active_id.as_deref() == Some(env_id) {
-            self.active_id = self.primary_id.clone();
-        }
-        origins
-    }
-
-    /// Attaches all known tokens into `ApiClient` strictly by their verified origins.
-    pub fn install_tokens(&self, api: &ApiClient) {
-        for host in &self.hosts {
-            if let Some(tok) = host.token.as_ref().filter(|t| !t.trim().is_empty()) {
-                for u in host.active_url.iter().chain(&host.urls) {
-                    api.set_origin_token(u, tok.clone());
-                }
-            }
-        }
-    }
-
-    /// Probes the preferred host (trying active URL first, then backup URLs in parallel) and
-    /// verifies authentication. If unreachable, fails over to the first reachable alternative host.
-    pub async fn resolve_active_connection(
-        &mut self,
-        api: &ApiClient,
-        allow_loopback: bool,
-    ) -> FailoverOutcome {
-        if self.hosts.is_empty() {
-            return FailoverOutcome::Unpaired;
-        }
-        let target_id = self
-            .current_id()
-            .map(str::to_owned)
-            .unwrap_or_else(|| self.hosts[0].environment_id.clone());
-
-        // 1. Try current / primary host first
-        if let Some(primary) = self.hosts.iter().find(|h| h.environment_id == target_id).cloned() {
-            match probe_and_verify_host(api, &primary, allow_loopback).await {
-                HostProbe::Online(url) => {
-                    let switched = primary.active_url.as_deref() != Some(url.as_str());
-                    if let Some(slot) = self.hosts.iter_mut().find(|h| h.environment_id == primary.environment_id) {
-                        slot.active_url = Some(url.clone());
-                    }
-                    self.active_id = Some(primary.environment_id.clone());
-                    return FailoverOutcome::ConnectedPrimary {
-                        environment_id: primary.environment_id,
-                        url,
-                        switched_url: switched,
-                    };
-                }
-                HostProbe::Unauthorized(url) => {
-                    // Try alternative hosts first if any are online, otherwise report AuthExpired.
-                    if let Some((alt_id, alt_name, alt_url)) =
-                        self.probe_alternatives(api, &primary.environment_id, allow_loopback).await
-                    {
-                        return FailoverOutcome::FailedOver {
-                            environment_id: alt_id,
-                            name: alt_name,
-                            url: alt_url,
-                        };
-                    }
-                    return FailoverOutcome::AuthExpired {
-                        environment_id: primary.environment_id,
-                        name: primary.name,
-                        url,
-                    };
-                }
-                HostProbe::Offline => {}
-            }
-        }
-
-        // 2. Primary offline -> fail over to any other reachable paired host (`connections.ts` `alternative()`)
-        if let Some((alt_id, alt_name, alt_url)) =
-            self.probe_alternatives(api, &target_id, allow_loopback).await
-        {
-            return FailoverOutcome::FailedOver {
-                environment_id: alt_id,
-                name: alt_name,
-                url: alt_url,
-            };
-        }
-
-        FailoverOutcome::AllOffline
-    }
-
-    async fn probe_alternatives(
-        &mut self,
-        api: &ApiClient,
-        skip_env_id: &str,
-        allow_loopback: bool,
-    ) -> Option<(String, String, String)> {
-        let candidates: Vec<PairedHost> = self
-            .hosts
-            .iter()
-            .filter(|h| h.environment_id != skip_env_id)
-            .cloned()
-            .collect();
-        let mut tasks: FuturesUnordered<_> = candidates
-            .into_iter()
-            .map(|host| async move {
-                match probe_and_verify_host(api, &host, allow_loopback).await {
-                    HostProbe::Online(url) => Some((host.environment_id, host.name, url)),
-                    _ => None,
-                }
-            })
-            .collect();
-        while let Some(res) = tasks.next().await {
-            if let Some((id, name, url)) = res {
-                if let Some(slot) = self.hosts.iter_mut().find(|h| h.environment_id == id) {
-                    slot.active_url = Some(url.clone());
-                }
-                // `failOver` changes the active session target without overwriting `primary_id`.
-                self.active_id = Some(id.clone());
-                return Some((id, name, url));
-            }
-        }
-        None
-    }
-}
-
-enum HostProbe {
-    Online(String),
-    Unauthorized(String),
-    Offline,
-}
-
-async fn probe_and_verify_host(api: &ApiClient, host: &PairedHost, allow_loopback: bool) -> HostProbe {
-    let urls = host.usable_urls(allow_loopback);
-    if urls.is_empty() {
-        return HostProbe::Offline;
-    }
-    let preferred = urls.first();
-    let others = urls.iter().skip(1);
-    let Some(reachable_url) = api.find_peer_url(&host.environment_id, preferred, others).await else {
-        return HostProbe::Offline;
-    };
-    if let Some(tok) = host.token.as_ref().filter(|t| !t.trim().is_empty()) {
-        api.set_origin_token(&reachable_url, tok.clone());
-    }
-    match api.verify_host_auth(&reachable_url).await {
-        Ok(true) => HostProbe::Online(reachable_url),
-        Ok(false) => HostProbe::Unauthorized(reachable_url),
-        Err(_) => HostProbe::Offline,
+        probes.filter_map(futures_util::future::ready)
     }
 }
 
@@ -738,7 +501,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tavcode_pair_store_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
 
-        let mut store = PairedHostStore::default();
+        let mut store = DeviceGroup::default();
         let redeemed = RedeemedPairing {
             environment_id: "env_desk".into(),
             environment_name: "Studio PC".into(),
@@ -758,13 +521,13 @@ mod tests {
 
         // Save without disk tokens (Keychain mode)
         store.save(&dir, false).unwrap();
-        let loaded_no_tok = PairedHostStore::load(&dir);
-        assert_eq!(loaded_no_tok.primary_id.as_deref(), Some("env_desk"));
+        let loaded_no_tok = DeviceGroup::load(&dir);
+        assert_eq!(loaded_no_tok.group_id.as_deref(), Some("env_desk"));
         assert_eq!(loaded_no_tok.hosts[0].token, None);
 
         // Save with disk tokens (file fallback mode)
         store.save(&dir, true).unwrap();
-        let loaded_with_tok = PairedHostStore::load(&dir);
+        let loaded_with_tok = DeviceGroup::load(&dir);
         assert_eq!(loaded_with_tok.hosts[0].token.as_deref(), Some("secret-tok-1"));
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -814,24 +577,18 @@ mod tests {
         assert_eq!(redeemed.environment_id, "env_alpha");
         assert_eq!(redeemed.token, "tok_alpha");
 
-        let mut store = PairedHostStore::default();
+        let mut store = DeviceGroup::default();
         store.remember_redeemed(&redeemed, &connected_url, None, true);
         // Inject a dead primary URL ahead of the working backup URL to test URL failover
         store.hosts[0].urls.insert(0, "http://127.0.0.1:1".into());
         store.hosts[0].active_url = Some("http://127.0.0.1:1".into());
 
-        let outcome = store.resolve_active_connection(&api, true).await;
-        assert_eq!(
-            outcome,
-            FailoverOutcome::ConnectedPrimary {
-                environment_id: "env_alpha".into(),
-                url: format!("http://{addr_a}"),
-                switched_url: true,
-            }
-        );
+        let (id, url, _) = store.verified_routes(true).next().await.unwrap();
+        assert_eq!(id, "env_alpha");
+        assert_eq!(url, format!("http://{addr_a}"));
         drop(server_a);
 
-        // Now make Alpha offline and add Beta online -> should fail over to Beta without overwriting primary_id!
+        // Now make Alpha offline and add Beta online -> should fail over to Beta without overwriting group_id!
         store.hosts[0].urls = vec!["http://127.0.0.1:1".into()];
         store.hosts[0].active_url = None;
 
@@ -864,21 +621,11 @@ mod tests {
             urls: vec![format!("http://{addr_b}")],
             active_url: None,
             token: Some("tok_beta".into()),
-            direct: true,
-            via: None,
         });
 
-        let failover = store.resolve_active_connection(&api, true).await;
-        assert_eq!(
-            failover,
-            FailoverOutcome::FailedOver {
-                environment_id: "env_beta".into(),
-                name: "Beta Mac".into(),
-                url: format!("http://{addr_b}"),
-            }
-        );
-        // Primary preference stays Alpha while active session uses Beta
-        assert_eq!(store.primary_id.as_deref(), Some("env_alpha"));
-        assert_eq!(store.current_id(), Some("env_beta"));
+        let (id, url, _) = store.verified_routes(true).next().await.unwrap();
+        assert_eq!(id, "env_beta");
+        assert_eq!(url, format!("http://{addr_b}"));
+        assert_eq!(store.group_id.as_deref(), Some("env_alpha"));
     }
 }

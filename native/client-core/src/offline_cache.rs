@@ -1,7 +1,7 @@
 //! Recent conversations of one host, kept on this device for reading while the host is out of
 //! reach. Each conversation has a file of its own, so a save only writes what changed.
 
-use crate::protocol::{Thread, ThreadEvent};
+use crate::protocol::{Project, Thread, ThreadEvent};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::io;
@@ -20,6 +20,8 @@ pub struct CachedThreads {
     /// Seconds since 1970.
     pub saved_at: u64,
     pub threads: Vec<Thread>,
+    #[serde(default)]
+    pub projects: Vec<Project>,
 }
 
 /// The conversations worth keeping, newest first.
@@ -173,7 +175,7 @@ mod tests {
         let all: Vec<Thread> = (0..30)
             .map(|i| thread(&format!("t_{i:02}"), &format!("2026-12-30T00:{i:02}:00Z")))
             .collect();
-        let list = |threads: &[Thread]| CachedThreads { saved_at: 1, threads: recent(threads) };
+        let list = |threads: &[Thread]| CachedThreads { projects: vec![], saved_at: 1, threads: recent(threads) };
 
         let first = vec![
             ("t_29".to_string(), events("t_29", 350, "short")),
