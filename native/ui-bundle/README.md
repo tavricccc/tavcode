@@ -37,6 +37,8 @@ schema/                    給編輯器與 agent 的 JSON Schema，由 Rust 型�
 | `stamp --version <桌面版版本>` | 內容有變時把 revision 加一；`bundle.lock` 記住這一版的內容 |
 | `schema` / `schema --check` | 重新產生／確認 `schema/` |
 | `keygen --out <檔案>` | 產生私鑰檔，只顯示公鑰 |
+| `sign --key <檔案>` | 只簽章，寫入 `bundle.signed.json`。每次 `stamp` 後執行並一併提交，GitHub 才能建置 |
+| `assemble --out <資料夾>` | 核對 `bundle.signed.json` 並輸出和 `pack` 相同的檔案，不需要私鑰 |
 | `pack --out <資料夾> --key <檔案>` | 簽章並輸出靜態網站檔案，也可用 `--key-env <變數>` |
 
 區網的 `ws://` 沒有加密，只在信任的網路使用；其他情況請用 tunnel 的 `wss://`。

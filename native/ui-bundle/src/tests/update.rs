@@ -366,6 +366,21 @@ fn packing_writes_a_site_devices_accept() {
     for file in &manifest.files {
         assert_eq!(sha256(&std::fs::read(out.path().join("objects").join(&file.sha256)).unwrap()), file.sha256);
     }
+
+    // Built elsewhere from the signature alone, the files are the same.
+    let signed = sign(&files, std::slice::from_ref(&key)).unwrap();
+    let elsewhere = TempDir::new().unwrap();
+    assert_eq!(assemble(&files, &signed, &[key.public()], elsewhere.path()).unwrap(), manifest);
+    let read = |dir: &TempDir| std::fs::read(dir.path().join("manifest.json")).unwrap();
+    assert_eq!(read(&elsewhere), read(&out));
+    let unused = TempDir::new().unwrap();
+    let other = ReleaseKey::generate().unwrap();
+    assert!(matches!(assemble(&files, &signed, &[other.public()], unused.path()), Err(UiError::Signature)));
+    let mut changed = files.clone();
+    changed.meta.revision += 1;
+    assert!(assemble(&changed, &signed, &[key.public()], unused.path()).is_err(), "signed for other content");
+    assert!(std::fs::read_dir(unused.path()).unwrap().next().is_none());
+
     assert!(pack(&files, &[key], out.path()).is_err(), "never writes into a used folder");
     assert!(!String::from_utf8_lossy(&envelope).contains("secret"));
 }

@@ -20,7 +20,13 @@
 
 ## 發布
 
-只發布 Rust 原生版。發布頁要上傳 `release/native/` 裡同一次建置的安裝檔和 `latest.yml`。舊的 Electron 版靠 `latest.yml` 自動更新成原生版，缺了就收不到更新。
+只發布 Rust 原生版。安裝檔由 GitHub Actions 建置，不要在本機打包：
+
+1. 改好版本號後，在本機執行 `tavcode-ui stamp --version <版本>` 和 `tavcode-ui sign --key ~/.tavcode-signing/ui-release.key`，一併提交 `bundle.json`、`bundle.lock`、`bundle.signed.json`。私鑰只留在本機。
+2. 推送到 main。`Windows` 流程產生 `tavcode-windows`（安裝檔和 `latest.yml`），`iOS` 流程產生 `tavcode-ios-unsigned-ipa`。
+3. 兩個流程都成功後，才用同一個 commit 的檔案建立發布頁。
+
+發布頁要上傳同一次建置的安裝檔和 `latest.yml`。舊的 Electron 版靠 `latest.yml` 自動更新成原生版，缺了就收不到更新。
 
 ## 不要搬動或刪除 Electron 資料夾
 

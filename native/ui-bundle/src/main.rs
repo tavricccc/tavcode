@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use tavcode_ui_bundle::dev::{DevEvent, DevServer, DevTarget, ServerOptions};
 use tavcode_ui_bundle::{
-    BundleFiles, Diagnostic, ReleaseKey, RuntimeInfo, UiConfig, UiError, UiRuntime, UiSnapshot, UiSource, pack,
-    release_keys, schemas,
+    BundleFiles, Diagnostic, ReleaseKey, RuntimeInfo, UiConfig, UiError, UiRuntime, UiSnapshot, UiSource, assemble,
+    pack, release_keys, schemas, sign,
 };
 
 #[derive(Parser)]
@@ -53,6 +53,18 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
+    /// 只簽章，結果寫到 bundle 資料夾旁的 bundle.signed.json，供沒有私鑰的電腦打包
+    Sign {
+        dir: Option<PathBuf>,
+        #[arg(long)]
+        key: PathBuf,
+    },
+    /// 核對 bundle.signed.json，輸出和 pack 相同的檔案，不需要私鑰
+    Assemble {
+        dir: Option<PathBuf>,
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// 簽章並輸出可放上靜態網站的檔案
     Pack {
         dir: Option<PathBuf>,
@@ -81,6 +93,8 @@ fn main() -> ExitCode {
         Command::Stamp { dir, version } => stamp(dir, version),
         Command::Schema { out, check } => schema(&out, check),
         Command::Keygen { out } => keygen(&out),
+        Command::Sign { dir, key } => sign_bundle(dir, &key),
+        Command::Assemble { dir, out } => assemble_bundle(dir, &out),
         Command::Pack { dir, out, key, key_env } => pack_bundle(dir, &out, &key, key_env.as_deref()),
         Command::Watch { url, pairing_code } => watch(url, pairing_code),
     };
@@ -168,6 +182,32 @@ fn keygen(out: &Path) -> Result<(), UiError> {
     println!("私鑰已寫入 {}，不要放進版控", out.display());
     println!("公鑰：{}", key.public().to_hex());
     println!("把公鑰加進 native/ui-bundle/src/lib.rs 的 RELEASE_KEYS");
+    Ok(())
+}
+
+/// The signed manifest, next to the bundle folder.
+fn signed_file(dir: &Path) -> PathBuf {
+    dir.with_extension("signed.json")
+}
+
+fn sign_bundle(dir: Option<PathBuf>, key: &Path) -> Result<(), UiError> {
+    let dir = bundle_dir(dir)?;
+    validate(Some(dir.clone()))?;
+    let key = ReleaseKey::from_hex(&std::fs::read_to_string(key)?)?;
+    if !release_keys().contains(&key.public()) {
+        return Err(UiError::Config("簽章金鑰不在 RELEASE_KEYS".into()));
+    }
+    let path = signed_file(&dir);
+    std::fs::write(&path, sign(&BundleFiles::read_dir(&dir)?, &[key])?)?;
+    println!("已簽章 {}，請一併提交", path.display());
+    Ok(())
+}
+
+fn assemble_bundle(dir: Option<PathBuf>, out: &Path) -> Result<(), UiError> {
+    let dir = bundle_dir(dir)?;
+    let signed = std::fs::read(signed_file(&dir))?;
+    let manifest = assemble(&BundleFiles::read_dir(&dir)?, &signed, &release_keys(), out)?;
+    println!("已輸出 {} revision {} 到 {}", manifest.bundle_version, manifest.revision, out.display());
     Ok(())
 }
 

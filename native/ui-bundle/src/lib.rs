@@ -25,7 +25,7 @@ pub use error::{Diagnostic, UiError};
 pub use files::{BundleFiles, BundleMeta, RuntimeRange, SCHEMA_VERSION};
 pub use layouts::*;
 pub use manifest::{Manifest, ManifestFile, ReleaseKey, RuntimeInfo, TrustedKey};
-pub use pack::pack;
+pub use pack::{assemble, pack, sign};
 pub use page::*;
 pub use runtime::{DevStatus, Fetcher, UiConfig, UiRuntime, UiSource, UiState, UpdateCheck};
 pub use snapshot::{UiSnapshot, schemas};

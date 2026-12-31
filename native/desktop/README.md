@@ -8,7 +8,7 @@
 
 更新程式會核對本機背景服務的執行檔路徑和連接埠。對話執行中、等待核准或正在寫入時，更新會等候並重試，可以取消。閒置後先讓背景服務安全退出，再通知桌面版連同系統匣一起關閉。舊原生版沒有退出通知，會在確認背景服務已停止後嘗試關閉視窗，仍留在系統匣才結束該安裝的桌面程序。無法確認服務身分時，請先從系統匣結束程式與背景服務再重試。
 
-在專案根目錄執行 `./native/desktop/scripts/installer.ps1`，會產生 `release/native/tavcode-native-win-x64-<版本>.exe` 和對應的 `latest.yml`。可加 `-UseExistingBundle` 打包已確認的可攜版，或用 `-OutputDir release/native/preview` 隔離測試檔。外層 GPUI 程式驗證內嵌安裝檔後，以靜默模式執行 NSIS，沿用 Electron 的應用程式識別碼、安裝位置、捷徑和解除安裝紀錄。原生版沿用 `~/.tavcode`。發布時須同時上傳外層安裝檔與同次建置的 `latest.yml`。
+正式安裝檔由 GitHub Actions 的 `Windows` 流程建置，步驟在 `AGENTS.md` 的「發布」。需要在本機打包時，在專案根目錄執行 `./native/desktop/scripts/installer.ps1`，會產生 `release/native/tavcode-native-win-x64-<版本>.exe` 和對應的 `latest.yml`。可加 `-UseExistingBundle` 打包已確認的可攜版，或用 `-OutputDir release/native/preview` 隔離測試檔。外層 GPUI 程式驗證內嵌安裝檔後，以靜默模式執行 NSIS，沿用 Electron 的應用程式識別碼、安裝位置、捷徑和解除安裝紀錄。原生版沿用 `~/.tavcode`。發布時須同時上傳外層安裝檔與同次建置的 `latest.yml`。
 
 可用安裝檔的 `--verify` 或 `--verify-ui` 驗證內嵌檔案，兩者都不執行安裝。使用 PowerShell 7 執行 `./native/desktop/scripts/test-update-close.ps1 -CheckIdleTimer` 會啟動隔離的程式副本和模擬代理，測試核准等待、閒置釋放、接續對話與系統匣退出。
 

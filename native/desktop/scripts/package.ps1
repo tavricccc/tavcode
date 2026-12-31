@@ -74,9 +74,11 @@ $env:_LINK_ = "/DEBUG:NONE"
 
 # 0. The interface carries the desktop version, and a new revision whenever it changed.
 #    This comes first because the program embeds the same files.
+#    Without the key, as on GitHub, the committed bundle.signed.json has to match them.
 $UiKey = if ($env:TAVCODE_UI_SIGNING_KEY) { $env:TAVCODE_UI_SIGNING_KEY } else { Join-Path $env:USERPROFILE ".tavcode-signing\ui-release.key" }
-if (-not (Test-Path -LiteralPath $UiKey -PathType Leaf)) {
-    throw "Interface signing key not found at $UiKey. Set TAVCODE_UI_SIGNING_KEY to its path."
+$HasUiKey = Test-Path -LiteralPath $UiKey -PathType Leaf
+if ($env:TAVCODE_UI_SIGNING_KEY -and -not $HasUiKey) {
+    throw "Interface signing key not found at $UiKey"
 }
 $UiCrate = Join-Path $RepoRootNorm "native\ui-bundle"
 $UiSource = Join-Path $UiCrate "bundle"
@@ -84,7 +86,13 @@ $Version = (Get-Content (Join-Path $RepoRootNorm "apps\desktop\package.json") -R
 & cargo build --locked --release --manifest-path (Join-Path $UiCrate "Cargo.toml")
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed for native/ui-bundle (exit code $LASTEXITCODE)" }
 $UiTool = Join-Path $UiCrate "target\release\tavcode-ui.exe"
-& $UiTool stamp $UiSource --version $Version
+if ($HasUiKey) {
+    & $UiTool stamp $UiSource --version $Version
+} else {
+    $UiVersion = (Get-Content (Join-Path $UiSource "bundle.json") -Raw | ConvertFrom-Json).bundleVersion
+    if ($UiVersion -ne $Version) { throw "The interface is stamped $UiVersion, not $Version" }
+    & $UiTool validate $UiSource
+}
 if ($LASTEXITCODE -ne 0) { throw "The interface bundle is not valid" }
 
 # 1. Build native desktop release binary (fail fast on any error)
@@ -158,7 +166,11 @@ Assert-NotReparsePoint $UiDist
 if (Test-Path -LiteralPath $UiDist) {
     Remove-Item -LiteralPath $UiDist -Recurse -Force
 }
-& $UiTool pack $UiSource --out $UiDist --key $UiKey
+if ($HasUiKey) {
+    & $UiTool pack $UiSource --out $UiDist --key $UiKey
+} else {
+    & $UiTool assemble $UiSource --out $UiDist
+}
 if ($LASTEXITCODE -ne 0) { throw "Failed to sign the interface bundle" }
 
 $IconPng = Join-Path $RepoRootNorm "apps\desktop\build\icon.png"

@@ -3,6 +3,8 @@ name: iOS
 on:
   workflow_dispatch:
   push:
+    # A tag marks a commit that was already built.
+    branches: ["**"]
     paths:
       - native/ios/**
       - native/daemon/**
@@ -131,9 +133,9 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             Pop-Location
           }
-      - name: Check desktop
+      - name: Test desktop
         working-directory: native/desktop
-        run: cargo check --locked --all-targets
+        run: cargo test --locked
 
   test:
     needs: build
