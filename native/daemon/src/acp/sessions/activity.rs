@@ -252,6 +252,7 @@ impl SessionManager {
         } else if turn.announced {
             self.emit_custom_event(thread_id, "status_change", json!({ "status": "turn_ended" }));
         }
+        self.keep_up(thread_id, s, turn.announced);
     }
 
     /// Call when a prompt takes the session.
@@ -363,6 +364,10 @@ impl SessionManager {
     }
 
     pub async fn stop_background_task(&self, thread_id: &str, task_id: &str) -> Result<bool, String> {
+        if self.is_handoff(thread_id, task_id) {
+            self.skip_notes(thread_id);
+            return Ok(true);
+        }
         let (client, session_id) = {
             let sessions = self.sessions.lock().await;
             let Some(s) = sessions.get(thread_id).filter(|s| s.activity.tasks.iter().any(|t| t.id == task_id)) else {

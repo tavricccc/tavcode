@@ -421,7 +421,7 @@ pub fn mentions_file(event: &ThreadEvent, requested: &str) -> bool {
 }
 
 /// Whether `window` limits a conversation using `model`.
-fn window_applies(window: &UsageWindow, model: &str) -> bool {
+pub fn window_applies(window: &UsageWindow, model: &str) -> bool {
     let key = |name: &str| name.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
     let Some(scope) = &window.model else { return true };
     let model = key(model);

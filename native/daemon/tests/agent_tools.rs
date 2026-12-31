@@ -1,90 +1,11 @@
 //! What agents may do through the built-in tools, on this device and on paired ones.
+mod common;
+
+use common::*;
 use serde_json::{json, Value};
-use std::path::PathBuf;
-use std::time::Duration;
-use tavcode_daemon::server::{start_daemon, DaemonServerOptions, RunningDaemon};
+use tavcode_daemon::server::RunningDaemon;
 use tavcode_daemon::types::RuntimeMode;
 use tempfile::TempDir;
-
-async fn start(dir: &TempDir, port: u16) -> RunningDaemon {
-    start_daemon(DaemonServerOptions {
-        app_data_dir: Some(dir.path().to_path_buf()),
-        host_home: dir.path().join("host-home"),
-        host: "127.0.0.1".into(),
-        port,
-        web_dist_dir: None,
-        ui_dist_dir: None,
-        extra_theme_dirs: vec![],
-        enable_background_timers: false,
-    })
-    .await
-    .unwrap()
-}
-
-async fn post(daemon: &RunningDaemon, path: &str, body: Value) -> Value {
-    let res = reqwest::Client::new()
-        .post(format!("{}{path}", daemon.url))
-        .json(&body)
-        .send()
-        .await
-        .unwrap();
-    assert!(res.status().is_success(), "{path}: {}", res.text().await.unwrap());
-    res.json().await.unwrap()
-}
-
-async fn add_mock_agent(daemon: &RunningDaemon) -> String {
-    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_acp.mjs");
-    let agent = post(daemon, "/api/instances", json!({
-        "name": "mock-acp",
-        "displayName": "Mock ACP",
-        "driver": "claude",
-        "configMode": "isolated",
-        "command": which::which("node").unwrap(),
-        "launchArgs": [script],
-    }))
-    .await;
-    agent["id"].as_str().unwrap().into()
-}
-
-async fn add_thread(daemon: &RunningDaemon, dir: &TempDir, agent: &str, title: &str, mode: &str) -> String {
-    let thread = post(daemon, "/api/threads", json!({
-        "cwd": dir.path(), "providerInstanceId": agent, "title": title, "runtimeMode": mode,
-    }))
-    .await;
-    thread["id"].as_str().unwrap().into()
-}
-
-/// Calls a tool as the agent of a thread. An error result comes back as `Err`.
-async fn call(daemon: &RunningDaemon, thread: &str, name: &str, args: Value) -> Result<Value, String> {
-    let res: Value = reqwest::Client::new()
-        .post(format!("{}/mcp", daemon.url))
-        .bearer_auth(daemon.state.sessions.issue_mcp_token(thread))
-        .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let body: Value = serde_json::from_str(res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    match res["result"]["isError"] == true {
-        true => Err(body["error"].as_str().unwrap().into()),
-        false => Ok(body),
-    }
-}
-
-async fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    while !ready() {
-        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for {what}");
-        tokio::time::sleep(Duration::from_millis(30)).await;
-    }
-}
-
-fn events(daemon: &RunningDaemon, thread: &str, kind: &str) -> Vec<Value> {
-    let all = daemon.state.store.get_thread_events(thread, 0, 2000, 0);
-    all.into_iter().filter(|e| e.kind == kind).map(|e| e.payload).collect()
-}
 
 fn mode_of(daemon: &RunningDaemon, id: &Value) -> RuntimeMode {
     daemon.state.store.get_thread(id.as_str().unwrap()).unwrap().runtime_mode

@@ -83,6 +83,8 @@ pub struct BackgroundTask {
     pub wakes: bool,
     /// What the computer needs to stop this task alone.
     pub stop_id: Option<String>,
+    /// What the button for that says.
+    pub stop_label: &'static str,
 }
 
 #[derive(Debug, Clone)]
@@ -1414,6 +1416,15 @@ fn task_status(raw: &str) -> &'static str {
     }
 }
 
+/// tavcode itself writes handoffs and waits for things. Everything else is a running program.
+fn stop_label(kind: &str) -> &'static str {
+    match kind {
+        "handoff" => "略過",
+        "wait" => "取消",
+        _ => "停止",
+    }
+}
+
 fn task_label(name: &str) -> String {
     if name.is_empty() { "背景作業".into() } else { name.into() }
 }
@@ -1444,6 +1455,7 @@ fn reported_tasks<'a>(
             active: true,
             wakes: task.wakes,
             stop_id: Some(task.id.clone()).filter(|_| task.can_stop),
+            stop_label: stop_label(&task.kind),
         })
         .collect();
     for event in events.iter().rev().filter(|e| is_status(e, "background_task")) {
@@ -1473,6 +1485,7 @@ fn reported_tasks<'a>(
             active,
             wakes: flag(event, "wakes"),
             stop_id: Some(id.to_string()).filter(|_| active && flag(event, "canStop")),
+            stop_label: stop_label(text_field(event, "kind").unwrap_or("")),
         });
     }
     (tasks, calls)
@@ -1545,6 +1558,7 @@ pub fn background_tasks(events: &[ThreadEvent], live: &[ThreadBackgroundTask]) -
             active,
             wakes: false,
             stop_id: None,
+            stop_label: stop_label(""),
         });
     }
     tasks
@@ -2340,7 +2354,9 @@ mod tests {
         let tasks = background_tasks(&events, &live);
         assert_eq!(tasks.len(), 1);
         assert_eq!((tasks[0].label.as_str(), tasks[0].status, tasks[0].output.as_str()), ("CI", "等待中", "started"));
-        assert_eq!(tasks[0].stop_id.as_deref(), Some("b1"));
+        assert_eq!((tasks[0].stop_id.as_deref(), tasks[0].stop_label), (Some("b1"), "停止"));
+        let waits = [ThreadBackgroundTask { id: "w1".into(), kind: "wait".into(), can_stop: true, ..Default::default() }];
+        assert_eq!(background_tasks(&[], &waits)[0].stop_label, "取消");
         assert_eq!(background_tasks(&[], &live)[0].label, "CI");
         // The computer restarted and nobody was left to report the end.
         assert_eq!(background_tasks(&events, &[])[0].status, "已停止");

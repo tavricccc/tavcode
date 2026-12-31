@@ -1,3 +1,4 @@
+pub mod agent_sessions;
 pub mod compaction;
 mod remote_reports;
 
@@ -247,6 +248,8 @@ pub struct DaemonStore {
     search_build_lock: Mutex<()>,
     search_index: RwLock<SearchIndexState>,
     background_tasks: RwLock<HashMap<String, Vec<ThreadBackgroundTask>>>,
+    /// What tavcode itself does or waits for in a conversation.
+    own_tasks: RwLock<HashMap<String, Vec<ThreadBackgroundTask>>>,
 }
 
 impl DaemonStore {
@@ -264,7 +267,31 @@ impl DaemonStore {
         if let Some(tasks) = self.background_tasks.read().get(&thread.id) {
             thread.background_tasks = tasks.clone();
         }
+        if let Some(tasks) = self.own_tasks.read().get(&thread.id) {
+            thread.background_tasks.extend(tasks.iter().cloned());
+        }
         thread
+    }
+
+    pub fn add_own_task(&self, thread_id: &str, task: ThreadBackgroundTask) {
+        self.own_tasks.write().entry(thread_id.to_owned()).or_default().push(task);
+    }
+
+    pub fn remove_own_task(&self, thread_id: &str, task_id: &str) -> bool {
+        let mut all = self.own_tasks.write();
+        let Some(tasks) = all.get_mut(thread_id) else { return false };
+        let before = tasks.len();
+        tasks.retain(|task| task.id != task_id);
+        let removed = tasks.len() < before;
+        if tasks.is_empty() {
+            all.remove(thread_id);
+        }
+        removed
+    }
+
+    /// Without what tavcode itself does.
+    pub fn agent_tasks(&self, thread_id: &str) -> Vec<ThreadBackgroundTask> {
+        self.background_tasks.read().get(thread_id).cloned().unwrap_or_default()
     }
 
     pub fn open(db_path: &Path) -> rusqlite::Result<Self> {
@@ -287,6 +314,7 @@ impl DaemonStore {
             search_build_lock: Mutex::new(()),
             search_index: RwLock::new(SearchIndexState::Empty),
             background_tasks: RwLock::default(),
+            own_tasks: RwLock::default(),
         };
         store.ensure_defaults();
         Ok(store)
@@ -3389,6 +3417,18 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             created_at TEXT NOT NULL,
             last_run_at TEXT,
             paused INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY (thread_id) REFERENCES threads(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS agent_sessions (
+            thread_id TEXT NOT NULL,
+            provider_instance_id TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            seen_seq INTEGER NOT NULL,
+            model TEXT NOT NULL,
+            thinking_level TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (thread_id, provider_instance_id),
             FOREIGN KEY (thread_id) REFERENCES threads(id) ON DELETE CASCADE
         );
 

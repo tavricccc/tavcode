@@ -1,4 +1,5 @@
 mod activity;
+mod handoff;
 
 use crate::acp::options::{
     build_custom_mcp_server, build_mcp_http_server, extract_context_usage, is_rate_limit_error, parse_session_options, quota_reset_delay, trailing_quota_notice,
@@ -32,6 +33,7 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use activity::Activity;
+use handoff::Knowledge;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -87,6 +89,7 @@ struct LiveSession {
     busy: bool,
     steer_ready: Arc<tokio::sync::Notify>,
     first_prompt_sent: bool,
+    knowledge: Knowledge,
     pending_approvals: HashMap<String, PendingApproval>,
     pending_forms: HashMap<String, PendingForm>,
     stream: Option<ThreadEvent>,
@@ -200,6 +203,8 @@ pub struct SessionManager {
     early_resumes: Mutex<HashSet<String>>,
     /// Schedules being sent right now, so two triggers cannot send one twice.
     resuming: Mutex<HashSet<String>>,
+    /// Conversations whose previous agent writes its notes now, and how to do without them.
+    handoffs: Mutex<HashMap<String, (String, Arc<tokio::sync::Notify>)>>,
 }
 
 fn resume_item(content: String, attachments: Option<Vec<AttachmentInput>>, ts: &str) -> AutoResumeItem {
@@ -241,6 +246,7 @@ impl SessionManager {
             receiving_report: Default::default(),
             early_resumes: Mutex::new(HashSet::new()),
             resuming: Mutex::new(HashSet::new()),
+            handoffs: Default::default(),
         }
     }
 
@@ -484,11 +490,17 @@ impl SessionManager {
                     patch.acp_session_id = Some(None);
                     // Keep the original account on the schedule. The due loop pauses it
                     // until that account is selected again or the user cancels it.
-                    // Dispose existing session if bound to old provider
-                    if let Some(mut live) = self.sessions.lock().await.remove(id) {
-                        self.flush_stream(id, &mut live, Some("error"));
-                        self.end_activity(id, &mut live);
-                        live.client.dispose().await;
+                    // An agent that still works finishes first. The next message closes it.
+                    let mut sessions = self.sessions.lock().await;
+                    let working = self.active_turns.lock().contains(id)
+                        || sessions.get(id).is_some_and(|s| s.busy || !s.activity.is_empty());
+                    let idle = if working { None } else { sessions.remove(id) };
+                    drop(sessions);
+                    if !working {
+                        self.record_current_session(&existing);
+                    }
+                    if let Some(live) = idle {
+                        self.close_session(id, live).await;
                     }
                 }
             }
@@ -497,6 +509,15 @@ impl SessionManager {
         let updated = self.store.update_thread(id, patch)?;
         self.emit_thread_upsert(updated.clone());
         Some(updated)
+    }
+
+    async fn close_session(&self, thread_id: &str, mut live: LiveSession) {
+        self.flush_stream(thread_id, &mut live, Some("error"));
+        self.end_activity(thread_id, &mut live);
+        if let Some(pid) = live.client.pid() {
+            self.tracker.unregister_session_root(pid);
+        }
+        live.client.dispose().await;
     }
 
     pub async fn send_message(
@@ -603,8 +624,9 @@ impl SessionManager {
 
         let mgr = self.clone();
         let tid = thread_id.to_string();
+        let message_id = event.id.clone();
         tokio::spawn(async move {
-            mgr.run_turn_loop(tid, input).await;
+            mgr.run_turn_loop(tid, message_id, input).await;
         });
 
         Ok(SendMessageResult {
@@ -630,8 +652,8 @@ impl SessionManager {
         self.refresh_parent_after_child_change(parent_id).await;
     }
 
-    async fn run_turn_loop(self: &Arc<Self>, thread_id: String, input: SendMessageInput) {
-        let go_on = self.run_single_turn(&thread_id, input).await;
+    async fn run_turn_loop(self: &Arc<Self>, thread_id: String, message_id: String, input: SendMessageInput) {
+        let go_on = self.run_single_turn(&thread_id, &message_id, input).await;
         self.run_queue(&thread_id, go_on).await;
     }
 
@@ -661,7 +683,7 @@ impl SessionManager {
             let Some((next_ev_id, next_input)) = next else {
                 break;
             };
-            self.announce_queued(thread_id, next_ev_id).await;
+            self.announce_queued(thread_id, next_ev_id.clone()).await;
             if let Some(u) = self.store.update_thread(
                 thread_id,
                 ThreadPatch {
@@ -671,17 +693,18 @@ impl SessionManager {
             ) {
                 self.emit_thread_upsert(u);
             }
-            go_on = self.run_single_turn(thread_id, next_input).await;
+            go_on = self.run_single_turn(thread_id, &next_ev_id, next_input).await;
         }
         self.idle_changed.notify_one();
     }
 
-    fn prompt_blocks(&self, thread: &Thread, input: &SendMessageInput, intro: bool, caps: &PromptCapabilities) -> Vec<Value> {
+    fn prompt_blocks(&self, thread: &Thread, input: &SendMessageInput, intro: bool, handoff: Option<&str>, caps: &PromptCapabilities) -> Vec<Value> {
         let mut text = String::new();
         if intro {
             text.push_str(&build_first_turn_intro(thread));
             text.push_str("\n\n");
         }
+        text.push_str(handoff.unwrap_or(""));
         if !is_slash_command(&input.content) {
             text.push_str(&build_turn_context_block(&input.content, &self.store));
         }
@@ -696,6 +719,7 @@ impl SessionManager {
     async fn run_single_turn(
         self: &Arc<Self>,
         thread_id: &str,
+        message_id: &str,
         input: SendMessageInput,
     ) -> bool {
         let Some(thread) = self.store.get_thread(thread_id) else {
@@ -789,7 +813,9 @@ impl SessionManager {
             }
         };
 
-        let blocks = self.prompt_blocks(&thread, &input, needs_intro, &prompt_caps);
+        let handoff = self.catch_up(&thread, message_id, is_command).await;
+        if self.stopped_threads.lock().contains(thread_id) { return false; }
+        let blocks = self.prompt_blocks(&thread, &input, needs_intro, handoff.as_deref(), &prompt_caps);
         let prompt = client.session_prompt(&session_id, blocks);
         tokio::pin!(prompt);
         // Only the turn owner sends ACP requests. A steer arriving during startup
@@ -810,7 +836,7 @@ impl SessionManager {
                         Some(q.remove(0))
                     });
                     let Some((id, msg)) = next else { continue };
-                    let blocks = self.prompt_blocks(&thread, &msg, false, &prompt_caps);
+                    let blocks = self.prompt_blocks(&thread, &msg, false, None, &prompt_caps);
                     let result = client.request("_session/steering", json!({
                         "sessionId": session_id, "prompt": blocks,
                         "_meta": {"steering": {"idleBehavior": "promptRequired"}}
@@ -871,8 +897,10 @@ impl SessionManager {
             if let Some(s) = map.get_mut(thread_id) {
                 self.settle_unread(thread_id, s, if prompt_res.is_ok() { "delivered" } else { "cancelled" });
                 self.flush_stream(thread_id, s, Some(stop_reason));
+                let answer = strip_agent_notices(&std::mem::take(&mut s.assistant_buffer));
+                self.keep_up(thread_id, s, prompt_res.is_ok() || s.used_tool || !answer.trim().is_empty());
                 self.prompt_ended(thread_id, s);
-                (strip_agent_notices(&std::mem::take(&mut s.assistant_buffer)), s.used_tool)
+                (answer, s.used_tool)
             } else {
                 (String::new(), false)
             }
@@ -976,6 +1004,16 @@ impl SessionManager {
         instance: &ProviderInstance,
         work_dir: &str,
     ) -> Result<(Arc<AcpClient>, String, PromptCapabilities), String> {
+        let outdated = {
+            let mut map = self.sessions.lock().await;
+            match map.get(&thread.id) {
+                Some(s) if s.provider_instance_id != instance.id => map.remove(&thread.id),
+                _ => None,
+            }
+        };
+        if let Some(live) = outdated {
+            self.close_session(&thread.id, live).await;
+        }
         let existing_live = {
             let map = self.sessions.lock().await;
             map.get(&thread.id).and_then(|s| {
@@ -995,19 +1033,21 @@ impl SessionManager {
                 }
             })
         };
-        if let Some((client, session_id, opts, caps, needs_reconfig)) = existing_live {
+        if let Some((client, session_id, mut opts, caps, needs_reconfig)) = existing_live {
             if needs_reconfig {
-                let _ = configure_acp_session(
+                let changed = configure_acp_session(
                     &client,
                     &session_id,
-                    &opts,
+                    &mut opts,
                     &thread.model,
                     thread.thinking_level,
                     thread.runtime_mode,
                 )
                 .await;
+                self.report_model_failure(&thread.id, &thread.model, changed);
                 let mut map = self.sessions.lock().await;
                 if let Some(s) = map.get_mut(&thread.id) {
+                    s.options = opts;
                     s.configured_model = thread.model.clone();
                     s.configured_thinking = thread.thinking_level;
                     s.configured_mode = thread.runtime_mode;
@@ -1016,44 +1056,12 @@ impl SessionManager {
             return Ok((client, session_id, caps));
         }
 
-        let (command, mut args) = self
-            .runtimes
-            .resolve_executable(instance.driver, instance.command.as_deref())
-            .ok_or_else(|| {
-                format!(
-                    "ACP runtime for \"{}\" is not installed",
-                    instance.driver.as_str()
-                )
-            })?;
-        if let Some(ref extra) = instance.launch_args {
-            args.extend(extra.clone());
-        }
-        let env = self.instances.build_env(instance, None);
-        let session_meta = if instance.driver == DriverKind::Claude && cfg!(windows) {
-            Some(claude_session_meta())
-        } else {
-            None
-        };
-
-        let (client, mut event_rx) =
-            AcpClient::spawn(&command, &args, work_dir, &env, session_meta)?;
+        let (client, mut event_rx, init_res) = self.launch_agent(instance, work_dir).await?;
         if let Some(pid) = client.pid() {
             self.tracker
                 .register_session_root(&thread.id, &thread.title, pid);
         }
-
-        let init_res = match client.initialize(instance.driver).await {
-            Ok(res) => res,
-            Err(e) => {
-                client.dispose().await;
-                return Err(e);
-            }
-        };
-        let supports_load = init_res
-            .get("agentCapabilities")
-            .and_then(|c| c.get("loadSession"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let supports_load = can_load_session(&init_res);
         let prompt_caps_val = init_res
             .get("agentCapabilities")
             .and_then(|c| c.get("promptCapabilities"));
@@ -1073,24 +1081,22 @@ impl SessionManager {
                 .unwrap_or(false),
         };
 
-        let mcp_url = self.mcp_endpoint_url.lock().clone();
-        let token = self.issue_mcp_token(&thread.id);
-        let mut mcp_servers = vec![build_mcp_http_server(&mcp_url, &token)];
-        for custom in self.store.get_custom_mcp_servers() {
-            if custom.enabled == Some(false) {
-                continue;
-            }
-            mcp_servers.push(build_custom_mcp_server(&custom));
-        }
-
-        let loaded = match (&thread.acp_session_id, supports_load) {
-            (Some(prev_sid), true) => client
-                .session_load(prev_sid, work_dir, mcp_servers.clone())
-                .await
-                .ok()
-                .map(|raw| (prev_sid.clone(), raw)),
+        let mcp_servers = self.mcp_servers(&thread.id);
+        // After other accounts had the conversation, this one goes on in its earlier session.
+        let known_session = thread.acp_session_id.clone().or_else(|| {
+            self.store.get_agent_session(&thread.id, &instance.id).map(|s| s.session_id)
+        });
+        let loaded = match (known_session, supports_load) {
+            (Some(prev_sid), true) => match client.session_load(&prev_sid, work_dir, mcp_servers.clone()).await {
+                Ok(raw) => Some((prev_sid, raw)),
+                Err(e) => {
+                    eprintln!("[acp] could not reopen session {prev_sid}: {e}");
+                    None
+                }
+            },
             _ => None,
         };
+        let continues = loaded.is_some() && thread.acp_session_id.is_some();
         let (session_id, raw_session) = match loaded {
             Some(session) => session,
             None => match client.session_new(work_dir, mcp_servers).await {
@@ -1125,30 +1131,23 @@ impl SessionManager {
         if let Some(title) = initial_title {
             self.apply_agent_title(&thread.id, &title);
         }
-        let opts = parse_session_options(&raw_session);
+        let mut opts = parse_session_options(&raw_session);
         if !opts.models.is_empty() {
             self.instances
                 .record_models(&instance.id, opts.models.clone(), opts.current.as_deref());
         }
 
         // Apply model, thinkingLevel, runtimeMode if supported
-        let _ = configure_acp_session(
+        let changed = configure_acp_session(
             &client,
             &session_id,
-            &opts,
+            &mut opts,
             &thread.model,
             thread.thinking_level,
             thread.runtime_mode,
         )
         .await;
-
-        let _ = self.store.update_thread(
-            &thread.id,
-            ThreadPatch {
-                acp_session_id: Some(Some(session_id.clone())),
-                ..Default::default()
-            },
-        );
+        self.report_model_failure(&thread.id, &thread.model, changed);
 
         let mut live = LiveSession {
             client: client.clone(),
@@ -1164,6 +1163,7 @@ impl SessionManager {
             busy: false,
             steer_ready: Default::default(),
             first_prompt_sent: false,
+            knowledge: if continues { Knowledge::UpToDate } else { Knowledge::Behind },
             pending_approvals: HashMap::new(),
             pending_forms: HashMap::new(),
             stream: None,
@@ -1219,6 +1219,46 @@ impl SessionManager {
         });
 
         Ok((client, session_id, prompt_caps))
+    }
+
+    /// Starts the process of an account and greets it. Also returns what it can do.
+    async fn launch_agent(
+        &self,
+        instance: &ProviderInstance,
+        work_dir: &str,
+    ) -> Result<(Arc<AcpClient>, tokio::sync::mpsc::UnboundedReceiver<AcpEvent>, Value), String> {
+        let (command, mut args) = self
+            .runtimes
+            .resolve_executable(instance.driver, instance.command.as_deref())
+            .ok_or_else(|| format!("ACP runtime for \"{}\" is not installed", instance.driver.as_str()))?;
+        args.extend(instance.launch_args.iter().flatten().cloned());
+        let env = self.instances.build_env(instance, None);
+        let session_meta = (instance.driver == DriverKind::Claude && cfg!(windows)).then(claude_session_meta);
+        let (client, events) = AcpClient::spawn(&command, &args, work_dir, &env, session_meta)?;
+        match client.initialize(instance.driver).await {
+            Ok(init) => Ok((client, events, init)),
+            Err(e) => {
+                client.dispose().await;
+                Err(e)
+            }
+        }
+    }
+
+    /// The MCP servers of every agent, with tavcode's own first.
+    fn mcp_servers(&self, thread_id: &str) -> Vec<Value> {
+        let own = build_mcp_http_server(&self.mcp_endpoint_url.lock(), &self.issue_mcp_token(thread_id));
+        let custom = self.store.get_custom_mcp_servers();
+        std::iter::once(own)
+            .chain(custom.iter().filter(|s| s.enabled != Some(false)).map(build_custom_mcp_server))
+            .collect()
+    }
+
+    fn report_model_failure(&self, thread_id: &str, model: &str, changed: Result<(), String>) {
+        if let Err(e) = changed {
+            self.emit_custom_event(thread_id, "system_notice", json!({
+                "content": format!("無法切換到模型 {model}，仍使用原本的模型：{e}"), "reason": "model_unchanged",
+            }));
+        }
     }
 
     // Commit each uninterrupted run in place. Reusing its id lets both clients
@@ -1602,8 +1642,10 @@ impl SessionManager {
             AcpEvent::Stderr(_) => {}
             AcpEvent::Exit(_) => {
                 if let Some(mut live) = self.sessions.lock().await.remove(thread_id) {
+                    let worked = live.used_tool || !live.assistant_buffer.trim().is_empty();
                     self.flush_stream(thread_id, &mut live, Some("error"));
                     self.end_activity(thread_id, &mut live);
+                    self.keep_up(thread_id, &mut live, worked);
                     if let Some(pid) = live.client.pid() {
                         self.tracker.unregister_session_root(pid);
                     }
@@ -1616,10 +1658,13 @@ impl SessionManager {
         self.store.get_thread(thread_id)?;
         self.stopped_threads.lock().insert(thread_id.to_string());
         self.cancel_waiting(thread_id);
+        self.skip_notes(thread_id);
         let live_opt = self.sessions.lock().await.remove(thread_id);
         if let Some(mut live) = live_opt {
+            let worked = live.used_tool || !live.assistant_buffer.trim().is_empty();
             self.flush_stream(thread_id, &mut live, Some("cancelled"));
             self.end_activity(thread_id, &mut live);
+            self.keep_up(thread_id, &mut live, worked);
             live.client.session_cancel(&live.session_id);
             for (req_id, pending) in live.pending_approvals {
                 live.client
@@ -2365,25 +2410,7 @@ impl SessionManager {
             .instances
             .get(instance_id)
             .ok_or_else(|| format!("Provider instance \"{instance_id}\" not found"))?;
-        let (command, mut args) = self
-            .runtimes
-            .resolve_executable(instance.driver, instance.command.as_deref())
-            .ok_or_else(|| {
-                format!(
-                    "ACP runtime for \"{}\" is not installed",
-                    instance.driver.as_str()
-                )
-            })?;
-        if let Some(ref extra) = instance.launch_args {
-            args.extend(extra.clone());
-        }
-        let env = self.instances.build_env(&instance, None);
-        let (client, _rx) = AcpClient::spawn(&command, &args, cwd, &env, None)?;
-        let init_res = client.initialize(instance.driver).await;
-        if let Err(e) = init_res {
-            client.dispose().await;
-            return Err(e);
-        }
+        let (client, _events, _) = self.launch_agent(&instance, cwd).await?;
         let session_res = client.session_new(cwd, vec![]).await;
         client.dispose().await;
         let (_, raw) = session_res?;
@@ -2865,81 +2892,69 @@ fn build_attachment_blocks(
     blocks
 }
 
+fn can_load_session(init: &Value) -> bool {
+    init.pointer("/agentCapabilities/loadSession").and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// Fails only when the model could not be changed: agents may lack the other two choices.
 async fn configure_acp_session(
     client: &AcpClient,
     session_id: &str,
-    opts: &ParsedSessionOptions,
+    opts: &mut ParsedSessionOptions,
     model_id: &str,
     level: ThinkingLevel,
     mode: RuntimeMode,
 ) -> Result<(), String> {
+    let set = |id: String, value: String| async move {
+        let params = json!({ "sessionId": session_id, "configId": id, "value": value });
+        client.request("session/set_config_option", params, 15_000).await
+    };
+    let mut model_change = Ok(());
     if !model_id.is_empty()
         && opts.current.as_deref() != Some(model_id)
         && (model_id != "default" || opts.models.iter().any(|m| m.id == model_id))
     {
         if let Some(ref m_opt) = opts.model {
-            let _ = client
-                .request(
-                    "session/set_config_option",
-                    json!({ "sessionId": session_id, "configId": m_opt.id, "value": model_id }),
-                    15_000,
-                )
-                .await;
+            model_change = set(m_opt.id.clone(), model_id.into()).await.map(|_| ());
         } else if opts.has_legacy_models {
-            let _ = client.session_set_model(session_id, model_id).await;
+            model_change = client.session_set_model(session_id, model_id).await;
+        }
+        if model_change.is_ok() {
+            opts.current = Some(model_id.into());
         }
     }
 
-    if let Some(ref eff) = opts.effort {
+    if let Some(ref mut eff) = opts.effort {
         let lvl_str = level.as_str();
         if eff.current_value.as_deref() != Some(lvl_str)
             && eff.options.iter().any(|o| o.value == lvl_str)
+            && set(eff.id.clone(), lvl_str.into()).await.is_ok()
         {
-            let _ = client
-                .request(
-                    "session/set_config_option",
-                    json!({ "sessionId": session_id, "configId": eff.id, "value": lvl_str }),
-                    15_000,
-                )
-                .await;
+            eff.current_value = Some(lvl_str.into());
         }
     }
 
     let candidates = runtime_mode_candidates(mode);
-    if let Some(ref mode_opt) = opts.mode {
+    if let Some(ref mut mode_opt) = opts.mode {
         if let Some(&wanted) = candidates
             .iter()
             .find(|&&c| mode_opt.options.iter().any(|o| o.value == c))
         {
-            if mode_opt.current_value.as_deref() != Some(wanted) {
-                let _ = client
-                    .request(
-                        "session/set_config_option",
-                        json!({ "sessionId": session_id, "configId": mode_opt.id, "value": wanted }),
-                        15_000,
-                    )
-                    .await;
+            if mode_opt.current_value.as_deref() != Some(wanted) && set(mode_opt.id.clone(), wanted.into()).await.is_ok() {
+                mode_opt.current_value = Some(wanted.into());
             }
         }
-        return Ok(());
+        return model_change;
     }
-    if !opts.legacy_modes.is_empty() {
-        if let Some(&wanted) = candidates
-            .iter()
-            .find(|&&c| opts.legacy_modes.iter().any(|m| m == c))
-        {
-            if opts.legacy_current_mode.as_deref() != Some(wanted) {
-                let _ = client
-                    .request(
-                        "session/set_mode",
-                        json!({ "sessionId": session_id, "modeId": wanted }),
-                        15_000,
-                    )
-                    .await;
+    if let Some(&wanted) = candidates.iter().find(|&&c| opts.legacy_modes.iter().any(|m| m == c)) {
+        if opts.legacy_current_mode.as_deref() != Some(wanted) {
+            let params = json!({ "sessionId": session_id, "modeId": wanted });
+            if client.request("session/set_mode", params, 15_000).await.is_ok() {
+                opts.legacy_current_mode = Some(wanted.into());
             }
         }
     }
-    Ok(())
+    model_change
 }
 
 fn parse_form_fields(schema: Option<&Value>) -> Vec<FormField> {

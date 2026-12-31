@@ -16,6 +16,8 @@ let currentEffort = "medium";
 let currentMode = "auto";
 let turnCount = 0;
 let ownTurnOpen = false;
+let loaded = null;
+const option = (name) => process.argv.find((arg) => arg.startsWith(`--${name}=`))?.split("=")[1];
 
 function send(obj) {
   process.stdout.write(`${JSON.stringify(obj)}\n`);
@@ -103,7 +105,7 @@ rl.on("line", async (line) => {
       jsonrpc: "2.0",
       id: msg.id,
       result: {
-        sessionId: "sess_mock_1",
+        sessionId: option("session") ?? "sess_mock_1",
         availableCommands: [{ name: "compact" }],
         configOptions: [
           {
@@ -140,7 +142,13 @@ rl.on("line", async (line) => {
     return;
   }
 
+  if (msg.method === "session/load" && option("load") === "fails") {
+    send({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "No such session" } });
+    return;
+  }
+
   if (msg.method === "session/load") {
+    loaded = msg.params.sessionId;
     sessionUpdate(msg.params.sessionId, { sessionUpdate: "available_commands_update", availableCommands: [{ name: "resume" }] });
     sessionUpdate("child", { sessionUpdate: "available_commands_update", availableCommands: [{ name: "child-only" }] });
     sessionUpdate(msg.params.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "history-replay-only" } });
@@ -149,6 +157,10 @@ rl.on("line", async (line) => {
   }
 
   if (msg.method === "session/set_config_option" || msg.method === "session/set_model" || msg.method === "session/set_mode") {
+    if (msg.params?.value === "broken-model") {
+      send({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "Unknown model" } });
+      return;
+    }
     if (msg.method === "session/set_config_option") {
       if (msg.params?.configId === "model") currentModel = msg.params?.value ?? currentModel;
       if (msg.params?.configId === "thought_level") currentEffort = msg.params?.value ?? currentEffort;
@@ -191,6 +203,15 @@ rl.on("line", async (line) => {
     const sessionId = msg.params?.sessionId ?? "sess_mock_1";
     const promptBlocks = msg.params?.prompt ?? [];
     const rawText = promptBlocks.map((b) => b.text ?? "").join(" ").trim();
+    if (rawText.startsWith("Another AI agent takes over")) {
+      if (option("notes") === "slow") await new Promise((resolve) => setTimeout(resolve, 60_000));
+      if (option("notes") === "tool") {
+        sessionUpdate(sessionId, { sessionUpdate: "tool_call", toolCallId: "tc_notes", title: "Write", status: "pending" });
+      }
+      say(sessionId, `NOTES of ${loaded} by ${currentModel}`);
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      return;
+    }
     turnCount += 1;
 
     let text = rawText;
@@ -230,6 +251,12 @@ rl.on("line", async (line) => {
         error: { code: -32000, message: "Unexpected <runtime_info> header on subsequent turn" },
       });
       return;
+    }
+    let handoff = null;
+    const handoffMatch = text.match(/^<handoff ([\s\S]*?)<\/handoff>\s*([\s\S]*)$/);
+    if (handoffMatch) {
+      handoff = handoffMatch[1];
+      text = handoffMatch[2].trim();
     }
     const ctxMatch = text.match(/^<tavcode_context>[\s\S]*?<\/tavcode_context>\s*([\s\S]*)$/);
     if (ctxMatch) {
@@ -276,6 +303,19 @@ rl.on("line", async (line) => {
         await new Promise((resolve) => setTimeout(resolve, 600));
         endOwnTurn(sessionId);
       }
+      return;
+    }
+
+    // What the agent was told, and which session it goes on in.
+    if (text === "recall") {
+      say(sessionId, JSON.stringify({ loaded, handoff }));
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      return;
+    }
+
+    if (text === "long_answer") {
+      say(sessionId, `LONG ${"x".repeat(13_000)}`);
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
       return;
     }
 

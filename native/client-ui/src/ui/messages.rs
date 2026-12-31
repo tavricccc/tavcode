@@ -5235,6 +5235,7 @@ fn render_background_task_strip(
     let elapsed = chrono::DateTime::parse_from_rfc3339(&active_task.created_at)
         .ok()
         .map(|at| (chrono::Utc::now() - at.to_utc()).num_milliseconds().max(0) as u64);
+    let stop_label = active_task.stop_label;
     let stop = active_task.stop_id.clone().map(|task| (thread.id.clone(), task));
     let details_open = app.timeline_state.bg_task_details_open.contains(&thread.id);
     let tid = thread.id.clone();
@@ -5262,7 +5263,7 @@ fn render_background_task_strip(
                         .line_height(gpui::relative(1.4))
                         .text_color(t.code_foreground)
                         .child(SharedString::from(if active_task.output.is_empty() {
-                            format!("$ {}\n執行中…", active_task.label)
+                            format!("{}\n{}…", active_task.label, active_task.status)
                         } else {
                             active_task.output.clone()
                         })),
@@ -5306,7 +5307,7 @@ fn render_background_task_strip(
                         },
                     )))
                     .children(stop.map(|(thread, task)| {
-                        strip_button("bg-task-stop", "停止", t, cx.listener(move |this, _, _, _| {
+                        strip_button("bg-task-stop", stop_label, t, cx.listener(move |this, _, _, _| {
                             this.stop_background_task(&thread, &task);
                         }))
                     }))

@@ -1398,6 +1398,7 @@ fn render_tasks_surface(
                 .children(tasks.into_iter().enumerate().map(|(i, task)| {
                     let open = app.drawer_state.expanded_tasks.contains(&task.id);
                     let toggle_id = task.id.clone();
+                    let task_stop_label = task.stop_label;
                     let failed = task.raw_status == "failed";
                     let stopped = matches!(
                         task.raw_status.as_str(),
@@ -1476,7 +1477,7 @@ fn render_tasks_surface(
                                 .children(task.stop_id.map(|task| {
                                     let tid = thread.id.clone();
                                     crate::ui::modals::settings::render_md_btn(
-                                        SharedString::from(format!("dtask-stop-{i}")), "停止", None,
+                                        SharedString::from(format!("dtask-stop-{i}")), task_stop_label, None,
                                         crate::ui::modals::settings::BtnVariant::Secondary, true, false, t,
                                         cx.listener(move |this, _, _, cx| {
                                             cx.stop_propagation();
