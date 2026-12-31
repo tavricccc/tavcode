@@ -146,6 +146,12 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             Pop-Location
           }
+      # Windows Server comes without the codecs every desktop Windows has.
+      - name: Add media playback
+        if: ${{ !cancelled() }}
+        run: |
+          Install-WindowsFeature Server-Media-Foundation | Format-List Success,RestartNeeded,ExitCode
+          Start-Service Audiosrv
       - name: Test desktop
         if: ${{ !cancelled() }}
         working-directory: native/desktop

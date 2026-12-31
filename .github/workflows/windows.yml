@@ -97,3 +97,18 @@ jobs:
             release/native/latest.yml
           if-no-files-found: error
           compression-level: 0
+
+  daemon:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup default ${{ env.RUST_VERSION }}
+      - name: Test the background service
+        working-directory: native/daemon
+        run: cargo test --locked --no-fail-fast
