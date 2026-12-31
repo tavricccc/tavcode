@@ -560,7 +560,7 @@ pub fn render_surface_drawer(
                                 .max_w(px(165.0))
                                 .h(px(26.0))
                                 .px(px(5.0))
-                                .rounded(px(t.radius(20.0)))
+                                .rounded(px(t.radius(18.0)))
                                 .flex()
                                 .items_center()
                                 .gap(px(2.0))
@@ -602,8 +602,7 @@ pub fn render_surface_drawer(
                                         .flex()
                                         .items_center()
                                         .gap(px(4.0))
-                                        .text_size(px(12.0))
-                                        .cursor_pointer()
+                                        .text_size(t.font(12.0))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.drawer_state.active_tab_id =
                                                 Some(tid_sel.clone());
@@ -637,8 +636,8 @@ pub fn render_surface_drawer(
                                             .items_center()
                                             .justify_center()
                                             .flex_none()
-                                            .cursor_pointer()
                                             .hover(|s| s.bg(t.hover_overlay()))
+                                            .active(|s| s.bg(t.press_overlay()))
                                             .tip("關閉分頁", &t)
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 let last = if tid_close == PREVIEW_TAB { this.close_preview() } else { !this.drawer_state.close_tab(&tid_close) };
@@ -772,9 +771,8 @@ pub(super) fn render_surface_sheet(
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(px(13.0))
+                                    .text_size(t.font(13.0))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .cursor_pointer()
                                     .map(|s| if picked { s.bg(t.canvas).text_color(t.text) } else { s.text_color(t.text_muted) })
                                     .on_click(cx.listener(move |this, _, _, cx| this.open_surface_kind(kind, cx)))
                                     .child(label)
@@ -812,7 +810,7 @@ fn render_drawer_body(
             .py(px(28.0))
             .flex()
             .justify_center()
-            .text_size(px(13.0))
+            .text_size(t.font(13.0))
             .text_color(t.text_muted)
             .child("請先選擇對話")
             .into_any_element();
@@ -872,7 +870,7 @@ fn render_launcher(t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement 
                         .flex()
                         .justify_center()
                         .font_weight(FontWeight::MEDIUM)
-                        .text_size(px(14.0))
+                        .text_size(t.font(14.0))
                         .text_color(t.text)
                         .child("開啟面板"),
                 )
@@ -886,10 +884,10 @@ fn render_launcher(t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement 
                         .flex()
                         .items_center()
                         .gap(px(11.0))
-                        .text_size(px(13.5))
+                        .text_size(t.font(13.5))
                         .text_color(t.text)
-                        .cursor_pointer()
                         .hover(|s| s.bg(t.hover_overlay()))
+                        .active(|s| s.bg(t.press_overlay()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.open_surface_kind(k, cx);
                         }))
@@ -899,9 +897,9 @@ fn render_launcher(t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement 
                             div()
                                 .px(px(5.0))
                                 .py(px(1.0))
-                                .rounded(px(5.0))
+                                .rounded(px(8.0))
                                 .bg(t.hover_overlay())
-                                .text_size(px(12.0))
+                                .text_size(t.font(12.0))
                                 .text_color(t.text_muted)
                                 .child(*key),
                         )
@@ -931,7 +929,7 @@ fn render_files_surface(
             .py(px(32.0))
             .flex()
             .justify_center()
-            .text_size(px(12.5))
+            .text_size(t.font(12.5))
             .text_color(t.text_muted)
             .child("讀取資料夾中…")
             .into_any_element(),
@@ -939,7 +937,7 @@ fn render_files_surface(
             .py(px(32.0))
             .flex()
             .justify_center()
-            .text_size(px(12.5))
+            .text_size(t.font(12.5))
             .text_color(t.text_muted)
             .child("空資料夾")
             .into_any_element(),
@@ -1016,10 +1014,10 @@ fn collect_file_tree_rows(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .text_size(px(12.5))
+                .text_size(t.font(12.5))
                 .text_color(t.text)
-                .cursor_pointer()
                 .hover(|s| s.bg(t.hover_overlay()))
+                .active(|s| s.bg(t.press_overlay()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if is_dir {
                         this.toggle_files_dir(tid.clone(), path.clone(), cx);
@@ -1086,7 +1084,7 @@ fn render_diff_surface(
                 .flex()
                 .items_center()
                 .justify_between()
-                .text_size(px(12.0))
+                .text_size(t.font(12.0))
                 .child(
                     div()
                         .flex()
@@ -1095,7 +1093,7 @@ fn render_diff_surface(
                         .child(div().font_weight(FontWeight::MEDIUM).text_color(t.text).child("變更"))
                         .child(
                             div()
-                                .text_size(px(11.5))
+                                .text_size(t.font(11.5))
                                 .text_color(t.text_muted)
                                 .child(SharedString::from(format!("{} 個檔案", files.len()))),
                         )
@@ -1105,7 +1103,7 @@ fn render_diff_surface(
                                     .flex()
                                     .items_center()
                                     .gap(px(4.0))
-                                    .text_size(px(11.0))
+                                    .text_size(t.font(11.0))
                                     .child(
                                         div()
                                             .text_color(t.success)
@@ -1134,8 +1132,8 @@ fn render_diff_surface(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .cursor_pointer()
                         .hover(|s| s.bg(t.hover_overlay()))
+                        .active(|s| s.bg(t.press_overlay()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.drawer_state.diff_expanded.remove(&tid_refresh);
                             this.drawer_state
@@ -1168,7 +1166,7 @@ fn render_diff_surface(
                         .py(px(40.0))
                         .flex()
                         .justify_center()
-                        .text_size(px(12.5))
+                        .text_size(t.font(12.5))
                         .text_color(t.text_muted)
                         .child("讀取變更檔案中…")
                         .into_any_element()
@@ -1177,7 +1175,7 @@ fn render_diff_surface(
                         .py(px(40.0))
                         .flex()
                         .justify_center()
-                        .text_size(px(12.5))
+                        .text_size(t.font(12.5))
                         .text_color(t.text_muted)
                         .child("目前沒有 Git 變更")
                         .into_any_element()
@@ -1222,9 +1220,9 @@ fn render_diff_surface(
                                         .items_center()
                                         .justify_between()
                                         .gap(px(8.0))
-                                        .text_size(px(12.5))
-                                        .cursor_pointer()
+                                        .text_size(t.font(12.5))
                                         .hover(|s| s.bg(t.hover_overlay()))
+                                        .active(|s| s.bg(t.press_overlay()))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.toggle_diff_file(
                                                 tid_click.clone(),
@@ -1261,7 +1259,7 @@ fn render_diff_surface(
                                                 .flex()
                                                 .items_center()
                                                 .gap(px(6.0))
-                                                .text_size(px(11.5))
+                                                .text_size(t.font(11.5))
                                                 .child(
                                                     div()
                                                         .text_color(t.success)
@@ -1287,7 +1285,7 @@ fn render_diff_surface(
                                         .mb(px(8.0))
                                         .mt(px(4.0))
                                         .py(px(6.0))
-                                        .rounded(px(t.radius(16.0)))
+                                        .rounded(px(t.radius(18.0)))
                                         .bg(t.code_background)
                                         .overflow_x_scroll()
                                         .font(font_mono())
@@ -1386,13 +1384,13 @@ fn render_tasks_surface(
                 .py(px(28.0))
                 .flex()
                 .justify_center()
-                .text_size(px(13.0))
+                .text_size(t.font(13.0))
                 .text_color(t.text_muted)
                 .child("此對話沒有背景作業")
                 .into_any_element()
         } else {
             div()
-                .rounded(px(t.radius(22.0)))
+                .rounded(px(t.radius(24.0)))
                 .overflow_hidden()
                 .flex()
                 .flex_col()
@@ -1429,10 +1427,10 @@ fn render_tasks_surface(
 
                     div()
                         .bg(t.muted)
-                        .rounded(px(6.0))
+                        .rounded(px(8.0))
                         .px(px(14.0))
                         .py(px(12.0))
-                        .text_size(px(13.0))
+                        .text_size(t.font(13.0))
                         .flex()
                         .flex_col()
                         .child(
@@ -1441,7 +1439,6 @@ fn render_tasks_surface(
                                 .flex()
                                 .items_center()
                                 .gap(px(8.0))
-                                .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if !this.drawer_state.expanded_tasks.remove(&toggle_id) {
                                         this.drawer_state
@@ -1458,7 +1455,7 @@ fn render_tasks_surface(
                                         .rounded(px(999.0))
                                         .bg(bg)
                                         .text_color(fg)
-                                        .text_size(px(11.5))
+                                        .text_size(t.font(11.5))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .flex()
                                         .items_center()
@@ -1481,7 +1478,7 @@ fn render_tasks_surface(
                             let task_out = div()
                                 .mt(px(8.0))
                                 .p(px(12.0))
-                                .rounded(px(t.radius(16.0)))
+                                .rounded(px(t.radius(18.0)))
                                 .bg(t.code_background)
                                 .font(font_mono())
                                 .text_size(px(11.5))
@@ -1634,7 +1631,7 @@ fn render_subagents_list(
                         .py(px(28.0))
                         .flex()
                         .justify_center()
-                        .text_size(px(13.0))
+                        .text_size(t.font(13.0))
                         .text_color(t.text_muted)
                         .child("尚無子代理")
                         .into_any_element()
@@ -1668,12 +1665,12 @@ fn render_subagents_list(
                                 .min_h(px(54.0))
                                 .px(px(10.0))
                                 .py(px(8.0))
-                                .rounded(px(t.radius(16.0)))
+                                .rounded(px(t.radius(18.0)))
                                 .flex()
                                 .items_center()
                                 .gap(px(12.0))
-                                .cursor_pointer()
                                 .hover(|s| s.bg(t.hover_overlay()))
+                                .active(|s| s.bg(t.press_overlay()))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.open_subagent_tab(cid.clone(), cx);
                                 }))
@@ -1712,14 +1709,14 @@ fn render_subagents_list(
                                         .child(
                                             div()
                                                 .font_weight(FontWeight::MEDIUM)
-                                                .text_size(px(13.5))
+                                                .text_size(t.font(13.5))
                                                 .text_color(t.text)
                                                 .truncate()
                                                 .child(SharedString::from(child.title)),
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(12.0))
+                                                .text_size(t.font(12.0))
                                                 .text_color(t.text_muted)
                                                 .truncate()
                                                 .child(SharedString::from(format!(
@@ -1736,7 +1733,7 @@ fn render_subagents_list(
                                         .items_end()
                                         .justify_center()
                                         .gap(px(2.0))
-                                        .text_size(px(11.5))
+                                        .text_size(t.font(11.5))
                                         .text_color(t.text_muted)
                                         .child(div().min_h(px(15.0)).child(SharedString::from(
                                             if child.status == ThreadStatus::Running {
@@ -1761,7 +1758,7 @@ fn render_subagents_list(
                 .border_color(t.border)
                 .px(px(12.0))
                 .py(px(7.0))
-                .text_size(px(12.0))
+                .text_size(t.font(12.0))
                 .text_color(t.text_muted)
                 .child(SharedString::from(footer_parts.join(" · "))),
         )
@@ -1794,10 +1791,10 @@ fn render_subagent_live_view(
                 .flex()
                 .items_center()
                 .gap(px(10.0))
-                .text_size(px(12.0))
+                .text_size(t.font(12.0))
                 .child(icon_button(
                     "live-back-subagents",
-                    "arrow-left",
+                    "chevron-left",
                     "返回子代理清單",
                     26.0,
                     false,
@@ -1814,9 +1811,8 @@ fn render_subagent_live_view(
                         .min_w_0()
                         .truncate()
                         .font_weight(FontWeight::MEDIUM)
-                        .text_size(px(13.0))
+                        .text_size(t.font(13.0))
                         .text_color(t.text)
-                        .cursor_pointer()
                         .tip(format!("複製對話 ID · {}", child.id), t)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(cid_copy.clone()));

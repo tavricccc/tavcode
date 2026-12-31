@@ -5,11 +5,14 @@ pub mod drawer;
 mod attachments;
 mod bounce;
 mod bundle_page;
+pub mod controls;
+pub mod swipe;
 mod forms;
 mod offline;
 mod projects;
 mod welcome;
 mod remote;
+mod resume;
 mod ui_updates;
 pub mod header;
 pub mod loader_shapes;
@@ -44,9 +47,9 @@ use crate::ui_state::{DraftAttachments, UiState, load_ui_state, save_ui_state};
 use crate::voice::{VoiceState, encode_base64};
 use crate::ws::{WsCommand, WsConnectionState, WsEvent, spawn_daemon_socket};
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, FontWeight, KeyBinding,
+    App, Context, Entity, FocusHandle, Focusable, KeyBinding,
     MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollHandle, SharedString,
-    UniformListScrollHandle, Window, actions, div, point, prelude::*, px, rgba,
+    UniformListScrollHandle, Window, actions, div, point, prelude::*, px,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -279,6 +282,11 @@ pub enum UiSignal {
         is_folder: bool,
         body: QuickLookBody,
     },
+    /// The conversations asked for by pulling the list have arrived, or could not be read.
+    ThreadsRefreshed(Result<(), String>),
+    ResumeAnswered { thread_id: String, action: resume::ResumeAction, result: Result<Box<Thread>, String> },
+    /// An answer to a permission or a secret did not arrive.
+    AnswerFailed(String, String),
     ThreadCreated(Box<Thread>),
     ThreadUpdated(Box<Thread>),
     ThreadDeleted(String),
@@ -452,6 +460,7 @@ pub struct TavcodeApp {
     attach_menu: Option<String>,
     /// The conversation list while its scroll grip is held.
     list_grip: Option<sidebar::ListGrip>,
+    row_swipe: swipe::SwipeState,
     pub model_picker_rail: Option<String>,
     pub favorite_models: HashSet<String>,
     /// Unsent text from the last run, until its input box is opened again.
@@ -464,7 +473,6 @@ pub struct TavcodeApp {
     pub project_menu_open: bool,
     pub device_menu_open: bool,
     pub row_menu: Option<(Point<Pixels>, String)>,
-    pub confirm_delete: Option<(String, String)>,
     pub find: Option<FindState>,
     pub quick_look: Option<QuickLookState>,
     pub next_quick_look_req_id: u64,
@@ -514,6 +522,9 @@ pub struct TavcodeApp {
     pub send_mode: String,
     pub send_mode_by_key: HashMap<String, String>,
     sending: HashSet<String>,
+    resume: resume::ResumeState,
+    /// Requests for a permission or a secret that were answered and wait to be confirmed.
+    answering: HashSet<String>,
     pub next_attachment_id: u64,
     pub pending_attachments_by_key: HashMap<String, Vec<(u64, AttachmentInput)>>,
     pub autocomplete_scroll: ScrollHandle,
@@ -910,6 +921,7 @@ impl TavcodeApp {
             model_picker_target: None,
             attach_menu: None,
             list_grip: None,
+            row_swipe: Default::default(),
             model_picker_rail: None,
             favorite_models: ui_state.favorite_models.into_iter().collect(),
             unopened_drafts: ui_state.drafts,
@@ -920,7 +932,6 @@ impl TavcodeApp {
             project_menu_open: false,
             device_menu_open: false,
             row_menu: None,
-            confirm_delete: None,
             find: None,
             quick_look: None,
             next_quick_look_req_id: 1,
@@ -968,6 +979,8 @@ impl TavcodeApp {
             send_mode: "steer".to_string(),
             send_mode_by_key: HashMap::new(),
             sending: HashSet::new(),
+            resume: Default::default(),
+            answering: HashSet::new(),
             next_attachment_id,
             pending_attachments_by_key: HashMap::new(),
             autocomplete_scroll: ScrollHandle::new(),
@@ -1990,6 +2003,17 @@ impl TavcodeApp {
                     self.select_thread(id, cx);
                 }
             }
+            UiSignal::ThreadsRefreshed(result) => {
+                self.phone.refreshing = false;
+                if let Err(error) = result {
+                    self.toast(format!("更新對話失敗：{error}"), true);
+                }
+            }
+            UiSignal::ResumeAnswered { thread_id, action, result } => self.resume_answered(thread_id, action, result),
+            UiSignal::AnswerFailed(request_id, error) => {
+                self.answering.remove(&request_id);
+                self.toast(format!("回覆沒有送達：{error}"), true);
+            }
             UiSignal::ThreadUpdated(t) => {
                 self.upsert_thread(*t);
             }
@@ -2632,6 +2656,20 @@ impl TavcodeApp {
         });
     }
 
+    pub fn ask_to_delete_thread(&mut self, thread_id: &str) {
+        let Some(thread) = self.threads.iter().find(|t| t.id == thread_id) else { return };
+        let mut title: String = crate::format::single_line_title(&thread.title).chars().take(41).collect();
+        if title.chars().count() > 40 {
+            title.pop();
+            title.push('…');
+        }
+        self.modal_state.confirm = Some(modals::settings::PendingConfirm {
+            message: format!("刪除「{title}」？之後無法復原"),
+            confirm_label: "刪除".to_string(),
+            action: modals::settings::ConfirmActionKind::DeleteThread { id: thread_id.to_string() },
+        });
+    }
+
     pub fn delete_thread_now(&mut self, thread_id: String) {
         let Some(thread) = self.threads.iter().find(|t| t.id == thread_id).cloned() else {
             return;
@@ -2889,79 +2927,39 @@ impl TavcodeApp {
         cx.notify();
     }
 
-    pub fn trigger_auto_resume_now(&self, thread_id: &str) {
-        let Some(thread) = self.threads.iter().find(|t| t.id == thread_id).cloned() else {
-            return;
-        };
-        let api = self.api.clone();
-        let tx = self.ui_tx.clone();
-        let base = match self.base_url_for_env(&thread.environment_id) {
-            Ok(b) => b,
-            Err(err) => {
-                let _ = tx.send(UiSignal::Toast { text: err, is_error: true });
-                return;
-            }
-        };
-        self.rt.spawn(async move {
-            match api.trigger_auto_resume_now(&thread.id, base.as_deref()).await {
-                Ok(updated) => {
-                    let _ = tx.send(UiSignal::ThreadUpdated(Box::new(updated)));
-                    let _ = tx.send(UiSignal::Toast {
-                        text: "已立即送出自動續跑佇列".to_string(),
-                        is_error: false,
-                    });
-                }
-                Err(e) => {
-                    let _ = tx.send(UiSignal::Toast {
-                        text: format!("立即送出失敗：{e}"),
-                        is_error: true,
-                    });
-                }
-            }
-        });
+    /// The API and address of the device a conversation runs on.
+    fn device_of(&self, thread_id: &str) -> Result<(ApiClient, Option<String>), String> {
+        let thread = self.threads.iter().find(|t| t.id == thread_id).ok_or("找不到這個對話")?;
+        Ok((self.api.clone(), self.base_url_for_env(&thread.environment_id)?))
     }
 
-    pub fn trigger_auto_resume_now_active(&self) {
-        if let Some(id) = self.active_thread_id.as_deref() {
-            self.trigger_auto_resume_now(id);
+    pub(crate) fn answer_approval(&mut self, thread_id: &str, decision: ApprovalDecisionInput) {
+        let (request, id, tx) = (decision.request_id.clone(), thread_id.to_owned(), self.ui_tx.clone());
+        match self.device_of(thread_id) {
+            Err(error) => self.toast(error, true),
+            Ok(_) if !self.answering.insert(request.clone()) => {}
+            Ok((api, base)) => {
+                self.rt.spawn(async move {
+                    if let Err(error) = api.approve(&id, &decision, base.as_deref()).await {
+                        let _ = tx.send(UiSignal::AnswerFailed(request, error.to_string()));
+                    }
+                });
+            }
         }
     }
 
-    pub fn cancel_auto_resume(&self, thread_id: &str) {
-        let Some(thread) = self.threads.iter().find(|t| t.id == thread_id).cloned() else {
-            return;
-        };
-        let api = self.api.clone();
-        let tx = self.ui_tx.clone();
-        let base = match self.base_url_for_env(&thread.environment_id) {
-            Ok(b) => b,
-            Err(err) => {
-                let _ = tx.send(UiSignal::Toast { text: err, is_error: true });
-                return;
+    pub(crate) fn answer_secret(&mut self, thread_id: &str, answer: SecretSubmissionInput) {
+        let (request, id, tx) = (answer.request_id.clone(), thread_id.to_owned(), self.ui_tx.clone());
+        match self.device_of(thread_id) {
+            Err(error) => self.toast(error, true),
+            Ok(_) if !self.answering.insert(request.clone()) => {}
+            Ok((api, base)) => {
+                self.rt.spawn(async move {
+                    if let Err(error) = api.submit_secret(&id, &answer, base.as_deref()).await {
+                        let _ = tx.send(UiSignal::AnswerFailed(request, error.to_string()));
+                    }
+                });
             }
-        };
-        self.rt.spawn(async move {
-            match api.cancel_auto_resume(&thread.id, base.as_deref()).await {
-                Ok(updated) => {
-                    let _ = tx.send(UiSignal::ThreadUpdated(Box::new(updated)));
-                    let _ = tx.send(UiSignal::Toast {
-                        text: "已取消自動續跑排程".to_string(),
-                        is_error: false,
-                    });
-                }
-                Err(e) => {
-                    let _ = tx.send(UiSignal::Toast {
-                        text: format!("取消排程失敗：{e}"),
-                        is_error: true,
-                    });
-                }
-            }
-        });
-    }
-
-    pub fn cancel_auto_resume_active(&self) {
-        if let Some(id) = self.active_thread_id.as_deref() {
-            self.cancel_auto_resume(id);
         }
     }
 
@@ -2983,51 +2981,6 @@ impl TavcodeApp {
             };
             let _ = tx.send(signal);
         });
-    }
-
-    pub fn remove_auto_resume_item(&self, thread_id: &str, item_id: String, edit: bool) {
-        let Some(thread) = self.threads.iter().find(|t| t.id == thread_id).cloned() else {
-            return;
-        };
-        let draft = thread.auto_resume.as_ref()
-            .and_then(|schedule| schedule.items.iter().find(|item| item.id == item_id))
-            .filter(|_| edit)
-            .map(|item| WithdrawnMessage { content: item.content.clone(), attachments: item.attachments.clone() });
-        if edit && draft.is_none() { return; }
-        let api = self.api.clone();
-        let tx = self.ui_tx.clone();
-        let base = match self.base_url_for_env(&thread.environment_id) {
-            Ok(b) => b,
-            Err(err) => {
-                let _ = tx.send(UiSignal::Toast { text: err, is_error: true });
-                return;
-            }
-        };
-        self.rt.spawn(async move {
-            match api
-                .remove_auto_resume_item(&thread.id, &item_id, base.as_deref())
-                .await
-            {
-                Ok(updated) => {
-                    if let Some(draft) = draft {
-                        let _ = tx.send(UiSignal::RestoreDraft(thread.id.clone(), draft));
-                    }
-                    let _ = tx.send(UiSignal::ThreadUpdated(Box::new(updated)));
-                }
-                Err(e) => {
-                    let _ = tx.send(UiSignal::Toast {
-                        text: format!("移除排程項目失敗：{e}"),
-                        is_error: true,
-                    });
-                }
-            }
-        });
-    }
-
-    pub fn remove_auto_resume_item_active(&self, item_id: String) {
-        if let Some(id) = self.active_thread_id.as_deref() {
-            self.remove_auto_resume_item(id, item_id, false);
-        }
     }
 
     pub fn update_thread_model(
@@ -3275,10 +3228,6 @@ impl TavcodeApp {
                                 sent_attachment_ids,
                             });
                             let _ = ui_tx.send(UiSignal::ThreadUpdated(Box::new(updated)));
-                            let _ = ui_tx.send(UiSignal::Toast {
-                                text: "已排定於額度重置後送出".to_string(),
-                                is_error: false,
-                            });
                         }
                         Err(e) => {
                             let _ = ui_tx.send(UiSignal::SendFailed(
@@ -3384,7 +3333,7 @@ impl TavcodeApp {
                 self.rt.spawn(async move {
                     match api.create_thread(&input, base.as_deref()).await {
                         Ok(thread) => {
-                            let final_thread = match api
+                            let queued = api
                                 .queue_auto_resume(
                                     &thread.id,
                                     &content,
@@ -3393,21 +3342,22 @@ impl TavcodeApp {
                                     Some(&resume_at),
                                     base.as_deref(),
                                 )
-                                .await
-                            {
-                                Ok(t) => t,
-                                Err(_) => thread,
-                            };
-                            let _ = ui_tx.send(UiSignal::MessageSent {
-                                target_key,
-                                sent_text,
-                                sent_attachment_ids,
-                            });
-                            let _ = ui_tx.send(UiSignal::ThreadCreated(Box::new(final_thread)));
-                            let _ = ui_tx.send(UiSignal::Toast {
-                                text: "已排定於額度重置後送出".to_string(),
-                                is_error: false,
-                            });
+                                .await;
+                            match queued {
+                                Ok(thread) => {
+                                    let _ = ui_tx.send(UiSignal::MessageSent {
+                                        target_key,
+                                        sent_text,
+                                        sent_attachment_ids,
+                                    });
+                                    let _ = ui_tx.send(UiSignal::ThreadCreated(Box::new(thread)));
+                                }
+                                Err(e) => {
+                                    // The words stay in the reply box, so an empty conversation has no use.
+                                    let _ = api.delete_thread(&thread.id, base.as_deref()).await;
+                                    let _ = ui_tx.send(UiSignal::SendFailed(target_key, format!("排定送出失敗：{e}")));
+                                }
+                            }
                         }
                         Err(e) => {
                             let _ = ui_tx.send(UiSignal::SendFailed(
@@ -4751,8 +4701,6 @@ impl TavcodeApp {
         } else if self.drawer_state.ql_lightbox_open {
             self.drawer_state.ql_lightbox_open = false;
             self.ql_reset_zoom();
-        } else if self.confirm_delete.is_some() {
-            self.confirm_delete = None;
         } else if self.row_menu.is_some() {
             self.row_menu = None;
         } else if self.drawer_state.ql_find_open {
@@ -4974,9 +4922,8 @@ impl TavcodeApp {
             .items_center()
             .justify_center()
             .gap(px(6.0))
-            .text_size(px(13.0))
+            .text_size(t.font(13.0))
             .text_color(t.text)
-            .cursor_pointer()
             .hover(|s| s.bg(t.muted))
             // On press: the press also hides the menu, so a click would never finish.
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
@@ -5058,7 +5005,6 @@ impl TavcodeApp {
     fn covers_page(&self) -> bool {
         self.modal_state.confirm.is_some()
             || self.drawer_state.ql_lightbox_open
-            || self.confirm_delete.is_some()
             || self.row_menu.is_some()
             || self.model_picker_open
             || self.model_picker_target.is_some()
@@ -5161,7 +5107,6 @@ impl Render for TavcodeApp {
         let left_offset = (left - 1.0) * self.sidebar_width_in(window);
         let right_offset = (right - 1.0) * self.drawer_width_in(window);
         let row_menu = sidebar::render_row_menu(self, window, cx);
-        let confirm_delete = self.confirm_delete.clone();
         let selection_menu = self.render_selection_menu(window, cx);
         let selection_handles = touch_selection::render_handles(self, cx);
 
@@ -5177,7 +5122,7 @@ impl Render for TavcodeApp {
             .bg(if spec.overlay { t.canvas } else { t.sidebar })
             .text_color(t.text)
             .font(font_sans())
-            .text_size(px(14.0))
+            .text_size(t.font(14.0))
             // GPUI would use 1.62, which made everything taller than in the web version.
             .line_height(gpui::relative(1.5))
             .track_focus(&self.focus_handle(cx))
@@ -5406,7 +5351,7 @@ impl Render for TavcodeApp {
             })
             // Closing the app asks here too, with or without an open dialog.
             .when_some(self.modal_state.confirm.clone(), |el, confirm| {
-                el.child(modals::settings::render_confirm_overlay(&confirm, &t, cx))
+                el.child(modals::settings::render_confirm_overlay(self, &confirm, &t, cx))
             })
             // 5. Full-Window Quick Look Image Lightbox Overlay (zoom, drag-pan, gallery nav)
             .when(self.drawer_state.ql_lightbox_open && self.quick_look.is_some(), |el| {
@@ -5414,102 +5359,7 @@ impl Render for TavcodeApp {
             })
             // 6. Sidebar Right-Click Menu
             .when_some(row_menu, |el, menu| el.child(menu))
-            // 7. Delete Confirmation Dialog
-            .when_some(confirm_delete, |el, (del_id, del_title)| {
-                el.child(
-                    div()
-                        .id("confirm-delete-backdrop")
-                        .occlude()
-                        .absolute()
-                        .inset_0()
-                        .bg(if self.dark_mode { rgba(0x00000090) } else { rgba(0x00000055) })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-                        .on_scroll(|_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.confirm_delete = None;
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .id("confirm-delete-card")
-                                .occlude()
-                                .w(px(380.0))
-                                .p(px(20.0))
-                                .rounded(px(t.radius(24.0)))
-                                .bg(t.surface_overlay)
-                                .border_1()
-                                .border_color(t.border)
-                                .flex()
-                                .flex_col()
-                                .gap(px(12.0))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(|_, _, cx| cx.stop_propagation())
-                                .child(
-                                    div()
-                                        .text_size(px(16.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(t.text)
-                                        .child("刪除對話？"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(13.5))
-                                        .text_color(t.text_muted)
-                                        .child(SharedString::from(format!("確定要永久刪除「{del_title}」？此操作無法復原。"))),
-                                )
-                                .child(
-                                    div()
-                                        .pt(px(4.0))
-                                        .flex()
-                                        .justify_end()
-                                        .gap(px(8.0))
-                                        .child(
-                                            div()
-                                                .id("confirm-delete-cancel")
-                                                .h(px(34.0))
-                                                .px(px(14.0))
-                                                .rounded_full()
-                                                .flex()
-                                                .items_center()
-                                                .cursor_pointer()
-                                                .text_color(t.text)
-                                                .hover(|s| s.bg(t.hover_overlay()))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.confirm_delete = None;
-                                                    cx.notify();
-                                                }))
-                                                .child("取消"),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("confirm-delete-ok")
-                                                .h(px(34.0))
-                                                .px(px(16.0))
-                                                .rounded_full()
-                                                .bg(t.error)
-                                                .text_color(gpui::rgb(0xFFFFFF))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .flex()
-                                                .items_center()
-                                                .cursor_pointer()
-                                                .hover(|s| s.opacity(0.9))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.confirm_delete = None;
-                                                    this.delete_thread_now(del_id.clone());
-                                                    cx.notify();
-                                                }))
-                                                .child("刪除"),
-                                        ),
-                                ),
-                        ),
-                )
-            })
-            // 8. Toast Notifications
+            // 7. Toast Notifications
             .when(!self.toasts.is_empty(), |el| {
                 // Below the bar on a phone, where the composer and the dock have the other end.
                 let place = if self.phone.active() {
@@ -5541,7 +5391,7 @@ impl Render for TavcodeApp {
                         })),
                 ).with_priority(TOAST_PRIORITY))
             })
-            // 9. Window buttons overlaid in top-right 40px titlebar
+            // 8. Window buttons overlaid in top-right 40px titlebar
             .when(supports(Feature::WindowControls), |el| {
                 el.child(parts::caption_buttons(window, self.dark_mode))
             })

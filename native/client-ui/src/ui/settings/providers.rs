@@ -398,13 +398,13 @@ pub fn render_providers_section(
             };
             el.child(
                 div()
-                    .rounded(px(t.radius(22.0)))
+                    .rounded(px(t.radius(24.0)))
                     .bg(t.muted)
                     .py(px(28.0))
                     .px(px(16.0))
                     .flex()
                     .justify_center()
-                    .text_size(px(13.0))
+                    .text_size(t.font(13.0))
                     .text_color(t.text_muted)
                     .child(SharedString::from(msg)),
             )
@@ -507,7 +507,7 @@ fn render_providers_list(
                             .px(px(16.0))
                             .flex()
                             .justify_center()
-                            .text_size(px(13.0))
+                            .text_size(t.font(13.0))
                             .text_color(t.text_muted)
                             .child("尚未新增供應商"),
                     )
@@ -550,8 +550,8 @@ fn render_providers_list(
                         .flex()
                         .items_center()
                         .gap(px(14.0))
-                        .cursor_pointer()
                         .hover(|s| s.bg(t.hover_overlay()))
+                        .active(|s| s.bg(t.press_overlay()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             open_account_detail(this, Some(&inst_clone), &dev_id, cx);
                         }))
@@ -587,7 +587,7 @@ fn render_providers_list(
                                 .flex_col()
                                 .child(
                                     div()
-                                        .text_size(px(14.0))
+                                        .text_size(t.font(14.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(t.text)
                                         .truncate()
@@ -595,7 +595,7 @@ fn render_providers_list(
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(12.0))
+                                        .text_size(t.font(12.0))
                                         .text_color(t.text_muted)
                                         .truncate()
                                         .child(SharedString::from(sub)),
@@ -603,7 +603,7 @@ fn render_providers_list(
                         )
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(t.font(12.0))
                                 .text_color(if warn { warn_color } else { t.text_muted })
                                 .child(meta),
                         )
@@ -640,7 +640,7 @@ fn render_providers_list(
                             .px(px(16.0))
                             .flex()
                             .justify_center()
-                            .text_size(px(13.0))
+                            .text_size(t.font(13.0))
                             .text_color(t.text_muted)
                             .child("尚未取得執行環境資訊"),
                     )
@@ -687,8 +687,8 @@ fn render_providers_list(
                         .flex()
                         .items_center()
                         .gap(px(14.0))
-                        .cursor_pointer()
                         .hover(|s| s.bg(t.hover_overlay()))
+                        .active(|s| s.bg(t.press_overlay()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.selected_runtime_driver = drv;
                             this.runtime_custom_bin_input
@@ -706,14 +706,14 @@ fn render_providers_list(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_size(px(14.0))
+                                .text_size(t.font(14.0))
                                 .text_color(t.text)
                                 .truncate()
                                 .child(SharedString::from(rt.label.clone())),
                         )
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(t.font(12.0))
                                 .text_color(if warn { warn_color } else { t.text_muted })
                                 .child(SharedString::from(meta)),
                         )
@@ -815,14 +815,14 @@ fn render_tool_row(
                 .gap(px(2.0))
                 .child(
                     div()
-                        .text_size(px(14.0))
+                        .text_size(t.font(14.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(t.text)
                         .child(SharedString::from(tool.label.clone())),
                 )
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(t.font(12.0))
                         .text_color(if status == "error" {
                             t.error
                         } else {
@@ -1018,7 +1018,7 @@ fn render_account_detail(
         .flex()
         .flex_col()
         .gap(px(10.0))
-        .text_size(px(14.0))
+        .text_size(t.font(14.0))
         // Existing account status header + Login button
         .when_some(selected_inst, |el, inst| {
             let inst_id = inst.id.clone();
@@ -1064,7 +1064,7 @@ fn render_account_detail(
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
+                                            .text_size(t.font(12.0))
                                             .text_color(t.text_muted)
                                             .child(status_txt),
                                     ),
@@ -1072,7 +1072,7 @@ fn render_account_detail(
                             .when(!sub.is_empty(), |s| {
                                 s.child(
                                     div()
-                                        .text_size(px(12.0))
+                                        .text_size(t.font(12.0))
                                         .text_color(t.text_muted)
                                         .truncate()
                                         .child(SharedString::from(sub)),
@@ -1259,10 +1259,9 @@ fn render_account_detail(
                         .flex()
                         .items_center()
                         .gap(px(4.0))
-                        .text_size(px(12.0))
+                        .text_size(t.font(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(t.text_muted)
-                        .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.modal_state.provider_draft.show_advanced =
                                 !this.modal_state.provider_draft.show_advanced;
@@ -1345,7 +1344,7 @@ fn render_account_detail(
                                             .justify_between()
                                             .child(
                                                 div()
-                                                    .text_size(px(12.5))
+                                                    .text_size(t.font(12.5))
                                                     .text_color(t.text_muted)
                                                     .child("環境變數"),
                                             )
@@ -1509,19 +1508,19 @@ fn render_storage_locations_block(
         .gap(px(8.0))
         .child(
             div()
-                .text_size(px(14.0))
+                .text_size(t.font(14.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(t.text)
                 .child("儲存位置"),
         )
         .child(match locations {
             None if loading => div()
-                .text_size(px(12.0))
+                .text_size(t.font(12.0))
                 .text_color(t.text_muted)
                 .child("讀取儲存位置…")
                 .into_any_element(),
             None | Some([]) => div()
-                .text_size(px(12.0))
+                .text_size(t.font(12.0))
                 .text_color(t.text_muted)
                 .child("無法取得儲存位置")
                 .into_any_element(),
@@ -1541,7 +1540,7 @@ fn render_storage_locations_block(
 
                     div()
                         .p(px(10.0))
-                        .rounded(px(t.radius(14.0)))
+                        .rounded(px(t.radius(12.0)))
                         .bg(t.canvas)
                         .flex()
                         .flex_col()
@@ -1556,7 +1555,7 @@ fn render_storage_locations_block(
                                         s.when_some(kind_label, |k, lbl| {
                                             k.child(
                                                 div()
-                                                    .text_size(px(12.0))
+                                                    .text_size(t.font(12.0))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(t.text_muted)
                                                     .child(lbl),
@@ -1691,7 +1690,7 @@ fn render_runtime_detail(
         .flex()
         .flex_col()
         .gap(px(12.0))
-        .text_size(px(14.0))
+        .text_size(t.font(14.0))
         // Top header row
         .child(
             div()
@@ -1716,7 +1715,7 @@ fn render_runtime_detail(
                         )
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(t.font(12.0))
                                 .text_color(t.text_muted)
                                 .child(SharedString::from(sub)),
                         ),
@@ -1759,7 +1758,7 @@ fn render_runtime_detail(
             el.child(
                 div()
                     .p(px(12.0))
-                    .rounded(px(t.radius(14.0)))
+                    .rounded(px(t.radius(12.0)))
                     .bg(t.canvas)
                     .border_1()
                     .border_color(t.border)
@@ -1781,7 +1780,7 @@ fn render_runtime_detail(
                                     .gap(px(3.0))
                                     .child(
                                         div()
-                                            .text_size(px(13.5))
+                                            .text_size(t.font(13.5))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(if node_error.is_some() {
                                                 t.error
@@ -1803,7 +1802,7 @@ fn render_runtime_detail(
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
+                                            .text_size(t.font(12.0))
                                             .text_color(if node_error.is_some() {
                                                 t.error
                                             } else {
@@ -1874,7 +1873,7 @@ fn render_runtime_detail(
         .when_some(rt.error.clone().filter(|e| !e.is_empty()), |el, err| {
             el.child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(t.font(12.5))
                     .text_color(t.error)
                     .whitespace_normal()
                     .child(SharedString::from(err)),
@@ -1921,7 +1920,7 @@ fn provider_field_row(
         .gap(px(10.0))
         .child(
             div()
-                .text_size(px(14.0))
+                .text_size(t.font(14.0))
                 .text_color(t.text)
                 .child(label),
         )
@@ -1948,12 +1947,12 @@ fn provider_toggle_row(
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .child(div().text_size(px(14.0)).text_color(t.text).child(label))
+                .child(div().text_size(t.font(14.0)).text_color(t.text).child(label))
                 .when_some(description, |el, d| {
                     el.child(
                         div()
                             .mt(px(3.0))
-                            .text_size(px(12.0))
+                            .text_size(t.font(12.0))
                             .text_color(t.text_muted)
                             .child(d),
                     )

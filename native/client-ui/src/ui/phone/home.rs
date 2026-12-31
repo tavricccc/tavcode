@@ -5,13 +5,36 @@ use crate::theme::ThemeTokens;
 use crate::ui::modals;
 use crate::ui::modals::settings::{SelectLook, SelectOption, render_select};
 use crate::ui::parts::{alpha, fade_in, icon, icon_button, tap_while_gliding};
+use crate::ui::slide::curve;
 use crate::ui::{TavcodeApp, sidebar};
-use gpui::{AnyElement, Context, Focusable, FontWeight, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Focusable, FontWeight, ScrollHandle, Window, div, prelude::*, px};
 use std::time::Instant;
 use tavcode_ui_bundle::SidebarItem;
 
 impl TavcodeApp {
+    /// The scrolled area of a tab.
+    fn tab_scroll(&self, tab: PhoneTab) -> ScrollHandle {
+        match tab {
+            PhoneTab::Threads => self.sidebar_scroll.0.borrow().base_handle.clone(),
+            PhoneTab::Usage => self.phone.usage_scroll.clone(),
+            PhoneTab::Settings => self.phone.settings_scroll.clone(),
+        }
+    }
+
+    /// A tap on the tab in front takes its page back to the top.
+    fn glide_to_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((from, start)) = self.phone.to_top else { return };
+        let time = if cx.reduce_motion() { 1.0 } else { start.elapsed().as_secs_f32() / 0.36 };
+        self.tab_scroll(self.phone.tab).set_offset(gpui::point(px(0.0), px(from * (1.0 - curve(time)))));
+        if time < 1.0 {
+            window.request_animation_frame();
+        } else {
+            self.phone.to_top = None;
+        }
+    }
+
     pub(super) fn render_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.glide_to_top(window, cx);
         let page = match self.phone.tab {
             PhoneTab::Threads => self.render_threads_page(window, cx),
             PhoneTab::Usage => self.render_usage_page(None, window, cx),
@@ -106,7 +129,6 @@ impl TavcodeApp {
                 .flex()
                 .items_center()
                 .text_size(px(style.chip_font_size))
-                .cursor_pointer()
                 .map(|s| if on { s.bg(t.accent_surface).text_color(t.accent_surface_foreground) } else { s.bg(t.muted).text_color(t.text) })
                 .active(|s| s.opacity(0.72))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -172,7 +194,6 @@ impl TavcodeApp {
                 .gap(px(12.0))
                 .bg(t.muted)
                 .text_size(px(style.list_font_size))
-                .cursor_pointer()
                 .active(|s| s.bg(crate::ui::parts::mix(t.text, t.muted, 0.08)))
                 .on_click(cx.listener(move |this, _, _, cx| modals::go(this, &target, cx)))
                 .child(gpui::svg().path(crate::icons::svg_path(&page.icon)).size(px(18.0)).text_color(t.text_muted))
@@ -200,11 +221,11 @@ impl TavcodeApp {
                         .flex_none()
                         .mb(px(style.list_group_gap))
                         .when(!name.is_empty(), |el| {
-                            el.child(div().ml(px(14.0)).mb(px(8.0)).text_size(px(12.0)).font_weight(FontWeight::MEDIUM).text_color(t.text_muted).child(name))
+                            el.child(div().ml(px(14.0)).mb(px(8.0)).text_size(t.font(12.0)).font_weight(FontWeight::MEDIUM).text_color(t.text_muted).child(name))
                         })
                         .child(div().flex().flex_col().gap(px(1.0)).children(rows))
                 },
-            ))))
+            ))).track(&self.phone.settings_scroll))
             .into_any_element()
     }
 
@@ -227,7 +248,6 @@ impl TavcodeApp {
                             .size(px(style.dock_height))
                             .flex_none()
                             .justify_center()
-                            .cursor_pointer()
                             .active(|s| s.opacity(0.8))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 window.blur(cx);
@@ -279,9 +299,16 @@ impl TavcodeApp {
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .cursor_pointer()
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             window.blur(cx);
+                                            if this.phone.tab == tab {
+                                                let from = f32::from(this.tab_scroll(tab).offset().y);
+                                                this.phone.to_top = (from < 0.0).then(|| (from, Instant::now()));
+                                                cx.notify();
+                                                return;
+                                            }
+                                            this.phone.to_top = None;
+                                            this.row_swipe.close();
                                             this.phone.tab = tab;
                                             if tab == PhoneTab::Usage {
                                                 this.refresh_old_usage();

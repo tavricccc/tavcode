@@ -1,6 +1,6 @@
 //! Formatting helpers for timestamps, quota countdowns, and compact counts.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Local, Utc};
 
 pub fn single_line_title(title: &str) -> String {
     title.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -37,6 +37,35 @@ pub fn format_short_countdown(iso: &str, queued: bool) -> String {
         1.. => format!("{h}h {m}m"),
         _ => format!("{m}m"),
     }
+}
+
+/// When a quota resets, with the day unless it is today, such as `明天 上午09:05`.
+pub fn format_reset_time(iso: &str, now: DateTime<Utc>) -> String {
+    let Ok(at) = DateTime::parse_from_rfc3339(iso) else { return String::new() };
+    let day = at.with_timezone(&Local).date_naive();
+    let clock = crate::timeline::format_clock_time(iso);
+    match (day - now.with_timezone(&Local).date_naive()).num_days() {
+        0 => clock,
+        1 => format!("明天 {clock}"),
+        _ => format!("{}月{}日 {clock}", day.month(), day.day()),
+    }
+}
+
+/// How long until then, in words. `None` once it has come.
+pub fn format_wait(iso: &str, now: DateTime<Utc>) -> Option<String> {
+    let at = DateTime::parse_from_rfc3339(iso).ok()?;
+    let seconds = at.with_timezone(&Utc).signed_duration_since(now).num_seconds();
+    if seconds <= 0 {
+        return None;
+    }
+    let minutes = (seconds + 59) / 60;
+    Some(match (minutes / 1440, minutes / 60 % 24, minutes % 60) {
+        (0, 0, m) => format!("{m} 分鐘"),
+        (0, h, 0) => format!("{h} 小時"),
+        (0, h, m) => format!("{h} 小時 {m} 分"),
+        (d, 0, _) => format!("{d} 天"),
+        (d, h, _) => format!("{d} 天 {h} 小時"),
+    })
 }
 
 /// Time a subagent took.
@@ -145,6 +174,15 @@ pub fn format_compact_count(n: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waiting_time_is_rounded_up_and_ends() {
+        let now = "2026-12-31T00:00:00Z".parse().unwrap();
+        assert_eq!(format_wait("2026-12-31T00:00:10Z", now).as_deref(), Some("1 分鐘"));
+        assert_eq!(format_wait("2026-12-31T02:05:00Z", now).as_deref(), Some("2 小時 5 分"));
+        assert_eq!(format_wait("2027-01-02T03:00:00Z", now).as_deref(), Some("2 天 3 小時"));
+        assert_eq!(format_wait("2026-12-31T00:00:00Z", now), None);
+    }
 
     #[test]
     fn matches_the_web_labels() {

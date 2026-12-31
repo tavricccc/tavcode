@@ -65,7 +65,7 @@ fn usage_devices(app: &TavcodeApp) -> Vec<(String, String)> {
     devices
 }
 
-fn refreshing(app: &TavcodeApp) -> bool {
+pub fn refreshing(app: &TavcodeApp) -> bool {
     if app.usage_tokens_open { app.modal_state.tokens_refreshing } else { app.modal_state.usage_refreshing }
 }
 
@@ -89,14 +89,25 @@ pub fn render_usage_tabs(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<Tav
     .into_any_element()
 }
 
+/// Reads what the usage page shows again.
+pub fn refresh(app: &mut TavcodeApp) {
+    if app.usage_tokens_open {
+        app.refresh_token_usage();
+    } else {
+        refresh_quotas(app);
+    }
+}
+
+pub fn refresh_quotas(app: &mut TavcodeApp) {
+    if !app.modal_state.usage_refreshing {
+        app.modal_state.usage_refreshing = true;
+        app.refresh_usage_now();
+    }
+}
+
 pub fn render_usage_refresh(app: &TavcodeApp, size: f32, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> impl IntoElement + use<> {
     icon_button("usage-refresh-btn", "rotate-cw", "重新整理", size, false, t, cx.listener(|this, _, _, cx| {
-        if this.usage_tokens_open {
-            this.refresh_token_usage();
-        } else if !this.modal_state.usage_refreshing {
-            this.modal_state.usage_refreshing = true;
-            this.refresh_usage_now();
-        }
+        refresh(this);
         cx.notify();
     }))
     .when(refreshing(app), |s| s.opacity(0.55))
@@ -153,7 +164,7 @@ pub fn render_usage_body(app: &TavcodeApp, width: f32, t: &ThemeTokens, cx: &mut
             .flex_col()
             .items_center()
             .gap(px(12.0))
-            .text_size(px(13.0))
+            .text_size(t.font(13.0))
             .text_color(t.text_muted)
             .child(if refreshing(app) {
                 "讀取用量中…"
@@ -222,7 +233,7 @@ pub fn render_usage_dialog(
                 .flex()
                 .items_center()
                 .gap(px(10.0))
-                .text_size(px(14.0))
+                .text_size(t.font(14.0))
                 .font_weight(FontWeight::MEDIUM)
                 .child(render_usage_tabs(app, t, cx))
                 .children(render_usage_filters(app, SelectLook::Plain, t, cx))
@@ -265,7 +276,7 @@ fn render_usage_group(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .text_size(px(15.0))
+                .text_size(t.font(15.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(
                     driver_mark(driver, 16.0, &t),
@@ -296,7 +307,7 @@ fn render_usage_group(
                                 .flex_col()
                                 .child(
                                     div()
-                                        .text_size(px(14.0))
+                                        .text_size(t.font(14.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(t.text)
                                         .child(SharedString::from(label)),
@@ -304,7 +315,7 @@ fn render_usage_group(
                                 .when(show_env_name, |s| {
                                     s.child(
                                         div()
-                                            .text_size(px(12.0))
+                                            .text_size(t.font(12.0))
                                             .font_weight(FontWeight::NORMAL)
                                             .text_color(t.text_muted)
                                             .child(SharedString::from(acct.environment_name.clone())),
@@ -324,7 +335,7 @@ fn render_usage_group(
                                 .into_any_element()
                         } else {
                             div()
-                                .text_size(px(12.0))
+                                .text_size(t.font(12.0))
                                 .text_color(t.text_muted)
                                 .child(unavailable_text(acct.reason.as_deref()))
                                 .into_any_element()
@@ -385,7 +396,7 @@ fn render_quota(w: &UsageWindow, now: DateTime<Utc>, t: &ThemeTokens) -> impl In
         .min_w(px(180.0))
         .flex()
         .flex_col()
-        .text_size(px(13.0))
+        .text_size(t.font(13.0))
         // Label + percentage
         .child(
             div()
@@ -401,7 +412,7 @@ fn render_quota(w: &UsageWindow, now: DateTime<Utc>, t: &ThemeTokens) -> impl In
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(15.0))
+                        .text_size(t.font(15.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.text)
                         .child(SharedString::from(format!("{rem_round}%"))),
@@ -442,7 +453,7 @@ fn render_quota(w: &UsageWindow, now: DateTime<Utc>, t: &ThemeTokens) -> impl In
         .when_some(time_text, |el, txt| {
             el.child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(t.font(12.0))
                     .text_color(t.text_muted)
                     .child(SharedString::from(txt)),
             )

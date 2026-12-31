@@ -125,6 +125,17 @@ pub struct UpdateCheck {
     pub message: String,
 }
 
+/// A short tap the device gives back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Haptic {
+    /// Something moved to another choice.
+    Selection,
+    Light,
+    Medium,
+    Success,
+    Warning,
+}
+
 /// The system below the interface. Unless noted, methods are called on the main thread.
 pub trait Platform: Send + Sync + 'static {
     // --- The app itself ---
@@ -140,6 +151,9 @@ pub trait Platform: Send + Sync + 'static {
     /// Called for every frame the interface draws, so a screen with a variable refresh rate can
     /// go faster while something moves.
     fn frame_drawn(&self) {}
+
+    /// Only phones can be felt.
+    fn haptic(&self, _haptic: Haptic) {}
 
     // --- Opening things elsewhere ---
 

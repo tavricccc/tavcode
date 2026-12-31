@@ -101,12 +101,11 @@ pub fn icon_button(
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
         .map(|s| if pressed { s.bg(t.accent_surface) } else { s.hover(|h| h.bg(t.hover_overlay())) })
-        .active(|s| s.opacity(0.72))
+        .active(|s| s.bg(alpha(t.text, 0.12)))
         .on_click(on_click)
         .tip(tip, t)
-        .child(icon(name, 16.0, if pressed { t.accent_surface_foreground } else { t.text_muted }))
+        .child(icon(name, if t.is_compact() { 20.0 } else { 16.0 }, if pressed { t.accent_surface_foreground } else { t.text_muted }))
 }
 
 /// 40px bar that moves the window when dragged and maximises it on double-click.
@@ -264,9 +263,8 @@ impl TavcodeApp {
             if paused {
                 return Some(chip(Some("clock-3"), "已暫停".into(), Tone::Muted));
             }
-            let queued = ar.retry_count.unwrap_or(0) == 0 && ar.reason != "limit_reached";
-            let (name, tone) = if queued { ("clock-3", Tone::Accent) } else { ("circle-alert", Tone::Error) };
-            return Some(chip(Some(name), format_short_countdown(&ar.resume_at, queued), tone));
+            let label = format_short_countdown(&ar.resume_at, ar.reason != "limit_reached");
+            return Some(chip(Some("clock-3"), label, Tone::Accent));
         }
         let (name, label, tone) = match thread.status {
             ThreadStatus::Running => (None, "執行中", Tone::Accent),
@@ -603,12 +601,11 @@ pub fn popup_row(
         .rounded(px(t.radius(menu.row_radius)))
         .line_height(px(menu.row_line_height))
         .whitespace_nowrap()
-        .cursor_pointer()
         .map(|s| {
             if pressed {
                 s.bg(t.accent_surface).text_color(t.accent_surface_foreground)
             } else {
-                s.hover(|h| h.bg(t.hover_overlay()))
+                s.hover(|h| h.bg(t.hover_overlay())).active(|s| s.bg(alpha(t.text, 0.1)))
             }
         })
         .on_click(on_click)

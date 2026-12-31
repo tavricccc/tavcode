@@ -22,7 +22,7 @@ pub fn interface_update(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<Tavc
         group = group.child(div().text_color(t.error).child(problem.to_string()));
     }
     if !check.message.is_empty() {
-        group = group.child(div().text_color(t.text_muted).text_size(px(13.0)).child(check.message.clone()));
+        group = group.child(div().text_color(t.text_muted).text_size(t.font(13.0)).child(check.message.clone()));
     }
     if state.source != UiSource::Dev {
         group = group.child(div().flex().flex_wrap().gap(px(8.0))
@@ -159,7 +159,6 @@ pub fn scheme_picker(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<Tavcode
             .flex()
             .items_center()
             .justify_center()
-            .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| this.persist_theme(&id, cx)))
             .tip(scheme.name.to_string(), t)
             .child(div().size(px(22.0)).rounded_full().bg(swatch))
@@ -190,7 +189,6 @@ fn render_theme_card(
         .flex()
         .items_center()
         .gap(px(10.0))
-        .cursor_pointer()
         .hover(|s| s.opacity(0.95))
         .on_click(cx.listener(move |this, _, _, cx| {
             this.persist_theme(&tid, cx);
@@ -235,7 +233,7 @@ fn render_theme_card(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(13.0))
+                .text_size(t.font(13.0))
                 .font_weight(FontWeight::MEDIUM)
                 .child(SharedString::from(name)),
         )

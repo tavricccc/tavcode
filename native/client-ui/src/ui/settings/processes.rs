@@ -212,7 +212,7 @@ pub fn render_processes_section(
                 .gap(px(8.0))
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(t.font(13.0))
                         .text_color(t.text_muted)
                         .child(SharedString::from(count_text)),
                 )
@@ -276,13 +276,13 @@ pub fn render_processes_section(
         // Body
         .child(if total == 0 {
             div()
-                .rounded(px(t.radius(22.0)))
+                .rounded(px(t.radius(24.0)))
                 .bg(t.muted)
                 .py(px(28.0))
                 .px(px(16.0))
                 .flex()
                 .justify_center()
-                .text_size(px(13.0))
+                .text_size(t.font(13.0))
                 .text_color(t.text_muted)
                 .child("目前沒有追蹤中的背景程序")
                 .into_any_element()
@@ -304,7 +304,7 @@ pub fn render_processes_section(
                     };
 
                     div()
-                        .rounded(px(t.radius(22.0)))
+                        .rounded(px(t.radius(24.0)))
                         .bg(t.muted)
                         .overflow_hidden()
                         .flex()
@@ -317,9 +317,8 @@ pub fn render_processes_section(
                                 .flex()
                                 .items_center()
                                 .gap(px(10.0))
-                                .text_size(px(13.5))
+                                .text_size(t.font(13.5))
                                 .font_weight(FontWeight::MEDIUM)
-                                .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if !this
                                         .modal_state
@@ -347,7 +346,7 @@ pub fn render_processes_section(
                                 .child(
                                     div()
                                         .ml_auto()
-                                        .text_size(px(12.0))
+                                        .text_size(t.font(12.0))
                                         .text_color(t.text_muted)
                                         .child(SharedString::from(row_count.to_string())),
                                 ),
@@ -410,13 +409,13 @@ pub fn render_processes_section(
                                             div()
                                                 .px(px(14.0))
                                                 .py(px(12.0))
-                                                .rounded(px(t.radius(16.0)))
+                                                .rounded(px(t.radius(18.0)))
                                                 .bg(t.canvas)
                                                 .flex()
                                                 .items_center()
                                                 .justify_between()
                                                 .gap(px(12.0))
-                                                .text_size(px(12.5))
+                                                .text_size(t.font(12.5))
                                                 .child(
                                                     div()
                                                         .flex_1()
@@ -460,7 +459,7 @@ pub fn render_processes_section(
                                                         )
                                                         .child(
                                                             div()
-                                                                .text_size(px(11.5))
+                                                                .text_size(t.font(11.5))
                                                                 .text_color(t.text_muted)
                                                                 .truncate()
                                                                 .child(SharedString::from(format!(
@@ -474,7 +473,7 @@ pub fn render_processes_section(
                                                                 .flex_wrap()
                                                                 .items_center()
                                                                 .gap(px(8.0))
-                                                                .text_size(px(11.5))
+                                                                .text_size(t.font(11.5))
                                                                 .text_color(t.text_muted)
                                                                 .children(metas.into_iter().map(
                                                                     |m| {

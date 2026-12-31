@@ -2,10 +2,13 @@
 //! GPUI stops at the ends and leaves this to the container.
 
 use gpui::{
-    AnyElement, App, Bounds, Element, ElementId, Entity, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, LayoutId,
+    AnyElement, App, Bounds, Element, ElementId, Entity, GlobalElementId, Hitbox, Hsla, HitboxBehavior, InspectorElementId, LayoutId,
     ListState, Pixels, ScrollEvent, ScrollHandle, ScrollSource, Stateful, StyleRefinement, TouchPhase, Window, canvas, div,
     point, prelude::*, px,
 };
+use crate::platform::{Haptic, platform};
+use crate::ui::controls::slide_to;
+use crate::ui::parts::loader;
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
@@ -15,6 +18,9 @@ const STIFFNESS: f32 = 13.0;
 /// Share of the finger's movement the content follows at first; it gets heavier further out.
 const FOLLOW: f32 = 0.55;
 const MAX_SPEED: f32 = 3000.0;
+/// How far the content has to be pulled down to load it again, and where it waits meanwhile.
+const REFRESH_AT: f32 = 68.0;
+const REFRESH_ROOM: f32 = 50.0;
 
 /// What is scrolled, to know when it is at an end.
 #[derive(Clone)]
@@ -58,9 +64,25 @@ struct Bounce {
     /// This fling has already hit the end.
     spent: bool,
     last_step: Option<Instant>,
+    /// Pulled far enough to load again when let go.
+    armed: bool,
 }
 
 impl Bounce {
+    /// Follows a pull that can load the content again: whether it was just pulled far enough, and
+    /// whether it was let go there. Call it before the step.
+    fn pull_to_refresh(&mut self, delta: f32, phase: TouchPhase, height: f32) -> (bool, bool) {
+        let Pull::Held(raw) = self.pull else {
+            self.armed = false;
+            return (false, false);
+        };
+        let was = self.armed;
+        self.armed = stretch(raw + delta, height) >= REFRESH_AT;
+        let let_go = phase == TouchPhase::Ended && self.armed;
+        self.armed &= !matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled);
+        (self.armed && !was, let_go)
+    }
+
     fn offset(&self, height: f32, now: Instant) -> f32 {
         match self.pull {
             Pull::Rest => 0.0,
@@ -134,13 +156,13 @@ fn unstretch(offset: f32, height: f32) -> f32 {
 }
 
 /// Takes the space `child` would and lets it bounce at its ends under a finger.
-pub fn bouncy(id: impl Into<ElementId>, scrolled: Scrolled, child: impl IntoElement) -> impl IntoElement {
-    Bouncy { id: id.into(), scrolled: Some(scrolled), child: Child::Any(child.into_any_element()) }
+pub fn bouncy(id: impl Into<ElementId>, scrolled: Scrolled, child: impl IntoElement) -> Bouncy {
+    Bouncy { id: id.into(), scrolled: Some(scrolled), child: Child::Any(child.into_any_element()), refresh: None }
 }
 
 /// The same for an area that scrolls by itself and has no handle yet.
-pub fn bouncy_area(id: impl Into<ElementId>, area: Stateful<gpui::Div>) -> impl IntoElement {
-    Bouncy { id: id.into(), scrolled: None, child: Child::Area(area) }
+pub fn bouncy_area(id: impl Into<ElementId>, area: Stateful<gpui::Div>) -> Bouncy {
+    Bouncy { id: id.into(), scrolled: None, child: Child::Area(area), refresh: None }
 }
 
 /// For a menu, card or box: only what is in it moves, and only when there is more than fits.
@@ -198,10 +220,36 @@ enum Child {
 }
 
 #[derive(IntoElement)]
-struct Bouncy {
+pub struct Bouncy {
     id: ElementId,
     scrolled: Option<Scrolled>,
     child: Child,
+    refresh: Option<Refresh>,
+}
+
+struct Refresh {
+    busy: bool,
+    color: Hsla,
+    start: OnRefresh,
+}
+
+type OnRefresh = Rc<dyn Fn(&mut Window, &mut App)>;
+
+impl Bouncy {
+    /// Pulling the top down calls `start`. The content stays a little lower while `busy`.
+    pub fn refresh(mut self, busy: bool, color: impl Into<Hsla>, start: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.refresh = Some(Refresh { busy, color: color.into(), start: Rc::new(start) });
+        self
+    }
+
+    /// Scrolls an area with this handle instead of its own.
+    pub fn track(mut self, scroll: &ScrollHandle) -> Self {
+        if let Child::Area(area) = self.child {
+            self.child = Child::Any(area.track_scroll(scroll).into_any_element());
+            self.scrolled = Some(Scrolled::Area(scroll.clone()));
+        }
+        self
+    }
 }
 
 impl RenderOnce for Bouncy {
@@ -213,14 +261,32 @@ impl RenderOnce for Bouncy {
             Child::Area(area) => area.track_scroll(&own).into_any_element(),
         };
         let scrolled = self.scrolled.unwrap_or(Scrolled::Area(own));
-        let offset = current_offset(&state, window, cx);
+        let mut offset = current_offset(&state, window, cx);
+        let mut start = None;
+        let spinner = self.refresh.and_then(|refresh| {
+            start = (!refresh.busy).then_some(refresh.start);
+            let id = ("refresh-room", state.entity_id());
+            offset += REFRESH_ROOM * slide_to(id.into(), f32::from(u8::from(refresh.busy)), window, cx);
+            let shown = if refresh.busy { 1.0 } else { ((offset - 16.0) / (REFRESH_AT - 16.0)).clamp(0.0, 1.0) };
+            (shown > 0.0).then(|| {
+                div()
+                    .absolute()
+                    .top(px(offset / 2.0 - 11.0))
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .opacity(shown)
+                    .child(loader("refresh-loader", 22.0, refresh.color))
+            })
+        });
         div()
             .relative()
             .size_full()
             .flex_1()
             .min_h_0()
             .overflow_hidden()
-            .child(watch(state, scrolled))
+            .child(watch(state, scrolled, start))
+            .children(spinner)
             .child(div().relative().top(px(offset)).size_full().flex().flex_col().child(child))
     }
 }
@@ -246,10 +312,10 @@ fn current_offset(state: &BounceState, window: &mut Window, cx: &mut App) -> f32
     offset
 }
 
-fn watch(state: BounceState, scrolled: Scrolled) -> impl IntoElement {
+fn watch(state: BounceState, scrolled: Scrolled, refresh: Option<OnRefresh>) -> impl IntoElement {
     canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-        move |_, hitbox, window, cx| listen(state, hitbox, scrolled, Kind::Page, window, cx),
+        move |_, hitbox, window, cx| listen(state, hitbox, scrolled, Kind::Page, refresh, window, cx),
     )
     .absolute()
     .inset_0()
@@ -263,7 +329,15 @@ enum Kind {
 }
 
 /// Follows the finger on an area. Call this while painting, before its content.
-fn listen(state: BounceState, hitbox: Hitbox, scrolled: Scrolled, kind: Kind, window: &mut Window, cx: &mut App) {
+fn listen(
+    state: BounceState,
+    hitbox: Hitbox,
+    scrolled: Scrolled,
+    kind: Kind,
+    refresh: Option<OnRefresh>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let height = hitbox.bounds.size.height;
     state.update(cx, |state, _| state.2 = height);
     let view = window.current_view();
@@ -281,14 +355,24 @@ fn listen(state: BounceState, hitbox: Hitbox, scrolled: Scrolled, kind: Kind, wi
         }
         let delta = f32::from(event.delta.pixel_delta(px(20.0)).y);
         let still = cx.reduce_motion();
-        let (taken, moved) = state.update(cx, |(bounce, ..), _| {
+        let (taken, moved, (armed, let_go)) = state.update(cx, |(bounce, ..), _| {
             if still {
                 *bounce = Bounce::default();
-                return (false, false);
+                return (false, false, (false, false));
             }
+            let pull = match &refresh {
+                Some(_) => bounce.pull_to_refresh(delta, event.touch_phase, height.into()),
+                None => (false, false),
+            };
             let taken = bounce.step(delta, event.touch_phase, area.1.ends(), height.into(), Instant::now());
-            (taken, !matches!(bounce.pull, Pull::Rest))
+            (taken, !matches!(bounce.pull, Pull::Rest), pull)
         });
+        if armed {
+            platform().haptic(Haptic::Light);
+        }
+        if let Some(refresh) = refresh.as_ref().filter(|_| let_go) {
+            refresh(window, cx);
+        }
         if taken {
             cx.stop_propagation();
         }
@@ -398,7 +482,7 @@ impl Element for Shifted {
         cx: &mut App,
     ) {
         if let (Some((state, scroll)), Some(hitbox)) = (self.listener.take(), hitbox.take()) {
-            listen(state, hitbox, Scrolled::Area(scroll), Kind::Box, window, cx);
+            listen(state, hitbox, Scrolled::Area(scroll), Kind::Box, None, window, cx);
         }
         self.child.paint(window, cx);
     }
@@ -410,6 +494,21 @@ mod tests {
 
     const HEIGHT: f32 = 600.0;
     const TOP: (bool, bool) = (true, false);
+
+    #[test]
+    fn a_long_pull_loads_again_when_let_go() {
+        let mut bounce = Bounce::default();
+        let now = Instant::now();
+        let mut step = |delta, phase| {
+            let pull = bounce.pull_to_refresh(delta, phase, HEIGHT);
+            bounce.step(delta, phase, TOP, HEIGHT, now);
+            pull
+        };
+        assert_eq!(step(20.0, TouchPhase::Started), (false, false));
+        assert_eq!(step(200.0, TouchPhase::Moved), (true, false));
+        assert_eq!(step(5.0, TouchPhase::Moved), (false, false));
+        assert_eq!(step(0.0, TouchPhase::Ended), (false, true));
+    }
 
     #[test]
     fn a_finger_pulls_past_the_end_and_letting_go_springs_back() {

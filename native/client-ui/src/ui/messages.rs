@@ -4,9 +4,11 @@
 
 use crate::file_ref::ParsedFileRef;
 use crate::ui::bounce::contain_scroll;
+use crate::ui::controls::BtnVariant;
+use crate::ui::modals::settings::render_md_btn;
 use crate::ui::disclosure::{Disclosures, disclosure};
 use crate::ui::slide::{Slide, curve};
-use crate::ui::parts::{activity_animation, chevron_icon, drag_area, driver_mark, fade_in, full_width_of_content, icon, loader, reply_dot, reply_dot_size, REPLY_DOT, REPLY_DOT_PULSE};
+use crate::ui::parts::{activity_animation, chevron_icon, drag_area, driver_mark, fade_in, full_width_of_content, icon, icon_button, loader, reply_dot, reply_dot_size, REPLY_DOT, REPLY_DOT_PULSE};
 use crate::markdown::{Block, Span, SpanKind, parse_markdown, parse_user_text, stabilize_markdown};
 use crate::protocol::{
     ApprovalDecisionInput, DriverKind, FormReply, SecretSubmissionInput, Thread, ThreadEvent,
@@ -1765,7 +1767,17 @@ struct VirtualRenderCtx {
 
 /// Lines of a reply sit closer together on a phone.
 fn reply_line_height(t: &ThemeTokens) -> f32 {
-    14.25 * if t.is_compact() { 1.52 } else { 1.6 }
+    reply_font(t) * if t.is_compact() { 1.5 } else { 1.6 }
+}
+
+/// Buttons below a message: small beside a mouse, large enough for a finger.
+fn copy_button_size(t: &ThemeTokens) -> f32 {
+    if t.is_compact() { 36.0 } else { 26.0 }
+}
+
+/// Text size of a reply.
+fn reply_font(t: &ThemeTokens) -> f32 {
+    if t.is_compact() { 16.0 } else { 14.25 }
 }
 
 /// Lets a message or step that has just come in rise into place. Rows that scroll into view stay still.
@@ -1815,7 +1827,7 @@ fn render_assistant_code_chunk(
 ) -> AnyElement {
     let is_first = chunk_idx == 0;
     let is_last = chunk_idx + 1 == total_chunks;
-    let r = px(t.radius(16.0));
+    let r = px(t.radius(18.0));
     let copy_key = format!("code-{uid}");
     let copied = app.timeline_state.is_copied(&copy_key);
     let reply = reply.clone();
@@ -1854,11 +1866,11 @@ fn render_assistant_code_chunk(
                     .child(
                         div()
                             .id(SharedString::from(format!("copy-code-{uid}")))
-                            .px(px(6.0))
-                            .py(px(2.0))
-                            .rounded(px(6.0))
-                            .cursor_pointer()
+                            .px(px(if t.is_compact() { 12.0 } else { 8.0 }))
+                            .py(px(if t.is_compact() { 7.0 } else { 2.0 }))
+                            .rounded_full()
                             .hover(|s| s.bg(t.hover_overlay()))
+                            .active(|s| s.bg(t.press_overlay()))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(Block::Code { text, .. }) = reply.blocks.get(md_block_idx) {
                                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
@@ -1932,10 +1944,10 @@ fn render_virtual_row(
                         .px(px(12.0))
                         .py(px(6.0))
                         .rounded_full()
-                        .text_size(px(13.0))
+                        .text_size(t.font(13.0))
                         .text_color(t.text_muted)
                         .when(!loading, |el| {
-                            el.cursor_pointer()
+                            el
                                 .hover(|s| s.bg(t.muted))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.timeline_state.cancel_follow_and_glide(&target_scope);
@@ -2004,7 +2016,7 @@ fn render_virtual_row(
             });
             let inner = div()
                 .w_full()
-                .text_size(px(14.25))
+                .text_size(px(reply_font(t)))
                 .line_height(px(reply_line_height(t)))
                 .text_color(t.text)
                 .flex()
@@ -2111,36 +2123,17 @@ fn render_virtual_row(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .text_size(px(12.5))
+                .text_size(t.font(12.5))
                 .text_color(t.text_muted)
                 .child(
-                    div()
-                        .id(SharedString::from(format!("copy-reply-{block_idx}")))
-                        .px(px(4.0))
-                        .py(px(2.0))
-                        .rounded(px(4.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(t.hover_overlay()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                    icon_button(SharedString::from(format!("copy-reply-{block_idx}")), if copied { "check" } else { "copy" }, if copied { "已複製" } else { "複製" }, copy_button_size(t), false, t,
+                        cx.listener(move |this, _, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(
                                 text_for_copy.text.clone(),
                             ));
                             this.timeline_state.mark_copied(ck.clone());
                             cx.notify();
-                        }))
-                        .child(
-                            svg()
-                                .path(crate::icons::svg_path(if copied {
-                                    "icons/check.svg"
-                                } else {
-                                    "icons/copy.svg"
-                                }))
-                                .size(px(12.0))
-                                .text_color(t.text_muted),
-                        ),
+                        })),
                 )
                 .when(!clock.is_empty(), |s| s.child(SharedString::from(clock)))
                 .into_any_element();
@@ -3085,7 +3078,6 @@ fn render_timeline_inner(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .cursor_pointer()
                     .hover(|s| s.bg(t.accent_surface))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.timeline_state.set_following_scope(&scope_jump, true, false);
@@ -3195,7 +3187,7 @@ fn render_turns_scrubber(
                     .flex()
                     .items_center()
                     .gap(px(6.0))
-                    .text_size(px(12.5))
+                    .text_size(t.font(12.5))
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
@@ -3228,7 +3220,6 @@ fn render_turns_scrubber(
                 .flex()
                 .flex_col()
                 .items_end()
-                .cursor_pointer()
                 .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
                     if !*hovering && this.timeline_state.scrubbing.as_deref() != Some(&tid_leave) {
                         if this
@@ -3416,10 +3407,9 @@ fn render_work_block(
                 .flex()
                 .items_center()
                 .gap(px(7.0))
-                .text_size(px(13.0))
+                .text_size(t.font(13.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if phone { t.text_muted } else { t.text })
-                .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let cur = this
                         .timeline_state
@@ -3491,13 +3481,12 @@ fn render_work_batch(
                 .min_h(px(if t.is_compact() { 34.0 } else { 28.0 }))
                 .px(px(6.0))
                 .py(px(2.0))
-                .rounded(px(t.radius(9.0)))
+                .rounded(px(t.radius(8.0)))
                 .flex()
                 .items_center()
                 .gap(px(9.0))
-                .text_size(px(13.0))
+                .text_size(t.font(13.0))
                 .text_color(row_color)
-                .cursor_pointer()
                 .hover(|s| s.bg(t.hover_overlay()).text_color(t.text))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if !this.timeline_state.expanded_batches.remove(&toggle_id) {
@@ -3588,7 +3577,7 @@ fn render_work_step(
                 .flex()
                 .items_center()
                 .gap(px(9.0))
-                .text_size(px(13.0))
+                .text_size(t.font(13.0))
                 .text_color(row_color)
                 .child(svg().path(crate::icons::svg_path("icons/check.svg")).size(px(14.0)).text_color(t.text_muted))
                 .child("已詢問問題")
@@ -3608,7 +3597,7 @@ fn render_work_step(
                 .my(px(2.0))
                 .px(px(12.0))
                 .py(px(6.0))
-                .rounded(px(t.radius(16.0)))
+                .rounded(px(t.radius(18.0)))
                 .bg(t.muted)
                 .flex()
                 .flex_col()
@@ -3622,7 +3611,7 @@ fn render_work_step(
                             .flex()
                             .items_start()
                             .gap(px(10.0))
-                            .text_size(px(13.0))
+                            .text_size(t.font(13.0))
                             .text_color(if in_prog { t.text } else { t.text_muted })
                             .when(in_prog, |s| s.font_weight(FontWeight::SEMIBOLD))
                             .child(match status {
@@ -3675,9 +3664,9 @@ fn render_work_step(
                 .my(px(2.0))
                 .px(px(10.0))
                 .py(px(6.0))
-                .rounded(px(t.radius(14.0)))
+                .rounded(px(t.radius(12.0)))
                 .bg(t.muted)
-                .text_size(px(12.5))
+                .text_size(t.font(12.5))
                 .text_color(row_color)
                 .child(render_md_blocks(
                     app, &blocks, |bi| format!("thk-{uid}-{bi}"), None, 0, false, None, selection, click_cb, t, cx,
@@ -3695,13 +3684,12 @@ fn render_work_step(
                         .min_h(px(step_height(t)))
                         .px(px(8.0))
                         .py(px(2.0))
-                        .rounded(px(t.radius(9.0)))
+                        .rounded(px(t.radius(8.0)))
                         .flex()
                         .items_center()
                         .gap(px(9.0))
-                        .text_size(px(13.0))
+                        .text_size(t.font(13.0))
                         .text_color(row_color)
-                        .cursor_pointer()
                         .hover(|s| s.bg(t.hover_overlay()).text_color(t.text))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !this.timeline_state.expanded_steps.remove(&toggle_id) {
@@ -3749,13 +3737,12 @@ fn render_work_step(
                         .min_h(px(step_height(t)))
                         .px(px(8.0))
                         .py(px(2.0))
-                        .rounded(px(t.radius(9.0)))
+                        .rounded(px(t.radius(8.0)))
                         .flex()
                         .items_center()
                         .gap(px(9.0))
-                        .text_size(px(13.0))
+                        .text_size(t.font(13.0))
                         .text_color(row_color)
-                        .cursor_pointer()
                         .hover(|s| s.bg(t.hover_overlay()).text_color(t.text))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.open_quick_look(fr.clone(), eid.clone(), cx);
@@ -3796,7 +3783,7 @@ fn render_work_step(
             .ml(px(8.0))
             .mt(px(2.0))
             .mb(px(5.0))
-            .rounded(px(t.radius(14.0)))
+            .rounded(px(t.radius(12.0)))
             .border_1()
             .border_color(t.border)
             .bg(t.muted)
@@ -3858,14 +3845,14 @@ fn render_work_step(
                     .min_h(px(step_height(t)))
                     .px(px(8.0))
                     .py(px(2.0))
-                    .rounded(px(t.radius(9.0)))
+                    .rounded(px(t.radius(8.0)))
                     .flex()
                     .items_center()
                     .gap(px(9.0))
-                    .text_size(px(13.0))
+                    .text_size(t.font(13.0))
                     .text_color(row_color)
                     .when(has_details, |s| {
-                        s.cursor_pointer()
+                        s
                             .hover(|h| h.bg(t.hover_overlay()).text_color(t.text))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if !this.timeline_state.expanded_steps.remove(&toggle_id) {
@@ -4012,7 +3999,7 @@ pub(super) fn render_subagent_row(
             s.my(px(6.0))
                 .px(px(12.0))
                 .py(px(6.0))
-                .rounded(px(t.radius(16.0)))
+                .rounded(px(t.radius(18.0)))
                 .bg(t.muted)
                 .hover(|h| h.bg(t.secondary))
         })
@@ -4025,8 +4012,7 @@ pub(super) fn render_subagent_row(
         .flex()
         .items_center()
         .gap(px(8.0))
-        .text_size(px(13.0))
-        .cursor_pointer()
+        .text_size(t.font(13.0))
         .on_click(cx.listener(move |this, _, _, cx| {
             if !open_child_id.is_empty() && this.threads.iter().any(|x| x.id == open_child_id) {
                 this.open_subagent_tab(open_child_id.clone(), cx);
@@ -4057,7 +4043,7 @@ pub(super) fn render_subagent_row(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(12.5))
+                .text_size(t.font(12.5))
                 .text_color(summary_color)
                 .child(SharedString::from(summary)),
         )
@@ -4068,7 +4054,7 @@ pub(super) fn render_subagent_row(
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .text_size(px(12.0))
+                .text_size(t.font(12.0))
                 .text_color(meta_color)
                 .when_some(duration_ms, |el, ms| {
                     el.child(SharedString::from(format_elapsed_ms(ms)))
@@ -4137,7 +4123,6 @@ fn render_turn_gallery(
                 .overflow_hidden()
                 .flex()
                 .flex_col()
-                .cursor_pointer()
                 .hover(|s| s.border_color(mix_rgba(t.accent, t.border, 0.45)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.open_preview_gallery(targets.clone(), i, cx);
@@ -4158,13 +4143,13 @@ fn render_turn_gallery(
                                 .into_any_element(),
                             Some(CachedGalleryImage::Failed(err)) => div()
                                 .px(px(8.0))
-                                .text_size(px(11.5))
+                                .text_size(t.font(11.5))
                                 .text_color(t.text_muted)
                                 .child(SharedString::from(err))
                                 .into_any_element(),
                             _ => div()
                                 .px(px(8.0))
-                                .text_size(px(11.5))
+                                .text_size(t.font(11.5))
                                 .text_color(t.text_muted)
                                 .child("載入中…")
                                 .into_any_element(),
@@ -4175,7 +4160,7 @@ fn render_turn_gallery(
                         .w_full()
                         .px(px(8.0))
                         .py(px(6.0))
-                        .text_size(px(11.5))
+                        .text_size(t.font(11.5))
                         .text_color(t.text_muted)
                         .truncate()
                         .child(SharedString::from(im.name.clone())),
@@ -4222,7 +4207,7 @@ fn render_event_block(
             cx,
         )),
         "html_render" => Some(super::html_card::render(app, event, t, cx)),
-        "approval_request" => Some(render_approval_card(event, idx, selection, t, cx)),
+        "approval_request" => Some(render_approval_card(app, event, idx, selection, t, cx)),
         "secret_request" => {
             let rid = event
                 .payload
@@ -4375,20 +4360,21 @@ fn render_user_bubble(
                 .rounded(px(t.radius(radius)))
                 .bg(t.message_surface)
                 .text_color(t.message_foreground)
-                .text_size(px(14.0))
-                .line_height(px(14.0 * leading))
+                .text_size(t.font(14.0))
+                .line_height(gpui::relative(leading))
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
                 .when(waiting, |el| el.child(
-                    div().flex().items_center().gap(px(8.0)).text_size(px(12.0)).text_color(t.text_muted)
+                    div().flex().items_center().gap(px(8.0)).text_size(t.font(12.0)).text_color(t.text_muted)
                         .child(if is_pending { "排隊中" } else { "已取消，未送出" })
                         .when(is_pending, |row| {
                             let tid = event.thread_id.clone();
                             let id = event.id.clone();
                             row.child(div().id(SharedString::from(format!("withdraw-{id}")))
-                                .rounded_full().px(px(6.0)).text_color(t.accent).cursor_pointer()
+                                .rounded_full().px(px(if t.is_compact() { 10.0 } else { 6.0 })).py(px(if t.is_compact() { 6.0 } else { 0.0 })).text_color(t.accent)
                                 .hover(|s| s.bg(t.hover_overlay()))
+                                .active(|s| s.bg(t.press_overlay()))
                                 .on_click(cx.listener(move |this, _, _, _| this.withdraw_queued_message(&tid, &id)))
                                 .child("撤回編輯"))
                         })
@@ -4444,9 +4430,8 @@ fn render_user_bubble(
                                             .id(SharedString::from(format!("uimg-{idx}-{ai}")))
                                             .w(px(fit_w))
                                             .h(px(fit_h))
-                                            .rounded(px(t.radius(11.0)))
+                                            .rounded(px(t.radius(12.0)))
                                             .overflow_hidden()
-                                            .cursor_pointer()
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.open_preview_gallery(vec![target.clone()], 0, cx);
                                             }))
@@ -4460,7 +4445,7 @@ fn render_user_bubble(
                                                     .px(px(10.0))
                                                     .py(px(6.0))
                                                     .bg(t.muted)
-                                                    .text_size(px(12.0))
+                                                    .text_size(t.font(12.0))
                                                     .child(SharedString::from(name))
                                                     .into_any_element()
                                             })
@@ -4488,7 +4473,6 @@ fn render_user_bubble(
                                                 .border_color(t.border)
                                                 .bg(t.muted)
                                                 .overflow_hidden()
-                                                .cursor_pointer()
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.open_preview_gallery(vec![target.clone()], 0, cx);
                                                 }))
@@ -4517,9 +4501,8 @@ fn render_user_bubble(
                                         .items_center()
                                         .gap(px(5.0))
                                         .text_color(t.accent)
-                                        .text_size(px(12.5))
+                                        .text_size(t.font(12.5))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .cursor_pointer()
                                         .hover(|s| s.bg(rgba_alpha(t.accent, 0.16)))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.open_quick_look(fr.clone(), eid.clone(), cx);
@@ -4534,7 +4517,7 @@ fn render_user_bubble(
                                 }
 
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_size(t.font(13.0))
                                     .text_color(t.text_muted)
                                     .child(SharedString::from(name))
                                     .into_any_element()
@@ -4607,7 +4590,7 @@ fn render_assistant_message(
         .child(
             div()
                 .w_full()
-                .text_size(px(14.25))
+                .text_size(px(reply_font(t)))
                 .line_height(px(reply_line_height(t)))
                 .text_color(t.text)
                 .flex()
@@ -4632,36 +4615,17 @@ fn render_assistant_message(
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .text_size(px(12.5))
+                    .text_size(t.font(12.5))
                     .text_color(t.text_muted)
                     .child(
-                        div()
-                            .id(SharedString::from(format!("copy-reply-{idx}")))
-                            .px(px(4.0))
-                            .py(px(2.0))
-                            .rounded(px(4.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(t.hover_overlay()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                    icon_button(SharedString::from(format!("copy-reply-{idx}")), if copied { "check" } else { "copy" }, if copied { "已複製" } else { "複製" }, copy_button_size(t), false, t,
+                        cx.listener(move |this, _, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(
                                     text_for_copy.text.clone(),
                                 ));
                                 this.timeline_state.mark_copied(ck.clone());
                                 cx.notify();
-                            }))
-                            .child(
-                                svg()
-                                    .path(crate::icons::svg_path(if copied {
-                                        "icons/check.svg"
-                                    } else {
-                                        "icons/copy.svg"
-                                    }))
-                                    .size(px(12.0))
-                                    .text_color(t.text_muted),
-                            ),
+                            })),
                     )
                     .when(!clock.is_empty(), |s| s.child(SharedString::from(clock))),
             )
@@ -4670,6 +4634,7 @@ fn render_assistant_message(
 }
 
 fn render_approval_card(
+    app: &TavcodeApp,
     event: &ThreadEvent,
     idx: usize,
     selection: &Rc<RefCell<TextSelectionState>>,
@@ -4743,12 +4708,12 @@ fn render_approval_card(
         .my(px(12.0))
         .px(px(16.0))
         .py(px(15.0))
-        .rounded(px(t.radius(22.0)))
+        .rounded(px(t.radius(24.0)))
         .bg(t.muted)
         .when(!resolved, |s| {
             s.border_1().border_color(rgba_alpha(t.accent, 0.42))
         })
-        .text_size(px(13.0))
+        .text_size(t.font(13.0))
         .flex()
         .flex_col()
         .child(
@@ -4784,7 +4749,7 @@ fn render_approval_card(
                             .rounded(px(999.0))
                             .bg(rgba_alpha(fg, 0.14))
                             .text_color(fg)
-                            .text_size(px(11.5))
+                            .text_size(t.font(11.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .flex()
                             .items_center()
@@ -4810,7 +4775,7 @@ fn render_approval_card(
                     .mt(px(10.0))
                     .px(px(12.0))
                     .py(px(10.0))
-                    .rounded(px(t.radius(16.0)))
+                    .rounded(px(t.radius(18.0)))
                     .bg(t.code_background)
                     .font_family(FONT_MONO)
                     .text_size(px(11.5))
@@ -4834,123 +4799,35 @@ fn render_approval_card(
                     .items_center()
                     .gap(px(8.0))
                     .map(|row| {
-                        if !acp_options.is_empty() {
-                            row.children(acp_options.into_iter().enumerate().map(
-                                |(oi, (oid, kind, label))| {
-                                    let action = match kind.as_str() {
-                                        "allow_always" => "approve_always",
-                                        "reject_always" => "deny_always",
-                                        "reject_once" | "reject" | "deny" => "deny",
-                                        _ => "approve",
-                                    };
-                                    let (bg, fg): (Hsla, Hsla) = match kind.as_str() {
-                                        "allow_once" | "allow" => {
-                                            (t.accent.into(), t.accent_foreground.into())
-                                        }
-                                        "allow_always" => (
-                                            t.accent_surface.into(),
-                                            t.accent_surface_foreground.into(),
-                                        ),
-                                        _ => (rgba_alpha(t.error, 0.14), t.error.into()),
-                                    };
-                                    let rid = request_id.clone();
-                                    let thread_id = tid.clone();
-                                    div()
-                                        .id(SharedString::from(format!("appr-opt-{idx}-{oi}")))
-                                        .h(px(30.0))
-                                        .px(px(12.0))
-                                        .rounded(px(999.0))
-                                        .bg(bg)
-                                        .text_color(fg)
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .flex()
-                                        .items_center()
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(move |this, _, _, _| {
-                                            let api = this.api.clone();
-                                            let base = this
-                                                .threads
-                                                .iter()
-                                                .find(|tr| tr.id == thread_id)
-                                                .and_then(|tr| {
-                                                    this.base_url_for_env(&tr.environment_id).ok()
-                                                })
-                                                .flatten();
-                                            let dec = ApprovalDecisionInput {
-                                                request_id: rid.clone(),
-                                                decision: action.to_string(),
-                                                option_id: Some(oid.clone()),
-                                            };
-                                            let t_id = thread_id.clone();
-                                            this.rt.spawn(async move {
-                                                let _ =
-                                                    api.approve(&t_id, &dec, base.as_deref()).await;
-                                            });
-                                        }))
-                                        .child(SharedString::from(label))
-                                },
-                            ))
+                        let choices = if acp_options.is_empty() {
+                            vec![("approve", None, BtnVariant::Filled, "允許一次".to_string()), ("deny", None, BtnVariant::Secondary, "拒絕".to_string())]
                         } else {
-                            let rid_ok = request_id.clone();
-                            let rid_no = request_id.clone();
-                            let tid_ok = tid.clone();
-                            let tid_no = tid.clone();
-                            row.child(
-                                div()
-                                    .id(SharedString::from(format!("appr-ok-{idx}")))
-                                    .h(px(30.0))
-                                    .px(px(12.0))
-                                    .rounded(px(999.0))
-                                    .bg(t.accent)
-                                    .text_color(t.accent_foreground)
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .flex()
-                                    .items_center()
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, _| {
-                                        let api = this.api.clone();
-                                        let dec = ApprovalDecisionInput {
-                                            request_id: rid_ok.clone(),
-                                            decision: "approve".to_string(),
-                                            option_id: None,
-                                        };
-                                        let t_id = tid_ok.clone();
-                                        this.rt.spawn(async move {
-                                            let _ = api.approve(&t_id, &dec, None).await;
-                                        });
-                                    }))
-                                    .child("允許一次"),
-                            )
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("appr-no-{idx}")))
-                                    .h(px(30.0))
-                                    .px(px(12.0))
-                                    .rounded(px(999.0))
-                                    .bg(rgba_alpha(t.error, 0.14))
-                                    .text_color(t.error)
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .flex()
-                                    .items_center()
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, _| {
-                                        let api = this.api.clone();
-                                        let dec = ApprovalDecisionInput {
-                                            request_id: rid_no.clone(),
-                                            decision: "deny".to_string(),
-                                            option_id: None,
-                                        };
-                                        let t_id = tid_no.clone();
-                                        this.rt.spawn(async move {
-                                            let _ = api.approve(&t_id, &dec, None).await;
-                                        });
-                                    }))
-                                    .child("拒絕"),
-                            )
-                        }
+                            acp_options
+                                .into_iter()
+                                .map(|(option, kind, label)| {
+                                    let (decision, look) = match kind.as_str() {
+                                        "allow_always" => ("approve_always", BtnVariant::Tonal),
+                                        "reject_always" => ("deny_always", BtnVariant::Secondary),
+                                        "reject_once" | "reject" | "deny" => ("deny", BtnVariant::Secondary),
+                                        _ => ("approve", BtnVariant::Filled),
+                                    };
+                                    (decision, Some(option), look, label)
+                                })
+                                .collect()
+                        };
+                        let sent = app.answering.contains(&request_id);
+                        row.children(choices.into_iter().enumerate().map(|(i, (decision, option_id, look, label))| {
+                            let (thread_id, request_id) = (tid.clone(), request_id.clone());
+                            render_md_btn(format!("approval-{idx}-{i}"), label, None, look, true, sent, t, cx.listener(move |this, _, _, cx| {
+                                let decision = ApprovalDecisionInput {
+                                    request_id: request_id.clone(),
+                                    decision: decision.to_string(),
+                                    option_id: option_id.clone(),
+                                };
+                                this.answer_approval(&thread_id, decision);
+                                cx.notify();
+                            }))
+                        }))
                     }),
             )
         })
@@ -4995,12 +4872,12 @@ fn render_secret_card(
         .my(px(12.0))
         .px(px(16.0))
         .py(px(15.0))
-        .rounded(px(t.radius(22.0)))
+        .rounded(px(t.radius(24.0)))
         .bg(t.muted)
         .when(!resolved, |s| {
             s.border_1().border_color(rgba_alpha(t.accent, 0.42))
         })
-        .text_size(px(13.0))
+        .text_size(t.font(13.0))
         .flex()
         .flex_col()
         .child(
@@ -5041,7 +4918,7 @@ fn render_secret_card(
                         .rounded(px(999.0))
                         .bg(bg)
                         .text_color(fg)
-                        .text_size(px(11.5))
+                        .text_size(t.font(11.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .flex()
                         .items_center()
@@ -5064,7 +4941,7 @@ fn render_secret_card(
                         .into_any_element()
                 } else {
                     div()
-                        .text_size(px(11.5))
+                        .text_size(t.font(11.5))
                         .text_color(t.text_muted)
                         .child(if delivery_file {
                             "暫存檔傳遞 · 不留紀錄"
@@ -5078,14 +4955,15 @@ fn render_secret_card(
             el.child(
                 div()
                     .mt(px(6.0))
-                    .text_size(px(12.5))
-                    .line_height(px(19.4))
+                    .text_size(t.font(12.5))
+                    .line_height(gpui::relative(1.5))
                     .text_color(t.text_muted)
                     .child(SharedString::from(reason)),
             )
         })
         .when(!resolved, |el| {
             let is_empty = app.secret_input.read(cx).text().is_empty();
+            let sent = app.answering.contains(&request_id);
             el.child(
                 div()
                     .mt(px(12.0))
@@ -5098,88 +4976,29 @@ fn render_secret_card(
                             .min_w(px(180.0))
                             .h(px(34.0))
                             .px(px(14.0))
-                            .rounded(px(t.radius(17.0)))
+                            .rounded(px(t.radius(18.0)))
                             .bg(t.canvas)
                             .flex()
                             .items_center()
                             .child(app.secret_input.clone()),
                     )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("sec-ok-{idx}")))
-                            .h(px(34.0))
-                            .px(px(14.0))
-                            .rounded(px(999.0))
-                            .bg(t.accent)
-                            .text_color(t.accent_foreground)
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .flex()
-                            .items_center()
-                            .when(is_empty, |s| s.opacity(0.55))
-                            .when(!is_empty, |s| {
-                                s.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                                    let val = this.secret_input.read(cx).text().to_string();
-                                    if val.is_empty() {
-                                        return;
-                                    }
-                                    this.secret_input.update(cx, |i, cx| i.clear(cx));
-                                    let api = this.api.clone();
-                                    let base = this
-                                        .threads
-                                        .iter()
-                                        .find(|tr| tr.id == tid_ok)
-                                        .and_then(|tr| {
-                                            this.base_url_for_env(&tr.environment_id).ok()
-                                        })
-                                        .flatten();
-                                    let sub = SecretSubmissionInput {
-                                        request_id: req_ok.clone(),
-                                        value: Some(val),
-                                        cancelled: None,
-                                    };
-                                    let t_id = tid_ok.clone();
-                                    this.rt.spawn(async move {
-                                        let _ =
-                                            api.submit_secret(&t_id, &sub, base.as_deref()).await;
-                                    });
-                                }))
-                            })
-                            .child("送出"),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("sec-no-{idx}")))
-                            .h(px(34.0))
-                            .px(px(14.0))
-                            .rounded(px(999.0))
-                            .bg(t.secondary)
-                            .text_color(t.secondary_foreground)
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, _| {
-                                let api = this.api.clone();
-                                let base = this
-                                    .threads
-                                    .iter()
-                                    .find(|tr| tr.id == tid_no)
-                                    .and_then(|tr| this.base_url_for_env(&tr.environment_id).ok())
-                                    .flatten();
-                                let sub = SecretSubmissionInput {
-                                    request_id: req_no.clone(),
-                                    value: None,
-                                    cancelled: Some(true),
-                                };
-                                let t_id = tid_no.clone();
-                                this.rt.spawn(async move {
-                                    let _ = api.submit_secret(&t_id, &sub, base.as_deref()).await;
-                                });
-                            }))
-                            .child("取消"),
-                    ),
+                    .child(render_md_btn(format!("secret-send-{idx}"), "送出", None, BtnVariant::Filled, false, is_empty || sent, t, cx.listener(
+                        move |this, _, _, cx| {
+                            let value = this.secret_input.read(cx).text().to_string();
+                            if value.is_empty() {
+                                return;
+                            }
+                            this.secret_input.update(cx, |i, cx| i.clear(cx));
+                            this.answer_secret(&tid_ok, SecretSubmissionInput { request_id: req_ok.clone(), value: Some(value), cancelled: None });
+                            cx.notify();
+                        },
+                    )))
+                    .child(render_md_btn(format!("secret-cancel-{idx}"), "取消", None, BtnVariant::Secondary, false, sent, t, cx.listener(
+                        move |this, _, _, cx| {
+                            this.answer_secret(&tid_no, SecretSubmissionInput { request_id: req_no.clone(), value: None, cancelled: Some(true) });
+                            cx.notify();
+                        },
+                    ))),
             )
         })
         .into_any_element()
@@ -5197,7 +5016,7 @@ fn render_turn_notice(icon: &'static str, label: String, t: &ThemeTokens) -> Any
                 .rounded(px(t.radius(18.0)))
                 .bg(t.muted)
                 .text_color(t.text_muted)
-                .text_size(px(12.5))
+                .text_size(t.font(12.5))
                 .font_weight(FontWeight::MEDIUM)
                 .flex()
                 .items_center()
@@ -5226,8 +5045,8 @@ fn render_turn_alert(
         div()
             .px(px(20.0))
             .pb(px(16.0))
-            .text_size(px(13.0))
-            .line_height(px(20.8))
+            .text_size(t.font(13.0))
+            .line_height(gpui::relative(1.55))
             .text_color(t.text)
             .child(SharedString::from(detail))
             .into_any_element()
@@ -5252,9 +5071,8 @@ fn render_turn_alert(
                 .flex()
                 .items_center()
                 .gap(px(11.0))
-                .text_size(px(14.0))
+                .text_size(t.font(14.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .cursor_pointer()
                 .hover(|s| s.bg(rgba_alpha(tone, 0.07)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if !this.timeline_state.expanded_alerts.remove(&toggle_id) {
@@ -5302,23 +5120,7 @@ fn strip_button(
     t: &ThemeTokens,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
-    let (hover, hover_text) = (t.accent_surface, t.accent_surface_foreground);
-    div()
-        .id(id)
-        .h(px(26.0))
-        .px(px(10.0))
-        .rounded(px(999.0))
-        .bg(t.canvas)
-        .text_size(px(12.0))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(t.text)
-        .flex()
-        .items_center()
-        .flex_none()
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover).text_color(hover_text))
-        .on_click(on_click)
-        .child(label)
+    render_md_btn(id, label, None, BtnVariant::Secondary, true, false, t, on_click)
 }
 
 /// Says which subagent the conversation waits for and since when. The loader redraws the time.
@@ -5357,7 +5159,7 @@ fn render_waiting_strip(
             .flex()
             .items_center()
             .gap(px(9.0))
-            .text_size(px(12.5))
+            .text_size(t.font(12.5))
             .text_color(t.text_muted)
             .child(loader(SharedString::from(format!("waiting-{}", thread.id)), 14.0, t.accent))
             .child(div().min_w_0().truncate().child(SharedString::from(format!("等待中 · {title}"))))
@@ -5404,13 +5206,13 @@ fn render_background_task_strip(
                         .w_full()
                         .px(px(12.0))
                         .py(px(10.0))
-                        .rounded(px(t.radius(14.0)))
+                        .rounded(px(t.radius(12.0)))
                         .border_1()
                         .border_color(t.border)
                         .bg(t.muted)
                         .font_family(FONT_MONO)
                         .text_size(px(11.5))
-                        .line_height(px(17.0))
+                        .line_height(gpui::relative(1.4))
                         .text_color(t.code_foreground)
                         .child(SharedString::from(if active_task.output.is_empty() {
                             format!("$ {}\n執行中…", active_task.label)
@@ -5431,7 +5233,7 @@ fn render_background_task_strip(
                     .flex()
                     .items_center()
                     .gap(px(9.0))
-                    .text_size(px(12.5))
+                    .text_size(t.font(12.5))
                     .text_color(t.text_muted)
                     .child(
                         div()
@@ -5565,7 +5367,7 @@ fn render_md_block(
             .into_any_element(),
         Block::Heading(level, spans) => {
             let (scale, leading) = heading_scale(*level);
-            let size = 14.25 * scale;
+            let size = reply_font(t) * scale;
             div()
                 .min_w_0()
                 .font_weight(FontWeight::SEMIBOLD)
@@ -5594,7 +5396,7 @@ fn render_md_block(
             };
             div()
                 .w_full()
-                .rounded(px(t.radius(16.0)))
+                .rounded(px(t.radius(18.0)))
                 .bg(t.code_background)
                 .border_1()
                 .border_color(t.border)
@@ -5619,11 +5421,11 @@ fn render_md_block(
                         .child(
                             div()
                                 .id(SharedString::from(format!("copy-code-{uid}")))
-                                .px(px(6.0))
-                                .py(px(2.0))
-                                .rounded(px(6.0))
-                                .cursor_pointer()
+                                .px(px(if t.is_compact() { 12.0 } else { 8.0 }))
+                            .py(px(if t.is_compact() { 7.0 } else { 2.0 }))
+                            .rounded_full()
                                 .hover(|s| s.bg(t.hover_overlay()))
+                                .active(|s| s.bg(t.press_overlay()))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
                                         copy_code.clone(),
@@ -5679,9 +5481,9 @@ fn render_md_block(
                 _ => "▪",
             };
             // The markers stand in the indent.
-            let indent = 14.25 * if t.is_compact() { 1.1 } else { 1.55 };
+            let indent = reply_font(t) * if t.is_compact() { 1.1 } else { 1.55 };
             let tight = items.iter().all(|item| !item.iter().any(|b| matches!(b, Block::Paragraph(_))));
-            let gap = if tight && t.is_compact() { 0.0 } else { 14.25 * 0.15 };
+            let gap = if tight && t.is_compact() { 0.0 } else { reply_font(t) * 0.15 };
             div()
                 .w_full()
                 .flex()
@@ -5802,8 +5604,8 @@ pub(crate) fn render_markdown_document(
     div()
         .w_full()
         .font_family(FONT_SANS)
-        .text_size(px(14.25))
-        .line_height(px(23.5))
+        .text_size(px(reply_font(t)))
+        .line_height(px(reply_font(t) * 1.65))
         .text_color(t.text)
         .child(render_md_blocks(
             app, &blocks, |bi| format!("{uid_prefix}-{bi}"), None, 0, false, None, &selection, &click_cb, t, cx,

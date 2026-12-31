@@ -442,7 +442,6 @@ pub fn render_token_usage(
                         .rounded(px(999.0))
                         .bg(with_alpha(t.accent, 0.14))
                         .hover(|s| s.bg(with_alpha(t.accent, 0.22)))
-                        .cursor_pointer()
                         .flex()
                         .items_center()
                         .gap(px(6.0))
@@ -553,10 +552,10 @@ fn render_bars(
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .rounded(px(6.0))
-                .cursor_pointer()
+                .rounded(px(8.0))
                 .when(picked, |s| s.bg(t.hover_overlay()))
                 .hover(|s| s.bg(t.hover_overlay()))
+                .active(|s| s.bg(t.press_overlay()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.token_view.picked = (!picked).then(|| key.clone());
                     cx.notify();
@@ -699,8 +698,8 @@ fn render_ranking(
                         .px(px(16.0))
                         .when(i == 0, |s| s.rounded_t(px(t.radius(18.0))))
                         .when(i + 1 == rows.len(), |s| s.rounded_b(px(t.radius(18.0))))
-                        .cursor_pointer()
                         .hover(|s| s.bg(t.hover_overlay()))
+                        .active(|s| s.bg(t.press_overlay()))
                         .when(focused.is_some() && !picked, |s| s.opacity(0.45))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if picked {

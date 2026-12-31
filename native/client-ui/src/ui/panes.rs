@@ -119,7 +119,7 @@ impl Render for ThreadDrag {
             .rounded(px(t.radius(18.0)))
             .bg(t.accent_surface)
             .text_color(t.accent_surface_foreground)
-            .text_size(px(13.0))
+            .text_size(t.font(13.0))
             .font_weight(FontWeight::MEDIUM)
             .truncate()
             .child(self.title.clone())
@@ -299,7 +299,7 @@ pub fn render_workspace(app: &mut TavcodeApp, window: &mut Window, cx: &mut Cont
                                 div()
                                     .w(px(3.0))
                                     .h(px(32.0))
-                                    .rounded(px(6.0))
+                                    .rounded(px(8.0))
                                     .bg(if active { t.accent.into() } else { alpha(t.text, 0.25) })
                                     .group_hover("divider", |s| s.bg(t.accent)),
                             ),

@@ -304,6 +304,12 @@ impl ApiClient {
         self.post_empty(&path, base).await
     }
 
+    /// Reads the quota the conversation waits for. It goes on when there is room again.
+    pub async fn check_auto_resume(&self, thread_id: &str, base: Option<&str>) -> Result<Thread> {
+        let path = format!("/api/threads/{}/auto-resume/check", encode_segment(thread_id));
+        self.post_empty(&path, base).await
+    }
+
     pub async fn create_thread(
         &self,
         input: &CreateThreadInput,

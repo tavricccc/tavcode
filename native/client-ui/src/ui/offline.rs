@@ -138,12 +138,12 @@ impl TavcodeApp {
                 .min_h(px(self.touch_target().max(32.0)))
                 .px(px(14.0))
                 .bg(parts::alpha(t.accent, 0.14))
-                .text_size(px(13.0))
+                .text_size(t.font(13.0))
                 .text_color(t.text_muted)
                 .child(format!("離線中，內容停在 {saved}"))
                 .when(self.remote.busy, |el| el.child("連線中…"))
                 .when(retry, |el| {
-                    el.cursor_pointer()
+                    el
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.resume_pairing();
                             cx.notify();

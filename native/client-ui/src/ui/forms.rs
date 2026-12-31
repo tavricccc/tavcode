@@ -4,6 +4,7 @@ use super::TavcodeApp;
 use crate::protocol::{Thread, ThreadEvent};
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::ThemeTokens;
+use crate::ui::controls::{BtnVariant, button};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FontWeight, SharedString, Window, div, prelude::*, px, svg,
 };
@@ -235,11 +236,11 @@ pub(super) fn render_pending_forms(
     div()
         .w_full()
         .mt(px(12.0))
-        .rounded(px(t.radius(20.0)))
+        .rounded(px(t.radius(18.0)))
         .border_1()
         .border_color(t.border)
         .bg(t.canvas)
-        .text_size(px(14.0))
+        .text_size(t.font(14.0))
         .flex()
         .flex_col()
         .overflow_hidden()
@@ -278,30 +279,11 @@ fn render_form(
     let content = answers(&fields, values).filter(|_| !busy);
 
     let quiet = |action: &'static str, label: &'static str, cx: &mut Context<TavcodeApp>| {
-        div()
-            .id(SharedString::from(format!("form-{action}-{request}")))
-            .px(px(16.0))
-            .py(px(8.0))
-            .rounded(px(t.radius(20.0)))
-            .text_color(t.text_muted)
-            .when(busy, |s| s.opacity(0.45))
-            .when(!busy, |s| {
-                s.cursor_pointer().hover(|s| s.bg(t.hover_overlay())).on_click(reply(thread, &request, action, None, cx))
-            })
-            .child(label)
+        button(format!("form-{action}-{request}"), label, None, BtnVariant::Secondary, false, busy, false, t, reply(thread, &request, action, None, cx))
     };
-    let send = div()
-        .id(SharedString::from(format!("form-accept-{request}")))
-        .px(px(16.0))
-        .py(px(8.0))
-        .rounded(px(t.radius(20.0)))
-        .bg(t.accent)
-        .text_color(t.accent_foreground)
-        .map(|s| match content {
-            Some(content) => s.cursor_pointer().on_click(reply(thread, &request, "accept", Some(content), cx)),
-            None => s.opacity(0.45),
-        })
-        .child(if busy { "送出中…" } else { "送出回答" });
+    let ready = content.is_some();
+    let send = button(format!("form-accept-{request}"), "送出回答", None, BtnVariant::Filled, false, !ready, busy, t,
+        reply(thread, &request, "accept", content, cx));
 
     div()
         .flex()
@@ -377,9 +359,8 @@ fn render_field(
                     .flex()
                     .items_center()
                     .gap(px(6.0))
-                    .text_size(px(13.0))
+                    .text_size(t.font(13.0))
                     .text_color(t.text_muted)
-                    .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let open = &mut this.timeline_state.forms.notes_open;
                         if !open.remove(&key) {
@@ -438,7 +419,7 @@ fn render_field(
         .children(options)
         .children(input)
         .children(problem.map(|text| {
-            div().px(px(4.0)).pb(px(4.0)).text_size(px(12.5)).text_color(t.error).child(SharedString::from(text))
+            div().px(px(4.0)).pb(px(4.0)).text_size(t.font(12.5)).text_color(t.error).child(SharedString::from(text))
         }))
         .into_any_element()
 }
@@ -471,7 +452,6 @@ fn render_choice(
         .items_center()
         .justify_between()
         .gap(px(8.0))
-        .cursor_pointer()
         .on_click(cx.listener(move |this, _, _, cx| {
             this.timeline_state.forms.set(&rid, &fid, next.clone());
             cx.notify();
@@ -485,7 +465,7 @@ fn render_choice(
                 .child(SharedString::from(label.to_owned()))
                 .children(description.filter(|text| !text.is_empty()).map(|text| {
                     div()
-                        .text_size(px(12.5))
+                        .text_size(t.font(12.5))
                         .text_color(t.text_muted)
                         .child(SharedString::from(text.to_owned()))
                 })),

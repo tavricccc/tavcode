@@ -12,14 +12,18 @@ pub mod voice;
 use crate::protocol::*;
 use crate::text_input::TextInput;
 use crate::theme::ThemeTokens;
-use crate::ui::parts::icon;
+use crate::platform::{Haptic, platform};
+use crate::ui::controls;
+use crate::ui::parts::{icon, popup, popup_row};
 use crate::ui::phone::sheet::{Sheet, SheetHandle, sheet_row, sheet_rows};
 use crate::ui::{ActiveModal, SettingsSection, TavcodeApp, UiSignal};
 use gpui::{
     AnyElement, Context, Entity, FontWeight, Hsla, MouseButton, Rgba, SharedString,
-    Window, deferred, div, prelude::*, px, rgb, rgba, svg,
+    Window, deferred, div, prelude::*, px, rgba, svg,
 };
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +34,7 @@ pub enum ProviderDetail {
 
 #[derive(Debug, Clone)]
 pub enum ConfirmActionKind {
+    DeleteThread { id: String },
     DeleteProvider { id: String, base_url: Option<String> },
     DeletePeer { id: String },
     ClearVoiceApiKey { target_env_id: Option<String> },
@@ -154,6 +159,8 @@ pub struct ModalState {
     /// The sheet shown over a page of the UI bundle.
     pub open_sheet: Option<std::sync::Arc<str>>,
     pub confirm: Option<PendingConfirm>,
+    /// The sheet that asks was answered with yes and is on its way out.
+    pub confirm_accepted: bool,
     pub usage_refreshing: bool,
     pub tokens_refreshing: bool,
 
@@ -293,6 +300,7 @@ impl ModalState {
             open_select: None,
             open_sheet: None,
             confirm: None,
+            confirm_accepted: false,
             usage_refreshing: false,
             tokens_refreshing: false,
             general_env_name_input,
@@ -753,15 +761,7 @@ pub fn with_alpha(c: Rgba, alpha: f32) -> Hsla {
     h
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BtnVariant {
-    Secondary,
-    Filled,
-    Tonal,
-    Danger,
-    DangerFilled,
-    Text,
-}
+pub use crate::ui::controls::BtnVariant;
 
 pub fn render_md_btn(
     id: impl Into<SharedString>,
@@ -772,118 +772,11 @@ pub fn render_md_btn(
     disabled: bool,
     t: &ThemeTokens,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> impl IntoElement {
-    let (bg, fg): (Hsla, Rgba) = match variant {
-        BtnVariant::Secondary => (t.secondary.into(), t.secondary_foreground),
-        BtnVariant::Filled => (t.accent.into(), t.accent_foreground),
-        BtnVariant::Tonal => (t.accent_surface.into(), t.accent_surface_foreground),
-        BtnVariant::Danger => (with_alpha(t.error, 0.14), t.error),
-        BtnVariant::DangerFilled => (t.error.into(), rgb(0xFFFFFF)),
-        BtnVariant::Text => (gpui::transparent_black(), t.accent),
-    };
-    let c = t.controls();
-    let (h, px_pad, fs) = if small {
-        (c.small_button_height, c.small_button_padding_x, c.small_button_font_size)
-    } else {
-        (c.button_height, c.button_padding_x, c.button_font_size)
-    };
-
-    div()
-        .id(id.into())
-        .h(px(h))
-        .px(px(px_pad))
-        .rounded(px(999.0))
-        .bg(bg)
-        .text_color(fg)
-        .text_size(px(fs))
-        .font_weight(FontWeight::MEDIUM)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .gap(px(c.button_gap))
-        .when(disabled, |s| s.opacity(0.55))
-        .when(!disabled, |s| {
-            s.cursor_pointer()
-                .hover(|h| h.opacity(0.92))
-                .on_click(on_click)
-        })
-        .when_some(icon, |el, path| {
-            el.child(svg().path(crate::icons::svg_path(path)).size(px(c.button_icon_size)).text_color(fg))
-        })
-        .child(label.into())
+) -> gpui::Stateful<gpui::Div> {
+    controls::button(id, label, icon, variant, small, disabled, false, t, on_click)
 }
 
-pub fn render_md_icon_btn(
-    id: impl Into<SharedString>,
-    icon: &'static str,
-    variant: BtnVariant,
-    small: bool,
-    disabled: bool,
-    t: &ThemeTokens,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> impl IntoElement {
-    let (bg, fg): (Hsla, Rgba) = match variant {
-        BtnVariant::Secondary => (t.secondary.into(), t.secondary_foreground),
-        BtnVariant::Filled => (t.accent.into(), t.accent_foreground),
-        BtnVariant::Tonal => (t.accent_surface.into(), t.accent_surface_foreground),
-        BtnVariant::Danger => (with_alpha(t.error, 0.14), t.error),
-        BtnVariant::DangerFilled => (t.error.into(), rgb(0xFFFFFF)),
-        BtnVariant::Text => (gpui::transparent_black(), t.accent),
-    };
-    let c = t.controls();
-    let sz = if small { c.small_button_height } else { c.button_height };
-    div()
-        .id(id.into())
-        .w(px(sz))
-        .h(px(sz))
-        .rounded(px(999.0))
-        .bg(bg)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .when(disabled, |s| s.opacity(0.55))
-        .when(!disabled, |s| {
-            s.cursor_pointer()
-                .hover(|h| h.opacity(0.92))
-                .on_click(on_click)
-        })
-        .child(svg().path(crate::icons::svg_path(icon)).size(px(c.icon_size)).text_color(fg))
-}
-
-pub fn render_switch(
-    id: impl Into<SharedString>,
-    checked: bool,
-    disabled: bool,
-    t: &ThemeTokens,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> impl IntoElement {
-    let c = t.controls();
-    div()
-        .id(id.into())
-        .w(px(c.switch_width))
-        .h(px(c.switch_height))
-        .p(px(c.switch_inset))
-        .rounded(px(999.0))
-        .bg(if checked { t.accent } else { t.input })
-        .flex()
-        .flex_none()
-        .items_center()
-        .when(checked, |s| s.justify_end())
-        .when(disabled, |s| s.opacity(0.45))
-        .when(!disabled, |s| s.cursor_pointer().on_click(on_click))
-        .child(
-            div()
-                .size(px(c.switch_thumb_size))
-                .rounded(px(999.0))
-                .bg(if checked {
-                    t.accent_foreground
-                } else {
-                    rgb(0xFFFFFF)
-                }),
-        )
-}
+pub use crate::ui::controls::{icon_only as render_md_icon_btn, switch as render_switch};
 
 pub fn render_md_segmented(
     id_prefix: &'static str,
@@ -909,7 +802,16 @@ pub fn render_segments<V: AsRef<str> + Clone + 'static>(
     on_select: impl Fn(&mut TavcodeApp, V, &mut Context<TavcodeApp>) + Clone + 'static,
 ) -> impl IntoElement {
     let c = t.controls();
+    let bounds: controls::SegmentBounds = Rc::new(RefCell::new(vec![Default::default(); options.len()]));
+    let at = options.iter().position(|(value, _)| value.as_ref() == active);
+    let pill = at.map(|at| controls::SegmentPill {
+        id: SharedString::from(format!("{id}-pill")).into(),
+        at,
+        bounds: bounds.clone(),
+        color: t.accent_surface,
+    });
     div()
+        .relative()
         .p(px(c.segment_inset))
         .rounded(px(999.0))
         .bg(bg_override.unwrap_or(t.canvas))
@@ -917,11 +819,13 @@ pub fn render_segments<V: AsRef<str> + Clone + 'static>(
         .flex_none()
         .items_center()
         .gap(px(2.0))
+        .children(pill)
         .children(options.into_iter().enumerate().map(|(i, (val, label))| {
             let is_active = val.as_ref() == active;
             let cb = on_select.clone();
             div()
                 .id(SharedString::from(format!("{id}-{i}")))
+                .relative()
                 .h(px(c.segment_height))
                 .px(px(c.segment_padding_x))
                 .rounded(px(999.0))
@@ -930,16 +834,20 @@ pub fn render_segments<V: AsRef<str> + Clone + 'static>(
                 .justify_center()
                 .text_size(px(c.segment_font_size))
                 .font_weight(FontWeight::MEDIUM)
-                .cursor_pointer()
-                .when(is_active, |s| {
-                    s.bg(t.accent_surface)
-                        .text_color(t.accent_surface_foreground)
+                .map(|s| {
+                    if is_active {
+                        s.text_color(t.accent_surface_foreground)
+                    } else {
+                        s.text_color(t.text_muted).hover(|h| h.text_color(t.text)).active(|a| a.opacity(0.7))
+                    }
                 })
-                .when(!is_active, |s| {
-                    s.text_color(t.text_muted)
-                        .hover(|h| h.text_color(t.text))
-                })
-                .on_click(cx.listener(move |this, _, _, cx| cb(this, val.clone(), cx)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !is_active {
+                        platform().haptic(Haptic::Selection);
+                    }
+                    cb(this, val.clone(), cx);
+                }))
+                .child(controls::measure_segment(bounds.clone(), i))
                 .child(label)
         }))
 }
@@ -1031,7 +939,6 @@ pub fn render_select(
                 .text_size(px(c.select_font_size))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(t.text)
-                .cursor_pointer()
                 .hover(|s| s.bg(if field_style { t.surface_raised.into() } else { t.hover_overlay() }))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1077,69 +984,31 @@ pub fn render_select(
         })
         .when(is_open && !app.phone.active(), |el| {
             let selected_owned = selected.to_string();
-            let t_menu = t.clone();
             el.child(
-                deferred(crate::ui::parts::fade_in(
-                    crate::ui::bounce::bouncy_box(SharedString::from(format!("sel-menu-bounce-{select_id}")), div()
-                        .id(SharedString::from(format!("sel-menu-{select_id}")))
-                        .occlude()
-                        .absolute()
-                        .map(|s| if look == SelectLook::Row { s.bottom(px(h + 4.0)).right_0() } else { s.top(px(h + 4.0)).left_0() })
-                        .min_w(px(if field_style { 180.0 } else { 156.0 }))
-                        .max_h(px(240.0))
-                        .overflow_y_scroll()
-                        .p(px(4.0))
-                        .rounded(px(t_menu.radius(16.0)))
-                        .bg(t_menu.surface_overlay)
-                        .border_1()
-                        .border_color(t_menu.border)
-                        .shadow(t_menu.shadow(tavcode_ui_bundle::ShadowToken::Menu))
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                        .on_scroll(|_, _, cx| cx.stop_propagation())
-                        .on_click(|_, _, cx| cx.stop_propagation()))
-                        .children(options.into_iter().enumerate().map(|(i, opt)| {
-                            let active = opt.value == selected_owned;
-                            let val = opt.value.clone();
-                            let cb = on_select.clone();
-                            div()
-                                .id(SharedString::from(format!("sel-opt-{select_id}-{i}")))
-                                .min_h(px(c.select_height))
-                                .px(px(10.0))
-                                .rounded(px(t_menu.radius(10.0)))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(8.0))
-                                .text_size(px(c.select_font_size))
-                                .cursor_pointer()
-                                .when(active, |s| {
-                                    s.bg(t_menu.accent_surface)
-                                        .text_color(t_menu.accent_surface_foreground)
-                                        .font_weight(FontWeight::MEDIUM)
-                                })
-                                .when(!active, |s| {
-                                    s.text_color(t_menu.text)
-                                        .hover(|h| h.bg(t_menu.hover_overlay()))
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.modal_state.open_select = None;
-                                    cb(this, val.clone(), cx);
-                                }))
-                                .child(SharedString::from(opt.label))
-                                .when(active, |s| {
-                                    s.child(
-                                        svg()
-                                            .path(crate::icons::svg_path("icons/check.svg"))
-                                            .size(px(13.0))
-                                            .text_color(t_menu.accent_surface_foreground),
-                                    )
-                                })
-                        })),
+                deferred(crate::ui::parts::enter(
+                    crate::ui::bounce::bouncy_box(
+                        SharedString::from(format!("sel-menu-bounce-{select_id}")),
+                        popup(SharedString::from(format!("sel-menu-{select_id}")), t)
+                            .absolute()
+                            .map(|s| if look == SelectLook::Row { s.bottom(px(h + 4.0)).right_0() } else { s.top(px(h + 4.0)).left_0() })
+                            .min_w(px(if field_style { 180.0 } else { 156.0 }))
+                            .max_h(px(280.0))
+                            .overflow_y_scroll()
+                            .on_click(|_, _, cx| cx.stop_propagation()),
+                    )
+                    .children(options.into_iter().enumerate().map(|(i, opt)| {
+                        let picked = opt.value == selected_owned;
+                        let (value, on_select) = (opt.value.clone(), on_select.clone());
+                        popup_row(SharedString::from(format!("sel-opt-{select_id}-{i}")), picked, t, cx.listener(move |this, _, _, cx| {
+                            this.modal_state.open_select = None;
+                            on_select(this, value.clone(), cx);
+                        }))
+                        .flex_none()
+                        .child(div().flex_1().min_w_0().child(SharedString::from(opt.label)))
+                        .when(picked, |s| s.child(icon("check", 14.0, t.accent_surface_foreground)))
+                    })),
                     SharedString::from(format!("sel-menu-in-{select_id}")),
+                    &t.motion().context_card,
                 ))
                 .with_priority(60),
             )
@@ -1285,15 +1154,57 @@ pub fn render_pill_input(
         .child(div().flex_1().min_w_0().overflow_hidden().child(input))
 }
 
-/// Confirmation dialog matching `.confirm-overlay` in `dialogs.css`.
+/// Asks before something that cannot be taken back: a dialog, or on a phone a sheet with the
+/// action and a way out in reach of the thumb.
 pub fn render_confirm_overlay(
+    app: &TavcodeApp,
     confirm: &PendingConfirm,
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
-) -> impl IntoElement {
+) -> AnyElement {
+    let message = SharedString::from(confirm.message.clone());
+    let label = SharedString::from(confirm.confirm_label.clone());
+    if app.phone.active() {
+        return render_confirm_sheet(message, label, t, cx);
+    }
     let action = confirm.action.clone();
+    let dismiss = cx.listener(|this: &mut TavcodeApp, _: &gpui::ClickEvent, _, cx| {
+        this.modal_state.confirm = None;
+        cx.notify();
+    });
+    let dialog = div()
+        .id("confirm-dialog")
+        .occlude()
+        .w(px(360.0))
+        .max_w(gpui::relative(0.90))
+        .p(px(24.0))
+        .rounded(px(t.radius(24.0)))
+        .bg(t.surface_overlay)
+        .text_color(t.text)
+        .shadow(t.shadow(tavcode_ui_bundle::ShadowToken::Alert))
+        .flex()
+        .flex_col()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .child(div().text_size(px(16.0)).font_weight(FontWeight::SEMIBOLD).child(message))
+        .child(
+            div()
+                .mt(px(22.0))
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(px(8.0))
+                .child(render_md_btn("confirm-cancel", "取消", None, BtnVariant::Secondary, false, false, t, dismiss))
+                .child(render_md_btn("confirm-ok", label, None, BtnVariant::DangerFilled, false, false, t, cx.listener(
+                    move |this, _, _, cx| {
+                        this.modal_state.confirm = None;
+                        execute_confirmed_action(this, action.clone(), cx);
+                        cx.notify();
+                    },
+                ))),
+        );
     div()
-        .id("settings-confirm-overlay")
+        .id("confirm-overlay")
         .occlude()
         .absolute()
         .inset_0()
@@ -1309,73 +1220,46 @@ pub fn render_confirm_overlay(
             this.modal_state.confirm = None;
             cx.notify();
         }))
+        .child(crate::ui::parts::enter(dialog, "confirm-in", &t.motion().context_card))
+        .into_any_element()
+}
+
+/// The action runs once the sheet has gone, so a second tap cannot repeat it.
+fn render_confirm_sheet(message: SharedString, label: SharedString, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
+    let sheet = SheetHandle::default();
+    let closed = cx.listener(|this: &mut TavcodeApp, _: &(), _, cx| {
+        let accepted = std::mem::take(&mut this.modal_state.confirm_accepted);
+        if let Some(confirm) = this.modal_state.confirm.take().filter(|_| accepted) {
+            execute_confirmed_action(this, confirm.action, cx);
+        }
+        cx.notify();
+    });
+    let (accept, cancel) = (sheet.clone(), sheet.clone());
+    let wide = |button: gpui::Stateful<gpui::Div>| button.w_full().h(px(50.0)).text_size(px(17.0));
+    Sheet::new("confirm-sheet", sheet, t, move |window, cx| closed(&(), window, cx))
         .child(
             div()
-                .id("settings-confirm-dialog")
-                .occlude()
-                .w(px(360.0))
-                .max_w(gpui::relative(0.90))
-                .p(px(24.0))
-                .rounded(px(t.radius(28.0)))
-                .bg(t.surface_overlay)
-                .text_color(t.text)
-                .shadow(t.shadow(tavcode_ui_bundle::ShadowToken::Alert))
+                .flex_none()
+                .w_full()
+                .px(px(16.0))
+                .pt(px(6.0))
+                .pb(px(14.0))
                 .flex()
                 .flex_col()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .text_size(px(16.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(SharedString::from(confirm.message.clone())),
-                )
-                .child(
-                    div()
-                        .mt(px(22.0))
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .id("confirm-cancel-btn")
-                                .px(px(18.0))
-                                .py(px(9.0))
-                                .rounded(px(999.0))
-                                .bg(t.muted)
-                                .text_color(t.text)
-                                .text_size(px(13.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .cursor_pointer()
-                                .hover(|s| s.opacity(0.9))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.modal_state.confirm = None;
-                                    cx.notify();
-                                }))
-                                .child("取消"),
-                        )
-                        .child(
-                            div()
-                                .id("confirm-ok-btn")
-                                .px(px(18.0))
-                                .py(px(9.0))
-                                .rounded(px(999.0))
-                                .bg(t.error)
-                                .text_color(rgb(0xFFFFFF))
-                                .text_size(px(13.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .cursor_pointer()
-                                .hover(|s| s.opacity(0.9))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.modal_state.confirm = None;
-                                    execute_confirmed_action(this, action.clone(), cx);
-                                    cx.notify();
-                                }))
-                                .child(SharedString::from(confirm.confirm_label.clone())),
-                        ),
-                ),
+                .gap(px(10.0))
+                .child(div().px(px(8.0)).pb(px(8.0)).text_center().text_size(t.font(15.0)).text_color(t.text_muted).child(message))
+                .child(wide(render_md_btn("confirm-ok", label, None, BtnVariant::Danger, false, false, t, cx.listener(
+                    move |this, _, window, _| {
+                        platform().haptic(Haptic::Warning);
+                        this.modal_state.confirm_accepted = true;
+                        accept.close(window);
+                    },
+                ))))
+                .child(wide(render_md_btn("confirm-cancel", "取消", None, BtnVariant::Secondary, false, false, t, move |_, window, _| {
+                    cancel.close(window);
+                }))),
         )
+        .into_any_element()
 }
 
 fn execute_confirmed_action(
@@ -1384,6 +1268,7 @@ fn execute_confirmed_action(
     cx: &mut Context<TavcodeApp>,
 ) {
     match action {
+        ConfirmActionKind::DeleteThread { id } => app.delete_thread_now(id),
         ConfirmActionKind::RemoveTheme { id } => app.remove_custom_theme(id, cx),
         ConfirmActionKind::LeaveSettings(to) => leave::leave_now(app, to, cx),
         ConfirmActionKind::StopTunnel => devices::stop_tunnel(app),

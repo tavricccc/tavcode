@@ -13,7 +13,7 @@ use crate::ui::parts::{caption_space, icon_button, tap_while_gliding, title_bar}
 use crate::ui::slide::Slide;
 use crate::ui::{ActiveModal, CloseOverlay, TavcodeApp, bundle_page, drawer, panes};
 use gpui::{
-    AnyElement, BackGestureEvent, BackGesturePhase, Context, FontWeight, MouseButton, SharedString, Window, deferred,
+    AnyElement, BackGestureEvent, BackGesturePhase, Context, FontWeight, MouseButton, ScrollHandle, SharedString, Window, deferred,
     div, prelude::*, px,
 };
 use sheet::{Sheet, SheetHandle, SheetHeight};
@@ -47,6 +47,12 @@ pub struct PhoneState {
     subagents: Vec<String>,
     search_open: bool,
     usage_filter_open: bool,
+    /// The list of conversations was pulled down and loads again.
+    pub(super) refreshing: bool,
+    usage_scroll: ScrollHandle,
+    settings_scroll: ScrollHandle,
+    /// Where the page in front was when it started to go back to its top.
+    to_top: Option<(f32, Instant)>,
     tab_slide: Slide,
     chat: Slide,
     subagent: Slide,
@@ -74,6 +80,10 @@ impl Default for PhoneState {
             subagents: Vec::new(),
             search_open: false,
             usage_filter_open: false,
+            refreshing: false,
+            usage_scroll: ScrollHandle::new(),
+            settings_scroll: ScrollHandle::new(),
+            to_top: None,
             tab_slide: Slide::new(0.0),
             chat: page_slide(),
             subagent: page_slide(),
@@ -207,7 +217,7 @@ impl TavcodeApp {
         let (now, still) = (Instant::now(), cx.reduce_motion());
         let width = f32::from(window.viewport_size().width);
         let modal_open = !matches!(self.active_modal, ActiveModal::None);
-        let asking = self.modal_state.confirm.is_some() || self.confirm_delete.is_some() || self.drawer_state.ql_lightbox_open;
+        let asking = self.modal_state.confirm.is_some() || self.drawer_state.ql_lightbox_open;
         let front = (self.top_page(), self.phone.subagents.len(), asking);
         if std::mem::replace(&mut self.phone.front, front) != front {
             window.defer(cx, |window, cx| window.blur(cx));
@@ -304,7 +314,7 @@ impl TavcodeApp {
         let style = &t.ui.components.phone;
         let back = |window: &mut Window, cx: &mut Context<Self>| {
             let _ = &window;
-            icon_button("page-back", "arrow-left", t.ui.text.header.back.to_string(), style.top_button_size, false, t,
+            icon_button("page-back", "chevron-left", t.ui.text.header.back.to_string(), style.top_button_size, false, t,
                 cx.listener(|this, _, window, cx| this.phone_back(window, cx)))
         };
         let Some(open) = modals::Open::of(modal) else {
@@ -330,10 +340,13 @@ impl TavcodeApp {
                             .flex_1()
                             .min_w_0()
                             .truncate()
+                            .text_center()
                             .text_size(px(style.bar_font_size))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
+                    // As wide as the back button, so the title stands in the middle.
+                    .child(div().flex_none().size(px(style.top_button_size)))
                     .child(tap_while_gliding()),
             )
             .child(
@@ -384,13 +397,19 @@ impl TavcodeApp {
                 let chips = chip_line("usage-filters", t).children(usage::render_usage_filters(self, modals::settings::SelectLook::Chip, t, cx));
                 el.child(crate::ui::parts::fade_in(chips, "usage-filters-in"))
             })
-            .child(
+            .child({
+                let refresh = cx.listener(|this: &mut Self, _: &(), _, cx| {
+                    usage::refresh(this);
+                    cx.notify();
+                });
                 bouncy_area("phone-usage-bounce", page_body("phone-usage-body")
                     .pt(px(4.0))
                     .px(px(style.page_padding_x))
                     .pb(bottom)
-                    .child(usage::render_usage_body(self, width, t, cx))),
-            )
+                    .child(usage::render_usage_body(self, width, t, cx)))
+                .track(&self.phone.usage_scroll)
+                .refresh(usage::refreshing(self), t.text_muted, move |window, cx| refresh(&(), window, cx))
+            })
             .into_any_element()
     }
 

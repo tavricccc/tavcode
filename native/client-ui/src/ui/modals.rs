@@ -38,7 +38,7 @@ const SETTINGS_PAGES: &[NavPage] = &[
         label: "一般",
         icon: "icons/sliders-horizontal.svg",
         group: "",
-        terms: "通知 機器 編輯器 啟動 系統列 自動恢復 壓縮 清理 空間 資料庫 閒置 自動關閉 記憶體 暫存 代理 worktree",
+        terms: "通知 機器 編輯器 啟動 系統列 額度 自動送出 自動恢復 壓縮 清理 空間 資料庫 閒置 自動關閉 記憶體 暫存 代理 worktree",
     },
     NavPage {
         id: "appearance",
@@ -286,7 +286,7 @@ fn render_settings_dialog(
                         .flex()
                         .items_center()
                         .gap(px(10.0))
-                        .text_size(px(14.0))
+                        .text_size(t.font(14.0))
                         .text_color(t.text_muted)
                         .child(
                             svg()
@@ -304,9 +304,9 @@ fn render_settings_dialog(
                             div()
                                 .px(px(5.0))
                                 .py(px(1.0))
-                                .rounded(px(5.0))
+                                .rounded(px(8.0))
                                 .bg(t.hover_overlay())
-                                .text_size(px(12.0))
+                                .text_size(t.font(12.0))
                                 .text_color(t.text_muted)
                                 .child("/"),
                         ),
@@ -327,7 +327,7 @@ fn render_settings_dialog(
                                     .px(px(10.0))
                                     .flex()
                                     .justify_center()
-                                    .text_size(px(13.0))
+                                    .text_size(t.font(13.0))
                                     .text_color(t.text_muted)
                                     .child("找不到設定"),
                             )
@@ -344,7 +344,7 @@ fn render_settings_dialog(
                                             .mt(px(22.0))
                                             .mx(px(9.0))
                                             .mb(px(7.0))
-                                            .text_size(px(12.0))
+                                            .text_size(t.font(12.0))
                                             .text_color(t.text_muted)
                                             .child(page.group),
                                     )
@@ -356,12 +356,11 @@ fn render_settings_dialog(
                                         .py(px(6.0))
                                         .px(px(11.0))
                                         .mb(px(3.0))
-                                        .rounded(px(t.radius(19.0)))
+                                        .rounded(px(t.radius(18.0)))
                                         .flex()
                                         .items_center()
                                         .gap(px(10.0))
-                                        .text_size(px(14.0))
-                                        .cursor_pointer()
+                                        .text_size(t.font(14.0))
                                         .when(active, |s| {
                                             s.bg(t.accent_surface)
                                                 .text_color(t.accent_surface_foreground)
@@ -412,7 +411,7 @@ fn render_settings_dialog(
                         .flex()
                         .items_center()
                         .gap(px(10.0))
-                        .text_size(px(14.0))
+                        .text_size(t.font(14.0))
                         .font_weight(FontWeight::MEDIUM)
                         .child(if let Some(dtitle) = detail_title {
                             div()
@@ -426,20 +425,19 @@ fn render_settings_dialog(
                                         .id("settings-back-btn")
                                         .h(px(30.0))
                                         .px(px(10.0))
-                                        .rounded(px(t.radius(15.0)))
+                                        .rounded(px(t.radius(18.0)))
                                         .flex()
                                         .flex_none()
                                         .items_center()
                                         .gap(px(6.0))
                                         .text_color(t.text_muted)
-                                        .cursor_pointer()
                                         .hover(|s| s.bg(t.hover_overlay()).text_color(t.text))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.leave_settings(Leave::ProviderList, cx);
                                         }))
                                         .child(
                                             svg()
-                                                .path(crate::icons::svg_path("icons/arrow-left.svg"))
+                                                .path(crate::icons::svg_path("icons/chevron-left.svg"))
                                                 .size(px(16.0))
                                                 .text_color(t.text_muted),
                                         )
@@ -473,8 +471,8 @@ fn render_settings_dialog(
                                 .flex_none()
                                 .items_center()
                                 .justify_center()
-                                .cursor_pointer()
                                 .hover(|s| s.bg(t.hover_overlay()))
+                                .active(|s| s.bg(t.press_overlay()))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.leave_settings(Leave::Close, cx);
                                 }))

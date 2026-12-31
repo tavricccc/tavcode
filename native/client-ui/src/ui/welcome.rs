@@ -20,10 +20,9 @@ impl TavcodeApp {
                 .when(self.remote.retry || self.remote.confirm_forget, |el| el.child(
                     div().absolute().bottom(insets.bottom + px(24.0)).flex().gap(px(24.0))
                         .text_color(t.text_muted)
-                        .child(div().id("retry-group").py(px(12.0)).child("重試")
+                        .child(quiet_action("retry-group", "重試", t)
                             .on_click(cx.listener(|app, _, _, cx| app.pair(cx))))
-                        .child(div().id("leave-group").py(px(12.0))
-                            .child(if self.remote.confirm_forget { "確認離開群組" } else { "離開群組" })
+                        .child(quiet_action("leave-group", if self.remote.confirm_forget { "確認離開群組" } else { "離開群組" }, t)
                             .on_click(cx.listener(|app, _, _, cx| app.forget_pairing(cx))))
                 ));
         }
@@ -79,7 +78,7 @@ impl TavcodeApp {
                             div()
                                 .w_full()
                                 .mt(px(16.0))
-                                .text_size(px(14.0))
+                                .text_size(t.font(14.0))
                                 .child(label)
                                 .child(
                                     div()
@@ -100,8 +99,7 @@ impl TavcodeApp {
                     )
                 })
                 .when(saved.is_none() && !busy, |el| {
-                    el.child(div().id("scan-pair").mt(px(8.0)).min_h(px(44.0))
-                        .flex().items_center().text_color(t.accent).child("掃描配對 QR Code")
+                    el.child(quiet_action("scan-pair", "掃描配對 QR Code", t).mt(px(8.0)).text_color(t.accent)
                         .on_click(cx.listener(|_, _, window, cx| {
                             window.blur(cx);
                             let Some(scan) = crate::platform::platform().pairing_scanner() else { return };
@@ -127,10 +125,10 @@ impl TavcodeApp {
                         })))
                 })
                 .when_some(self.remote.error.clone(), |el, error| {
-                    el.child(div().mt(px(12.0)).text_size(px(14.0)).child(error))
+                    el.child(div().mt(px(12.0)).text_size(t.font(14.0)).child(error))
                 })
                 .when(!self.remote.manual, |el| el.child(
-                    div().id("manual-pair").py(px(12.0)).text_color(t.text_muted).child("手動輸入")
+                    quiet_action("manual-pair", "手動輸入", t)
                         .on_click(cx.listener(|app, _, _, cx| { app.remote.manual = true; cx.notify(); }))
                 ))
                 .when(self.remote.manual, |el| el.child(
@@ -206,7 +204,6 @@ impl TavcodeApp {
                             .rounded(px(t.radius(24.0)))
                             .text_color(t.text_muted)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .cursor_pointer()
                             .active(|s| s.opacity(0.8))
                             .on_click(cx.listener(|app, _, window, cx| {
                                 if app.remote.busy {
@@ -235,4 +232,20 @@ impl TavcodeApp {
             );
         div().id("welcome-page").size_full().child(page)
     }
+}
+
+/// A choice beside the main button, as tall as a finger needs.
+fn quiet_action(id: &'static str, label: &'static str, t: &crate::theme::ThemeTokens) -> Stateful<Div> {
+    div()
+        .id(id)
+        .h(px(44.0))
+        .px(px(18.0))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .text_size(t.font(14.0))
+        .text_color(t.text_muted)
+        .hover(|s| s.bg(t.hover_overlay()))
+        .active(|s| s.bg(t.press_overlay()))
+        .child(label)
 }

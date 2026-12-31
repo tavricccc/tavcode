@@ -108,7 +108,7 @@ pub fn render_voice_section(
         active.voice_thinking_level.as_str()
     };
 
-    let outer = px(t.radius(23.0));
+    let outer = px(t.radius(24.0));
     let inner = px(7.0);
 
     div()
@@ -147,13 +147,13 @@ pub fn render_voice_section(
         )
         .child(if !is_local && app.modal_state.voice_remote_settings.is_none() {
             div()
-                .rounded(px(t.radius(22.0)))
+                .rounded(px(t.radius(24.0)))
                 .bg(t.muted)
                 .py(px(28.0))
                 .px(px(16.0))
                 .flex()
                 .justify_center()
-                .text_size(px(13.0))
+                .text_size(t.font(13.0))
                 .text_color(t.text_muted)
                 .child(if loading_remote {
                     "讀取中…"
@@ -302,7 +302,7 @@ pub fn render_voice_section(
                     .gap(px(8.0))
                     .child(
                         div()
-                            .text_size(px(14.0))
+                            .text_size(t.font(14.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(t.text)
                             .child("轉錄指令"),

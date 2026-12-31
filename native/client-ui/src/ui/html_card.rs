@@ -123,7 +123,7 @@ pub(super) fn picture(shot: Option<&HtmlShot>, scale: f32, t: &ThemeTokens) -> A
     let note = |text: String| {
         div()
             .p(px(16.0))
-            .text_size(px(13.0))
+            .text_size(t.font(13.0))
             .text_color(t.text_muted)
             .child(SharedString::from(text))
             .into_any_element()
@@ -188,7 +188,7 @@ pub(super) fn render(
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(13.0))
+                        .text_size(t.font(13.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(t.text)
                         .child(SharedString::from(title.clone())),

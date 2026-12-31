@@ -91,7 +91,7 @@ pub fn render_chat_pane(
                     .mt(px(8.0))
                     .px(px(14.0))
                     .py(px(10.0))
-                    .rounded(px(t.radius(14.0)))
+                    .rounded(px(t.radius(12.0)))
                     .bg(t.muted)
                     .border_1()
                     .border_color(t.error)
@@ -101,7 +101,7 @@ pub fn render_chat_pane(
                     .gap(px(12.0))
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(t.font(13.0))
                             .text_color(t.error)
                             .child(SharedString::from(format!("無法連上背景服務：{err}"))),
                     ),
@@ -213,12 +213,12 @@ fn render_find_bar(
         .gap(px(6.0))
         .shadow(t.shadow(tavcode_ui_bundle::ShadowToken::FindBar))
         .child(icon("search", 14.0, t.text_muted))
-        .child(div().flex_1().min_w_0().text_size(px(13.0)).child(app.find_input.clone()))
+        .child(div().flex_1().min_w_0().text_size(t.font(13.0)).child(app.find_input.clone()))
         .when(!label.is_empty(), |el| {
             el.child(
                 div()
                     .flex_none()
-                    .text_size(px(11.5))
+                    .text_size(t.font(11.5))
                     .text_color(t.text_muted)
                     .child(SharedString::from(label)),
             )
@@ -310,8 +310,7 @@ fn folder_rows(app: &TavcodeApp, sheet: &SheetHandle, t: &ThemeTokens, cx: &mut 
                 .flex()
                 .items_center()
                 .gap(px(5.0))
-                .text_size(px(12.0))
-                .cursor_pointer()
+                .text_size(t.font(12.0))
                 .map(|s| if selected {
                     s.bg(t.accent_surface).text_color(t.accent_surface_foreground)
                 } else {
@@ -412,7 +411,7 @@ fn render_project_menu(app: &TavcodeApp, choices: &[ProjectChoice], env_id: &str
         let (envs, online) = (app.environments(), app.online_devices());
         let mut rows = Vec::new();
         if !app.phone.active() {
-            rows.push(div().px(px(10.0)).py(px(4.0)).text_size(px(11.0)).text_color(t.text_muted).child("專案清單").into_any_element());
+            rows.push(div().px(px(10.0)).py(px(4.0)).text_size(t.font(11.0)).text_color(t.text_muted).child("專案清單").into_any_element());
         }
         rows.extend(choices.iter().enumerate().map(|(i, choice)| {
             let selected = choice.is_at(env_id, &app.new_thread_cwd);
@@ -431,7 +430,7 @@ fn render_project_menu(app: &TavcodeApp, choices: &[ProjectChoice], env_id: &str
                     .ml_auto()
                     .max_w(px(150.0))
                     .truncate()
-                    .text_size(px(11.5))
+                    .text_size(t.font(11.5))
                     .text_color(t.text_muted)
                     .child(SharedString::from(choice.place(&envs))),
             )
@@ -509,7 +508,7 @@ fn render_new_chat_view(
         .items_center()
         .flex_wrap()
         .gap(px(6.0))
-        .text_size(px(13.0))
+        .text_size(t.font(13.0))
         // Project / folder selector trigger
         .child(
             div()
@@ -522,8 +521,8 @@ fn render_new_chat_view(
                 .items_center()
                 .gap(px(6.0))
                 .text_color(t.text)
-                .cursor_pointer()
                 .hover(|s| s.bg(t.hover_overlay()))
+                .active(|s| s.bg(t.press_overlay()))
                 .tip(if cwd_display.is_empty() { "選擇專案或資料夾".to_string() } else { cwd_display.clone() }, t)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if has_projects || this.project_menu_open {
@@ -551,8 +550,9 @@ fn render_new_chat_view(
                 .text_color(t.text_muted)
                 .when(phone, |s| s.bg(t.muted))
                 .when(can_switch, |el| {
-                    el.cursor_pointer()
+                    el
                         .hover(|s| s.bg(t.hover_overlay()))
+                        .active(|s| s.bg(t.press_overlay()))
                         .tip("執行裝置", t)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.device_menu_open = !this.device_menu_open;
@@ -579,7 +579,6 @@ fn render_new_chat_view(
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .cursor_pointer()
                 .map(|s| {
                     if worktree {
                         s.bg(t.accent_surface).text_color(t.accent_surface_foreground)

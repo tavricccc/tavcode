@@ -1,5 +1,5 @@
 //! Shared message composer, model picker,
-//! slash/`@` autocomplete, and auto-resume card.
+//! and slash/`@` autocomplete.
 //!
 //! Explicitly targets `Option<&Thread>` (`Some(thread)` or `None` for new chat),
 //! so split panes and subagent drawers share one implementation without ever misrouting sends.
@@ -11,6 +11,7 @@ use crate::protocol::ThreadEvent;
 use serde_json::Value;
 use crate::theme::ThemeTokens;
 use crate::ui::bounce::bouncy_area;
+use crate::ui::controls::{BtnVariant, button};
 use crate::ui::modals::settings::{SelectLook, SelectOption, render_select};
 use crate::ui::phone::sheet::{Sheet, SheetHandle, SheetHeight};
 use crate::ui::parts::{TooltipExt, activity_animation, alpha, dropdown, fade_in, icon, icon_button, loader, popup, popup_row, tap_while_gliding};
@@ -347,7 +348,7 @@ pub fn render_composer_with_menus(
     div()
         .w_full()
         .relative()
-        .child(render_auto_resume_card(app, thread, t, cx))
+        .children(super::resume::render_resume_card(app, thread, t, cx))
         .child(render_composer_box(app, thread, &key, input, &text, is_running, pane_width, t, cx))
         .when_some(ac, |el, kind| {
             el.child(
@@ -552,32 +553,13 @@ fn render_composer_box(
                                 .gap(px(6.0))
                                 .when(app.last_voice_wav.is_some(), |b| {
                                     b.child(
-                                        div()
-                                            .id("btn-voice-retry")
-                                            .px(px(10.0))
-                                            .py(px(3.0))
-                                            .rounded_full()
-                                            .bg(t.accent)
-                                            .text_color(t.accent_foreground)
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.retry_voice_transcription(cx);
-                                            }))
-                                            .child(labels.voice_retry.to_string()),
+                                        button("btn-voice-retry", labels.voice_retry.to_string(), None, BtnVariant::Tonal, true, false, false, t,
+                                            cx.listener(|this, _, _, cx| this.retry_voice_transcription(cx))),
                                     )
                                 })
                                 .child(
-                                    div()
-                                        .id("btn-voice-clear")
-                                        .px(px(8.0))
-                                        .py(px(3.0))
-                                        .rounded_full()
-                                        .bg(t.secondary)
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.clear_voice_error(cx);
-                                        }))
-                                        .child(labels.voice_clear.to_string()),
+                                    button("btn-voice-clear", labels.voice_clear.to_string(), None, BtnVariant::Secondary, true, false, false, t,
+                                        cx.listener(|this, _, _, cx| this.clear_voice_error(cx))),
                                 ),
                         )
                     })
@@ -633,7 +615,6 @@ fn render_composer_box(
                         .id(SharedString::from(format!("mode-{mode}-{key}")))
                         .tip(hint, t)
                         .rounded_full()
-                        .cursor_pointer()
                         .map(|s| {
                             if picked {
                                 s.bg(t.accent_surface).text_color(t.accent_surface_foreground)
@@ -680,7 +661,6 @@ fn render_composer_box(
                     .items_center()
                     .gap(px(if phone { 3.0 } else { 6.0 }))
                     .when(phone, |s| s.flex_none().justify_center().min_w(px(style.voice_button_size)))
-                    .cursor_pointer()
                     .hover(|s| s.bg(t.hover_overlay()))
                     .active(|s| s.opacity(0.72))
                     .tip(labels.choose_model.to_string(), t)
@@ -748,7 +728,6 @@ fn render_composer_box(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .cursor_pointer()
                     .hover(|s| s.opacity(0.92))
                     .active(|s| s.opacity(0.75))
                     .tip(labels.stop.to_string(), t)
@@ -797,12 +776,11 @@ fn render_composer_box(
                         .rounded_full()
                         .bg(t.accent_surface)
                         .text_color(t.accent_surface_foreground)
-                        .text_size(px(12.0))
+                        .text_size(t.font(12.0))
                         .flex()
                         .items_center()
                         .justify_center()
                         .gap(px(5.0))
-                        .cursor_pointer()
                         .active(|s| s.opacity(0.72))
                         .on_click(cx.listener(|this, _, _, cx| this.retry_voice_transcription(cx)))
                         .child(icon("rotate-cw", 14.0, t.accent_surface_foreground))
@@ -839,7 +817,6 @@ fn render_composer_box(
                         .items_center()
                         .justify_center()
                         .gap(px(5.0))
-                        .cursor_pointer()
                         .active(|s| s.opacity(0.72))
                         .tip(labels.voice_stop.to_string(), t)
                         .on_click(toggle)
@@ -862,7 +839,7 @@ fn render_composer_box(
                         .when(!phone, |s| {
                             s.child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(t.font(11.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(t.error)
                                     .child(format!("{}:{:02}", seconds / 60, seconds % 60)),
@@ -910,7 +887,7 @@ fn render_composer_box(
                     .items_center()
                     .justify_center()
                     .when(can_send, |s| {
-                        s.cursor_pointer().hover(|h| h.opacity(0.92)).active(|h| h.opacity(0.75))
+                        s.hover(|h| h.opacity(0.92)).active(|h| h.opacity(0.75))
                     })
                     .tip(if scheduled_send { labels.send_scheduled.to_string() } else { labels.send.to_string() }, t)
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1091,7 +1068,6 @@ fn render_model_picker_popover(
             .flex()
             .items_center()
             .justify_center()
-            .cursor_pointer()
             .map(|s| if picked { s.bg(t.accent_surface) } else { s.hover(|h| h.bg(t.hover_overlay())) })
             .active(|s| s.opacity(0.72))
             .tip(name, t)
@@ -1321,7 +1297,6 @@ fn render_model_picker_popover(
                                                 .flex()
                                                 .items_center()
                                                 .gap(px(6.0))
-                                                .cursor_pointer()
                                                 .on_click(cx.listener(move |this, _, window, cx| {
                                                     this.update_thread_model(
                                                         tid.as_deref(),
@@ -1355,8 +1330,8 @@ fn render_model_picker_popover(
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
-                                                .cursor_pointer()
                                                 .hover(|s| s.bg(t.hover_overlay()))
+                                                .active(|s| s.bg(t.press_overlay()))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     if !this.favorite_models.remove(&fav_key) {
                                                         this.favorite_models.insert(fav_key.clone());
@@ -1492,7 +1467,7 @@ fn render_composer_autocomplete(
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(13.0))
+                            .text_size(t.font(13.0))
                             .max_w(gpui::relative(0.6)).truncate().child(name),
                     )
                     .child(
@@ -1500,7 +1475,7 @@ fn render_composer_autocomplete(
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(12.5))
+                            .text_size(t.font(12.5))
                             .text_color(t.text_muted)
                             .child(desc),
                     )
@@ -1520,7 +1495,7 @@ fn render_composer_autocomplete(
                     div()
                         .px(px(10.0))
                         .py(px(4.0))
-                        .text_size(px(11.0))
+                        .text_size(t.font(11.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(t.text_muted)
                         .child("引用對話（Enter 插入）"),
@@ -1535,7 +1510,7 @@ fn render_composer_autocomplete(
                         this.autocomplete_index = 0;
                         cx.notify();
                     }))
-                    .text_size(px(12.5))
+                    .text_size(t.font(12.5))
                     .child(app.provider_mark(Some(&thr.environment_id), thr.provider_driver, &thr.provider_badge, 13.0))
                     .child(
                         div()
@@ -1548,7 +1523,7 @@ fn render_composer_autocomplete(
                     .child(
                         div()
                             .flex_none()
-                            .text_size(px(11.0))
+                            .text_size(t.font(11.0))
                             .text_color(t.text_muted)
                             .child(SharedString::from(thr.id)),
                     )
@@ -1556,245 +1531,6 @@ fn render_composer_autocomplete(
         }
     };
     fade_in(menu, "autocomplete-in")
-}
-
-pub fn render_auto_resume_card(
-    app: &TavcodeApp,
-    thread: Option<&Thread>,
-    t: &ThemeTokens,
-    cx: &mut Context<TavcodeApp>,
-) -> AnyElement {
-    let provider_id = thread
-        .map(|thr| thr.provider_instance_id.as_str())
-        .or(app.selected_provider_instance_id.as_deref());
-    let env_id = thread
-        .map(|thr| thr.environment_id.as_str())
-        .or_else(|| app.draft_env());
-
-    if let Some(thr) = thread {
-        if let Some(ar) = &thr.auto_resume {
-            let tid = thr.id.clone();
-            let tid_send = tid.clone();
-            let tid_cancel = tid.clone();
-            let switched_provider = ar.provider_instance_id != thr.provider_instance_id;
-            let is_continue = ar.reason == "limit_reached";
-            let paused = switched_provider
-                || (ar.reason != "manual" && !app.auto_resume_for(env_id));
-            let heading = if switched_provider {
-                "已切換供應商 · 排程已暫停"
-            } else if paused {
-                "已關閉自動繼續 · 排程已暫停"
-            } else if ar.reason == "manual" {
-                "已排定傳送"
-            } else if is_continue {
-                "已達額度上限 · 重置後自動繼續"
-            } else {
-                "已排定 · 額度重置後自動送出"
-            };
-            let reset_clock = crate::timeline::format_clock_time(&ar.resume_at);
-            let countdown = crate::format::format_short_countdown(&ar.resume_at, !is_continue);
-            let detail = ar
-                .detail
-                .clone()
-                .filter(|d| !d.trim().is_empty())
-                .unwrap_or_else(|| {
-                    if ar.reason == "manual" {
-                        format!("預計 {reset_clock} 送出（{countdown}）")
-                    } else if reset_clock.is_empty() {
-                        format!("預計恢復時間：{countdown}")
-                    } else {
-                        format!("預計 {reset_clock} 重置（{countdown}）")
-                    }
-                });
-            let primary_label = if is_continue { "立即繼續" } else { "現在送出" };
-            let cancel_label = if is_continue { "停止自動繼續" } else { "取消排定" };
-            let items = ar.items.clone();
-
-            return div()
-                .mb(px(8.0))
-                .p(px(12.0))
-                .rounded(px(t.radius(18.0)))
-                .bg(t.muted)
-                .border_1()
-                .border_color(t.border)
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(icon("clock-3", 15.0, if paused { t.text_muted } else { t.accent }))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(2.0))
-                                        .child(
-                                            div()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_size(px(13.0))
-                                                .text_color(t.text)
-                                                .child(heading),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(11.5))
-                                                .text_color(t.text_muted)
-                                                .truncate()
-                                                .child(SharedString::from(detail)),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .when(!switched_provider, |el| {
-                                    el.child(
-                                        div()
-                                            .id(SharedString::from(format!("ar-send-now-{tid_send}")))
-                                            .h(px(28.0))
-                                            .px(px(11.0))
-                                            .rounded_full()
-                                            .bg(t.accent)
-                                            .text_color(t.accent_foreground)
-                                            .text_size(px(12.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .flex()
-                                            .items_center()
-                                            .cursor_pointer()
-                                            .hover(|s| s.opacity(0.9))
-                                            .on_click(cx.listener(move |this, _, _, _| {
-                                                this.trigger_auto_resume_now(&tid_send);
-                                            }))
-                                            .child(primary_label),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("ar-cancel-{tid_cancel}")))
-                                        .h(px(28.0))
-                                        .px(px(11.0))
-                                        .rounded_full()
-                                        .bg(t.secondary)
-                                        .text_color(t.text)
-                                        .text_size(px(12.0))
-                                        .flex()
-                                        .items_center()
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(t.hover_overlay()))
-                                        .on_click(cx.listener(move |this, _, _, _| {
-                                            this.cancel_auto_resume(&tid_cancel);
-                                        }))
-                                        .child(cancel_label),
-                                ),
-                        ),
-                )
-                .when(!items.is_empty(), |el| {
-                    el.child(
-                        crate::ui::bounce::bouncy_box(SharedString::from(format!("schedule-bounce-{tid}")), div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .id(SharedString::from(format!("schedule-items-{tid}")))
-                            .max_h(px(120.0))
-                            .overflow_y_scroll())
-                            .children(items.into_iter().enumerate().map(|(idx, item)| {
-                                let item_id = item.id.clone();
-                                let tid_rm = tid.clone();
-                                let tid_edit = tid.clone();
-                                let edit_id = item.id.clone();
-                                div().flex_none()
-                                    .px(px(10.0))
-                                    .py(px(5.0))
-                                    .rounded(px(10.0))
-                                    .bg(t.canvas)
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(8.0))
-                                    .text_size(px(12.0))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_color(t.text)
-                                            .child(SharedString::from(item.content)),
-                                    )
-                                    .child(
-                                        div().id(SharedString::from(format!("ar-edit-{tid_edit}-{idx}")))
-                                            .px(px(6.0)).py(px(2.0)).rounded_full()
-                                            .text_color(t.accent).cursor_pointer()
-                                            .hover(|s| s.bg(t.hover_overlay()))
-                                            .on_click(cx.listener(move |this, _, _, _| {
-                                                this.remove_auto_resume_item(&tid_edit, edit_id.clone(), true);
-                                            }))
-                                            .child("撤回編輯"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(format!("ar-rm-{tid_rm}-{idx}")))
-                                            .px(px(6.0))
-                                            .py(px(2.0))
-                                            .rounded_full()
-                                            .text_color(t.text_muted)
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(t.hover_overlay()))
-                                            .on_click(cx.listener(move |this, _, _, _| {
-                                                this.remove_auto_resume_item(&tid_rm, item_id.clone(), false);
-                                            }))
-                                            .child("×"),
-                                    )
-                            })),
-                    )
-                })
-                .into_any_element();
-        }
-    }
-
-    // Standby banner when the selected provider's quota is exhausted and auto-resume is enabled
-    if app.auto_resume_for(env_id) {
-        if let Some(reset_at) = app.quota_exhausted_reset_at(provider_id, env_id) {
-            let clock = crate::timeline::format_clock_time(&reset_at);
-            let hint = if clock.is_empty() {
-                "額度已耗盡 · 送出將自動進入排定，重置後自動送出".to_string()
-            } else {
-                format!("額度已耗盡 · 預計 {clock} 重置，送出將自動進入排定")
-            };
-            return div()
-                .mb(px(8.0))
-                .px(px(13.0))
-                .py(px(9.0))
-                .rounded(px(t.radius(16.0)))
-                .bg(t.muted)
-                .border_1()
-                .border_color(t.border)
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .text_size(px(12.5))
-                .text_color(t.text_muted)
-                .child(icon("clock-3", 14.0, t.accent))
-                .child(div().flex_1().min_w_0().truncate().child(SharedString::from(hint)))
-                .into_any_element();
-        }
-    }
-
-    div().into_any_element()
 }
 
 #[cfg(test)]

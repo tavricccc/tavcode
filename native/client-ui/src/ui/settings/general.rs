@@ -8,7 +8,7 @@ use crate::ui::modals::settings::{
     BtnVariant, ModalSignal, SelectOption, render_md_btn, render_md_select, render_pill_input,
     render_section_h3, render_setting_group, render_setting_row, render_switch,
 };
-use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
 use serde_json::json;
 
 fn format_bytes_mb(bytes: u64) -> String {
@@ -120,19 +120,7 @@ pub fn render_general_section(
                     .when(env_name_dirty, |el| {
                         let next_name = env_name_val.trim().to_string();
                         el.child(
-                            div()
-                                .id("gen-save-env-name")
-                                .h(px(32.0))
-                                .px(px(12.0))
-                                .rounded(px(999.0))
-                                .bg(t.accent)
-                                .text_color(t.accent_foreground)
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                            render_md_btn("gen-save-env-name", "儲存", None, BtnVariant::Filled, true, false, t, cx.listener(move |this, _, _, cx| {
                                     this.settings.environment_name = next_name.clone();
                                     if let Some(env) = &mut this.local_environment {
                                         env.name = next_name.clone();
@@ -146,8 +134,7 @@ pub fn render_general_section(
                                     );
                                     this.toast("已更新機器名稱", false);
                                     cx.notify();
-                                }))
-                                .child("儲存"),
+                                })),
                         )
                     })
                     .into_any_element(),
@@ -280,8 +267,8 @@ pub fn render_general_section(
                 t,
             ),
             render_setting_row(
-                "額度重置後自動恢復",
-                Some(SharedString::from("供應商有提供重設時間時，才會自動續送")),
+                "額度重置後自動送出",
+                Some(SharedString::from("額度用完時先留著訊息，重置後接著做")),
                 render_switch(
                     "gen-auto-resume",
                     s.auto_resume_enabled,

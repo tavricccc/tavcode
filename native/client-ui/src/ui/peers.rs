@@ -299,6 +299,28 @@ impl TavcodeApp {
     }
 
     /// Catches up with whatever the directly connected device did while disconnected.
+    /// Reads the conversations of every device again, after somebody pulled the list down.
+    pub fn refresh_threads(&mut self) {
+        if self.phone.refreshing {
+            return;
+        }
+        self.phone.refreshing = true;
+        self.peers_to_refresh.extend(self.peer_links.keys().cloned());
+        self.sync_peer_connections();
+        let before = self.thread_versions();
+        let (api, tx) = (self.api.clone(), self.ui_tx.clone());
+        let socket_id = self.remote.socket_id;
+        self.rt.spawn(async move {
+            // Long enough to see that something happened.
+            let shown = tokio::time::sleep(std::time::Duration::from_millis(500));
+            let (result, ()) = tokio::join!(api.bootstrap(None), shown);
+            let result = result.map_err(|error| error.to_string()).map(|snapshot| {
+                let _ = tx.send(UiSignal::PrimaryRefreshed { socket_id, snapshot: Box::new(snapshot), before });
+            });
+            let _ = tx.send(UiSignal::ThreadsRefreshed(result));
+        });
+    }
+
     pub fn refresh_primary(&mut self) {
         let before = self.thread_versions();
         let (api, tx) = (self.api.clone(), self.ui_tx.clone());

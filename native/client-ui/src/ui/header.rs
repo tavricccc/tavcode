@@ -73,7 +73,7 @@ pub(super) fn render_chat_header(
     let part = |item: HeaderItem| -> Option<AnyElement> {
         Some(match item {
             HeaderItem::BackButton => {
-                icon_button("page-back", "arrow-left", labels.back.to_string(), size, false, t,
+                icon_button("page-back", "chevron-left", labels.back.to_string(), size, false, t,
                     cx.listener(|this, _, window, cx| this.phone_back(window, cx)))
                 .into_any_element()
             }
@@ -129,7 +129,6 @@ pub(super) fn render_chat_header(
                     .items_center()
                     .gap(px(6.0))
                     .text_color(t.text)
-                    .cursor_pointer()
                     .hover(|s| s.bg(t.hover_overlay()))
                     .active(|s| s.opacity(0.72))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -215,7 +214,6 @@ pub(super) fn render_chat_header(
                     .items_center()
                     .gap(px(5.0))
                     .text_size(px(style.counter_font_size))
-                    .cursor_pointer()
                     .text_color(if card_visible { t.accent_surface_foreground } else { t.text_muted })
                     .map(|s| if card_visible { s.bg(t.accent_surface) } else { s.hover(|h| h.bg(t.hover_overlay())) })
                     .active(|s| s.opacity(0.72))
@@ -251,8 +249,8 @@ pub(super) fn render_chat_header(
                     .items_center()
                     .text_size(px(style.counter_font_size))
                     .text_color(t.text_muted)
-                    .cursor_pointer()
                     .hover(|s| s.bg(t.hover_overlay()))
+                    .active(|s| s.bg(t.press_overlay()))
                     .on_click(cx.listener(|this, _, _, cx| this.focus_neighbour(true, cx)))
                     .tip(labels.switch_pane.to_string(), t)
                     .child(format!("{active_idx} / {total}"))

@@ -221,7 +221,6 @@ pub fn render_quick_look_lightbox(
             .flex()
             .items_center()
             .justify_center()
-            .cursor_pointer()
             .hover(|s| s.bg(alpha(rgb(0xFFFFFF), 0.14)))
             .active(|s| s.opacity(0.72))
             .tip(tip_text, &t)
@@ -272,7 +271,7 @@ pub fn render_quick_look_lightbox(
                                 .min_w_0()
                                 .truncate()
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_size(px(13.5))
+                                .text_size(t.font(13.5))
                                 .child(SharedString::from(ql.display_name)),
                         )
                         .when(!dims_label.is_empty(), |el| {
@@ -283,7 +282,7 @@ pub fn render_quick_look_lightbox(
                                     .py(px(2.0))
                                     .rounded_full()
                                     .bg(alpha(rgb(0xFFFFFF), 0.10))
-                                    .text_size(px(11.5))
+                                    .text_size(t.font(11.5))
                                     .text_color(rgb(0xC9C8D0))
                                     .child(SharedString::from(dims_label)),
                             )
@@ -305,7 +304,7 @@ pub fn render_quick_look_lightbox(
                     .child(
                         div()
                             .px(px(4.0))
-                            .text_size(px(12.0))
+                            .text_size(t.font(12.0))
                             .text_color(rgb(0xD4D4DA))
                             .child(SharedString::from(format!(
                                 "{} / {total}",
@@ -348,10 +347,9 @@ pub fn render_quick_look_lightbox(
                                 .rounded_full()
                                 .flex()
                                 .items_center()
-                                .text_size(px(12.0))
+                                .text_size(t.font(12.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(0xF4F4F6))
-                                .cursor_pointer()
                                 .hover(|s| s.bg(alpha(rgb(0xFFFFFF), 0.14)))
                                 .tip("重設為適應視窗", &t)
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -500,7 +498,7 @@ pub fn render_quick_look_lightbox(
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(11.5))
+                .text_size(t.font(11.5))
                 .text_color(alpha(rgb(0xFFFFFF), 0.55))
                 .child(if has_gallery { "← → 切換圖片　·　雙擊放大或還原　·　Esc 關閉" } else { "滾輪縮放　·　雙擊放大或還原　·　Esc 關閉" }),
         )
@@ -522,7 +520,7 @@ pub(crate) fn render_quick_look_in_drawer(
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(13.0))
+            .text_size(t.font(13.0))
             .text_color(t.text_muted)
             .child("讀取中…")
             .into_any_element();
@@ -586,7 +584,7 @@ pub(crate) fn render_quick_look_in_drawer(
         .flex()
         .flex_col()
         .text_color(t.text)
-        .text_size(px(13.0))
+        .text_size(t.font(13.0))
         // Keep the filename visible above image actions on narrow drawers.
         .child(
             div()
@@ -602,7 +600,7 @@ pub(crate) fn render_quick_look_in_drawer(
                 .when(can_go_back, |el| {
                     el.child(icon_button(
                         "ql-back",
-                        "arrow-left",
+                        "chevron-left",
                         "返回上一層",
                         28.0,
                         false,
@@ -613,7 +611,7 @@ pub(crate) fn render_quick_look_in_drawer(
                     ))
                 })
                 .when_some(sheet.filter(|_| !can_go_back).cloned(), |el, sheet| {
-                    el.child(icon_button("ql-leave", "arrow-left", "返回", t.ui.components.phone.top_button_size, false, &t,
+                    el.child(icon_button("ql-leave", "chevron-left", "返回", t.ui.components.phone.top_button_size, false, &t,
                         cx.listener(move |this, _, window, cx| {
                             if this.drawer_state.preview_from_panel && !this.close_preview() {
                                 cx.notify();
@@ -628,7 +626,7 @@ pub(crate) fn render_quick_look_in_drawer(
                         .min_w_0()
                         .when(is_image && app.drawer_width_in(window) < 540.0, |el| el.flex_none().w_full())
                         .font_weight(FontWeight::MEDIUM)
-                        .text_size(px(13.0))
+                        .text_size(t.font(13.0))
                         .truncate()
                         .child(SharedString::from(format!("{}{}", ql.display_name, line_suffix))),
                 )
@@ -658,7 +656,7 @@ pub(crate) fn render_quick_look_in_drawer(
                             .child(
                                 div()
                                     .px(px(3.0))
-                                    .text_size(px(11.5))
+                                    .text_size(t.font(11.5))
                                     .text_color(t.text_muted)
                                     .child(SharedString::from(format!(
                                         "{} / {}",
@@ -684,7 +682,7 @@ pub(crate) fn render_quick_look_in_drawer(
                                 .when(page == 0, |b| b.opacity(0.35)))
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(t.font(12.0))
                                     .text_color(t.text_muted)
                                     .child(SharedString::from(format!("{} / {pages}", page + 1))),
                             )
@@ -714,9 +712,8 @@ pub(crate) fn render_quick_look_in_drawer(
                                     .rounded_full()
                                     .flex()
                                     .items_center()
-                                    .text_size(px(11.5))
+                                    .text_size(t.font(11.5))
                                     .text_color(t.text_muted)
-                                    .cursor_pointer()
                                     .hover(|s| s.bg(t.hover_overlay()).text_color(t.text))
                                     .tip("重設為適應寬度", &t)
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -796,9 +793,8 @@ pub(crate) fn render_quick_look_in_drawer(
                                     .flex()
                                     .items_center()
                                     .gap(px(4.0))
-                                    .text_size(px(11.5))
+                                    .text_size(t.font(11.5))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .cursor_pointer()
                                     .map(|s| {
                                         if is_sel {
                                             s.bg(t.accent_surface)
@@ -841,10 +837,9 @@ pub(crate) fn render_quick_look_in_drawer(
                                     .rounded_full()
                                     .flex()
                                     .items_center()
-                                    .text_size(px(11.5))
+                                    .text_size(t.font(11.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(t.text_muted)
-                                    .cursor_pointer()
                                     .hover(|s| s.bg(t.hover_overlay()).text_color(t.text))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.drawer_state.ql_source_mode =
@@ -964,14 +959,14 @@ pub(crate) fn render_quick_look_in_drawer(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(12.5))
+                            .text_size(t.font(12.5))
                             .child(app.ql_find_input.clone()),
                     )
                     .when(!count_label.is_empty(), |bar| {
                         bar.child(
                             div()
                                 .flex_none()
-                                .text_size(px(11.5))
+                                .text_size(t.font(11.5))
                                 .text_color(t.text_muted)
                                 .child(SharedString::from(count_label)),
                         )
@@ -1035,10 +1030,10 @@ pub(crate) fn render_quick_look_in_drawer(
                 .child(
                     div()
                         .p(px(14.0))
-                        .rounded(px(t.radius(10.0)))
+                        .rounded(px(t.radius(8.0)))
                         .bg(rgba_alpha(t.error, 0.10))
                         .text_color(t.error)
-                        .text_size(px(13.0))
+                        .text_size(t.font(13.0))
                         .line_height(px(19.5))
                         .child(SharedString::from(err)),
                 )
@@ -1055,19 +1050,22 @@ pub(crate) fn render_quick_look_in_drawer(
                 .child(SharedString::from(reason))
                 .when(authorized && (caps.can_reveal_in_explorer || caps.can_download), |el| {
                     el.child(
-                        div()
-                            .id("ql-open-elsewhere")
-                            .h(px(34.0))
-                            .px(px(16.0))
-                            .rounded_full()
-                            .bg(t.accent)
-                            .text_color(t.accent_foreground)
-                            .font_weight(FontWeight::MEDIUM)
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .hover(|s| s.opacity(0.9))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                        crate::ui::controls::button(
+                            "ql-open-elsewhere",
+                            if caps.can_reveal_in_explorer {
+                                "在檔案總管中顯示"
+                            } else if supports(Feature::SystemViewer) {
+                                "開啟"
+                            } else {
+                                "下載"
+                            },
+                            None,
+                            crate::ui::controls::BtnVariant::Filled,
+                            false,
+                            false,
+                            false,
+                            &t,
+                            cx.listener(move |this, _, _, cx| {
                                 if caps.can_reveal_in_explorer {
                                     this.quick_look_local_reveal();
                                 } else if supports(Feature::SystemViewer) {
@@ -1076,14 +1074,8 @@ pub(crate) fn render_quick_look_in_drawer(
                                     this.quick_look_remote_download();
                                 }
                                 cx.notify();
-                            }))
-                            .child(if caps.can_reveal_in_explorer {
-                                "在檔案總管中顯示"
-                            } else if supports(Feature::SystemViewer) {
-                                "開啟"
-                            } else {
-                                "下載"
                             }),
+                        ),
                     )
                 })
                 .into_any_element(),
@@ -1110,7 +1102,7 @@ pub(crate) fn render_quick_look_in_drawer(
                         .when(!section.title.is_empty(), |el| {
                             el.child(
                                 div()
-                                    .text_size(px(12.5))
+                                    .text_size(t.font(12.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(t.text_muted)
                                     .child(SharedString::from(section.title.clone())),
@@ -1119,7 +1111,7 @@ pub(crate) fn render_quick_look_in_drawer(
                         .child(match &section.content {
                             SectionContent::Rows(rows) => render_table(rows, &t),
                             SectionContent::Text(text) => div()
-                                .text_size(px(13.5))
+                                .text_size(t.font(13.5))
                                 .line_height(px(22.0))
                                 .children(text.lines().map(|line| {
                                     div().min_h(px(22.0)).child(SharedString::from(line.to_owned()))
@@ -1170,18 +1162,18 @@ pub(crate) fn render_quick_look_in_drawer(
                             .flex_wrap()
                             .items_center()
                             .gap(px(2.0))
-                            .text_size(px(12.0))
+                            .text_size(t.font(12.0))
                             .child({
                                 let rname = root_name.clone();
                                 div()
                                     .id("ql-crumb-root")
                                     .px(px(6.0))
                                     .py(px(2.0))
-                                    .rounded(px(6.0))
+                                    .rounded(px(8.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(if at_root { t.text } else { t.text_muted })
                                     .when(!at_root, |s| {
-                                        s.cursor_pointer()
+                                        s
                                             .hover(|h| h.bg(t.muted).text_color(t.text))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.navigate_quick_look_subpath(
@@ -1205,11 +1197,11 @@ pub(crate) fn render_quick_look_in_drawer(
                                         .id(SharedString::from(format!("ql-crumb-{si}")))
                                         .px(px(6.0))
                                         .py(px(2.0))
-                                        .rounded(px(6.0))
+                                        .rounded(px(8.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(if is_cur { t.text } else { t.text_muted })
                                         .when(!is_cur, |s| {
-                                            s.cursor_pointer()
+                                            s
                                                 .hover(|h| h.bg(t.muted).text_color(t.text))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.navigate_quick_look_subpath(
@@ -1242,7 +1234,7 @@ pub(crate) fn render_quick_look_in_drawer(
                                     .py(px(28.0))
                                     .flex()
                                     .justify_center()
-                                    .text_size(px(12.5))
+                                    .text_size(t.font(12.5))
                                     .text_color(t.text_muted)
                                     .child("此資料夾為空")
                                     .into_any_element()
@@ -1265,12 +1257,11 @@ pub(crate) fn render_quick_look_in_drawer(
                                             .w_full()
                                             .px(px(10.0))
                                             .py(px(7.0))
-                                            .rounded(px(t.radius(10.0)))
+                                            .rounded(px(t.radius(8.0)))
                                             .flex()
                                             .items_center()
                                             .gap(px(9.0))
-                                            .text_size(px(13.0))
-                                            .cursor_pointer()
+                                            .text_size(t.font(13.0))
                                             .hover(|s| s.bg(t.muted))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.navigate_quick_look_subpath(
@@ -1292,7 +1283,7 @@ pub(crate) fn render_quick_look_in_drawer(
                                                 el.child(
                                                     div()
                                                         .flex_none()
-                                                        .text_size(px(11.5))
+                                                        .text_size(t.font(11.5))
                                                         .text_color(t.text_muted)
                                                         .child(SharedString::from(
                                                             format_file_size(entry.size.unwrap()),
@@ -1514,7 +1505,7 @@ fn render_table(rows: &[Vec<String>], t: &ThemeTokens) -> AnyElement {
                             .border_r_1()
                             .border_b_1()
                             .border_color(t.border)
-                            .text_size(px(12.5))
+                            .text_size(t.font(12.5))
                             .child(SharedString::from(row.get(i).cloned().unwrap_or_default()))
                     }))
                 })),
@@ -1523,7 +1514,7 @@ fn render_table(rows: &[Vec<String>], t: &ThemeTokens) -> AnyElement {
             el.child(
                 div()
                     .pt(px(8.0))
-                    .text_size(px(12.0))
+                    .text_size(t.font(12.0))
                     .text_color(t.text_muted)
                     .child(SharedString::from(format!("只顯示前 {MAX_ROWS} 列、{MAX_COLUMNS} 欄"))),
             )
@@ -1552,7 +1543,6 @@ fn render_video(
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .cursor_pointer()
                 .on_click(cx.listener(move |_, _, _, cx| {
                     toggle.player().toggle();
                     cx.notify();
@@ -1580,7 +1570,7 @@ fn player_controls<P: ?Sized + 'static>(
         div()
             .w(px(40.0))
             .flex_none()
-            .text_size(px(12.0))
+            .text_size(t.font(12.0))
             .text_color(t.text_muted)
             .child(SharedString::from(media::clock(seconds)))
     };
@@ -1602,7 +1592,6 @@ fn player_controls<P: ?Sized + 'static>(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .cursor_pointer()
                         .hover(|s| s.opacity(0.9))
                         .on_click(cx.listener(move |_, _, _, cx| {
                             of(&toggle).toggle();
@@ -1619,7 +1608,6 @@ fn player_controls<P: ?Sized + 'static>(
                         .h(px(24.0))
                         .flex()
                         .items_center()
-                        .cursor_pointer()
                         .child(
                             div().w_full().h(px(4.0)).rounded_full().bg(t.muted).child(
                                 div().h_full().w(gpui::relative(share)).rounded_full().bg(t.accent),
@@ -1724,7 +1712,7 @@ fn render_source_preview(
             el.child(
                 div()
                     .mb(px(8.0))
-                    .text_size(px(12.0))
+                    .text_size(t.font(12.0))
                     .text_color(t.text_muted)
                     .child(SharedString::from(msg)),
             )
@@ -1753,7 +1741,6 @@ fn render_source_preview(
                 .flex()
                 .items_start()
                 .gap(px(10.0))
-                .cursor_pointer()
                 .when_some(row_bg, |s, bg| s.bg(bg))
                 .when(is_active_match, |s| s.border_1().border_color(t.warning))
                 .when(!is_active_match && is_target, |s| {
@@ -1784,7 +1771,7 @@ fn render_source_preview(
                         .flex_none()
                         .flex()
                         .justify_end()
-                        .text_size(px(11.0))
+                        .text_size(t.font(11.0))
                         .text_color(if is_selected || is_target || is_active_match {
                             gpui::Hsla::from(t.text)
                         } else {

@@ -2,12 +2,14 @@
 
 use crate::format::{format_compact_count, format_relative_time};
 use crate::icons::brand_logo_image;
+use crate::platform::{Haptic, platform};
 use crate::protocol::Thread;
 use crate::theme::ThemeTokens;
 use crate::ui::bounce::{Scrolled, bouncy, bouncy_area};
 use crate::ui::panes::ThreadDrag;
 use crate::ui::parts::{TooltipExt, alpha, drag_area, dropdown, fade_in, icon, icon_button, long_press_area, popup, popup_row, project_mark, title_bar};
 use crate::ui::phone::sheet::SheetHandle;
+use crate::ui::swipe::{SwipeAction, SwipeRow};
 use crate::ui::{ActiveModal, SettingsSection, TavcodeApp};
 use gpui::{
     AnyElement, ClickEvent, ClipboardItem, Context, FontWeight, MouseButton, MouseDownEvent,
@@ -194,7 +196,6 @@ pub(super) fn render_part(app: &TavcodeApp, item: SidebarItem, has_query: bool, 
                 .flex()
                 .items_center()
                 .justify_center()
-                .cursor_pointer()
                 .hover(|s| s.opacity(0.92))
                 .active(|s| s.opacity(0.72))
                 .on_click(cx.listener(|this, _, _, cx| this.start_new_chat(cx)))
@@ -263,7 +264,7 @@ pub(super) fn render_list(
                     .flex_col()
                     .items_center()
                     .gap(px(snapshot.tokens.spacing.sm))
-                    .text_size(px(13.0))
+                    .text_size(t.font(13.0))
                     .text_color(t.text_muted)
                     .child(message.to_string())
                     .when(app.has_filter(), |el| {
@@ -273,7 +274,6 @@ pub(super) fn render_list(
                                 .px(px(12.0))
                                 .py(px(8.0))
                                 .text_color(t.accent)
-                                .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.reset_filters();
                                     cx.notify();
@@ -329,7 +329,16 @@ pub(super) fn render_list(
         .pb(end)
         .track_scroll(&app.sidebar_scroll);
         let handle = app.sidebar_scroll.0.borrow().base_handle.clone();
-        bouncy("thread-list-bounce", Scrolled::Area(handle), rows).into_any_element()
+        let list = bouncy("thread-list-bounce", Scrolled::Area(handle), rows);
+        if app.phone.active() {
+            let refresh = cx.listener(|this: &mut TavcodeApp, _: &(), _, cx| {
+                this.refresh_threads();
+                cx.notify();
+            });
+            list.refresh(app.phone.refreshing, t.text_muted, move |window, cx| refresh(&(), window, cx)).into_any_element()
+        } else {
+            list.into_any_element()
+        }
     };
     let snap = app.dynamic_ui.snapshot();
     let style = snap.components.sidebar.get(app.size_class);
@@ -435,7 +444,7 @@ fn render_grip(app: &TavcodeApp, threads: &Rc<Vec<Thread>>, end: gpui::Pixels, t
                             .shadow(t.shadow(tavcode_ui_bundle::ShadowToken::Menu))
                             .flex()
                             .items_center()
-                            .text_size(px(14.0))
+                            .text_size(t.font(14.0))
                             .child(div().min_w_0().truncate().child(title)),
                     );
                 el.child(fade_in(label, "grip-label"))
@@ -562,7 +571,7 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
         })
     };
 
-    div()
+    let row = div()
         .w_full()
         .map(|row| if snippet.is_some() { row.min_h(px(style.row_height)) } else { row.h(px(style.row_height)) })
         .px(px(style.row_margin_x))
@@ -582,14 +591,15 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                 .justify_center()
                 .gap(px(2.0))
                 .text_color(color)
-                .cursor_pointer()
                 .map(|s| if active { s.bg(t.sidebar_row_active) } else { s.hover(|h| h.bg(t.sidebar_row_hover)) })
                 .active(|s| s.bg(crate::ui::parts::alpha(t.text, 0.09)))
                 .when(in_pane, |s| {
                     s.child(div().absolute().left_0().top_0().bottom_0().w(px(3.0)).bg(crate::ui::parts::alpha(t.accent, 0.5)))
                 })
                 .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                    if ev.modifiers().shift {
+                    if this.row_swipe.close() {
+                        cx.notify();
+                    } else if ev.modifiers().shift {
                         this.open_beside(Some(click_id.clone()), window, cx);
                     } else {
                         window.blur(cx);
@@ -613,7 +623,7 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                     el.child(
                         div()
                             .mt(px(1.0))
-                            .text_size(px(11.5))
+                            .text_size(t.font(11.5))
                             .line_height(px(15.5))
                             .text_color(t.text_muted)
                             .truncate()
@@ -628,12 +638,50 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                 )
                 .child(long_press_area(move |at, _, cx| {
                     let _ = press.update(cx, |this, cx| {
+                        platform().haptic(Haptic::Medium);
                         this.row_menu = Some((at, press_id.clone()));
                         cx.notify();
                     });
                 })),
         )
-        .into_any_element()
+        .into_any_element();
+    if !app.phone.active() {
+        return row;
+    }
+    let labels = &snap.text.thread_menu;
+    let (settled, id) = (thread.settled, thread.id.clone());
+    let view = cx.entity().downgrade();
+    let action = |act: fn(&mut TavcodeApp, &str, bool)| {
+        let (view, id) = (view.clone(), id.clone());
+        Box::new(move |_: &mut Window, cx: &mut gpui::App| {
+            let _ = view.update(cx, |app, cx| {
+                act(app, &id, settled);
+                cx.notify();
+            });
+        })
+    };
+    SwipeRow {
+        id: SharedString::from(format!("swipe-{}", thread.id)),
+        state: app.row_swipe.clone(),
+        row,
+        actions: vec![
+            SwipeAction {
+                icon: if settled { "archive-restore" } else { "archive" },
+                label: if settled { labels.unsettle.to_string() } else { labels.settle.to_string() }.into(),
+                danger: false,
+                act: action(|app, id, settled| app.set_settled(id, !settled)),
+            },
+            SwipeAction {
+                icon: "trash-2",
+                label: "刪除".into(),
+                danger: true,
+                act: action(|app, id, _| app.ask_to_delete_thread(id)),
+            },
+        ],
+        background: t.color(style.background),
+        theme: t.clone(),
+    }
+    .into_any_element()
 }
 
 fn render_filter(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> impl IntoElement {
@@ -762,13 +810,13 @@ pub fn render_row_menu(app: &TavcodeApp, window: &Window, cx: &mut Context<Tavco
             .child(labels.copy_id.to_string())
             .into_any_element(),
             ThreadMenuItem::DeleteThread => {
-                let title = thread.title.clone();
                 popup_row("menu-delete", false, t, cx.listener(move |this, _, window, cx| {
                     this.dismiss(&sheet, close_row_menu, window);
-                    this.confirm_delete = Some((id.clone(), title.clone()));
+                    this.ask_to_delete_thread(&id);
                     cx.notify();
                 }))
-                .child(mark("trash-2"))
+                .text_color(t.error)
+                .child(icon("trash-2", menu.icon_size, t.error))
                 .child(labels.delete.to_string())
                 .into_any_element()
             }

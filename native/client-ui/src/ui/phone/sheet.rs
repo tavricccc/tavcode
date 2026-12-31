@@ -364,7 +364,6 @@ pub fn sheet_row(
         .gap(px(12.0))
         .text_size(px(style.sheet_font_size))
         .text_color(color)
-        .cursor_pointer()
         .when(picked, |s| s.bg(t.accent_surface).font_weight(FontWeight::MEDIUM))
         .active(|s| s.bg(alpha(t.text, 0.08)))
         .on_click(on_click)

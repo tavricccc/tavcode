@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tavcode_client_core::media::Playback;
-use tavcode_client_ui::platform::{Feature, LocalReply, MediaPlayer, Platform, Recorder, TextAction};
+use tavcode_client_ui::platform::{Feature, Haptic, LocalReply, MediaPlayer, Platform, Recorder, TextAction};
 use tavcode_ios_system::{
     audio, edit_menu, files, keychain, notifications, permissions,
     share::{self, Anchor, ShareItem},
@@ -141,6 +141,19 @@ impl Platform for IosPlatform {
 
     fn frame_drawn(&self) {
         tavcode_ios_system::frame_rate::boost();
+    }
+
+    fn haptic(&self, haptic: Haptic) {
+        use tavcode_ios_system::haptics::{self, Haptic as Felt};
+        let felt = match haptic {
+            Haptic::Selection => Felt::Selection,
+            Haptic::Light => Felt::Light,
+            Haptic::Medium => Felt::Medium,
+            Haptic::Success => Felt::Success,
+            Haptic::Warning => Felt::Warning,
+        };
+        // A missed tap is not worth a message.
+        let _ = haptics::play(felt);
     }
 
     fn open_url(&self, url: &str) -> Result<()> {

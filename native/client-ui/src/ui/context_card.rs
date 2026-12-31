@@ -150,7 +150,7 @@ pub fn render_context_card(
                         .child(
                             div()
                                 .ml_auto()
-                                .text_size(px(12.0))
+                                .text_size(t.font(12.0))
                                 .text_color(t.text_muted)
                                 .child(SharedString::from(format!("{used_str} / {max_str}"))),
                         ),
@@ -177,8 +177,8 @@ pub fn render_context_card(
                     .flex()
                     .items_center()
                     .gap(px(10.0))
-                    .cursor_pointer()
                     .hover(|s| s.bg(t.hover_overlay()))
+                    .active(|s| s.bg(t.press_overlay()))
                     .tip(dir.clone(), &t)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.floating_card = None;
@@ -198,8 +198,8 @@ pub fn render_context_card(
                         .flex()
                         .items_center()
                         .gap(px(10.0))
-                        .cursor_pointer()
                         .hover(|s| s.bg(t.hover_overlay()))
+                        .active(|s| s.bg(t.press_overlay()))
                         .tip(dir_folder.clone(), &t)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.open_folder_in_os(&dir_folder);
@@ -217,8 +217,8 @@ pub fn render_context_card(
                         .flex()
                         .items_center()
                         .gap(px(10.0))
-                        .cursor_pointer()
                         .hover(|s| s.bg(t.hover_overlay()))
+                        .active(|s| s.bg(t.press_overlay()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.open_in_editor(&dir_editor);
                             cx.notify();
@@ -259,8 +259,8 @@ pub fn render_context_card(
                         .flex()
                         .items_center()
                         .gap(px(10.0))
-                        .cursor_pointer()
                         .hover(|s| s.bg(t.hover_overlay()))
+                        .active(|s| s.bg(t.press_overlay()))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.floating_card = None;
                             this.open_surface(SurfaceTab::Diff, cx);
@@ -270,7 +270,7 @@ pub fn render_context_card(
                         .child(
                             div()
                                 .text_color(t.success)
-                                .text_size(px(12.5))
+                                .text_size(t.font(12.5))
                                 .child(SharedString::from(format!(
                                     "+{}",
                                     format_compact_count(thread.diff_added)
@@ -279,7 +279,7 @@ pub fn render_context_card(
                         .child(
                             div()
                                 .text_color(t.error)
-                                .text_size(px(12.5))
+                                .text_size(t.font(12.5))
                                 .child(SharedString::from(format!(
                                     "−{}",
                                     format_compact_count(thread.diff_removed)
@@ -305,8 +305,8 @@ pub fn render_context_card(
                     .flex()
                     .items_center()
                     .gap(px(10.0))
-                    .cursor_pointer()
                     .hover(|s| s.bg(t.hover_overlay()))
+                    .active(|s| s.bg(t.press_overlay()))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.floating_card = None;
                         this.open_surface(SurfaceTab::Tasks, cx);
@@ -345,8 +345,8 @@ pub fn render_context_card(
                                 .flex()
                                 .items_center()
                                 .gap(px(10.0))
-                                .cursor_pointer()
                                 .hover(|s| s.bg(t.hover_overlay()))
+                                .active(|s| s.bg(t.press_overlay()))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.subagents_expanded = !this.subagents_expanded;
                                     cx.notify();
@@ -365,8 +365,8 @@ pub fn render_context_card(
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .cursor_pointer()
                                 .hover(|s| s.bg(t.hover_overlay()))
+                                .active(|s| s.bg(t.press_overlay()))
                                 .tip("開啟子代理面板", &t)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.floating_card = None;
@@ -395,8 +395,8 @@ pub fn render_context_card(
                             .flex()
                             .items_center()
                             .gap(px(8.0))
-                            .cursor_pointer()
                             .hover(|s| s.bg(t.hover_overlay()))
+                            .active(|s| s.bg(t.press_overlay()))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.floating_card = None;
                                 this.open_subagent_tab(sub_id.clone(), cx);
@@ -428,7 +428,7 @@ pub fn render_context_card(
                                 s.child(
                                     div()
                                         .flex_none()
-                                        .text_size(px(11.5))
+                                        .text_size(t.font(11.5))
                                         .text_color(t.text_muted)
                                         .child(SharedString::from(format_short_duration(dur.unwrap()))),
                                 )
@@ -458,8 +458,8 @@ pub fn render_context_card(
                     .flex()
                     .items_center()
                     .gap(px(10.0))
-                    .cursor_pointer()
                     .hover(|s| s.bg(t.hover_overlay()))
+                    .active(|s| s.bg(t.press_overlay()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if has_windows {
                             this.context_limits_open = !this.context_limits_open;
@@ -475,7 +475,7 @@ pub fn render_context_card(
                         el.child(
                             div()
                                 .flex_none()
-                                .text_size(px(12.0))
+                                .text_size(t.font(12.0))
                                 .text_color(t.text_muted)
                                 .child("剩餘額度"),
                         )
@@ -513,8 +513,8 @@ pub fn render_context_card(
                         .flex()
                         .flex_col()
                         .gap(px(4.0))
-                        .cursor_pointer()
                         .hover(|s| s.bg(t.hover_overlay()))
+                        .active(|s| s.bg(t.press_overlay()))
                         .tip(label.clone(), &t)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.floating_card = None;
@@ -527,7 +527,7 @@ pub fn render_context_card(
                                 .items_center()
                                 .justify_between()
                                 .gap(px(4.0))
-                                .text_size(px(12.0))
+                                .text_size(t.font(12.0))
                                 .child(div().flex_1().min_w_0().truncate().child(SharedString::from(label)))
                                 .child(
                                     div()

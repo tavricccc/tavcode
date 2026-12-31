@@ -70,7 +70,7 @@ pub fn render_devices_section(
         // === 群組內的電腦 ===
         .when(!remote_peers.is_empty(), |el| {
             let count = remote_peers.len();
-            let outer = px(t.radius(22.0));
+            let outer = px(t.radius(24.0));
             let inner = px(6.0);
             el.child(
                 div()
@@ -79,7 +79,7 @@ pub fn render_devices_section(
                     .gap(px(12.0))
                     .child(
                         div()
-                            .text_size(px(15.0))
+                            .text_size(t.font(15.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.text)
                             .child("群組內的電腦"),
@@ -120,7 +120,7 @@ pub fn render_devices_section(
                                     .items_center()
                                     .justify_between()
                                     .gap(px(12.0))
-                                    .text_size(px(13.0))
+                                    .text_size(t.font(13.0))
                                     .child(
                                         div()
                                             .flex_1()
@@ -145,7 +145,7 @@ pub fn render_devices_section(
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(12.0))
+                                                    .text_size(t.font(12.0))
                                                     .text_color(t.text_muted)
                                                     .truncate()
                                                     .child(if app.is_this_machine(&pid) {
@@ -224,12 +224,12 @@ pub fn render_devices_section(
         .child(
             div()
                 .p(px(16.0))
-                .rounded(px(t.radius(22.0)))
+                .rounded(px(t.radius(24.0)))
                 .bg(t.muted)
                 .flex()
                 .flex_col()
                 .gap(px(12.0))
-                .text_size(px(13.0))
+                .text_size(t.font(13.0))
                 .child(
                     div()
                         .flex()
@@ -320,7 +320,7 @@ pub fn render_devices_section(
                             .child(match (&qr_payload, pwa_valid) {
                                 (Some(payload), true) => render_qr_widget(payload, 148.0),
                                 _ => div()
-                                    .text_size(px(12.5))
+                                    .text_size(t.font(12.5))
                                     .text_color(t.text_muted)
                                     .child("請先開啟網路直接連線或 Cloudflare Tunnel")
                                     .into_any_element(),
@@ -343,7 +343,7 @@ pub fn render_devices_section(
                             ))
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(t.font(11.5))
                                     .text_color(t.text_muted)
                                     .child(SharedString::from(format!("有效期限：{expires}"))),
                             ),
@@ -355,12 +355,12 @@ pub fn render_devices_section(
             div()
                 .px(px(16.0))
                 .when(link_open, |s| s.pb(px(16.0)))
-                .rounded(px(t.radius(22.0)))
+                .rounded(px(t.radius(24.0)))
                 .bg(t.muted)
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
-                .text_size(px(13.0))
+                .text_size(t.font(13.0))
                 .child(
                     div()
                         .id("dev-link-disclosure")
@@ -370,7 +370,6 @@ pub fn render_devices_section(
                         .justify_between()
                         .gap(px(8.0))
                         .font_weight(FontWeight::MEDIUM)
-                        .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.modal_state.devices_link_open =
                                 !this.modal_state.devices_link_open;
@@ -425,12 +424,12 @@ pub fn render_devices_section(
             div()
                 .px(px(16.0))
                 .when(tunnel_open, |s| s.pb(px(16.0)))
-                .rounded(px(t.radius(22.0)))
+                .rounded(px(t.radius(24.0)))
                 .bg(t.muted)
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
-                .text_size(px(13.0))
+                .text_size(t.font(13.0))
                 .child(
                     div()
                         .id("dev-tunnel-disclosure")
@@ -438,7 +437,6 @@ pub fn render_devices_section(
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.modal_state.devices_tunnel_open =
                                 !this.modal_state.devices_tunnel_open;
@@ -499,7 +497,7 @@ pub fn render_devices_section(
                                     .gap(px(6.0))
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
+                                            .text_size(t.font(12.0))
                                             .text_color(t.text_muted)
                                             .child(if settings.has_tunnel_token {
                                                 "Tunnel Token (已設定，留空保留)"
@@ -521,7 +519,7 @@ pub fn render_devices_section(
                                     .gap(px(6.0))
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
+                                            .text_size(t.font(12.0))
                                             .text_color(t.text_muted)
                                             .child("主機名稱"),
                                     )
@@ -580,12 +578,12 @@ pub fn render_devices_section(
             div()
                 .px(px(16.0))
                 .when(pwa_open, |s| s.pb(px(16.0)))
-                .rounded(px(t.radius(22.0)))
+                .rounded(px(t.radius(24.0)))
                 .bg(t.muted)
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
-                .text_size(px(13.0))
+                .text_size(t.font(13.0))
                 .child(
                     div()
                         .id("dev-pwa-disclosure")
@@ -595,7 +593,6 @@ pub fn render_devices_section(
                         .justify_between()
                         .gap(px(8.0))
                         .font_weight(FontWeight::MEDIUM)
-                        .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.modal_state.devices_pwa_open =
                                 !this.modal_state.devices_pwa_open;
@@ -621,7 +618,7 @@ pub fn render_devices_section(
                             .gap(px(6.0))
                             .child(
                                 div()
-                                    .text_size(px(12.5))
+                                    .text_size(t.font(12.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .child("僅適用於自行部署的 HTTPS 網站"),
                             )
@@ -660,7 +657,7 @@ fn render_qr_widget(value: &str, size: f32) -> AnyElement {
     let inner_size = cell * qr.size as f32;
     div()
         .p(px(8.0))
-        .rounded(px(10.0))
+        .rounded(px(8.0))
         .bg(rgb(0xFFFFFF))
         .child(
             div()
