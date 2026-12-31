@@ -46,18 +46,6 @@
       "additionalProperties": false,
       "description": "Something that repeats for as long as it is visible. Milliseconds per round.",
       "properties": {
-        "petGreeting": {
-          "format": "uint32",
-          "maximum": 20000,
-          "minimum": 200,
-          "type": "integer"
-        },
-        "petRunning": {
-          "format": "uint32",
-          "maximum": 20000,
-          "minimum": 200,
-          "type": "integer"
-        },
         "stopButtonSpin": {
           "format": "uint32",
           "maximum": 60000,

@@ -1,4 +1,4 @@
-//! Shared message composer, Mochi pet mascot, 3-column model picker,
+//! Shared message composer, 3-column model picker,
 //! slash/`@` autocomplete, and auto-resume card.
 //!
 //! Explicitly targets `Option<&Thread>` (`Some(thread)` or `None` for new chat),
@@ -11,11 +11,11 @@ use crate::protocol::ThreadEvent;
 use serde_json::Value;
 use crate::theme::ThemeTokens;
 use crate::ui::phone::sheet::{Sheet, SheetHandle, SheetHeight};
-use crate::ui::parts::{TooltipExt, activity_animation, alpha, dropdown, fade_in, icon, icon_button, loader, mix, popup, popup_row, tap_while_gliding};
+use crate::ui::parts::{TooltipExt, activity_animation, alpha, dropdown, fade_in, icon, icon_button, loader, popup, popup_row, tap_while_gliding};
 use crate::ui::{SettingsSection, SurfaceTab, TavcodeApp, composer_key};
 use gpui::{
-    Animation, AnimationExt, AnyElement, Context, ExternalPaths, Focusable, FontWeight, PathBuilder, Rgba,
-    SharedString, Transformation, canvas, deferred, div, percentage, point, prelude::*, px, rgb,
+    AnimationExt, AnyElement, Context, ExternalPaths, Focusable, FontWeight, Rgba,
+    SharedString, Transformation, deferred, div, percentage, prelude::*, px,
 };
 use std::time::Duration;
 use tavcode_ui_bundle::ComposerItem;
@@ -286,7 +286,7 @@ pub fn render_composer_zone(
                 .max_w(px(style.max_width))
                 .mx_auto()
                 .relative()
-                .child(render_composer_box_with_pet(app, thread, pane_width, t, cx)),
+                .child(render_composer_with_menus(app, thread, pane_width, t, cx)),
         )
 }
 
@@ -301,8 +301,8 @@ pub fn render_reply_composer(
     render_composer_zone(app, Some(thread), pane_width, t, cx)
 }
 
-/// Composer card plus the theme-reactive Mochi pet sitting on its top-right rim.
-pub fn render_composer_box_with_pet(
+/// Composer card with its menus and the card about resuming.
+pub fn render_composer_with_menus(
     app: &mut TavcodeApp,
     thread: Option<&Thread>,
     pane_width: f32,
@@ -325,7 +325,6 @@ pub fn render_composer_box_with_pet(
     };
     let ac = detect_autocomplete(app, thread, &text, cursor);
     let snap = app.dynamic_ui.snapshot();
-    let style = snap.components.composer.get(app.size_class);
     let menu_open = ac.is_some();
     let hint = &snap.text.composer.placeholder;
     // A phone has no room for the part about shortcuts.
@@ -339,8 +338,6 @@ pub fn render_composer_box_with_pet(
     div()
         .w_full()
         .relative()
-        // The bar with folder and worktree has that place on the page of a new conversation.
-        .when(style.show_pet && !(app.phone.active() && thread.is_none()), |el| el.child(render_mochi_pet(SharedString::from(format!("mochi-{key}")), is_running, app)))
         .child(render_auto_resume_card(app, thread, t, cx))
         .child(render_composer_box(app, thread, &key, input, &text, is_running, pane_width, t, cx))
         .when_some(ac, |el, kind| {
@@ -389,146 +386,6 @@ fn render_attach_menu(app: &TavcodeApp, target: Option<String>, t: &ThemeTokens,
     }).collect();
     let title = app.dynamic_ui.snapshot().text.composer.attach.to_string();
     dropdown(app, "attach-menu", title, sheet, close_attach_menu, |menu| menu.absolute().bottom(px(54.0)).left(px(8.0)).w(px(200.0)), rows, t, cx)
-}
-
-/// Pure vector Mochi pet matching `apps/web/src/workspace.css` `[data-chat-composer-form]::before/::after`.
-fn render_mochi_pet(id: SharedString, running: bool, app: &TavcodeApp) -> impl IntoElement + use<> {
-    // The pet keeps its daylight colors in the dark theme.
-    let base = app.bundle_theme(&app.theme_id, false);
-    let t = match app.custom_themes.iter().find(|(id, _)| id == &app.theme_id) {
-        Some((id, theme)) => ThemeTokens::from_theme_json_with_base(id, theme, base),
-        None => base,
-    };
-    let body_mid = t.accent_surface;
-    let body_hi = mix(body_mid, rgb(0xFFFFFF), 0.78);
-    let body_edge = mix(body_mid, t.accent, 0.66);
-    let eye_color = t.accent_surface_foreground;
-    let shadow_color = alpha(rgb(0x432064), 0.12);
-    // A single idle greeting avoids redrawing the whole workspace at display refresh rate.
-    let motion = if running {
-        activity_animation(Duration::from_millis(t.motion().loops.pet_running.into()))
-    } else {
-        Animation::new(Duration::from_millis(t.motion().loops.pet_greeting.into())).with_max_fps(24.0)
-    };
-
-    div()
-        .absolute()
-        .top(px(-31.0))
-        .right(px(38.0))
-        .w(px(46.0))
-        .h(px(32.0))
-        .with_animation(id, motion, move |el, delta| {
-            let phase = (delta * std::f32::consts::TAU).sin() * 0.5 + 0.5;
-            let (dy, sx, sy) = if running {
-                let hop = if delta < 0.36 {
-                    ((delta / 0.36) * std::f32::consts::PI).sin()
-                } else {
-                    0.0
-                };
-                (-3.5 * hop, 1.0 - 0.04 * hop, 1.0 + 0.08 * hop)
-            } else {
-                (-1.0 * phase, 1.0 - 0.03 * phase, 1.0 + 0.06 * phase)
-            };
-            // Brief natural blink near the end of the cycle
-            let eye_scale_y = if !running && delta > 0.84 && delta < 0.89 {
-                0.15
-            } else {
-                1.0
-            };
-
-            el.child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, _| {
-                        let w = f32::from(bounds.size.width);
-                        let h = f32::from(bounds.size.height);
-                        let ox = f32::from(bounds.origin.x);
-                        let oy = f32::from(bounds.origin.y) + dy;
-
-                        // Helper to build the asymmetric mochi dome:
-                        // CSS border-radius: 50% 50% 32% 32% / 73% 73% 27% 27%
-                        let build_dome = |inset_x: f32, inset_y: f32, shift_x: f32, shift_y: f32| {
-                            let cx = ox + w * 0.5 + shift_x;
-                            let cy = oy + h * 0.59 + shift_y;
-                            let rw = (w * 0.5 - inset_x).max(1.0) * sx;
-                            let rh_top = (h * 0.66 - inset_y).max(1.0) * sy;
-                            let rh_bot = (h * 0.34 - inset_y * 0.6).max(1.0) * sy;
-                            let mut path = PathBuilder::fill();
-                            let steps = 56;
-                            for i in 0..steps {
-                                let a = std::f32::consts::TAU * i as f32 / steps as f32;
-                                let (sa, ca) = a.sin_cos();
-                                // Slightly wider/flatter bottom cheeks like a mochi sitting on the composer
-                                let (px_x, px_y) = if sa < 0.0 {
-                                    // Top half dome
-                                    (cx + ca * rw, cy + sa * rh_top)
-                                } else {
-                                    // Bottom cushion (squircle-like)
-                                    let sq = ca.abs().powf(0.82).copysign(ca);
-                                    let sy_b = sa.powf(0.75);
-                                    (cx + sq * rw * 0.99, cy + sy_b * rh_bot)
-                                };
-                                let pt = point(px(px_x), px(px_y));
-                                if i == 0 {
-                                    path.move_to(pt);
-                                } else {
-                                    path.line_to(pt);
-                                }
-                            }
-                            path.close();
-                            path.build().ok()
-                        };
-
-                        // Soft drop shadow
-                        if let Some(p) = build_dome(1.2, 0.8, 0.0, 2.2) {
-                            window.paint_path(p, shadow_color);
-                        }
-                        // Smooth 8-stop radial gradient matching CSS:
-                        // radial-gradient(ellipse at 44% 20%, mix(accent_surface, white, 0.78), accent_surface 62%, mix(accent_surface, accent, 0.66))
-                        let grad_steps = 8;
-                        for step in 0..grad_steps {
-                            let frac = step as f32 / (grad_steps - 1) as f32; // 0 = outer edge, 1 = inner highlight
-                            let col = if frac < 0.55 {
-                                mix(body_mid, body_edge, frac / 0.55)
-                            } else {
-                                mix(body_hi, body_mid, (frac - 0.55) / 0.45)
-                            };
-                            let inset_x = frac * (w * 0.28);
-                            let inset_y = frac * (h * 0.24);
-                            let shift_x = -frac * (w * 0.06);
-                            let shift_y = -frac * (h * 0.20);
-                            if let Some(p) = build_dome(inset_x, inset_y, shift_x, shift_y) {
-                                window.paint_path(p, col);
-                            }
-                        }
-
-                        // Cute eyes at 36% and 64% x, 59% y
-                        for ex_frac in [0.36_f32, 0.64_f32] {
-                            let ex = ox + w * ex_frac;
-                            let ey = oy + h * 0.59;
-                            let rx = 2.15_f32;
-                            let ry = (2.65_f32 * eye_scale_y).max(0.5);
-                            let mut eye = PathBuilder::fill();
-                            let steps = 16;
-                            for i in 0..steps {
-                                let a = std::f32::consts::TAU * i as f32 / steps as f32;
-                                let pt = point(px(ex + a.cos() * rx), px(ey + a.sin() * ry));
-                                if i == 0 {
-                                    eye.move_to(pt);
-                                } else {
-                                    eye.line_to(pt);
-                                }
-                            }
-                            eye.close();
-                            if let Ok(built) = eye.build() {
-                                window.paint_path(built, eye_color);
-                            }
-                        }
-                    },
-                )
-                .size_full(),
-            )
-        })
 }
 
 fn render_composer_box(

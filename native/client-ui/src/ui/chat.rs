@@ -4,7 +4,7 @@
 use crate::protocol::Thread;
 use crate::ui::projects::{ProjectChoice, collect_project_choices};
 use crate::theme::ThemeTokens;
-use crate::ui::composer::{render_composer_box_with_pet, render_composer_zone};
+use crate::ui::composer::{render_composer_with_menus, render_composer_zone};
 use crate::ui::header::render_chat_header;
 use crate::ui::messages::render_thread_timeline;
 use crate::ui::panes::PaneId;
@@ -622,7 +622,7 @@ fn render_new_chat_view(
                     .w_full()
                     .max_w(px(composer.max_width))
                     .child(target)
-                    .child(render_composer_box_with_pet(app, None, pane_width, t, cx)),
+                    .child(render_composer_with_menus(app, None, pane_width, t, cx)),
             );
     }
     div()
@@ -650,7 +650,7 @@ fn render_new_chat_view(
                         .mb(px(36.0))
                         .child("新對話"),
                 )
-                .child(render_composer_box_with_pet(app, None, pane_width, t, cx))
+                .child(render_composer_with_menus(app, None, pane_width, t, cx))
                 .child(target),
         )
 }

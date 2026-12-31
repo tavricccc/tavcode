@@ -30,8 +30,7 @@
     "modelPickerPaddingX": 9,
     "modelPickerFontSize": 13.5,
     "sendModeFontSize": 11.5,
-    "voiceStatusFontSize": 12.5,
-    "showPet": true
+    "voiceStatusFontSize": 12.5
   },
   "compact": {
     "minHeight": 80,

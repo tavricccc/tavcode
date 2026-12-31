@@ -379,8 +379,6 @@ model! {
     /// Something that repeats for as long as it is visible. Milliseconds per round.
     pub struct Loops {
         pub stop_button_spin: u32 [200, 60000],
-        pub pet_running: u32 [200, 20000],
-        pub pet_greeting: u32 [200, 20000],
     }
 
     pub struct Motion {

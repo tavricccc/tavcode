@@ -235,7 +235,7 @@ async fn bundles_for_another_runtime_are_refused_before_downloading() {
     let ui = device.start();
     let files = release(900002, 40);
     let mut manifest = describe(&files);
-    manifest.runtime.min = "1.5.0".parse().unwrap();
+    manifest.runtime.min = "2.5.0".parse().unwrap();
     device.site.publish(&manifest, &files, &device.key);
     assert!(matches!(device.check(&ui).await, Err(UiError::Incompatible(_))));
 

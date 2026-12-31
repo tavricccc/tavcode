@@ -37,8 +37,6 @@
     "offset": 0
   },
   "loops": {
-    "stopButtonSpin": 5500,
-    "petRunning": 1600,
-    "petGreeting": 1100
+    "stopButtonSpin": 5500
   }
 }

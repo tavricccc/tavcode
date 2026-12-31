@@ -58,8 +58,6 @@ model! {
         pub send_mode_font_size: f32 [8.0, 24.0],
         /// The recording line above the editor.
         pub voice_status_font_size: f32 [8.0, 24.0],
-        /// Whether the pet sits on the edge of the box.
-        pub show_pet: bool,
     }
 
     pub struct HeaderStyle {

@@ -202,10 +202,6 @@
           "minimum": 8.0,
           "type": "number"
         },
-        "showPet": {
-          "description": "Whether the pet sits on the edge of the box.",
-          "type": "boolean"
-        },
         "stopIconSize": {
           "format": "float",
           "maximum": 48.0,
