@@ -4,12 +4,13 @@ use gpui::{
     App, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler,
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
     KeyBinding, LayoutId, LongPressEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    Rgba, ScrollEvent, SharedString, Style, Task, TextRun, TouchPhase, UTF16Selection, UnderlineStyle,
+    Rgba, ScrollEvent, ShapedLine, SharedString, Style, Task, TextRun, TouchDragEvent, TouchPhase, UTF16Selection, UnderlineStyle,
     Window, WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
 };
 use crate::file_ref::find_bare_paths;
 use crate::markdown::{file_label, next_file_link};
 use crate::platform::{TextAction, has_text_menu, platform};
+use crate::selection_handle;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -21,6 +22,9 @@ const CONTEXT: &str = "TavcodeInput";
 const BLINK: Duration = Duration::from_millis(530);
 const IME_SUBMIT_GRACE: Duration = Duration::from_millis(80);
 const UNDO_LIMIT: usize = 200;
+/// The name of a file is smaller than the text around it, and cut when it is long.
+const TOKEN_FONT_SCALE: f32 = 0.84;
+const TOKEN_NAME_CHARS: usize = 20;
 
 /// Guard against accidental Enter submission during or right after IME candidate commit
 /// (e.g. Zhuyin/Pinyin/Japanese IMEs that emit Enter right after clearing marked text).
@@ -185,6 +189,12 @@ pub struct TextInput {
     blink: Option<Task<()>>,
     /// The word a finger holds, until it lifts.
     held_word: Option<Range<usize>>,
+    /// The selection came from a finger, so its ends get handles.
+    touch_selected: bool,
+    /// Start and end line of the selection as last painted, with true for the start.
+    handles: Vec<(bool, Bounds<Pixels>)>,
+    /// From the finger to the line it moves, while a handle is dragged.
+    grab: Option<Point<Pixels>>,
     /// Where the cursor was before a tap. A tap on it asks for the menu.
     cursor_before_tap: Option<usize>,
     /// The system's menu for the text here, while it is open.
@@ -210,10 +220,32 @@ struct InlineToken {
 }
 
 impl InlineToken {
-    /// The brackets leave room for the marks painted over them.
-    fn shown(&self) -> String {
-        format!("【{}{}", self.label, if self.attachment.is_some() { "】" } else { "" })
+    /// The brackets leave room for the marks painted over them, and `room` for the name.
+    fn shown(&self, room: &str) -> String {
+        format!("【{room}{}", if self.attachment.is_some() { "】" } else { "" })
     }
+
+    /// The name, in its own smaller size.
+    fn name_line(&self, color: Hsla, window: &Window) -> ShapedLine {
+        let style = window.text_style();
+        let mut font = style.font();
+        font.weight = gpui::FontWeight::MEDIUM;
+        let run = TextRun { len: self.label.len(), font, color, background_color: None, underline: None, strikethrough: None };
+        let font_size = style.font_size.to_pixels(window.rem_size()) * TOKEN_FONT_SCALE;
+        window.text_system().shape_line(self.label.clone().into(), font_size, &[run], None)
+    }
+}
+
+/// Cuts a long file name but keeps its extension.
+fn short_name(name: &str) -> String {
+    let count = name.chars().count();
+    if count <= TOKEN_NAME_CHARS {
+        return name.to_string();
+    }
+    let ext = name.rfind('.').filter(|at| *at > 0).map_or("", |at| &name[at..]);
+    let ext = if ext.chars().count() <= 6 { ext } else { "" };
+    let keep = TOKEN_NAME_CHARS - ext.chars().count() - 1;
+    name.chars().take(keep).chain(['…']).chain(ext.chars()).collect()
 }
 
 /// Finds the same files and folders a sent message shows, plus the attachments.
@@ -222,7 +254,7 @@ fn inline_tokens(text: &str, attachment_names: &HashMap<u64, String>) -> Vec<Inl
         .map(|(range, id)| {
             let label = attachment_names.get(&id).cloned().unwrap_or_else(|| format!("附件 {id}"));
             let icon = format!("icons/{}.svg", crate::file_icons::file_icon(&label)).into();
-            InlineToken { range, label, icon, attachment: Some(id) }
+            InlineToken { range, label: short_name(&label), icon, attachment: Some(id) }
         })
         .collect();
     let mut files = Vec::new();
@@ -236,7 +268,7 @@ fn inline_tokens(text: &str, attachment_names: &HashMap<u64, String>) -> Vec<Inl
     for (range, file) in files {
         if tokens.iter().all(|t| range.end <= t.range.start || range.start >= t.range.end) {
             let icon = format!("icons/{}.svg", file.icon()).into();
-            tokens.push(InlineToken { range, label: file_label(&file), icon, attachment: None });
+            tokens.push(InlineToken { range, label: short_name(&file_label(&file)), icon, attachment: None });
         }
     }
     tokens.sort_by_key(|t| t.range.start);
@@ -253,14 +285,14 @@ fn token_around(tokens: &[InlineToken], offset: usize) -> Option<Range<usize>> {
 struct TokenMap(Vec<(Range<usize>, Range<usize>)>);
 
 impl TokenMap {
-    fn new(text: &str, tokens: &[InlineToken]) -> (String, Self) {
+    fn new(text: &str, tokens: &[InlineToken], room: impl Fn(&InlineToken) -> String) -> (String, Self) {
         let mut shown = String::with_capacity(text.len());
         let mut map = Vec::with_capacity(tokens.len());
         let mut from = 0;
         for token in tokens {
             shown.push_str(&text[from..token.range.start]);
             let start = shown.len();
-            shown.push_str(&token.shown());
+            shown.push_str(&token.shown(&room(token)));
             map.push((token.range.clone(), start..shown.len()));
             from = token.range.end;
         }
@@ -314,7 +346,7 @@ fn attachments_are_one_unit() {
 fn files_show_their_name_and_keep_text_positions() {
     let text = "看【附件 1】和 C:/a/projects裡面";
     let tokens = inline_tokens(text, &HashMap::from([(1, "a.png".to_string())]));
-    let (shown, map) = TokenMap::new(text, &tokens);
+    let (shown, map) = TokenMap::new(text, &tokens, |token| token.label.clone());
     assert_eq!(shown, "看【a.png】和 【projects裡面");
     for at in [0, text.find('【').unwrap(), text.find('和').unwrap(), text.find('裡').unwrap(), text.len()] {
         assert_eq!(map.to_text(map.to_shown(at)), at);
@@ -326,6 +358,51 @@ fn image_positions_survive_unicode_and_typing() {
     let text = "前面【附件 1】中間🙂【附件 23】後面";
     let found: Vec<_> = attachment_markers(text).map(|(r, id)| (&text[r], id)).collect();
     assert_eq!(found, [("【附件 1】", 1), ("【附件 23】", 23)]);
+}
+
+#[test]
+fn long_file_names_are_cut_before_their_extension() {
+    assert_eq!(short_name("notes.md"), "notes.md");
+    assert_eq!(short_name("a-very-long-file-name-here.tsx"), "a-very-long-fil….tsx");
+    assert_eq!(short_name(&"字".repeat(30)).chars().count(), TOKEN_NAME_CHARS);
+}
+
+#[gpui::test]
+fn a_handle_drags_one_end_of_the_selection(cx: &mut gpui::TestAppContext) {
+    let (input, cx) = cx.add_window_view(|_, cx| {
+        let mut input = TextInput::new(cx, "", true);
+        input.set_text("hello world again", cx);
+        input
+    });
+    cx.run_until_parked();
+    input.update_in(cx, |input, window, cx| {
+        window.focus(&input.focus_handle, cx);
+        input.move_to(6, cx);
+        input.select_to(11, cx);
+        input.touch_selected = true;
+    });
+    cx.run_until_parked();
+    let mut drag = |start: bool, to: usize| {
+        let (from, to) = cx.read_entity(&input, |input, _| {
+            let line = input.handles.iter().find(|(is_start, _)| *is_start == start).unwrap().1;
+            let layout = input.layout.as_ref().unwrap();
+            let to = layout.bounds.origin + layout.position(to) + point(px(1.0), layout.line_height / 2.0);
+            (line.center(), to)
+        });
+        for (phase, position) in [(TouchPhase::Started, from), (TouchPhase::Moved, to), (TouchPhase::Ended, to)] {
+            cx.simulate_event(gpui::TouchEvent {
+                id: gpui::TouchId(1),
+                phase,
+                position,
+                predicted_position: None,
+                force: None,
+            });
+        }
+        cx.run_until_parked();
+        cx.read_entity(&input, |input, _| input.selected_range.clone())
+    };
+    assert_eq!(drag(false, 17), 6..17);
+    assert_eq!(drag(true, 0), 0..17);
 }
 
 #[gpui::test]
@@ -395,6 +472,9 @@ impl TextInput {
             cursor_on: true,
             blink: None,
             held_word: None,
+            touch_selected: false,
+            handles: Vec::new(),
+            grab: None,
             cursor_before_tap: None,
             text_menu: None,
         }
@@ -617,6 +697,7 @@ impl TextInput {
         next.push_str(text);
         next.push_str(&self.content[range.end..]);
         self.content = next.into();
+        self.touch_selected = false;
         let cursor = range.start + text.len();
         self.selected_range = cursor..cursor;
         self.selection_reversed = false;
@@ -773,6 +854,7 @@ impl TextInput {
     fn on_long_press(&mut self, event: &LongPressEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event.phase {
             TouchPhase::Started => {
+                self.touch_selected = true;
                 window.focus(&self.focus_handle, cx);
                 let word = self.word_at(self.index_for_mouse(event.start_position));
                 self.move_to(word.start, cx);
@@ -796,6 +878,37 @@ impl TextInput {
         }
     }
 
+    /// Takes the handle under a finger, if there is one.
+    fn take_handle(&mut self, at: Point<Pixels>) -> bool {
+        let nearest = self
+            .handles
+            .iter()
+            .filter_map(|(is_start, line)| Some((selection_handle::reach(line, *is_start, at)?, *is_start, *line)))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((_, is_start, line)) = nearest else { return false };
+        self.selection_reversed = is_start;
+        self.grab = Some(line.center() - at);
+        self.text_menu = None;
+        true
+    }
+
+    /// Moves the taken handle with the finger, then opens the menu again once it lifts.
+    fn drag_handle(&mut self, phase: TouchPhase, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(grab) = self.grab else { return };
+        if phase == TouchPhase::Moved {
+            let to = self.outside_token(self.index_for_mouse(at + grab));
+            let kept = if self.selection_reversed { self.selected_range.end } else { self.selected_range.start };
+            // Never let the two ends meet: an empty selection would lose its handles.
+            if to != kept && to != self.cursor_offset() {
+                self.select_to(to, cx);
+            }
+        } else if phase != TouchPhase::Started {
+            self.grab = None;
+            window.notify_text_selection_changed(&self.focus_handle);
+            self.show_text_menu(window, cx);
+        }
+    }
+
     /// Opens the system's menu beside the selection or the cursor, where the system has one.
     fn show_text_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(layout) = self.layout.as_ref().filter(|_| has_text_menu()) else { return };
@@ -816,7 +929,12 @@ impl TextInput {
             area = Bounds::new(point(layout.bounds.left(), area.top()), size(layout.bounds.size.width, area.size.height));
         }
         // Part of a long text may be scrolled out of its box.
-        let area = area.intersect(&layout.bounds);
+        let mut area = area.intersect(&layout.bounds);
+        if self.touch_selected && !range.is_empty() {
+            // The menu stays clear of the handles.
+            let knob = px(selection_handle::KNOB);
+            area = Bounds::new(area.origin - point(px(0.0), knob), area.size + size(px(0.0), knob * 2.0));
+        }
         let text = self.content[range].to_string();
         self.text_menu = Some(cx.spawn_in(window, async move |this, cx| {
             let chosen = platform().text_menu(area, actions, text).await;
@@ -832,6 +950,7 @@ impl TextInput {
                     Some(TextAction::SelectAll) => {
                         this.move_to(0, cx);
                         this.select_to(this.content.len(), cx);
+                        this.touch_selected = true;
                         this.show_text_menu(window, cx);
                     }
                     Some(TextAction::Quote) | None => return,
@@ -845,6 +964,7 @@ impl TextInput {
         let resting = self.focus_handle.is_focused(window) && self.selected_range.is_empty();
         self.cursor_before_tap = resting.then_some(self.selected_range.start);
         window.focus(&self.focus_handle, cx);
+        self.touch_selected = false;
         self.marked_range = None;
         let idx = self.index_for_mouse(event.position);
         if self.multiline && event.click_count == 1 && !event.modifiers.shift {
@@ -928,6 +1048,7 @@ impl EntityInputHandler for TextInput {
         }
         self.selected_range = range;
         self.selection_reversed = false;
+        self.touch_selected |= has_text_menu();
         self.touch(cx);
     }
 
@@ -1079,7 +1200,21 @@ impl InputTextElement {
         } else if tokens.is_empty() {
             (input.content.clone(), TokenMap::default())
         } else {
-            let (shown, map) = TokenMap::new(&input.content, &tokens);
+            // Text has one size per line, so narrow letters keep the room and the name goes on top.
+            let font_size = style.font_size.to_pixels(window.rem_size());
+            let filler = TextRun {
+                len: 10,
+                font: style.font(),
+                color: gpui::transparent_black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let step = window.text_system().shape_line("llllllllll".into(), font_size, &[filler], None).width() / 10.0;
+            let (shown, map) = TokenMap::new(&input.content, &tokens, |token| {
+                let name = token.name_line(gpui::transparent_black(), window).width();
+                "l".repeat((name / step.max(px(1.0))).ceil().max(1.0) as usize)
+            });
             (shown.into(), map)
         };
         let color: Hsla = if empty { input.placeholder_color } else { input.text_color }.into();
@@ -1094,16 +1229,8 @@ impl InputTextElement {
         };
         // Everything that differs from plain text, in order and without overlap.
         let mut styled: Vec<(usize, TextRun)> = Vec::new();
-        let bracket = '【'.len_utf8();
-        for (token, (_, shown)) in tokens.iter().zip(&map.0) {
-            let hidden = TextRun { color: gpui::transparent_black(), ..run(bracket) };
-            let mut name = TextRun { color: accent, ..run(token.label.len()) };
-            name.font.weight = gpui::FontWeight::MEDIUM;
-            styled.push((shown.start, hidden.clone()));
-            styled.push((shown.start + bracket, name));
-            if token.attachment.is_some() {
-                styled.push((shown.end - bracket, hidden));
-            }
+        for (_, shown) in &map.0 {
+            styled.push((shown.start, TextRun { color: gpui::transparent_black(), ..run(shown.len()) }));
         }
         if let Some(marked) = input.marked_range.as_ref().filter(|_| !empty) {
             let boundary = |ix: usize| {
@@ -1166,6 +1293,7 @@ struct PrepaintState {
     cursor: Option<Bounds<Pixels>>,
     selection: Vec<Bounds<Pixels>>,
     marks: Vec<TokenMark>,
+    names: Vec<(Point<Pixels>, ShapedLine)>,
 }
 
 /// An icon painted over the room a token leaves for it.
@@ -1292,7 +1420,19 @@ impl Element for InputTextElement {
                 rows
             };
             let selection = if input.selected_range.is_empty() || empty { Vec::new() } else { rows(&input.selected_range) };
+            let shows_handles = input.touch_selected && !selection.is_empty() && input.focus_handle.is_focused(window);
+            input.handles = [(true, input.selected_range.start), (false, input.selected_range.end)]
+                .into_iter()
+                .filter(|_| shows_handles)
+                .map(|(is_start, index)| (is_start, Bounds::new(origin + at(index), size(px(2.0), line_height))))
+                // An end may be scrolled out of the box.
+                .filter(|(_, line)| {
+                    let (x, y) = (line.left(), line.center().y);
+                    x >= bounds.left() - px(1.0) && x <= bounds.right() + px(1.0) && y >= bounds.top() && y <= bounds.bottom()
+                })
+                .collect();
             let mut marks = Vec::new();
+            let mut names = Vec::new();
             let mut areas = Vec::new();
             if input.multiline && !empty {
                 let mark = window.text_style().font_size.to_pixels(window.rem_size());
@@ -1303,6 +1443,7 @@ impl Element for InputTextElement {
                         corner + point((mark - side) / 2.0, (line_height - side) / 2.0),
                         size(side, side),
                     );
+                    names.push((first.origin + point(mark, px(0.0)), token.name_line(input.cursor_color.into(), window)));
                     let pending = token.attachment.is_some_and(|id| input.uploads.contains_key(&id));
                     marks.push(TokenMark {
                         area: centered(first.origin, mark * 0.95),
@@ -1326,7 +1467,7 @@ impl Element for InputTextElement {
             let cursor = input.selected_range.is_empty().then_some(cursor);
             let lines = layout.lines.clone();
             input.layout = Some(Layout { bounds: Bounds::new(point(origin.x, bounds.top()), bounds.size), ..layout });
-            PrepaintState { hitbox, lines, cursor, selection, marks }
+            PrepaintState { hitbox, lines, cursor, selection, marks, names }
         })
     }
 
@@ -1348,6 +1489,10 @@ impl Element for InputTextElement {
         window.handle_input(&focus_handle, ElementInputHandler::new(bounds, self.input.clone()), cx);
         let (pressed, hitbox) = (self.input.clone(), prepaint.hitbox.clone());
         window.on_mouse_event(move |event: &LongPressEvent, phase, window, cx| {
+            // A finger that rests on a handle before it moves still drags the handle.
+            if phase.capture() && follow_handle(&pressed, event.phase, event.start_position, event.position, window, cx) {
+                return;
+            }
             let ours = if event.phase == TouchPhase::Started {
                 phase.bubble() && hitbox.is_hovered(window)
             } else {
@@ -1358,6 +1503,12 @@ impl Element for InputTextElement {
                 window.prevent_default();
                 cx.stop_propagation();
                 pressed.update(cx, |input, cx| input.on_long_press(event, window, cx));
+            }
+        });
+        let pressed = self.input.clone();
+        window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
+            if phase.capture() {
+                follow_handle(&pressed, event.phase, event.start_position, event.position, window, cx);
             }
         });
         let line_height = window.line_height();
@@ -1371,6 +1522,9 @@ impl Element for InputTextElement {
                 let _ = line.paint(point(left, y), line_height, gpui::TextAlign::Left, None, window, cx);
                 y += line.size(line_height).height;
             }
+            for (at, name) in &prepaint.names {
+                let _ = name.paint(*at, line_height, gpui::TextAlign::Left, None, window, cx);
+            }
             for mark in &prepaint.marks {
                 let color = Hsla::from(cursor_color).opacity(mark.opacity);
                 let unchanged = gpui::TransformationMatrix::unit();
@@ -1383,7 +1537,35 @@ impl Element for InputTextElement {
                 self.input.update(cx, |input, cx| input.keep_blinking(cx));
             }
         });
+        // The knobs reach past the text's own box.
+        for (is_start, line) in self.input.read(cx).handles.clone() {
+            selection_handle::paint(line, is_start, cursor_color.into(), window);
+        }
     }
+}
+
+/// Lets a finger take and drag a handle of the selection. Tells whether it has one.
+fn follow_handle(
+    input: &Entity<TextInput>,
+    phase: TouchPhase,
+    start: Point<Pixels>,
+    at: Point<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let ours = input.update(cx, |input, cx| {
+        let ours = if phase == TouchPhase::Started { input.take_handle(start) } else { input.grab.is_some() };
+        if ours {
+            input.drag_handle(phase, at, window, cx);
+        }
+        ours
+    });
+    if ours {
+        // Claims the finger: it now selects and does not scroll.
+        window.prevent_default();
+        cx.stop_propagation();
+    }
+    ours
 }
 
 impl Render for TextInput {

@@ -3,17 +3,14 @@
 
 use super::TavcodeApp;
 use super::messages::{SelectionEndpoint, TextSelectionState};
+use crate::selection_handle;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Bounds, Context, DispatchPhase, Hsla, LongPressEvent, Pixels, Point, TouchDragEvent,
-    TouchPhase, Window, canvas, fill, point, px, size,
+    TouchPhase, Window, canvas, point, px, size,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
-
-const KNOB: f32 = 12.0;
-/// How far from a handle a finger may land and still take it.
-const REACH: f32 = 26.0;
 
 #[derive(Default)]
 pub(super) struct TouchSelection {
@@ -100,10 +97,8 @@ impl TextSelectionState {
         let Some((start, end)) = self.normalized() else { return false };
         let nearest = [(start, end), (end, start)].into_iter().filter_map(|(moved, kept)| {
             let line = self.caret_at(moved)?;
-            // The start's knob is above its line, and the end's below.
-            let knob = if moved == start { line.top() } else { line.bottom() };
-            let away = f32::from(at.x - line.left()).hypot(f32::from(at.y - knob));
-            (away <= REACH).then(|| (away, moved, kept, line.center() - at))
+            let away = selection_handle::reach(&line, moved == start, at)?;
+            Some((away, moved, kept, line.center() - at))
         });
         let Some((_, moved, kept, grab)) = nearest.min_by(|a, b| a.0.total_cmp(&b.0)) else { return false };
         (self.anchor, self.focus, self.touch.grab) = (kept, moved, Some(grab));
@@ -167,23 +162,27 @@ fn paint_handles(selection: &TextSelectionState, color: Hsla, window: &mut Windo
     let Some((start, end)) = selection.normalized() else { return };
     for (at, above) in [(start, true), (end, false)] {
         let Some(line) = selection.caret_at(at) else { continue };
-        let knob = px(KNOB);
-        let y = if above { line.top() - knob } else { line.bottom() };
-        window.paint_quad(fill(line, color));
-        let knob = Bounds::new(point(line.center().x - knob * 0.5, y), size(knob, knob));
-        window.paint_quad(fill(knob, color).corner_radii(px(KNOB * 0.5)));
+        selection_handle::paint(line, above, color, window);
     }
 }
 
 fn listen(selection: Rc<RefCell<TextSelectionState>>, changed: Rc<dyn Fn(&mut App)>, window: &mut Window) {
     let (held, notify) = (selection.clone(), changed.clone());
-    window.on_mouse_event(move |event: &LongPressEvent, phase, _, cx| {
+    window.on_mouse_event(move |event: &LongPressEvent, phase, window, cx| {
         let mut selection = held.borrow_mut();
-        if phase != DispatchPhase::Capture || selection.touch.word.is_none() {
+        if phase != DispatchPhase::Capture {
             return;
         }
         match event.phase {
-            TouchPhase::Started => return,
+            // A finger that rests on a handle before it moves still drags the handle.
+            TouchPhase::Started => {
+                if !selection.touch.active || !selection.take_handle(event.start_position) {
+                    return;
+                }
+                window.prevent_default();
+            }
+            _ if !selection.touch.is_moving() => return,
+            TouchPhase::Moved if selection.touch.grab.is_some() => selection.drag_handle(event.position),
             TouchPhase::Moved => {
                 if let Some(to) = selection.endpoint_at(event.position) {
                     selection.extend_from_word(to);

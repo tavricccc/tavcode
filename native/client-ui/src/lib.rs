@@ -4,6 +4,7 @@
 pub mod dynamic_ui;
 pub mod icons;
 pub mod platform;
+mod selection_handle;
 pub mod text_input;
 pub mod theme;
 pub mod ui;
