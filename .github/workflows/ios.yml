@@ -34,7 +34,7 @@ jobs:
   build:
     strategy:
       fail-fast: false
-      # Xcode 27 runners come one at a time, and a job left waiting for 15 minutes is dropped.
+      # Xcode 27 runners are scarce, and a job left waiting for 15 minutes is dropped. Ask for one at a time.
       max-parallel: 1
       matrix:
         # Only the tests need the simulator app.
@@ -172,7 +172,7 @@ jobs:
     if: ${{ !inputs.ipa_only }}
     strategy:
       fail-fast: false
-      # Xcode 27 runners come one at a time, and a job left waiting for 15 minutes is dropped.
+      # Xcode 27 runners are scarce, and a job left waiting for 15 minutes is dropped. Ask for one at a time.
       max-parallel: 1
       matrix:
         include:
