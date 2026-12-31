@@ -515,7 +515,7 @@ impl ApiClient {
     ) -> Result<RedeemedPairing> {
         self.post_json(
             "/api/peers/redeem",
-            &json!({ "pairingCode": pairing_code.trim() }),
+            &json!({ "pairingCode": pairing_code.trim(), "mobile": true }),
             base,
         )
         .await
@@ -633,7 +633,16 @@ impl ApiClient {
         }
     }
 
+    pub async fn mobile_members(&self) -> Result<Vec<String>> {
+        #[derive(serde::Deserialize)]
+        struct Group { mobiles: Vec<String> }
+        Ok(self.get_json::<Group>("/api/group", None).await?.mobiles)
+    }
+
     pub async fn delete_peer(&self, peer_id: &str) -> Result<Value> {
+        if peer_id.starts_with("mobile_") {
+            return self.delete_json(&format!("/api/group/members/{}", encode_segment(peer_id)), None).await;
+        }
         let path = format!("/api/peers/{}", encode_segment(peer_id));
         self.delete_json(&path, None).await
     }

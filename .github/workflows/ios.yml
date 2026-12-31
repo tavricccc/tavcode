@@ -125,6 +125,17 @@ jobs:
       - name: Test distribution
         working-directory: native/daemon
         run: cargo test --locked --lib ui_distribution
+      - name: Test group membership
+        working-directory: native/daemon
+        run: cargo test --locked --lib peers::group
+      - name: Check native crates with Clippy
+        run: |
+          foreach ($crate in 'daemon','client-core','client-ui') {
+            Push-Location "native/$crate"
+            cargo clippy --locked --all-targets --all-features
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            Pop-Location
+          }
       - name: Test shared crates
         run: |
           foreach ($crate in 'ui-bundle','client-core','client-ui') {

@@ -15,6 +15,7 @@ pub(super) fn draft_dir(id: &str) -> std::path::PathBuf {
 
 #[derive(Default)]
 pub(super) struct RemoteSession {
+    pub mobiles: Vec<String>,
     pub help: bool,
     pub manual: bool,
     pub busy: bool,

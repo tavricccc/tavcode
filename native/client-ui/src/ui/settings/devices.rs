@@ -22,17 +22,15 @@ pub fn render_devices_section(
         .primary_environment
         .as_ref()
         .or(app.local_environment.as_ref());
-    let local_name = local_env
-        .map(|e| e.name.clone())
-        .unwrap_or_else(|| app.settings.environment_name.clone());
-    let local_version = local_env
-        .and_then(|e| e.version.as_ref())
-        .map(|v| format!("v{v}"))
-        .unwrap_or_default();
-    let local_urls: Vec<String> = local_env.map(|e| e.urls.clone()).unwrap_or_default();
     let tunnel_running = local_env.map(|e| e.tunnel_running).unwrap_or(false);
 
-    let remote_peers: Vec<_> = app.peers.iter().filter(|p| !p.is_local).cloned().collect();
+    let mut remote_peers: Vec<_> = app.peers.iter().filter(|p| !p.is_local && !app.is_primary_env(&p.id)).cloned().collect();
+    if let Some(mut peer) = local_env.cloned() {
+        peer.active_url = Some(app.daemon_cfg.base_url.clone());
+        peer.status = if app.ws_state == crate::ws::WsConnectionState::Connected { "online" } else { "offline" }.into();
+        remote_peers.push(peer);
+    }
+    remote_peers.sort_by(|a, b| a.name.cmp(&b.name));
     let pwa_origin = app.modal_state.pwa_origin_input.read(cx).text().trim().to_string();
     let pair_url_text = app.peer_url_input.read(cx).text().trim().to_string();
     let pair_code_text = app.peer_code_input.read(cx).text().trim().to_string();
@@ -65,63 +63,138 @@ pub fn render_devices_section(
         .flex()
         .flex_col()
         .gap(px(12.0))
-        // === Local machine card ===
-        .child(
-            div()
-                .p(px(16.0))
-                .rounded(px(t.radius(22.0)))
-                .bg(t.muted)
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .text_size(px(13.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(10.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(
-                                    svg()
-                                        .path(crate::icons::svg_path("icons/server.svg"))
-                                        .size(px(16.0))
-                                        .text_color(t.text_muted),
-                                )
-                                .child(SharedString::from(local_name))
-                                .child(render_md_status(
-                                    if app.remote.connected { "已連線" } else { "本機" },
-                                    Some("icons/circle-check.svg"),
-                                    StatusTone::Success,
-                                    t,
-                                )),
-                        )
-                        .when(!local_version.is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .text_color(t.text_muted)
-                                    .child(SharedString::from(local_version)),
-                            )
-                        }),
-                )
-                .when(!local_urls.is_empty(), |el| {
-                    el.child(
+        // === 群組內的電腦 ===
+        .when(!remote_peers.is_empty(), |el| {
+            let count = remote_peers.len();
+            let outer = px(t.radius(22.0));
+            let inner = px(6.0);
+            el.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .text_size(px(15.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.text)
+                            .child("群組內的電腦"),
+                    )
+                    .child(
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(2.0))
-                            .text_size(px(12.0))
-                            .text_color(t.text_muted)
-                            .children(local_urls.into_iter().map(|u| div().child(SharedString::from(u)))),
-                    )
-                }),
-        )
+                            .gap(px(3.0))
+                            .children(remote_peers.into_iter().enumerate().map(|(i, peer)| {
+                                let is_first = i == 0;
+                                let is_last = i + 1 == count;
+                                let removable = !app.is_primary_env(&peer.id);
+                                let pid = peer.id.clone();
+                                let pname = peer.name.clone();
+                                let (tone, st_icon, st_label) = match peer.status.as_str() {
+                                    "online" => (StatusTone::Success, Some("icons/circle-check.svg"), "線上"),
+                                    "connecting" => (StatusTone::Accent, None, "連線中"),
+                                    _ => (StatusTone::Muted, Some("icons/circle-dashed.svg"), "離線"),
+                                };
+                                let url_str = peer
+                                    .active_url
+                                    .clone()
+                                    .or_else(|| peer.urls.first().cloned())
+                                    .unwrap_or_else(|| "離線".to_string());
+
+                                div()
+                                    .px(px(16.0))
+                                    .py(px(14.0))
+                                    .bg(t.muted)
+                                    .rounded_tl(if is_first { outer } else { inner })
+                                    .rounded_tr(if is_first { outer } else { inner })
+                                    .rounded_bl(if is_last { outer } else { inner })
+                                    .rounded_br(if is_last { outer } else { inner })
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(12.0))
+                                    .text_size(px(13.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(8.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .child(
+                                                        div()
+                                                            .truncate()
+                                                            .child(SharedString::from(peer.name)),
+                                                    )
+                                                    .child(render_md_status(
+                                                        st_label, st_icon, tone, t,
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.0))
+                                                    .text_color(t.text_muted)
+                                                    .truncate()
+                                                    .child(if app.is_this_machine(&pid) {
+                                                        "本機"
+                                                    } else if peer.status != "online" {
+                                                        "尚未連線"
+                                                    } else if url_str.starts_with("https://") && !url_str.contains(".ts.net") {
+                                                        "Tunnel"
+                                                    } else {
+                                                        "區域網路 / Tailscale"
+                                                    }),
+                                            ),
+                                    )
+                                    .when(removable, |el| el.child(render_md_icon_btn(
+                                        SharedString::from(format!("dev-rm-peer-{i}")),
+                                        "icons/trash-2.svg",
+                                        BtnVariant::Danger,
+                                        true,
+                                        false,
+                                        t,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.modal_state.confirm = Some(PendingConfirm {
+                                                message: format!("移除「{pname}」？"),
+                                                confirm_label: "移除".to_string(),
+                                                action: ConfirmActionKind::DeletePeer {
+                                                    id: pid.clone(),
+                                                },
+                                            });
+                                            cx.notify();
+                                        }),
+                                    )))
+                            })),
+                    ),
+            )
+        })
+        .when(!app.remote.mobiles.is_empty(), |el| el
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("已加入的行動裝置"))
+            .children(app.remote.mobiles.iter().enumerate().map(|(i, id)| {
+                let id = id.clone();
+                let label = format!("行動裝置 · {}", id.trim_start_matches("mobile_").chars().take(6).collect::<String>());
+                div().flex().items_center().justify_between().px(px(16.0)).py(px(10.0))
+                    .rounded(px(14.0)).bg(t.muted).child(label.clone())
+                    .child(render_md_icon_btn(
+                        SharedString::from(format!("remove-mobile-{i}")), "icons/trash-2.svg",
+                        BtnVariant::Danger, true, false, t,
+                        cx.listener(move |app, _, _, cx| {
+                            app.modal_state.confirm = Some(PendingConfirm {
+                                message: format!("移除「{label}」？"),
+                                confirm_label: "移除".into(),
+                                action: ConfirmActionKind::DeletePeer { id: id.clone() },
+                            });
+                            cx.notify();
+                        }),
+                    ))
+            })))
         // === Pairing & QR card ===
         .child(
             div()
@@ -313,109 +386,6 @@ pub fn render_devices_section(
                         )
                 }),
         )
-        // === 已配對裝置 ===
-        .when(!remote_peers.is_empty(), |el| {
-            let count = remote_peers.len();
-            let outer = px(t.radius(22.0));
-            let inner = px(6.0);
-            el.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .text_size(px(15.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.text)
-                            .child("已配對裝置"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.0))
-                            .children(remote_peers.into_iter().enumerate().map(|(i, peer)| {
-                                let is_first = i == 0;
-                                let is_last = i + 1 == count;
-                                let pid = peer.id.clone();
-                                let pname = peer.name.clone();
-                                let (tone, st_icon, st_label) = match peer.status.as_str() {
-                                    "online" => (StatusTone::Success, Some("icons/circle-check.svg"), "線上"),
-                                    "connecting" => (StatusTone::Accent, None, "連線中"),
-                                    _ => (StatusTone::Muted, Some("icons/circle-dashed.svg"), "離線"),
-                                };
-                                let url_str = peer
-                                    .active_url
-                                    .clone()
-                                    .or_else(|| peer.urls.first().cloned())
-                                    .unwrap_or_else(|| "離線".to_string());
-
-                                div()
-                                    .px(px(16.0))
-                                    .py(px(14.0))
-                                    .bg(t.muted)
-                                    .rounded_tl(if is_first { outer } else { inner })
-                                    .rounded_tr(if is_first { outer } else { inner })
-                                    .rounded_bl(if is_last { outer } else { inner })
-                                    .rounded_br(if is_last { outer } else { inner })
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(12.0))
-                                    .text_size(px(13.0))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(2.0))
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(8.0))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .child(
-                                                        div()
-                                                            .truncate()
-                                                            .child(SharedString::from(peer.name)),
-                                                    )
-                                                    .child(render_md_status(
-                                                        st_label, st_icon, tone, t,
-                                                    )),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.0))
-                                                    .text_color(t.text_muted)
-                                                    .truncate()
-                                                    .child(SharedString::from(url_str)),
-                                            ),
-                                    )
-                                    .child(render_md_icon_btn(
-                                        SharedString::from(format!("dev-rm-peer-{i}")),
-                                        "icons/trash-2.svg",
-                                        BtnVariant::Danger,
-                                        true,
-                                        false,
-                                        t,
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.modal_state.confirm = Some(PendingConfirm {
-                                                message: format!("移除「{pname}」？"),
-                                                confirm_label: "移除".to_string(),
-                                                action: ConfirmActionKind::DeletePeer {
-                                                    id: pid.clone(),
-                                                },
-                                            });
-                                            cx.notify();
-                                        }),
-                                    ))
-                            })),
-                    ),
-            )
-        })
         // === Collapsible: Cloudflare Tunnel ===
         .child(
             div()

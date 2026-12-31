@@ -326,6 +326,7 @@ pub enum UiSignal {
         snapshot: Box<BootstrapSnapshot>,
         before: peers::ThreadVersions,
     },
+    MobileMembers(u64, Vec<String>),
     GroupGrants(u64, Vec<crate::protocol::PeerConnectionGrant>),
     PeerSyncDone {
         sync_gen: u64,
@@ -1761,7 +1762,10 @@ impl TavcodeApp {
             }
             UiSignal::RemoteReady(result) => self.finish_pairing(*result, cx),
             UiSignal::WsEvent(ev) => match ev {
-                WsEvent::PairingRejected => self.reject_pairing(cx),
+                WsEvent::PairingRejected => {
+                    self.ws_state = WsConnectionState::Disconnected;
+                    self.reject_pairing(cx);
+                }
                 WsEvent::State(s) => {
                     if let Some(tray) = &self.tray {
                         tray.set_daemon_online(s == WsConnectionState::Connected);
@@ -2131,7 +2135,11 @@ impl TavcodeApp {
                 self.handle_peer_linked(*peer);
             }
             UiSignal::PeerRemoved(id) => {
-                self.forget_peer(&id, cx);
+                if id.starts_with("mobile_") {
+                    self.remote.mobiles.retain(|member| member != &id);
+                } else {
+                    self.forget_peer(&id, cx);
+                }
                 self.toast("已移除裝置", false);
                 self.sync_peer_connections();
             }
@@ -2139,6 +2147,11 @@ impl TavcodeApp {
                 self.handle_peer_snapshot(sync_gen, peer_id, active_url, *snapshot, &before, cx);
             }
             UiSignal::PeerOffline { sync_gen, peer_id } => self.handle_peer_offline(sync_gen, &peer_id),
+            UiSignal::MobileMembers(generation, ids) => {
+                if generation == self.peer_sync_gen {
+                    self.remote.mobiles = ids;
+                }
+            }
             UiSignal::GroupGrants(generation, grants) => {
                 if self.remote.connected && generation == self.peer_sync_gen {
                     if let Err(error) = self.remember_members(&grants) {
@@ -2374,6 +2387,9 @@ impl TavcodeApp {
         }
         if let Some(primary) = &self.primary_environment {
             if !primary.id.is_empty() && primary.id == env_id {
+                if self.remote.connected && self.ws_state == WsConnectionState::Disconnected {
+                    return Err(format!("裝置「{}」目前已離線", primary.name));
+                }
                 return Ok(None);
             }
         }
@@ -3100,11 +3116,6 @@ impl TavcodeApp {
         }
         if self.offline.active() {
             self.toast("目前離線，連上電腦後才能傳送", true);
-            cx.notify();
-            return;
-        }
-        if self.remote.connected && self.ws_state != WsConnectionState::Connected {
-            self.toast("正在重新連線，請稍後再傳送", true);
             cx.notify();
             return;
         }

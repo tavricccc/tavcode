@@ -927,6 +927,8 @@ pub struct PairingBundle {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RedeemedPairing {
+    #[serde(default)]
+    pub group_id: Option<String>,
     pub environment_id: String,
     #[serde(default)]
     pub environment_name: String,

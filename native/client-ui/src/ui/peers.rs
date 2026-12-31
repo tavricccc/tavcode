@@ -447,7 +447,9 @@ impl TavcodeApp {
         let before = self.thread_versions();
 
         self.rt.spawn(async move {
-            // Without current grants nothing can be verified. The next update tries again.
+            if let Ok(ids) = api.mobile_members().await {
+                let _ = ui_tx.send(UiSignal::MobileMembers(sync_gen, ids));
+            }
             let Ok(grants) = api.get_peer_connections().await else { return };
             let _ = ui_tx.send(UiSignal::GroupGrants(sync_gen, grants.clone()));
             let checks = peers.into_iter().map(|peer| {

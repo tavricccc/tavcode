@@ -358,7 +358,7 @@ impl DeviceGroup {
         };
         self.hosts.retain(|h| h.environment_id != host.environment_id);
         self.hosts.insert(0, host.clone());
-        self.group_id.get_or_insert_with(|| host.environment_id.clone());
+        self.group_id.get_or_insert_with(|| redeemed.group_id.clone().unwrap_or_else(|| host.environment_id.clone()));
         host
     }
 
@@ -503,6 +503,7 @@ mod tests {
 
         let mut store = DeviceGroup::default();
         let redeemed = RedeemedPairing {
+            group_id: None,
             environment_id: "env_desk".into(),
             environment_name: "Studio PC".into(),
             token: "secret-tok-1".into(),
