@@ -1,6 +1,6 @@
 //! The three tabs behind the dock: conversations, usage and settings.
 
-use super::{PhoneTab, button_pill, chip_line, page_body, page_frame, top_bar};
+use super::{PhoneTab, chip_line, filter_chip, page_body, page_frame, toolbar_buttons, top_bar};
 use crate::theme::ThemeTokens;
 use crate::ui::modals;
 use crate::ui::modals::settings::{SelectLook, SelectOption, render_select};
@@ -40,9 +40,7 @@ impl TavcodeApp {
             PhoneTab::Usage => self.render_usage_page(None, window, cx),
             PhoneTab::Settings => self.render_settings_list(window, cx),
         };
-        let bar = self.render_offline_bar(cx);
         page_frame()
-            .children(bar)
             .child(div().flex_1().min_h_0().w_full().child(page))
             .child(self.render_dock(window, cx))
             .into_any_element()
@@ -59,7 +57,8 @@ impl TavcodeApp {
         let buttons: Vec<_> = layout.toolbar.iter().filter_map(|item| self.render_top_button(*item, searching, t, cx)).collect();
         let threads = self.filtered_threads();
         page_frame()
-            .child(top_bar(t).children(title).child(div().flex_1()).when(!buttons.is_empty(), |el| el.child(button_pill(t).children(buttons))).child(tap_while_gliding()))
+            .child(top_bar(t).children(title).child(div().flex_1()).when(!buttons.is_empty(), |el| el.child(toolbar_buttons().children(buttons))).child(tap_while_gliding()))
+            .children(self.render_offline_bar(cx))
             .when(searching, |el| {
                 let field = div()
                     .flex_none()
@@ -119,23 +118,11 @@ impl TavcodeApp {
         let labels = &snap.text.sidebar;
         let devices = self.environments();
         let toggle = |id: &'static str, label: &str, on: bool, flip: fn(&mut Self), cx: &mut Context<Self>| {
-            let style = &t.ui.components.phone;
-            div()
-                .id(id)
-                .flex_none()
-                .h(px(style.chip_height))
-                .px(px(style.chip_padding_x))
-                .rounded_full()
-                .flex()
-                .items_center()
-                .text_size(px(style.chip_font_size))
-                .map(|s| if on { s.bg(t.accent_surface).text_color(t.accent_surface_foreground) } else { s.bg(t.muted).text_color(t.text) })
-                .active(|s| s.opacity(0.72))
+            filter_chip(id, label.to_string(), on, false, t)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     flip(this);
                     cx.notify();
                 }))
-                .child(label.to_string())
         };
         chip_line("thread-filters", t)
             .when(devices.len() > 1 || self.filter_env.is_some(), |el| {
@@ -210,6 +197,7 @@ impl TavcodeApp {
                         .child(t.ui.text.phone.settings.to_string()),
                 ),
             )
+            .children(self.render_offline_bar(cx))
             .child(crate::ui::bounce::bouncy_area("settings-list-bounce", page_body("settings-list").pt(px(4.0)).px(px(style.page_padding_x)).pb(bottom).children(groups.into_iter().map(
                 |(name, rows)| {
                     let (outer, last) = (px(t.radius(style.list_radius)), rows.len() - 1);

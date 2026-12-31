@@ -904,7 +904,6 @@ pub fn render_select(
     on_select: impl Fn(&mut TavcodeApp, String, &mut Context<TavcodeApp>) + Clone + 'static,
 ) -> gpui::Div {
     let field_style = look == SelectLook::Field;
-    let phone = &t.ui.components.phone;
     let is_open = app.modal_state.open_select == Some(select_id);
     let current_label = options
         .iter()
@@ -915,7 +914,32 @@ pub fn render_select(
     let h = match look {
         SelectLook::Plain | SelectLook::Row => c.select_height,
         SelectLook::Field => c.field_height,
-        SelectLook::Chip => phone.chip_height,
+        SelectLook::Chip => t.ui.components.phone.chip_height,
+    };
+    let id = SharedString::from(format!("sel-trig-{select_id}"));
+    let trigger = if look == SelectLook::Chip {
+        // The first choice clears the device, status or usage filter.
+        let filtered = options.first().is_some_and(|o| o.value != selected);
+        crate::ui::phone::filter_chip(id, current_label, filtered || is_open, true, t)
+    } else {
+        div()
+            .id(id)
+            .h(px(h))
+            .px(px(if field_style { 12.0 } else { 10.0 }))
+            .rounded(px(t.radius(9.0)))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(6.0))
+            .text_size(px(c.select_font_size))
+            .font_weight(FontWeight::NORMAL)
+            .text_color(if look == SelectLook::Row { t.text_muted } else { t.text })
+            .when(field_style, |s| s.min_w(px(180.0)).bg(t.canvas))
+            .when(is_open, |s| s.bg(t.accent_surface).text_color(t.accent_surface_foreground))
+            .when(!is_open, |s| s.hover(|s| s.bg(if field_style { t.surface_raised.into() } else { t.hover_overlay() })))
+            .active(|s| s.opacity(0.7))
+            .child(div().min_w_0().truncate().child(SharedString::from(current_label)))
+            .child(icon("chevron-down", 13.0, t.text_muted))
     };
 
     div()
@@ -924,22 +948,7 @@ pub fn render_select(
         .items_center()
         .when(look == SelectLook::Chip, |s| s.flex_none())
         .child(
-            div()
-                .id(SharedString::from(format!("sel-trig-{select_id}")))
-                .h(px(h))
-                .when(field_style, |s| s.min_w(px(180.0)).px(px(12.0)).bg(t.canvas))
-                .when(matches!(look, SelectLook::Plain | SelectLook::Row), |s| s.px(px(10.0)))
-                .when(look == SelectLook::Row, |s| s.text_color(t.text_muted))
-                .when(look == SelectLook::Chip, |s| s.px(px(phone.chip_padding_x)).bg(t.muted))
-                .rounded(px(999.0))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(6.0))
-                .text_size(px(c.select_font_size))
-                .font_weight(FontWeight::NORMAL)
-                .text_color(t.text)
-                .hover(|s| s.bg(if field_style { t.surface_raised.into() } else { t.hover_overlay() }))
+            trigger
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if this.modal_state.open_select == Some(select_id) {
@@ -948,14 +957,7 @@ pub fn render_select(
                         this.modal_state.open_select = Some(select_id);
                     }
                     cx.notify();
-                }))
-                .child(div().truncate().child(SharedString::from(current_label)))
-                .child(
-                    svg()
-                        .path(crate::icons::svg_path("icons/chevron-down.svg"))
-                        .size(px(13.0))
-                        .text_color(t.text_muted),
-                ),
+                })),
         )
         .when(is_open && app.phone.active(), |el| {
             let sheet = SheetHandle::default();

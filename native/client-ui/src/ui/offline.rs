@@ -3,7 +3,7 @@
 use super::{TavcodeApp, UiSignal, parts, platform};
 use crate::offline_cache::{CachedThreads, OfflineCache, recent};
 use crate::protocol::HistoryPageResponse;
-use gpui::{Context, Stateful, div, prelude::*, px};
+use gpui::{Context, FontWeight, Stateful, div, prelude::*, px};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -124,31 +124,45 @@ impl TavcodeApp {
     pub(super) fn render_offline_bar(&self, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
         let (_, saved_at) = self.offline.shown.as_ref()?;
         let t = &self.theme;
-        let saved = chrono::DateTime::from_timestamp(*saved_at as i64, 0)
-            .map(|at| at.with_timezone(&chrono::Local).format("%-m/%-d %H:%M").to_string())
-            .unwrap_or_default();
+        let saved = i64::try_from(*saved_at).ok()
+            .and_then(|time| chrono::DateTime::from_timestamp(time, 0))
+            .map(|at| {
+                let at = at.with_timezone(&chrono::Local);
+                let format = if at.date_naive() == chrono::Local::now().date_naive() { "%H:%M" } else { "%-m/%-d %H:%M" };
+                format!("最後同步 {}", at.format(format))
+            });
         let retry = self.remote.retry && !self.remote.busy;
+        let padding = t.ui.components.phone.page_padding_x;
         Some(
             div()
                 .id("offline-bar")
                 .flex_none()
                 .flex()
                 .items_center()
-                .justify_between()
-                .min_h(px(self.touch_target().max(32.0)))
-                .px(px(14.0))
-                .bg(parts::alpha(t.accent, 0.14))
-                .text_size(t.font(13.0))
+                .gap(px(6.0))
+                .h(px(30.0))
+                .pl(px(padding))
+                .pr(px(padding + if self.phone.active() { 0.0 } else { parts::caption_space() }))
+                .text_size(t.font(11.5))
+                .line_height(px(16.0))
                 .text_color(t.text_muted)
-                .child(format!("離線中，內容停在 {saved}"))
-                .when(self.remote.busy, |el| el.child("連線中…"))
+                .child(parts::icon("wifi-off", 13.0, t.text_muted))
+                .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(t.text).child("離線"))
+                .child(div().flex_1().min_w_0().truncate().children(saved))
+                .when(self.remote.busy, |el| {
+                    el.child(parts::loader("offline-connecting", 11.0, t.text_muted))
+                        .child(div().flex_none().child("連線中"))
+                })
                 .when(retry, |el| {
                     el
+                        .hover(|s| s.bg(t.hover_overlay()))
+                        .active(|s| s.bg(t.press_overlay()))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.resume_pairing();
                             cx.notify();
                         }))
-                        .child(div().text_color(t.accent).child("重新連線"))
+                        .child(parts::icon("rotate-cw", 12.0, t.accent))
+                        .child(div().flex_none().text_color(t.accent).child("重新連線"))
                 }),
         )
     }

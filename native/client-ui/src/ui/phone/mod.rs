@@ -9,7 +9,7 @@ use crate::ui::bounce::bouncy_area;
 use crate::ui::chat::{PaneInfo, render_chat_pane};
 use crate::ui::modals::settings::leave::Leave;
 use crate::ui::modals::{self, settings::ProviderDetail, usage};
-use crate::ui::parts::{caption_space, icon_button, tap_while_gliding, title_bar};
+use crate::ui::parts::{caption_space, icon, icon_button, tap_while_gliding, title_bar};
 use crate::ui::slide::Slide;
 use crate::ui::{ActiveModal, CloseOverlay, TavcodeApp, bundle_page, drawer, panes};
 use gpui::{
@@ -260,7 +260,6 @@ impl TavcodeApp {
         if chat > 0.0 && over_chat < 1.0 {
             let layer = page_layer("phone-chat", 1.0 - chat, over_chat, width, &t, window)
                 .pb(window.insets().effective().bottom)
-                .children(self.render_offline_bar(cx))
                 .child(div().flex_1().min_h_0().w_full().flex().child(panes::render_workspace(self, window, cx)));
             layers.push(layer);
         }
@@ -376,7 +375,7 @@ impl TavcodeApp {
                     .child(usage::render_usage_tabs(self, t, cx))
                     .child(div().flex_1())
                     .child(
-                        button_pill(t)
+                        toolbar_buttons()
                             .child(usage::render_usage_refresh(self, style.top_button_size, t, cx))
                             .child(icon_button(
                                 "usage-filter",
@@ -393,6 +392,7 @@ impl TavcodeApp {
                     )
                     .child(tap_while_gliding()),
             )
+            .children(self.render_offline_bar(cx))
             .when(open, |el| {
                 let chips = chip_line("usage-filters", t).children(usage::render_usage_filters(self, modals::settings::SelectLook::Chip, t, cx));
                 el.child(crate::ui::parts::fade_in(chips, "usage-filters-in"))
@@ -472,9 +472,8 @@ fn top_bar(t: &ThemeTokens) -> gpui::Div {
         .gap(px(8.0))
 }
 
-/// Round buttons that belong together (`.m-top-pill`).
-fn button_pill(t: &ThemeTokens) -> gpui::Div {
-    div().flex_none().flex().items_center().gap(px(2.0)).p(px(1.0)).rounded_full().bg(crate::ui::parts::mix(t.muted, t.canvas, 0.86))
+fn toolbar_buttons() -> gpui::Div {
+    div().flex_none().flex().items_center().gap(px(2.0))
 }
 
 /// Filters in one line that scrolls sideways (`.m-filters`).
@@ -484,10 +483,83 @@ fn chip_line(id: &'static str, t: &ThemeTokens) -> gpui::Stateful<gpui::Div> {
         .flex_none()
         .w_full()
         .px(px(t.ui.components.phone.page_padding_x))
-        .pt(px(2.0))
-        .pb(px(6.0))
         .overflow_x_scroll()
         .flex()
         .items_center()
-        .gap(px(8.0))
+        .gap(px(5.0))
+}
+
+/// Only the inner surface is small. The space above and below it still takes taps.
+pub(super) fn filter_chip(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+    dropdown: bool,
+    t: &ThemeTokens,
+) -> gpui::Stateful<gpui::Div> {
+    let style = &t.ui.components.phone;
+    let (bg, fg) = if active { (t.accent_surface, t.accent_surface_foreground) } else { (t.muted, t.text_muted) };
+    div()
+        .id(id)
+        .flex_none()
+        .min_h(px(42.0))
+        .flex()
+        .items_center()
+        .active(|s| s.opacity(0.65))
+        .child(
+            div()
+                .h(px(style.chip_height))
+                .px(px(style.chip_padding_x))
+                .rounded(px(t.radius(8.0)))
+                .flex()
+                .items_center()
+                .gap(px(3.0))
+                .bg(bg)
+                .text_size(px(style.chip_font_size))
+                .line_height(px(style.chip_font_size + 4.0))
+                .text_color(fg)
+                .when(active, |s| s.font_weight(FontWeight::MEDIUM))
+                .hover(|s| s.bg(crate::ui::parts::mix(fg, bg, 0.06)))
+                .child(div().max_w(px(88.0)).truncate().child(label.into()))
+                .when(dropdown, |s| s.child(icon("chevron-down", 11.0, fg))),
+        )
+}
+
+#[gpui::test]
+fn thread_filters_fit_a_phone_and_take_taps_above_the_label(cx: &mut gpui::TestAppContext) {
+    struct Filters {
+        scroll: ScrollHandle,
+        settled: bool,
+    }
+    impl gpui::Render for Filters {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let ui = tavcode_ui_bundle::UiSnapshot::builtin();
+            let t = &ThemeTokens::from_bundle(ui.clone(), tavcode_ui_bundle::SizeClass::Compact, "default", false);
+            let labels = &ui.text.sidebar;
+            let device = if self.settled { "DESKTOP-LONG-DEVICE-NAME" } else { &labels.all_devices };
+            div().w(px(375.0)).child(
+                chip_line("filters", t)
+                    .track_scroll(&self.scroll)
+                    .child(filter_chip("device", device.to_string(), self.settled, true, t))
+                    .child(filter_chip("status", ui.text.phone.all_status.to_string(), false, true, t))
+                    .child(filter_chip("agents", labels.include_subagents.to_string(), false, false, t))
+                    .child(filter_chip("settled", labels.include_settled.to_string(), self.settled, false, t)
+                        .debug_selector(|| "settled".into())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.settled = true;
+                            cx.notify();
+                        }))),
+            )
+        }
+    }
+    let scroll = ScrollHandle::new();
+    let (view, cx) = cx.add_window_view(|_, _| Filters { scroll: scroll.clone(), settled: false });
+    cx.run_until_parked();
+    assert_eq!(scroll.max_offset().x, px(0.0));
+    let target = cx.debug_bounds("settled").unwrap();
+    assert!(target.size.height >= px(42.0));
+    cx.simulate_click(gpui::point(target.center().x, target.top() + px(2.0)), Default::default());
+    cx.run_until_parked();
+    assert!(cx.read_entity(&view, |view, _| view.settled));
+    assert_eq!(scroll.max_offset().x, px(0.0));
 }

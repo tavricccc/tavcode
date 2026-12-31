@@ -83,26 +83,27 @@ pub fn render_chat_pane(
             &t,
             cx,
         ))
+        .when(phone, |el| el.children(app.render_offline_bar(cx)))
         // Daemon error banner if disconnected
         .when_some(app.daemon_error.clone(), |el, err| {
             el.child(
                 div()
-                    .mx(px(20.0))
-                    .mt(px(8.0))
-                    .px(px(14.0))
-                    .py(px(10.0))
-                    .rounded(px(t.radius(12.0)))
-                    .bg(t.muted)
-                    .border_1()
-                    .border_color(t.error)
+                    .mx(px(16.0))
+                    .mt(px(4.0))
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .rounded(px(t.radius(9.0)))
+                    .bg(alpha(t.error, 0.07))
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .gap(px(12.0))
+                    .gap(px(8.0))
+                    .child(icon("circle-alert", 15.0, t.error))
                     .child(
                         div()
-                            .text_size(t.font(13.0))
-                            .text_color(t.error)
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(t.font(12.5))
+                            .text_color(t.text)
                             .child(SharedString::from(format!("無法連上背景服務：{err}"))),
                     ),
             )
@@ -499,7 +500,7 @@ fn render_new_chat_view(
     let pad_x = if pane_width < 610.0 { 13.0 } else { 27.0 };
 
     let phone = app.phone.active();
-    let chip = if phone { t.ui.components.phone.chip_height } else { 28.0 };
+    let chip = if phone { t.controls().small_button_height } else { 28.0 };
     // Working directory, device and worktree (`.cwd`)
     let target = div()
         .relative()

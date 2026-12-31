@@ -157,7 +157,7 @@ pub(super) fn render_chat_header(
                 .into_any_element()
             }
             HeaderItem::ConnectionStatus => {
-                if app.ws_state != WsConnectionState::Disconnected || (app.remote.connected && !app.online_devices().is_empty()) {
+                if app.offline.active() || app.ws_state != WsConnectionState::Disconnected || (app.remote.connected && !app.online_devices().is_empty()) {
                     return None;
                 }
                 div()
@@ -207,12 +207,14 @@ pub(super) fn render_chat_header(
                     .id("details")
                     .occlude()
                     .h(px(style.button_size))
-                    .px(px(7.0))
+                    .px(px(if app.phone.active() { 5.0 } else { 7.0 }))
+                    .min_w(px(style.button_size))
                     .flex_none()
                     .rounded_full()
                     .flex()
                     .items_center()
-                    .gap(px(5.0))
+                    .justify_center()
+                    .gap(px(if app.phone.active() { 3.0 } else { 5.0 }))
                     .text_size(px(style.counter_font_size))
                     .text_color(if card_visible { t.accent_surface_foreground } else { t.text_muted })
                     .map(|s| if card_visible { s.bg(t.accent_surface) } else { s.hover(|h| h.bg(t.hover_overlay())) })
