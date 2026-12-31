@@ -20,7 +20,8 @@ final class SystemTests: AppTestCase {
     func testNotification() {
         var outcome = run("notify", timeout: 30) {
             let alert = self.springboard.alerts.firstMatch
-            if alert.waitForExistence(timeout: 10) {
+            // A slow machine can take well over ten seconds to ask.
+            if alert.waitForExistence(timeout: 60) {
                 self.screenshot("notification-permission")
                 alert.buttons.element(boundBy: 1).tap()
             }
