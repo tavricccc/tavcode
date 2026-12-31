@@ -6,6 +6,11 @@ class InputTests: AppTestCase {
     var page: String { "native" }
 
     override func setUpWithError() throws {
+        // iOS keeps taps on a word it has just corrected, and moves the caret when a late
+        // correction arrives. Corrections have their own test, so selecting goes without them.
+        if name.contains("testSelection") {
+            app.launchEnvironment["TAVCODE_PLAIN_KEYBOARD"] = "1"
+        }
         try super.setUpWithError()
         open(page)
         point("input").tap()
@@ -149,15 +154,9 @@ class InputTests: AppTestCase {
     func testSelection() {
         use(.english)
         typeSettledWord()
-        // iOS answers taps on a word it has just corrected, here "Hi", to offer the original.
-        // They may never reach the app, so this selects a word typed as it stands.
-        type(["t", "h", "e", "r", "e"])
-        space.tap()
-        wait("both words") { self.content.lowercased() == "hi there " }
-        pause(1)
-        let word = point("input", x: 0, y: 0).withOffset(CGVector(dx: 52, dy: 28))
+        let word = point("input", x: 0, y: 0).withOffset(CGVector(dx: 26, dy: 28))
         word.doubleTap()
-        wait("a selection") { self.numbers("\(self.page).selection") == [3, 8] }
+        wait("a selection") { self.numbers("\(self.page).selection") == [0, 2] }
         pause(1)
         screenshot("\(page)-selection")
         let menu = app.menuItems.firstMatch.waitForExistence(timeout: 3)

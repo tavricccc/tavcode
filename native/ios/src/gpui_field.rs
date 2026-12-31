@@ -354,10 +354,11 @@ impl EntityInputHandler for GpuiField {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> TextInputConfiguration {
+        let assisted = std::env::var_os("TAVCODE_PLAIN_KEYBOARD").is_none();
         TextInputConfiguration {
-            autocorrect: true,
+            autocorrect: assisted,
             autocapitalize: Autocapitalize::Sentences,
-            suggestions: true,
+            suggestions: assisted,
             ..Default::default()
         }
     }
