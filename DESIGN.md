@@ -43,7 +43,7 @@
 - `GET /api/bootstrap` -> `BootstrapSnapshot`
 - `GET/POST/PATCH/DELETE /api/instances`, `POST /api/instances/:id/login`
 - `GET /api/runtimes`, `POST /api/runtimes/:driver/check`, `POST /api/runtimes/:driver/update`, `PATCH /api/runtimes/:driver`
-- `GET/POST/PATCH/DELETE /api/threads`, `GET /api/threads/:id/events`, `POST /api/threads/:id/messages`, `POST /api/threads/:id/stop`, `POST /api/threads/:id/approve`
+- `GET/POST/PATCH/DELETE /api/threads`, `GET /api/threads/:id/events`, `POST /api/threads/:id/messages`, `POST /api/threads/:id/stop`, `POST /api/threads/:id/background-tasks/:taskId/stop`, `POST /api/threads/:id/approve`
 - `GET /api/threads/:id/diff`, `GET /api/threads/:id/diff/file?path=...`, `GET /api/threads/:id/files?dir=...`, `GET /api/threads/:id/file?path=...`
 - `GET /api/threads/:id/file/raw?path=...` reads workspace files. `GET /api/threads/:id/messages/:eventId/file?path=...` checks the saved event before serving a file. User references must resolve inside the workspace or an upload directory. Assistant links and tool image paths can reference external outputs. Sensitive paths are blocked.
 - `GET /api/usage`, `POST /api/usage/refresh`
