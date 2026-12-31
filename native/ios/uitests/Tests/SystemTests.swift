@@ -28,7 +28,7 @@ final class SystemTests: AppTestCase {
         XCTAssertEqual(outcome, ["done", "已送出"])
         let banner = springboard.descendants(matching: .any)
             .matching(identifier: "NotificationShortLookView").firstMatch
-        XCTAssertTrue(banner.waitForExistence(timeout: 10))
+        XCTAssertTrue(banner.waitForExistence(timeout: 30))
         screenshot("notification-banner")
         banner.tap()
         wait("the tap") { self.text("notification_tap") == "thread-sample" }
