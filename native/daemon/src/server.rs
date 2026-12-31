@@ -739,6 +739,7 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/threads/{id}/events", get(handle_thread_events))
         .route("/api/threads/{id}/messages", post(handle_send_message))
         .route("/api/threads/{id}/stop", post(handle_stop_thread))
+        .route("/api/threads/{id}/background-tasks/{task_id}/stop", post(handle_stop_background_task))
         .route("/api/threads/{id}/form", post(handle_answer_form))
         .route("/api/threads/{id}/approve", post(handle_approve))
         .route("/api/threads/{id}/secret", post(handle_submit_secret))
@@ -1448,6 +1449,17 @@ async fn handle_stop_thread(
     match state.sessions.stop_session(&id, "使用者手動停止").await {
         Some(t) => Json(t).into_response(),
         None => err_json(StatusCode::NOT_FOUND, "Thread not found"),
+    }
+}
+
+async fn handle_stop_background_task(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, task_id)): AxumPath<(String, String)>,
+) -> Response {
+    match state.sessions.stop_background_task(&id, &task_id).await {
+        Ok(true) => Json(json!({ "ok": true })).into_response(),
+        Ok(false) => err_json(StatusCode::CONFLICT, "背景工作已結束"),
+        Err(e) => err_json(StatusCode::BAD_GATEWAY, e),
     }
 }
 

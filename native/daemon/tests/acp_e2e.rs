@@ -572,6 +572,12 @@ async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate()
         assert_eq!(rows.iter().filter(|e| e.payload["messageId"] == user.id && e.payload["status"] == status).count(), 1);
     }
 
+    // The agent had the steered message before it read it.
+    let now_first = rows.iter().find(|e| e.payload["content"] == "now-first").unwrap();
+    let steps: Vec<_> = rows.iter().filter(|e| e.payload["messageId"] == now_first.id)
+        .map(|e| e.payload["status"].as_str().unwrap()).collect();
+    assert_eq!(steps, ["sent", "delivered"]);
+
     // A steer may race the end of a turn. Only the host should retry it.
     for (content, mode) in [("slow_stop", "queue"), ("queued-last", "queue"), ("retry-as-prompt", "steer")] {
         client.post(format!("{}/api/threads/{thread_id}/messages", daemon.url))
@@ -628,6 +634,104 @@ async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate()
             .is_some_and(|s| s.contains("allow_once")),
         "expected full-access permission auto-approval reply"
     );
+
+    daemon.close().await;
+}
+
+#[tokio::test]
+async fn work_outside_of_prompts_is_kept_and_marked() {
+    let dir = TempDir::new().unwrap();
+    let daemon = start_daemon(isolated_options(&dir)).await.unwrap();
+    let client = reqwest::Client::new();
+    let node_bin = which::which("node").expect("node binary required for mock ACP fixture");
+    let inst: Value = client.post(format!("{}/api/instances", daemon.url))
+        .json(&json!({
+            "name": "mock-acp", "displayName": "Mock ACP", "driver": "claude", "configMode": "isolated",
+            "command": node_bin.to_string_lossy(), "launchArgs": [mock_acp_fixture_path()],
+        }))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let store = &daemon.state.store;
+
+    let start = |prompt: &'static str| {
+        let (client, url) = (client.clone(), daemon.url.clone());
+        let body = json!({
+            "cwd": dir.path().to_string_lossy(), "providerInstanceId": inst["id"], "initialPrompt": prompt,
+        });
+        async move {
+            let thread: Value = client.post(format!("{url}/api/threads")).json(&body)
+                .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+            thread["id"].as_str().unwrap().to_string()
+        }
+    };
+    // What the conversation shows, in order.
+    let story = |id: &str| -> Vec<String> {
+        store.get_thread_events(id, 0, 2000, 0).iter().filter_map(|e| {
+            let text = |key: &str| e.payload[key].as_str().unwrap_or("").to_string();
+            match (e.kind.as_str(), text("status").as_str()) {
+                ("status_change", "commands") => None,
+                ("status_change", "background_task") => Some(format!("task {}", text("state"))),
+                ("status_change", "turn_started") => Some(format!("began {} {}", text("state"), text("detail"))),
+                ("status_change", status) => Some(status.to_string()),
+                ("tool_call", _) => Some("tool".into()),
+                ("user_message" | "assistant_message", _) => Some(text("content")),
+                _ => None,
+            }
+        }).collect()
+    };
+    let wait_for = |id: String, wanted: &'static str| {
+        let story = &story;
+        async move {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !story(&id).iter().any(|line| line == wanted) {
+                assert!(tokio::time::Instant::now() < deadline, "no {wanted:?} in {:?}", story(&id));
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }
+    };
+
+    // The agent answers, waits for a task, and goes on by itself.
+    let id = start("background_work").await;
+    let waiting = wait_thread_status(&client, &daemon.url, &id, &["idle"]).await;
+    assert_eq!(waiting["backgroundTasks"][0]["name"], "CI");
+    assert_eq!(waiting["backgroundTasks"][0]["wakes"], true);
+    assert_eq!(daemon.state.sessions.close_idle_sessions_now().await, 0);
+    wait_thread_status(&client, &daemon.url, &id, &["running"]).await;
+    let done = wait_thread_status(&client, &daemon.url, &id, &["idle"]).await;
+    assert_eq!(done["unread"], true);
+    assert!(done.get("backgroundTasks").is_none());
+    assert_eq!(story(&id), [
+        "background_work", "task running", "STARTED", "task completed",
+        "began completed CI", "tool", "WOKE", "turn_ended",
+    ]);
+
+    // A message sent in the meantime stays below what the agent was still writing.
+    let id = start("background_open").await;
+    wait_for(id.clone(), "tool").await;
+    let sent: Value = client.post(format!("{}/api/threads/{id}/messages", daemon.url))
+        .json(&json!({ "content": "look here", "mode": "steer" }))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(sent["queued"], true);
+    wait_for(id.clone(), "Hello from mock ACP (look here)!").await;
+    wait_thread_status(&client, &daemon.url, &id, &["idle"]).await;
+    let story_of_steer = story(&id);
+    assert_eq!(story_of_steer[4..], [
+        "began completed CI", "tool", "look here", "sent", "WOKE and more", "delivered",
+        "tool", "Hello from mock ACP (look here)!",
+    ]);
+
+    // An agent without marks is done when it has been quiet for a while.
+    let id = start("unmarked_work").await;
+    wait_for(id.clone(), "turn_ended").await;
+    wait_thread_status(&client, &daemon.url, &id, &["idle"]).await;
+    assert_eq!(story(&id), ["unmarked_work", "STARTED", "began  ", "LATE", "turn_ended"]);
+
+    // One task can be stopped alone.
+    let id = start("background_idle").await;
+    wait_thread_status(&client, &daemon.url, &id, &["idle"]).await;
+    let stop = format!("{}/api/threads/{id}/background-tasks/bg-1/stop", daemon.url);
+    assert_eq!(client.post(&stop).send().await.unwrap().status(), 200);
+    wait_for(id.clone(), "task stopped").await;
+    assert_eq!(client.post(&stop).send().await.unwrap().status(), 409);
 
     daemon.close().await;
 }

@@ -15,6 +15,7 @@ let currentModel = "mock-sonnet";
 let currentEffort = "medium";
 let currentMode = "auto";
 let turnCount = 0;
+let ownTurnOpen = false;
 
 function send(obj) {
   process.stdout.write(`${JSON.stringify(obj)}\n`);
@@ -34,6 +35,14 @@ function sessionUpdate(sessionId, update) {
     method: "session/update",
     params: { sessionId, update },
   });
+}
+
+const say = (sessionId, text) =>
+  sessionUpdate(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+
+function endOwnTurn(sessionId) {
+  ownTurnOpen = false;
+  sessionUpdate(sessionId, { sessionUpdate: "async_task_state_update", asyncTaskId: "own-1", state: "completed" });
 }
 
 rl.on("line", async (line) => {
@@ -149,6 +158,13 @@ rl.on("line", async (line) => {
     return;
   }
 
+  if (msg.method === "_session/async_task/stop") {
+    const { sessionId, asyncTaskId } = msg.params;
+    sessionUpdate(sessionId, { sessionUpdate: "async_task_state_update", asyncTaskId, state: "stopped" });
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopped: true } });
+    return;
+  }
+
   if (msg.method === "_session/steering") {
     const { sessionId, prompt, _meta } = msg.params;
     if (prompt[0]?.text === "retry-as-prompt" && cancelResolve) {
@@ -233,6 +249,45 @@ rl.on("line", async (line) => {
       }
       sessionUpdate("child", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "child-only" } });
     }
+    // A prompt takes over from the work that the agent began by itself.
+    if (ownTurnOpen) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      say(sessionId, " and more");
+      endOwnTurn(sessionId);
+    }
+
+    if (text === "background_work" || text === "background_open" || text === "background_idle") {
+      sessionUpdate(sessionId, {
+        sessionUpdate: "async_task_spawned", asyncTaskId: "bg-1", name: "CI", taskType: "shell", canStop: true,
+      });
+      say(sessionId, "STARTED");
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      if (text === "background_idle") return;
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      sessionUpdate(sessionId, { sessionUpdate: "async_task_state_update", asyncTaskId: "bg-1", state: "completed" });
+      ownTurnOpen = true;
+      sessionUpdate(sessionId, {
+        sessionUpdate: "async_task_spawned", asyncTaskId: "own-1", taskType: "turn", canStop: true,
+        description: 'Background command "CI" completed (exit code 0)',
+      });
+      sessionUpdate(sessionId, { sessionUpdate: "tool_call", toolCallId: "tc_own", title: "Check", status: "completed" });
+      say(sessionId, "WOKE");
+      if (text === "background_work") {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        endOwnTurn(sessionId);
+      }
+      return;
+    }
+
+    if (text === "unmarked_work") {
+      say(sessionId, "STARTED");
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      say(sessionId, "LATE");
+      sessionUpdate(sessionId, { sessionUpdate: "usage_update", used: 1, size: 10, cost: { amount: 1, currency: "USD" } });
+      return;
+    }
+
     if (text === "inspect_state") {
       const attTypes = promptBlocks.slice(1).map((b) => b.type).join(",");
       sessionUpdate(sessionId, {

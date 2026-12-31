@@ -308,6 +308,7 @@ async fn test_web_notifications_full_parity() {
         total_subagents: 0,
         context_used: -1,
         context_max: 0,
+        background_tasks: vec![],
         created_at: String::new(),
         updated_at: String::new(),
         last_message_at: String::new(),

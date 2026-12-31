@@ -3,6 +3,7 @@ pub mod sessions;
 
 use crate::processes::kill_process_tree;
 use crate::protocol::APP_VERSION;
+use crate::types::DriverKind;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -327,7 +328,8 @@ impl AcpClient {
         let _ = self.stdin_tx.send(line);
     }
 
-    pub async fn initialize(&self) -> Result<Value, String> {
+    pub async fn initialize(&self, driver: DriverKind) -> Result<Value, String> {
+        let codex = driver == DriverKind::Codex;
         self.request(
             "initialize",
             json!({
@@ -336,7 +338,13 @@ impl AcpClient {
                     "fs": { "readTextFile": false, "writeTextFile": false },
                     "terminal": false,
                     "subagents": {},
-                    "elicitation": { "form": {} }
+                    "elicitation": { "form": {} },
+                    "_meta": {
+                        // Reports of background tasks, and of work that the agent begins by itself.
+                        "jetbrains": { "air": { "version": 1, "capabilities": ["asyncTasks"] } },
+                        // Codex would otherwise leave out what commands print.
+                        "terminal_output_delta": codex
+                    }
                 },
                 "clientInfo": {
                     "name": "tavcode-daemon",

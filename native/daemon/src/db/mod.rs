@@ -246,9 +246,27 @@ pub struct DaemonStore {
     search_index_gen: AtomicU64,
     search_build_lock: Mutex<()>,
     search_index: RwLock<SearchIndexState>,
+    background_tasks: RwLock<HashMap<String, Vec<ThreadBackgroundTask>>>,
 }
 
 impl DaemonStore {
+    /// Tasks end with the agent's process, so they are kept beside the database.
+    pub fn set_background_tasks(&self, thread_id: &str, tasks: Vec<ThreadBackgroundTask>) {
+        let mut all = self.background_tasks.write();
+        if tasks.is_empty() {
+            all.remove(thread_id);
+        } else {
+            all.insert(thread_id.to_owned(), tasks);
+        }
+    }
+
+    fn with_background_tasks(&self, mut thread: Thread) -> Thread {
+        if let Some(tasks) = self.background_tasks.read().get(&thread.id) {
+            thread.background_tasks = tasks.clone();
+        }
+        thread
+    }
+
     pub fn open(db_path: &Path) -> rusqlite::Result<Self> {
         if let Some(parent) = db_path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -268,6 +286,7 @@ impl DaemonStore {
             search_index_gen: AtomicU64::new(0),
             search_build_lock: Mutex::new(()),
             search_index: RwLock::new(SearchIndexState::Empty),
+            background_tasks: RwLock::default(),
         };
         store.ensure_defaults();
         Ok(store)
@@ -432,7 +451,8 @@ impl DaemonStore {
         let threads: Vec<Thread> = conn
             .prepare_cached(LIST_ALL_THREADS_SQL)
             .ok()
-            .and_then(|mut s| s.query_map([], map_thread).ok().map(|it| it.filter_map(Result::ok).collect()))
+            .and_then(|mut s| s.query_map([], map_thread).ok()
+                .map(|it| it.filter_map(Result::ok).map(|thread| self.with_background_tasks(thread)).collect()))
             .unwrap_or_default();
 
         let usage: Vec<ProviderUsageSnapshot> = conn
@@ -1413,7 +1433,8 @@ impl DaemonStore {
             .query_row(params![id], map_thread)
             .optional()
             .ok()
-            .flatten();
+            .flatten()
+            .map(|thread| self.with_background_tasks(thread));
         res
     }
 
@@ -1462,7 +1483,7 @@ impl DaemonStore {
             values.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
         stmt.query_map(param_refs.as_slice(), map_thread)
             .ok()
-            .map(|it| it.filter_map(Result::ok).collect())
+            .map(|it| it.filter_map(Result::ok).map(|thread| self.with_background_tasks(thread)).collect())
             .unwrap_or_default()
     }
 
@@ -1490,7 +1511,7 @@ impl DaemonStore {
         };
         stmt.query_map(params![parent_thread_id], map_thread)
             .ok()
-            .map(|it| it.filter_map(Result::ok).collect())
+            .map(|it| it.filter_map(Result::ok).map(|thread| self.with_background_tasks(thread)).collect())
             .unwrap_or_default()
     }
 
@@ -1827,7 +1848,8 @@ impl DaemonStore {
                     if status == Some("commands") {
                         commands = Some(ev.clone());
                     }
-                    if let Some(mid) = ev.payload.get("messageId").and_then(|v| v.as_str()) {
+                    // A message that was sent still waits to be read.
+                    if let Some(mid) = ev.payload.get("messageId").and_then(|v| v.as_str()).filter(|_| status != Some("sent")) {
                         pending.remove(mid);
                         if status == Some("withdrawn") {
                             if let Some(pos) = turns.iter().position(|t| t.id == mid) {
@@ -1995,7 +2017,7 @@ impl DaemonStore {
                                     });
                                     continue;
                                 }
-                                if let Some(mid) = v.get("messageId").and_then(|x| x.as_str()) {
+                                if let Some(mid) = v.get("messageId").and_then(|x| x.as_str()).filter(|_| status != Some("sent")) {
                                     pending.remove(mid);
                                     if status == Some("withdrawn") {
                                         if let Some(pos) = turns.iter().position(|t| t.id == mid) {
@@ -3515,6 +3537,7 @@ fn map_thread(r: &Row) -> rusqlite::Result<Thread> {
         total_subagents: r.get::<_, Option<i64>>(27)?.unwrap_or(0),
         context_used: r.get::<_, Option<i64>>(28)?.unwrap_or(-1),
         context_max: r.get::<_, Option<i64>>(29)?.unwrap_or(0),
+        background_tasks: Vec::new(),
         created_at: r.get(30)?,
         updated_at: r.get(31)?,
         last_message_at: r.get(32)?,

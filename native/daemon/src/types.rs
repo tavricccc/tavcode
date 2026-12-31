@@ -281,6 +281,19 @@ pub struct ThreadAutoResume {
     pub updated_at: String,
 }
 
+/// Something an agent left running, which outlives its answer.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadBackgroundTask {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub started_at: String,
+    /// The agent continues by itself when the task ends.
+    pub wakes: bool,
+    pub can_stop: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Thread {
@@ -316,6 +329,9 @@ pub struct Thread {
     pub total_subagents: i64,
     pub context_used: i64,
     pub context_max: i64,
+    /// Only known while the agent's process lives, and never saved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub background_tasks: Vec<ThreadBackgroundTask>,
     pub created_at: String,
     pub updated_at: String,
     pub last_message_at: String,
