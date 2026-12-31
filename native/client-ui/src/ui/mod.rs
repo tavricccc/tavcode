@@ -326,6 +326,9 @@ pub enum UiSignal {
         snapshot: Box<BootstrapSnapshot>,
         before: peers::ThreadVersions,
     },
+    NetworkChanged,
+    RemoteSocket(u64, WsEvent),
+    MemberReady(u64, Box<remote::Connection>, peers::ThreadVersions),
     MobileMembers(u64, Vec<String>),
     GroupGrants(u64, Vec<crate::protocol::PeerConnectionGrant>),
     PeerSyncDone {
@@ -567,6 +570,7 @@ pub struct TavcodeApp {
     #[cfg(feature = "dev-client")]
     preview_size: usize,
     pub paired_hosts: crate::pairing::DeviceGroup,
+    _network: Option<Box<dyn std::any::Any>>,
     remote: remote::RemoteSession,
     offline: offline::Offline,
     pub dynamic_ui: crate::dynamic_ui::DynamicUi,
@@ -602,6 +606,10 @@ impl TavcodeApp {
     ) -> Self {
         let t_win_open_ms = boot_started_at.elapsed().as_secs_f64() * 1000.0;
         let (ui_tx, mut ui_rx) = mpsc::unbounded_channel::<UiSignal>();
+        let network_tx = ui_tx.clone();
+        let network = platform().watch_network(Box::new(move || {
+            let _ = network_tx.send(UiSignal::NetworkChanged);
+        }));
 
         let search_input = cx.new(|cx| TextInput::new(cx, "搜尋標題或內容", false));
         let find_input = cx.new(|cx| TextInput::new(cx, "在對話中搜尋…", false));
@@ -1009,6 +1017,7 @@ impl TavcodeApp {
             #[cfg(feature = "dev-client")]
             preview_size: 0,
             paired_hosts,
+            _network: network,
             remote: Default::default(),
             offline: Default::default(),
             dynamic_ui,
@@ -1760,6 +1769,13 @@ impl TavcodeApp {
                 self.daemon_error = Some(err);
                 self.enter_offline(cx);
             }
+            UiSignal::NetworkChanged => self.probe_connections(),
+            UiSignal::RemoteSocket(id, event) => {
+                if self.remote.socket_id == id { self.handle_signal(UiSignal::WsEvent(event), cx); }
+            }
+            UiSignal::MemberReady(generation, connection, before) => {
+                self.member_ready(generation, *connection, &before, cx);
+            }
             UiSignal::RemoteReady(result) => self.finish_pairing(*result, cx),
             UiSignal::WsEvent(ev) => match ev {
                 WsEvent::PairingRejected => {
@@ -1809,6 +1825,7 @@ impl TavcodeApp {
                 let events = page.commands.into_iter().chain(page.events).collect();
                 self.events_by_thread.insert(thread_id.clone(), Arc::new(replay_thread_events(events)));
                 self.offline.changed.insert(thread_id.clone());
+                self.save_offline(false);
                 self.timeline_state.set_following(&thread_id, true);
                 let env_id = self
                     .threads
@@ -2460,7 +2477,12 @@ impl TavcodeApp {
     }
 
     /// Finds links that died while the window was away, instead of at the next ping.
-    fn probe_connections(&self) {
+    fn probe_connections(&mut self) {
+        if self.remote.connected {
+            self.connect_members(None, false);
+        } else if self.remote.retry {
+            self.resume_pairing();
+        }
         for tx in self.ws_tx.iter().chain(self.peer_links.values().map(|link| &link.tx)) {
             let _ = tx.send(WsCommand::Probe);
         }
@@ -2688,6 +2710,9 @@ impl TavcodeApp {
             .map(|t| self.base_url_for_env(&t.environment_id))
         {
             Some(Ok(b)) => b,
+            Some(Err(_)) if self.remote.connected && before.is_none() => {
+                return self.load_offline_history(thread_id);
+            }
             Some(Err(err)) => {
                 let _ = ui_tx.send(UiSignal::Toast {
                     text: err,

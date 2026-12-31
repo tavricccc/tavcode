@@ -177,6 +177,10 @@ impl Platform for IosPlatform {
         })
     }
 
+    fn watch_network(&self, changed: Box<dyn Fn()>) -> Option<Box<dyn std::any::Any>> {
+        Some(Box::new(tavcode_ios_system::network::Monitor::start(changed)?))
+    }
+
     fn prepare_notifications(&self) {
         notifications::prompt();
     }

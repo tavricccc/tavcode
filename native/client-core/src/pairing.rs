@@ -84,6 +84,20 @@ fn is_local_or_private_host_hint(host_and_port: &str) -> bool {
     false
 }
 
+/// LAN, link-local and Tailscale routes get a short head start over public tunnels.
+pub fn direct_route(raw: &str) -> bool {
+    let Ok(url) = Url::parse(raw) else { return false };
+    match url.host() {
+        Some(Host::Ipv4(ip)) => {
+            let [a, b, ..] = ip.octets();
+            ip.is_private() || ip.is_link_local() || ip.is_loopback() || (a == 100 && (64..128).contains(&b))
+        }
+        Some(Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
+        Some(Host::Domain(name)) => name.ends_with(".local") || name.ends_with(".ts.net") || name == "localhost",
+        None => false,
+    }
+}
+
 pub fn is_loopback_url(raw_url: &str) -> bool {
     let Ok(parsed) = Url::parse(raw_url) else {
         return false;
@@ -366,7 +380,13 @@ impl DeviceGroup {
         for grant in grants {
             let urls: Vec<_> = grant.urls.iter().filter_map(|u| normalize_host_url(u).ok())
                 .filter(|u| !is_loopback_url(u)).collect();
-            if urls.is_empty() || grant.token.is_empty() || self.host(&grant.id).is_some() {
+            if urls.is_empty() || grant.token.is_empty() {
+                continue;
+            }
+            if let Some(host) = self.hosts.iter_mut().find(|host| host.environment_id == grant.id) {
+                for url in urls {
+                    if !host.urls.contains(&url) { host.urls.push(url); }
+                }
                 continue;
             }
             self.hosts.push(PairedHost {
@@ -389,6 +409,9 @@ impl DeviceGroup {
                 let id = host.environment_id.clone();
                 let token = token.clone();
                 probes.push(async move {
+                    if !direct_route(&url) {
+                        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                    }
                     let api = ApiClient::new(&url, Some(token.clone()));
                     if api.matches_host(&id, &url).await.ok()? && api.verify_host_auth(&url).await.ok()? {
                         Some((id, url, token))

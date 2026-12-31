@@ -39,7 +39,14 @@ impl TavcodeApp {
         };
         let cache = OfflineCache::new(&platform().data_dir(), key);
         let projects = self.projects.clone();
-        let threads = recent(&self.threads);
+        let mut threads = recent(&self.threads);
+        for open in self.layout.panes.iter().flatten() {
+            if !threads.iter().any(|t| &t.id == open) {
+                if let Some(thread) = self.threads.iter().find(|t| &t.id == open) {
+                    threads.push(thread.clone());
+                }
+            }
+        }
         let mut changed = std::mem::take(&mut self.offline.changed);
         let changed = threads
             .iter()
@@ -72,9 +79,6 @@ impl TavcodeApp {
         self.offline.shown = Some((cache, list.saved_at));
         self.projects = list.projects;
         self.threads = list.threads;
-        if let Some(first) = self.threads.first().map(|thread| thread.id.clone()) {
-            self.select_thread(first, cx);
-        }
         cx.notify();
     }
 
@@ -99,7 +103,13 @@ impl TavcodeApp {
     }
 
     pub(super) fn load_offline_history(&mut self, thread_id: String) {
-        let Some((cache, _)) = self.offline.shown.clone() else { return };
+        let cache = if let Some((cache, _)) = self.offline.shown.clone() {
+            cache
+        } else if let Some(group) = self.paired_hosts.group_id.as_deref() {
+            OfflineCache::new(&platform().data_dir(), group)
+        } else {
+            return;
+        };
         self.loading_history.insert(thread_id.clone(), None);
         let tx = self.ui_tx.clone();
         self.rt.spawn_blocking(move || {

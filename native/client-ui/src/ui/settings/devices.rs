@@ -90,6 +90,7 @@ pub fn render_devices_section(
                                 let is_last = i + 1 == count;
                                 let removable = !app.is_primary_env(&peer.id);
                                 let pid = peer.id.clone();
+                                let invite = peer.id.clone();
                                 let pname = peer.name.clone();
                                 let (tone, st_icon, st_label) = match peer.status.as_str() {
                                     "online" => (StatusTone::Success, Some("icons/circle-check.svg"), "線上"),
@@ -146,13 +147,22 @@ pub fn render_devices_section(
                                                         "本機"
                                                     } else if peer.status != "online" {
                                                         "尚未連線"
-                                                    } else if url_str.starts_with("https://") && !url_str.contains(".ts.net") {
+                                                    } else if !crate::pairing::direct_route(&url_str) {
                                                         "Tunnel"
                                                     } else {
                                                         "區域網路 / Tailscale"
                                                     }),
                                             ),
                                     )
+                                    .when(peer.status == "online", |el| el.child(render_md_btn(
+                                        SharedString::from(format!("invite-{i}")), "邀請", None,
+                                        BtnVariant::Tonal, true, app.modal_state.devices_generating_pair, t,
+                                        cx.listener(move |app, _, _, cx| {
+                                            app.remote.invite_from = Some(invite.clone());
+                                            app.active_pair_bundle = None;
+                                            cx.notify();
+                                        }),
+                                    )))
                                     .when(removable, |el| el.child(render_md_icon_btn(
                                         SharedString::from(format!("dev-rm-peer-{i}")),
                                         "icons/trash-2.svg",
@@ -211,7 +221,10 @@ pub fn render_devices_section(
                         .items_center()
                         .justify_between()
                         .gap(px(8.0))
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("讓其他裝置連線"))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(
+                            app.remote.invite_from.as_ref().and_then(|id| app.devices().into_iter().find(|(key, _)| key == id))
+                                .map(|(_, name)| format!("透過 {name} 邀請")).unwrap_or_else(|| "邀請加入群組".to_owned())
+                        ))
                         .child(render_md_btn(
                             "dev-gen-pair",
                             if app.modal_state.devices_generating_pair {
@@ -227,11 +240,15 @@ pub fn render_devices_section(
                             app.modal_state.devices_generating_pair,
                             t,
                             cx.listener(|this, _, _, cx| {
+                                let base = match this.remote.invite_from.as_deref().map(|id| this.base_url_for_env(id)).transpose() {
+                                    Ok(base) => base.flatten(),
+                                    Err(error) => { this.toast(error, true); return; }
+                                };
                                 this.modal_state.devices_generating_pair = true;
                                 let api = this.api.clone();
                                 let tx = this.ui_tx.clone();
                                 this.rt.spawn(async move {
-                                    match api.generate_pair_code().await {
+                                    match api.generate_pair_code_for(base.as_deref()).await {
                                         Ok(bundle) => {
                                             let _ = tx.send(UiSignal::PairCodeGenerated(bundle));
                                         }

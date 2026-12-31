@@ -192,6 +192,7 @@ impl TavcodeApp {
     pub fn online_devices(&self) -> Vec<String> {
         self.primary_environment
             .iter()
+            .filter(|_| !self.remote.connected || self.ws_state == WsConnectionState::Connected)
             .chain(self.peers.iter().filter(|p| !p.is_local && p.status == "online"))
             .map(|e| e.id.clone())
             .collect()
@@ -282,7 +283,7 @@ impl TavcodeApp {
 
     // -------------------- Connections --------------------
 
-    fn thread_versions(&self) -> ThreadVersions {
+    pub(super) fn thread_versions(&self) -> ThreadVersions {
         self.threads.iter().map(|t| (t.id.clone(), t.updated_at.clone())).collect()
     }
 
@@ -417,6 +418,9 @@ impl TavcodeApp {
     pub fn handle_peer_connection(&mut self, peer_id: String, link_id: u64, connected: bool) {
         let Some(link) = self.peer_links.get_mut(&peer_id).filter(|l| l.id == link_id) else { return };
         link.connected = connected;
+        if let Some(peer) = self.peers.iter_mut().find(|p| p.id == peer_id) {
+            peer.status = if connected { "online" } else { "offline" }.into();
+        }
         if connected {
             // Updates sent before the subscription, or during an outage, never arrive by themselves.
             self.peers_to_refresh.insert(peer_id);
@@ -501,7 +505,9 @@ impl TavcodeApp {
     /// Only the newest check may drop tokens. An older one does not know the newer addresses.
     pub fn handle_peer_sync_done(&mut self, sync_gen: u64, origins: &HashSet<String>) {
         if sync_gen == self.peer_sync_gen {
-            self.api.retain_verified_origins(origins);
+            let mut keep = origins.clone();
+            keep.extend(self.peer_links.values().filter_map(|link| crate::api::origin_of(&link.url)));
+            self.api.retain_verified_origins(&keep);
         }
     }
 
@@ -513,6 +519,7 @@ impl TavcodeApp {
             return;
         }
         let Some(peer) = self.peers.iter_mut().find(|p| p.id == peer_id) else { return };
+        let was_offline = peer.status != "online" || !self.peer_links.contains_key(&peer_id);
         peer.active_url = Some(active_url.clone());
         peer.status = "online".to_string();
         self.peers_to_refresh.remove(&peer_id);
@@ -524,6 +531,12 @@ impl TavcodeApp {
         }
         self.sync_draft_selection();
 
+        if was_offline {
+            let open: Vec<_> = self.layout.panes.iter().flatten().filter(|id| {
+                self.threads.iter().any(|t| &t.id == *id && t.environment_id == peer_id)
+            }).cloned().collect();
+            for id in open { self.fetch_thread_history(id); }
+        }
         self.save_offline(true);
         let token = self.api.token_for_url(&active_url);
         let reusable = self.peer_links.get(&peer_id).is_some_and(|l| l.url == active_url && l.token == token);
@@ -536,7 +549,8 @@ impl TavcodeApp {
         self.close_link(&peer_id);
         self.next_link_id += 1;
         let id = self.next_link_id;
-        let (tx, mut events) = spawn_daemon_socket(self.rt.handle(), url.clone(), token.clone());
+        let (tx, mut events) = crate::ws::spawn_socket(self.rt.handle(), url.clone(), token.clone(),
+            Some((self.api.clone(), peer_id.clone())));
         let ui_tx = self.ui_tx.clone();
         let source = peer_id.clone();
         self.rt.spawn(async move {

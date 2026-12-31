@@ -238,6 +238,10 @@ pub trait Platform: Send + Sync + 'static {
     /// where the system needs it.
     fn prepare_notifications(&self) {}
 
+    fn watch_network(&self, _changed: Box<dyn Fn()>) -> Option<Box<dyn std::any::Any>> {
+        None
+    }
+
     /// `on_click` runs on any thread, once per click.
     fn notify(&self, _title: &str, _body: &str, _on_click: Box<dyn Fn() + Send>) -> Result<()> {
         unsupported()

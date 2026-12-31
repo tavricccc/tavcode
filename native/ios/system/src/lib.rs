@@ -20,6 +20,7 @@ pub mod haptics;
 pub mod keyboard;
 pub mod keychain;
 pub mod lifecycle;
+pub mod network;
 pub mod notifications;
 mod observer;
 pub mod pasteboard;

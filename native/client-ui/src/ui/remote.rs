@@ -15,6 +15,9 @@ pub(super) fn draft_dir(id: &str) -> std::path::PathBuf {
 
 #[derive(Default)]
 pub(super) struct RemoteSession {
+    pub generation: u64,
+    pub socket_id: u64,
+    pub invite_from: Option<String>,
     pub mobiles: Vec<String>,
     pub help: bool,
     pub manual: bool,
@@ -45,14 +48,18 @@ impl std::error::Error for Rejected {}
 async fn connect(
     input: Option<ParsedPairingInput>,
     store: &mut DeviceGroup,
-) -> Result<Connection> {
+    tx: &mpsc::UnboundedSender<UiSignal>,
+    generation: u64,
+    initial: bool,
+    before: &super::peers::ThreadVersions,
+) -> Result<()> {
     use futures_util::StreamExt;
     if let Some(input) = input {
         let api = ApiClient::new("", None);
         let (url, redeemed) = redeem_pairing_input(&api, &input).await
             .context("無法配對，請確認網址和配對碼是否有效")?;
         store.remember_redeemed(&redeemed, &url, input.name.as_deref(), false);
-        platform().save_credential(&url, &redeemed.token)?;
+        platform().save_credential(&format!("member:{}", redeemed.environment_id), &redeemed.token)?;
         store.save(&platform().data_dir(), false)?;
     }
     let mut failure = anyhow::anyhow!("目前無法連上群組內的電腦");
@@ -78,13 +85,23 @@ async fn connect(
             snapshot,
         })
     }).buffer_unordered(8);
+    let mut seen = std::collections::HashSet::new();
     while let Some(result) = ready.next().await {
         match result {
-            Ok(connection) => return Ok(connection),
+            Ok(connection) => {
+                let first = seen.is_empty();
+                if !seen.insert(connection.snapshot.environment.id.clone()) { continue; }
+                let signal = if first && initial {
+                    UiSignal::RemoteReady(Box::new(Ok(connection)))
+                } else {
+                    UiSignal::MemberReady(generation, Box::new(connection), before.clone())
+                };
+                if tx.send(signal).is_err() { break; }
+            }
             Err(error) => failure = error,
         }
     }
-    Err(failure)
+    if seen.is_empty() { Err(failure) } else { Ok(()) }
 }
 
 fn forget(store: &DeviceGroup) -> Result<()> {
@@ -157,14 +174,25 @@ impl TavcodeApp {
             return;
         }
         self.remote.busy = true;
-        self.remote.retry = false;
-        self.remote.error = None;
-        self.remote.confirm_forget = false;
+        if input.is_some() {
+            self.remote.retry = false;
+            self.remote.error = None;
+        }
+        self.connect_members(input, true);
+    }
+
+    pub(super) fn connect_members(&mut self, input: Option<ParsedPairingInput>, initial: bool) {
+        self.remote.generation += 1;
+        let generation = self.remote.generation;
+        let before = self.thread_versions();
         let mut store = self.paired_hosts.clone();
         let tx = self.ui_tx.clone();
         self.rt.spawn(async move {
-            let result = connect(input, &mut store).await;
-            let _ = tx.send(UiSignal::RemoteReady(Box::new(result)));
+            if let Err(error) = connect(input, &mut store, &tx, generation, initial, &before).await {
+                if initial {
+                    let _ = tx.send(UiSignal::RemoteReady(Box::new(Err(error))));
+                }
+            }
         });
     }
 
@@ -186,20 +214,68 @@ impl TavcodeApp {
                 return;
             }
         };
+        self.remote.retry = false;
+        self.remote.error = None;
+        self.remote.confirm_forget = false;
         self.daemon_cfg = connection.config;
         self.api = connection.api;
         self.remote.connected = true;
         self.peer_url_input.update(cx, |i, cx| i.clear(cx));
         self.peer_code_input.update(cx, |i, cx| i.clear(cx));
-        let (tx, rx) = crate::ws::spawn_socket(
+        self.open_remote_socket(&connection.snapshot.environment.id);
+        self.handle_signal(UiSignal::BootstrapLoaded(Box::new(connection.snapshot)), cx);
+    }
+
+    pub(super) fn member_ready(&mut self, generation: u64, connection: Connection,
+        before: &super::peers::ThreadVersions, cx: &mut Context<Self>) {
+        if generation != self.remote.generation || !self.remote.connected { return; }
+        let id = connection.snapshot.environment.id.clone();
+        let url = connection.config.base_url.clone();
+        let Some(token) = connection.config.auth_token.clone() else { return };
+        if self.is_primary_env(&id) {
+            if self.daemon_cfg.base_url != url || self.ws_state == crate::ws::WsConnectionState::Disconnected {
+                self.api.switch_route(&url, token);
+                self.daemon_cfg = connection.config;
+                self.open_remote_socket(&id);
+            }
+            self.handle_primary_refreshed(connection.snapshot, before, cx);
+        } else {
+            if !self.peers.iter().any(|p| p.id == id) {
+                let mut peer = connection.snapshot.environment.clone();
+                peer.is_local = false;
+                self.peers.push(peer);
+            }
+            self.api.set_origin_token(&url, token);
+            self.handle_peer_snapshot(self.peer_sync_gen, id, url, connection.snapshot, before, cx);
+        }
+    }
+
+    fn open_remote_socket(&mut self, id: &str) {
+        use crate::ws::WsCommand;
+        if let Some(old) = self.ws_tx.take() { let _ = old.send(WsCommand::Shutdown); }
+        self.remote.socket_id += 1;
+        let socket_id = self.remote.socket_id;
+        let (tx, mut rx) = crate::ws::spawn_socket(
             self.rt.handle(),
             self.daemon_cfg.base_url.clone(),
             self.daemon_cfg.auth_token.clone(),
-            Some((self.api.clone(), connection.snapshot.environment.id.clone())),
+            Some((self.api.clone(), id.to_owned())),
         );
+        for thread in self.threads.iter().filter(|t| t.environment_id == id) {
+            if let Some(events) = self.events_by_thread.get(&thread.id) {
+                let _ = tx.send(WsCommand::SubscribeThread {
+                    thread_id: thread.id.clone(),
+                    after_seq: events.iter().map(|e| e.seq).max().unwrap_or(0),
+                });
+            }
+        }
         self.ws_tx = Some(tx);
-        Self::forward_socket(&self.rt, self.ui_tx.clone(), rx);
-        self.handle_signal(UiSignal::BootstrapLoaded(Box::new(connection.snapshot)), cx);
+        let ui = self.ui_tx.clone();
+        self.rt.spawn(async move {
+            while let Some(event) = rx.recv().await {
+                if ui.send(UiSignal::RemoteSocket(socket_id, event)).is_err() { break; }
+            }
+        });
     }
 
     pub(super) fn forward_socket(

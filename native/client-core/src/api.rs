@@ -83,6 +83,11 @@ impl ApiClient {
             .and_then(|g| g.get(&orig).cloned())
     }
 
+    pub fn switch_route(&mut self, url: &str, token: String) {
+        self.set_origin_token(url, token);
+        self.default_base_url = url.trim_end_matches('/').to_owned();
+    }
+
     pub fn base_url(&self) -> &str {
         &self.default_base_url
     }
@@ -504,7 +509,11 @@ impl ApiClient {
     }
 
     pub async fn generate_pair_code(&self) -> Result<PairingBundle> {
-        self.post_empty("/api/peers/pair-code", None).await
+        self.generate_pair_code_for(None).await
+    }
+
+    pub async fn generate_pair_code_for(&self, base: Option<&str>) -> Result<PairingBundle> {
+        self.post_empty("/api/peers/pair-code", base).await
     }
 
     /// Redeems a pairing code against a daemon host (`POST /api/peers/redeem`).
@@ -576,19 +585,18 @@ impl ApiClient {
     }
 
     /// Keeps the preferred address while it works, else takes the first other one to answer.
-    pub async fn find_peer_url(
+    pub async fn find_peer_url<'a>(
         &self,
         env_id: &str,
-        preferred: Option<&String>,
-        others: impl IntoIterator<Item = &String>,
+        preferred: Option<&'a String>,
+        others: impl IntoIterator<Item = &'a String>,
     ) -> Option<String> {
-        if let Some(url) = preferred {
-            if let Ok(url) = self.probe_peer_url(env_id, url).await {
-                return Some(url);
+        let mut probes: FuturesUnordered<_> = preferred.into_iter().chain(others).map(|url| async move {
+            if !crate::pairing::direct_route(url) {
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
             }
-        }
-        let mut probes: FuturesUnordered<_> =
-            others.into_iter().map(|url| self.probe_peer_url(env_id, url)).collect();
+            self.probe_peer_url(env_id, url).await
+        }).collect();
         while let Some(result) = probes.next().await {
             if let Ok(url) = result {
                 return Some(url);
