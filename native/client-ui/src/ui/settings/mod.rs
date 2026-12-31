@@ -456,6 +456,8 @@ pub fn on_open_settings_section(
             providers::fetch_tools_for_device(app, &dev_id);
         }
         SettingsSection::Devices => {
+            app.remote.managed_id = app.primary_environment.as_ref().map(|env| env.id.clone());
+            app.tunnel_token_input.update(cx, |i, cx| i.clear(cx));
             let th = app.settings.tunnel_hostname.clone();
             app.tunnel_hostname_input.update(cx, |i, cx| i.set_text(th, cx));
         }
@@ -660,7 +662,12 @@ pub fn handle_modal_signal(
             app.modal_state.devices_generating_pair = false;
             app.modal_state.devices_linking = false;
             if std::mem::take(&mut app.modal_state.devices_tunnel_busy) {
-                app.refresh_primary();
+                if let Some(id) = app.remote.managed_id.clone().filter(|id| !app.is_primary_env(id)) {
+                    app.peers_to_refresh.insert(id);
+                    app.sync_peer_connections();
+                } else {
+                    app.refresh_primary();
+                }
             }
         }
         ModalSignal::ToolPollTick { env_id } => {

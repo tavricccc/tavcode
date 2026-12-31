@@ -17,7 +17,8 @@ pub(super) fn draft_dir(id: &str) -> std::path::PathBuf {
 pub(super) struct RemoteSession {
     pub generation: u64,
     pub socket_id: u64,
-    pub invite_from: Option<String>,
+    pub managed_id: Option<String>,
+    pub member_settings: std::collections::HashMap<String, crate::protocol::AppSettings>,
     pub mobiles: Vec<String>,
     pub help: bool,
     pub manual: bool,
@@ -150,6 +151,17 @@ impl TavcodeApp {
         if !self.remote.connected { return; }
         self.remote.generation += 1;
         self.paired_hosts.hosts.retain(|host| host.environment_id != id);
+        if self.is_primary_env(id) {
+            self.remote.socket_id += 1;
+            if let Some(tx) = self.ws_tx.take() {
+                let _ = tx.send(crate::ws::WsCommand::Shutdown);
+            }
+            self.api.remove_origin_token(&self.daemon_cfg.base_url);
+            self.primary_environment = None;
+            self.primary_was_lost = true;
+            self.ws_state = crate::ws::WsConnectionState::Disconnected;
+            self.connect_members(None, false);
+        }
         if let Err(e) = self.paired_hosts.save(&platform().data_dir(), false) {
             self.toast(format!("無法儲存群組：{e}"), true);
         }
@@ -261,13 +273,38 @@ impl TavcodeApp {
         let id = connection.snapshot.environment.id.clone();
         let url = connection.config.base_url.clone();
         let Some(token) = connection.config.auth_token.clone() else { return };
+        if self.primary_was_lost && !self.is_primary_env(&id) {
+            // Move the default API only after a complete, verified snapshot.
+            // Other member sockets, open conversations and drafts stay in place.
+            self.close_link(&id);
+            self.peer_instances.remove(&id);
+            self.peer_auto_resume.remove(&id);
+            self.peers.retain(|peer| peer.id != id);
+            if let Some(mut old) = self.primary_environment.replace(connection.snapshot.environment.clone()) {
+                old.is_local = false;
+                old.status = "offline".into();
+                old.active_url = None;
+                self.peers.retain(|peer| peer.id != old.id);
+                self.peers.push(old);
+            }
+            if self.remote.managed_id.as_deref().is_some_and(|selected| !self.peers.iter().any(|p| p.id == selected && p.status == "online")) {
+                self.remote.managed_id = Some(id.clone());
+                self.tunnel_token_input.update(cx, |i, cx| i.clear(cx));
+                let hostname = connection.snapshot.settings.tunnel_hostname.clone();
+                self.tunnel_hostname_input.update(cx, |i, cx| i.set_text(hostname, cx));
+            }
+            self.primary_was_lost = false;
+            self.ws_state = crate::ws::WsConnectionState::Connecting;
+            self.active_pair_bundle = None;
+        }
         if self.is_primary_env(&id) {
-            if self.daemon_cfg.base_url != url || self.ws_state == crate::ws::WsConnectionState::Disconnected {
+            if self.daemon_cfg.base_url != url || self.ws_tx.is_none() || self.ws_state == crate::ws::WsConnectionState::Disconnected {
                 self.api.switch_route(&url, token);
                 self.daemon_cfg = connection.config;
                 self.open_remote_socket(&id);
             }
             self.handle_primary_refreshed(connection.snapshot, before, cx);
+            self.save_offline(true);
         } else {
             if !self.peers.iter().any(|p| p.id == id) {
                 let mut peer = connection.snapshot.environment.clone();
@@ -322,7 +359,10 @@ impl TavcodeApp {
     }
 
     pub(super) fn reject_pairing(&mut self, cx: &mut Context<Self>) {
-        if self.remote.connected { self.connect_members(None, false); }
+        if self.remote.connected {
+            self.primary_was_lost = true;
+            self.connect_members(None, false);
+        }
         self.remote.error = Some(Rejected.to_string());
         self.toast(Rejected.to_string(), true);
         cx.notify();

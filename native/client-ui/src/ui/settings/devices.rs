@@ -22,7 +22,11 @@ pub fn render_devices_section(
         .primary_environment
         .as_ref()
         .or(app.local_environment.as_ref());
-    let tunnel_running = local_env.map(|e| e.tunnel_running).unwrap_or(false);
+    let managed_id = app.remote.managed_id.as_deref();
+    let managed = managed_id.filter(|id| !app.is_primary_env(id));
+    let selected = managed.and_then(|id| app.peers.iter().find(|peer| peer.id == id)).or(local_env);
+    let tunnel_running = selected.is_some_and(|e| e.tunnel_running);
+    let settings = managed.and_then(|id| app.remote.member_settings.get(id)).unwrap_or(&app.settings);
 
     let mut remote_peers: Vec<_> = app.peers.iter().filter(|p| !p.is_local && !app.is_primary_env(&p.id)).cloned().collect();
     if let Some(mut peer) = local_env.cloned() {
@@ -88,9 +92,10 @@ pub fn render_devices_section(
                             .children(remote_peers.into_iter().enumerate().map(|(i, peer)| {
                                 let is_first = i == 0;
                                 let is_last = i + 1 == count;
-                                let removable = !app.is_primary_env(&peer.id);
+                                let removable = !app.is_primary_env(&peer.id)
+                                    || (app.remote.connected && app.online_devices().iter().any(|id| id != &peer.id));
                                 let pid = peer.id.clone();
-                                let invite = peer.id.clone();
+                                let manage = peer.id.clone();
                                 let pname = peer.name.clone();
                                 let (tone, st_icon, st_label) = match peer.status.as_str() {
                                     "online" => (StatusTone::Success, Some("icons/circle-check.svg"), "線上"),
@@ -155,10 +160,20 @@ pub fn render_devices_section(
                                             ),
                                     )
                                     .when(peer.status == "online", |el| el.child(render_md_btn(
-                                        SharedString::from(format!("invite-{i}")), "邀請", None,
-                                        BtnVariant::Tonal, true, app.modal_state.devices_generating_pair, t,
+                                        SharedString::from(format!("manage-{i}")),
+                                        if selected.is_some_and(|env| env.id == manage) { "管理中" } else { "管理" }, None,
+                                        BtnVariant::Tonal, true,
+                                        app.modal_state.devices_generating_pair || app.modal_state.devices_tunnel_busy
+                                            || (!app.is_primary_env(&manage) && !app.remote.member_settings.contains_key(&manage)), t,
                                         cx.listener(move |app, _, _, cx| {
-                                            app.remote.invite_from = Some(invite.clone());
+                                            let hostname = if app.is_primary_env(&manage) {
+                                                app.settings.tunnel_hostname.clone()
+                                            } else if let Some(settings) = app.remote.member_settings.get(&manage) {
+                                                settings.tunnel_hostname.clone()
+                                            } else { return };
+                                            app.remote.managed_id = Some(manage.clone());
+                                            app.tunnel_hostname_input.update(cx, |i, cx| i.set_text(hostname, cx));
+                                            app.tunnel_token_input.update(cx, |i, cx| i.clear(cx));
                                             app.active_pair_bundle = None;
                                             cx.notify();
                                         }),
@@ -222,7 +237,7 @@ pub fn render_devices_section(
                         .justify_between()
                         .gap(px(8.0))
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(
-                            app.remote.invite_from.as_ref().and_then(|id| app.devices().into_iter().find(|(key, _)| key == id))
+                            app.remote.managed_id.as_ref().and_then(|id| app.devices().into_iter().find(|(key, _)| key == id))
                                 .map(|(_, name)| format!("透過 {name} 邀請")).unwrap_or_else(|| "邀請加入群組".to_owned())
                         ))
                         .child(render_md_btn(
@@ -240,7 +255,7 @@ pub fn render_devices_section(
                             app.modal_state.devices_generating_pair,
                             t,
                             cx.listener(|this, _, _, cx| {
-                                let base = match this.remote.invite_from.as_deref().map(|id| this.base_url_for_env(id)).transpose() {
+                                let base = match this.remote.managed_id.as_deref().map(|id| this.base_url_for_env(id)).transpose() {
                                     Ok(base) => base.flatten(),
                                     Err(error) => { this.toast(error, true); return; }
                                 };
@@ -276,12 +291,14 @@ pub fn render_devices_section(
                         .child("允許同一個網路的裝置直接連線")
                         .child(render_switch(
                             "dev-lan",
-                            app.settings.lan_enabled,
+                            settings.lan_enabled,
                             app.modal_state.devices_tunnel_busy,
                             t,
                             cx.listener(|this, _, _, cx| {
-                                let enabled = !this.settings.lan_enabled;
-                                this.settings.lan_enabled = enabled;
+                                let enabled = !this.remote.managed_id.as_deref()
+                                    .filter(|id| !this.is_primary_env(id))
+                                    .and_then(|id| this.remote.member_settings.get(id))
+                                    .unwrap_or(&this.settings).lan_enabled;
                                 patch_connection(this, json!({ "lanEnabled": enabled }), "設定區域網路連線失敗");
                                 cx.notify();
                             }),
@@ -484,7 +501,7 @@ pub fn render_devices_section(
                                         div()
                                             .text_size(px(12.0))
                                             .text_color(t.text_muted)
-                                            .child(if app.settings.has_tunnel_token {
+                                            .child(if settings.has_tunnel_token {
                                                 "Tunnel Token (已設定，留空保留)"
                                             } else {
                                                 "Tunnel Token"
@@ -667,6 +684,13 @@ fn render_qr_widget(value: &str, size: f32) -> AnyElement {
         .into_any_element()
 }
 
+fn managed_api(app: &mut TavcodeApp) -> Option<crate::api::ApiClient> {
+    match app.device_api(app.remote.managed_id.as_deref()) {
+        Ok(api) => Some(api),
+        Err(error) => { app.toast(error, true); None }
+    }
+}
+
 fn link_peer_from_settings(app: &mut TavcodeApp, cx: &mut Context<TavcodeApp>) {
     let url = app.peer_url_input.read(cx).text().trim().to_string();
     let code = app.peer_code_input.read(cx).text().trim().to_string();
@@ -678,8 +702,8 @@ fn link_peer_from_settings(app: &mut TavcodeApp, cx: &mut Context<TavcodeApp>) {
         .trim()
         .to_string();
     // The fields are cleared once it worked, so a typo does not cost the whole form.
+    let Some(api) = managed_api(app) else { return };
     app.modal_state.devices_linking = true;
-    let api = app.api.clone();
     let tx = app.ui_tx.clone();
     app.rt.spawn(async move {
         let u = (!url.is_empty()).then_some(url.as_str());
@@ -701,15 +725,15 @@ fn link_peer_from_settings(app: &mut TavcodeApp, cx: &mut Context<TavcodeApp>) {
 }
 
 pub(super) fn stop_tunnel(app: &mut TavcodeApp) {
-    app.settings.tunnel_enabled = false;
     patch_connection(app, json!({ "tunnelEnabled": false }), "停用 Tunnel 失敗");
 }
 
 /// Changes how others reach this computer. A pairing code already shown holds the old addresses.
 fn patch_connection(app: &mut TavcodeApp, patch: serde_json::Value, failure: &'static str) {
     app.active_pair_bundle = None;
+    let Some(api) = managed_api(app) else { return };
     app.modal_state.devices_tunnel_busy = true;
-    let (api, tx) = (app.api.clone(), app.ui_tx.clone());
+    let tx = app.ui_tx.clone();
     app.rt.spawn(async move {
         if let Err(e) = api.patch_settings(&patch, None).await {
             let _ = tx.send(UiSignal::Toast { text: format!("{failure}：{e}"), is_error: true });
@@ -728,11 +752,9 @@ fn restart_tunnel_from_settings(app: &mut TavcodeApp, cx: &mut Context<TavcodeAp
     if !token.is_empty() {
         patch["tunnelToken"] = json!(token);
     }
-    app.settings.tunnel_enabled = true;
-    app.settings.tunnel_hostname = hostname;
+    let Some(api) = managed_api(app) else { return };
     app.tunnel_token_input.update(cx, |i, cx| i.clear(cx));
     app.modal_state.devices_tunnel_busy = true;
-    let api = app.api.clone();
     let tx = app.ui_tx.clone();
     app.rt.spawn(async move {
         if let Err(e) = api.patch_settings(&patch, None).await {

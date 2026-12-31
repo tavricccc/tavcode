@@ -344,6 +344,7 @@ pub enum UiSignal {
     PeerInstances(String, Vec<ProviderInstance>),
     PeerAutoResume(String, bool),
     PrimaryRefreshed {
+        socket_id: u64,
         snapshot: Box<BootstrapSnapshot>,
         before: peers::ThreadVersions,
     },
@@ -1793,6 +1794,9 @@ impl TavcodeApp {
                         self.check_ui_update(false);
                     }
                     if s == WsConnectionState::Disconnected {
+                        if self.remote.connected && !self.primary_was_lost {
+                            self.connect_members(None, false);
+                        }
                         self.primary_was_lost = true;
                     } else if s == WsConnectionState::Connected
                         && std::mem::take(&mut self.primary_was_lost)
@@ -2213,7 +2217,8 @@ impl TavcodeApp {
                     self.peer_auto_resume.insert(id, enabled);
                 }
             }
-            UiSignal::PrimaryRefreshed { snapshot, before } => {
+            UiSignal::PrimaryRefreshed { socket_id, snapshot, before } => {
+                if socket_id != self.remote.socket_id { return; }
                 self.handle_primary_refreshed(*snapshot, &before, cx);
             }
             UiSignal::FolderBrowsed { seq, result } => self.handle_folder_browsed(seq, result, cx),
@@ -2426,7 +2431,7 @@ impl TavcodeApp {
         }
         if let Some(primary) = &self.primary_environment {
             if !primary.id.is_empty() && primary.id == env_id {
-                if self.remote.connected && self.ws_state == WsConnectionState::Disconnected {
+                if self.remote.connected && (self.primary_was_lost || self.ws_state == WsConnectionState::Disconnected) {
                     return Err(format!("裝置「{}」目前已離線", primary.name));
                 }
                 return Ok(None);
@@ -3666,8 +3671,19 @@ impl TavcodeApp {
         });
     }
 
-    pub fn remove_peer_now(&self, peer_id: String) {
-        let api = self.api.clone();
+    pub fn remove_peer_now(&mut self, peer_id: String) {
+        let api = if self.remote.connected && self.is_primary_env(&peer_id) {
+            let Some(other) = self.online_devices().into_iter().find(|id| id != &peer_id) else {
+                self.toast("請先連上另一台群組電腦", true);
+                return;
+            };
+            match self.device_api(Some(&other)) {
+                Ok(api) => api,
+                Err(error) => { self.toast(error, true); return; }
+            }
+        } else {
+            self.api.clone()
+        };
         let ui_tx = self.ui_tx.clone();
         self.rt.spawn(async move {
             match api.delete_peer(&peer_id).await {

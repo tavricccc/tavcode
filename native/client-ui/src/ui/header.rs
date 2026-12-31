@@ -158,7 +158,7 @@ pub(super) fn render_chat_header(
                 .into_any_element()
             }
             HeaderItem::ConnectionStatus => {
-                if app.ws_state != WsConnectionState::Disconnected {
+                if app.ws_state != WsConnectionState::Disconnected || (app.remote.connected && !app.online_devices().is_empty()) {
                     return None;
                 }
                 div()

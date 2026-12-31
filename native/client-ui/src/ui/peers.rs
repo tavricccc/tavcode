@@ -189,6 +189,17 @@ impl TavcodeApp {
             .collect()
     }
 
+    pub(super) fn device_api(&self, id: Option<&str>) -> Result<ApiClient, String> {
+        let mut api = self.api.clone();
+        if let Some(id) = id {
+            if let Some(url) = self.base_url_for_env(id)? {
+                let token = api.token_for_url(&url).ok_or_else(|| "這台電腦尚未授權".to_string())?;
+                api.switch_route(&url, token);
+            }
+        }
+        Ok(api)
+    }
+
     pub fn online_devices(&self) -> Vec<String> {
         self.primary_environment
             .iter()
@@ -291,9 +302,10 @@ impl TavcodeApp {
     pub fn refresh_primary(&mut self) {
         let before = self.thread_versions();
         let (api, tx) = (self.api.clone(), self.ui_tx.clone());
+        let socket_id = self.remote.socket_id;
         self.rt.spawn(async move {
             if let Ok(snapshot) = api.bootstrap(None).await {
-                let _ = tx.send(UiSignal::PrimaryRefreshed { snapshot: Box::new(snapshot), before });
+                let _ = tx.send(UiSignal::PrimaryRefreshed { socket_id, snapshot: Box::new(snapshot), before });
             }
         });
     }
@@ -387,6 +399,14 @@ impl TavcodeApp {
         self.peers.retain(|p| p.id != id);
         self.peers_to_refresh.remove(id);
         self.peer_instances.remove(id);
+        self.remote.member_settings.remove(id);
+        if self.remote.managed_id.as_deref() == Some(id) {
+            self.remote.managed_id = None;
+            self.active_pair_bundle = None;
+            self.tunnel_token_input.update(cx, |i, cx| i.clear(cx));
+            let hostname = self.settings.tunnel_hostname.clone();
+            self.tunnel_hostname_input.update(cx, |i, cx| i.set_text(hostname, cx));
+        }
         self.peer_auto_resume.remove(id);
         self.replace_env_rows(id, None, Vec::new(), Vec::new());
         let threads: Vec<String> =
@@ -404,7 +424,7 @@ impl TavcodeApp {
         }
     }
 
-    fn close_link(&mut self, id: &str) {
+    pub(super) fn close_link(&mut self, id: &str) {
         if let Some(link) = self.peer_links.remove(id) {
             let _ = link.tx.send(WsCommand::Shutdown);
         }
@@ -431,6 +451,9 @@ impl TavcodeApp {
         if connected {
             // Updates sent before the subscription, or during an outage, never arrive by themselves.
             self.peers_to_refresh.insert(peer_id);
+            if self.remote.connected && self.primary_was_lost {
+                self.connect_members(None, false);
+            }
             self.sync_peer_connections();
         }
     }
@@ -440,6 +463,7 @@ impl TavcodeApp {
     pub fn sync_peer_connections(&mut self) {
         self.peer_sync_gen = self.peer_sync_gen.wrapping_add(1);
         let sync_gen = self.peer_sync_gen;
+        if self.remote.connected && self.primary_environment.is_none() { return; }
         let api = self.api.clone();
         let ui_tx = self.ui_tx.clone();
         let primary_origin = crate::api::origin_of(api.base_url());
@@ -532,6 +556,7 @@ impl TavcodeApp {
         self.peers_to_refresh.remove(&peer_id);
         self.peer_instances.insert(peer_id.clone(), snapshot.instances);
         self.peer_auto_resume.insert(peer_id.clone(), snapshot.settings.auto_resume_enabled);
+        self.remote.member_settings.insert(peer_id.clone(), snapshot.settings);
         self.replace_env_rows(&peer_id, snapshot.projects, snapshot.usage, snapshot.processes);
         for id in merge_threads(&peer_id, &mut self.threads, snapshot.threads, before) {
             self.remove_thread_local(&id, cx);
