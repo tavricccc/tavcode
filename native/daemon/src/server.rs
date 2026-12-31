@@ -582,6 +582,7 @@ fn spawn_background_timers(state: Arc<AppState>) {
                 stored.iter().map(|p| st_30.peers.refresh_peer(p)),
             )
             .await;
+            st_30.drop_revoked_clients();
             st_30.broadcast(&WsServerMessage::PeersUpdated {
                 peers: st_30.peers.list_peers(),
             });

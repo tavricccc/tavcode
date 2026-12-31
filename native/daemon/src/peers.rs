@@ -474,6 +474,13 @@ impl PeerManager {
             created_at: ts.clone(),
             updated_at: ts,
         });
+        if let Some(url) = &stored.peer.active_url {
+            if let Err(error) = self.sync_group(&stored, url).await {
+                if error.status() != Some(reqwest::StatusCode::NOT_FOUND) {
+                    eprintln!("initial group sync failed: {}", error.without_url());
+                }
+            }
+        }
         self.notify();
         Ok(stored.peer)
     }

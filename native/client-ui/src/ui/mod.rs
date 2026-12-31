@@ -1749,7 +1749,7 @@ impl TavcodeApp {
                 self.sync_draft_selection();
 
                 // Auto-select first top-level thread if none selected
-                if self.active_thread_id.is_none() {
+                if !self.remote.connected && self.active_thread_id.is_none() {
                     if let Some(first) = self
                         .threads
                         .iter()

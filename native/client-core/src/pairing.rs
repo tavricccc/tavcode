@@ -384,6 +384,11 @@ impl DeviceGroup {
                 continue;
             }
             if let Some(host) = self.hosts.iter_mut().find(|host| host.environment_id == grant.id) {
+                // A fresh device-scoped token can replace an expired credential.
+                // Never downgrade a saved mobile credential to a legacy relay grant.
+                if grant.token.starts_with("mobile_") && grant.token.contains('.') {
+                    host.token = Some(grant.token.clone());
+                }
                 for url in urls {
                     if !host.urls.contains(&url) { host.urls.push(url); }
                 }
@@ -468,6 +473,16 @@ pub async fn redeem_pairing_input(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_routes_include_private_and_tailnet_addresses_only() {
+        for url in ["http://192.168.1.1", "http://100.64.0.1", "https://studio.demo.ts.net", "http://[fd00::1]"] {
+            assert!(direct_route(url), "{url}");
+        }
+        for url in ["https://studio.example.com", "https://100.128.0.1", "https://demo.ts.net.example.org"] {
+            assert!(!direct_route(url), "{url}");
+        }
+    }
 
     #[test]
     fn phone_accepts_only_remote_hosts_and_daemon_codes() {

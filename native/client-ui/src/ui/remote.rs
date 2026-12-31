@@ -59,7 +59,15 @@ async fn connect(
         let (url, redeemed) = redeem_pairing_input(&api, &input).await
             .context("無法配對，請確認網址和配對碼是否有效")?;
         store.remember_redeemed(&redeemed, &url, input.name.as_deref(), false);
-        platform().save_credential(&format!("member:{}", redeemed.environment_id), &redeemed.token)?;
+        // Store independent credentials before declaring pairing complete. Never
+        // require another computer to be online to use the invitation itself.
+        let invited = ApiClient::new(&url, Some(redeemed.token));
+        if let Ok(Ok(grants)) = tokio::time::timeout(
+            std::time::Duration::from_secs(5), invited.get_peer_connections(),
+        ).await {
+            store.merge_peer_grants(&grants);
+        }
+        save_member_tokens(store)?;
         store.save(&platform().data_dir(), false)?;
     }
     let mut failure = anyhow::anyhow!("目前無法連上群組內的電腦");
@@ -104,6 +112,18 @@ async fn connect(
     if seen.is_empty() { Err(failure) } else { Ok(()) }
 }
 
+fn save_member_tokens(store: &mut DeviceGroup) -> Result<()> {
+    for host in &mut store.hosts {
+        if let Some(token) = host.token.take() {
+            let key = format!("member:{}", host.environment_id);
+            if platform().load_credential(&key)?.as_deref() != Some(&token) {
+                platform().save_credential(&key, &token)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn forget(store: &DeviceGroup) -> Result<()> {
     for host in &store.hosts {
         let key = format!("member:{}", host.environment_id);
@@ -141,11 +161,7 @@ impl TavcodeApp {
     pub(super) fn remember_members(&mut self, grants: &[crate::protocol::PeerConnectionGrant]) -> Result<()> {
         let mut group = self.paired_hosts.clone();
         group.merge_peer_grants(grants);
-        for host in &mut group.hosts {
-            if let Some(token) = host.token.take() {
-                platform().save_credential(&format!("member:{}", host.environment_id), &token)?;
-            }
-        }
+        save_member_tokens(&mut group)?;
         if group != self.paired_hosts {
             group.save(&platform().data_dir(), false)?;
             self.paired_hosts = group;
@@ -186,6 +202,7 @@ impl TavcodeApp {
             return;
         }
         self.remote.busy = true;
+        self.remote.confirm_forget = false;
         if input.is_some() {
             self.remote.retry = false;
             self.remote.error = None;
@@ -305,6 +322,7 @@ impl TavcodeApp {
     }
 
     pub(super) fn reject_pairing(&mut self, cx: &mut Context<Self>) {
+        if self.remote.connected { self.connect_members(None, false); }
         self.remote.error = Some(Rejected.to_string());
         self.toast(Rejected.to_string(), true);
         cx.notify();

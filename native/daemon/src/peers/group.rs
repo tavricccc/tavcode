@@ -23,6 +23,8 @@ pub struct Sync {
 
 #[derive(Serialize, Deserialize)]
 pub struct Grants {
+    #[serde(default)]
+    group: Option<Group>,
     mobiles: BTreeMap<String, String>,
     introductions: BTreeMap<String, String>,
 }
@@ -107,10 +109,13 @@ impl PeerManager {
         for id in self.read_group().mobiles {
             self.store.set_kv(&format!("mobileKey:{id}"), &"");
         }
-        self.store.set_kv("deviceGroup", &Group {
-            group_id: format!("group_{}", random_key()),
-            ..Default::default()
-        });
+        self.store.set_kv(
+            "deviceGroup",
+            &Group {
+                group_id: format!("group_{}", random_key()),
+                ..Default::default()
+            },
+        );
     }
 
     pub fn revoke_member(&self, id: &str) {
@@ -118,6 +123,16 @@ impl PeerManager {
             revoked: [id.to_owned()].into(),
             ..Default::default()
         });
+    }
+
+    fn apply_membership(&self, incoming: Group) -> Group {
+        let group = self.merge_group(incoming);
+        for id in &group.revoked {
+            if id.starts_with("env_") && self.store.get_peer(id).is_some() {
+                self.delete_peer(id, false);
+            }
+        }
+        group
     }
 
     pub fn receive_group(&self, sync: Sync, bearer: &str) -> Option<Grants> {
@@ -138,12 +153,7 @@ impl PeerManager {
         {
             return None;
         }
-        let group = self.merge_group(sync.group);
-        for id in &group.revoked {
-            if id.starts_with("env_") && self.store.get_peer(id).is_some() {
-                self.delete_peer(id, false);
-            }
-        }
+        let group = self.apply_membership(sync.group);
         let mut introductions = BTreeMap::new();
         for peer in sync.computers {
             if peer.id == local
@@ -164,13 +174,14 @@ impl PeerManager {
         }
         let mobiles = group
             .mobiles
-            .into_iter()
+            .iter()
             .map(|id| {
                 let token = self.store.get_kv(&format!("mobileKey:{id}"), String::new());
-                (id, token)
+                (id.clone(), token)
             })
             .collect();
         Some(Grants {
+            group: Some(group),
             mobiles,
             introductions,
         })
@@ -197,6 +208,20 @@ impl PeerManager {
             .error_for_status()?
             .json::<Grants>()
             .await?;
+        // A response can arrive after a member left or re-paired.
+        if self
+            .store
+            .get_peer(&peer.peer.id)
+            .is_none_or(|current| current.token != peer.token)
+        {
+            return Ok(());
+        }
+        if let Some(group) = response.group {
+            if group.revoked.contains(&sync.sender) || group.revoked.contains(&peer.peer.id) {
+                return Ok(());
+            }
+            self.apply_membership(group);
+        }
         for (id, grant) in response.mobiles {
             self.store
                 .set_kv(&format!("mobileGrant:{}:{id}", peer.peer.id), &grant);
@@ -283,6 +308,7 @@ mod tests {
         };
         let from_b = announce(&b, BTreeMap::new());
         let from_c = announce(&c, BTreeMap::new());
+        assert_eq!(from_b.group.as_ref().unwrap().group_id, a.group().group_id);
         announce(
             &b,
             [("env_C".into(), from_c.introductions["env_B"].clone())].into(),
