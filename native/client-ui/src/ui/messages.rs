@@ -1778,7 +1778,7 @@ fn copy_button_size(t: &ThemeTokens) -> f32 {
 
 /// Text size of a reply.
 fn reply_font(t: &ThemeTokens) -> f32 {
-    if t.is_compact() { 16.0 } else { 14.25 }
+    if t.is_compact() { 15.0 } else { 14.25 }
 }
 
 /// Lets a message or step that has just come in rise into place. Rows that scroll into view stay still.
