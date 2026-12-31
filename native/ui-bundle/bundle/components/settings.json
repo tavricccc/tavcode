@@ -25,12 +25,13 @@
     "maxWidthShare": 1,
     "maxHeightShare": 1,
     "radius": 0,
-    "sectionTitleFontSize": 12,
-    "sectionTitleGap": 6,
-    "rowMinHeight": 44,
-    "rowPaddingX": 14,
-    "rowPaddingY": 10,
-    "rowContentGap": 6,
-    "rowLabelFontSize": 13.5
+    "sectionTitleFontSize": 13,
+    "sectionTitleGap": 7,
+    "rowMinHeight": 50,
+    "rowPaddingX": 16,
+    "rowPaddingY": 11,
+    "rowContentGap": 10,
+    "rowLabelFontSize": 16,
+    "rowDetailFontSize": 13
   }
 }

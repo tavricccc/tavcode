@@ -23,8 +23,9 @@
     "height": 44,
     "narrowPaddingX": 6,
     "paddingRight": 6,
-    "fontSize": 15.5,
-    "buttonSize": 40,
-    "titleMaxWidth": 600
+    "fontSize": 17,
+    "buttonSize": 42,
+    "titleMaxWidth": 600,
+    "counterFontSize": 13
   }
 }

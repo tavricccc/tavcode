@@ -27,6 +27,7 @@
     "drawerMinWidth": 320,
     "drawerExpandedShare": 1,
     "findBarHeight": 44,
-    "contextCardFontSize": 14.5
+    "contextCardFontSize": 16,
+    "toastFontSize": 15
   }
 }
