@@ -20,7 +20,11 @@
    - `thread_send` (message another thread or wake a finished subagent)
    - `delegate_task` (spawn child thread on any named instance + model + thinking level + `isolation: "shared" | "worktree"` + optional `environment`; keeps within the caller's permission mode; notifies the parent on completion, also from another device)
    - `task_status` / `task_cancel`
-   - `register_background_process` (lets agents label intentionally detached long-running servers)
+   - `register_background_process` (lets agents label intentionally detached long-running servers), `process_list`, `process_stop` (only programs of the same conversation or its subagents)
+   - `device_list` (this device and paired ones, with their projects)
+   - `wait_for_thread`, `wait_for_ci`, `notify_on_finish`, `wait_list`, `wait_cancel`. Waits are saved, survive a restart, fire once and show as background tasks. CI is read through `gh`, every 30 seconds, for all runs of one commit. A conversation counts as finished when its queue, subagents, background tasks and own waits are done.
+   - `mcp_server_update` refuses unreadable fields and reports whether the server answers
+   - **Change of agent**: `agent_sessions` records which session each account has in a conversation and the last event it knows. Before the first prompt of a session that missed something, the daemon adds a `<handoff>`: everything up to 12,000 characters, otherwise the first request, the latest messages and, when the previous account has at least 5% quota left, notes it writes without tools. A running turn finishes before the change.
 6. **Background Daemon, Auto-Start & Orphan Process Tracker**:
    - Electron closes to system tray; Node daemon stays alive in background so agents never stop.
    - Windows auto-start toggle (no console flash).

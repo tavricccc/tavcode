@@ -30,6 +30,8 @@ Close the window whenever you want: `tavcode` runs a lightweight background serv
 ### Built for Multi-Agent Workflows
 - **Let agents delegate to each other**: Ask Claude to hand off a sub-task to Codex or Antigravity — even inside an isolated Git worktree or on another paired computer — then watch the subagent live in the right panel and reply to it directly.
 - **Easy chat handoff**: Copy any chat ID (`thr_...`) in one click or type `@` in the composer to reference another conversation.
+- **Switch agents mid-chat without starting over**: The new agent gets the conversation, and for long ones also notes from the previous agent when it still has quota. Switch back and the first agent continues where it was, told only what it missed.
+- **Wait without burning tokens**: Ask an agent to continue when another chat finishes or when GitHub CI passes or fails. `tavcode` watches and wakes it with the result. You can also have an agent call in another one as soon as it is done. CI needs the `gh` program, signed in.
 - **Diff, Files & live HTML previews built in**: Inspect file changes, browse your project tree, or preview charts and UI mockups right inside the chat without starting a separate dev server.
 - **Built-in task scheduling**: Ask an agent to run a follow-up check later on a timer or schedule.
 
