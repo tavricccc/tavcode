@@ -1,6 +1,7 @@
 pub mod agent_sessions;
 pub mod compaction;
 mod remote_reports;
+pub mod waits;
 
 use crate::protocol::{derive_badge, make_short_thread_id, normalize_instance_name};
 use crate::tokens::{TokenRecord, TokenSource};
@@ -1767,6 +1768,20 @@ impl DaemonStore {
         .unwrap_or(0)
     }
 
+    /// A text field of the latest event of a kind that has one.
+    pub fn last_event_text(&self, thread_id: &str, kind: &str, field: &str) -> Option<String> {
+        self.read_conn()
+            .query_row(
+                "SELECT json_extract(payload_json, ?3) AS text FROM events
+                 WHERE thread_id = ?1 AND kind = ?2 AND text IS NOT NULL ORDER BY seq DESC LIMIT 1",
+                params![thread_id, kind, format!("$.{field}")],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
     pub fn compact_thread_turn(
         &self,
         thread_id: &str,
@@ -3429,6 +3444,15 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             thinking_level TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             PRIMARY KEY (thread_id, provider_instance_id),
+            FOREIGN KEY (thread_id) REFERENCES threads(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS waits (
+            id TEXT PRIMARY KEY,
+            thread_id TEXT NOT NULL,
+            what_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            expires_at TEXT,
             FOREIGN KEY (thread_id) REFERENCES threads(id) ON DELETE CASCADE
         );
 

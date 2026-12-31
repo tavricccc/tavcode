@@ -560,6 +560,30 @@ fn spawn_background_timers(state: Arc<AppState>) {
         }
     });
 
+    // What conversations wait for on this device.
+    let st_waits = state.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            let Some(_write) = st_waits.begin_write() else { break };
+            st_waits.sessions.check_waits().await;
+        }
+    });
+
+    let st_ci = state.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            let answers = st_ci.sessions.ask_github().await;
+            let Some(_write) = st_ci.begin_write() else { break };
+            st_ci.sessions.act_on_ci(answers).await;
+        }
+    });
+
     // Schedules waiting for a quota. Apart from the rest, because reading a quota can take a while.
     let st_resume = state.clone();
     tokio::spawn(async move {

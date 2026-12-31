@@ -1,5 +1,6 @@
 mod activity;
 mod handoff;
+pub mod waits;
 
 use crate::acp::options::{
     build_custom_mcp_server, build_mcp_http_server, extract_context_usage, is_rate_limit_error, parse_session_options, quota_reset_delay, trailing_quota_notice,
@@ -108,7 +109,7 @@ fn build_first_turn_intro(thread: &Thread) -> String {
         .unwrap_or_else(|| "medium".to_string());
     format!(
         "<runtime_info>tavcode · {}/{} ({}) · cwd={}\n\
-Deferred MCP (tool_search/tool_call): thread_create/read/list/search/send/organize, html_preview/html_render, request_secret, schedule_task/list/update/run_now/cancel, mcp_server_update.\n\
+Deferred MCP (tool_search/tool_call): thread_create/read/list/search/send/organize, wait_for_thread, wait_for_ci, notify_on_finish, wait_list/cancel, device_list, process_list/stop, html_preview/html_render, request_secret, schedule_task/list/update/run_now/cancel, mcp_server_update.\n\
 Rules:\n\
 - prepare_bash (deferred): before running long (>6000 bytes) or double-backslash Git Bash scripts on Windows, pass the original script as command and run the returned command in Bash through normal approvals. Never include secrets.\n\
 - Delegate only when explicitly requested, exclusively through tavcode delegate_task. Never use provider-native subagents, agent CLIs or thread_create as a substitute. If already delegated, any authorized additional work must be a sibling reporting to the root.\n\
@@ -116,6 +117,8 @@ Rules:\n\
 - thread_create: only when user asks to open/hand off to a new independent thread; after handing off the whole task, you may settle this thread via thread_organize(settle).\n\
 - thread_read: Even an explicit user-supplied thr_ ID is NOT permission to read bulk history. Only read when needed, start with overview limit=3. For specifically requested diagnostics use mode=\"status\", includeDiff=true or targeted afterSeq/nextSeq pagination, never full=true without necessity. A delegate notification is not a request to read.\n\
 - thread_search: to find an earlier conversation the user mentions, omit threadId. Then read only what is needed.\n\
+- To wait for another conversation: wait_for_thread. For GitHub CI of a pushed commit: wait_for_ci, never `gh run watch` or polling. Then end your turn; tavcode wakes you with the result.\n\
+- notify_on_finish: when the user wants another model told once this conversation ends.\n\
 - html_preview→html_render: for charts, comparisons, visuals, or visual/UI demos (never start a server for it).\n\
 - request_secret: for any login, token, PIN, pairing code, or sudo password only the user can give (never ask in chat; use delivery=\"file\" for sudo -S).\n\
 - schedule_task: when only asked to schedule, set the schedule without running the prompt immediately.\n\
@@ -203,6 +206,7 @@ pub struct SessionManager {
     early_resumes: Mutex<HashSet<String>>,
     /// Schedules being sent right now, so two triggers cannot send one twice.
     resuming: Mutex<HashSet<String>>,
+    looks: tokio::sync::Mutex<waits::Looks>,
     /// Conversations whose previous agent writes its notes now, and how to do without them.
     handoffs: Mutex<HashMap<String, (String, Arc<tokio::sync::Notify>)>>,
 }
@@ -226,7 +230,7 @@ impl SessionManager {
         git: Arc<GitService>,
         tracker: Arc<ProcessTracker>,
     ) -> Self {
-        Self {
+        let manager = Self {
             store,
             paths,
             instances,
@@ -246,8 +250,11 @@ impl SessionManager {
             receiving_report: Default::default(),
             early_resumes: Mutex::new(HashSet::new()),
             resuming: Mutex::new(HashSet::new()),
+            looks: Default::default(),
             handoffs: Default::default(),
-        }
+        };
+        manager.restore_waits();
+        manager
     }
 
     pub fn issue_mcp_token(&self, thread_id: &str) -> String {
@@ -1659,6 +1666,7 @@ impl SessionManager {
         self.stopped_threads.lock().insert(thread_id.to_string());
         self.cancel_waiting(thread_id);
         self.skip_notes(thread_id);
+        self.cancel_waits(thread_id);
         let live_opt = self.sessions.lock().await.remove(thread_id);
         if let Some(mut live) = live_opt {
             let worked = live.used_tool || !live.assistant_buffer.trim().is_empty();

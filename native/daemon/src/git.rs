@@ -349,6 +349,17 @@ impl GitService {
         None
     }
 
+    /// The full hash of a branch, tag or short hash.
+    pub async fn resolve_commit(&self, cwd: &Path, name: &str) -> Result<String, String> {
+        let commit = format!("{name}^{{commit}}");
+        let (code, stdout, _) = self.run_git(cwd, &["rev-parse", "--verify", "--end-of-options", &commit], 5).await;
+        // Older versions of Git repeat the marker.
+        match stdout.lines().last().map(str::trim).filter(|hash| code == 0 && !hash.is_empty()) {
+            Some(hash) => Ok(hash.to_owned()),
+            None => Err(format!("\"{name}\" is not a commit in {}", cwd.display())),
+        }
+    }
+
     pub async fn pull_if_clean(&self, cwd: &Path) -> Result<Option<String>, String> {
         if !cwd.join(".git").exists() {
             return Ok(None);

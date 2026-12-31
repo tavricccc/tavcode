@@ -5,6 +5,7 @@ mod remote;
 mod schedules;
 mod search;
 mod servers;
+mod waits;
 
 use access::Caller;
 use crate::acp::sessions::SessionManager;
@@ -1570,6 +1571,11 @@ impl McpServer {
             "schedule_run_now" => self.schedule_run_now(args, caller).await,
             "schedule_cancel" => self.schedule_cancel(args),
             "mcp_server_update" => self.mcp_server_update(args, caller).await,
+            "wait_for_thread" => self.wait_for_thread(args, caller),
+            "wait_for_ci" => self.wait_for_ci(args, caller).await,
+            "notify_on_finish" => self.notify_on_finish(args, caller),
+            "wait_list" => self.wait_list(caller),
+            "wait_cancel" => self.wait_cancel(args, caller),
             "device_list" => self.device_list(args).await,
             "process_list" => self.process_list(args, caller).await,
             "process_stop" => self.process_stop(args, caller).await,
@@ -1635,7 +1641,7 @@ fn eager_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "tool_search",
-            "description": "Find deferred tavcode tools (thread_*, html_preview/render, prepare_bash, request_secret, schedule_*, device_list, process_list/stop, mcp_server_update, register_background_process). Exact tool name returns full schema; broad query returns compact candidates.",
+            "description": "Find deferred tavcode tools (thread_*, html_preview/render, prepare_bash, request_secret, schedule_*, wait_for_thread, wait_for_ci, notify_on_finish, device_list, process_list/stop, mcp_server_update, register_background_process). Exact tool name returns full schema; broad query returns compact candidates.",
             "inputSchema": {
                 "type": "object",
                 "required": ["query"],
@@ -1943,5 +1949,6 @@ fn deferred_tool_defs() -> Vec<(Value, &'static str)> {
     tools.extend(devices::schemas());
     tools.extend(processes::schemas());
     tools.extend(servers::schemas());
+    tools.extend(waits::schemas());
     tools
 }

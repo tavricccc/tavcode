@@ -368,6 +368,9 @@ impl SessionManager {
             self.skip_notes(thread_id);
             return Ok(true);
         }
+        if self.cancel_wait(thread_id, task_id) {
+            return Ok(true);
+        }
         let (client, session_id) = {
             let sessions = self.sessions.lock().await;
             let Some(s) = sessions.get(thread_id).filter(|s| s.activity.tasks.iter().any(|t| t.id == task_id)) else {

@@ -105,7 +105,7 @@ rl.on("line", async (line) => {
       jsonrpc: "2.0",
       id: msg.id,
       result: {
-        sessionId: option("session") ?? "sess_mock_1",
+        sessionId: option("load") === "fails" ? `sess_${process.pid}` : (option("session") ?? "sess_mock_1"),
         availableCommands: [{ name: "compact" }],
         configOptions: [
           {
@@ -310,6 +310,11 @@ rl.on("line", async (line) => {
     if (text === "recall") {
       say(sessionId, JSON.stringify({ loaded, handoff }));
       send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      return;
+    }
+
+    if (text === "crash") {
+      send({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "Something broke" } });
       return;
     }
 

@@ -1,6 +1,7 @@
 pub mod acp;
 pub mod auth;
 pub mod bash_script;
+pub mod ci;
 pub mod clipboard;
 pub mod db;
 pub mod git;
