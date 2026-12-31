@@ -1,5 +1,5 @@
 import type { RuntimeMode, ThinkingLevel } from "@tavcode/shared";
-import { ChevronDown, Check, Settings, RotateCw, Search, Shield, Star } from "lucide-react";
+import { ChevronDown, Check, Settings, RotateCw, Search, Star } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { runtimeModeLabel, thinkingLabel } from "../lib/format";
 import { appActions, useAppStore } from "../store/useAppStore";
@@ -145,19 +145,36 @@ export function ModelPicker({
   const accounts = (
     <>
       <button type="button" title="收藏" aria-label="收藏" aria-pressed={!rail} onClick={() => switchRail("")}>
-        <Star fill="currentColor" /><span>收藏</span>
+        <Star fill="currentColor" />
       </button>
       {providers.map((i) => (
         <button key={i.id} type="button" title={i.displayName} aria-label={i.displayName}
           aria-pressed={rail === i.id} onClick={() => switchRail(i.id)}>
           <ProviderBadgeIcon driver={i.driver} badge={i.badge} size={18} />
-          <span className="truncate">{i.displayName}</span>
         </button>
       ))}
       <button type="button" title="管理服務供應商" aria-label="管理服務供應商" onClick={manageProviders}>
-        <Settings /><span>管理</span>
+        <Settings />
       </button>
     </>
+  );
+  const options = (
+    <div className="bs-model-settings">
+      {!!selected?.thinkingLevels?.length && (
+        <div>
+          思考程度
+          <MdSelect placement="top" align="right" ariaLabel="思考程度" value={thinkingLevel}
+            options={selected.thinkingLevels.map(value => ({ value, label: thinkingLabel(value) }))}
+            onChange={value => onChange({ thinkingLevel: value as ThinkingLevel })} />
+        </div>
+      )}
+      <div>
+        存取權限
+        <MdSelect placement="top" align="right" ariaLabel="存取權限" value={runtimeMode}
+          options={RUNTIME_MODES.map(value => ({ value, label: runtimeModeLabel(value) }))}
+          onChange={value => onChange({ runtimeMode: value as RuntimeMode })} />
+      </div>
+    </div>
   );
   return (
     <div ref={ref} className="picker">
@@ -247,22 +264,7 @@ export function ModelPicker({
                 </div>
               )}
             </div>
-            <div className="bs-model-settings">
-              {!!selected?.thinkingLevels?.length && (
-                <div>
-                  思考程度
-                  <MdSelect ariaLabel="思考程度" value={thinkingLevel}
-                    options={selected.thinkingLevels.map(value => ({ value, label: thinkingLabel(value) }))}
-                    onChange={value => onChange({ thinkingLevel: value as ThinkingLevel })} />
-                </div>
-              )}
-              <div>
-                存取權限
-                <MdSelect ariaLabel="存取權限" value={runtimeMode}
-                  options={RUNTIME_MODES.map(value => ({ value, label: runtimeModeLabel(value) }))}
-                  onChange={value => onChange({ runtimeMode: value as RuntimeMode })} />
-              </div>
-            </div>
+            {options}
           </div>
         </BottomSheet>
       ) : (
@@ -274,25 +276,15 @@ export function ModelPicker({
           >
             <nav aria-label="服務供應商">{accounts}</nav>
             <section>
-              <label>
-                <Search />
-                <input
-                  autoFocus={
-                    typeof window !== "undefined" &&
-                    window.matchMedia("(hover: hover) and (pointer: fine)").matches
-                  }
-                  type="search"
-                  placeholder="搜尋模型"
-                  value={query}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      if (!e.nativeEvent.isComposing && rows.length) choose(rows[0]);
-                    }
-                  }}
-                  onChange={(e) => search(e.target.value)}
-                />
-              </label>
+              <header>
+                <span className="truncate">{activeAccount?.displayName || "收藏"}</span>
+                {rail && (
+                  <button type="button" title="重新整理模型" aria-label="重新整理模型" disabled={!!busy} onClick={() => void load(rail)}>
+                    {busy ? <Md3eLoader size={14} /> : <RotateCw />}
+                  </button>
+                )}
+              </header>
+              <div className="model-list">
               {rows.map((r, n) => (
                 <div
                   key={r.key}
@@ -325,67 +317,28 @@ export function ModelPicker({
                   )}
                 </div>
               )}
+              </div>
+              {options}
             </section>
-            <section className="levels">
-              <header>
-                思考程度
-                <span className="truncate ml-auto">{selected?.label}</span>
-              </header>
-              {selected?.thinkingLevels?.map((level) => (
-                <button
-                  type="button"
-                  key={level}
-                  aria-pressed={thinkingLevel === level}
-                  onClick={() => {
-                    onChange({ thinkingLevel: level });
-                    setOpen(false);
-                  }}
-                >
-                  {thinkingLabel(level)}
-                  {thinkingLevel === level && <Check />}
-                </button>
-              ))}
-              {!selected?.thinkingLevels?.length && <p className="empty">由模型決定</p>}
-            </section>
-            <footer>
-              {rail && (
-                <button
-                  type="button"
-                  title="重新整理模型"
-                  aria-label="重新整理模型"
-                  disabled={!!busy}
-                  onClick={() => void load(rail)}
-                >
-                  {busy ? <Md3eLoader size={14} /> : <RotateCw />}
-                </button>
-              )}
-              {!!selected?.thinkingLevels?.length && (
-                <MdSelect
-                  className="level-select"
-                  ariaLabel="思考程度"
-                  placement="top"
-                  align="right"
-                  value={thinkingLevel}
-                  options={selected.thinkingLevels.map((level) => ({
-                    value: level,
-                    label: thinkingLabel(level),
-                  }))}
-                  onChange={(v) => onChange({ thinkingLevel: v as ThinkingLevel })}
-                />
-              )}
-              <Shield />
-              <MdSelect
-                ariaLabel="存取權限"
-                placement="top"
-                align="right"
-                value={runtimeMode}
-                options={RUNTIME_MODES.map((m) => ({
-                  value: m,
-                  label: runtimeModeLabel(m),
-                }))}
-                onChange={(v) => onChange({ runtimeMode: v as RuntimeMode })}
+            <label>
+              <Search />
+              <input
+                autoFocus={
+                  typeof window !== "undefined" &&
+                  window.matchMedia("(hover: hover) and (pointer: fine)").matches
+                }
+                type="search"
+                placeholder="搜尋模型"
+                value={query}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    if (!e.nativeEvent.isComposing && rows.length) choose(rows[0]);
+                  }
+                }}
+                onChange={(e) => search(e.target.value)}
               />
-            </footer>
+            </label>
           </div>
         )
       )}

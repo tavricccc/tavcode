@@ -184,6 +184,10 @@ fn watch(state: Entity<(Bounce, ScrollHandle, Pixels)>, scrolled: Scrolled) -> i
                 if !pass.capture() || event.source != ScrollSource::Touch || !hitbox.should_handle_scroll(window) {
                     return;
                 }
+                if event.touch_phase == TouchPhase::Started {
+                    // Reading on puts the keyboard away.
+                    window.blur(cx);
+                }
                 let delta = f32::from(event.delta.pixel_delta(px(20.0)).y);
                 let still = cx.reduce_motion();
                 let (taken, moved) = state.update(cx, |(bounce, ..), _| {

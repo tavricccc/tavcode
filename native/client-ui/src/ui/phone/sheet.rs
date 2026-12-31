@@ -117,6 +117,8 @@ struct Motion {
     shown: Slide,
     pulled: Slide,
     drag: Option<(Point<Pixels>, Instant)>,
+    /// Whether the last frame found it open. The keyboard goes away when this changes.
+    open: bool,
     closing: bool,
     closed: bool,
     /// Measured while drawing, because content decides it.
@@ -135,16 +137,18 @@ impl RenderOnce for Sheet {
             shown: Slide::new(0.0),
             pulled: Slide::new(0.0),
             drag: None,
+            open: false,
             closing: false,
             closed: false,
             height: Rc::default(),
         });
         let still = cx.reduce_motion();
         let now = Instant::now();
-        let (shown, pulled, moving, measured, done) = motion.update(cx, |m, _| {
+        let (shown, pulled, moving, measured, done, turned) = motion.update(cx, |m, _| {
             // Buttons of the last frame hold the handle of the last frame.
             let asked = std::mem::replace(&mut m.handle, handle.clone());
             m.closing |= asked.0.get();
+            let turned = std::mem::replace(&mut m.open, !m.closing) == m.closing;
             if still {
                 m.shown.hold(if m.closing { 0.0 } else { 1.0 });
             }
@@ -153,8 +157,11 @@ impl RenderOnce for Sheet {
             let pulled = m.pulled.to(resting, now);
             let done = m.closing && shown <= 0.0 && !m.closed;
             m.closed |= done;
-            (shown, pulled, m.shown.running() || m.pulled.running(), m.height.clone(), done)
+            (shown, pulled, m.shown.running() || m.pulled.running(), m.height.clone(), done, turned)
         });
+        if turned {
+            window.defer(cx, |window, cx| window.blur(cx));
+        }
         if done {
             let close = self.on_close;
             window.defer(cx, move |window, cx| {
@@ -252,7 +259,10 @@ impl RenderOnce for Sheet {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                super::blur_beside_input(window, cx);
+                cx.stop_propagation();
+            })
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(canvas(move |bounds, _, _| measured.set(bounds.size.height.into()), |_, _, _, _| ()).absolute().inset_0())

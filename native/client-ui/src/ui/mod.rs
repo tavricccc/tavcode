@@ -4668,6 +4668,8 @@ impl TavcodeApp {
             self.drawer_state.ql_find_match_idx = 0;
         } else if self.drawer_state.ql_selected_lines.is_some() {
             self.drawer_state.ql_selected_lines = None;
+        } else if self.close_model_select() {
+            // The picker itself stays open.
         } else if self.model_picker_open || self.model_picker_target.is_some() {
             self.model_picker_open = false;
             self.model_picker_target = None;

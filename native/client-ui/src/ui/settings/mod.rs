@@ -959,6 +959,8 @@ pub enum SelectLook {
     Field,
     /// A filter on a phone.
     Chip,
+    /// At the end of a labelled row near the bottom: the menu opens upwards.
+    Row,
 }
 
 /// Interactive dropdown matching `.md-select` and `.md-select-field` in `workspace.css`.
@@ -996,7 +998,7 @@ pub fn render_select(
         .unwrap_or_else(|| selected.to_string());
     let c = t.controls();
     let h = match look {
-        SelectLook::Plain => c.select_height,
+        SelectLook::Plain | SelectLook::Row => c.select_height,
         SelectLook::Field => c.field_height,
         SelectLook::Chip => phone.chip_height,
     };
@@ -1011,7 +1013,8 @@ pub fn render_select(
                 .id(SharedString::from(format!("sel-trig-{select_id}")))
                 .h(px(h))
                 .when(field_style, |s| s.min_w(px(180.0)).px(px(12.0)).bg(t.canvas))
-                .when(look == SelectLook::Plain, |s| s.px(px(10.0)))
+                .when(matches!(look, SelectLook::Plain | SelectLook::Row), |s| s.px(px(10.0)))
+                .when(look == SelectLook::Row, |s| s.text_color(t.text_muted))
                 .when(look == SelectLook::Chip, |s| s.px(px(phone.chip_padding_x)).bg(t.muted))
                 .rounded(px(999.0))
                 .flex()
@@ -1074,8 +1077,7 @@ pub fn render_select(
                         .id(SharedString::from(format!("sel-menu-{select_id}")))
                         .occlude()
                         .absolute()
-                        .top(px(h + 4.0))
-                        .left_0()
+                        .map(|s| if look == SelectLook::Row { s.bottom(px(h + 4.0)).right_0() } else { s.top(px(h + 4.0)).left_0() })
                         .min_w(px(if field_style { 180.0 } else { 156.0 }))
                         .max_h(px(240.0))
                         .overflow_y_scroll()

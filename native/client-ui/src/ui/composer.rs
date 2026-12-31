@@ -1,4 +1,4 @@
-//! Shared message composer, 3-column model picker,
+//! Shared message composer, model picker,
 //! slash/`@` autocomplete, and auto-resume card.
 //!
 //! Explicitly targets `Option<&Thread>` (`Some(thread)` or `None` for new chat),
@@ -10,6 +10,8 @@ use crate::text_input::MenuKey;
 use crate::protocol::ThreadEvent;
 use serde_json::Value;
 use crate::theme::ThemeTokens;
+use crate::ui::bounce::bouncy_area;
+use crate::ui::modals::settings::{SelectLook, SelectOption, render_select};
 use crate::ui::phone::sheet::{Sheet, SheetHandle, SheetHeight};
 use crate::ui::parts::{TooltipExt, activity_animation, alpha, dropdown, fade_in, icon, icon_button, loader, popup, popup_row, tap_while_gliding};
 use crate::ui::{SettingsSection, SurfaceTab, TavcodeApp, composer_key};
@@ -35,6 +37,11 @@ struct SlashCommand {
     description: String,
     local: bool,
 }
+
+const THINKING_SELECT: &str = "model-thinking";
+const ACCESS_SELECT: &str = "model-access";
+const RUNTIME_MODES: [RuntimeMode; 4] =
+    [RuntimeMode::FullAccess, RuntimeMode::Auto, RuntimeMode::AutoAcceptEdits, RuntimeMode::ApprovalRequired];
 
 /// Width of the button that retries a failed transcription.
 const RETRY_WIDTH: f32 = 66.0;
@@ -901,12 +908,15 @@ fn render_composer_box(
                         s.cursor_pointer().hover(|h| h.opacity(0.92)).active(|h| h.opacity(0.75))
                     })
                     .tip(if scheduled_send { labels.send_scheduled.to_string() } else { labels.send.to_string() }, t)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         if !can_send || inp_send.read(cx).submit_blocked_by_ime() {
                             return;
                         }
                         let txt = inp_send.read(cx).text().trim().to_string();
                         this.send_message_for_thread(send_target.clone(), txt, cx);
+                        if this.phone.active() {
+                            window.blur(cx);
+                        }
                     }))
                     .child(icon("send-scallop", style.send_button_size, bg))
                     .child(
@@ -936,6 +946,8 @@ fn render_composer_box(
         .on_drop::<ExternalPaths>(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
             this.upload_local_paths_for_target(drop_target.clone(), paths.paths().to_vec(), cx);
         }))
+        // Its buttons act on what is being typed, so a tap on them leaves the keyboard up.
+        .when(phone, |el| el.on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default()))
         .flex();
     if one_row {
         // The attachment button stays in front of the text; everything else follows it.
@@ -1049,23 +1061,94 @@ fn render_model_picker_popover(
             ]
         });
 
-    let levels = thinking_levels.clone();
     let manage_env = env_id.clone();
     let style = t.ui.components.model_picker.get(app.size_class);
     let composer = t.ui.components.composer.get(app.size_class);
-    // Without room for a third column the thinking levels become a line of their own.
-    let narrow = app.phone.active() || pane_width < style.width + 50.0;
-    let gap = if pane_width < composer.narrow_below { composer.outer_padding_x_narrow } else { composer.outer_padding_x };
-    let width = if narrow { (pane_width - gap * 2.0).max(280.0) } else { style.width };
-    let font = px(style.font_size);
-
     let phone = app.phone.active();
-    let title = match &rail {
-        Some(id) => providers.iter().find(|i| i.id == *id).map(|i| i.display_name.clone()).unwrap_or_default(),
-        None => t.ui.text.phone.favorites.to_string(),
-    };
+    let gap = if pane_width < composer.narrow_below { composer.outer_padding_x_narrow } else { composer.outer_padding_x };
+    let room = pane_width - gap * 2.0;
+    let narrow = room < style.width + 44.0;
+    let width = if narrow { room.max(280.0) } else { style.width };
+    let font = px(style.font_size);
+    let mark_size = if phone { 20.0 } else { 17.0 };
+
+    let account = rail.as_ref().and_then(|id| providers.iter().find(|i| i.id == *id));
+    let title = account.map_or_else(|| t.ui.text.phone.favorites.to_string(), |i| i.display_name.clone());
     let sheet = SheetHandle::default();
     let manage_sheet = sheet.clone();
+    let rail_button = |id: gpui::ElementId, picked: bool, name: String| {
+        div()
+            .id(id)
+            .w_full()
+            .h(px(style.rail_row_height))
+            .flex_none()
+            .rounded(px(t.radius(style.row_radius)))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .map(|s| if picked { s.bg(t.accent_surface) } else { s.hover(|h| h.bg(t.hover_overlay())) })
+            .active(|s| s.opacity(0.72))
+            .tip(name, t)
+    };
+    let rail_color = |picked: bool| if picked { t.accent_surface_foreground } else { t.text_muted };
+
+    let option_row = |label: &'static str, select: AnyElement| {
+        div()
+            .h(px(style.rail_row_height))
+            .pl(px(12.0))
+            .pr(px(4.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .text_size(font)
+            .child(label)
+            .child(select)
+    };
+    let level_target = target_tid.clone();
+    let mode_target = target_tid.clone();
+    let level_choices = thinking_levels.clone();
+    let options = div()
+        .flex_none()
+        .mt(px(6.0))
+        .rounded(px(t.radius(style.row_radius)))
+        .bg(if phone { t.muted } else { t.canvas })
+        .when(!thinking_levels.is_empty(), |el| {
+            let select = render_select(
+                app,
+                THINKING_SELECT,
+                thinking_levels.iter().map(|level| SelectOption::new(level.label(), level.label())).collect(),
+                cur_thinking.label(),
+                SelectLook::Row,
+                t,
+                cx,
+                move |this, picked, cx| {
+                    if let Some(level) = level_choices.iter().find(|level| level.label() == picked) {
+                        this.update_thread_model(level_target.as_deref(), None, None, Some(*level), None, cx);
+                    }
+                },
+            );
+            el.child(option_row("思考程度", select.into_any_element()))
+                .child(div().h(px(1.0)).ml(px(12.0)).bg(t.border))
+        })
+        .child({
+            let select = render_select(
+                app,
+                ACCESS_SELECT,
+                RUNTIME_MODES.iter().map(|mode| SelectOption::new(mode.label(), mode.label())).collect(),
+                cur_mode.label(),
+                SelectLook::Row,
+                t,
+                cx,
+                move |this, picked, cx| {
+                    if let Some(mode) = RUNTIME_MODES.iter().find(|mode| mode.label() == picked) {
+                        this.update_thread_model(mode_target.as_deref(), None, None, None, Some(*mode), cx);
+                    }
+                },
+            );
+            option_row("存取權限", select.into_any_element())
+        });
+
     let content = div()
         .size_full()
         .flex()
@@ -1076,7 +1159,7 @@ fn render_model_picker_popover(
                 .min_h_0()
                 .flex()
                 .flex_row()
-                // Column 1: Provider rail (Favorites + Accounts + Manage)
+                // Favorites, accounts and the way to their settings, as icons.
                 .child(
                     div()
                         .w(px(style.rail_width))
@@ -1088,66 +1171,65 @@ fn render_model_picker_popover(
                         .flex_col()
                         .gap(px(3.0))
                         .child(
-                            popup_row("mp-rail-fav", rail.is_none(), t, cx.listener(|this, _, _, cx| {
-                                this.model_picker_rail = None;
-                                cx.notify();
-                            }))
-                            .h(px(style.rail_row_height))
-                            .text_size(font)
-                            .child(icon("star", 14.0, if rail.is_none() { t.accent_surface_foreground } else { t.text_muted }))
-                            .child("收藏"),
+                            div()
+                                .id("mp-rail-scroll")
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .flex()
+                                .flex_col()
+                                .gap(px(3.0))
+                                .child(
+                                    rail_button("mp-rail-fav".into(), rail.is_none(), t.ui.text.phone.favorites.to_string())
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.model_picker_rail = None;
+                                            cx.notify();
+                                        }))
+                                        .child(icon("star-filled", mark_size, rail_color(rail.is_none()))),
+                                )
+                                .children(providers.iter().enumerate().map(|(i, inst)| {
+                                    let id = inst.id.clone();
+                                    rail_button(("mp-inst", i).into(), rail.as_deref() == Some(inst.id.as_str()), inst.display_name.clone())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.model_picker_rail = Some(id.clone());
+                                            cx.notify();
+                                        }))
+                                        .child(app.provider_mark(env_id.as_deref(), inst.driver, &inst.badge, mark_size))
+                                })),
                         )
-                        .children(providers.iter().enumerate().map(|(i, inst)| {
-                            let is_sel = rail.as_deref() == Some(inst.id.as_str());
-                            let id = inst.id.clone();
-                            popup_row(("mp-inst", i), is_sel, t, cx.listener(move |this, _, _, cx| {
-                                this.model_picker_rail = Some(id.clone());
-                                cx.notify();
-                            }))
-                            .h(px(style.rail_row_height))
-                            .text_size(font)
-                            .child(app.provider_mark(env_id.as_deref(), inst.driver, &inst.badge, 16.0))
-                            .child(div().min_w_0().truncate().child(SharedString::from(inst.display_name.clone())))
-                        }))
-                        .child(div().flex_1())
                         .child(
-                            popup_row("mp-manage", false, t, cx.listener(move |this, _, window, cx| {
-                                this.dismiss(&manage_sheet, close_model_picker, window);
-                                this.open_settings(SettingsSection::Providers, cx);
-                                if let Some(id) = &manage_env {
-                                    crate::ui::modals::settings::providers::select_provider_device(this, id.clone(), cx);
-                                }
-                                cx.notify();
-                            }))
-                            .h(px(style.rail_row_height))
-                            .text_size(font)
-                            .child(icon("settings", 14.0, t.text_muted))
-                            .child("管理"),
+                            rail_button("mp-manage".into(), false, "管理供應商".into())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.dismiss(&manage_sheet, close_model_picker, window);
+                                    this.open_settings(SettingsSection::Providers, cx);
+                                    if let Some(id) = &manage_env {
+                                        crate::ui::modals::settings::providers::select_provider_device(this, id.clone(), cx);
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(icon("settings", mark_size, t.text_muted)),
                         ),
                 )
-                // Column 2: Search + Models
+                // Models of the picked account, and how they run.
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .px(px(10.0))
-                        .border_r_1()
-                        .border_color(t.border)
+                        .px(px(8.0))
+                        .pb(px(6.0))
                         .flex()
                         .flex_col()
                         .child(
                             div()
-                                .h(px(style.search_height))
+                                .h(px(34.0))
                                 .flex_none()
-                                .border_b_1()
-                                .border_color(t.border)
-                                .mb(px(6.0))
+                                .pl(px(6.0))
                                 .flex()
                                 .items_center()
-                                .gap(px(6.0))
-                                .text_size(px(13.0))
-                                .child(icon("search", 14.0, t.text_muted))
-                                .child(div().flex_1().min_w_0().child(app.model_search_input.clone()))
+                                .text_size(px(style.font_size - 0.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text_muted)
+                                .child(div().flex_1().min_w_0().truncate().child(title))
                                 .when_some(rail.clone(), |el, id| {
                                     let busy = app.discovering_models.is_some();
                                     let refresh_env = env_id.clone();
@@ -1156,7 +1238,7 @@ fn render_model_picker_popover(
                                             "mp-refresh",
                                             "rotate-cw",
                                             "重新整理模型",
-                                            26.0,
+                                            if phone { 34.0 } else { 26.0 },
                                             false,
                                             t,
                                             cx.listener(move |this, _, _, cx| {
@@ -1167,7 +1249,8 @@ fn render_model_picker_popover(
                                     )
                                 }),
                         )
-                        .child(
+                        .child(bouncy_area(
+                            "mp-model-bounce",
                             div()
                                 .id("mp-model-scroll")
                                 .flex_1()
@@ -1248,7 +1331,12 @@ fn render_model_picker_popover(
                                                     }
                                                 }))
                                                 .when(rail.is_none(), |s| {
-                                                    s.child(app.provider_mark(env_id.as_deref(), inst.driver, &inst.badge, 14.0))
+                                                    s.child(
+                                                        // One width, so names line up with and without a badge.
+                                                        div().w(px(36.0)).flex_none().flex().child(
+                                                            app.provider_mark(env_id.as_deref(), inst.driver, &inst.badge, 16.0),
+                                                        ),
+                                                    )
                                                 })
                                                 .child(div().flex_1().min_w_0().truncate().child(SharedString::from(m.label)))
                                                 .when(is_cur, |s| s.child(icon("check", 13.0, t.accent_surface_foreground))),
@@ -1272,8 +1360,8 @@ fn render_model_picker_popover(
                                                     cx.notify();
                                                 }))
                                                 .child(icon(
-                                                    "star",
-                                                    12.0,
+                                                    if is_fav { "star-filled" } else { "star" },
+                                                    if phone { 15.0 } else { 13.0 },
                                                     if is_fav {
                                                         gpui::Hsla::from(t.accent)
                                                     } else {
@@ -1282,75 +1370,40 @@ fn render_model_picker_popover(
                                                 )),
                                         )
                                 })),
-                        ),
-                )
-                // Column 3: Thinking levels (hidden when narrow)
-                .when(!narrow, |el| {
-                    el.child(
-                        div()
-                            .w(px(148.0))
-                            .flex_none()
-                            .px(px(10.0))
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .h(px(style.search_height))
-                                    .flex_none()
-                                    .border_b_1()
-                                    .border_color(t.border)
-                                    .mb(px(6.0))
-                                    .flex()
-                                    .items_center()
-                                    .text_size(font)
-                                    .text_color(t.text_muted)
-                                    .child("思考程度"),
-                            )
-                            .children(thinking_levels.into_iter().enumerate().map(|(i, lvl)| {
-                                let is_sel = cur_thinking == lvl;
-                                let tid_c = target_tid.clone();
-                                let level_sheet = sheet.clone();
-                                popup_row(("mp-think", i), is_sel, t, cx.listener(move |this, _, window, cx| {
-                                    this.update_thread_model(tid_c.as_deref(), None, None, Some(lvl), None, cx);
-                                    this.dismiss(&level_sheet, close_model_picker, window);
-                                }))
-                                .h(px(style.row_height))
-                                .text_size(font)
-                                .child(div().flex_1().child(lvl.label()))
-                                .when(is_sel, |s| s.child(icon("check", 13.0, t.accent_surface_foreground)))
-                            })),
-                    )
-                }),
+                        ))
+                        .child(options),
+                ),
         )
-        .when(narrow && !levels.is_empty(), |el| {
-            el.child(choice_line("mp-think", "brain", t, levels.into_iter().map(|level| {
-                let tid = target_tid.clone();
-                (level.label().into(), cur_thinking == level, cx.listener(move |this: &mut TavcodeApp, _: &gpui::ClickEvent, _, cx| {
-                    this.update_thread_model(tid.as_deref(), None, None, Some(level), None, cx);
-                }))
-            })))
-        })
-        .child(choice_line("mp-mode", "shield", t, [
-            RuntimeMode::FullAccess,
-            RuntimeMode::Auto,
-            RuntimeMode::AutoAcceptEdits,
-            RuntimeMode::ApprovalRequired,
-        ].into_iter().map(|mode| {
-            let tid = target_tid.clone();
-            (mode.label().into(), cur_mode == mode, cx.listener(move |this: &mut TavcodeApp, _: &gpui::ClickEvent, _, cx| {
-                this.update_thread_model(tid.as_deref(), None, None, None, Some(mode), cx);
-            }))
-        })));
+        .child(
+            div()
+                .flex_none()
+                .p(px(8.0))
+                .border_t_1()
+                .border_color(t.border)
+                .child(
+                    div()
+                        .h(px(style.search_height))
+                        .px(px(14.0))
+                        .rounded_full()
+                        .bg(if phone { t.muted } else { t.canvas })
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .text_size(px(style.font_size.max(13.0)))
+                        .child(icon("search", 15.0, t.text_muted))
+                        .child(div().flex_1().min_w_0().child(app.model_search_input.clone())),
+                ),
+        );
 
     if phone {
         let look = &t.ui.components.phone;
-        let height = (app.usable_height * look.model_sheet_share).min(look.model_sheet_max_height);
+        // With the keyboard up a share of what is left would be too little for the list.
+        let height = (app.usable_height * look.model_sheet_share).max(480.0).min(look.model_sheet_max_height);
         let close = cx.listener(|this: &mut TavcodeApp, _: &(), _, cx| {
             close_model_picker(this);
             cx.notify();
         });
         return Sheet::new("model-sheet", sheet.clone(), t, move |window, cx| close(&(), window, cx))
-            .title(title)
             .height(SheetHeight::Fixed(height))
             .child(content)
             .into_any_element();
@@ -1369,6 +1422,11 @@ fn render_model_picker_popover(
         .border_1()
         .border_color(t.border)
         .overflow_hidden()
+        .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
+            if this.close_model_select() {
+                cx.notify();
+            }
+        }))
         .on_mouse_down_out(cx.listener(|this, _, _, cx| {
             close_model_picker(this);
             cx.notify();
@@ -1380,49 +1438,18 @@ fn render_model_picker_popover(
 fn close_model_picker(app: &mut TavcodeApp) {
     app.model_picker_open = false;
     app.model_picker_target = None;
+    app.close_model_select();
 }
 
-/// A line of choices with one picked. It scrolls sideways when they do not fit.
-fn choice_line<F: Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static>(
-    id: &'static str,
-    symbol: &'static str,
-    t: &ThemeTokens,
-    choices: impl Iterator<Item = (SharedString, bool, F)>,
-) -> impl IntoElement {
-    let controls = t.controls();
-    div()
-        .id(id)
-        .h(px(controls.segment_height + 16.0))
-        .flex_none()
-        .px(px(12.0))
-        .border_t_1()
-        .border_color(t.border)
-        .overflow_x_scroll()
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .text_size(px(controls.segment_font_size))
-        .child(icon(symbol, 14.0, t.text_muted))
-        .children(choices.enumerate().map(|(i, (label, picked, on_click))| {
-            div()
-                .id((id, i))
-                .h(px(controls.segment_height))
-                .px(px(9.0))
-                .flex_none()
-                .rounded_full()
-                .flex()
-                .items_center()
-                .cursor_pointer()
-                .map(|s| {
-                    if picked {
-                        s.bg(t.accent_surface).text_color(t.accent_surface_foreground)
-                    } else {
-                        s.text_color(t.text_muted).hover(|h| h.bg(t.hover_overlay()))
-                    }
-                })
-                .on_click(on_click)
-                .child(label)
-        }))
+impl TavcodeApp {
+    /// Closes the menu of an option in the model picker. `false` when none is open.
+    pub(super) fn close_model_select(&mut self) -> bool {
+        let open = self.modal_state.open_select.is_some_and(|id| id == THINKING_SELECT || id == ACCESS_SELECT);
+        if open {
+            self.modal_state.open_select = None;
+        }
+        open
+    }
 }
 
 fn render_composer_autocomplete(

@@ -56,6 +56,8 @@ pub struct PhoneState {
     last_modal: ActiveModal,
     /// The page under the finger, and how far it was pushed away.
     back: Option<(Page, f32)>,
+    /// What was in front in the last frame, to put the keyboard away when it changes.
+    front: (Option<Page>, usize, bool),
 }
 
 impl Default for PhoneState {
@@ -74,6 +76,7 @@ impl Default for PhoneState {
             last_subagent: None,
             last_modal: ActiveModal::None,
             back: None,
+            front: (None, 0, false),
         }
     }
 }
@@ -199,6 +202,11 @@ impl TavcodeApp {
         let (now, still) = (Instant::now(), cx.reduce_motion());
         let width = f32::from(window.viewport_size().width);
         let modal_open = !matches!(self.active_modal, ActiveModal::None);
+        let asking = self.modal_state.confirm.is_some() || self.confirm_delete.is_some() || self.drawer_state.ql_lightbox_open;
+        let front = (self.top_page(), self.phone.subagents.len(), asking);
+        if std::mem::replace(&mut self.phone.front, front) != front {
+            window.defer(cx, |window, cx| window.blur(cx));
+        }
         if modal_open {
             self.phone.last_modal = self.active_modal.clone();
         }
@@ -408,8 +416,18 @@ fn page_layer(id: &'static str, away: f32, pushed: f32, width: f32, t: &ThemeTok
         .bg(t.canvas)
         .when(pushed > 0.0, |el| el.opacity(1.0 - pushed * (1.0 - style.pushed_opacity)))
         .when(away > 0.0, |el| el.shadow(t.shadow(tavcode_ui_bundle::ShadowToken::Dialog)))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+            blur_beside_input(window, cx);
+            cx.stop_propagation();
+        })
         .on_click(|_, _, cx| cx.stop_propagation())
+}
+
+/// Puts the keyboard away after a tap that no input has taken. For the area around the inputs.
+fn blur_beside_input(window: &mut Window, cx: &mut gpui::App) {
+    if !window.default_prevented() {
+        window.blur(cx);
+    }
 }
 
 fn page_frame() -> gpui::Div {
