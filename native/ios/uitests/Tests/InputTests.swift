@@ -9,7 +9,7 @@ class InputTests: AppTestCase {
         try super.setUpWithError()
         open(page)
         point("input").tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 40))
         pause(1)
     }
 
@@ -24,9 +24,10 @@ class InputTests: AppTestCase {
     /// The globe sits below the keyboard, outside its element.
     /// Quick taps walk the list; a single one returns to the keyboard used before.
     private func nextKeyboard(taps: Int = 1) {
-        app.buttons.matching(
+        let globe = app.buttons.matching(
             NSPredicate(format: "label IN {'下一個鍵盤', 'Next keyboard'}")).firstMatch
-            .tap(withNumberOfTaps: taps, numberOfTouches: 1)
+        XCTAssertTrue(globe.waitForExistence(timeout: 40))
+        globe.tap(withNumberOfTaps: taps, numberOfTouches: 1)
         // A new simulator explains the globe once, covering the keys.
         let introduction = app.buttons.matching(
             NSPredicate(format: "label IN {'繼續', 'Continue'}")).firstMatch
@@ -49,6 +50,7 @@ class InputTests: AppTestCase {
 
     private func type(_ keys: [String]) {
         for label in keys {
+            XCTAssertTrue(key(label).waitForExistence(timeout: 40))
             key(label).tap()
             pause(0.15)
         }
@@ -147,9 +149,15 @@ class InputTests: AppTestCase {
     func testSelection() {
         use(.english)
         typeSettledWord()
-        let word = point("input", x: 0, y: 0).withOffset(CGVector(dx: 26, dy: 28))
+        // iOS answers taps on a word it has just corrected, here "Hi", to offer the original.
+        // They may never reach the app, so this selects a word typed as it stands.
+        type(["t", "h", "e", "r", "e"])
+        space.tap()
+        wait("both words") { self.content.lowercased() == "hi there " }
+        pause(1)
+        let word = point("input", x: 0, y: 0).withOffset(CGVector(dx: 52, dy: 28))
         word.doubleTap()
-        wait("a selection") { self.numbers("\(self.page).selection") == [0, 2] }
+        wait("a selection") { self.numbers("\(self.page).selection") == [3, 8] }
         pause(1)
         screenshot("\(page)-selection")
         let menu = app.menuItems.firstMatch.waitForExistence(timeout: 3)

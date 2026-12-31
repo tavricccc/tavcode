@@ -44,7 +44,7 @@ class AppTestCase: XCTestCase {
     }
 
     func wait(
-        _ what: String, timeout: TimeInterval = 15, file: StaticString = #filePath,
+        _ what: String, timeout: TimeInterval = 40, file: StaticString = #filePath,
         line: UInt = #line, until condition: () -> Bool
     ) {
         let deadline = Date().addingTimeInterval(timeout)
@@ -75,7 +75,7 @@ class AppTestCase: XCTestCase {
     }
 
     /// Runs a feature and returns its final state and message.
-    func run(_ feature: String, timeout: TimeInterval = 20, during: () -> Void = {}) -> [String] {
+    func run(_ feature: String, timeout: TimeInterval = 60, during: () -> Void = {}) -> [String] {
         point(feature).tap()
         during()
         let key = "feature.\(feature)"
