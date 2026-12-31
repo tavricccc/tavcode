@@ -124,9 +124,8 @@ class InputTests: AppTestCase {
         pause(1)
         screenshot("\(page)-autocorrect-pending")
         space.tap()
-        pause(1)
+        wait("the correction") { self.content.lowercased() == "the " }
         screenshot("\(page)-autocorrect")
-        XCTAssertEqual(content.lowercased(), "the ")
     }
 
     func testDeleteAtStart() {
