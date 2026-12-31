@@ -486,7 +486,7 @@ fn chip_line(id: &'static str, t: &ThemeTokens) -> gpui::Stateful<gpui::Div> {
         .overflow_x_scroll()
         .flex()
         .items_center()
-        .gap(px(5.0))
+        .gap(px(4.0))
 }
 
 /// Only the inner surface is small. The space above and below it still takes taps.

@@ -18,7 +18,7 @@ use gpui::{
 };
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
-use tavcode_ui_bundle::Entrance;
+use tavcode_ui_bundle::{Entrance, ShadowToken};
 
 /// Height of every top bar; the first 40px of the window double as its title bar.
 pub const BAR_HEIGHT: f32 = 40.0;
@@ -53,21 +53,58 @@ struct Tooltip {
     theme: ThemeTokens,
 }
 
+/// Hints in the bundle and the file viewer use both styles of parentheses.
+fn shortcut_hint(text: &str) -> Option<(&str, &str)> {
+    let (label, keys) = text.strip_suffix(')').and_then(|s| s.rsplit_once(" ("))
+        .or_else(|| text.strip_suffix('）')?.rsplit_once('（'))?;
+    (keys.starts_with("Ctrl+") && !label.is_empty()).then_some((label, keys))
+}
+
+#[test]
+fn shortcut_hints_preserve_other_parentheses() {
+    assert_eq!(shortcut_hint("搜尋 (Ctrl+F)"), Some(("搜尋", "Ctrl+F")));
+    assert_eq!(shortcut_hint("複製（Ctrl+C）"), Some(("複製", "Ctrl+C")));
+    assert_eq!(shortcut_hint("語音輸入（Gemini）"), None);
+    assert_eq!(shortcut_hint("report (1).pdf"), None);
+}
+
 impl gpui::Render for Tooltip {
-    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         let t = &self.theme;
-        div().pt(px(6.0)).pl(px(4.0)).child(
+        let style = t.controls();
+        let width = style.tooltip_max_width.min((usable_width(window) - 24.0).max(0.0));
+        let (bg, fg) = if t.dark { (t.surface_overlay, t.text) } else { (t.text, t.canvas) };
+        let (label, keys) = match shortcut_hint(&self.text) {
+            Some((label, keys)) => (SharedString::from(label.to_owned()), Some(keys.to_owned())),
+            None => (self.text.clone(), None),
+        };
+        div().pt(px(6.0)).px(px(4.0)).child(
             div()
-                .max_w(px(420.0))
-                .px(px(9.0))
-                .py(px(4.0))
-                .rounded(px(8.0))
-                .bg(t.surface_overlay)
+                .max_w(px(width))
+                .px(px(10.0))
+                .py(px(5.0))
+                .rounded(px(t.radius(style.tooltip_radius)))
+                .bg(bg)
                 .border_1()
-                .border_color(t.border)
-                .text_color(t.text)
-                .text_size(px(12.0))
-                .child(self.text.clone()),
+                .border_color(alpha(fg, if t.dark { 0.14 } else { 0.05 }))
+                .shadow(t.shadow(ShadowToken::FindBar))
+                .font(crate::theme::font_sans())
+                .text_color(fg)
+                .text_size(px(style.tooltip_font_size))
+                .line_height(px(style.tooltip_font_size + 5.0))
+                .flex()
+                .items_center()
+                .gap(px(9.0))
+                .child(div().min_w_0().whitespace_normal().child(label))
+                .when_some(keys, |el, keys| {
+                    el.child(div()
+                        .flex_none()
+                        .px(px(5.0))
+                        .rounded(px(t.radius(4.0)))
+                        .bg(alpha(fg, 0.13))
+                        .text_size(px(style.tooltip_font_size - 1.0))
+                        .child(keys))
+                }),
         )
     }
 }
@@ -82,7 +119,7 @@ pub trait TooltipExt: StatefulInteractiveElement + Sized {
 }
 impl<E: StatefulInteractiveElement> TooltipExt for E {}
 
-/// Round icon button. `occlude` keeps it clickable where a bar is also the window's drag area.
+/// `occlude` keeps a button clickable where a bar is also the window's drag area.
 pub fn icon_button(
     id: impl Into<ElementId>,
     name: &str,
@@ -97,12 +134,12 @@ pub fn icon_button(
         .occlude()
         .size(px(size))
         .flex_none()
-        .rounded_full()
+        .rounded(px(t.radius(9.0)))
         .flex()
         .items_center()
         .justify_center()
         .map(|s| if pressed { s.bg(t.accent_surface) } else { s.hover(|h| h.bg(t.hover_overlay())) })
-        .active(|s| s.bg(alpha(t.text, 0.12)))
+        .active(|s| s.bg(t.press_overlay()))
         .on_click(on_click)
         .tip(tip, t)
         .child(icon(name, 16.0, if pressed { t.accent_surface_foreground } else { t.text_muted }))
@@ -234,28 +271,12 @@ impl TavcodeApp {
     pub fn thread_state(&self, thread: &Thread, show_idle: bool) -> Option<AnyElement> {
         let t = &self.theme;
         let chip = |name: Option<&str>, label: String, tone: Tone| {
-            let (bg, fg) = tone.colors(t);
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(5.0))
-                .h(px(22.0))
-                .pl(px(6.0))
-                .pr(px(8.0))
-                .rounded_full()
-                .bg(bg)
-                .text_color(fg)
-                .text_size(px(11.5))
-                .line_height(px(12.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .whitespace_nowrap()
-                .child(match name {
-                    Some(n) => icon(n, 12.0, fg).into_any_element(),
-                    None => loader(SharedString::from(format!("loader-{}", thread.id)), 12.0, fg).into_any_element(),
-                })
-                .child(label)
-                .into_any_element()
+            tone.chip(t, |size, fg| Some(match name {
+                Some(n) => icon(n, size, fg).into_any_element(),
+                None => loader(SharedString::from(format!("loader-{}", thread.id)), size, fg).into_any_element(),
+            }))
+            .child(label)
+            .into_any_element()
         };
         if let Some(ar) = &thread.auto_resume {
             let paused = ar.provider_instance_id != thread.provider_instance_id
@@ -280,7 +301,7 @@ impl TavcodeApp {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
     Accent,
     Success,
@@ -290,15 +311,32 @@ pub enum Tone {
 }
 
 impl Tone {
-    /// Background and text colours.
-    pub fn colors(self, t: &ThemeTokens) -> (Hsla, Rgba) {
-        match self {
+    /// A small status label, with space for a symbol or a live progress indicator.
+    pub fn chip(self, t: &ThemeTokens, symbol: impl FnOnce(f32, Rgba) -> Option<AnyElement>) -> Div {
+        let c = t.controls();
+        let tinted = |color| (alpha(color, 0.10), mix(color, t.text, if t.dark { 0.9 } else { 0.72 }));
+        let (bg, fg) = match self {
             Tone::Accent => (t.accent_surface.into(), t.accent_surface_foreground),
-            Tone::Success => (alpha(t.success, 0.14), t.success),
-            Tone::Warning => (alpha(t.warning, 0.14), t.warning),
-            Tone::Error => (alpha(t.error, 0.14), t.error),
+            Tone::Success => tinted(t.success),
+            Tone::Warning => tinted(t.warning),
+            Tone::Error => tinted(t.error),
             Tone::Muted => (alpha(t.text, 0.07), t.text_muted),
-        }
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(c.chip_gap))
+            .h(px(c.chip_height))
+            .px(px(5.0))
+            .rounded(px(t.radius(6.0)))
+            .bg(bg)
+            .text_color(fg)
+            .text_size(px(c.chip_font_size))
+            .line_height(px(c.chip_font_size + 2.0))
+            .font_weight(FontWeight::MEDIUM)
+            .whitespace_nowrap()
+            .children(symbol(c.chip_icon_size, fg))
     }
 }
 
@@ -578,9 +616,23 @@ pub fn popup(id: impl Into<ElementId>, t: &ThemeTokens) -> Stateful<Div> {
         .gap(px(menu.gap))
         .rounded(px(t.radius(menu.radius)))
         .bg(t.color(menu.background))
+        .border_1()
+        .border_color(alpha(t.text, if t.dark { 0.12 } else { 0.07 }))
         .text_color(t.text)
         .text_size(px(menu.font_size))
         .shadow(t.shadow(menu.shadow))
+}
+
+/// Menus and bottom sheets show the same selection under the pointer or a finger.
+pub(super) fn choice_state(row: Stateful<Div>, picked: bool, t: &ThemeTokens) -> Stateful<Div> {
+    if picked {
+        row.bg(t.accent_surface)
+            .text_color(t.accent_surface_foreground)
+            .hover(|s| s.bg(mix(t.accent, t.accent_surface, 0.07)))
+            .active(|s| s.bg(mix(t.accent, t.accent_surface, 0.14)))
+    } else {
+        row.hover(|s| s.bg(t.hover_overlay())).active(|s| s.bg(t.press_overlay()))
+    }
 }
 
 /// One row of a [`popup`].
@@ -602,13 +654,7 @@ pub fn popup_row(
         .rounded(px(t.radius(menu.row_radius)))
         .line_height(px(menu.row_line_height))
         .whitespace_nowrap()
-        .map(|s| {
-            if pressed {
-                s.bg(t.accent_surface).text_color(t.accent_surface_foreground)
-            } else {
-                s.hover(|h| h.bg(t.hover_overlay())).active(|s| s.bg(alpha(t.text, 0.1)))
-            }
-        })
+        .map(|row| choice_state(row, pressed, t))
         .on_click(on_click)
 }
 

@@ -87,6 +87,7 @@ pub fn button(
     };
     let spinner = SharedString::from(format!("{id}-busy"));
     shell(id, variant, disabled || busy, t, Box::new(on_click))
+        .rounded(px(t.radius(9.0)))
         .when(busy, |s| s.opacity(0.8))
         .h(px(height))
         .px(px(padding))

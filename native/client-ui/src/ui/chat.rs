@@ -135,7 +135,7 @@ pub fn render_chat_pane(
                             )
                             // In-thread find overlay (Ctrl+F)
                             .when_some(find_active.clone(), |el, f| {
-                                el.child(render_find_bar(app, &f, &t, cx))
+                                el.child(render_find_bar(app, &f, pane.width, &t, cx))
                             })
                             // Narrow-pane backdrop to dismiss floating ContextCard
                             .when(card_visible && !room && !phone, |el| {
@@ -184,6 +184,7 @@ pub fn render_chat_pane(
 fn render_find_bar(
     app: &TavcodeApp,
     find: &crate::ui::FindState,
+    pane_width: f32,
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> impl IntoElement {
@@ -196,24 +197,31 @@ fn render_find_bar(
         format!("{} / {total}", (find.match_index % total) + 1)
     };
 
+    let style = t.ui.components.workspace.get(t.size);
+    let phone = app.phone.active();
+    let margin = if phone { 12.0 } else { 16.0 };
+    let available = (pane_width - 2.0 * margin).max(0.0);
+    let width = if t.is_compact() { available } else { style.find_bar_width.min(available) };
+    let button = if phone { 38.0 } else { 24.0 };
     let bar = div()
         .id("in-thread-find")
         .occlude()
         .absolute()
         .top(px(8.0))
-        .right(px(16.0))
-        .w(px(310.0))
-        .h(px(38.0))
-        .px(px(10.0))
-        .rounded_full()
-        .bg(t.surface_overlay)
+        .right(px(margin))
+        .w(px(width))
+        .h(px(style.find_bar_height))
+        .pl(px(10.0))
+        .pr(px(4.0))
+        .rounded(px(t.radius(12.0)))
+        .bg(t.surface_raised)
         .border_1()
         .border_color(t.border)
         .flex()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(if phone { 2.0 } else { 6.0 }))
         .shadow(t.shadow(tavcode_ui_bundle::ShadowToken::FindBar))
-        .child(icon("search", 14.0, t.text_muted))
+        .child(div().mr(px(4.0)).child(icon("search", 14.0, t.text_muted)))
         .child(div().flex_1().min_w_0().text_size(t.font(13.0)).child(app.find_input.clone()))
         .when(!label.is_empty(), |el| {
             el.child(
@@ -228,7 +236,7 @@ fn render_find_bar(
             "find-prev",
             "chevron-up",
             "上一筆",
-            24.0,
+            button,
             false,
             t,
             cx.listener(|this, _, _, cx| {
@@ -240,7 +248,7 @@ fn render_find_bar(
             "find-next",
             "chevron-down",
             "下一筆",
-            24.0,
+            button,
             false,
             t,
             cx.listener(|this, _, _, cx| {
@@ -252,7 +260,7 @@ fn render_find_bar(
             "find-close",
             "x",
             "關閉搜尋",
-            24.0,
+            button,
             false,
             t,
             cx.listener(|this, _, _, cx| {
@@ -504,7 +512,7 @@ fn render_new_chat_view(
     // Working directory, device and worktree (`.cwd`)
     let target = div()
         .relative()
-        .map(|s| if phone { s.mb(px(8.0)) } else { s.mt(px(12.0)).px(px(8.0)).py(px(6.0)).rounded(px(t.radius(24.0))).bg(t.muted) })
+        .map(|s| if phone { s.mb(px(8.0)) } else { s.mt(px(12.0)).px(px(8.0)).py(px(6.0)).rounded(px(t.radius(14.0))).bg(t.muted) })
         .flex()
         .items_center()
         .flex_wrap()
@@ -517,7 +525,7 @@ fn render_new_chat_view(
                 .map(|s| if phone { s.flex_1().min_w(px(155.0)).bg(t.muted) } else { s.max_w(px(320.0)) })
                 .h(px(chip))
                 .px(px(10.0))
-                .rounded_full()
+                .rounded(px(t.radius(9.0)))
                 .flex()
                 .items_center()
                 .gap(px(6.0))
@@ -544,7 +552,7 @@ fn render_new_chat_view(
                 .id("btn-draft-env")
                 .h(px(chip))
                 .px(px(8.0))
-                .rounded_full()
+                .rounded(px(t.radius(9.0)))
                 .flex()
                 .items_center()
                 .gap(px(6.0))
@@ -576,7 +584,7 @@ fn render_new_chat_view(
                 .id("btn-toggle-worktree")
                 .h(px(chip))
                 .px(px(10.0))
-                .rounded_full()
+                .rounded(px(t.radius(9.0)))
                 .flex()
                 .items_center()
                 .gap(px(6.0))

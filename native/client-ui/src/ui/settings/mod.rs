@@ -1017,14 +1017,7 @@ pub fn render_select(
         })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StatusTone {
-    Success,
-    Warning,
-    Error,
-    Accent,
-    Muted,
-}
+pub use crate::ui::parts::Tone as StatusTone;
 
 pub fn render_md_status(
     label: impl Into<SharedString>,
@@ -1032,31 +1025,10 @@ pub fn render_md_status(
     tone: StatusTone,
     t: &ThemeTokens,
 ) -> impl IntoElement {
-    let (bg, fg): (Hsla, Rgba) = match tone {
-        StatusTone::Success => (with_alpha(t.success, 0.14), t.success),
-        StatusTone::Warning => (with_alpha(t.warning, 0.14), t.warning),
-        StatusTone::Error => (with_alpha(t.error, 0.14), t.error),
-        StatusTone::Accent => (t.accent_surface.into(), t.accent_surface_foreground),
-        StatusTone::Muted => (with_alpha(t.text, 0.07), t.text_muted),
-    };
-    let c = t.controls();
-    div()
-        .h(px(c.chip_height))
-        .pl(px(if icon.is_some() { 6.0 } else { 8.0 }))
-        .pr(px(8.0))
-        .rounded(px(999.0))
-        .bg(bg)
-        .text_color(fg)
-        .text_size(px(c.chip_font_size))
-        .font_weight(FontWeight::SEMIBOLD)
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(c.chip_gap))
-        .when_some(icon, |el, path| {
-            el.child(svg().path(crate::icons::svg_path(path)).size(px(c.chip_icon_size)).text_color(fg))
-        })
-        .child(label.into())
+    tone.chip(t, |size, fg| {
+        icon.map(|path| svg().path(crate::icons::svg_path(path)).size(px(size)).text_color(fg).into_any_element())
+    })
+    .child(label.into())
 }
 
 /// `.dialog h3` / `.general h3`
@@ -1147,8 +1119,11 @@ pub fn render_pill_input(
         .when_some(width, |s, w| s.w(px(w)))
         .when(width.is_none(), |s| s.w_full())
         .px(px(c.field_padding_x))
-        .rounded(px(999.0))
+        .rounded(px(t.radius(9.0)))
         .bg(t.canvas)
+        .border_1()
+        .border_color(with_alpha(t.text, 0.08))
+        .hover(|s| s.border_color(with_alpha(t.text, 0.18)))
         .overflow_hidden()
         .flex()
         .items_center()
@@ -1179,16 +1154,16 @@ pub fn render_confirm_overlay(
         .occlude()
         .w(px(360.0))
         .max_w(gpui::relative(0.90))
-        .p(px(24.0))
-        .rounded(px(t.radius(24.0)))
-        .bg(t.surface_overlay)
+        .p(px(20.0))
+        .rounded(px(t.radius(16.0)))
+        .bg(t.surface_raised)
         .text_color(t.text)
         .shadow(t.shadow(tavcode_ui_bundle::ShadowToken::Alert))
         .flex()
         .flex_col()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(|_, _, cx| cx.stop_propagation())
-        .child(div().text_size(px(16.0)).font_weight(FontWeight::SEMIBOLD).child(message))
+        .child(div().text_size(px(14.0)).line_height(px(21.0)).font_weight(FontWeight::MEDIUM).child(message))
         .child(
             div()
                 .mt(px(22.0))
@@ -1237,7 +1212,7 @@ fn render_confirm_sheet(message: SharedString, label: SharedString, t: &ThemeTok
         cx.notify();
     });
     let (accept, cancel) = (sheet.clone(), sheet.clone());
-    let wide = |button: gpui::Stateful<gpui::Div>| button.w_full().h(px(50.0)).text_size(px(17.0));
+    let wide = |button: gpui::Stateful<gpui::Div>| button.w_full().h(px(46.0)).text_size(px(14.5));
     Sheet::new("confirm-sheet", sheet, t, move |window, cx| closed(&(), window, cx))
         .child(
             div()
@@ -1249,7 +1224,7 @@ fn render_confirm_sheet(message: SharedString, label: SharedString, t: &ThemeTok
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
-                .child(div().px(px(8.0)).pb(px(8.0)).text_center().text_size(t.font(15.0)).text_color(t.text_muted).child(message))
+                .child(div().px(px(8.0)).pb(px(8.0)).text_center().text_size(t.font(14.0)).line_height(px(21.0)).text_color(t.text).child(message))
                 .child(wide(render_md_btn("confirm-ok", label, None, BtnVariant::Danger, false, false, t, cx.listener(
                     move |this, _, window, _| {
                         platform().haptic(Haptic::Warning);

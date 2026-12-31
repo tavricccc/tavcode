@@ -158,13 +158,13 @@ pub(super) fn render_part(app: &TavcodeApp, item: SidebarItem, has_query: bool, 
                 .min_w_0()
                 .h(px(style.search_height))
                 .px(px(style.search_padding_x))
-                .rounded_full()
+                .rounded(px(t.radius(11.0)))
                 .bg(t.color(style.search_background))
                 .flex()
                 .items_center()
                 .gap(px(8.0))
                 .text_size(px(style.search_font_size))
-                .child(icon("search", 16.0, t.sidebar_foreground))
+                .child(icon("search", 15.0, t.text_muted))
                 .child(app.search_input.clone())
                 .when(has_query, |el| {
                     el.child(icon_button("search-clear", "x", labels.search_clear.to_string(), 28.0, false, t, cx.listener(|this, _, _, cx| {

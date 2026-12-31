@@ -92,9 +92,9 @@ impl TavcodeApp {
             SidebarItem::SearchField => icon_button(
                 "home-search",
                 if searching { "x" } else { "search" },
-                labels.search_placeholder.to_string(),
+                if searching { labels.search_clear.to_string() } else { labels.search_placeholder.to_string() },
                 size,
-                false,
+                searching,
                 t,
                 cx.listener(move |this, _, window, cx| {
                     this.phone.search_open = !searching;

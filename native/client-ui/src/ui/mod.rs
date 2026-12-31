@@ -4864,12 +4864,13 @@ impl TavcodeApp {
                 .top(px(top))
                 .w(px(width))
                 .h(px(if items.len() > 1 { 40.0 } else { 34.0 }))
-                .rounded_full()
+                .rounded(px(t.radius(t.menu().radius)))
+                .p(px(3.0))
                 .overflow_hidden()
-                .bg(t.surface_overlay)
+                .bg(t.color(t.menu().background))
                 .border_1()
-                .border_color(t.border)
-                .shadow_md()
+                .border_color(parts::alpha(t.text, 0.1))
+                .shadow(t.shadow(t.menu().shadow))
                 .flex()
                 .children(items)
                 .into_any_element(),
@@ -4938,14 +4939,14 @@ impl TavcodeApp {
             .id(id)
             .flex_1()
             .h_full()
-            .rounded_full()
+            .rounded(px(t.radius(t.menu().row_radius)))
             .flex()
             .items_center()
             .justify_center()
             .gap(px(6.0))
             .text_size(t.font(13.0))
             .text_color(t.text)
-            .hover(|s| s.bg(t.muted))
+            .hover(|s| s.bg(t.hover_overlay()))
             // On press: the press also hides the menu, so a click would never finish.
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -5382,12 +5383,13 @@ impl Render for TavcodeApp {
             .when_some(row_menu, |el, menu| el.child(menu))
             // 7. Toast Notifications
             .when(!self.toasts.is_empty(), |el| {
+                let max_width = (parts::usable_width(window) - 2.0 * workspace.toast_margin).clamp(0.0, 420.0);
                 // Below the bar on a phone, where the composer and the dock have the other end.
                 let place = if self.phone.active() {
                     let below = self.theme.ui.components.phone.bar_height + workspace.toast_margin;
-                    div().left_0().right_0().px(px(workspace.toast_margin)).top(insets.top + px(below)).items_center()
+                    div().left(insets.left).right(insets.right).px(px(workspace.toast_margin)).top(insets.top + px(below)).items_center()
                 } else {
-                    div().bottom(insets.bottom + px(workspace.toast_margin)).right(insets.right + px(workspace.toast_margin))
+                    div().bottom(insets.bottom + px(workspace.toast_margin)).right(insets.right + px(workspace.toast_margin)).items_end()
                 };
                 el.child(gpui::deferred(
                     place
@@ -5396,17 +5398,31 @@ impl Render for TavcodeApp {
                         .flex_col()
                         .gap(px(workspace.toast_gap))
                         .children(self.toasts.iter().enumerate().map(|(i, toast)| {
+                            let symbol = if toast.is_error {
+                                parts::icon("circle-alert", 15.0, t.error).into_any_element()
+                            } else if let Some(id) = toast.running {
+                                parts::loader(("toast-running", id), 14.0, t.accent).into_any_element()
+                            } else {
+                                parts::icon("info", 15.0, t.text_muted).into_any_element()
+                            };
                             let shown = div()
                                 .id(SharedString::from(format!("toast-{i}-{}", toast.key())))
+                                .max_w(px(max_width))
                                 .px(px(workspace.toast_padding_x))
                                 .py(px(workspace.toast_padding_y))
                                 .rounded(px(t.radius(workspace.toast_radius)))
-                                .bg(t.surface_overlay)
+                                .bg(t.surface_raised)
                                 .border_1()
-                                .border_color(if toast.is_error { t.error } else { t.border })
+                                .border_color(parts::alpha(t.text, if t.dark { 0.14 } else { 0.08 }))
+                                .shadow(t.shadow(tavcode_ui_bundle::ShadowToken::FindBar))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
                                 .text_size(px(workspace.toast_font_size))
-                                .text_color(if toast.is_error { t.error } else { t.text })
-                                .child(SharedString::from(toast.text.clone()));
+                                .line_height(px(workspace.toast_font_size + 6.0))
+                                .text_color(t.text)
+                                .child(symbol)
+                                .child(div().min_w_0().whitespace_normal().child(SharedString::from(toast.text.clone())));
                             let id = SharedString::from(format!("toast-in-{i}-{}", toast.key()));
                             parts::enter(shown, id, &t.motion().toast)
                         })),

@@ -2,7 +2,7 @@
 //! gesture or a pull down closes it, and it slides away before its content goes.
 
 use crate::theme::ThemeTokens;
-use crate::ui::parts::{alpha, icon, icon_button};
+use crate::ui::parts::{alpha, choice_state, icon, icon_button};
 use crate::ui::slide::Slide;
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, HitboxBehavior, MouseButton, Pixels, Point,
@@ -206,7 +206,7 @@ impl RenderOnce for Sheet {
                         .pl(px(16.0))
                         .pr(px(6.0))
                         .border_b_1()
-                        .border_color(t.border)
+                        .border_color(alpha(t.text, 0.07))
                         .flex()
                         .items_center()
                         .child(
@@ -364,8 +364,8 @@ pub fn sheet_row(
         .gap(px(12.0))
         .text_size(px(style.sheet_font_size))
         .text_color(color)
-        .when(picked, |s| s.bg(t.accent_surface).font_weight(FontWeight::MEDIUM))
-        .active(|s| s.bg(alpha(t.text, 0.08)))
+        .map(|row| choice_state(row, picked, t))
+        .when(picked, |s| s.font_weight(FontWeight::MEDIUM))
         .on_click(on_click)
         .children(symbol.map(|name| icon(name, 18.0, if picked { color } else { t.text_muted })))
 }
