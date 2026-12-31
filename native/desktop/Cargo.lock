@@ -5369,7 +5369,7 @@ dependencies = [
 
 [[package]]
 name = "tavcode"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
