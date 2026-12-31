@@ -27,11 +27,11 @@
     "radius": 0,
     "sectionTitleFontSize": 13,
     "sectionTitleGap": 7,
-    "rowMinHeight": 50,
+    "rowMinHeight": 46,
     "rowPaddingX": 16,
-    "rowPaddingY": 11,
+    "rowPaddingY": 9,
     "rowContentGap": 10,
-    "rowLabelFontSize": 16,
+    "rowLabelFontSize": 15,
     "rowDetailFontSize": 13
   }
 }

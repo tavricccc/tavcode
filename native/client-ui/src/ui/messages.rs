@@ -1773,12 +1773,18 @@ fn reply_line_height(t: &ThemeTokens) -> f32 {
 
 /// Buttons below a message: small beside a mouse, large enough for a finger.
 fn copy_button_size(t: &ThemeTokens) -> f32 {
-    if t.is_compact() { 36.0 } else { 26.0 }
+    if t.is_compact() { 32.0 } else { 26.0 }
 }
 
 /// Text size of a reply.
 fn reply_font(t: &ThemeTokens) -> f32 {
-    if t.is_compact() { 16.0 } else { 14.25 }
+    if t.is_compact() { 14.0 } else { 14.25 }
+}
+
+/// Text size of everything around the replies. A conversation is read closely and is long, so a
+/// phone keeps the sizes of the desktop here instead of the larger ones of `ThemeTokens::font`.
+fn chat_font(base: f32) -> Pixels {
+    px(base.round())
 }
 
 /// Lets a message or step that has just come in rise into place. Rows that scroll into view stay still.
@@ -1945,7 +1951,7 @@ fn render_virtual_row(
                         .px(px(12.0))
                         .py(px(6.0))
                         .rounded_full()
-                        .text_size(t.font(13.0))
+                        .text_size(chat_font(13.0))
                         .text_color(t.text_muted)
                         .when(!loading, |el| {
                             el
@@ -2124,7 +2130,7 @@ fn render_virtual_row(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .text_size(t.font(12.5))
+                .text_size(chat_font(12.5))
                 .text_color(t.text_muted)
                 .child(
                     icon_button(SharedString::from(format!("copy-reply-{block_idx}")), if copied { "check" } else { "copy" }, if copied { "已複製" } else { "複製" }, copy_button_size(t), false, t,
@@ -3184,7 +3190,7 @@ fn render_turns_scrubber(
                     .flex()
                     .items_center()
                     .gap(px(6.0))
-                    .text_size(t.font(12.5))
+                    .text_size(chat_font(12.5))
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
@@ -3403,7 +3409,7 @@ fn render_work_block(
                 .flex()
                 .items_center()
                 .gap(px(7.0))
-                .text_size(t.font(13.0))
+                .text_size(chat_font(13.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if phone { t.text_muted } else { t.text })
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -3474,14 +3480,14 @@ fn render_work_batch(
             div()
                 .id(SharedString::from(format!("work-batch-{batch_id}")))
                 .w_full()
-                .min_h(px(if t.is_compact() { 34.0 } else { 28.0 }))
+                .min_h(px(if t.is_compact() { 30.0 } else { 28.0 }))
                 .px(px(6.0))
                 .py(px(2.0))
                 .rounded(px(t.radius(8.0)))
                 .flex()
                 .items_center()
                 .gap(px(9.0))
-                .text_size(t.font(13.0))
+                .text_size(chat_font(13.0))
                 .text_color(row_color)
                 .hover(|s| s.bg(t.hover_overlay()).text_color(t.text))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -3513,7 +3519,7 @@ fn render_work_batch(
 
 /// Height of one line in a list of tool calls (`--step-height`).
 fn step_height(t: &ThemeTokens) -> f32 {
-    if t.is_compact() { 32.0 } else { 26.0 }
+    if t.is_compact() { 28.0 } else { 26.0 }
 }
 
 /// The steps of a batch. A long list scrolls inside its own window (`.work-steps`).
@@ -3573,7 +3579,7 @@ fn render_work_step(
                 .flex()
                 .items_center()
                 .gap(px(9.0))
-                .text_size(t.font(13.0))
+                .text_size(chat_font(13.0))
                 .text_color(row_color)
                 .child(svg().path(crate::icons::svg_path("icons/check.svg")).size(px(14.0)).text_color(t.text_muted))
                 .child("已詢問問題")
@@ -3607,7 +3613,7 @@ fn render_work_step(
                             .flex()
                             .items_start()
                             .gap(px(10.0))
-                            .text_size(t.font(13.0))
+                            .text_size(chat_font(13.0))
                             .text_color(if in_prog { t.text } else { t.text_muted })
                             .when(in_prog, |s| s.font_weight(FontWeight::SEMIBOLD))
                             .child(match status {
@@ -3662,7 +3668,7 @@ fn render_work_step(
                 .py(px(6.0))
                 .rounded(px(t.radius(12.0)))
                 .bg(t.muted)
-                .text_size(t.font(12.5))
+                .text_size(chat_font(12.5))
                 .text_color(row_color)
                 .child(render_md_blocks(
                     app, &blocks, |bi| format!("thk-{uid}-{bi}"), None, 0, false, None, selection, click_cb, t, cx,
@@ -3684,7 +3690,7 @@ fn render_work_step(
                         .flex()
                         .items_center()
                         .gap(px(9.0))
-                        .text_size(t.font(13.0))
+                        .text_size(chat_font(13.0))
                         .text_color(row_color)
                         .hover(|s| s.bg(t.hover_overlay()).text_color(t.text))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -3737,7 +3743,7 @@ fn render_work_step(
                         .flex()
                         .items_center()
                         .gap(px(9.0))
-                        .text_size(t.font(13.0))
+                        .text_size(chat_font(13.0))
                         .text_color(row_color)
                         .hover(|s| s.bg(t.hover_overlay()).text_color(t.text))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -3845,7 +3851,7 @@ fn render_work_step(
                     .flex()
                     .items_center()
                     .gap(px(9.0))
-                    .text_size(t.font(13.0))
+                    .text_size(chat_font(13.0))
                     .text_color(row_color)
                     .when(has_details, |s| {
                         s
@@ -4008,7 +4014,7 @@ pub(super) fn render_subagent_row(
         .flex()
         .items_center()
         .gap(px(8.0))
-        .text_size(t.font(13.0))
+        .text_size(chat_font(13.0))
         .on_click(cx.listener(move |this, _, _, cx| {
             if !open_child_id.is_empty() && this.threads.iter().any(|x| x.id == open_child_id) {
                 this.open_subagent_tab(open_child_id.clone(), cx);
@@ -4039,7 +4045,7 @@ pub(super) fn render_subagent_row(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(t.font(12.5))
+                .text_size(chat_font(12.5))
                 .text_color(summary_color)
                 .child(SharedString::from(summary)),
         )
@@ -4050,7 +4056,7 @@ pub(super) fn render_subagent_row(
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .text_size(t.font(12.0))
+                .text_size(chat_font(12.0))
                 .text_color(meta_color)
                 .when_some(duration_ms, |el, ms| {
                     el.child(SharedString::from(format_elapsed_ms(ms)))
@@ -4139,13 +4145,13 @@ fn render_turn_gallery(
                                 .into_any_element(),
                             Some(CachedGalleryImage::Failed(err)) => div()
                                 .px(px(8.0))
-                                .text_size(t.font(11.5))
+                                .text_size(chat_font(11.5))
                                 .text_color(t.text_muted)
                                 .child(SharedString::from(err))
                                 .into_any_element(),
                             _ => div()
                                 .px(px(8.0))
-                                .text_size(t.font(11.5))
+                                .text_size(chat_font(11.5))
                                 .text_color(t.text_muted)
                                 .child("載入中…")
                                 .into_any_element(),
@@ -4156,7 +4162,7 @@ fn render_turn_gallery(
                         .w_full()
                         .px(px(8.0))
                         .py(px(6.0))
-                        .text_size(t.font(11.5))
+                        .text_size(chat_font(11.5))
                         .text_color(t.text_muted)
                         .truncate()
                         .child(SharedString::from(im.name.clone())),
@@ -4352,7 +4358,7 @@ fn render_user_bubble(
         _ => Vec::new(),
     };
     let (pad_x, pad_y, radius, leading) =
-        if t.is_compact() { (13.0, 9.0, 20.0, 1.52) } else { (18.0, 12.0, 24.0, 1.65) };
+        if t.is_compact() { (12.0, 7.0, 18.0, 1.5) } else { (18.0, 12.0, 24.0, 1.65) };
 
     div()
         .w_full()
@@ -4367,13 +4373,13 @@ fn render_user_bubble(
                 .rounded(px(t.radius(radius)))
                 .bg(t.message_surface)
                 .text_color(t.message_foreground)
-                .text_size(t.font(14.0))
+                .text_size(chat_font(14.0))
                 .line_height(gpui::relative(leading))
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
                 .when(waiting, |el| el.child(
-                    div().flex().items_center().gap(px(8.0)).text_size(t.font(12.0)).text_color(t.text_muted)
+                    div().flex().items_center().gap(px(8.0)).text_size(chat_font(12.0)).text_color(t.text_muted)
                         .child(if is_sent {
                             "等待 agent 讀取"
                         } else if is_pending {
@@ -4458,7 +4464,7 @@ fn render_user_bubble(
                                                     .px(px(10.0))
                                                     .py(px(6.0))
                                                     .bg(t.muted)
-                                                    .text_size(t.font(12.0))
+                                                    .text_size(chat_font(12.0))
                                                     .child(SharedString::from(name))
                                                     .into_any_element()
                                             })
@@ -4514,7 +4520,7 @@ fn render_user_bubble(
                                         .items_center()
                                         .gap(px(5.0))
                                         .text_color(t.accent)
-                                        .text_size(t.font(12.5))
+                                        .text_size(chat_font(12.5))
                                         .font_weight(FontWeight::MEDIUM)
                                         .hover(|s| s.bg(rgba_alpha(t.accent, 0.16)))
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -4530,7 +4536,7 @@ fn render_user_bubble(
                                 }
 
                                 div()
-                                    .text_size(t.font(13.0))
+                                    .text_size(chat_font(13.0))
                                     .text_color(t.text_muted)
                                     .child(SharedString::from(name))
                                     .into_any_element()
@@ -4628,7 +4634,7 @@ fn render_assistant_message(
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .text_size(t.font(12.5))
+                    .text_size(chat_font(12.5))
                     .text_color(t.text_muted)
                     .child(
                     icon_button(SharedString::from(format!("copy-reply-{idx}")), if copied { "check" } else { "copy" }, if copied { "已複製" } else { "複製" }, copy_button_size(t), false, t,
@@ -4726,7 +4732,7 @@ fn render_approval_card(
         .when(!resolved, |s| {
             s.border_1().border_color(rgba_alpha(t.accent, 0.42))
         })
-        .text_size(t.font(13.0))
+        .text_size(chat_font(13.0))
         .flex()
         .flex_col()
         .child(
@@ -4762,7 +4768,7 @@ fn render_approval_card(
                             .rounded(px(999.0))
                             .bg(rgba_alpha(fg, 0.14))
                             .text_color(fg)
-                            .text_size(t.font(11.5))
+                            .text_size(chat_font(11.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .flex()
                             .items_center()
@@ -4890,7 +4896,7 @@ fn render_secret_card(
         .when(!resolved, |s| {
             s.border_1().border_color(rgba_alpha(t.accent, 0.42))
         })
-        .text_size(t.font(13.0))
+        .text_size(chat_font(13.0))
         .flex()
         .flex_col()
         .child(
@@ -4931,7 +4937,7 @@ fn render_secret_card(
                         .rounded(px(999.0))
                         .bg(bg)
                         .text_color(fg)
-                        .text_size(t.font(11.5))
+                        .text_size(chat_font(11.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .flex()
                         .items_center()
@@ -4954,7 +4960,7 @@ fn render_secret_card(
                         .into_any_element()
                 } else {
                     div()
-                        .text_size(t.font(11.5))
+                        .text_size(chat_font(11.5))
                         .text_color(t.text_muted)
                         .child(if delivery_file {
                             "暫存檔傳遞 · 不留紀錄"
@@ -4968,7 +4974,7 @@ fn render_secret_card(
             el.child(
                 div()
                     .mt(px(6.0))
-                    .text_size(t.font(12.5))
+                    .text_size(chat_font(12.5))
                     .line_height(gpui::relative(1.5))
                     .text_color(t.text_muted)
                     .child(SharedString::from(reason)),
@@ -5029,7 +5035,7 @@ fn render_turn_notice(icon: &'static str, label: String, t: &ThemeTokens) -> Any
                 .rounded(px(t.radius(18.0)))
                 .bg(t.muted)
                 .text_color(t.text_muted)
-                .text_size(t.font(12.5))
+                .text_size(chat_font(12.5))
                 .font_weight(FontWeight::MEDIUM)
                 .flex()
                 .items_center()
@@ -5058,7 +5064,7 @@ fn render_turn_alert(
         div()
             .px(px(20.0))
             .pb(px(16.0))
-            .text_size(t.font(13.0))
+            .text_size(chat_font(13.0))
             .line_height(gpui::relative(1.55))
             .text_color(t.text)
             .child(SharedString::from(detail))
@@ -5084,7 +5090,7 @@ fn render_turn_alert(
                 .flex()
                 .items_center()
                 .gap(px(11.0))
-                .text_size(t.font(14.0))
+                .text_size(chat_font(14.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .hover(|s| s.bg(rgba_alpha(tone, 0.07)))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -5172,7 +5178,7 @@ fn render_waiting_strip(
             .flex()
             .items_center()
             .gap(px(9.0))
-            .text_size(t.font(12.5))
+            .text_size(chat_font(12.5))
             .text_color(t.text_muted)
             .child(loader(SharedString::from(format!("waiting-{}", thread.id)), 14.0, t.accent))
             .child(div().min_w_0().truncate().child(SharedString::from(format!("等待中 · {title}"))))
@@ -5281,7 +5287,7 @@ fn render_background_task_strip(
                     .flex()
                     .items_center()
                     .gap(px(9.0))
-                    .text_size(t.font(12.5))
+                    .text_size(chat_font(12.5))
                     .text_color(t.text_muted)
                     .child(
                         div()
