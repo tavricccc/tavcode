@@ -18,6 +18,20 @@
 - `client-core` 和 `client-ui` 要能為 iOS 編譯。只有桌面能用的套件放在 `native/desktop`，介面要用到時先在 `platform` 加方法。
 - 網頁版接的是原生背景服務。新的 API 寫在 `native/daemon`，改動既有 API 時不要讓網頁版壞掉。
 
+## 本機只做檢查
+
+本機只跑不產生執行檔的檢查。`native/` 底下每個資料夾是獨立的 Cargo 專案，進到有改動的那個再執行：
+
+```powershell
+mbx check --workspace --all-targets --all-features --locked
+```
+
+- 測試、clippy、debug 與 release 建置、安裝檔、iOS 和 npm 建置都交給 GitHub Actions。推送後看結果，失敗就修正再推。
+- 需要執行程式時，下載 Actions 產生的檔案來跑，不要在本機建置。
+- Actions 還沒涵蓋的檢查，加進 `.github/workflows/`，不要改在本機跑。
+- 唯一例外是發布前編譯 `native/ui-bundle` 的 `tavcode-ui` 來簽章，因為私鑰只留在本機。
+- 回報時分清楚哪些只在本機檢查過，哪些已由 Actions 測試。
+
 ## 發布
 
 只發布 Rust 原生版。安裝檔由 GitHub Actions 建置，不要在本機打包：
