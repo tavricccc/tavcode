@@ -1,6 +1,6 @@
 [package]
 name = "tavcode"
-version = "0.5.7"
+version = "0.5.8"
 edition = "2024"
 default-run = "tavcode"
 description = "Native Rust + GPUI desktop application for tavcode"
