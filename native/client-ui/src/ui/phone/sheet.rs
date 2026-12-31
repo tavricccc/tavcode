@@ -11,7 +11,7 @@ use gpui::{
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Above menus and dialogs, so a sheet opened from one covers it.
 const PRIORITY: usize = 70;
@@ -134,7 +134,7 @@ impl RenderOnce for Sheet {
 
         let motion = window.use_keyed_state(self.id.clone(), cx, |_, _| Motion {
             handle: handle.clone(),
-            shown: Slide::new(0.0),
+            shown: Slide::timed(0.0, Duration::from_millis(360), Duration::from_millis(240)),
             pulled: Slide::new(0.0),
             drag: None,
             open: false,

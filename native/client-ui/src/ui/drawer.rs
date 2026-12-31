@@ -5,6 +5,7 @@
 //! - Nested expandable file tree, inline collapsible unified diff viewer, background tasks, subagents list,
 //!   subagent live view (reusing `composer::render_composer_zone`), and in-drawer Quick Look preview tab.
 
+use crate::ui::disclosure::disclosure;
 use crate::file_ref::{ParsedFileRef, RefKind, parse_file_ref};
 use crate::format::format_compact_count;
 use crate::ui::parts::driver_mark;
@@ -1279,7 +1280,7 @@ fn render_diff_surface(
                                                 ),
                                         ),
                                 )
-                                .when(is_open, |el| {
+                                .children(disclosure(app, format!("diff-{}-{}", thread.id, f.path), is_open, cx, |_| {
                                     let diff_body = div()
                                         .id(SharedString::from(format!("diff-body-{i}")))
                                         .mx(px(4.0))
@@ -1348,12 +1349,8 @@ fn render_diff_surface(
                                                 }))
                                                 .into_any_element()
                                         });
-                                    el.child(crate::ui::parts::disclosure_reveal(
-                                        SharedString::from(format!("diff-reveal-{i}")),
-                                        diff_body,
-                                        t,
-                                    ))
-                                })
+                                    diff_body.into_any_element()
+                                }))
                         }))
                         .into_any_element()
                 }),
@@ -1480,7 +1477,7 @@ fn render_tasks_surface(
                                         .child(SharedString::from(task.label)),
                                 ),
                         )
-                        .when(open, |el| {
+                        .children(disclosure(app, format!("task-{}", task.id), open, cx, |_| {
                             let task_out = div()
                                 .mt(px(8.0))
                                 .p(px(12.0))
@@ -1495,12 +1492,8 @@ fn render_tasks_surface(
                                 } else {
                                     task.output
                                 }));
-                            el.child(crate::ui::parts::disclosure_reveal(
-                                SharedString::from(format!("dtask-reveal-{i}")),
-                                task_out,
-                                t,
-                            ))
-                        })
+                            task_out.into_any_element()
+                        }))
                 }))
                 .into_any_element()
         })

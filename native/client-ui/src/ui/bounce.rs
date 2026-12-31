@@ -2,9 +2,11 @@
 //! GPUI stops at the ends and leaves this to the container.
 
 use gpui::{
-    AnyElement, App, ElementId, Entity, HitboxBehavior, ListState, Pixels, ScrollEvent, ScrollHandle, ScrollSource,
+    AnyElement, App, ElementId, Entity, Hitbox, HitboxBehavior, ListState, Pixels, ScrollEvent, ScrollHandle, ScrollSource,
     Stateful, TouchPhase, Window, canvas, div, prelude::*, px,
 };
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 /// How quickly the spring returns, per second. It settles in about half a second.
@@ -132,6 +134,40 @@ pub fn bouncy_area(id: impl Into<ElementId>, area: Stateful<gpui::Div>) -> impl 
     Bouncy { id: id.into(), scrolled: None, child: Child::Area(area) }
 }
 
+thread_local! {
+    /// Areas that scroll by themselves inside a bouncing one. Each lives as long as its frame.
+    static INNER: RefCell<Vec<Weak<(Hitbox, ScrollHandle)>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Whether a scroll here belongs to an area inside, which has something to scroll.
+fn inner_takes(window: &Window) -> bool {
+    INNER.with_borrow(|areas| {
+        areas.iter().filter_map(Weak::upgrade).any(|area| area.1.max_offset().y > px(0.0) && area.0.should_handle_scroll(window))
+    })
+}
+
+/// Put this before the content of an area with its own scrolling, in a relative parent. What is
+/// around it then stays still while it scrolls, also at its ends (`overscroll-behavior: contain`).
+pub fn contain_scroll(area: ScrollHandle) -> impl IntoElement {
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |_, hitbox, window, _| {
+            let area = Rc::new((hitbox, area));
+            INNER.with_borrow_mut(|areas| {
+                areas.retain(|area| area.strong_count() > 0);
+                areas.push(Rc::downgrade(&area));
+            });
+            window.on_mouse_event(move |_: &ScrollEvent, pass, window, cx| {
+                if pass.bubble() && area.1.max_offset().y > px(0.0) && area.0.should_handle_scroll(window) {
+                    cx.stop_propagation();
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 enum Child {
     Any(AnyElement),
     Area(Stateful<gpui::Div>),
@@ -187,6 +223,9 @@ fn watch(state: Entity<(Bounce, ScrollHandle, Pixels)>, scrolled: Scrolled) -> i
                 if event.touch_phase == TouchPhase::Started {
                     // Reading on puts the keyboard away.
                     window.blur(cx);
+                }
+                if inner_takes(window) {
+                    return;
                 }
                 let delta = f32::from(event.delta.pixel_delta(px(20.0)).y);
                 let still = cx.reduce_motion();

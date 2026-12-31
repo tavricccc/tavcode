@@ -23,6 +23,7 @@ pub mod quick_look;
 pub mod phone;
 pub mod responsive;
 pub mod sidebar;
+mod disclosure;
 mod slide;
 mod touch_selection;
 pub(crate) mod timeline_virtual;
@@ -572,6 +573,8 @@ pub struct TavcodeApp {
     pub(super) size_class: tavcode_ui_bundle::SizeClass,
     /// Height of the window without the safe areas and the keyboard, as of the last frame.
     pub(super) usable_height: f32,
+    /// The text the system's own menu is for, and the menu while it is open.
+    system_text_menu: (Option<(gpui::Bounds<gpui::Pixels>, String)>, Option<gpui::Task<()>>),
     ui_check: ui_updates::UiCheck,
 }
 
@@ -1010,6 +1013,7 @@ impl TavcodeApp {
             dynamic_ui_confirmed: false,
             size_class: tavcode_ui_bundle::SizeClass::Wide,
             usable_height: 900.0,
+            system_text_menu: (None, None),
             ui_check: Default::default(),
         };
 
@@ -4761,6 +4765,10 @@ impl TavcodeApp {
     /// copy, which the keyboard does elsewhere.
     fn render_selection_menu(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         const ITEM_WIDTH: f32 = 84.0;
+        if crate::platform::has_text_menu() {
+            self.update_system_text_menu(window, cx);
+            return None;
+        }
         let (at, quote, copied) = {
             let selection = self.timeline_state.selection.borrow();
             let copied = (selection.touch.is_active() && !selection.selected_text.is_empty())
@@ -4775,13 +4783,7 @@ impl TavcodeApp {
         });
         let quote = quote.map(|(thread_id, quote)| {
             self.selection_action("quote-selection", "quote", "引用", cx, move |this, window, cx| {
-                let input = this.composer_input_for(Some(&thread_id), cx);
-                input.update(cx, |input, cx| {
-                    let draft = input.text().to_string();
-                    let gap = if draft.is_empty() { "" } else { "\n\n" };
-                    input.set_text(format!("{draft}{gap}{quote}\n\n"), cx);
-                });
-                window.focus(&input.focus_handle(cx), cx);
+                this.quote_in_composer(&thread_id, &quote, window, cx);
             })
         });
         let items: Vec<gpui::AnyElement> = copy.into_iter().chain(quote).collect();
@@ -4814,6 +4816,55 @@ impl TavcodeApp {
                 .children(items)
                 .into_any_element(),
         )
+    }
+
+    fn quote_in_composer(&mut self, thread_id: &str, quote: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.composer_input_for(Some(thread_id), cx);
+        input.update(cx, |input, cx| {
+            let draft = input.text().to_string();
+            let gap = if draft.is_empty() { "" } else { "\n\n" };
+            input.set_text(format!("{draft}{gap}{quote}\n\n"), cx);
+        });
+        window.focus(&input.focus_handle(cx), cx);
+    }
+
+    /// Shows the menu of the system beside text selected by touch. It goes away while the
+    /// selection or the page moves, and comes back once they rest.
+    fn update_system_text_menu(&mut self, window: &Window, cx: &mut Context<Self>) {
+        use crate::platform::{TextAction, platform};
+        const REST: std::time::Duration = std::time::Duration::from_millis(140);
+        let wanted = {
+            let selection = self.timeline_state.selection.borrow();
+            let ready = selection.touch.is_active() && !selection.touch.is_moving() && !selection.selected_text.is_empty();
+            ready
+                .then(|| selection.selected_area())
+                .flatten()
+                .map(|area| (area, selection.selected_text.clone(), selection.quote()))
+        };
+        let place = wanted.as_ref().map(|(area, text, _)| (*area, text.clone()));
+        if self.system_text_menu.0 == place {
+            return;
+        }
+        // Dropping the last one takes its menu away.
+        self.system_text_menu = (place, None);
+        let Some((area, text, quote)) = wanted else { return };
+        self.system_text_menu.1 = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(REST).await;
+            let mut actions = vec![TextAction::Copy];
+            if quote.is_some() {
+                actions.push(TextAction::Quote);
+            }
+            let chosen = platform().text_menu(area, actions, text.clone()).await;
+            let _ = this.update_in(cx, |this, window, cx| match (chosen, quote) {
+                (Some(TextAction::Copy), _) => cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)),
+                (Some(TextAction::Quote), Some((thread_id, quote))) => {
+                    this.timeline_state.selection.borrow_mut().clear();
+                    this.quote_in_composer(&thread_id, &quote, window, cx);
+                    cx.notify();
+                }
+                _ => {}
+            });
+        }));
     }
 
     fn selection_action(
@@ -5038,6 +5089,8 @@ impl Render for TavcodeApp {
             .text_color(t.text)
             .font(font_sans())
             .text_size(px(14.0))
+            // GPUI would use 1.62, which made everything taller than in the web version.
+            .line_height(gpui::relative(1.5))
             .track_focus(&self.focus_handle(cx))
             .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
                 // Only while nothing is being typed anywhere.

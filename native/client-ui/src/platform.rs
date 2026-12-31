@@ -5,7 +5,7 @@
 //! what it supports. [`Platform::supports`] has to agree with it: the interface hides the rest.
 
 use anyhow::{Result, anyhow};
-use gpui::{App, ClipboardItem, RenderImage, Window};
+use gpui::{App, Bounds, ClipboardItem, Pixels, RenderImage, Window};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use tavcode_client_core::api::ApiClient;
@@ -53,6 +53,30 @@ pub enum TrayAction {
     ToggleAutoStart,
     QuitUiOnly,
     QuitAndStopDaemon,
+}
+
+/// What the menu over selected text offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextAction {
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+    /// Quotes the text in the reply box.
+    Quote,
+}
+
+impl TextAction {
+    /// As the system calls it on iPhones.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Cut => "剪下",
+            Self::Copy => "拷貝",
+            Self::Paste => "貼上",
+            Self::SelectAll => "全選",
+            Self::Quote => "引用",
+        }
+    }
 }
 
 /// The icon in the system tray. Dropping it removes the icon.
@@ -193,6 +217,19 @@ pub trait Platform: Send + Sync + 'static {
     /// What a paste inserts, including pictures and files. Text is copied through GPUI.
     fn read_clipboard(&self, cx: &App) -> Option<ClipboardItem> {
         cx.read_from_clipboard()
+    }
+
+    // --- Selected text ---
+
+    /// Whether the system has its own menu for selected text, which is then used instead of ours.
+    fn has_text_menu(&self) -> bool {
+        false
+    }
+
+    /// Shows that menu beside `area`, in window coordinates, and waits until it is gone. The
+    /// system may add entries of its own for `text`. Dropping the reply takes the menu away.
+    fn text_menu(&self, _area: Bounds<Pixels>, _actions: Vec<TextAction>, _text: String) -> LocalReply<Option<TextAction>> {
+        Box::pin(std::future::ready(None))
     }
 
     // --- Notifications ---
@@ -341,4 +378,9 @@ pub fn open_web_url(url: &str) -> Result<()> {
         return Err(anyhow!("只允許開啟 HTTP/HTTPS 網頁連結"));
     }
     platform().open_url(url)
+}
+
+/// Whether to leave the menu over selected text to the system. False before [`install`].
+pub fn has_text_menu() -> bool {
+    PLATFORM.get().is_some_and(|platform| platform.has_text_menu())
 }

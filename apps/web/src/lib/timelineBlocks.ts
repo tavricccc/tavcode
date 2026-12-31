@@ -1,6 +1,6 @@
 import { stripAgentNotices, type ThreadEvent } from "@tavcode/shared";
 
-type Turn = { start: string; end: string; live: boolean };
+export type Turn = { start: string; end: string; live: boolean };
 type MessageBlock = { final?: boolean; type: "event"; event: ThreadEvent };
 type WorkItem = MessageBlock | { type: "batch"; events: ThreadEvent[] };
 type TimelineBlock =

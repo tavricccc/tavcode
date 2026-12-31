@@ -8,10 +8,10 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tavcode_client_core::media::Playback;
-use tavcode_client_ui::platform::{Feature, LocalReply, MediaPlayer, Platform, Recorder};
+use tavcode_client_ui::platform::{Feature, LocalReply, MediaPlayer, Platform, Recorder, TextAction};
 use tavcode_ios_system::{
-    audio, files, keychain, notifications, permissions,
-    share::{self, ShareItem},
+    audio, edit_menu, files, keychain, notifications, permissions,
+    share::{self, Anchor, ShareItem},
     viewer,
 };
 
@@ -197,6 +197,34 @@ impl Platform for IosPlatform {
             ..Default::default()
         });
         Ok(())
+    }
+
+    fn has_text_menu(&self) -> bool {
+        true
+    }
+
+    fn text_menu(
+        &self,
+        area: gpui::Bounds<gpui::Pixels>,
+        actions: Vec<TextAction>,
+        text: String,
+    ) -> LocalReply<Option<TextAction>> {
+        let anchor = Anchor {
+            x: area.origin.x.into(),
+            y: area.origin.y.into(),
+            width: area.size.width.into(),
+            height: area.size.height.into(),
+        };
+        Box::pin(async move {
+            let titles: Vec<_> = actions.iter().map(|action| action.title()).collect();
+            match edit_menu::show(&titles, &text, anchor).await {
+                Ok(chosen) => chosen.and_then(|index| actions.get(index).copied()),
+                Err(error) => {
+                    eprintln!("could not show the text menu: {error}");
+                    None
+                }
+            }
+        })
     }
 
     fn ask_microphone(&self) -> Option<LocalReply<bool>> {

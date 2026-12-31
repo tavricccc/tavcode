@@ -24,9 +24,27 @@ pub enum TimelineBlock {
         id: String,
         items: Vec<WorkItem>,
         active: bool,
-        /// Only the first work group in a turn gets the collapsible WorkGroup toggle header.
-        timing: bool,
+        /// Only the first work group in a turn has a header, with the time the turn took.
+        timing: Option<Turn>,
     },
+}
+
+/// How long the agent worked on one message, up to where its answer began.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Turn {
+    pub start: String,
+    pub end: String,
+    /// The clock is still running: no answer has begun.
+    pub live: bool,
+}
+
+impl Turn {
+    pub fn elapsed_ms(&self, now: DateTime<Utc>) -> u64 {
+        let at = |time: &str| DateTime::parse_from_rfc3339(time).ok().map(|at| at.with_timezone(&Utc));
+        let end = if self.live { Some(now) } else { at(&self.end) };
+        // The clock of the computer that runs the agent may be ahead of this one.
+        at(&self.start).zip(end).map_or(0, |(start, end)| (end - start).num_milliseconds().max(0) as u64)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,6 +144,17 @@ pub fn format_relative_time_compact(iso: &str) -> String {
 }
 
 /// Format duration in ms compactly, matching `formatElapsed` / `formatDurationCompact` (`<1s`, `42s`, `1m 23s`, `2m`).
+/// Port of `formatDuration` in `apps/web/src/lib/format.ts`.
+pub fn format_duration(ms: u64) -> String {
+    let seconds = ms / 1000;
+    let (h, m, s) = (seconds / 3600, seconds % 3600 / 60, seconds % 60);
+    match (h, m) {
+        (0, 0) => format!("{s}s"),
+        (0, _) => format!("{m}m {s}s"),
+        _ => format!("{h}h {m}m {s}s"),
+    }
+}
+
 pub fn format_elapsed_ms(ms: u64) -> String {
     let sec = ms / 1000;
     if sec < 1 {
@@ -232,7 +261,9 @@ pub fn merge_thread_event(events: &mut Vec<ThreadEvent>, incoming: ThreadEvent) 
         if let Some(old) = events.iter_mut().rev().find(|e| e.id == incoming.id) {
             if old.seq > 0 { return; }
             if incoming.seq > 0 {
-                *old = incoming;
+                let mut next = incoming;
+                next.payload.insert("_streamStartedAt".into(), Value::String(old.created_at.clone()));
+                *old = next;
             } else {
                 let chunk = |e: &ThreadEvent| e.payload.get("_chunk").and_then(Value::as_u64).unwrap_or(0);
                 let snapshot = incoming.payload.get("_snapshot") == Some(&Value::Bool(true));
@@ -620,11 +651,19 @@ fn subagent_result(start: &ThreadEvent, end: &ThreadEvent) -> ThreadEvent {
     result
 }
 
+/// Gives the first work group of a turn its time.
+fn finish_turn(blocks: &mut [TimelineBlock], first_group: Option<usize>, turn: Option<Turn>) {
+    if let Some(TimelineBlock::Work { timing, .. }) = first_group.and_then(|at| blocks.get_mut(at)) {
+        *timing = turn;
+    }
+}
+
 pub fn build_timeline_blocks(events: &[ThreadEvent], running: bool) -> Vec<TimelineBlock> {
     let mut blocks: Vec<TimelineBlock> = Vec::with_capacity(events.len().min(64));
     let mut report_idx: Option<usize> = None;
     let mut group_idx: Option<usize> = None;
-    let mut has_turn = false;
+    let mut turn: Option<Turn> = None;
+    let mut answering = false;
     let mut first_batch = true;
     let mut active_turn_work_idx: Option<usize> = None;
 
@@ -655,13 +694,15 @@ pub fn build_timeline_blocks(events: &[ThreadEvent], running: bool) -> Vec<Timel
             continue;
         }
 
-        if !has_turn || kind == "user_message" {
+        if turn.is_none() || kind == "user_message" {
+            finish_turn(&mut blocks, active_turn_work_idx, turn.take());
             if let Some(idx) = report_idx.take() {
                 if let Some(TimelineBlock::Event { is_final, .. }) = blocks.get_mut(idx) {
                     *is_final = true;
                 }
             }
-            has_turn = true;
+            turn = Some(Turn { start: event.created_at.clone(), end: event.created_at.clone(), live: false });
+            answering = false;
             group_idx = None;
             first_batch = true;
             active_turn_work_idx = None;
@@ -691,12 +732,21 @@ pub fn build_timeline_blocks(events: &[ThreadEvent], running: bool) -> Vec<Timel
         if is_work || kind == "error" || status_stopped {
             report_idx = None;
         }
+        // Agents also write progress messages. Further work resumes the clock.
+        if is_work {
+            answering = false;
+        }
         // A completed run has one standalone result, even with work expanded.
         if kind == "subagent_spawned" && pairs.contains_key(&index) {
             continue;
         }
 
         let is_text = matches!(kind, "assistant_delta" | "assistant_message");
+        if let Some(turn) = turn.as_mut().filter(|_| !answering) {
+            let began = event.payload.get("_streamStartedAt").and_then(Value::as_str).filter(|_| is_text);
+            turn.end = began.unwrap_or(&event.created_at).to_string();
+            answering = is_text;
+        }
         if kind == "status_change" && !status_stopped {
             continue;
         }
@@ -745,7 +795,7 @@ pub fn build_timeline_blocks(events: &[ThreadEvent], running: bool) -> Vec<Timel
                     id: event.id.clone(),
                     items: prefix,
                     active: false,
-                    timing: first_batch,
+                    timing: None,
                 });
                 first_batch = false;
             }
@@ -776,6 +826,11 @@ pub fn build_timeline_blocks(events: &[ThreadEvent], running: bool) -> Vec<Timel
             }
         }
     }
+
+    if let Some(turn) = &mut turn {
+        turn.live = running && !answering;
+    }
+    finish_turn(&mut blocks, active_turn_work_idx, turn);
 
     if let Some(first) = active_turn_work_idx.filter(|_| running) {
         for block in &mut blocks[first..] {
@@ -1688,6 +1743,36 @@ mod tests {
             let blocks = build_timeline_blocks(&events, running);
             assert!(matches!(&blocks[0], TimelineBlock::Work { active, .. } if *active == running));
         }
+    }
+
+    #[test]
+    fn the_clock_stops_when_the_answer_begins() {
+        let at = |id: &str, kind: &str, second: u32| {
+            let mut event = ev(id, kind, json!({}));
+            event.created_at = format!("2026-12-29T13:55:{second:02}Z");
+            event
+        };
+        let now = "2026-12-29T13:55:50Z".parse().unwrap();
+        let time = |events: &[ThreadEvent], running| {
+            let blocks = build_timeline_blocks(events, running);
+            let turn = blocks.iter().find_map(|block| match block {
+                TimelineBlock::Work { timing, .. } => timing.clone(),
+                _ => None,
+            });
+            turn.map(|turn| (turn.live, turn.elapsed_ms(now) / 1000)).unwrap()
+        };
+        let mut events = vec![at("q", "user_message", 0), at("t", "tool_call", 5)];
+        assert_eq!(time(&events, true), (true, 50));
+        events.push(at("a", "assistant_delta", 38));
+        assert_eq!(time(&events, true), (false, 38));
+        // The saved answer is dated by its end.
+        let mut saved = at("a", "assistant_message", 45);
+        saved.payload.insert("_streamStartedAt".into(), json!("2026-12-29T13:55:38Z"));
+        assert_eq!(time(&[events[0].clone(), events[1].clone(), saved], false), (false, 38));
+        events.push(at("t2", "tool_call", 40));
+        assert_eq!(time(&events, true), (true, 50));
+        events.push(at("q2", "user_message", 48));
+        assert_eq!(time(&events, true), (false, 40));
     }
 
     #[test]

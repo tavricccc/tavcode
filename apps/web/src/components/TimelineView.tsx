@@ -1,6 +1,6 @@
 import { eventImages } from "../lib/conversationFiles";
 import { useImagePreview } from "./useImagePreview";
-import { timelineBlocks } from "../lib/timelineBlocks";
+import { timelineBlocks, type Turn } from "../lib/timelineBlocks";
 import type { ThreadEvent } from "@tavcode/shared";
 import {
   AlertCircle,
@@ -34,7 +34,7 @@ import {
   X,
 } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { copyText, formatClockTime } from "../lib/format";
+import { copyText, formatClockTime, formatDuration } from "../lib/format";
 import { turnImages } from "../lib/conversationFiles";
 import { FileGallery, useFileBlob, useFileMenu } from "./ConversationFiles";
 import { renderTextWithThreadRefs } from "../lib/markdown";
@@ -787,8 +787,29 @@ function WorkBatch({ events, liveId, active }: { events: ThreadEvent[]; liveId?:
   );
 }
 
-function WorkGroup({ active, children }: {
+/** The time runs until the answer begins, not until it is complete. */
+function WorkLabel({ turn }: { turn: Turn }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!turn.live) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [turn.live]);
+  const elapsed = (turn.live ? now : Date.parse(turn.end)) - Date.parse(turn.start);
+  return (
+    <>
+      {turn.live && <span style={{ color: "var(--accent)" }}><Md3eLoader size={13} /></span>}
+      <span key={String(turn.live)} className="work-label truncate tabular-nums">
+        {turn.live ? "處理中" : "已處理"} {formatDuration(elapsed || 0)}
+      </span>
+    </>
+  );
+}
+
+function WorkGroup({ active, turn, children }: {
   active: boolean;
+  turn: Turn;
   children: React.ReactNode;
 }) {
   const [expanded, setExpanded] = useState(active);
@@ -802,8 +823,7 @@ function WorkGroup({ active, children }: {
         aria-expanded={expanded}
         onClick={() => setExpanded((v) => !v)}
       >
-        {active && <span style={{ color: "var(--accent)" }}><Md3eLoader size={13} /></span>}
-        <span key={String(active)} className="work-label truncate">{active ? "處理中" : "已處理"}</span>
+        <WorkLabel turn={turn} />
         <ChevronRight className="work-chevron" data-open={expanded || undefined} />
       </button>
       <Disclosure open={expanded}>
@@ -1460,7 +1480,7 @@ export function TimelineView({
               ? <WorkBatch key={item.events[0].id} events={item.events} active={Boolean(block.active)} liveId={liveId} />
               : renderMessage(item.event, false, true));
             return block.timing
-              ? <WorkGroup key={block.id} active={Boolean(block.active)}>{items}</WorkGroup>
+              ? <WorkGroup key={block.id} active={Boolean(block.active)} turn={block.timing}>{items}</WorkGroup>
               : <React.Fragment key={block.id}>{items}</React.Fragment>;
           })}
           {renderGallery("")}

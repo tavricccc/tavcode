@@ -1183,13 +1183,19 @@ pub fn render_md_status(
 
 /// `.dialog h3` / `.general h3`
 pub fn render_section_h3(title: &'static str, is_first: bool, t: &ThemeTokens) -> impl IntoElement {
+    // Phones have small grey headings closer to their rows (`.m-settings-detail h3`).
+    let (side, above, below, size, color) = if t.is_compact() {
+        (4.0, if is_first { 2.0 } else { 18.0 }, 6.0, 12.0, t.text_muted)
+    } else {
+        (15.0, if is_first { 0.0 } else { 34.0 }, 12.0, 16.0, t.text)
+    };
     div()
-        .mx(px(15.0))
-        .mb(px(12.0))
-        .when(!is_first, |s| s.mt(px(34.0)))
-        .text_size(px(16.0))
+        .mx(px(side))
+        .mt(px(above))
+        .mb(px(below))
+        .text_size(px(size))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(t.text)
+        .text_color(color)
         .child(title)
 }
 

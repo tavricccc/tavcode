@@ -22,6 +22,8 @@ use gpui::{
 use std::time::Duration;
 use tavcode_ui_bundle::ComposerItem;
 
+/// Space beside the text of a reply box that is one row.
+const ONE_ROW_PADDING: f32 = 8.0;
 const SLASH_COMMANDS: &[(&str, &str, bool)] = &[
     ("attach", "加入附件", false),
     ("new", "開新對話", true),
@@ -493,8 +495,11 @@ fn render_composer_box(
             taken += style.send_button_size;
         }
         let pad_x = if pane_width < style.narrow_below { style.outer_padding_x_narrow } else { style.outer_padding_x };
-        // Seven gaps at most, and a letter to spare because the width is measured a frame late.
-        let room = pane_width - pad_x * 2.0 - style.controls_padding * 2.0 - taken - style.controls_gap * 7.0 - style.editor_font_size;
+        // Seven gaps at most, and two letters to spare: the width is measured a frame late, and
+        // text should not run up to the buttons.
+        let room = pane_width - pad_x * 2.0 - style.controls_padding * 2.0 - taken - style.controls_gap * 7.0
+            - ONE_ROW_PADDING * 2.0
+            - style.editor_font_size * 2.0;
         room >= 36.0 && f32::from(input.read(cx).line_width()) <= room
     };
 
@@ -582,7 +587,7 @@ fn render_composer_box(
                 div()
                     .map(|el| {
                         if one_row {
-                            return el.flex_1().min_w_0().px(px(4.0));
+                            return el.flex_1().min_w_0().px(px(ONE_ROW_PADDING));
                         }
                         el.w_full()
                             .px(px(style.editor_padding_x))

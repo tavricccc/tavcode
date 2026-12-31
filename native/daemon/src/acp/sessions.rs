@@ -1195,7 +1195,9 @@ impl SessionManager {
         let Some(stream) = live.stream.take() else { return };
         let text = std::mem::take(&mut live.stream_text);
         let (kind, payload) = if stream.kind == "assistant_delta" {
-            let mut payload = json!({"content":strip_agent_notices(&text), "_streamKey":stream.id});
+            let mut payload = json!({"content":strip_agent_notices(&text), "_streamKey":stream.id,
+                // The row is saved when the answer ends; clients also show when it began.
+                "_streamStartedAt":stream.created_at});
             if let Some(reason) = stop_reason {
                 payload["stopReason"] = json!(reason);
             }

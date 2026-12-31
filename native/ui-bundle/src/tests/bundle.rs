@@ -58,7 +58,7 @@ fn compact_values_start_from_the_regular_ones() {
     .unwrap();
     let (regular, compact) = (&ui.components.composer.regular, &ui.components.composer.compact);
     assert_eq!((regular.send_icon_size, compact.send_icon_size), (20.0, 20.0));
-    assert_eq!((regular.radius, compact.radius, compact.editor_font_size), (31.0, 10.0, 16.0));
+    assert_eq!((regular.radius, compact.radius, compact.editor_font_size), (31.0, 10.0, 15.0));
 }
 
 #[test]

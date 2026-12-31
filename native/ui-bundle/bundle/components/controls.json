@@ -35,16 +35,16 @@
   },
   "compact": {
     "iconSize": 18,
-    "buttonHeight": 40,
+    "buttonHeight": 38,
     "buttonFontSize": 13,
-    "smallButtonHeight": 36,
-    "segmentHeight": 36,
+    "smallButtonHeight": 34,
+    "segmentHeight": 34,
     "segmentFontSize": 13,
-    "selectHeight": 40,
+    "selectHeight": 38,
     "selectFontSize": 13,
     "fieldHeight": 36,
     "fieldPaddingX": 11,
-    "fieldFontSize": 16,
+    "fieldFontSize": 15,
     "sliderThumbSize": 24
   }
 }

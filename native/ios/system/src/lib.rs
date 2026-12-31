@@ -12,6 +12,7 @@
 #![cfg(target_os = "ios")]
 
 pub mod audio;
+pub mod edit_menu;
 mod error;
 pub mod files;
 pub mod frame_rate;

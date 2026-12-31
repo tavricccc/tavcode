@@ -2,13 +2,14 @@
 
 use gpui::{
     App, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler,
-    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla,
-    KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    Rgba, ScrollEvent, SharedString, Style, Task, TextRun, UTF16Selection, UnderlineStyle,
+    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
+    KeyBinding, LayoutId, LongPressEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    Rgba, ScrollEvent, SharedString, Style, Task, TextRun, TouchPhase, UTF16Selection, UnderlineStyle,
     Window, WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
 };
 use crate::file_ref::find_bare_paths;
 use crate::markdown::{file_label, next_file_link};
+use crate::platform::{TextAction, has_text_menu, platform};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -182,6 +183,12 @@ pub struct TextInput {
     menu_open: bool,
     cursor_on: bool,
     blink: Option<Task<()>>,
+    /// The word a finger holds, until it lifts.
+    held_word: Option<Range<usize>>,
+    /// Where the cursor was before a tap. A tap on it asks for the menu.
+    cursor_before_tap: Option<usize>,
+    /// The system's menu for the text here, while it is open.
+    text_menu: Option<Task<()>>,
 }
 
 impl EventEmitter<TextInputEvent> for TextInput {}
@@ -387,6 +394,9 @@ impl TextInput {
             menu_open: false,
             cursor_on: true,
             blink: None,
+            held_word: None,
+            cursor_before_tap: None,
+            text_menu: None,
         }
     }
 
@@ -562,6 +572,7 @@ impl TextInput {
         self.follow_cursor = true;
         self.cursor_on = true;
         self.blink = None;
+        self.text_menu = None;
         cx.notify();
     }
 
@@ -747,7 +758,92 @@ impl TextInput {
         });
     }
 
+    /// The word or attachment at `idx`.
+    fn word_at(&self, idx: usize) -> Range<usize> {
+        let token = self.tokens().into_iter().map(|t| t.range).find(|r| r.contains(&idx));
+        token.unwrap_or_else(|| {
+            self.content
+                .split_word_bound_indices()
+                .find(|(i, w)| idx < i + w.len())
+                .map_or(idx..idx, |(i, w)| i..i + w.len())
+        })
+    }
+
+    /// A finger held still selects a word, and takes more when it moves on.
+    fn on_long_press(&mut self, event: &LongPressEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event.phase {
+            TouchPhase::Started => {
+                window.focus(&self.focus_handle, cx);
+                let word = self.word_at(self.index_for_mouse(event.start_position));
+                self.move_to(word.start, cx);
+                self.select_to(word.end, cx);
+                self.held_word = Some(word);
+            }
+            TouchPhase::Moved => {
+                let Some(word) = self.held_word.clone() else { return };
+                let to = self.index_for_mouse(event.position);
+                // The word stays selected whichever way the finger goes.
+                self.move_to(if to < word.start { word.end } else { word.start }, cx);
+                self.select_to(if to < word.start { to } else { to.max(word.end) }, cx);
+            }
+            _ => {
+                if self.held_word.take().is_some() {
+                    window.notify_text_selection_changed(&self.focus_handle);
+                    window.request_virtual_keyboard();
+                    self.show_text_menu(window, cx);
+                }
+            }
+        }
+    }
+
+    /// Opens the system's menu beside the selection or the cursor, where the system has one.
+    fn show_text_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(layout) = self.layout.as_ref().filter(|_| has_text_menu()) else { return };
+        let range = self.selected_range.clone();
+        let mut actions = Vec::new();
+        if !range.is_empty() {
+            actions.extend([TextAction::Cut, TextAction::Copy]);
+        }
+        actions.push(TextAction::Paste);
+        if range.len() < self.content.len() {
+            actions.push(TextAction::SelectAll);
+        }
+        let origin = layout.bounds.origin - point(px(0.0), self.scroll);
+        let (start, end) = (layout.position(range.start), layout.position(range.end));
+        let line = size(px(2.0), layout.line_height);
+        let mut area = Bounds::new(origin + start, line).union(&Bounds::new(origin + end, line));
+        if start.y != end.y {
+            area = Bounds::new(point(layout.bounds.left(), area.top()), size(layout.bounds.size.width, area.size.height));
+        }
+        // Part of a long text may be scrolled out of its box.
+        let area = area.intersect(&layout.bounds);
+        let text = self.content[range].to_string();
+        self.text_menu = Some(cx.spawn_in(window, async move |this, cx| {
+            let chosen = platform().text_menu(area, actions, text).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match chosen {
+                    Some(TextAction::Copy) => drop(this.copy_selection(cx)),
+                    Some(TextAction::Cut) => {
+                        if this.copy_selection(cx) {
+                            this.replace(this.selected_range.clone(), "", cx);
+                        }
+                    }
+                    Some(TextAction::Paste) => this.paste(&Paste, window, cx),
+                    Some(TextAction::SelectAll) => {
+                        this.move_to(0, cx);
+                        this.select_to(this.content.len(), cx);
+                        this.show_text_menu(window, cx);
+                    }
+                    Some(TextAction::Quote) | None => return,
+                }
+                window.notify_text_selection_changed(&this.focus_handle);
+            });
+        }));
+    }
+
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let resting = self.focus_handle.is_focused(window) && self.selected_range.is_empty();
+        self.cursor_before_tap = resting.then_some(self.selected_range.start);
         window.focus(&self.focus_handle, cx);
         self.marked_range = None;
         let idx = self.index_for_mouse(event.position);
@@ -760,13 +856,7 @@ impl TextInput {
         }
         match event.click_count {
             2 => {
-                let token = self.tokens().into_iter().map(|t| t.range).find(|r| r.contains(&idx));
-                let word = token.unwrap_or_else(|| {
-                    self.content
-                        .split_word_bound_indices()
-                        .find(|(i, w)| idx < i + w.len())
-                        .map_or(idx..idx, |(i, w)| i..i + w.len())
-                });
+                let word = self.word_at(idx);
                 self.move_to(word.start, cx);
                 self.select_to(word.end, cx);
             }
@@ -831,7 +921,12 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.selected_range = self.range_from_utf16(&range);
+        let range = self.range_from_utf16(&range);
+        if range == self.selected_range {
+            // The system repeats what it was just told; that must not close the menu.
+            return;
+        }
+        self.selected_range = range;
         self.selection_reversed = false;
         self.touch(cx);
     }
@@ -1066,6 +1161,7 @@ impl InputTextElement {
 }
 
 struct PrepaintState {
+    hitbox: Hitbox,
     lines: Rc<Vec<(usize, WrappedLine)>>,
     cursor: Option<Bounds<Pixels>>,
     selection: Vec<Bounds<Pixels>>,
@@ -1142,6 +1238,7 @@ impl Element for InputTextElement {
         window: &mut Window,
         cx: &mut App,
     ) -> PrepaintState {
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let line_height = window.line_height();
         let input = self.input.read(cx);
         if input.multiline {
@@ -1229,7 +1326,7 @@ impl Element for InputTextElement {
             let cursor = input.selected_range.is_empty().then_some(cursor);
             let lines = layout.lines.clone();
             input.layout = Some(Layout { bounds: Bounds::new(point(origin.x, bounds.top()), bounds.size), ..layout });
-            PrepaintState { lines, cursor, selection, marks }
+            PrepaintState { hitbox, lines, cursor, selection, marks }
         })
     }
 
@@ -1249,6 +1346,20 @@ impl Element for InputTextElement {
         let left = input.layout.as_ref().map_or(bounds.left(), |l| l.bounds.left());
         let mut y = bounds.top() - input.scroll;
         window.handle_input(&focus_handle, ElementInputHandler::new(bounds, self.input.clone()), cx);
+        let (pressed, hitbox) = (self.input.clone(), prepaint.hitbox.clone());
+        window.on_mouse_event(move |event: &LongPressEvent, phase, window, cx| {
+            let ours = if event.phase == TouchPhase::Started {
+                phase.bubble() && hitbox.is_hovered(window)
+            } else {
+                phase.capture() && pressed.read(cx).held_word.is_some()
+            };
+            if ours {
+                // Claims the finger: it now selects and does not scroll.
+                window.prevent_default();
+                cx.stop_propagation();
+                pressed.update(cx, |input, cx| input.on_long_press(event, window, cx));
+            }
+        });
         let line_height = window.line_height();
         // Let the caret show at either edge.
         let mask = Bounds::new(bounds.origin - point(px(1.0), px(0.0)), bounds.size + size(px(2.0), px(0.0)));
@@ -1347,9 +1458,13 @@ impl Render for TextInput {
         .id("text-entry")
         // GPUI turns taps into mouse clicks. The press has already moved the
         // caret; the system keyboard has to hear about it and may be hidden.
-        .on_click(cx.listener(|this, _, window, _| {
+        .on_click(cx.listener(|this, _, window, cx| {
             window.notify_text_selection_changed(&this.focus_handle);
             window.request_virtual_keyboard();
+            let on_cursor = this.cursor_before_tap == Some(this.selected_range.start);
+            if on_cursor || !this.selected_range.is_empty() {
+                this.show_text_menu(window, cx);
+            }
         }))
         .child(InputTextElement { input: cx.entity() })
     }

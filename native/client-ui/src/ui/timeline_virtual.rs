@@ -48,8 +48,6 @@ pub enum VirtualRow {
         md_block_idx: usize,
         chunk_idx: usize,
         total_chunks: usize,
-        is_first_of_msg: bool,
-        is_last_of_msg: bool,
     },
     AssistantTypingTail {
         block_idx: usize,

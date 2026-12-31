@@ -30,7 +30,7 @@ impl TouchSelection {
         self.active
     }
 
-    fn is_moving(&self) -> bool {
+    pub fn is_moving(&self) -> bool {
         self.word.is_some() || self.grab.is_some()
     }
 }
@@ -42,6 +42,29 @@ impl TextSelectionState {
         (self.anchor, self.focus) = word;
         self.touch = TouchSelection { active: true, word: Some(word), grab: None };
         self.refresh_selected_text();
+    }
+
+    /// The same for a word that was tapped twice: no finger holds it any more.
+    pub(super) fn select_tapped_word(&mut self, scope: String, word: (SelectionEndpoint, SelectionEndpoint)) {
+        self.select_word_by_touch(scope, word);
+        self.lift_finger();
+    }
+
+    /// The part of the window around the ends of the selection that are in view.
+    pub(super) fn selected_area(&self) -> Option<Bounds<Pixels>> {
+        let (start, end) = self.normalized()?;
+        let (first, last) = (self.caret_at(start), self.caret_at(end));
+        let (first, last) = (first.or(last)?, last.or(first)?);
+        let mut area = first.union(&last);
+        if first.top() != last.top() {
+            // More than one line, which reach from side to side.
+            let nodes = &self.scopes.get(self.scope.as_deref()?)?.painted_nodes;
+            for node in nodes.iter().filter(|node| node.order == start.order || node.order == end.order) {
+                let (left, right) = (area.left().min(node.bounds.left()), area.right().max(node.bounds.right()));
+                area = Bounds::new(point(left, area.top()), size(right - left, area.size.height));
+            }
+        }
+        Some(area)
     }
 
     /// The place in the text nearest to a finger, which may well be between two paragraphs.

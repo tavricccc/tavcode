@@ -376,11 +376,6 @@ pub fn enter<E: IntoElement + Styled + 'static>(el: E, id: impl Into<ElementId>,
     .into_any_element()
 }
 
-/// Reveals the body of something that was expanded.
-pub fn disclosure_reveal(id: impl Into<ElementId>, content: impl IntoElement, t: &ThemeTokens) -> AnyElement {
-    enter(div().w_full().overflow_hidden().child(content), id, &t.motion().disclosure)
-}
-
 /// Full size of the reply dot, and how long one breath takes (`.stream-dot`).
 pub const REPLY_DOT: f32 = 10.0;
 pub const REPLY_DOT_PULSE: Duration = Duration::from_millis(1400);
@@ -415,6 +410,10 @@ pub struct Chevron {
     color: Hsla,
 }
 
+impl Chevron {
+    const TURN: Duration = Duration::from_millis(220);
+}
+
 pub fn chevron_icon(id: impl Into<ElementId>, open: bool, size: f32, color: impl Into<Hsla>) -> Chevron {
     Chevron { id: id.into(), open, size, color: color.into() }
 }
@@ -423,7 +422,7 @@ impl RenderOnce for Chevron {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let open = self.open;
         let still = cx.reduce_motion();
-        let slide = window.use_keyed_state(self.id, cx, |_, _| Slide::new(f32::from(u8::from(open))));
+        let slide = window.use_keyed_state(self.id, cx, |_, _| Slide::timed(f32::from(u8::from(open)), Self::TURN, Self::TURN));
         let (turned, moving) = slide.update(cx, |slide, _| {
             if still {
                 slide.hold(f32::from(u8::from(open)));

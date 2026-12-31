@@ -3,8 +3,10 @@
 //! turn image galleries, jump-to-latest button, and turns scrubber.
 
 use crate::file_ref::ParsedFileRef;
-use crate::ui::slide::Slide;
-use crate::ui::parts::{activity_animation, chevron_icon, disclosure_reveal, drag_area, driver_mark, fade_in, full_width_of_content, icon, loader, reply_dot, reply_dot_size, REPLY_DOT, REPLY_DOT_PULSE};
+use crate::ui::bounce::contain_scroll;
+use crate::ui::disclosure::{Disclosures, disclosure};
+use crate::ui::slide::{Slide, curve};
+use crate::ui::parts::{activity_animation, chevron_icon, drag_area, driver_mark, fade_in, full_width_of_content, icon, loader, reply_dot, reply_dot_size, REPLY_DOT, REPLY_DOT_PULSE};
 use crate::markdown::{Block, Span, SpanKind, parse_markdown, parse_user_text, stabilize_markdown};
 use crate::protocol::{
     ApprovalDecisionInput, DriverKind, FormReply, SecretSubmissionInput, Thread, ThreadEvent,
@@ -13,8 +15,8 @@ use crate::protocol::{
 use crate::platform::open_web_url;
 use crate::theme::{FONT_MONO, FONT_SANS, ThemeTokens};
 use crate::timeline::{
-    TimelineBlock, ToolCategory, TurnImage, WorkItem, background_tasks, build_timeline_blocks, clean_single_line,
-    event_text, event_text_ref, extract_tool_meta, find_text_matches, format_clock_time, format_elapsed_ms,
+    TimelineBlock, ToolCategory, Turn, TurnImage, WorkItem, background_tasks, build_timeline_blocks, clean_single_line,
+    event_text, event_text_ref, extract_tool_meta, find_text_matches, format_clock_time, format_duration, format_elapsed_ms,
     join_selected_segments, summarize_work_group, turn_images,
 };
 use crate::ui::drawer::PreviewTarget;
@@ -612,6 +614,11 @@ pub struct TimelineState {
     pub follow_states: HashMap<String, ScrollFollowState>,
     pub find_results: HashMap<String, FindResultSnapshot>,
     pub last_find_jump_nonce: HashMap<String, u64>,
+    pub(super) disclosures: Disclosures,
+    /// Counts seconds where nothing else redraws the time of a running turn.
+    clock: Option<gpui::Task<()>>,
+    /// Where each long list of tool calls is scrolled to.
+    step_scrolls: RefCell<HashMap<String, ScrollHandle>>,
     pub work_toggles: HashMap<String, bool>,
     pub work_last_active: HashMap<String, bool>,
     pub expanded_batches: HashSet<String>,
@@ -644,6 +651,9 @@ impl Default for TimelineState {
             follow_states: HashMap::new(),
             find_results: HashMap::new(),
             last_find_jump_nonce: HashMap::new(),
+            disclosures: Disclosures::default(),
+            clock: None,
+            step_scrolls: RefCell::default(),
             work_toggles: HashMap::new(),
             work_last_active: HashMap::new(),
             expanded_batches: HashSet::new(),
@@ -692,6 +702,10 @@ impl TimelineState {
 
     fn is_arriving(&self, id: &str) -> bool {
         self.arrivals.get(id).is_some_and(|at| at.elapsed() < ARRIVAL)
+    }
+
+    fn step_scroll(&self, id: &str) -> ScrollHandle {
+        self.step_scrolls.borrow_mut().entry(id.to_owned()).or_default().clone()
     }
 
     pub(super) fn clear_replies(&mut self) {
@@ -1550,6 +1564,12 @@ impl Element for RichParagraph {
                 if let Some(handle) = &sel.focus_handle { window.focus(handle, cx); }
                 if ev.click_count >= 2 {
                     let word = word_bounds_at(&text_str, ix);
+                    if crate::platform::has_text_menu() && !word.is_empty() {
+                        let end = |byte_idx| SelectionEndpoint { order, byte_idx };
+                        sel.select_tapped_word(id_str.clone(), (end(word.start), end(word.end)));
+                        cx.notify(current_view);
+                        return;
+                    }
                     sel.scope = Some(id_str.clone());
                     sel.anchor = SelectionEndpoint { order, byte_idx: word.start };
                     sel.focus = SelectionEndpoint { order, byte_idx: word.end };
@@ -1759,7 +1779,7 @@ fn arrive(app: &TavcodeApp, id: &str, content: AnyElement) -> AnyElement {
         .child(content)
         .with_animation(
             SharedString::from(format!("arrive-{id}")),
-            gpui::Animation::new(ARRIVAL).with_easing(gpui::ease_out_quint()),
+            gpui::Animation::new(ARRIVAL).with_easing(curve),
             |el, progress| el.opacity(progress).top(px(6.0 * (1.0 - progress))),
         )
         .into_any_element()
@@ -1789,8 +1809,6 @@ fn render_assistant_code_chunk(
     uid: String,
     chunk_idx: usize,
     total_chunks: usize,
-    is_first_of_msg: bool,
-    is_last_of_msg: bool,
     selection: &Rc<RefCell<TextSelectionState>>,
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
@@ -1809,10 +1827,8 @@ fn render_assistant_code_chunk(
 
     div()
         .w_full()
-        .when(is_first_of_msg && is_first, |s| s.mt(px(6.0)))
-        .when(is_last_of_msg && is_last, |s| s.mb(px(6.0)))
-        .when(is_first, |s| s.mt(px(4.0)).rounded_t(r).border_t_1())
-        .when(is_last, |s| s.mb(px(4.0)).rounded_b(r).border_b_1())
+        .when(is_first, |s| s.rounded_t(r).border_t_1())
+        .when(is_last, |s| s.rounded_b(r).border_b_1())
         .border_l_1()
         .border_r_1()
         .border_color(t.border)
@@ -1988,9 +2004,6 @@ fn render_virtual_row(
             });
             let inner = div()
                 .w_full()
-                .when(*is_first, |s| s.mt(px(6.0)))
-                .when(!*is_last_block, |s| s.mb(px(5.0)))
-                .when(*is_last_block, |s| s.mb(px(2.0)))
                 .text_size(px(14.25))
                 .line_height(px(reply_line_height(t)))
                 .text_color(t.text)
@@ -2029,8 +2042,6 @@ fn render_virtual_row(
             md_block_idx,
             chunk_idx,
             total_chunks,
-            is_first_of_msg,
-            is_last_of_msg,
         } => {
             let Some(reply) = ctx.replies_by_event.get(event_id) else {
                 return div().into_any_element();
@@ -2050,8 +2061,6 @@ fn render_virtual_row(
                 format!("m-{block_idx}-{md_block_idx}"),
                 *chunk_idx,
                 *total_chunks,
-                *is_first_of_msg,
-                *is_last_of_msg,
                 &ctx.selection,
                 t,
                 cx,
@@ -2099,8 +2108,6 @@ fn render_virtual_row(
             let text_for_copy = reply.clone();
             let ck = copy_key.clone();
             let footer = div()
-                .mt(px(4.0))
-                .mb(px(6.0))
                 .flex()
                 .items_center()
                 .gap(px(8.0))
@@ -2152,7 +2159,7 @@ fn render_virtual_row(
                     id,
                     items,
                     *active,
-                    *timing,
+                    timing.as_ref(),
                     *block_idx,
                     ctx.live_id.as_deref(),
                     &ctx.content.secret_status,
@@ -2198,13 +2205,73 @@ fn render_virtual_row(
     };
 
     ctx.selection.borrow_mut().set_virtual_cursor(&ctx.scope, None);
-    element
+    div().w_full().pt(px(space_above_row(ctx, ix))).child(element).into_any_element()
+}
+
+/// Space a row wants above and below itself. Rows not named here bring their own.
+fn row_margins(ctx: &VirtualRenderCtx, row: &VirtualRow) -> (f32, f32) {
+    let phone = ctx.t.is_compact();
+    match row {
+        VirtualRow::EventBlock { block_idx, .. } => match ctx.content.blocks.get(*block_idx) {
+            Some(TimelineBlock::Event { event, .. }) if event.kind == "user_message" => {
+                if phone { (12.0, 4.0) } else { (16.0, 10.0) }
+            }
+            _ => (0.0, 0.0),
+        },
+        VirtualRow::WorkGroup { block_idx } => match ctx.content.blocks.get(*block_idx) {
+            Some(TimelineBlock::Work { timing: Some(_), .. }) => if phone { (4.0, 4.0) } else { (8.0, 6.0) },
+            _ => (0.0, 0.0),
+        },
+        VirtualRow::AssistantMdBlock { .. }
+        | VirtualRow::AssistantCodeChunk { .. }
+        | VirtualRow::AssistantTypingTail { .. }
+        | VirtualRow::AssistantFooter { .. } => (6.0, 6.0),
+        _ => (0.0, 0.0),
+    }
+}
+
+/// As in CSS, neighbours share the larger of their margins.
+fn space_above_row(ctx: &VirtualRenderCtx, ix: usize) -> f32 {
+    /// The message, block and piece of a block that a row draws.
+    fn part(row: &VirtualRow) -> Option<(&str, usize, usize)> {
+        match row {
+            VirtualRow::AssistantMdBlock { event_id, md_block_idx, .. } => Some((event_id, *md_block_idx, 0)),
+            VirtualRow::AssistantCodeChunk { event_id, md_block_idx, chunk_idx, .. } => {
+                Some((event_id, *md_block_idx, *chunk_idx))
+            }
+            _ => None,
+        }
+    }
+    let Some(above) = ix.checked_sub(1).and_then(|ix| ctx.rows.get(ix)) else { return 0.0 };
+    let row = &ctx.rows[ix];
+    if let (Some((message, last, _)), Some((same, block, piece))) = (part(&above.kind), part(&row.kind))
+        && message == same
+    {
+        if piece > 0 {
+            return 0.0;
+        }
+        let blocks = ctx.replies_by_event.get(message).map(|reply| &reply.blocks);
+        return blocks.and_then(|b| Some(md_gap(b.get(last)?, b.get(block)?, false))).unwrap_or(0.0);
+    }
+    row_margins(ctx, &above.kind).1.max(row_margins(ctx, &row.kind).0)
 }
 
 /// Whether the steps of a batch are shown. Batches that run tools open by themselves.
 fn batch_open(app: &TavcodeApp, events: &[ThreadEvent], active: bool) -> bool {
     let runs = active && events.iter().any(|ev| matches!(ev.kind.as_str(), "tool_call" | "tool_update"));
     runs ^ events.first().is_some_and(|first| app.timeline_state.expanded_batches.contains(&first.id))
+}
+
+fn batch_body(events: &[ThreadEvent]) -> String {
+    format!("batch-{}", events.first().map_or("", |first| first.id.as_str()))
+}
+
+fn batch_shown(app: &TavcodeApp, events: &[ThreadEvent], active: bool) -> bool {
+    app.timeline_state.disclosures.shown(&batch_body(events), batch_open(app, events, active))
+}
+
+fn step_shown(app: &TavcodeApp, step: &str) -> bool {
+    app.timeline_state.disclosures.shown(step, app.timeline_state.expanded_steps.contains(step))
 }
 
 fn tool_body(meta: &crate::timeline::ToolMeta, ev: &ThreadEvent) -> SharedString {
@@ -2230,7 +2297,7 @@ fn work_texts(
     let mut texts = Vec::new();
     for item in items {
         match item {
-            WorkItem::Batch(events) if batch_open(app, events, active) => {
+            WorkItem::Batch(events) if batch_shown(app, events, active) => {
                 for ev in events {
                     step_texts(app, ev, &mut texts);
                 }
@@ -2265,7 +2332,7 @@ fn work_texts(
 
 fn step_texts(app: &TavcodeApp, ev: &ThreadEvent, texts: &mut Vec<SharedString>) {
     if matches!(ev.kind.as_str(), "form_request" | "plan")
-        || !app.timeline_state.expanded_steps.contains(&format!("step-{}", ev.id))
+        || !step_shown(app, &format!("step-{}", ev.id))
     {
         return;
     }
@@ -2562,8 +2629,6 @@ fn render_timeline_inner(
                                         md_block_idx: md_idx,
                                         chunk_idx: ci,
                                         total_chunks,
-                                        is_first_of_msg: is_first,
-                                        is_last_of_msg: is_last_block,
                                     },
                                     vec![chunk.clone()],
                                 );
@@ -2699,8 +2764,19 @@ fn render_timeline_inner(
                     }
                 }
                 let toggled = app.timeline_state.work_toggles.get(id).copied();
-                let open = !*timing || toggled.unwrap_or(*active);
-                let texts = if open {
+                let open = timing.is_none() || toggled.unwrap_or(*active);
+                let live = timing.as_ref().is_some_and(|turn| turn.live);
+                if live && reduce_motion && app.timeline_state.clock.is_none() {
+                    app.timeline_state.clock = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(Duration::from_secs(1)).await;
+                        let _ = this.update(cx, |this, cx| {
+                            this.timeline_state.clock = None;
+                            cx.notify();
+                        });
+                    }));
+                }
+                // A closing group keeps its texts until it is gone from the screen.
+                let texts = if app.timeline_state.disclosures.shown(&format!("work-{id}"), open) {
                     work_texts(app, items, *active, live_id.as_deref(), reduce_motion, now)
                 } else {
                     Vec::new()
@@ -2741,7 +2817,7 @@ fn render_timeline_inner(
                     &mut rows,
                     &mut doc_texts,
                     &mut order_to_row,
-                    row_key_hash(10, &(id, items.len(), *active, open, open_steps_hash, texts.iter().map(|t| t.len()).sum::<usize>())),
+                    row_key_hash(10, &(id, items.len(), *active, live, open, open_steps_hash, texts.iter().map(|t| t.len()).sum::<usize>())),
                     VirtualRow::WorkGroup { block_idx: bi },
                     texts,
                 );
@@ -3241,7 +3317,7 @@ fn render_work_block(
     id: &str,
     items: &[WorkItem],
     active: bool,
-    timing: bool,
+    timing: Option<&Turn>,
     idx: usize,
     live_id: Option<&str>,
     secret_status: &HashMap<String, String>,
@@ -3284,14 +3360,14 @@ fn render_work_block(
             .collect()
     };
 
-    if !timing {
+    let Some(turn) = timing else {
         return div()
             .flex()
             .flex_col()
             .gap(px(2.0))
             .children(render_items(cx))
             .into_any_element();
-    }
+    };
 
     let expanded = app
         .timeline_state
@@ -3301,11 +3377,30 @@ fn render_work_block(
         .unwrap_or(active);
     let toggle_id = id.to_string();
     let phone = t.is_compact();
+    let label = div()
+        .child(SharedString::from(format!(
+            "{} {}",
+            if turn.live { "處理中" } else { "已處理" },
+            format_duration(turn.elapsed_ms(chrono::Utc::now())),
+        )));
+    // Only when the clock has just stopped, and not each time the row scrolls into view.
+    let label = if !turn.live && is_fresh(&turn.end) {
+        fade_in(label, SharedString::from(format!("work-done-{id}")))
+    } else {
+        label.into_any_element()
+    };
+    let body = disclosure(app, format!("work-{id}"), expanded, cx, |cx| {
+        div()
+            .pt(px(if phone { 2.0 } else { 4.0 }))
+            .flex()
+            .flex_col()
+            .gap(px(if phone { 0.0 } else { 2.0 }))
+            .children(render_items(cx))
+            .into_any_element()
+    });
 
     div()
         .w_full()
-        .mt(px(if phone { 4.0 } else { 8.0 }))
-        .mb(px(if phone { 4.0 } else { 6.0 }))
         .flex()
         .flex_col()
         .child(
@@ -3337,29 +3432,17 @@ fn render_work_block(
                         .insert(toggle_id.clone(), !cur);
                     cx.notify();
                 }))
-                .when(active, |el| {
+                .when(turn.live, |el| {
                     el.child(loader(
                         SharedString::from(format!("work-loader-{id}")),
                         13.0,
                         t.accent,
                     ))
                 })
-                .child(if active { "處理中" } else { "已處理" })
+                .child(label)
                 .child(chevron_icon(SharedString::from(format!("work-chevron-{id}")), expanded, 14.0, rgba_alpha(t.text, 0.7))),
         )
-        .when(expanded, |el| {
-            let body = div()
-                .pt(px(if phone { 2.0 } else { 4.0 }))
-                .flex()
-                .flex_col()
-                .gap(px(if phone { 0.0 } else { 2.0 }))
-                .children(render_items(cx));
-            el.child(disclosure_reveal(
-                SharedString::from(format!("work-body-{id}")),
-                body,
-                t,
-            ))
-        })
+        .children(body)
         .into_any_element()
 }
 
@@ -3394,6 +3477,9 @@ fn render_work_batch(
     };
     let row_color = mix_rgba(t.text, t.text_muted, 0.80);
     let toggle_id = batch_id.clone();
+    let body = disclosure(app, batch_body(events), open, cx, |cx| {
+        render_work_steps(app, &batch_id, events, uid, selection, click_cb, t, cx)
+    });
 
     let batch = div()
         .flex()
@@ -3433,35 +3519,53 @@ fn render_work_batch(
                         .min_w_0()
                         .truncate()
                         .child(SharedString::from(summary)),
-                )
-                .child(chevron_icon(SharedString::from(format!("batch-chevron-{batch_id}")), open, 13.0, rgba_alpha(t.text_muted, 0.7))),
+                ),
         )
-        .when(open, |el| {
-            let steps = div()
-                .pl(px(12.0))
-                .flex()
-                .flex_col()
-                .children(events.iter().enumerate().filter_map(|(si, ev)| {
-                    render_work_step(
-                        app,
-                        ev,
-                        uid * 50 + si,
-                        selection,
-                        click_cb,
-                        t,
-                        cx,
-                    )
-                    // The first step comes in with its group.
-                    .map(|step| if si == 0 { step } else { arrive(app, &ev.id, step) })
-                }));
-            el.child(disclosure_reveal(
-                SharedString::from(format!("work-batch-body-{batch_id}")),
-                steps,
-                t,
-            ))
-        })
+        .children(body)
         .into_any_element();
     arrive(app, &batch_id, batch)
+}
+
+/// Height of one line in a list of tool calls (`--step-height`).
+fn step_height(t: &ThemeTokens) -> f32 {
+    if t.is_compact() { 32.0 } else { 26.0 }
+}
+
+/// The steps of a batch. A long list scrolls inside its own window (`.work-steps`).
+#[allow(clippy::too_many_arguments)]
+fn render_work_steps(
+    app: &TavcodeApp,
+    batch_id: &str,
+    events: &[ThreadEvent],
+    uid: usize,
+    selection: &Rc<RefCell<TextSelectionState>>,
+    click_cb: &ClickCallback,
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+) -> AnyElement {
+    let room = (app.usable_height * 0.4).min(step_height(t) * 8.0);
+    let scroll = app.timeline_state.step_scroll(batch_id);
+    let steps = events.iter().enumerate().filter_map(|(si, ev)| {
+        render_work_step(app, ev, uid * 50 + si, selection, click_cb, t, cx)
+            // The first step comes in with its group.
+            .map(|step| if si == 0 { step } else { arrive(app, &ev.id, step) })
+    });
+    let steps = div()
+        .id(SharedString::from(format!("work-steps-{batch_id}")))
+        .track_scroll(&scroll)
+        .max_h(px(room))
+        .overflow_y_scroll()
+        .pl(px(12.0))
+        .flex()
+        .flex_col()
+        .children(steps.map(|step| div().flex_none().child(step)));
+    // The conversation stays where it is while the list scrolls, also at its ends.
+    div()
+        .w_full()
+        .relative()
+        .child(contain_scroll(scroll))
+        .child(steps)
+        .into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3479,7 +3583,7 @@ fn render_work_step(
     if ev.kind == "form_request" {
         return Some(
             div()
-                .min_h(px(if t.is_compact() { 32.0 } else { 26.0 }))
+                .min_h(px(step_height(t)))
                 .px(px(8.0))
                 .py(px(2.0))
                 .flex()
@@ -3565,6 +3669,22 @@ fn render_work_step(
         let step_id = format!("step-{}", ev.id);
         let open = app.timeline_state.expanded_steps.contains(&step_id);
         let toggle_id = step_id.clone();
+        let body = disclosure(app, step_id, open, cx, |cx| {
+            let blocks = parse_markdown(&full);
+            div()
+                .ml(px(22.0))
+                .my(px(2.0))
+                .px(px(10.0))
+                .py(px(6.0))
+                .rounded(px(t.radius(14.0)))
+                .bg(t.muted)
+                .text_size(px(12.5))
+                .text_color(row_color)
+                .child(render_md_blocks(
+                    app, &blocks, |bi| format!("thk-{uid}-{bi}"), None, 0, false, None, selection, click_cb, t, cx,
+                ))
+                .into_any_element()
+        });
 
         return Some(
             div()
@@ -3573,7 +3693,7 @@ fn render_work_step(
                 .child(
                     div()
                         .id(SharedString::from(format!("work-think-{}", ev.id)))
-                        .min_h(px(if t.is_compact() { 32.0 } else { 26.0 }))
+                        .min_h(px(step_height(t)))
                         .px(px(8.0))
                         .py(px(2.0))
                         .rounded(px(t.radius(9.0)))
@@ -3607,47 +3727,14 @@ fn render_work_step(
                         )
                         .child(chevron_icon(SharedString::from(format!("step-chevron-{}", ev.id)), open, 13.0, t.text_muted)),
                 )
-                .when(open, |el| {
-                    let md_blocks = parse_markdown(&full);
-                    let thought_box = div()
-                        .ml(px(22.0))
-                        .my(px(2.0))
-                        .px(px(10.0))
-                        .py(px(6.0))
-                        .rounded(px(t.radius(14.0)))
-                        .bg(t.muted)
-                        .text_size(px(12.5))
-                        .text_color(row_color)
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .children(md_blocks.into_iter().enumerate().map(|(bi, b)| {
-                            render_md_block(
-                                app,
-                                &b,
-                                format!("thk-{uid}-{bi}"),
-                                None,
-                                0,
-                                None,
-                                selection,
-                                click_cb,
-                                t,
-                                cx,
-                            )
-                        }));
-                    el.child(disclosure_reveal(
-                        SharedString::from(format!("work-think-body-{}", ev.id)),
-                        thought_box,
-                        t,
-                    ))
-                })
+                .children(body)
                 .into_any_element(),
         );
     }
 
     let step_id = format!("step-{}", ev.id);
     let open = app.timeline_state.expanded_steps.contains(&step_id);
-    let meta = extract_tool_meta(&ev.payload, open);
+    let meta = extract_tool_meta(&ev.payload, step_shown(app, &step_id));
 
     if !meta.paths.is_empty() {
         let ev_id = ev.id.clone();
@@ -3660,7 +3747,7 @@ fn render_work_step(
                     let eid = Some(ev_id.clone());
                     div()
                         .id(SharedString::from(format!("work-edit-{ev_id}-{pi}")))
-                        .min_h(px(if t.is_compact() { 32.0 } else { 26.0 }))
+                        .min_h(px(step_height(t)))
                         .px(px(8.0))
                         .py(px(2.0))
                         .rounded(px(t.radius(9.0)))
@@ -3703,6 +3790,65 @@ fn render_work_step(
     };
     let toggle_id = step_id.clone();
     let has_details = meta.has_details;
+    let body = disclosure(app, step_id, has_details && open, cx, |_| {
+        let body_text = tool_body(&meta, ev);
+        let scroll = app.timeline_state.step_scroll(&ev.id);
+        div()
+            .ml(px(8.0))
+            .mt(px(2.0))
+            .mb(px(5.0))
+            .rounded(px(t.radius(14.0)))
+            .border_1()
+            .border_color(t.border)
+            .bg(t.muted)
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .when(!meta.cmd.is_empty(), |c| {
+                c.child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded_t(px(t.radius(13.0)))
+                        .bg(mix_rgba(t.secondary, t.muted, 0.72))
+                        .border_b_1()
+                        .border_color(t.border)
+                        .flex()
+                        .items_start()
+                        .gap(px(8.0))
+                        .font_family(FONT_MONO)
+                        .text_size(px(12.0))
+                        .child(div().text_color(t.text_muted).child("$"))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_color(t.text)
+                                .child(SharedString::from(meta.cmd.clone())),
+                        ),
+                )
+            })
+            .child(div().relative().child(contain_scroll(scroll.clone())).child(
+                div()
+                    .id(SharedString::from(format!("tool-output-{}", ev.id)))
+                    .track_scroll(&scroll)
+                    .max_h(px(280.0))
+                    .overflow_y_scroll()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .font_family(FONT_MONO)
+                    .text_size(px(11.5))
+                    .line_height(px(16.5))
+                    .text_color(t.code_foreground)
+                    .child(RichParagraph::plain_selectable(
+                        format!("tool-out-{uid}"),
+                        body_text,
+                        t,
+                        selection.clone(),
+                    )),
+            ))
+            .into_any_element()
+    });
 
     Some(
         div()
@@ -3711,7 +3857,7 @@ fn render_work_step(
             .child(
                 div()
                     .id(SharedString::from(format!("work-tool-{}", ev.id)))
-                    .min_h(px(if t.is_compact() { 32.0 } else { 26.0 }))
+                    .min_h(px(step_height(t)))
                     .px(px(8.0))
                     .py(px(2.0))
                     .rounded(px(t.radius(9.0)))
@@ -3755,67 +3901,7 @@ fn render_work_step(
                     })
                     .when(has_details, |s| s.child(chevron_icon(SharedString::from(format!("step-chevron-{}", ev.id)), open, 13.0, t.text_muted))),
             )
-            .when(has_details && open, |el| {
-                let body_text = tool_body(&meta, ev);
-                let tool_box = div()
-                    .ml(px(8.0))
-                    .mt(px(2.0))
-                    .mb(px(5.0))
-                    .rounded(px(t.radius(14.0)))
-                    .border_1()
-                    .border_color(t.border)
-                    .bg(t.muted)
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .when(!meta.cmd.is_empty(), |c| {
-                        c.child(
-                            div()
-                                .px(px(10.0))
-                                .py(px(5.0))
-                                .rounded_t(px(t.radius(13.0)))
-                                .bg(mix_rgba(t.secondary, t.muted, 0.72))
-                                .border_b_1()
-                                .border_color(t.border)
-                                .flex()
-                                .items_start()
-                                .gap(px(8.0))
-                                .font_family(FONT_MONO)
-                                .text_size(px(12.0))
-                                .child(div().text_color(t.text_muted).child("$"))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_color(t.text)
-                                        .child(SharedString::from(meta.cmd)),
-                                ),
-                        )
-                    })
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("tool-output-{}", ev.id)))
-                            .max_h(px(280.0))
-                            .overflow_y_scroll()
-                            .px(px(10.0))
-                            .py(px(6.0))
-                            .font_family(FONT_MONO)
-                            .text_size(px(11.5))
-                            .line_height(px(16.5))
-                            .text_color(t.code_foreground)
-                            .child(RichParagraph::plain_selectable(
-                                format!("tool-out-{uid}"),
-                                body_text,
-                                t,
-                                selection.clone(),
-                            )),
-                    );
-                el.child(disclosure_reveal(
-                    SharedString::from(format!("work-tool-body-{}", ev.id)),
-                    tool_box,
-                    t,
-                ))
-            })
+            .children(body)
             .into_any_element(),
     )
 }
@@ -4275,18 +4361,13 @@ fn render_user_bubble(
         Some(Block::Tight(s)) | Some(Block::Paragraph(s)) => s,
         _ => Vec::new(),
     };
-    let (above, below, pad_x, pad_y, radius, leading) = if t.is_compact() {
-        (12.0, 4.0, 13.0, 9.0, 20.0, 1.52)
-    } else {
-        (16.0, 10.0, 18.0, 12.0, 24.0, 1.65)
-    };
+    let (pad_x, pad_y, radius, leading) =
+        if t.is_compact() { (13.0, 9.0, 20.0, 1.52) } else { (18.0, 12.0, 24.0, 1.65) };
 
     div()
         .w_full()
         .flex()
         .justify_end()
-        .mt(px(above))
-        .mb(px(below))
         .child(
             div()
                 .max_w(relative(0.87))
@@ -4513,7 +4594,7 @@ fn render_assistant_message(
 
     div()
         .w_full()
-        .my(px(6.0))
+        .my(px(if t.is_compact() { 2.0 } else { 6.0 }))
         .flex()
         .flex_col()
         .when(reply.is_typing() || dot.is_some_and(|d| TypingDot::opacity(d.changed_at.elapsed()) > 0.), |el| {
@@ -4533,21 +4614,9 @@ fn render_assistant_message(
                 .text_color(t.text)
                 .flex()
                 .flex_col()
-                .gap(px(5.0))
-                .children(blocks.iter().enumerate().map(|(bi, b)| {
-                    render_md_block(
-                        app,
-                        b,
-                        format!("m-{idx}-{bi}"),
-                        Some(event.id.clone()),
-                        0,
-                        dot.filter(|_| bi + 1 == blocks.len()),
-                        selection,
-                        click_cb,
-                        t,
-                        cx,
-                    )
-                }))
+                .child(render_md_blocks(
+                    app, blocks, |bi| format!("m-{idx}-{bi}"), Some(&event.id), 0, false, dot, selection, click_cb, t, cx,
+                ))
                 .when_some(dot.filter(|_| !blocks.last().is_some_and(ends_in_text)), |el, dot| {
                     let paint = move |bounds: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
                         let left = bounds.left() + px(REPLY_DOT * 0.5);
@@ -5155,6 +5224,16 @@ fn render_turn_alert(
     let tone = if limit { t.warning } else { t.error };
     let open = app.timeline_state.expanded_alerts.contains(event_id);
     let toggle_id = event_id.to_string();
+    let body = disclosure(app, format!("alert-{event_id}"), open && !detail.is_empty(), cx, |_| {
+        div()
+            .px(px(20.0))
+            .pb(px(16.0))
+            .text_size(px(13.0))
+            .line_height(px(20.8))
+            .text_color(t.text)
+            .child(SharedString::from(detail))
+            .into_any_element()
+    });
 
     div()
         .w_full()
@@ -5211,20 +5290,7 @@ fn render_turn_alert(
                 .child(div().flex_1().child(title))
                 .child(chevron_icon(SharedString::from(format!("alert-chevron-{event_id}")), open, 16.0, t.text_muted)),
         )
-        .when(open && !detail.is_empty(), |el| {
-            let body = div()
-                .px(px(20.0))
-                .pb(px(16.0))
-                .text_size(px(13.0))
-                .line_height(px(20.8))
-                .text_color(t.text)
-                .child(SharedString::from(detail));
-            el.child(disclosure_reveal(
-                SharedString::from(format!("turn-alert-body-{event_id}")),
-                body,
-                t,
-            ))
-        })
+        .children(body)
         .into_any_element()
 }
 
@@ -5406,6 +5472,61 @@ fn render_background_task_strip(
 // Markdown Block Renderer (reusable by timeline AND Quick Look Markdown preview)
 // ---------------------------------------------------------------------------
 
+/// Space above and below a block (`.chat-markdown`), in pixels.
+fn md_margins(block: &Block, in_item: bool) -> (f32, f32) {
+    const EM: f32 = 14.25;
+    match block {
+        Block::Tight(_) => (0.0, 0.0),
+        Block::Heading(level, _) => {
+            let size = EM * heading_scale(*level).0;
+            (size * 0.65, size * 0.25)
+        }
+        Block::Paragraph(_) | Block::List { .. } if in_item => (EM * 0.15, EM * 0.15),
+        _ => (EM * 0.35, EM * 0.35),
+    }
+}
+
+/// Font size, against the text around it, and line height of a heading.
+fn heading_scale(level: u8) -> (f32, f32) {
+    match level {
+        1 => (1.32, 1.35),
+        2 => (1.18, 1.38),
+        3 => (1.06, 1.42),
+        _ => (1.0, 1.45),
+    }
+}
+
+/// Space between two blocks. As in CSS, they share the larger of their margins.
+fn md_gap(above: &Block, below: &Block, in_item: bool) -> f32 {
+    md_margins(above, in_item).1.max(md_margins(below, in_item).0)
+}
+
+/// Blocks below each other, with nothing above the first and below the last.
+#[allow(clippy::too_many_arguments)]
+fn render_md_blocks(
+    app: &TavcodeApp,
+    blocks: &[Block],
+    uid: impl Fn(usize) -> String,
+    event_id: Option<&str>,
+    list_depth: usize,
+    in_item: bool,
+    dot: Option<TypingDot>,
+    selection: &Rc<RefCell<TextSelectionState>>,
+    click_cb: &ClickCallback,
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+) -> gpui::Div {
+    div().w_full().min_w_0().flex().flex_col().children(blocks.iter().enumerate().map(|(i, block)| {
+        let above = if i == 0 { 0.0 } else { md_gap(&blocks[i - 1], block, in_item) };
+        let dot = dot.filter(|_| i + 1 == blocks.len());
+        let event_id = event_id.map(str::to_owned);
+        div().w_full().min_w_0().pt(px(above)).child(render_md_block(
+            app, block, uid(i), event_id, list_depth, dot, selection, click_cb, t, cx,
+        ))
+    }))
+}
+
+/// One block without the space around it.
 #[allow(clippy::too_many_arguments)]
 fn render_md_block(
     app: &TavcodeApp,
@@ -5434,7 +5555,6 @@ fn render_md_block(
             .into_any_element(),
         Block::Paragraph(spans) => div()
             .min_w_0()
-            .my(px(2.0))
             .child(RichParagraph::from_spans(
                 uid,
                 spans,
@@ -5446,19 +5566,13 @@ fn render_md_block(
             ).with_dot(dot))
             .into_any_element(),
         Block::Heading(level, spans) => {
-            let (sz, lh, mt, mb) = match level {
-                1 => (14.25 * 1.32, 14.25 * 1.32 * 1.35, 10.0, 4.0),
-                2 => (14.25 * 1.18, 14.25 * 1.18 * 1.38, 9.0, 3.5),
-                3 => (14.25 * 1.06, 14.25 * 1.06 * 1.42, 8.0, 3.0),
-                _ => (14.25, 14.25 * 1.45, 7.0, 2.5),
-            };
+            let (scale, leading) = heading_scale(*level);
+            let size = 14.25 * scale;
             div()
                 .min_w_0()
-                .mt(px(mt))
-                .mb(px(mb))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(sz))
-                .line_height(px(lh))
+                .text_size(px(size))
+                .line_height(px(size * leading))
                 .text_color(t.text)
                 .child(RichParagraph::from_spans(
                     uid,
@@ -5482,7 +5596,6 @@ fn render_md_block(
             };
             div()
                 .w_full()
-                .my(px(4.0))
                 .rounded(px(t.radius(16.0)))
                 .bg(t.code_background)
                 .border_1()
@@ -5548,32 +5661,18 @@ fn render_md_block(
                 .into_any_element()
         }
         Block::Quote(inner) => div()
-            .my(px(4.0))
-            .pl(px(14.0))
-            .pr(px(10.0))
+            .w_full()
+            .pl(px(13.5))
+            .pr(px(13.5))
             .py(px(3.5))
             .border_l(px(3.0))
             .border_color(mix_rgba(t.accent, t.border, 0.45))
             .rounded_tr(px(t.radius(8.0)))
             .rounded_br(px(t.radius(8.0)))
             .text_color(t.text_muted)
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .children(inner.iter().enumerate().map(|(i, b)| {
-                render_md_block(
-                    app,
-                    b,
-                    format!("{uid}-q{i}"),
-                    event_id.clone(),
-                    list_depth,
-                    dot.filter(|_| i + 1 == inner.len()),
-                    selection,
-                    click_cb,
-                    t,
-                    cx,
-                )
-            }))
+            .child(render_md_blocks(
+                app, inner, |i| format!("{uid}-q{i}"), event_id.as_deref(), list_depth, false, dot, selection, click_cb, t, cx,
+            ))
             .into_any_element(),
         Block::List { start, items } => {
             let bullet = match list_depth {
@@ -5581,57 +5680,40 @@ fn render_md_block(
                 1 => "◦",
                 _ => "▪",
             };
-            let indent = if list_depth == 0 { 2.0 } else { 14.0 };
+            // The markers stand in the indent.
+            let indent = 14.25 * if t.is_compact() { 1.1 } else { 1.55 };
+            let tight = items.iter().all(|item| !item.iter().any(|b| matches!(b, Block::Paragraph(_))));
+            let gap = if tight && t.is_compact() { 0.0 } else { 14.25 * 0.15 };
             div()
-                .my(px(3.0))
-                .pl(px(indent))
+                .w_full()
                 .flex()
                 .flex_col()
-                .gap(px(3.0))
+                .gap(px(gap))
                 .children(items.iter().enumerate().map(|(i, item_blocks)| {
                     let marker = match start {
                         Some(n) => format!("{}.", n + i as u64),
                         None => bullet.to_string(),
                     };
-                    let marker_w = if start.is_some() { 20.0 } else { 16.0 };
+                    let dot = dot.filter(|_| i + 1 == items.len());
                     div()
                         .w_full()
                         .flex()
                         .items_start()
                         .child(
                             div()
-                                .w(px(marker_w))
+                                .w(px(indent))
                                 .pr(px(5.0))
                                 .flex_none()
                                 .flex()
                                 .justify_end()
+                                .whitespace_nowrap()
                                 .text_color(t.text_muted)
-                                .child(SharedString::from(marker)),
+                                .child(div().flex_none().child(SharedString::from(marker))),
                         )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(3.0))
-                                .children(item_blocks.iter().enumerate().map(|(bi, b)| {
-                                    render_md_block(
-                                        app,
-                                        b,
-                                        format!("{uid}-li{i}-{bi}"),
-                                        event_id.clone(),
-                                        list_depth + 1,
-                                        dot.filter(|_| {
-                                            i + 1 == items.len() && bi + 1 == item_blocks.len()
-                                        }),
-                                        selection,
-                                        click_cb,
-                                        t,
-                                        cx,
-                                    )
-                                })),
-                        )
+                        .child(div().flex_1().min_w_0().child(render_md_blocks(
+                            app, item_blocks, |bi| format!("{uid}-li{i}-{bi}"), event_id.as_deref(), list_depth + 1, true, dot,
+                            selection, click_cb, t, cx,
+                        )))
                 }))
                 .into_any_element()
         }
@@ -5640,7 +5722,6 @@ fn render_md_block(
             let row_count = rows.len();
             div()
                 .w_full()
-                .my(px(6.0))
                 .text_size(px(13.25))
                 .line_height(px(21.2))
                 .flex()
@@ -5702,7 +5783,6 @@ fn render_md_block(
         Block::Rule => div()
             .w_full()
             .h(px(1.0))
-            .my(px(12.0))
             .bg(t.border)
             .into_any_element(),
     }
@@ -5727,23 +5807,9 @@ pub(crate) fn render_markdown_document(
         .text_size(px(14.25))
         .line_height(px(23.5))
         .text_color(t.text)
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .children(blocks.iter().enumerate().map(|(bi, b)| {
-            render_md_block(
-                app,
-                b,
-                format!("{uid_prefix}-{bi}"),
-                None,
-                0,
-                None,
-                &selection,
-                &click_cb,
-                t,
-                cx,
-            )
-        }))
+        .child(render_md_blocks(
+            app, &blocks, |bi| format!("{uid_prefix}-{bi}"), None, 0, false, None, &selection, &click_cb, t, cx,
+        ))
         .into_any_element()
 }
 

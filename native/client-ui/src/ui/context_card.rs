@@ -6,9 +6,10 @@ use crate::format::{
 };
 use crate::protocol::{Thread, ThreadStatus};
 use crate::timeline::background_tasks;
+use crate::ui::disclosure::disclosure;
 use crate::ui::header::context_percent;
 use crate::ui::parts::{
-    TooltipExt, alpha, chevron_icon, disclosure_reveal, driver_mark, icon, loader, quota_track,
+    TooltipExt, alpha, chevron_icon, driver_mark, icon, loader, quota_track,
 };
 use crate::ui::{SurfaceTab, TavcodeApp};
 use gpui::{Context, FontWeight, MouseButton, SharedString, Window, div, prelude::*, px};
@@ -77,7 +78,8 @@ pub fn render_context_card(
     let snap = app.dynamic_ui.snapshot();
     let style = snap.components.workspace.get(app.size_class);
     let in_sheet = app.phone.active();
-    let row_height = if in_sheet { t.ui.components.phone.sheet_row_height } else { 32.0 };
+    // Rows, padding of a section, and icons (`.context-in-sheet`).
+    let (row_height, pad_x, pad_y, mark) = if in_sheet { (44.0, 12.0, 4.0, 17.0) } else { (32.0, 10.0, 8.0, 15.0) };
     let mut card = div()
         .id("context-card")
         .map(|el| if in_sheet {
@@ -106,8 +108,8 @@ pub fn render_context_card(
     let mut has_section = false;
     let section = |with_border: bool| {
         div()
-            .px(px(10.0))
-            .py(px(8.0))
+            .px(px(pad_x))
+            .py(px(pad_y))
             .when(with_border, |s| s.border_t_1().border_color(t.border))
             .flex()
             .flex_col()
@@ -181,9 +183,9 @@ pub fn render_context_card(
                         this.floating_card = None;
                         this.open_surface(SurfaceTab::Files, cx);
                     }))
-                    .child(icon("server", 15.0, t.text_muted))
+                    .child(icon("server", mark, t.text_muted))
                     .child(div().flex_1().min_w_0().truncate().child(SharedString::from(env_name)))
-                    .child(icon("folder", 15.0, t.text_muted)),
+                    .child(icon("folder", mark, t.text_muted)),
             )
             .when(is_local_device && !dir.is_empty(), |el| {
                 el.child(
@@ -202,7 +204,7 @@ pub fn render_context_card(
                             this.open_folder_in_os(&dir_folder);
                             cx.notify();
                         }))
-                        .child(icon("folder", 15.0, t.text_muted))
+                        .child(icon("folder", mark, t.text_muted))
                         .child(div().flex_1().min_w_0().truncate().child(SharedString::from(folder_base))),
                 )
                 .child(
@@ -220,7 +222,7 @@ pub fn render_context_card(
                             this.open_in_editor(&dir_editor);
                             cx.notify();
                         }))
-                        .child(icon("code", 15.0, t.text_muted))
+                        .child(icon("code", mark, t.text_muted))
                         .child(
                             div()
                                 .flex_1()
@@ -244,7 +246,7 @@ pub fn render_context_card(
                         .flex()
                         .items_center()
                         .gap(px(10.0))
-                        .child(icon("git-branch", 15.0, t.text_muted))
+                        .child(icon("git-branch", mark, t.text_muted))
                         .child(div().flex_1().min_w_0().truncate().child(SharedString::from(branch.clone()))),
                 )
                 .child(
@@ -262,7 +264,7 @@ pub fn render_context_card(
                             this.floating_card = None;
                             this.open_surface(SurfaceTab::Diff, cx);
                         }))
-                        .child(icon("file-diff", 15.0, t.text_muted))
+                        .child(icon("file-diff", mark, t.text_muted))
                         .child(div().flex_1().child("變更"))
                         .child(
                             div()
@@ -308,7 +310,7 @@ pub fn render_context_card(
                         this.floating_card = None;
                         this.open_surface(SurfaceTab::Tasks, cx);
                     }))
-                    .child(icon("activity", 15.0, t.text_muted))
+                    .child(icon("activity", mark, t.text_muted))
                     .child(div().flex_1().child("背景作業"))
                     .child(
                         div()
@@ -348,7 +350,7 @@ pub fn render_context_card(
                                     this.subagents_expanded = !this.subagents_expanded;
                                     cx.notify();
                                 }))
-                                .child(icon("bot", 15.0, t.text_muted))
+                                .child(icon("bot", mark, t.text_muted))
                                 .child(div().flex_1().child("子代理"))
                                 .child(div().text_color(t.text_muted).child(SharedString::from(count_str)))
                                 .child(chevron_icon(SharedString::from(format!("ctx-subs-chevron-{}", thread.id)), expanded, 14.0, alpha(t.text_muted, 0.65))),
@@ -369,11 +371,11 @@ pub fn render_context_card(
                                     this.floating_card = None;
                                     this.open_surface(SurfaceTab::Subagents, cx);
                                 }))
-                                .child(icon(if in_sheet { "layers" } else { "panel-right" }, 15.0, t.text_muted)),
+                                .child(icon(if in_sheet { "layers" } else { "panel-right" }, mark, t.text_muted)),
                         ),
                 )
-                .when(expanded, |el| {
-                    let list = div().flex().flex_col().gap(px(2.0)).children(children.into_iter().enumerate().map(|(i, sub)| {
+                .children(disclosure(app, format!("ctx-subs-{}", thread.id), expanded, cx, |cx| {
+                    let list = div().pt(px(2.0)).flex().flex_col().gap(px(2.0)).children(children.into_iter().enumerate().map(|(i, sub)| {
                         let sub_id = sub.id.clone();
                         let running = sub.status == ThreadStatus::Running;
                         let dur = duration_for_child(&sub.id);
@@ -431,8 +433,8 @@ pub fn render_context_card(
                                 )
                             })
                     }));
-                    el.child(disclosure_reveal(SharedString::from(format!("ctx-subs-open-{}", thread.id)), list, &t))
-                }),
+                    list.into_any_element()
+                })),
         );
     }
 
@@ -466,7 +468,7 @@ pub fn render_context_card(
                         }
                         cx.notify();
                     }))
-                    .child(driver_mark(thread.provider_driver, 15.0, &t))
+                    .child(driver_mark(thread.provider_driver, mark, &t))
                     .child(div().min_w_0().truncate().child(SharedString::from(inst_label)))
                     .when(has_windows, |el| {
                         el.child(
@@ -486,7 +488,7 @@ pub fn render_context_card(
                         )),
                     ),
             )
-            .when(has_windows && limits_open, |el| {
+            .children(disclosure(app, format!("ctx-limits-{}", thread.id), has_windows && limits_open, cx, |cx| {
                 let mut rows = div()
                     .px(px(6.0))
                     .pt(px(4.0))
@@ -505,6 +507,7 @@ pub fn render_context_card(
                         .flex_1()
                         .min_w_0()
                         .p(px(6.0))
+                        .when(in_sheet, |s| s.min_h(px(44.0)).justify_center())
                         .rounded(px(t.radius(12.0)))
                         .flex()
                         .flex_col()
@@ -553,12 +556,8 @@ pub fn render_context_card(
                 for (j, w) in rest.into_iter().enumerate() {
                     rows = rows.child(limit_cell(j + 2, short_window_label(&w.label), w.used_percent));
                 }
-                el.child(disclosure_reveal(
-                    SharedString::from(format!("ctx-limits-open-{}", thread.id)),
-                    rows,
-                    &t,
-                ))
-            }),
+                rows.into_any_element()
+            })),
     );
 
     card

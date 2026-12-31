@@ -17,7 +17,7 @@ use gpui::{
     div, prelude::*, px,
 };
 use sheet::{Sheet, SheetHandle, SheetHeight};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// The back gesture has to reach the app even over a sheet or a dialog.
 const BACK_PRIORITY: usize = 100;
@@ -60,6 +60,11 @@ pub struct PhoneState {
     front: (Option<Page>, usize, bool),
 }
 
+/// A page comes in slower than it leaves (`ios-push-in`, `ios-pop-out`).
+fn page_slide() -> Slide {
+    Slide::timed(0.0, Duration::from_millis(340), Duration::from_millis(240))
+}
+
 impl Default for PhoneState {
     fn default() -> Self {
         Self {
@@ -70,9 +75,9 @@ impl Default for PhoneState {
             search_open: false,
             usage_filter_open: false,
             tab_slide: Slide::new(0.0),
-            chat: Slide::new(0.0),
-            subagent: Slide::new(0.0),
-            modal: Slide::new(0.0),
+            chat: page_slide(),
+            subagent: page_slide(),
+            modal: page_slide(),
             last_subagent: None,
             last_modal: ActiveModal::None,
             back: None,
