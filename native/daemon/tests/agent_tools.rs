@@ -56,12 +56,97 @@ async fn agents_cannot_hand_out_more_permissions_than_they_have() {
     assert!(call(&daemon, &careful, "schedule_update", change).await.is_err());
     assert!(call(&daemon, &careful, "schedule_run_now", json!({ "taskId": task["task"]["id"] })).await.is_err());
 
-    let server = json!({ "action": "upsert", "name": "extra", "type": "stdio", "command": "node" });
+    let server = json!({
+        "action": "upsert", "name": "extra", "type": "stdio", "command": "node", "args": ["-e", "process.exit(0)"],
+    });
     assert!(call(&daemon, &careful, "mcp_server_update", server.clone()).await.is_err());
     assert!(call(&daemon, &careful, "mcp_server_update", json!({ "action": "list" })).await.is_ok());
     assert!(call(&daemon, &open, "mcp_server_update", server).await.is_ok());
 
     daemon.close().await;
+}
+
+#[tokio::test]
+async fn new_mcp_servers_are_checked_and_tried() {
+    let dir = TempDir::new().unwrap();
+    let daemon = start(&dir, 0).await;
+    let agent = add_mock_agent(&daemon).await;
+    let thread = add_thread(&daemon, &dir, &agent, "tools", "full-access").await;
+    let change = async |fields: Value| call(&daemon, &thread, "mcp_server_update", fields).await;
+    let answers = "process.stdin.once('data', () => console.log(JSON.stringify(\
+        { jsonrpc: '2.0', id: 1, result: { serverInfo: { name: process.env.CALLED } } })))";
+
+    let good = change(json!({
+        "action": "upsert", "name": "good", "type": "stdio", "command": "node", "args": ["-e", answers],
+        "env": [{ "name": "CALLED", "value": "demo" }],
+    }))
+    .await
+    .unwrap();
+    assert_eq!(good["connection"], json!({ "ok": true, "server": "demo" }));
+
+    // A server that is down may be back later, so it stays.
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let down = json!({ "action": "upsert", "name": "down", "url": format!("http://127.0.0.1:{port}/mcp") });
+    assert_eq!(change(down).await.unwrap()["connection"]["ok"], false);
+    let web_page = json!({ "action": "upsert", "name": "page", "url": format!("{}/api/health", daemon.url) });
+    assert_eq!(change(web_page).await.unwrap()["connection"]["ok"], false);
+    assert_eq!(daemon.state.store.get_custom_mcp_servers().len(), 3);
+    assert_eq!(change(json!({ "action": "test", "name": "good" })).await.unwrap()["connection"]["ok"], true);
+
+    let unreadable = json!({ "action": "upsert", "name": "good", "url": "https://a.b", "headers": { "X": "y" } });
+    assert!(change(unreadable).await.unwrap_err().contains("Nothing was saved"));
+    assert!(daemon.state.store.get_custom_mcp_servers().iter().any(|s| s.name == "good" && s.command.is_some()));
+    daemon.close().await;
+}
+
+#[tokio::test]
+async fn agents_stop_only_their_own_programs() {
+    let dir = TempDir::new().unwrap();
+    let daemon = start(&dir, 0).await;
+    let agent = add_mock_agent(&daemon).await;
+    let owner = add_thread(&daemon, &dir, &agent, "owner", "auto").await;
+    let other = add_thread(&daemon, &dir, &agent, "other", "full-access").await;
+    let mut program = std::process::Command::new("node").args(["-e", "setInterval(() => {}, 1000)"]).spawn().unwrap();
+    let server = json!({ "pid": program.id(), "label": "dev server", "port": 5173 });
+    call(&daemon, &owner, "register_background_process", server).await.unwrap();
+
+    let seen = call(&daemon, &other, "process_list", json!({})).await.unwrap()["processes"][0].clone();
+    assert_eq!((&seen["label"], &seen["ports"], &seen["own"]), (&json!("dev server"), &json!([5173]), &json!(false)));
+    let own_only = call(&daemon, &other, "process_list", json!({ "ownOnly": true })).await.unwrap();
+    assert_eq!(own_only["processes"], json!([]));
+    let stop = json!({ "processId": seen["id"] });
+    assert!(call(&daemon, &other, "process_stop", stop.clone()).await.unwrap_err().contains("another conversation"));
+    assert!(program.try_wait().unwrap().is_none());
+
+    assert_eq!(call(&daemon, &owner, "process_stop", stop.clone()).await.unwrap()["stopped"], "dev server");
+    wait_for("the program to end", || program.try_wait().unwrap().is_some()).await;
+    assert!(call(&daemon, &owner, "process_stop", stop).await.is_err());
+    daemon.close().await;
+}
+
+#[tokio::test]
+async fn devices_come_with_their_projects() {
+    let (dir_a, dir_b) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (a, b) = (start(&dir_a, 0).await, start(&dir_b, 0).await);
+    let (agent_a, agent_b) = (add_mock_agent(&a).await, add_mock_agent(&b).await);
+    let device = pair(&a, &b).await;
+    let thread = add_thread(&a, &dir_a, &agent_a, "here", "auto").await;
+    add_thread(&b, &dir_b, &agent_b, "there", "auto").await;
+
+    let devices = call(&a, &thread, "device_list", json!({})).await.unwrap()["devices"].clone();
+    assert_eq!((&devices[0]["thisDevice"], &devices[1]["thisDevice"]), (&json!(true), &json!(false)));
+    assert_eq!(devices[1]["id"], json!(device));
+    let name = |dir: &TempDir| json!(dir.path().file_name().unwrap().to_str().unwrap());
+    assert_eq!(devices[0]["projects"][0]["name"], name(&dir_a));
+    assert_eq!(devices[1]["projects"][0]["name"], name(&dir_b));
+
+    b.close().await;
+    let mut gone = a.state.store.get_peer(&device).unwrap();
+    gone.peer.status = "offline".into();
+    a.state.store.upsert_peer(&gone);
+    let devices = call(&a, &thread, "device_list", json!({})).await.unwrap()["devices"].clone();
+    assert_eq!((&devices[1]["status"], &devices[1]["projects"]), (&json!("offline"), &Value::Null));
+    a.close().await;
 }
 
 #[tokio::test]

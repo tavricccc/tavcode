@@ -1,7 +1,10 @@
 pub mod access;
+mod devices;
+mod processes;
 mod remote;
 mod schedules;
 mod search;
+mod servers;
 
 use access::Caller;
 use crate::acp::sessions::SessionManager;
@@ -14,7 +17,7 @@ use crate::instances::InstanceManager;
 use crate::peers::PeerManager;
 use crate::processes::ProcessTracker;
 use crate::protocol::{CreateThreadInput, SendMessageInput, APP_VERSION};
-use crate::types::{CustomMcpServerConfig, ThinkingLevel, ThreadEvent, ThreadStatus};
+use crate::types::{ThinkingLevel, ThreadEvent, ThreadStatus};
 use crate::usage::UsageProbeService;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -1566,76 +1569,10 @@ impl McpServer {
             "schedule_update" => self.schedule_update(args, caller),
             "schedule_run_now" => self.schedule_run_now(args, caller).await,
             "schedule_cancel" => self.schedule_cancel(args),
-            "mcp_server_update" => {
-                let action = args
-                    .get("action")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .unwrap_or("");
-                if action == "list" {
-                    return Ok(tool_result(
-                        json!({ "servers": self.store.get_custom_mcp_servers() }),
-                        false,
-                    ));
-                }
-                self.check_can_change_servers(caller)?;
-                let name = args
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| "name is required".to_string())?;
-                if action == "remove" {
-                    let servers = self.store.remove_custom_mcp_server(name);
-                    return Ok(tool_result(
-                        json!({ "ok": true, "removed": name, "servers": servers }),
-                        false,
-                    ));
-                }
-                if action == "upsert" {
-                    let server_type = match args.get("type").and_then(|v| v.as_str()) {
-                        Some("sse") => "sse",
-                        Some("stdio") => "stdio",
-                        _ => "http",
-                    };
-                    let cfg = CustomMcpServerConfig {
-                        name: name.to_string(),
-                        server_type: server_type.to_string(),
-                        url: args
-                            .get("url")
-                            .and_then(|v| v.as_str())
-                            .map(|s| s.trim().to_string()),
-                        headers: args
-                            .get("headers")
-                            .and_then(|v| serde_json::from_value(v.clone()).ok()),
-                        command: args
-                            .get("command")
-                            .and_then(|v| v.as_str())
-                            .map(|s| s.trim().to_string()),
-                        args: args
-                            .get("args")
-                            .and_then(|v| serde_json::from_value(v.clone()).ok()),
-                        env: args
-                            .get("env")
-                            .and_then(|v| serde_json::from_value(v.clone()).ok()),
-                        enabled: Some(args.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true)),
-                    };
-                    if (server_type == "http" || server_type == "sse")
-                        && cfg.url.as_deref().unwrap_or("").is_empty()
-                    {
-                        return Err("url is required for http/sse MCP server".to_string());
-                    }
-                    if server_type == "stdio" && cfg.command.as_deref().unwrap_or("").is_empty() {
-                        return Err("command is required for stdio MCP server".to_string());
-                    }
-                    let servers = self.store.upsert_custom_mcp_server(cfg.clone())?;
-                    return Ok(tool_result(
-                        json!({ "ok": true, "server": cfg, "servers": servers }),
-                        false,
-                    ));
-                }
-                Err(format!("Unsupported action: {action}"))
-            }
+            "mcp_server_update" => self.mcp_server_update(args, caller).await,
+            "device_list" => self.device_list(args).await,
+            "process_list" => self.process_list(args, caller).await,
+            "process_stop" => self.process_stop(args, caller).await,
             _ => Ok(tool_result(
                 json!({ "error": format!("Unknown tool: {name}") }),
                 true,
@@ -1698,7 +1635,7 @@ fn eager_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "tool_search",
-            "description": "Find deferred tavcode tools (thread_*, html_preview/render, prepare_bash, request_secret, schedule_*, mcp_server_update, register_background_process). Exact tool name returns full schema; broad query returns compact candidates.",
+            "description": "Find deferred tavcode tools (thread_*, html_preview/render, prepare_bash, request_secret, schedule_*, device_list, process_list/stop, mcp_server_update, register_background_process). Exact tool name returns full schema; broad query returns compact candidates.",
             "inputSchema": {
                 "type": "object",
                 "required": ["query"],
@@ -1723,7 +1660,7 @@ fn eager_tool_schemas() -> Vec<Value> {
 }
 
 fn deferred_tool_defs() -> Vec<(Value, &'static str)> {
-    vec![
+    let mut tools = vec![
         (
             json!({
                 "name": "prepare_bash",
@@ -1986,29 +1923,6 @@ fn deferred_tool_defs() -> Vec<(Value, &'static str)> {
         ),
         (
             json!({
-                "name": "mcp_server_update",
-                "description": "Manage shared MCP servers: action 'list', 'upsert', or 'remove'.",
-                "inputSchema": {
-                    "type": "object",
-                    "required": ["action"],
-                    "properties": {
-                        "action": { "type": "string", "enum": ["list", "upsert", "remove"] },
-                        "name": { "type": "string" },
-                        "type": { "type": "string", "enum": ["http", "sse", "stdio"] },
-                        "url": { "type": "string" },
-                        "headers": { "type": "array" },
-                        "command": { "type": "string" },
-                        "args": { "type": "array" },
-                        "env": { "type": "array" },
-                        "enabled": { "type": "boolean" }
-                    },
-                    "additionalProperties": false
-                }
-            }),
-            "mcp server plugin tool",
-        ),
-        (
-            json!({
                 "name": "register_background_process",
                 "description": "Register a detached background process (e.g. dev server) in the Processes panel.",
                 "inputSchema": {
@@ -2025,5 +1939,9 @@ fn deferred_tool_defs() -> Vec<(Value, &'static str)> {
             }),
             "process background pid server",
         ),
-    ]
+    ];
+    tools.extend(devices::schemas());
+    tools.extend(processes::schemas());
+    tools.extend(servers::schemas());
+    tools
 }

@@ -486,7 +486,7 @@ fn id_key(v: &Value) -> String {
     }
 }
 
-fn build_cmd_aware(command: &str, args: &[String]) -> Command {
+pub(crate) fn build_cmd_aware(command: &str, args: &[String]) -> Command {
     #[cfg(windows)]
     {
         let lower = command.to_ascii_lowercase();
