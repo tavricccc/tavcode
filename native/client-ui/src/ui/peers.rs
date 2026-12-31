@@ -449,6 +449,7 @@ impl TavcodeApp {
         self.rt.spawn(async move {
             // Without current grants nothing can be verified. The next update tries again.
             let Ok(grants) = api.get_peer_connections().await else { return };
+            let _ = ui_tx.send(UiSignal::GroupGrants(sync_gen, grants.clone()));
             let checks = peers.into_iter().map(|peer| {
                 let grant = grants.iter().find(|g| g.id == peer.id);
                 let (api, ui_tx, live, before) = (&api, &ui_tx, &live, &before);
@@ -521,6 +522,7 @@ impl TavcodeApp {
         }
         self.sync_draft_selection();
 
+        self.save_offline(true);
         let token = self.api.token_for_url(&active_url);
         let reusable = self.peer_links.get(&peer_id).is_some_and(|l| l.url == active_url && l.token == token);
         if !reusable {
@@ -561,7 +563,8 @@ impl TavcodeApp {
 fn peer_signal(source: &str, link_id: u64, event: WsEvent) -> Option<UiSignal> {
     let id = source.to_string();
     Some(match event {
-        WsEvent::PairingRejected | WsEvent::State(WsConnectionState::Connecting) => return None,
+        WsEvent::PairingRejected => UiSignal::PeerConnection { peer_id: id, link_id, connected: false },
+        WsEvent::State(WsConnectionState::Connecting) => return None,
         WsEvent::State(state) => UiSignal::PeerConnection {
             peer_id: id, link_id, connected: state == WsConnectionState::Connected,
         },

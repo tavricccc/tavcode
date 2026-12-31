@@ -11,8 +11,22 @@ impl TavcodeApp {
     ) -> Stateful<Div> {
         let t = &self.theme;
         let help = self.remote.help;
-        let saved = self.paired_hosts.current_host();
+        let saved = self.paired_hosts.group_id.as_deref();
         let busy = self.remote.busy;
+        if saved.is_some() {
+            return div().id("group-launch").size_full().relative().bg(t.canvas)
+                .flex().items_center().justify_center()
+                .child(img(brand_logo_image()).size(px(52.0)))
+                .when(self.remote.retry || self.remote.confirm_forget, |el| el.child(
+                    div().absolute().bottom(insets.bottom + px(24.0)).flex().gap(px(24.0))
+                        .text_color(t.text_muted)
+                        .child(div().id("retry-group").py(px(12.0)).child("重試")
+                            .on_click(cx.listener(|app, _, _, cx| app.pair(cx))))
+                        .child(div().id("leave-group").py(px(12.0))
+                            .child(if self.remote.confirm_forget { "確認離開群組" } else { "離開群組" })
+                            .on_click(cx.listener(|app, _, _, cx| app.forget_pairing(cx))))
+                ));
+        }
         let content = div().w_full().flex().flex_col().items_center();
         let content = if help {
             content
@@ -54,26 +68,7 @@ impl TavcodeApp {
         } else {
             content
                 .child(img(brand_logo_image()).size(px(52.0)))
-                .child(
-                    div()
-                        .mt(px(12.0))
-                        .text_size(px(30.0))
-                        .line_height(px(36.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("tavcode"),
-                )
-                .child(
-                    div()
-                        .mt(px(8.0))
-                        .line_height(px(24.0))
-                        .text_color(t.text_muted)
-                        .child(
-                            saved
-                                .map(|h| h.name.clone())
-                                .unwrap_or_else(|| "與電腦配對，繼續你的對話".into()),
-                        ),
-                )
-                .when(saved.is_none(), |el| {
+                .when(self.remote.manual, |el| {
                     el.children(
                         [
                             ("電腦網址", &self.peer_url_input),
@@ -120,6 +115,7 @@ impl TavcodeApp {
                                             // Show the destination for confirmation before redeeming.
                                             app.peer_url_input.update(cx, |i, cx| i.set_text(pair.host_urls[0].clone(), cx));
                                             app.peer_code_input.update(cx, |i, cx| i.set_text(pair.pairing_code, cx));
+                                            app.remote.manual = true;
                                             app.remote.error = None;
                                         }
                                         Ok(None) => return,
@@ -133,7 +129,11 @@ impl TavcodeApp {
                 .when_some(self.remote.error.clone(), |el, error| {
                     el.child(div().mt(px(12.0)).text_size(px(14.0)).child(error))
                 })
-                .child(
+                .when(!self.remote.manual, |el| el.child(
+                    div().id("manual-pair").py(px(12.0)).text_color(t.text_muted).child("手動輸入")
+                        .on_click(cx.listener(|app, _, _, cx| { app.remote.manual = true; cx.notify(); }))
+                ))
+                .when(self.remote.manual, |el| el.child(
                     div()
                         .id("connect-host")
                         .mt(px(20.0))
@@ -165,7 +165,7 @@ impl TavcodeApp {
                         } else {
                             "配對並連線"
                         }),
-                )
+                ))
         };
         let page = crate::ui::bounce::bouncy_box("welcome-bounce", div()
             .id("welcome")
@@ -213,7 +213,7 @@ impl TavcodeApp {
                                     return;
                                 }
                                 window.blur(cx);
-                                if app.paired_hosts.current_host().is_some() {
+                                if !app.paired_hosts.is_empty() {
                                     app.forget_pairing(cx);
                                     return;
                                 }

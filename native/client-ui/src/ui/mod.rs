@@ -326,6 +326,7 @@ pub enum UiSignal {
         snapshot: Box<BootstrapSnapshot>,
         before: peers::ThreadVersions,
     },
+    GroupGrants(u64, Vec<crate::protocol::PeerConnectionGrant>),
     PeerSyncDone {
         sync_gen: u64,
         origins: HashSet<String>,
@@ -564,7 +565,7 @@ pub struct TavcodeApp {
     pub ql_scroll: ScrollHandle,
     #[cfg(feature = "dev-client")]
     preview_size: usize,
-    pub paired_hosts: crate::pairing::PairedHostStore,
+    pub paired_hosts: crate::pairing::DeviceGroup,
     remote: remote::RemoteSession,
     offline: offline::Offline,
     pub dynamic_ui: crate::dynamic_ui::DynamicUi,
@@ -693,9 +694,9 @@ impl TavcodeApp {
         .detach();
 
         Self::wire_composer_input(&composer_input, None, cx);
-        let paired_hosts = crate::pairing::PairedHostStore::load(&platform().data_dir());
+        let paired_hosts = crate::pairing::DeviceGroup::load(&platform().data_dir());
         let mut ui_state = if daemon_cfg.is_unpaired() {
-            paired_hosts.current_id().map(|id| load_ui_state(&remote::draft_dir(id))).unwrap_or_default()
+            paired_hosts.group_id.as_deref().map(|id| load_ui_state(&remote::draft_dir(id))).unwrap_or_default()
         } else {
             load_ui_state(&platform().data_dir())
         };
@@ -1174,7 +1175,7 @@ impl TavcodeApp {
         let favorite_models = self.favorite_models.iter().cloned().collect();
         if self.daemon_cfg.is_unpaired() { return; }
         let dir = if self.remote.connected {
-            let Some(id) = self.paired_hosts.current_id() else { return };
+            let Some(id) = self.paired_hosts.group_id.as_deref() else { return };
             remote::draft_dir(id)
         } else {
             platform().data_dir()
@@ -1691,7 +1692,7 @@ impl TavcodeApp {
                 // 2) the daemon itself reports `environment.is_local == true`, AND
                 // 3) this platform can open its files.
                 if self.daemon_cfg.is_local_loopback() && snap.environment.is_local && supports(Feature::LocalFiles) {
-                    self.local_environment = Some(snap.environment);
+                    self.local_environment = Some(snap.environment.clone());
                 } else {
                     self.local_environment = None;
                 }
@@ -1699,8 +1700,15 @@ impl TavcodeApp {
                 self.settings = snap.settings;
                 self.instances = snap.instances;
                 self.runtimes = snap.runtimes;
-                self.projects = snap.projects.unwrap_or_default();
-                self.threads = snap.threads;
+                if self.offline.active() {
+                    self.projects.retain(|p| p.environment_id != snap.environment.id);
+                    self.threads.retain(|t| t.environment_id != snap.environment.id);
+                    self.projects.extend(snap.projects.unwrap_or_default());
+                    self.threads.extend(snap.threads);
+                } else {
+                    self.projects = snap.projects.unwrap_or_default();
+                    self.threads = snap.threads;
+                }
                 self.usage = snap.usage;
                 self.processes = snap.processes;
                 self.leave_offline(cx);
@@ -2131,6 +2139,13 @@ impl TavcodeApp {
                 self.handle_peer_snapshot(sync_gen, peer_id, active_url, *snapshot, &before, cx);
             }
             UiSignal::PeerOffline { sync_gen, peer_id } => self.handle_peer_offline(sync_gen, &peer_id),
+            UiSignal::GroupGrants(generation, grants) => {
+                if self.remote.connected && generation == self.peer_sync_gen {
+                    if let Err(error) = self.remember_members(&grants) {
+                        self.toast(format!("無法儲存群組：{error}"), true);
+                    }
+                }
+            }
             UiSignal::PeerSyncDone { sync_gen, origins } => self.handle_peer_sync_done(sync_gen, &origins),
             UiSignal::PeerConnection { peer_id, link_id, connected } => {
                 self.handle_peer_connection(peer_id, link_id, connected);

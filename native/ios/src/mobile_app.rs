@@ -71,7 +71,7 @@ pub fn run() {
                         t_rt_ms,
                         None,
                     );
-                    app.resume_pairing();
+                    app.start_group(cx);
                     app
                 })
             })

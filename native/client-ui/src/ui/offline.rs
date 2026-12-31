@@ -32,7 +32,13 @@ impl TavcodeApp {
         if self.offline.changed.is_empty() && !list {
             return;
         }
-        let cache = OfflineCache::new(&platform().data_dir(), &host.id);
+        let key = if self.remote.connected {
+            self.paired_hosts.group_id.as_deref().unwrap_or(&host.id)
+        } else {
+            &host.id
+        };
+        let cache = OfflineCache::new(&platform().data_dir(), key);
+        let projects = self.projects.clone();
         let threads = recent(&self.threads);
         let mut changed = std::mem::take(&mut self.offline.changed);
         let changed = threads
@@ -44,7 +50,7 @@ impl TavcodeApp {
         let writing = self.offline.writing.clone();
         self.rt.spawn_blocking(move || {
             let _writing = writing.lock().unwrap_or_else(|e| e.into_inner());
-            if let Err(error) = cache.save(&CachedThreads { saved_at, threads }, changed) {
+            if let Err(error) = cache.save(&CachedThreads { saved_at, threads, projects }, changed) {
                 eprintln!("could not save conversations for offline reading: {error}");
             }
         });
@@ -56,14 +62,15 @@ impl TavcodeApp {
             return;
         }
         let dir = platform().data_dir();
-        let cache = match self.paired_hosts.current_host() {
-            Some(host) => Some(OfflineCache::new(&dir, &host.environment_id)),
+        let cache = match self.paired_hosts.group_id.as_deref() {
+            Some(host) => Some(OfflineCache::new(&dir, host)),
             None => OfflineCache::last(&dir),
         };
         let Some((cache, list)) = cache.and_then(|cache| cache.threads().map(|list| (cache, list))) else {
             return;
         };
         self.offline.shown = Some((cache, list.saved_at));
+        self.projects = list.projects;
         self.threads = list.threads;
         if let Some(first) = self.threads.first().map(|thread| thread.id.clone()) {
             self.select_thread(first, cx);

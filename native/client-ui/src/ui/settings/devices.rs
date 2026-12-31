@@ -638,7 +638,7 @@ fn render_unpair(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeApp>
     let asked = app.remote.confirm_forget;
     div().flex().child(render_md_btn(
         "unpair",
-        if asked { "確認解除配對" } else { "解除配對" },
+        if asked { "確認離開群組" } else { "離開群組" },
         None,
         BtnVariant::Danger,
         false,

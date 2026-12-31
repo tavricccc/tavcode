@@ -1,7 +1,7 @@
 //! Remote-only launch. A session uses the same bootstrap and socket handlers as desktop.
 use super::{ApiClient, BootstrapSnapshot, DaemonConfig, TavcodeApp, UiSignal, WsEvent, platform};
 use crate::pairing::{
-    PairedHostStore, ParsedPairingInput, parse_remote_pairing, redeem_pairing_input,
+    DeviceGroup, ParsedPairingInput, parse_remote_pairing, redeem_pairing_input,
 };
 use crate::offline_cache::OfflineCache;
 use anyhow::{Context as _, Result, ensure};
@@ -16,6 +16,7 @@ pub(super) fn draft_dir(id: &str) -> std::path::PathBuf {
 #[derive(Default)]
 pub(super) struct RemoteSession {
     pub help: bool,
+    pub manual: bool,
     pub busy: bool,
     pub connected: bool,
     pub retry: bool,
@@ -42,72 +43,101 @@ impl std::error::Error for Rejected {}
 
 async fn connect(
     input: Option<ParsedPairingInput>,
-    store: &mut PairedHostStore,
+    store: &mut DeviceGroup,
 ) -> Result<Connection> {
-    let (url, id, token) = if let Some(input) = input {
+    use futures_util::StreamExt;
+    if let Some(input) = input {
         let api = ApiClient::new("", None);
-        let (url, redeemed) = redeem_pairing_input(&api, &input)
-            .await
+        let (url, redeemed) = redeem_pairing_input(&api, &input).await
             .context("無法配對，請確認網址和配對碼是否有效")?;
         store.remember_redeemed(&redeemed, &url, input.name.as_deref(), false);
-        platform()
-            .save_credential(&url, &redeemed.token)
-            .context("無法將授權存入鑰匙圈，請重新產生配對碼")?;
-        if let Err(error) = store.save(&platform().data_dir(), false) {
-            platform()
-                .delete_credential(&url)
-                .context("無法清除未完成的配對授權")?;
-            return Err(error).context("無法儲存配對資料");
-        }
-        (url, redeemed.environment_id, redeemed.token)
-    } else {
-        let host = store.current_host().ok_or(Rejected)?;
-        let url = host.usable_urls(false).into_iter().next().ok_or(Rejected)?;
-        let token = platform()
-            .load_credential(&url)
-            .context("無法讀取鑰匙圈")?
-            .filter(|t| !t.trim().is_empty())
-            .ok_or(Rejected)?;
-        (url, host.environment_id.clone(), token)
-    };
-    let api = ApiClient::new(&url, Some(token.clone()));
-    if !api.matches_host(&id, &url).await? || !api.verify_host_auth(&url).await? {
-        return Err(Rejected.into());
+        platform().save_credential(&url, &redeemed.token)?;
+        store.save(&platform().data_dir(), false)?;
     }
-    let snapshot = api.bootstrap(None).await.context("無法載入對話")?;
-    ensure!(snapshot.environment.id == id, Rejected);
-    Ok(Connection {
-        config: DaemonConfig::remote(&url, Some(token)),
-        api,
-        snapshot,
-    })
+    let mut failure = anyhow::anyhow!("目前無法連上群組內的電腦");
+    for host in &mut store.hosts {
+        if let Some(url) = host.urls.first() {
+            let key = format!("member:{}", host.environment_id);
+            match platform().load_credential(&key).and_then(|token| match token {
+                Some(_) => Ok(token),
+                None => platform().load_credential(url),
+            }) {
+                Ok(token) => host.token = token,
+                Err(error) => failure = error,
+            }
+        }
+    }
+    let mut ready = store.verified_routes(false).map(|(id, url, token)| async move {
+        let api = ApiClient::new(&url, Some(token.clone()));
+        let snapshot = api.bootstrap(None).await.context("無法載入對話")?;
+        ensure!(snapshot.environment.id == id, Rejected);
+        Ok::<_, anyhow::Error>(Connection {
+            config: DaemonConfig::remote(&url, Some(token)),
+            api,
+            snapshot,
+        })
+    }).buffer_unordered(8);
+    while let Some(result) = ready.next().await {
+        match result {
+            Ok(connection) => return Ok(connection),
+            Err(error) => failure = error,
+        }
+    }
+    Err(failure)
 }
 
-fn forget(store: &PairedHostStore) -> Result<()> {
-    if let Some(host) = store.current_host() {
-        if let Some(url) = host.usable_urls(false).first() {
+fn forget(store: &DeviceGroup) -> Result<()> {
+    for host in &store.hosts {
+        let key = format!("member:{}", host.environment_id);
+        if platform().load_credential(&key)?.is_some() {
+            platform().delete_credential(&key)?;
+        } else if let Some(url) = host.usable_urls(false).first() {
             platform()
                 .delete_credential(url)
                 .context("無法清除鑰匙圈授權")?;
         }
-        OfflineCache::new(&platform().data_dir(), &host.environment_id)
+    }
+    if let Some(group) = &store.group_id {
+        OfflineCache::new(&platform().data_dir(), group)
             .remove()
             .context("無法清除離線對話")?;
     }
-    PairedHostStore::default()
+    DeviceGroup::default()
         .save(&platform().data_dir(), false)
         .context("無法清除配對資料")
 }
 
 impl TavcodeApp {
+    pub(super) fn remember_members(&mut self, grants: &[crate::protocol::PeerConnectionGrant]) -> Result<()> {
+        let mut group = self.paired_hosts.clone();
+        group.merge_peer_grants(grants);
+        for host in &mut group.hosts {
+            if let Some(token) = host.token.take() {
+                platform().save_credential(&format!("member:{}", host.environment_id), &token)?;
+            }
+        }
+        if group != self.paired_hosts {
+            group.save(&platform().data_dir(), false)?;
+            self.paired_hosts = group;
+        }
+        Ok(())
+    }
+
+    pub fn start_group(&mut self, cx: &mut Context<Self>) {
+        if !self.paired_hosts.is_empty() {
+            self.enter_offline(cx);
+            self.resume_pairing();
+        }
+    }
+
     pub fn resume_pairing(&mut self) {
-        if self.daemon_cfg.is_unpaired() && self.paired_hosts.current_host().is_some() {
+        if self.daemon_cfg.is_unpaired() && !self.paired_hosts.is_empty() {
             self.begin_pairing(None);
         }
     }
 
     pub(super) fn pair(&mut self, cx: &mut Context<Self>) {
-        if self.paired_hosts.current_host().is_some() {
+        if !self.paired_hosts.is_empty() {
             self.resume_pairing();
         } else {
             match parse_remote_pairing(
@@ -139,12 +169,11 @@ impl TavcodeApp {
 
     pub(super) fn finish_pairing(&mut self, result: Result<Connection>, cx: &mut Context<Self>) {
         self.remote.busy = false;
-        self.paired_hosts = PairedHostStore::load(&platform().data_dir());
+        self.paired_hosts = DeviceGroup::load(&platform().data_dir());
         let connection = match result {
             Ok(c) => c,
-            Err(e) if e.is::<Rejected>() => return self.reject_pairing(cx),
             Err(e) => {
-                self.remote.retry = self.paired_hosts.current_host().is_some();
+                self.remote.retry = !self.paired_hosts.is_empty();
                 self.remote.error = Some(if self.remote.retry {
                     format!("連線失敗，將自動重試。{e}")
                 } else {
@@ -187,11 +216,8 @@ impl TavcodeApp {
     }
 
     pub(super) fn reject_pairing(&mut self, cx: &mut Context<Self>) {
-        let message = forget(&self.paired_hosts)
-            .err()
-            .map(|e| e.to_string())
-            .unwrap_or_else(|| Rejected.to_string());
-        self.remote.reset = Some(Some(message));
+        self.remote.error = Some(Rejected.to_string());
+        self.toast(Rejected.to_string(), true);
         cx.notify();
     }
 
