@@ -334,15 +334,16 @@ enum Kind {
 }
 
 /// The bounds of the scrollable content are known after layout, including wrapping and new rows.
-fn advance_scroll(state: &BounceState, scrolled: &Scrolled, cx: &mut App) -> bool {
+fn advance_scroll(state: &BounceState, scrolled: &Scrolled, window: &Window, cx: &mut App) -> bool {
     let now = Instant::now();
+    let pixel = 1.0 / window.scale_factor();
     match scrolled {
-        Scrolled::List(list, motion) => motion.borrow_mut().tick(list, now, cx.reduce_motion()),
+        Scrolled::List(list, motion) => motion.borrow_mut().tick(list, now, cx.reduce_motion(), pixel),
         Scrolled::Area(scroll) => state.update(cx, |(bounce, ..), cx| {
             let mut offset = scroll.offset();
             let top = -f32::from(offset.y);
             let max = f32::from(scroll.max_offset().y);
-            let Some(step) = bounce.wheel.step(now, cx.reduce_motion(), top, max) else { return false };
+            let Some(step) = bounce.wheel.step(now, cx.reduce_motion(), top, max, pixel) else { return false };
             offset.y -= px(step);
             scroll.set_offset(offset);
             true
@@ -362,7 +363,7 @@ fn listen(
 ) {
     let height = hitbox.bounds.size.height;
     state.update(cx, |state, _| state.2 = height);
-    if advance_scroll(&state, &scrolled, cx) {
+    if advance_scroll(&state, &scrolled, window, cx) {
         window.request_animation_frame();
     }
     let view = window.current_view();

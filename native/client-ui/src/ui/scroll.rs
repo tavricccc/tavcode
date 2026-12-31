@@ -5,9 +5,13 @@ use gpui::{FollowMode, ListOffset, ListState, px};
 use std::time::{Duration, Instant};
 
 /// Distance to move in one frame, independent of the display refresh rate.
-fn advance(distance: f32, elapsed: f32, rate: f32) -> f32 {
-    let left = distance * (-rate * elapsed).exp();
-    if left.abs() < 0.5 { distance } else { distance - left }
+///
+/// Moves by whole device pixels (`pixel` is the size of one). Each line of text is drawn on the
+/// nearest pixel, so a fraction would shift some lines and not others, and the text would shiver.
+fn advance(distance: f32, elapsed: f32, rate: f32, pixel: f32) -> f32 {
+    let step = distance.abs() * (1.0 - (-rate * elapsed).exp());
+    let step = (step / pixel).round().max(1.0) * pixel;
+    if distance.abs() - step < pixel { distance } else { step.copysign(distance) }
 }
 
 /// Discrete wheel notches accumulate. A reversal discards the previous direction immediately.
@@ -26,10 +30,10 @@ impl Wheel {
         self.last.get_or_insert(now);
     }
 
-    pub fn step(&mut self, now: Instant, still: bool, top: f32, max: f32) -> Option<f32> {
+    pub fn step(&mut self, now: Instant, still: bool, top: f32, max: f32, pixel: f32) -> Option<f32> {
         let last = self.last?;
         let distance = (top + self.remaining).clamp(0.0, max) - top;
-        let step = if still { distance } else { advance(distance, now.duration_since(last).as_secs_f32(), 32.0) };
+        let step = if still { distance } else { advance(distance, now.duration_since(last).as_secs_f32(), 32.0, pixel) };
         self.remaining = distance - step;
         self.last = (self.remaining != 0.0).then_some(now);
         Some(step)
@@ -110,12 +114,12 @@ impl TimelineMotion {
 
     /// Called after measurement. Adjust the anchor for the next frame, leaving this frame's
     /// hit testing and the user's scroll events tied to what was actually drawn.
-    pub fn tick(&mut self, list: &ListState, now: Instant, still: bool) -> bool {
+    pub fn tick(&mut self, list: &ListState, now: Instant, still: bool, pixel: f32) -> bool {
         let height = f32::from(list.viewport_bounds().size.height);
         if height <= 0.0 { return false; }
         let top = -f32::from(list.scroll_px_offset_for_scrollbar().y);
         let max = f32::from(list.max_offset_for_scrollbar().y);
-        if let Some(step) = self.wheel.step(now, still, top, max) {
+        if let Some(step) = self.wheel.step(now, still, top, max, pixel) {
             list.scroll_by(px(step));
             // Even a notch against the end must let the next layout restore following.
             return true;
@@ -132,7 +136,7 @@ impl TimelineMotion {
                 // Skip the middle of very long jumps. Track new lines as they arrive without
                 // restarting a fixed-duration animation for every token.
                 let distance = gap.min(height * 1.5);
-                list.scroll_by(px(gap - distance + advance(distance, elapsed, 22.0)));
+                list.scroll_by(px(gap - distance + advance(distance, elapsed, 22.0, pixel)));
                 true
             }
             Target::Match(row, start) => {
@@ -145,7 +149,7 @@ impl TimelineMotion {
                 }
                 list.scroll_to(from);
                 let near = distance.clamp(-height, height);
-                list.scroll_by(px(distance - near + advance(near, elapsed, 24.0)));
+                list.scroll_by(px(distance - near + advance(near, elapsed, 24.0, pixel)));
                 true
             }
             Target::Manual if list.is_following_tail() => {
@@ -180,13 +184,13 @@ mod tests {
         wheel.push(60.0, now);
         wheel.push(60.0, now);
         let next = now + Duration::from_millis(16);
-        let moved = wheel.step(next, false, 0.0, 500.0).unwrap();
+        let moved = wheel.step(next, false, 0.0, 500.0, 1.0).unwrap();
         assert!(moved > 0.0 && moved < 120.0);
         wheel.push(-20.0, next);
-        assert_eq!(wheel.step(next, true, moved, 500.0), Some(-20.0));
-        assert_eq!(wheel.step(next, false, moved - 20.0, 500.0), None);
+        assert_eq!(wheel.step(next, true, moved, 500.0, 1.0), Some(-20.0));
+        assert_eq!(wheel.step(next, false, moved - 20.0, 500.0, 1.0), None);
         wheel.push(-60.0, next);
-        assert_eq!(wheel.step(next, true, 10.0, 500.0), Some(-10.0));
+        assert_eq!(wheel.step(next, true, 10.0, 500.0, 1.0), Some(-10.0));
     }
 
     fn draw(cx: &mut gpui::VisualTestContext, state: &ListState, height: f32) {
@@ -220,7 +224,7 @@ mod tests {
             state.remeasure_items(9..10);
             motion.prepare(&state, None, false, still, now);
             draw(cx, &state, height);
-            assert_eq!(motion.tick(&state, now, still), !still);
+            assert_eq!(motion.tick(&state, now, still, 1.0), !still);
             let bottom = 80.0 + height;
             if still {
                 assert_eq!(top(), bottom);
@@ -233,14 +237,50 @@ mod tests {
         let reading = top();
         motion.prepare(&state, None, false, false, now);
         draw(cx, &state, 180.0);
-        assert!(!motion.tick(&state, now, false));
+        assert!(!motion.tick(&state, now, false, 1.0));
         assert_eq!(top(), reading);
         motion.follow(true, false);
-        assert!(motion.tick(&state, now, false));
+        assert!(motion.tick(&state, now, false, 1.0));
         assert!(top() > reading && top() < 260.0);
         motion.prepare(&state, None, false, false, Instant::now() + Duration::from_millis(400));
         draw(cx, &state, 180.0);
         assert_eq!(top(), 260.0);
+    }
+
+    #[test]
+    fn a_glide_moves_by_whole_pixels_and_arrives() {
+        let pixel = 1.0 / 1.25;
+        for distance in [24.3f32, -24.3] {
+            let mut left = distance;
+            for _ in 0..60 {
+                let step = advance(left, 1.0 / 144.0, 22.0, pixel);
+                assert!(step == left || ((step / pixel).round() - step / pixel).abs() < 1e-3);
+                left -= step;
+                if left == 0.0 { break; }
+                assert_eq!(left.signum(), distance.signum());
+            }
+            assert_eq!(left, 0.0);
+        }
+    }
+
+    #[gpui::test]
+    fn a_new_paragraph_keeps_the_place_in_the_reply(cx: &mut gpui::TestAppContext) {
+        use crate::ui::timeline_virtual::diff_row_keys;
+        let cx = cx.add_empty_window();
+        let state = ListState::new(9, ListAlignment::Top, px(360.0));
+        let mut motion = TimelineMotion::default();
+        let now = Instant::now();
+        let top = || -f32::from(state.scroll_px_offset_for_scrollbar().y);
+        motion.prepare(&state, None, false, false, now);
+        draw(cx, &state, 20.0);
+        assert_eq!(top(), 80.0);
+        // Typing changes the key of every block of the reply, and here also adds a block.
+        diff_row_keys(&[0, 1, 2, 3, 4, 5, 6, 7, 8], &[0, 11, 12, 13, 14, 15, 16, 17, 18, 19]).apply(&state);
+        motion.prepare(&state, None, false, false, now);
+        draw(cx, &state, 20.0);
+        assert_eq!(top(), 80.0);
+        assert!(motion.tick(&state, now, false, 1.0));
+        assert!(top() > 80.0 && top() < 100.0);
     }
 
     #[gpui::test]
@@ -252,11 +292,11 @@ mod tests {
         motion.prepare(&state, None, false, false, now);
         draw(cx, &state, 20.0);
         motion.prepare(&state, Some(0), true, false, now);
-        assert!(motion.tick(&state, now, false));
+        assert!(motion.tick(&state, now, false, 1.0));
         let at = state.logical_scroll_top();
         assert!(at.item_ix > 0 && at.item_ix < 5);
         motion.manual();
-        assert!(!motion.tick(&state, now, false));
+        assert!(!motion.tick(&state, now, false, 1.0));
         assert_eq!(at, state.logical_scroll_top());
         motion.prepare(&state, Some(0), true, true, now);
         assert_eq!(state.logical_scroll_top().item_ix, 0);

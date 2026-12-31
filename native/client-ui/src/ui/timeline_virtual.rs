@@ -8,7 +8,7 @@
 
 use crate::markdown::{Block, Span, SpanKind};
 use crate::timeline::find_text_matches;
-use gpui::SharedString;
+use gpui::{ListState, SharedString};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
@@ -149,6 +149,27 @@ pub enum ListDiff {
         new_count: usize,
     },
     Reset(usize),
+}
+
+impl ListDiff {
+    /// Rows that exist before and after stay in place while they are measured again. Splicing
+    /// them would send the view to the first replaced row, which is the start of the reply
+    /// whenever a new paragraph begins.
+    pub fn apply(self, list: &ListState) {
+        match self {
+            Self::Noop => {}
+            Self::Remeasure(range) => list.remeasure_items(range),
+            Self::Splice { old_range, new_count } => {
+                let kept = old_range.len().min(new_count);
+                let end = old_range.start + kept;
+                if kept > 0 {
+                    list.remeasure_items(old_range.start..end);
+                }
+                list.splice(end..old_range.end, new_count - kept);
+            }
+            Self::Reset(count) => list.reset(count),
+        }
+    }
 }
 
 /// Computes the minimal `ListState` update between `old_keys` and `new_keys`.

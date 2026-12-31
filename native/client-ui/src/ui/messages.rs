@@ -2908,24 +2908,13 @@ fn render_timeline_inner(
             }
         });
 
-    match diff_row_keys(&entry.row_keys, &new_keys) {
-        ListDiff::Noop => {}
-        ListDiff::Remeasure(range) => {
-            entry.state.remeasure_items(range);
-            entry.row_keys = new_keys;
-        }
-        ListDiff::Splice {
-            old_range,
-            new_count,
-        } => {
-            entry.state.splice(old_range, new_count);
-            entry.row_keys = new_keys;
-        }
-        ListDiff::Reset(count) => {
-            entry.state.reset(count);
-            entry.row_keys = new_keys;
-        }
+    let diff = diff_row_keys(&entry.row_keys, &new_keys);
+    if matches!(diff, ListDiff::Reset(_)) && motion.borrow().following() {
+        // The old place is gone. Open at the end instead of gliding there from the top.
+        motion.borrow_mut().follow(true, true);
     }
+    diff.apply(&entry.state);
+    entry.row_keys = new_keys;
 
     let list_state = entry.state.clone();
     let last_visible_end = entry.last_visible_end;
