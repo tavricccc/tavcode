@@ -18,11 +18,14 @@ use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::Arc;
 use url::Url;
 
+pub mod group;
+
 pub const DAEMON_VERSION: &str = APP_VERSION;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RedeemedPairing {
+    pub group_id: String,
     pub environment_id: String,
     pub environment_name: String,
     pub token: String,
@@ -37,6 +40,7 @@ struct PendingPairCode {
 pub struct PeerManager {
     store: Arc<DaemonStore>,
     tunnel: Arc<TunnelManager>,
+    group_lock: Mutex<()>,
     port: AtomicU16,
     lan_urls: Mutex<Vec<String>>,
     pair_codes: Mutex<HashMap<String, PendingPairCode>>,
@@ -54,6 +58,7 @@ impl PeerManager {
         Self {
             store,
             tunnel,
+            group_lock: Mutex::new(()),
             port: AtomicU16::new(4380),
             lan_urls: Mutex::new(Vec::new()),
             pair_codes: Mutex::new(HashMap::new()),
@@ -146,7 +151,7 @@ impl PeerManager {
         let peer = self.store.get_peer(id);
         let deleted = self.store.delete_peer(id);
         if deleted {
-            for key in ["access", "announced", "remoteName"] {
+            for key in ["access", "announced", "remoteName", "introductions"] {
                 self.store.set_kv(&format!("{key}:{id}"), &"");
             }
             self.notify();
@@ -182,6 +187,11 @@ impl PeerManager {
     pub async fn refresh_peer(&self, peer: &StoredPeer) {
         let Some(current) = self.race_peer_health(peer).await else { return };
         let (Some(url), Some(token)) = (current.active_url, peer.token.as_ref()) else { return };
+        if let Err(error) = self.sync_group(peer, &url).await {
+            if error.status() != Some(reqwest::StatusCode::NOT_FOUND) {
+                eprintln!("group sync with {}: {}", peer.peer.id, error.without_url());
+            }
+        }
         let local = self.get_local_environment_fast();
         let urls: Vec<String> = local.urls.into_iter().filter(|u| !u.contains("127.0.0.1")).collect();
         let key = format!("announced:{}", peer.peer.id);
@@ -324,6 +334,7 @@ impl PeerManager {
         }
         let env = self.get_local_environment().await;
         Ok(RedeemedPairing {
+            group_id: self.group().group_id,
             environment_id: env.id,
             environment_name: env.name,
             token: self.store.get_remote_auth_token(),

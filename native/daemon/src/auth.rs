@@ -119,7 +119,7 @@ pub fn extract_auth_token(headers: &HeaderMap, uri: &Uri) -> Option<String> {
 }
 
 pub fn accepts_token(store: &DaemonStore, token: &str) -> bool {
-    if timing_safe_match(token, &store.get_remote_auth_token()) {
+    if crate::peers::group::mobile_id(store, token).is_some() || timing_safe_match(token, &store.get_remote_auth_token()) {
         return true;
     }
     let id = store.get_environment_id();

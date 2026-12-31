@@ -750,6 +750,9 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/peers/confirm", post(handle_confirm_peer))
         .route("/api/peers/report", post(handle_peer_report))
         .route("/api/peers/{id}/reports", post(handle_collect_reports))
+        .route("/api/group", get(handle_group))
+        .route("/api/group/sync", post(handle_group_sync))
+        .route("/api/group/members/{id}", delete(handle_revoke_member))
         .route("/api/peers/connections", get(handle_peer_connections))
         .route("/api/peers/link", post(handle_link_peer))
         .route("/api/peers/{id}", delete(handle_delete_peer))
@@ -806,6 +809,12 @@ async fn auth_and_guard_middleware(
             Json(json!({ "error": "Unauthorized: valid bearer token or session cookie required for remote access" })),
         )
             .into_response();
+    }
+
+    if path_lower == "/api/peers/confirm"
+        && extract_auth_token(req.headers(), req.uri()).is_some_and(|token| token.starts_with("mobile_"))
+    {
+        return err_json(StatusCode::FORBIDDEN, "行動裝置不能以電腦身分註冊");
     }
 
     let track_write = !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS)
@@ -1950,7 +1959,13 @@ async fn handle_redeem_pair_code(
         .and_then(|v| v.as_str())
         .unwrap_or("");
     match state.peers.redeem_pairing_code(code).await {
-        Ok(redeemed) => {
+        Ok(mut redeemed) => {
+            if body.get("mobile").and_then(Value::as_bool) == Some(true) {
+                redeemed.token = state.peers.enroll_mobile();
+                if redeemed.token.is_empty() {
+                    return err_json(StatusCode::INTERNAL_SERVER_ERROR, "無法建立裝置授權");
+                }
+            }
             let cookie = format!(
                 "{}={}; HttpOnly; SameSite=Lax; Path=/",
                 SESSION_COOKIE_NAME, redeemed.token
@@ -1970,6 +1985,9 @@ async fn handle_confirm_peer(
     Json(body): Json<Value>,
 ) -> Response {
     let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    if state.peers.group().revoked.contains(id) {
+        return err_json(StatusCode::FORBIDDEN, "裝置授權已撤銷");
+    }
     let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("");
     let token = body.get("token").and_then(|v| v.as_str()).unwrap_or("");
     let urls: Vec<String> = body
@@ -2033,17 +2051,76 @@ async fn handle_collect_reports(
     Json(reports).into_response()
 }
 
-async fn handle_peer_connections(State(state): State<Arc<AppState>>) -> Response {
+async fn handle_group(State(state): State<Arc<AppState>>) -> Response {
+    let group = state.peers.group();
+    Json(json!({
+        "groupId": group.group_id,
+        "mobiles": group.mobiles,
+        "computers": state.peers.list_peers(),
+        "local": state.peers.get_local_environment_fast()
+    })).into_response()
+}
+
+async fn handle_group_sync(
+    State(state): State<Arc<AppState>>, headers: HeaderMap, uri: Uri,
+    Json(sync): Json<crate::peers::group::Sync>,
+) -> Response {
+    let token = extract_auth_token(&headers, &uri).unwrap_or_default();
+    match state.peers.receive_group(sync, &token) {
+        Some(grants) => {
+            state.drop_revoked_clients();
+            ([(header::CACHE_CONTROL, "no-store")], Json(grants)).into_response()
+        }
+        None => err_json(StatusCode::FORBIDDEN, "需要群組電腦授權"),
+    }
+}
+
+async fn handle_revoke_member(
+    State(state): State<Arc<AppState>>, AxumPath(id): AxumPath<String>,
+) -> Response {
+    if state.peers.group().mobiles.contains(&id) {
+        state.peers.revoke_member(&id);
+    } else if state.peers.delete_peer(&id, true) {
+        state.peers.revoke_member(&id);
+    } else {
+        return err_json(StatusCode::NOT_FOUND, "找不到裝置");
+    }
+    state.drop_revoked_clients();
+    Json(json!({"ok":true})).into_response()
+}
+
+async fn handle_peer_connections(
+    State(state): State<Arc<AppState>>, headers: HeaderMap, uri: Uri,
+) -> Response {
+    let token = extract_auth_token(&headers, &uri).unwrap_or_default();
+    let mobile = crate::peers::group::mobile_id(&state.store, &token);
+    if let Some(id) = &mobile {
+        let peers = state.store.list_peers();
+        futures_util::future::join_all(peers.iter().map(|peer| async {
+            let key = format!("mobileGrant:{}:{id}", peer.peer.id);
+            if state.store.get_kv(&key, String::new()).is_empty() {
+                if let Some(url) = state.peers.race_peer_health(peer).await.and_then(|p| p.active_url) {
+                    if let Err(error) = state.peers.sync_group(peer, &url).await {
+                        eprintln!("could not enroll mobile on {}: {}", peer.peer.id, error.without_url());
+                    }
+                }
+            }
+        })).await;
+    }
     let list: Vec<Value> = state
         .store
         .list_peers()
         .into_iter()
         .filter_map(|p| {
-            let tok = p.token?;
+            let grant = match &mobile {
+                Some(id) => state.store.get_kv(&format!("mobileGrant:{}:{id}", p.peer.id), String::new()),
+                None => client_grant(&p.token?, &p.peer.id),
+            };
+            if grant.is_empty() { return None; }
             Some(json!({
                 "id": p.peer.id,
                 "urls": p.peer.urls,
-                "token": client_grant(&tok, &p.peer.id),
+                "token": grant,
             }))
         })
         .collect();
@@ -2089,7 +2166,9 @@ async fn handle_delete_peer(
     AxumPath(id): AxumPath<String>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    if state.peers.delete_peer(&id, q.get("notify").map(String::as_str) != Some("0")) {
+    let notify = q.get("notify").map(String::as_str) != Some("0");
+    if state.peers.delete_peer(&id, notify) {
+        if notify { state.peers.revoke_member(&id); }
         state.drop_revoked_clients();
         Json(json!({ "ok": true })).into_response()
     } else {
