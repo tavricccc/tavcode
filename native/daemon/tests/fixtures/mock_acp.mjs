@@ -323,6 +323,12 @@ rl.on("line", async (line) => {
       return;
     }
 
+    if (text === "brief_work") {
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      return;
+    }
+
     if (text === "delegate_via_mcp") {
       // 1. Verify unauthorized MCP request fails with 401
       const badRes = await fetch(mcpUrl, {

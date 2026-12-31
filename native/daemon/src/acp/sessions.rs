@@ -786,7 +786,11 @@ impl SessionManager {
                 result = &mut prompt => break result,
                 _ = steer_ready.notified(), if can_steer => {
                     let next = self.queued_messages.lock().get_mut(thread_id).and_then(|q| {
-                        q.first().filter(|(_, m)| m.mode.as_deref() == Some("steer"))?;
+                        // Agents take steered text literally, so a command waits to be the next prompt.
+                        // Whatever was sent after it waits too, which keeps the order.
+                        q.first().filter(|(_, m)| {
+                            m.mode.as_deref() == Some("steer") && !is_slash_command(&m.content)
+                        })?;
                         Some(q.remove(0))
                     });
                     let Some((id, msg)) = next else { continue };

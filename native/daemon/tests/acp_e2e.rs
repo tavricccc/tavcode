@@ -561,6 +561,20 @@ async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate()
     assert_eq!(replies.iter().filter(|e| e.payload["content"].as_str()
         .is_some_and(|s| s.contains("retry-as-prompt"))).count(), 1);
 
+    // A steered command must run as a prompt of its own, before queued messages.
+    for (content, mode) in [("brief_work", "queue"), ("queued-after-command", "queue"), ("/compact", "steer")] {
+        client.post(format!("{}/api/threads/{thread_id}/messages", daemon.url))
+            .json(&json!({ "content": content, "mode": mode }))
+            .send().await.unwrap().error_for_status().unwrap();
+    }
+    wait_thread_status(&client, &daemon.url, &thread_id, &["idle"]).await;
+    let commands = daemon.state.store.get_thread_events(&thread_id, 0, 2000, 0);
+    let replies = commands.iter().filter(|e| e.kind == "assistant_message")
+        .filter_map(|e| e.payload["content"].as_str()).collect::<Vec<_>>();
+    let tail = &replies[replies.len() - 2..];
+    assert!(tail[0].contains("/compact") && !tail[0].contains("steered:"), "replies={tail:?}");
+    assert!(tail[1].contains("queued-after-command"), "replies={tail:?}");
+
     // 9. Full-access mode auto-approves session/request_permission (including MCP tool prompts)
     let before_approvals = rows.iter().filter(|e| e.kind == "approval_request").count();
     client
