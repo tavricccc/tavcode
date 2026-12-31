@@ -105,7 +105,7 @@ pub fn icon_button(
         .active(|s| s.bg(alpha(t.text, 0.12)))
         .on_click(on_click)
         .tip(tip, t)
-        .child(icon(name, if t.is_compact() { 20.0 } else { 16.0 }, if pressed { t.accent_surface_foreground } else { t.text_muted }))
+        .child(icon(name, 16.0, if pressed { t.accent_surface_foreground } else { t.text_muted }))
 }
 
 /// 40px bar that moves the window when dragged and maximises it on double-click.

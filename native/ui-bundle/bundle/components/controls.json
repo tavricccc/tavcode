@@ -34,26 +34,17 @@
     "tooltipMaxWidth": 420
   },
   "compact": {
-    "iconSize": 20,
-    "buttonHeight": 42,
-    "buttonFontSize": 15,
-    "smallButtonHeight": 36,
+    "iconSize": 18,
+    "buttonHeight": 38,
+    "buttonFontSize": 13,
+    "smallButtonHeight": 34,
     "segmentHeight": 34,
-    "segmentFontSize": 14,
-    "selectHeight": 40,
-    "selectFontSize": 15,
-    "fieldHeight": 42,
-    "fieldPaddingX": 14,
-    "fieldFontSize": 16,
-    "sliderThumbSize": 28,
-    "buttonPaddingX": 18,
-    "buttonIconSize": 17,
-    "smallButtonPaddingX": 14,
-    "smallButtonFontSize": 14,
-    "switchWidth": 51,
-    "switchHeight": 31,
-    "switchInset": 2,
-    "switchThumbSize": 27,
-    "chipFontSize": 12
+    "segmentFontSize": 13,
+    "selectHeight": 38,
+    "selectFontSize": 13,
+    "fieldHeight": 36,
+    "fieldPaddingX": 11,
+    "fieldFontSize": 15,
+    "sliderThumbSize": 24
   }
 }

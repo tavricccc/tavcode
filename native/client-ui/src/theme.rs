@@ -96,10 +96,9 @@ impl ThemeTokens {
         (base_px * self.round).max(0.0)
     }
 
-    /// A text size of the app. There are only whole steps, and a phone reads at a larger one.
+    /// A text size of the app: whole steps on a desktop, the exact size on a sharper phone screen.
     pub fn font(&self, base: f32) -> Pixels {
-        let step = base.round();
-        px(if self.is_compact() && step <= 15.0 { step + 1.0 } else { step })
+        px(if self.is_compact() { base } else { base.round() })
     }
 
     /// Whether measures of the phone layout apply.

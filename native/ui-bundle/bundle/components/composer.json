@@ -38,11 +38,11 @@
     "outerPaddingX": 13,
     "outerPaddingTop": 8,
     "outerPaddingBottom": 8,
-    "editorMinHeight": 23,
+    "editorMinHeight": 21,
     "editorPaddingTop": 10,
     "editorPaddingBottom": 5,
-    "editorFontSize": 16,
-    "editorLineHeight": 23,
+    "editorFontSize": 15,
+    "editorLineHeight": 21,
     "controlsPadding": 7,
     "controlsGap": 2,
     "leadingGap": 2,
@@ -51,9 +51,6 @@
     "voiceButtonSize": 36,
     "sendButtonSize": 36,
     "modelPickerHeight": 36,
-    "modelPickerPaddingX": 6,
-    "modelPickerFontSize": 14,
-    "sendModeFontSize": 13,
-    "voiceStatusFontSize": 14
+    "modelPickerPaddingX": 6
   }
 }
