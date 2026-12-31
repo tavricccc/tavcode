@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, windows-2022, windows-11-arm]
+        os: [windows-2025, windows-2022]
     runs-on: ${{ matrix.os }}
     env:
       CARGO_INCREMENTAL: '0'
@@ -20,14 +20,11 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup default 1.100.1
-      - name: Describe
+      - name: Add media playback
         shell: pwsh
-        run: |
-          Get-Service Audiosrv, AudioEndpointBuilder | Format-Table Name, Status, StartType
-          Get-CimInstance Win32_SoundDevice | Format-Table Name, Status
-          if (Get-Command Install-WindowsFeature -ErrorAction Ignore) { Install-WindowsFeature Server-Media-Foundation | Format-List Success, RestartNeeded }
-          Start-Service Audiosrv
-          Test-Path C:\Windows\System32\mfplat.dll, C:\Windows\System32\msmpeg2vdec.dll, C:\Windows\System32\Windows.Media.dll, C:\Windows\System32\MFMediaEngine.dll
+        run: Install-WindowsFeature Server-Media-Foundation | Format-List Success,RestartNeeded,ExitCode
+      - name: Add a sound device
+        uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925 # v1.0.6
       - name: Test
         working-directory: native/desktop
         run: cargo test --locked --lib -- --nocapture --test-threads=1 audio video

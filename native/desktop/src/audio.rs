@@ -13,8 +13,10 @@ use windows::{
         Playback::{MediaPlaybackState, MediaPlayer, MediaPlayerFailedEventArgs},
     },
     Storage::Streams::{DataWriter, InMemoryRandomAccessStream},
-    core::HSTRING,
+    core::{HRESULT, HSTRING},
 };
+
+const MF_E_NO_AUDIO_PLAYBACK_DEVICE: HRESULT = HRESULT(0xC00D36FA_u32 as i32);
 
 #[derive(Debug)]
 pub struct AudioPlayer {
@@ -54,7 +56,7 @@ impl AudioPlayer {
             player.player.MediaFailed(&TypedEventHandler::new(
                 move |_, args: windows::core::Ref<MediaPlayerFailedEventArgs>| {
                     let args = args.ok()?;
-                    *failed.lock().unwrap() = Some((args.Error()?, args.ExtendedErrorCode()?));
+                    *failed.lock().unwrap() = Some(args.ExtendedErrorCode()?);
                     Ok(())
                 },
             ))?;
@@ -66,10 +68,11 @@ impl AudioPlayer {
         // The length is known once Windows has decoded the start. Without it, it cannot play.
         let until = Instant::now() + Duration::from_secs(5);
         while player.state().duration <= 0.0 {
-            let failure = *failure.lock().unwrap();
-            if failure.is_some() || Instant::now() > until {
-                eprintln!("Windows could not open the media: {failure:?}");
-                return Err("無法播放這種格式".into());
+            match *failure.lock().unwrap() {
+                Some(MF_E_NO_AUDIO_PLAYBACK_DEVICE) => return Err("這台電腦沒有可用的音效裝置".into()),
+                Some(_) => return Err("無法播放這種格式".into()),
+                None if Instant::now() > until => return Err("無法播放：Windows 沒有回應".into()),
+                None => {}
             }
             std::thread::sleep(Duration::from_millis(20));
         }
