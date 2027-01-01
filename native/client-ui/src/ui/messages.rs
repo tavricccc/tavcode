@@ -2273,8 +2273,9 @@ fn render_virtual_row(
                     .flex()
                     .items_center()
                     .gap(px(8.0))
+                    // As tall as a reply of one line, which takes its place.
+                    .h(px(reply_line_height(t) + padding * 2.0))
                     .px(px(padding))
-                    .py(px((padding - 2.0).max(8.0)))
                     .smooth(t.card_radius(), t.muted);
                 if has_subs {
                     const MAX_VISIBLE: usize = 4;
@@ -2401,6 +2402,7 @@ fn row_margins(ctx: &VirtualRenderCtx, row: &VirtualRow) -> (f32, f32) {
         VirtualRow::AssistantMdBlock { .. }
         | VirtualRow::AssistantCodeChunk { .. }
         | VirtualRow::AssistantTypingTail { .. } => (8.0, 4.0),
+        VirtualRow::WaitingDot if ctx.content.bubbles => (8.0, 4.0),
         VirtualRow::AssistantFooter { .. } => (4.0, 8.0),
         _ => (0.0, 0.0),
     }
