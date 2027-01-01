@@ -243,6 +243,10 @@ pub fn parse_codespan_file_ref(raw: &str) -> Option<ParsedFileRef> {
     }
     if file.path.starts_with('/') {
         let multi_seg = file.path[1..].contains('/');
+        // A lone `/` is about the character, and must not open the whole disk.
+        if file.path == "/" {
+            return None;
+        }
         if trimmed.ends_with('/') || !file.ext.is_empty() || multi_seg {
             return Some(file);
         }
@@ -262,7 +266,7 @@ pub fn bare_file_matches(text: &str) -> Vec<String> {
     static BARE_RE: OnceLock<Regex> = OnceLock::new();
     let re = BARE_RE.get_or_init(|| {
         Regex::new(
-            r#"(?i)(?:file:///[^\s<>"'`，。；、：！？「」『』（）()]+|[a-z]:[\\/][^\s<>"'`，。；、：！？「」『』（）()]+|(?:\.{1,2}|~)[\\/][^\s<>"'`，。；、：！？「」『』（）()]+|/(?:[^\s<>"'`，。；、：！？「」『』（）()/]+/)+[^\s<>"'`，。；、：！？「」『』（）()/]*|/[^\s<>"'`，。；、：！？「」『』（）()/]+\.[a-z0-9]{1,12}(?:(?:#L?|:)\d+(?:[-–]L?\d+|:\d+)?)?)"#,
+            r#"(?i)(?:file:///[^\s<>"'`，。；、：！？「」『』（）()]+|[a-z]:[\\/](?:Program Files(?: \(x86\))?[\\/])?[^\s<>"'`，。；、：！？「」『』（）()]+|(?:\.{1,2}|~)[\\/][^\s<>"'`，。；、：！？「」『』（）()]+|/(?:[^\s<>"'`，。；、：！？「」『』（）()/]+/)+[^\s<>"'`，。；、：！？「」『』（）()/]*|/[^\s<>"'`，。；、：！？「」『』（）()/]+\.[a-z0-9]{1,12}(?:(?:#L?|:)\d+(?:[-–]L?\d+|:\d+)?)?)"#,
         )
         .unwrap()
     });
@@ -294,9 +298,12 @@ pub fn message_files(content: &str) -> HashSet<String> {
     let mut found = HashSet::new();
 
     static MD_LINK: OnceLock<Regex> = OnceLock::new();
-    let md_link = MD_LINK.get_or_init(|| Regex::new(r"!?\[[^\]]*\]\(([^)\s]+)").unwrap());
+    // The address may hold pairs of parentheses, as in `Program%20Files%20(x86)`, or be in `<>` with spaces.
+    let md_link = MD_LINK.get_or_init(|| {
+        Regex::new(r"!?\[[^\]]*\]\((?:<([^<>\r\n]+)>|((?:[^()\s]|\([^()\s]*\))+))").unwrap()
+    });
     for cap in md_link.captures_iter(content) {
-        if let Some(href) = cap.get(1) {
+        if let Some(href) = cap.get(1).or_else(|| cap.get(2)) {
             if let Some(f) = parse_file_ref(href.as_str(), "") {
                 found.insert(f.path);
             }

@@ -6,6 +6,7 @@ pub mod document;
 pub mod file_icons;
 pub mod file_ref;
 pub mod format;
+pub mod highlight;
 pub mod markdown;
 pub mod media;
 pub mod notice;

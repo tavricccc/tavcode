@@ -2,7 +2,7 @@
 //! `apps/web/src/lib/markdown.ts`: GitHub flavour, single line breaks kept, file and
 //! thread references as chips, and raw HTML shown as text.
 
-use crate::file_ref::{ParsedFileRef, find_bare_paths, parse_codespan_file_ref, parse_file_ref};
+use crate::file_ref::{ParsedFileRef, find_bare_paths, parse_codespan_file_ref, parse_file_ref, parse_link_file_ref};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
@@ -144,7 +144,7 @@ pub fn next_file_link(text: &str) -> Option<(&str, ParsedFileRef, &str)> {
         let middle = from + found;
         from = middle + 2;
         let target = &text[middle + 2..];
-        let end = target.find([')', ' ', '\n', '\t']).filter(|at| target.as_bytes()[*at] == b')');
+        let end = link_end(target);
         let open = text[..middle].rfind('[').filter(|at| {
             let label = &text[at + 1..middle];
             !label.is_empty() && !label.contains([']', '\n'])
@@ -156,6 +156,21 @@ pub fn next_file_link(text: &str) -> Option<(&str, ParsedFileRef, &str)> {
         }
         if let Some(file) = parse_file_ref(href, &text[open + 1..middle]) {
             return Some((&text[..open], file, &target[end + 1..]));
+        }
+    }
+    None
+}
+
+/// Where the `)` of a link is. The address may hold pairs of its own, as in `Program%20Files%20(x86)`.
+fn link_end(target: &str) -> Option<usize> {
+    let mut open = 0;
+    for (at, c) in target.char_indices() {
+        match c {
+            '(' => open += 1,
+            ')' if open == 0 => return Some(at),
+            ')' => open -= 1,
+            c if c.is_whitespace() => return None,
+            _ => {}
         }
     }
     None
@@ -298,7 +313,7 @@ impl Builder {
 
     fn finish_link(&mut self, href: &str, content: Vec<Span>) {
         let label: String = content.iter().map(|span| span.text.as_str()).collect();
-        if let Some(file) = parse_file_ref(href, &label) {
+        if let Some(file) = parse_link_file_ref(href, &label) {
             self.spans.push(file_span(&self.styled(String::new()), file));
         } else if is_external_link(href) {
             self.spans.extend(content.into_iter().map(|span| Span { link: Some(href.to_string()), ..span }));
@@ -694,6 +709,17 @@ mod tests {
                 ("npm run", None),
             ]
         );
+    }
+
+    #[test]
+    fn slashes_in_prose_are_no_folders() {
+        for source in ["輸入 `/` 開頭的指令", "呼叫 `/api/health`", "[首頁](/) 與 [文件](/docs/api)", "`設定`/主題/遠端"] {
+            assert!(paragraph(source).iter().all(|span| !matches!(span.kind, SpanKind::File(_))), "{source}");
+        }
+        assert_eq!(texts(&paragraph("[文件](/docs/api)")), ["文件"]);
+        let Some(Block::Tight(spans)) = parse_user_text("[a](file:///C:/Program%20Files%20(x86)/a.txt)").into_iter().next()
+        else { panic!() };
+        assert_eq!(texts(&spans), ["a.txt"]);
     }
 
     #[test]

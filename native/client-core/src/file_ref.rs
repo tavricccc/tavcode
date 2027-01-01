@@ -350,43 +350,132 @@ pub fn parse_file_ref(raw: &str, label: &str) -> Option<ParsedFileRef> {
     Some(ParsedFileRef { path, name, ext, kind, line, end_line })
 }
 
-/// Port of `parseCodespanFileRef`: an inline code span counts as a reference only when it
-/// cannot be mistaken for a slash command (`/plan`) or a property access (`a.b`).
+/// Folders found at the root of a computer. A route (`/api/health`) or a list in prose
+/// (`/發版/安裝`) is written the same way, so any other first segment needs a file name at the end.
+const ROOT_FOLDERS: &[&str] = &[
+    "Applications", "Library", "System", "Users", "Volumes", "bin", "boot", "cores", "data", "etc", "home", "lib",
+    "lib64", "media", "mnt", "nix", "opt", "private", "root", "run", "sbin", "srv", "tmp", "usr", "var", "workspace",
+    "workspaces",
+];
+
+/// `/usr/...`, or `/c/...` as Git Bash writes a drive.
+fn starts_at_root_folder(path: &str) -> bool {
+    let first = path.trim_start_matches('/').split('/').next().unwrap_or_default();
+    matches!(first.as_bytes(), [drive] if drive.is_ascii_alphabetic()) || ROOT_FOLDERS.contains(&first)
+}
+
+/// An extension with a letter in it: `v1.2` has none.
+fn has_file_ext(ext: &str) -> bool {
+    ext.bytes().any(|b| b.is_ascii_alphabetic())
+}
+
+/// A lone `/`, a route or a slash command, rather than something on a disk.
+fn is_route(file: &ParsedFileRef) -> bool {
+    let Some(rest) = file.path.strip_prefix('/') else { return false };
+    if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+        return true;
+    }
+    let nested = rest.contains('/');
+    let known = nested && KNOWN_EXTENSIONLESS_FILES.contains(&file.name.to_ascii_lowercase().as_str());
+    !(known || has_file_ext(&file.ext) || file.line.is_some() || starts_at_root_folder(&file.path))
+}
+
+/// Stands for many paths or for one only the writer knows: `src/*.rs`, `<id>/a.png`,
+/// `/threads/:id`, `%TEMP%/a.log`, `$HOME/a`.
+fn is_placeholder(path: &str) -> bool {
+    let first = path.split('/').next().unwrap_or_default();
+    path.contains(['*', '?', '<', '>', '|', '"', '{', '}'])
+        || path.split('/').any(|part| part.starts_with(':'))
+        || first.starts_with('$')
+        || (first.len() > 2 && first.starts_with('%') && first.ends_with('%'))
+}
+
+/// `github.com/owner/repo` and `192.168.1.2:4390`.
+fn is_address(path: &str) -> bool {
+    let host = path.split(['/', ':']).next().unwrap_or_default();
+    let numbers = host.split('.').count() == 4 && host.starts_with(|c: char| c.is_ascii_digit());
+    let domain = host.rsplit_once('.').is_some_and(|(name, top)| {
+        !name.is_empty()
+            && ["com", "org", "net", "io", "dev", "ai", "co", "gg", "me", "tw", "cn", "jp", "uk"].contains(&top)
+    });
+    numbers || (domain && path.contains('/'))
+}
+
+/// Inline code that only looks like a path: code, a command line, a shortcut or markup.
+fn is_code(text: &str) -> bool {
+    if ["=>", "===", "!==", "&&", "||", "](", "://"].iter().any(|mark| text.contains(mark))
+        || text.contains([';', '{', '}'])
+        || text.ends_with("()")
+        || text.starts_with('-')
+    {
+        return true;
+    }
+    // An option after a path: `a.ps1 -Level Full`.
+    let option = text.match_indices(" -").any(|(at, _)| {
+        text[at + 2..].starts_with(|c: char| c == '-' || c.is_ascii_alphabetic())
+    });
+    if option || is_drive(text) {
+        return option;
+    }
+    let first = text.split(['/', '\\']).next().unwrap_or_default();
+    let shortcut = first.split_once('+').is_some_and(|(key, _)| {
+        ["ctrl", "shift", "alt", "cmd", "win", "option", "meta", "⌘"].contains(&key.trim().to_lowercase().as_str())
+    });
+    // `tsc a.ts b.ts` names files, but is none.
+    let mut words = text.split_whitespace().rev().skip(1);
+    shortcut
+        || first.contains('=')
+        || ["\\]", "\\)", "\\/"].iter().any(|escape| text.contains(escape))
+        || words.any(|word| word.rsplit_once('.').is_some_and(|(name, ext)| {
+            !name.is_empty() && ext.len() <= 4 && has_file_ext(ext) && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+        }))
+}
+
+/// The target of a Markdown link. A link to a route of a website is no folder.
+pub fn parse_link_file_ref(href: &str, label: &str) -> Option<ParsedFileRef> {
+    parse_file_ref(href, label).filter(|file| !is_route(file))
+}
+
+/// An inline code span counts as a reference only when it cannot be mistaken for something else.
+/// The web has an older form of these rules in `parseCodespanFileRef`.
 pub fn parse_codespan_file_ref(raw: &str) -> Option<ParsedFileRef> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.contains(['\r', '\n']) {
         return None;
     }
-    let file_uri = trimmed.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("file://"));
-    let looks_like_code = ["=>", "===", "!==", "&&", "||"].iter().any(|op| trimmed.contains(op))
-        || trimmed.contains([';', '{', '}'])
-        || trimmed.ends_with("()");
-    if !file_uri && looks_like_code {
+    if trimmed.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("file://")) {
+        return parse_file_ref(trimmed, "");
+    }
+    if is_code(trimmed) {
         return None;
     }
     let file = parse_file_ref(trimmed, "")?;
-    let known = KNOWN_EXTENSIONLESS_FILES.contains(&file.name.to_ascii_lowercase().as_str());
-    if file_uri || known || file.line.is_some() || (is_drive(&file.path) && file.path.as_bytes().get(2) == Some(&b'/')) {
-        return Some(file);
-    }
-    if let Some(rest) = file.path.strip_prefix('/') {
-        let two_segments = rest.split_once('/').is_some_and(|(first, next)| {
-            !first.is_empty()
-                && !first.contains(char::is_whitespace)
-                && next.chars().next().is_some_and(|c| c != '/' && !c.is_whitespace())
-        });
-        return (trimmed.ends_with('/') || !file.ext.is_empty() || two_segments).then_some(file);
-    }
-    let first_segment = |text: &str, slashes: &[char]| {
-        text.find(slashes).is_some_and(|at| at > 0 && !text[..at].contains(char::is_whitespace))
-    };
-    if is_name_pair(&file.path, &file.ext) && !trimmed.ends_with(['/', '\\']) {
+    if is_placeholder(&file.path) {
         return None;
     }
-    let single_folder = trimmed.len() > 1
-        && trimmed.ends_with(['/', '\\'])
-        && !trimmed[..trimmed.len() - 1].contains(|c: char| c.is_whitespace() || c == '/' || c == '\\');
-    (first_segment(&file.path, &['/']) || single_folder).then_some(file)
+    if is_drive(&file.path) {
+        return Some(file);
+    }
+    let folder_mark = trimmed.ends_with(['/', '\\']);
+    if let Some(rest) = file.path.strip_prefix('/') {
+        // `/home` may be a command, `/home/` is a folder.
+        let plain_word = !rest.contains('/') && file.ext.is_empty() && file.line.is_none() && !folder_mark;
+        return (!plain_word && !is_route(&file)).then_some(file);
+    }
+    let (first, nested) = match file.path.split_once('/') {
+        Some((first, _)) => (first, true),
+        None => (file.path.as_str(), false),
+    };
+    if is_address(&file.path) || (nested && first.contains(char::is_whitespace)) {
+        return None;
+    }
+    if KNOWN_EXTENSIONLESS_FILES.contains(&file.name.to_ascii_lowercase().as_str()) || file.line.is_some() {
+        return Some(file);
+    }
+    if !nested {
+        return (folder_mark && !first.contains(char::is_whitespace)).then_some(file);
+    }
+    (folder_mark || !is_name_pair(&file.path, &file.ext)).then_some(file)
 }
 
 /// `owner/name` without a file extension is far more often a model (`deepseek/deepseek-v3.2`),
@@ -417,7 +506,8 @@ pub fn find_bare_paths(text: &str) -> Vec<(std::ops::Range<usize>, ParsedFileRef
                 continue;
             }
         }
-        let end = rest.find(stops).unwrap_or(rest.len());
+        let from = program_files(rest).unwrap_or(0);
+        let end = from + rest[from..].find(stops).unwrap_or(rest.len() - from);
         let token = &rest[..end];
         if !bare_path_starts(token) || crate::project_paths::is_abbreviated_path(token) {
             continue;
@@ -430,12 +520,34 @@ pub fn find_bare_paths(text: &str) -> Vec<(std::ops::Range<usize>, ParsedFileRef
         if !bare_path_starts(token) {
             continue;
         }
-        if let Some(file) = parse_file_ref(token, "") {
-            skip_to = at + token.len();
-            found.push((at..skip_to, file));
+        let Some(file) = parse_file_ref(token, "") else { continue };
+        let uri = token.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"));
+        // `%TEMP%/a/b.png` and `手機/README.md` only hold a path that starts further left.
+        let cut = token.starts_with('/')
+            && before.is_some_and(|p| {
+                matches!(p, '%' | '}' | ')' | ']' | '.' | '-' | '*' | '~' | '$' | '>' | '@')
+                    || (p.is_alphanumeric() && !starts_at_root_folder(token))
+            });
+        if !uri && (cut || is_placeholder(&file.path) || is_route(&file)) {
+            // None of what follows in this word is a path of its own.
+            skip_to = at + end;
+            continue;
         }
+        skip_to = at + token.len();
+        found.push((at..skip_to, file));
     }
     found
+}
+
+/// The length of `C:\Program Files\` at the start of the text, the one common folder with a space.
+fn program_files(text: &str) -> Option<usize> {
+    if !is_drive(text) {
+        return None;
+    }
+    [r"\Program Files (x86)\", r"\Program Files\"].iter().find_map(|folder| {
+        let found = text.get(2..2 + folder.len())?.replace('/', "\\");
+        found.eq_ignore_ascii_case(folder).then_some(2 + folder.len())
+    })
 }
 
 fn bare_path_starts(token: &str) -> bool {
@@ -564,6 +676,36 @@ mod tests {
     }
 
     #[test]
+    fn code_spans_skip_everything_else_with_a_slash() {
+        for text in [
+            "/", "//", "/home", "/license", "/api/health", "/api/*", "/api/threads/:id/entry", "/api/settings/",
+            "Ctrl+\\", "Ctrl+Shift+\\", "Ctrl+/", "VITE_ENTRY=https://a.dev/x.html", "--proxy=http://127.0.0.1:0",
+            "--listen 192.168.x.x:4390", "127.0.0.1:4390", "192.168.1.2:4390", "github.com/owner/repo", "memory/*.md",
+            "%TEMP%\\logs\\a.log", "$HOME/.ssh/config", ".tavcode/attachments/<threadId>/", "sudo nano /etc/hosts",
+            "src/a.rs src/b.rs", "scripts/test.ps1 -Level Full", "[a.rs](file:///C:/repo/a.rs#L2)", r"^#!\[cfg\(unix\)\]",
+            "F / D / B",
+        ] {
+            assert!(parse_codespan_file_ref(text).is_none(), "{text}");
+        }
+        for text in [
+            "release/app Setup 0.1.0.exe", "C:\\My Files\\a 1.png", "R:\\", "/tmp/a", "/home/", "/c/Users/me", "src/a.rs:4",
+            "apps/web/src/marks", ".tavcode\\worktrees\\", "file:///C:/a%20b.md", "src/[id]/page.tsx", "./", "../a",
+        ] {
+            assert_eq!(parse_codespan_file_ref(text).is_some(), text != "./", "{text}");
+        }
+    }
+
+    #[test]
+    fn links_to_routes_are_no_folders() {
+        for href in ["/", "/docs/api", "/pricing"] {
+            assert!(parse_link_file_ref(href, "").is_none(), "{href}");
+        }
+        for href in ["/docs/api.md", "/usr/local", "docs", "src/ui", "file:///C:/repo"] {
+            assert_eq!(parse_link_file_ref(href, "").is_some(), href != "docs", "{href}");
+        }
+    }
+
+    #[test]
     fn finds_bare_paths_in_prose() {
         let paths = |text: &str| -> Vec<String> {
             find_bare_paths(text).into_iter().map(|(range, _)| text[range].to_string()).collect()
@@ -574,6 +716,13 @@ mod tests {
         assert_eq!(paths("看\"C:\\我的 圖\\a 1.png\"這張"), ["\"C:\\我的 圖\\a 1.png\""]);
         assert!(paths("C:/a/... C:/… ~/...").is_empty());
         assert!(paths("https://example.com/a/b and either/or").is_empty());
+        assert!(paths("/發版/安裝/付費 和 設定/主題/遠端，GET /api/peers/x、/api/* 桌面/手機/README.md").is_empty());
+        assert!(paths("%TEMP%/lab/a.png ~/src/*/x /shots/a-{b,c}.png /target/ C:/<id>/a.png").is_empty());
+        assert_eq!(paths("在/usr/bin下 開/etc/hosts"), ["/usr/bin", "/etc/hosts"]);
+        assert_eq!(
+            paths(r"看 C:\Program Files (x86)\App\a.exe 和 C:/Program Files/b.txt"),
+            [r"C:\Program Files (x86)\App\a.exe", "C:/Program Files/b.txt"]
+        );
     }
 
     #[test]
