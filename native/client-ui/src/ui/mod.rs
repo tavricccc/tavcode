@@ -2531,7 +2531,12 @@ impl TavcodeApp {
             })
             .cloned()
             .collect();
-        out.sort_by(|a, b| b.last_message_at.cmp(&a.last_message_at));
+        // Bots stay in place when a background turn finishes.
+        out.sort_by(|a, b| match (a.bot, b.bot) {
+            (true, true) => a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)),
+            (false, false) => b.last_message_at.cmp(&a.last_message_at),
+            _ => b.bot.cmp(&a.bot),
+        });
         out
     }
 
@@ -2635,6 +2640,10 @@ impl TavcodeApp {
     }
 
     pub fn set_settled(&mut self, thread_id: &str, settled: bool) {
+        self.organize_conversation(thread_id, if settled { "settle" } else { "unsettle" });
+    }
+
+    fn organize_conversation(&mut self, thread_id: &str, action: &'static str) {
         let Some(thread) = self.threads.iter().find(|t| t.id == thread_id).cloned() else {
             return;
         };
@@ -2648,7 +2657,6 @@ impl TavcodeApp {
         let api = self.api.clone();
         let tx = self.ui_tx.clone();
         let tid = thread_id.to_string();
-        let action = if settled { "settle" } else { "unsettle" };
         self.rt.spawn(async move {
             match api.organize_thread(&tid, action, None, base.as_deref()).await {
                 Ok(updated) => {
@@ -2656,7 +2664,7 @@ impl TavcodeApp {
                 }
                 Err(e) => {
                     let _ = tx.send(UiSignal::Toast {
-                        text: format!("更新結案狀態失敗：{e}"),
+                        text: format!("更新對話失敗：{e}"),
                         is_error: true,
                     });
                 }

@@ -23,7 +23,7 @@ pub fn render_context_card(
     cx: &mut Context<TavcodeApp>,
 ) -> impl IntoElement {
     let t = app.theme.clone();
-    let show_work = !app.modal_state.assistant_bubbles;
+    let show_work = !thread.bot && !app.modal_state.assistant_bubbles;
     let children: Vec<Thread> = app
         .threads
         .iter()

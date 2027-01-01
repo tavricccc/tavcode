@@ -2435,7 +2435,7 @@ fn render_timeline_inner(
         ThreadStatus::Running | ThreadStatus::WaitingSubagent | ThreadStatus::NeedsApproval
     );
 
-    let bubbles = app.modal_state.assistant_bubbles;
+    let bubbles = thread.bot || app.modal_state.assistant_bubbles;
     if app
         .blocks_cache
         .get(&tid)

@@ -4,7 +4,7 @@ use crate::ui::parts::{Tactile, rounded_icon_button};
 use crate::platform::{Haptic, feel};
 use crate::format::{format_compact_count, format_relative_time};
 use crate::icons::brand_logo_image;
-use crate::protocol::Thread;
+use crate::protocol::{Thread, ThreadStatus};
 use crate::theme::ThemeTokens;
 use crate::ui::bounce::{Scrolled, bouncy, bouncy_area};
 use crate::ui::panes::ThreadDrag;
@@ -286,6 +286,26 @@ pub(super) fn render_list(
             .into_any_element();
     }
 
+    // Keep space for the regular list even with many bots on a small phone.
+    let pinned = threads.partition_point(|thread| thread.bot);
+    if pinned > 0 && pinned < threads.len() && !has_query {
+        let mut bots = threads;
+        let regular = bots.split_off(pinned);
+        return frame
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id("pinned-bots")
+                    .max_h(gpui::relative(0.4))
+                    .flex_none()
+                    .overflow_y_scroll()
+                    .children(bots.iter().map(|bot| render_row(app, bot, t, cx))),
+            )
+            .child(render_list(app, regular, has_query, end, t, cx))
+            .into_any_element();
+    }
+
     let threads = Rc::new(threads);
     let grip = render_grip(app, &threads, end, t, cx);
     // Matched text makes a row taller, and `uniform_list` needs equal heights.
@@ -513,6 +533,14 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
             .child(crate::format::single_line_title(&thread.title))
     };
     let part = |item: ThreadRowItem| -> Option<AnyElement> {
+        if thread.bot {
+            match item {
+                ThreadRowItem::RelativeTime | ThreadRowItem::SubagentCount | ThreadRowItem::DiffStats => return None,
+                ThreadRowItem::StatusChip if thread.auto_resume.is_none()
+                    && matches!(thread.status, ThreadStatus::Running | ThreadStatus::WaitingSubagent) => return None,
+                _ => {}
+            }
+        }
         Some(match item {
             ThreadRowItem::ProjectMark => project_mark(thread, t, 13.0),
             ThreadRowItem::ProjectName => div().flex_1().min_w_0().truncate().child(project.clone()).into_any_element(),
@@ -619,6 +647,7 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                 .child(
                     line()
                         .when(one_line, |el| el.h(px(style.row_title_line_height)))
+                        .when(thread.bot, |el| el.child(icon("bot", 14.0, color)))
                         .children(layout.row_top.iter().filter_map(|item| part(*item))),
                 )
                 .when(!one_line, |el| el.child(title()))
@@ -779,7 +808,7 @@ pub fn render_row_menu(app: &TavcodeApp, window: &Window, cx: &mut Context<Tavco
     let settled = thread.settled;
     let mark = |name: &str| icon(name, menu.icon_size, t.text);
     let sheet = SheetHandle::default();
-    let rows: Vec<AnyElement> = snap.layouts.menus.thread.iter().filter_map(|item| {
+    let mut rows: Vec<AnyElement> = snap.layouts.menus.thread.iter().filter_map(|item| {
         let (id, sheet) = (id.clone(), sheet.clone());
         Some(match item {
             ThreadMenuItem::OpenBeside => {
@@ -825,6 +854,19 @@ pub fn render_row_menu(app: &TavcodeApp, window: &Window, cx: &mut Context<Tavco
             }
         })
     }).collect();
+    if thread.parent_thread_id.is_none() {
+        let handle = sheet.clone();
+        let bot = thread.bot;
+        let toggle = popup_row("menu-bot", false, t, cx.listener(move |this, _, window, cx| {
+            this.dismiss(&handle, close_row_menu, window);
+            this.organize_conversation(&id, if bot { "unbot" } else { "bot" });
+            cx.notify();
+        }))
+        .child(mark("bot"))
+        .child(if bot { "改回一般對話" } else { "設為 Bot 並置頂" })
+        .into_any_element();
+        rows.insert(0, toggle);
+    }
     let size = window.viewport_size();
     let count = rows.len() as f32;
     let row_height = menu.row_line_height + menu.row_padding_y * 2.0;
