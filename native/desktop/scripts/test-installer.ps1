@@ -56,6 +56,9 @@ function Assert-Removed {
 # Update an NSIS installation while it runs, with a shortcut the user deleted and autostart on.
 Invoke-Timed 'old: first install' $Previous '/S'
 Start-Tavcode
+if (!(Test-Path -LiteralPath $run)) {
+    New-Item -Path $run -Force | Out-Null
+}
 Set-ItemProperty $run tavcode "`"$dir\tavcode.exe`" --background"
 Remove-Item -LiteralPath $links[1]
 Invoke-Timed 'new: update a running NSIS installation' $Setup '/S', '--updated'
