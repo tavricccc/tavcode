@@ -169,6 +169,12 @@ impl TavcodeApp {
 
     /// Sets device and folder together. A path only has a meaning on its own device.
     pub fn set_draft_target(&mut self, env_id: String, cwd: String, cx: &mut Context<Self>) {
+        self.apply_draft_target(env_id, cwd, cx);
+        self.folder_browse = None;
+    }
+
+    /// Like [`Self::set_draft_target`], but leaves the folder picker open.
+    pub fn apply_draft_target(&mut self, env_id: String, cwd: String, cx: &mut Context<Self>) {
         if self.draft_env() != Some(env_id.as_str()) {
             let uploads: Vec<u64> = self.attachments_for("new").iter().map(|(id, _)| *id).collect();
             for id in &uploads {
@@ -181,7 +187,6 @@ impl TavcodeApp {
         }
         self.draft_env_id = Some(env_id);
         self.new_thread_cwd = cwd;
-        self.folder_browse = None;
         self.sync_draft_selection();
         cx.notify();
     }
