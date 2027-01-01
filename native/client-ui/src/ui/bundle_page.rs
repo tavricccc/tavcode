@@ -1,6 +1,6 @@
 //! Draws the pages a UI bundle describes, from a fixed set of elements.
 
-use crate::ui::shapes::{Smooth, Divided, divider};
+use crate::ui::shapes::Smooth;
 use crate::theme::ThemeTokens;
 use crate::ui::modals::settings::{
     BtnVariant, SelectOption, appearance, general::patch_local_setting, leave::Leave, render_md_btn, render_md_select,
@@ -141,7 +141,7 @@ impl Painter<'_> {
             Node::List(n) => {
                 let rows = self.nodes(&n.children, at, cx).into_iter().enumerate();
                 self.container(n, div().flex().flex_col())
-                    .children(rows.map(|(i, row)| div().when(i > 0, |s| s.divided_above(0.0, t.border)).child(row)))
+                    .children(rows.map(|(i, row)| div().when(i > 0, |s| s.border_t_1().border_color(t.border)).child(row)))
                     .into_any_element()
             }
             Node::Scroll(n) => crate::ui::bounce::bouncy_box(SharedString::from(format!("{at}/bounce")), div()
@@ -159,7 +159,7 @@ impl Painter<'_> {
                 Some(size) => div().flex_none().size(self.space(size)).into_any_element(),
                 None => div().flex_1().into_any_element(),
             },
-            Node::Divider(_) => divider(t.border).into_any_element(),
+            Node::Divider(_) => div().w_full().h(px(1.0)).flex_none().bg(t.border).into_any_element(),
             Node::Text(n) => self.text(n),
             Node::Icon(n) => {
                 icon(&n.name, n.size.unwrap_or(t.controls().icon_size), n.color.map_or(t.text, |c| t.color(c))).into_any_element()

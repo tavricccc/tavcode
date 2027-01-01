@@ -208,6 +208,8 @@ impl RenderOnce for Sheet {
                         .min_h(px(style.top_button_size))
                         .pl(px(16.0))
                         .pr(px(6.0))
+                        .border_b_1()
+                        .border_color(alpha(t.text, 0.07))
                         .flex()
                         .items_center()
                         .child(

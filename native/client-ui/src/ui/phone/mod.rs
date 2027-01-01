@@ -417,6 +417,8 @@ impl TavcodeApp {
                     .px(px(6.0))
                     .pr(px(6.0 + caption_space()))
                     .gap(px(6.0))
+                    .border_b_1()
+                    .border_color(t.border)
                     .child(back(window, cx))
                     .child(
                         div()

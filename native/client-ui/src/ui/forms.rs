@@ -1,6 +1,6 @@
 //! Questions an agent asks in a conversation (matching apps/web/src/components/PendingForms.tsx).
 
-use crate::ui::shapes::{Smooth, Divided};
+use crate::ui::shapes::Smooth;
 use crate::ui::parts::Tactile;
 use super::TavcodeApp;
 use crate::protocol::{Thread, ThreadEvent};
@@ -245,7 +245,7 @@ pub(super) fn render_pending_forms(
         .overflow_hidden()
         .children(forms.iter().enumerate().map(|(index, event)| {
             render_form(app, thread, event, t, cx)
-                .when(index > 0, |s| s.divided_above(12.0, t.border))
+                .when(index > 0, |s| s.border_t_1().border_color(t.border))
         }))
         .into_any_element()
 }

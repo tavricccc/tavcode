@@ -5,7 +5,7 @@
 //! - Nested expandable file tree, inline collapsible unified diff viewer, background tasks, subagents list,
 //!   subagent live view (reusing `composer::render_composer_zone`), and in-drawer Quick Look preview tab.
 
-use crate::ui::shapes::{Divided, group_corners};
+use crate::ui::shapes::group_corners;
 use crate::ui::parts::Tactile;
 use crate::ui::disclosure::disclosure;
 use crate::file_ref::{ParsedFileRef, RefKind, parse_file_ref};
@@ -755,6 +755,8 @@ pub(super) fn render_surface_sheet(
                     .flex_none()
                     .px(px(10.0))
                     .pb(px(8.0))
+                    .border_b_1()
+                    .border_color(t.border)
                     .flex()
                     .items_center()
                     .gap(px(6.0))
@@ -1079,6 +1081,8 @@ fn render_diff_surface(
                 .h(px(36.0))
                 .flex_none()
                 .px(px(12.0))
+                .border_b_1()
+                .border_color(t.border)
                 .flex()
                 .items_center()
                 .justify_between()
@@ -1767,7 +1771,8 @@ fn render_subagents_list(
         .child(
             div()
                 .flex_none()
-                .divided_above(12.0, t.border)
+                .border_t_1()
+                .border_color(t.border)
                 .px(px(12.0))
                 .py(px(7.0))
                 .text_size(t.font(12.0))
@@ -1796,6 +1801,8 @@ fn render_subagent_live_view(
         .child(
             div()
                 .flex_none()
+                .border_b_1()
+                .border_color(t.border)
                 .px(px(12.0))
                 .py(px(7.0))
                 .flex()

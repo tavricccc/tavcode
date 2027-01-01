@@ -306,7 +306,7 @@ pub(super) fn render_chat_header(
         .text_size(px(style.font_size))
         .font_weight(FontWeight(f32::from(style.font_weight)))
         .when(pane.split, |el| {
-            el.when(pane.focused, |el| {
+            el.border_b_1().border_color(t.border).when(pane.focused, |el| {
                 el.bg(focus_bg)
                     .child(div().absolute().left_0().right_0().bottom_0().h(px(style.focus_line_height)).bg(t.accent))
             })

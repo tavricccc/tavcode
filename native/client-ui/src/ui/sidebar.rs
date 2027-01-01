@@ -1,6 +1,5 @@
 //! Left sidebar: search, filters, conversation list and app-level buttons (`Sidebar.tsx`, `ThreadRows.tsx`).
 
-use crate::ui::shapes::Divided;
 use crate::ui::parts::{Tactile, rounded_icon_button};
 use crate::platform::{Haptic, feel};
 use crate::format::{format_compact_count, format_relative_time};
@@ -614,7 +613,7 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                 }))
                 .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
                 // Rows without space between them are told apart by a line.
-                .when(style.row_gap == 0.0, |s| s.divided_below(style.row_padding_x, t.border))
+                .when(style.row_gap == 0.0, |s| s.border_b_1().border_color(crate::ui::parts::alpha(t.border, 0.65)))
                 .child(
                     line()
                         .when(one_line, |el| el.h(px(style.row_title_line_height)))

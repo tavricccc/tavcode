@@ -1,6 +1,6 @@
 //! Token tab of the usage dialog: what every account on every device has used.
 
-use crate::ui::shapes::{Smooth, Divided};
+use crate::ui::shapes::Smooth;
 use crate::ui::parts::Tactile;
 use crate::format::{format_tokens, format_usd};
 use crate::protocol::{DriverKind, TokenUsageReport, TokenUsageRow};
@@ -710,7 +710,7 @@ fn render_ranking(
                             }
                             cx.notify();
                         }))
-                        .when(i > 0, |s| s.divided_above(16.0, t.border))
+                        .when(i > 0, |s| s.border_t_1().border_color(t.border))
                         .py(px(11.0))
                         .flex()
                         .items_center()

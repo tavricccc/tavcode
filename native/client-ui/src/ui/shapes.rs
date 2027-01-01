@@ -1,6 +1,6 @@
-//! Shapes GPUI has no style for: corners of continuous curvature, and the wavy line between two things.
+//! Shapes GPUI has no style for: corners of continuous curvature, and Markdown horizontal rules.
 
-use gpui::{Bounds, Canvas, Corners, Div, Hsla, PathBuilder, Pixels, Point, Window, canvas, point, prelude::*, px};
+use gpui::{Bounds, Canvas, Corners, Hsla, PathBuilder, Pixels, Point, Window, canvas, point, prelude::*, px};
 
 /// How much of a corner eases into the straight edges, as in Apple's `.continuous`.
 const SMOOTHING: f32 = 0.6;
@@ -132,23 +132,17 @@ pub fn group_corners(at: usize, count: usize, outer: f32, inner: f32) -> Corners
     Corners { top_left: top, top_right: top, bottom_right: bottom, bottom_left: bottom }
 }
 
-fn wave(color: Hsla, upright: bool) -> Canvas<()> {
+pub fn markdown_rule(color: impl Into<Hsla>) -> Canvas<()> {
+    let color = color.into();
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
             if !in_sight(bounds, window) {
                 return;
             }
-            let (length, middle) = if upright {
-                (bounds.size.height, bounds.size.width / 2.0)
-            } else {
-                (bounds.size.width, bounds.size.height / 2.0)
-            };
-            let length = f32::from(length);
-            let at = |along: f32, off: f32| {
-                let off = middle + px(off);
-                bounds.origin + if upright { point(off, px(along)) } else { point(px(along), off) }
-            };
+            let length = f32::from(bounds.size.width);
+            let middle = bounds.size.height / 2.0;
+            let at = |along: f32, off: f32| bounds.origin + point(px(along), middle + px(off));
             // Whole waves, so both ends rest on the middle.
             let half = length / (length / WAVE_LENGTH * 2.0).round().max(1.0);
             let mut path = PathBuilder::stroke(px(WAVE_STROKE));
@@ -164,31 +158,10 @@ fn wave(color: Hsla, upright: bool) -> Canvas<()> {
             }
         },
     )
+    .w_full()
+    .h(px(WAVE_HEIGHT))
+    .flex_none()
 }
-
-/// The wavy line between two things below each other.
-pub fn divider(color: impl Into<Hsla>) -> Canvas<()> {
-    wave(color.into(), false).w_full().h(px(WAVE_HEIGHT)).flex_none()
-}
-
-/// The same between two things side by side.
-pub fn upright_divider(color: impl Into<Hsla>) -> Canvas<()> {
-    wave(color.into(), true).h_full().w(px(WAVE_HEIGHT)).flex_none()
-}
-
-/// Draws the line within an element, `inset` away from its sides, without taking room.
-pub trait Divided: ParentElement + Sized {
-    fn divided_above(self, inset: f32, color: impl Into<Hsla>) -> Self {
-        self.child(divider(color).w_auto().absolute().top_0().left(px(inset)).right(px(inset)))
-    }
-
-    fn divided_below(self, inset: f32, color: impl Into<Hsla>) -> Self {
-        self.child(divider(color).w_auto().absolute().bottom_0().left(px(inset)).right(px(inset)))
-    }
-}
-
-impl Divided for Div {}
-impl Divided for gpui::Stateful<Div> {}
 
 #[cfg(test)]
 mod tests {

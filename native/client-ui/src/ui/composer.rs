@@ -4,7 +4,7 @@
 //! Explicitly targets `Option<&Thread>` (`Some(thread)` or `None` for new chat),
 //! so split panes and subagent drawers share one implementation without ever misrouting sends.
 
-use crate::ui::shapes::{Smooth, Divided, divider, upright_divider};
+use crate::ui::shapes::Smooth;
 use crate::ui::parts::{Tactile, FACE_GROUP, face};
 use crate::platform::{Haptic, feel};
 use crate::platform::{Feature, supports};
@@ -1125,7 +1125,7 @@ fn render_model_picker_popover(
                 },
             );
             el.child(option_row("思考程度", select.into_any_element()))
-                .child(div().px(px(12.0)).child(divider(t.border)))
+                .child(div().h(px(1.0)).ml(px(12.0)).bg(t.border))
         })
         .child({
             let select = render_select(
@@ -1161,8 +1161,8 @@ fn render_model_picker_popover(
                         .w(px(style.rail_width))
                         .flex_none()
                         .p(px(RAIL_PADDING))
-                        .relative()
-                        .child(upright_divider(t.border).h_auto().absolute().top(px(8.0)).bottom(px(8.0)).right_0())
+                        .border_r_1()
+                        .border_color(t.border)
                         .flex()
                         .flex_col()
                         .gap(px(3.0))
@@ -1373,7 +1373,8 @@ fn render_model_picker_popover(
             div()
                 .flex_none()
                 .p(px(8.0))
-                .divided_above(12.0, t.border)
+                .border_t_1()
+                .border_color(t.border)
                 .child(
                     div()
                         .h(px(style.search_height))

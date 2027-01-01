@@ -2,7 +2,7 @@
 //! and mouse text selection, code blocks, work groups, subagent rows, approvals/secrets/forms,
 //! turn image galleries, jump-to-latest button, and turns scrubber.
 
-use crate::ui::shapes::{Smooth, Divided, divider};
+use crate::ui::shapes::{Smooth, markdown_rule};
 use crate::ui::parts::Tactile;
 use crate::platform::{Haptic, feel};
 use crate::file_ref::ParsedFileRef;
@@ -1812,6 +1812,8 @@ fn render_assistant_code_chunk(
                     .py(px(7.0))
                     .bg(mix_rgba(t.code_background, t.muted, 0.85))
                     .rounded_t(px(t.nested_radius(t.card_radius(), 1.0)))
+                    .border_b_1()
+                    .border_color(t.border)
                     .flex()
                     .items_center()
                     .justify_between()
@@ -3328,7 +3330,8 @@ fn render_work_block(
                 .pb(px(if phone { 4.0 } else { 5.0 }))
                 .px(px(2.0))
                 .when(phone, |s| s.min_h(px(38.0)))
-                .divided_below(0.0, t.border)
+                .border_b_1()
+                .border_color(rgba_alpha(t.border, 0.72))
                 .flex()
                 .items_center()
                 .gap(px(7.0))
@@ -3721,6 +3724,8 @@ fn render_work_step(
                         .py(px(5.0))
                         .rounded_t(px(t.nested_radius(t.card_radius(), 1.0)))
                         .bg(mix_rgba(t.secondary, t.muted, 0.72))
+                        .border_b_1()
+                        .border_color(t.border)
                         .flex()
                         .items_start()
                         .gap(px(8.0))
@@ -5376,6 +5381,8 @@ fn render_md_block(
                         .py(px(7.0))
                         .bg(mix_rgba(t.code_background, t.muted, 0.85))
                         .rounded_t(px(t.nested_radius(t.card_radius(), 1.0)))
+                        .border_b_1()
+                        .border_color(t.border)
                         .flex()
                         .items_center()
                         .justify_between()
@@ -5483,7 +5490,7 @@ fn render_md_block(
                 .into_any_element()
         }
         Block::Table { head, rows } => {
-            // Borderless outer table with a wavy line below the header and every row but the last
+            // Borderless outer table with 1.5px header underline and 1px row underlines (last row no border)
             let row_count = rows.len();
             div()
                 .w_full()
@@ -5497,7 +5504,8 @@ fn render_md_block(
                             .w_full()
                             .flex()
                             .flex_row()
-                            .divided_below(0.0, t.border)
+                            .border_b(px(1.5))
+                            .border_color(t.border)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.text)
                             .children(head.iter().enumerate().map(|(ci, cell)| {
@@ -5524,7 +5532,7 @@ fn render_md_block(
                         .w_full()
                         .flex()
                         .flex_row()
-                        .when(!is_last, |s| s.divided_below(0.0, t.border))
+                        .when(!is_last, |s| s.border_b_1().border_color(t.border))
                         .children(row.iter().enumerate().map(|(ci, cell)| {
                             div()
                                 .flex_1()
@@ -5544,7 +5552,7 @@ fn render_md_block(
                 }))
                 .into_any_element()
         }
-        Block::Rule => divider(t.border).into_any_element(),
+        Block::Rule => markdown_rule(t.border).into_any_element(),
     }
 }
 

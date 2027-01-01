@@ -1,7 +1,7 @@
 //! Usage dialog — aligned with `apps/web/src/components/UsageModal.tsx`,
 //! `apps/web/src/lib/usage.ts`, and `apps/web/src/dialogs.css`.
 
-use crate::ui::shapes::{Smooth, Divided};
+use crate::ui::shapes::Smooth;
 use crate::format::remaining_percent;
 use crate::ui::parts::{driver_mark, icon_button};
 use crate::protocol::{DriverKind, ProviderUsageSnapshot, UsageWindow};
@@ -228,6 +228,8 @@ pub fn render_usage_dialog(
                 .min_h(px(48.0))
                 .pl(px(20.0))
                 .pr(px(15.0))
+                .border_b_1()
+                .border_color(t.border)
                 .flex()
                 .items_center()
                 .gap(px(10.0))
@@ -291,7 +293,7 @@ fn render_usage_group(
                 .children(accounts.iter().enumerate().map(|(idx, acct)| {
                     let label = account_label(acct, accounts);
                     div()
-                        .when(idx > 0, |s| s.divided_above(0.0, t.border))
+                        .when(idx > 0, |s| s.border_t_1().border_color(t.border))
                         .py(px(14.0))
                         .flex()
                         .map(|s| if narrow { s.flex_col().gap(px(10.0)) } else { s.items_center().gap(px(20.0)) })

@@ -1,7 +1,6 @@
 //! Floating top-right Context Card (`274px`, radius `27px`, bg `var(--muted)`)
 //! aligned with `apps/web/src/components/ContextCard.tsx` and `workspace.css`.
 
-use crate::ui::shapes::Divided;
 use crate::ui::parts::Tactile;
 use crate::format::{
     editor_display_name, format_compact_count, format_short_duration, remaining_percent,
@@ -114,7 +113,7 @@ pub fn render_context_card(
         div()
             .px(px(pad_x))
             .py(px(pad_y))
-            .when(with_border, |s| s.divided_above(10.0, t.border))
+            .when(with_border, |s| s.border_t_1().border_color(t.border))
             .flex()
             .flex_col()
             .gap(px(2.0))

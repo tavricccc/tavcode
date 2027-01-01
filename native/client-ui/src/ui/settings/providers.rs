@@ -3,7 +3,7 @@
 //! #2 (Windows PowerShell 7 status & one-click install in shared environment check UI),
 //! and #3 (daemon-computed actual storage locations per instance).
 
-use crate::ui::shapes::{Smooth, Divided};
+use crate::ui::shapes::Smooth;
 use crate::ui::parts::Tactile;
 use crate::ui::parts::driver_mark;
 use crate::protocol::*;
@@ -545,7 +545,7 @@ fn render_providers_list(
                         .id(SharedString::from(format!("prov-row-{idx}")))
                         .when(idx == 0, |s| s.rounded_t(px(t.card_radius())))
                         .when(idx + 1 == instances.len(), |s| s.rounded_b(px(t.card_radius())))
-                        .when(idx > 0, |s| s.divided_above(16.0, t.border))
+                        .when(idx > 0, |s| s.border_t_1().border_color(t.border))
                         .min_h(px(44.0))
                         .px(px(16.0))
                         .py(px(9.0))
@@ -683,7 +683,7 @@ fn render_providers_list(
                         .id(SharedString::from(format!("rt-row-{idx}")))
                         .when(idx == 0, |s| s.rounded_t(px(t.card_radius())))
                         .when(idx + 1 == runtimes.len(), |s| s.rounded_b(px(t.card_radius())))
-                        .when(idx > 0, |s| s.divided_above(16.0, t.border))
+                        .when(idx > 0, |s| s.border_t_1().border_color(t.border))
                         .min_h(px(44.0))
                         .px(px(16.0))
                         .py(px(9.0))
@@ -791,7 +791,7 @@ fn render_tool_row(
     let track_bg = with_alpha(t.text, 0.09);
 
     div()
-        .when(idx > 0, |s| s.divided_above(16.0, t.border))
+        .when(idx > 0, |s| s.border_t_1().border_color(t.border))
         .min_h(px(52.0))
         .px(px(16.0))
         .py(px(10.0))
@@ -1500,8 +1500,9 @@ fn render_storage_locations_block(
     let multi = locations.is_some_and(|l| l.len() > 1);
 
     div()
-        .divided_above(0.0, t.border)
-        .pt(px(14.0))
+        .border_t_1()
+        .border_color(t.border)
+        .pt(px(12.0))
         .pb(px(4.0))
         .flex()
         .flex_col()
