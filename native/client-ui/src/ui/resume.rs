@@ -173,11 +173,13 @@ fn render_schedule(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut 
         > chrono::DateTime::parse_from_rfc3339(&schedule.resume_at).ok()).unwrap_or(&schedule.resume_at);
     let wait = format_wait(display_at, now);
     let busy = app.resume.busy.get(id).copied();
-    let checking = busy == Some(ResumeAction::Check) || (!paused && !manual && wait.is_none());
+    let unknown = schedule.resume_at.is_empty();
+    let checking = busy == Some(ResumeAction::Check) || (!unknown && !paused && !manual && wait.is_none());
 
     let title = if switched { "排程已暫停" } else if manual { "已排定送出" } else { "已達用量上限" };
     let detail = match &wait {
         _ if switched => "切回原本的供應商後才會送出".to_owned(),
+        _ if unknown => "無法取得重置時間，請手動重試".to_owned(),
         Some(wait) => {
             let at = format_reset_time(display_at, now);
             let state = if manual { "送出" } else if turned_off { "重置，自動送出已暫停" }
@@ -200,7 +202,7 @@ fn render_schedule(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut 
         }
     };
     let mut buttons = Vec::new();
-    if !manual && !switched {
+    if !manual && !switched && !unknown {
         let (toggle, label) = if turned_off {
             ("resume", if wait.is_some() { "重置後繼續" } else { "恢復自動送出" })
         } else { ("pause", "暫停自動送出") };
@@ -215,7 +217,7 @@ fn render_schedule(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut 
         }
     }
     if !switched {
-        let label = if continues { "立即繼續" } else { "立即送出" };
+        let label = if unknown { "重試" } else if continues { "立即繼續" } else { "立即送出" };
         let look = if turned_off { BtnVariant::Secondary } else { BtnVariant::Tonal };
         buttons.push(button(format!("resume-send-{id}"), label, None, look, !phone, busy.is_some(),
             busy == Some(ResumeAction::Send), t, act(ResumeAction::Send)));

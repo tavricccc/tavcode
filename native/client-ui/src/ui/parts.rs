@@ -343,6 +343,9 @@ impl TavcodeApp {
             if paused {
                 return Some(chip(Some("clock-3"), "已暫停".into(), Tone::Muted));
             }
+            if ar.resume_at.is_empty() {
+                return Some(chip(Some("clock-3"), "等待重試".into(), Tone::Muted));
+            }
             let label = format_short_countdown(&ar.resume_at, ar.reason != "limit_reached");
             return Some(chip(Some("clock-3"), label, Tone::Accent));
         }

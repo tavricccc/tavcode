@@ -574,6 +574,16 @@ impl SessionManager {
         input: SendMessageInput,
         source: Option<&str>,
     ) -> Result<SendMessageResult, String> {
+        self.dispatch_turn(thread_id, input, source, None).await
+    }
+
+    async fn dispatch_turn(
+        self: &Arc<Self>,
+        thread_id: &str,
+        input: SendMessageInput,
+        source: Option<&str>,
+        scheduled: Option<Vec<SendMessageInput>>,
+    ) -> Result<SendMessageResult, String> {
         let mut thread = self
             .store
             .get_thread(thread_id)
@@ -618,6 +628,9 @@ impl SessionManager {
             let sessions = if steer { Some(self.sessions.lock().await) } else { None };
             let mut active = self.active_turns.lock();
             let busy = !active.insert(thread_id.to_string());
+            if busy && scheduled.is_some() {
+                return Err("對話仍在執行，排程已保留".into());
+            }
             let mut payload = json!({
                 "content": input.content, "attachments": input.attachments, "pending": busy, "mode": input.mode,
             });
@@ -640,6 +653,18 @@ impl SessionManager {
                     queue.push((event.id.clone(), input));
                 }
                 return Ok(SendMessageResult { thread, event, queued: true });
+            }
+            // Publish the remaining turns before the first can finish or a new send can overtake them.
+            if let Some(followups) = scheduled.filter(|items| !items.is_empty()) {
+                let mut queues = self.queued_messages.lock();
+                let queue = queues.entry(thread_id.to_owned()).or_default();
+                for next in followups {
+                    let pending = self.store.append_event(thread_id, "user_message", json!({
+                        "content": next.content, "attachments": next.attachments, "pending": true, "mode": "queue",
+                    }), None);
+                    queue.push((pending.id.clone(), next));
+                    self.emit_thread_event(pending);
+                }
             }
             self.stopped_threads.lock().remove(thread_id);
             event
@@ -2085,7 +2110,7 @@ impl SessionManager {
         let after = |delay: Duration| (now + delay).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let resume_at = quota_reset_delay(error).map(after)
             .or_else(|| exhausted_reset_at(snap, now.timestamp_millis(), &thread.model))
-            .unwrap_or_else(|| after(Duration::minutes(15)));
+            .unwrap_or_default();
         let ts = now_iso();
         let retry = if worked || (input.content.trim().is_empty() && input.attachments.as_ref().is_none_or(Vec::is_empty)) {
             ("請繼續未完成的工作".to_owned(), None)
@@ -2132,6 +2157,8 @@ impl SessionManager {
         resume_at: Option<&str>,
         detail: Option<&str>,
     ) -> Result<Option<Thread>, String> {
+        let busy = self.resuming.lock();
+        if busy.contains(thread_id) { return Err("排程正在送出，請稍後再試".into()); }
         let Some(thread) = self.store.get_thread(thread_id) else {
             return Ok(None);
         };
@@ -2179,6 +2206,8 @@ impl SessionManager {
     }
 
     pub fn cancel_auto_resume(&self, thread_id: &str) -> Option<Thread> {
+        let busy = self.resuming.lock();
+        if busy.contains(thread_id) { return None; }
         let updated = self.store.update_thread(
             thread_id,
             ThreadPatch {
@@ -2191,6 +2220,8 @@ impl SessionManager {
     }
 
     pub fn remove_auto_resume_item(&self, thread_id: &str, item_id: &str) -> Option<Thread> {
+        let busy = self.resuming.lock();
+        if busy.contains(thread_id) { return None; }
         let thread = self.store.get_thread(thread_id)?;
         let mut ar = thread.auto_resume?;
         let orig_len = ar.items.len();
@@ -2198,6 +2229,7 @@ impl SessionManager {
         if ar.items.len() == orig_len {
             return None;
         }
+        ar.updated_at = now_iso();
         let next = if ar.items.is_empty() { None } else { Some(ar) };
         let updated = self.store.update_thread(
             thread_id,
@@ -2247,45 +2279,9 @@ impl SessionManager {
         if self.active_turns.lock().contains(thread_id) {
             return Err("對話仍在執行，排程已保留".into());
         }
-        let reason = ar.reason.clone();
-        let mut combined = ar
-            .items
-            .iter()
-            .map(|i| i.content.as_str())
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        let combined_attachments: Vec<AttachmentInput> = ar
-            .items
-            .into_iter()
-            .filter_map(|i| i.attachments)
-            .flatten()
-            .collect();
-        if combined.is_empty() && combined_attachments.is_empty() && reason == "limit_reached" {
-            combined = "請繼續未完成的工作".to_string();
-        }
-        // send_message clears the schedule after it successfully claims the turn.
-        if !combined.is_empty() || !combined_attachments.is_empty() {
-            let _ = self
-                .send_message(
-                    thread_id,
-                    SendMessageInput {
-                        content: combined,
-                        expected_selection: None,
-                        attachments: if combined_attachments.is_empty() {
-                            None
-                        } else {
-                            Some(combined_attachments)
-                        },
-                        model: None,
-                        thinking_level: None,
-                        runtime_mode: None,
-                        provider_instance_id: None,
-                        mode: None,
-                    },
-                )
-                .await?;
-        }
+        let (first, rest) = queue::scheduled_turns(ar.items, ar.reason == "limit_reached")
+            .ok_or("排程沒有可送出的訊息")?;
+        self.dispatch_turn(thread_id, first, None, Some(rest)).await?;
         Ok(self.store.get_thread(thread_id))
     }
 
@@ -2313,7 +2309,7 @@ impl SessionManager {
                 thread.status,
                 ThreadStatus::Running | ThreadStatus::WaitingSubagent | ThreadStatus::NeedsApproval
             );
-            if ar.automatic.unwrap_or(global_enabled)
+            if !ar.resume_at.is_empty() && ar.automatic.unwrap_or(global_enabled)
                 && !ar.snoozed()
                 && !busy
                 && ar.retry_count.is_none()
@@ -2338,6 +2334,8 @@ impl SessionManager {
 
     /// Moves a schedule, unless it was sent or cancelled in the meantime.
     fn postpone_auto_resume(&self, thread_id: &str, resume_at: String, detail: Option<String>) {
+        let busy = self.resuming.lock();
+        if busy.contains(thread_id) { return; }
         let Some(mut schedule) = self.store.get_thread(thread_id).and_then(|thread| thread.auto_resume) else { return };
         schedule.resume_at = resume_at;
         schedule.updated_at = now_iso();
@@ -2359,7 +2357,7 @@ impl SessionManager {
             .into_iter()
             .filter_map(|thread| {
                 let schedule = thread.auto_resume.clone()?;
-                let ready = (schedule.reason == "manual" || schedule.automatic.unwrap_or(enabled))
+                let ready = !schedule.resume_at.is_empty() && (schedule.reason == "manual" || schedule.automatic.unwrap_or(enabled))
                     && !schedule.snoozed()
                     && schedule.provider_instance_id == thread.provider_instance_id
                     && !matches!(

@@ -115,3 +115,52 @@ fn queue_movement_stays_inside_the_list() {
     assert_eq!(move_to(1, 2, "down"), None);
     assert_eq!(move_to(1, 2, "up"), Some(0));
 }
+
+/// A scheduled retry and subsequent user requests are distinct turns, each with its own files.
+pub(super) fn scheduled_turns(
+    items: Vec<AutoResumeItem>,
+    interrupted: bool,
+) -> Option<(SendMessageInput, Vec<SendMessageInput>)> {
+    let mut turns = items
+        .into_iter()
+        .filter(|item| {
+            !item.content.trim().is_empty() || item.attachments.as_ref().is_some_and(|files| !files.is_empty())
+        })
+        .map(|item| SendMessageInput {
+            content: item.content,
+            attachments: item.attachments,
+            expected_selection: None,
+            model: None,
+            thinking_level: None,
+            runtime_mode: None,
+            provider_instance_id: None,
+            mode: Some("queue".into()),
+        });
+    let mut first = turns.next().or_else(|| {
+        interrupted.then(|| SendMessageInput {
+            content: "請繼續未完成的工作".to_owned(),
+            attachments: None,
+            expected_selection: None,
+            model: None,
+            thinking_level: None,
+            runtime_mode: None,
+            provider_instance_id: None,
+            mode: None,
+        })
+    })?;
+    first.mode = None;
+    Some((first, turns.collect()))
+}
+
+#[test]
+fn recovery_keeps_requests_separate() {
+    let items = ["first", "second", "third"].map(|s| resume_item(s.into(), None, "now"));
+    let (first, rest) = scheduled_turns(items.into(), true).unwrap();
+    assert_eq!(first.content, "first");
+    assert_eq!(
+        rest.iter().map(|m| m.content.as_str()).collect::<Vec<_>>(),
+        ["second", "third"]
+    );
+    assert!(rest.iter().all(|m| m.mode.as_deref() == Some("queue")));
+    assert!(scheduled_turns(vec![], false).is_none());
+}
