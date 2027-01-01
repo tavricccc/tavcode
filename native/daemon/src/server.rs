@@ -817,6 +817,7 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/tunnel/restart", post(handle_tunnel_restart))
         .route("/api/shutdown", post(handle_shutdown))
         .route("/api/fs/browse", get(handle_fs_browse))
+        .route("/api/fs/folder", post(handle_create_folder))
         .route("/api/media", get(handle_media))
         .route("/api/html-preview", post(handle_html_preview))
         .route("/api/themes", get(handle_list_themes))
@@ -2436,6 +2437,44 @@ async fn handle_shutdown(
         st.shutdown_notify.notify_waiters();
     });
     Json(json!({ "ok": true })).into_response()
+}
+
+fn child_folder(parent: &Path, name: &str) -> Option<PathBuf> {
+    if !parent.is_absolute() || name.trim().is_empty() || name.ends_with(['.', ' '])
+        || name.contains(['/', '\\', ':', '\0']) || name.starts_with('$')
+    {
+        return None;
+    }
+    Some(parent.join(name))
+}
+
+async fn handle_create_folder(Json(body): Json<Value>) -> Response {
+    let parent = Path::new(body["parent"].as_str().unwrap_or_default());
+    let name = body["name"].as_str().unwrap_or_default();
+    let Some(path) = child_folder(parent, name) else {
+        return err_json(StatusCode::BAD_REQUEST, "請輸入單一資料夾名稱");
+    };
+    match tokio::fs::create_dir(&path).await {
+        Ok(()) => handle_fs_browse(Query(HashMap::from([
+            ("dir".into(), path.to_string_lossy().into_owned()),
+            ("strict".into(), "true".into()),
+        ]))).await,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists =>
+            err_json(StatusCode::CONFLICT, "已有同名檔案或資料夾"),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, format!("無法新增資料夾：{e}")),
+    }
+}
+
+#[tokio::test]
+async fn create_only_one_new_child() {
+    let temp = tempfile::tempdir().unwrap();
+    let request = |name: &str| Json(json!({"parent": temp.path(), "name": name}));
+    for invalid in ["", ".", "..", "../escape", r"a\b", "a/b", "D:other"] {
+        assert_eq!(handle_create_folder(request(invalid)).await.status(), StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(handle_create_folder(request("新專案")).await.status(), StatusCode::OK);
+    assert!(temp.path().join("新專案").is_dir());
+    assert_eq!(handle_create_folder(request("新專案")).await.status(), StatusCode::CONFLICT);
 }
 
 async fn handle_fs_browse(Query(q): Query<HashMap<String, String>>) -> Response {

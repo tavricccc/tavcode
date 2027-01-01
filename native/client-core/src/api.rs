@@ -627,6 +627,10 @@ impl ApiClient {
         self.get_json(&format!("/api/fs/browse?dir={query}{strict}"), base).await
     }
 
+    pub async fn create_folder(&self, parent: &str, name: &str, base: Option<&str>) -> Result<DirListing> {
+        self.post_json("/api/fs/folder", &json!({ "parent": parent, "name": name }), base).await
+    }
+
     pub async fn link_peer(
         &self,
         peer_url: Option<&str>,
