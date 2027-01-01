@@ -34,6 +34,8 @@ const REACH: f32 = 20.0;
 const MARGIN: f32 = 12.0;
 /// How near to the top of the reply box it has to be let go to climb on it again.
 const SNAP: f32 = 44.0;
+/// How high it can go at the side of a phone, as a share of the conversation, to stay below the title.
+const HIGHEST: f32 = 0.25;
 /// A press that moves less than this is a tap, and a way this short needs no walk.
 const SLOP: f32 = 4.0;
 
@@ -233,7 +235,23 @@ fn dropped(feet: Point<Pixels>, pane: Bounds<Pixels>, composer: Bounds<Pixels>) 
     Place::Free((feet.x - pane.left()) / pane.size.width, (feet.y - pane.top()) / pane.size.height)
 }
 
+impl Place {
+    /// On a phone, where it would cover the text anywhere else, it goes to the nearest side.
+    fn on_phone(self) -> Self {
+        match self {
+            Self::Free(x, y) => Self::Free(x.clamp(0.0, 1.0).round(), y.max(HIGHEST)),
+            place => place,
+        }
+    }
+}
+
 impl TavcodeApp {
+    /// Where the user wants it, as far as this screen allows.
+    fn pet_place(&self) -> Place {
+        let place = self.modal_state.pet.place;
+        if self.phone.active() { place.on_phone() } else { place }
+    }
+
     fn pet_size(&self) -> f32 {
         if self.phone.active() { UNIT_PHONE } else { UNIT }
     }
@@ -283,7 +301,7 @@ impl TavcodeApp {
     /// Decides where the pet goes in this frame, before the messages that make room for it are drawn.
     /// `beside` is the space between the reply box and the right edge.
     fn pet_spot(&mut self, thread_id: Option<&str>, beside: f32) -> Spot {
-        let spot = match self.modal_state.pet.place {
+        let spot = match self.pet_place() {
             Place::Home if thread_id.is_some() && beside >= self.pet_width() + MARGIN + CARD_GAP => Spot::BesideComposer,
             Place::Home => Spot::OnComposer,
             Place::Composer(share) => Spot::Composer(share),
@@ -496,6 +514,14 @@ mod tests {
         assert_eq!(dropped(point(px(200.0), px(670.0)), pane, composer), Place::Composer(0.5));
         assert_eq!(dropped(point(px(200.0), px(740.0)), pane, composer), Place::Composer(0.5));
         assert_eq!(dropped(point(px(200.0), px(400.0)), pane, composer), Place::Free(0.5, 0.5));
+    }
+
+    #[test]
+    fn a_phone_keeps_it_on_the_reply_box_or_at_a_side() {
+        assert_eq!(Place::Free(0.4, 0.5).on_phone(), Place::Free(0.0, 0.5));
+        assert_eq!(Place::Free(0.6, 0.0).on_phone(), Place::Free(1.0, HIGHEST));
+        assert_eq!(Place::Composer(0.3).on_phone(), Place::Composer(0.3));
+        assert_eq!(Place::Home.on_phone(), Place::Home);
     }
 
     #[test]
