@@ -2,7 +2,7 @@
 //! and mouse text selection, code blocks, work groups, subagent rows, approvals/secrets/forms,
 //! turn image galleries, jump-to-latest button, and turns scrubber.
 
-use crate::ui::shapes::{Smooth, markdown_rule};
+use crate::ui::shapes::{Smooth, wavy_rule};
 use crate::ui::parts::Tactile;
 use crate::platform::{Haptic, feel};
 use crate::file_ref::ParsedFileRef;
@@ -3330,8 +3330,7 @@ fn render_work_block(
                 .pb(px(if phone { 4.0 } else { 5.0 }))
                 .px(px(2.0))
                 .when(phone, |s| s.min_h(px(38.0)))
-                .border_b_1()
-                .border_color(rgba_alpha(t.border, 0.72))
+                .child(wavy_rule(t.border).w_auto().absolute().bottom_0().left_0().right_0())
                 .flex()
                 .items_center()
                 .gap(px(7.0))
@@ -5552,7 +5551,7 @@ fn render_md_block(
                 }))
                 .into_any_element()
         }
-        Block::Rule => markdown_rule(t.border).into_any_element(),
+        Block::Rule => wavy_rule(t.border).into_any_element(),
     }
 }
 

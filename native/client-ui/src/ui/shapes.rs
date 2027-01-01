@@ -1,4 +1,4 @@
-//! Shapes GPUI has no style for: corners of continuous curvature, and Markdown horizontal rules.
+//! Shapes GPUI has no style for: corners of continuous curvature, and wavy horizontal rules.
 
 use gpui::{Bounds, Canvas, Corners, Hsla, PathBuilder, Pixels, Point, Window, canvas, point, prelude::*, px};
 
@@ -132,7 +132,7 @@ pub fn group_corners(at: usize, count: usize, outer: f32, inner: f32) -> Corners
     Corners { top_left: top, top_right: top, bottom_right: bottom, bottom_left: bottom }
 }
 
-pub fn markdown_rule(color: impl Into<Hsla>) -> Canvas<()> {
+pub fn wavy_rule(color: impl Into<Hsla>) -> Canvas<()> {
     let color = color.into();
     canvas(
         |_, _, _| (),
