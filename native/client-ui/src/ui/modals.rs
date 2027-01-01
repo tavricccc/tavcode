@@ -48,7 +48,7 @@ const SETTINGS_PAGES: &[NavPage] = &[
         label: "外觀",
         icon: "icons/palette.svg",
         group: "",
-        terms: "主題 深色 淺色 Theme AI 訊息氣泡 對話 思考 工具",
+        terms: "主題 深色 淺色 Theme 聊天氣泡模式 AI 訊息氣泡 對話 思考 工具",
     },
     NavPage {
         id: "voice",

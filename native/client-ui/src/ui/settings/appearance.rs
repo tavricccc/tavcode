@@ -33,8 +33,8 @@ pub fn render_appearance_section(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Con
         .flex_col()
         .gap(px(t.ui.tokens.spacing.xxl))
         .child(render_setting_row(
-            "AI 訊息氣泡",
-            Some("每段回覆各用一個氣泡，隱藏思考和工具紀錄".into()),
+            "聊天氣泡模式",
+            Some("每段 AI 回覆各用一個氣泡，隱藏思考和工具紀錄".into()),
             bubbles.into_any_element(),
             true,
             true,
