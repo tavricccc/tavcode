@@ -6089,8 +6089,11 @@ mod bubble_tests {
         ];
         let content = TimelineContent::new(&events, false, &[], true);
         // Running out of quota is a notice of its own.
-        assert_eq!(messages(&content), [("a", "部分結果")]);
-        assert!(matches!(content.blocks.last(), Some(TimelineBlock::Event { event, .. }) if is_usage_limit(event)));
+        let [TimelineBlock::Event { event: reply, .. }, TimelineBlock::Event { event: limit, .. }] = &content.blocks[..] else {
+            panic!("expected the reply and the notice")
+        };
+        assert_eq!(content.reply_text(reply), Some("部分結果"));
+        assert!(is_usage_limit(limit) && content.reply_text(limit).is_none());
         let failed = [event("e", "error", json!({"message": "internal details"}))];
         assert_eq!(messages(&TimelineContent::new(&failed, false, &[], true)), [("e", "回覆失敗")]);
         assert_eq!(event_text_ref(&events[4]), "internal details");
