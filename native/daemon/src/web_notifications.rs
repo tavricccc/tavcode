@@ -428,7 +428,7 @@ impl WebNotifications {
         if thread.status == ThreadStatus::Error {
             self.send(
                 &thread.id,
-                failure_notice(thread.auto_resume.as_ref()),
+                failure_notice(thread.auto_resume.as_ref(), self.store.get_app_settings().auto_resume_enabled),
                 WebPushKind::Error,
                 None,
             );

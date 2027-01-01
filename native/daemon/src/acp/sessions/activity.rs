@@ -25,6 +25,8 @@ pub(super) struct Activity {
     /// Work of its own that the agent announced before the current prompt had ended.
     next_turn: Option<OwnTurn>,
     open_tools: HashSet<String>,
+    /// Calls of Claude's `SendUserFile` that have not ended, with what they were asked to send.
+    file_calls: HashMap<String, Value>,
     /// Before the first prompt, agents only print notices.
     prompted: bool,
     ended_task: Option<(Instant, Value)>,
@@ -193,6 +195,28 @@ impl SessionManager {
     pub(super) fn settle_unread(&self, thread_id: &str, s: &mut LiveSession, status: &str) {
         for id in std::mem::take(&mut s.activity.unread) {
             self.emit_custom_event(thread_id, "status_change", json!({ "messageId": id, "status": status }));
+        }
+    }
+
+    /// Claude hands files over with a tool of its own, which only its own apps show.
+    pub(super) fn note_file_delivery(&self, thread_id: &str, s: &mut LiveSession, update: &Value) {
+        let Some(id) = update["toolCallId"].as_str() else { return };
+        let calls = &mut s.activity.file_calls;
+        if update.pointer("/_meta/claudeCode/toolName").and_then(Value::as_str) == Some("SendUserFile") {
+            calls.entry(id.to_owned()).or_default();
+        }
+        let Some(asked) = calls.get_mut(id) else { return };
+        if update["rawInput"]["files"].is_array() {
+            *asked = update["rawInput"].clone();
+        }
+        if !matches!(update["status"].as_str(), Some("completed" | "failed")) {
+            return;
+        }
+        let asked = calls.remove(id).unwrap_or_default();
+        let Some(thread) = self.store.get_thread(thread_id) else { return };
+        let root = Path::new(thread.worktree_path.as_deref().unwrap_or(&thread.cwd));
+        if let Some(sent) = sent_files(&asked, root) {
+            self.emit_custom_event(thread_id, "files_sent", sent);
         }
     }
 
@@ -555,4 +579,29 @@ mod tests {
         assert_eq!(cause("Scheduled prompt"), [json!("agent"), Value::Null, json!("Scheduled prompt")]);
         assert_eq!(cause(""), [json!("agent"), Value::Null, Value::Null]);
     }
+}
+
+/// The files of a `SendUserFile` call that are really there, by full path.
+fn sent_files(asked: &Value, root: &Path) -> Option<Value> {
+    let files: Vec<Value> = asked["files"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|file| root.join(file))
+        .filter(|path| path.is_file())
+        .map(|path| json!({ "path": path.to_string_lossy().replace('\\', "/") }))
+        .collect();
+    (!files.is_empty()).then(|| json!({ "files": files, "caption": asked["caption"].as_str().unwrap_or("").trim() }))
+}
+
+#[test]
+fn only_files_that_exist_are_shown_as_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.png"), b"x").unwrap();
+    let sent = sent_files(&json!({ "files": ["a.png", "gone.pdf"], "caption": " here " }), dir.path()).unwrap();
+    assert_eq!(sent["files"].as_array().unwrap().len(), 1);
+    assert!(sent["files"][0]["path"].as_str().unwrap().ends_with("/a.png"));
+    assert_eq!(sent["caption"], "here");
+    assert!(sent_files(&json!({ "files": ["gone.pdf"] }), dir.path()).is_none());
+    assert!(sent_files(&Value::Null, dir.path()).is_none());
 }

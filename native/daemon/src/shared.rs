@@ -393,6 +393,11 @@ pub fn mentions_file(event: &ThreadEvent, requested: &str) -> bool {
     if event.kind == "tool_call" || event.kind == "tool_update" {
         return tool_image_paths(&event.payload).contains(&normalized);
     }
+    if event.kind == "files_sent" {
+        return event.payload["files"].as_array().is_some_and(|files| {
+            files.iter().filter_map(|file| file["path"].as_str()).any(|path| normalize_requested_ref(path) == normalized)
+        });
+    }
     let text = event
         .payload
         .get("content")
@@ -476,8 +481,12 @@ pub fn measured_after(snap: &ProviderUsageSnapshot, when: &str) -> bool {
     time(&snap.checked_at).zip(time(when)).is_some_and(|(read, when)| read > when)
 }
 
-pub fn failure_notice(schedule: Option<&ThreadAutoResume>) -> &'static str {
+/// `enabled` is the setting that schedules without a choice of their own follow.
+pub fn failure_notice(schedule: Option<&ThreadAutoResume>, enabled: bool) -> &'static str {
     if let Some(s) = schedule {
+        if s.reason != "manual" && (s.resume_at.is_empty() || !s.automatic.unwrap_or(enabled)) {
+            return "已達用量上限，工作已停下";
+        }
         if s.retry_count.unwrap_or(0) > 0 {
             return "自動恢復失敗，已排程重試";
         }
@@ -486,6 +495,18 @@ pub fn failure_notice(schedule: Option<&ThreadAutoResume>) -> &'static str {
         }
     }
     "執行失敗"
+}
+
+#[test]
+fn sent_files_can_be_read_and_nothing_else() {
+    let event: ThreadEvent = serde_json::from_value(serde_json::json!({
+        "seq": 1, "id": "e", "threadId": "t", "kind": "files_sent", "createdAt": "",
+        "payload": { "files": [{ "path": "C:/out/報告.pdf" }], "caption": "see C:/out/secret.txt" }
+    }))
+    .unwrap();
+    assert!(mentions_file(&event, "C:/out/報告.pdf"));
+    assert!(mentions_file(&event, "C:\\out\\報告.pdf"));
+    assert!(!mentions_file(&event, "C:/out/secret.txt"));
 }
 
 #[test]

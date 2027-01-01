@@ -2579,7 +2579,7 @@ impl DaemonStore {
         let res = conn.prepare_cached(
             "SELECT seq, id, thread_id, kind, payload_json, created_at
              FROM events WHERE thread_id = ?1 AND id = ?2
-               AND kind IN ('assistant_message','user_message','tool_call','tool_update')",
+               AND kind IN ('assistant_message','user_message','tool_call','tool_update','files_sent')",
         )
         .ok()?
         .query_row(params![thread_id, event_id], map_event)

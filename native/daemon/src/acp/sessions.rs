@@ -1493,6 +1493,9 @@ impl SessionManager {
                             None,
                         );
                         self.emit_thread_event(ev);
+                        if let Some(s) = self.sessions.lock().await.get_mut(thread_id) {
+                            self.note_file_delivery(thread_id, s, update);
+                        }
                     }
                     "tool_call_update" => {
                         let ev = self.store.append_event(
@@ -1503,6 +1506,7 @@ impl SessionManager {
                         );
                         self.emit_thread_event(ev);
                         if let Some(s) = self.sessions.lock().await.get_mut(thread_id) {
+                            self.note_file_delivery(thread_id, s, update);
                             self.read_after_tools(thread_id, s, update);
                         }
                     }
