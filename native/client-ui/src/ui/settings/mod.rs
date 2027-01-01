@@ -171,6 +171,7 @@ pub struct ModalState {
     pub idle_minutes_input: Entity<TextInput>,
     pub auto_pull: bool,
     pub file_preview: bool,
+    pub assistant_bubbles: bool,
     pub maintenance_cleaning: bool,
 
     // Voice preferences state
@@ -240,7 +241,8 @@ impl ModalState {
         std::fs::create_dir_all(path.parent().unwrap())?;
         let tmp = path.with_extension("tmp");
         std::fs::write(&tmp, serde_json::json!({
-            "autoPull": self.auto_pull, "filePreview": self.file_preview
+            "autoPull": self.auto_pull, "filePreview": self.file_preview,
+            "assistantBubbles": self.assistant_bubbles
         }).to_string())?;
         std::fs::rename(tmp, path)
     }
@@ -309,6 +311,7 @@ impl ModalState {
             idle_minutes_input,
             auto_pull: prefs["autoPull"].as_bool().unwrap_or(true),
             file_preview: prefs["filePreview"].as_bool().unwrap_or(true),
+            assistant_bubbles: prefs["assistantBubbles"].as_bool().unwrap_or(false),
             maintenance_cleaning: false,
             voice_target_env_id: String::new(),
             voice_remote_settings: None,

@@ -2,7 +2,7 @@
 //! and mouse text selection, code blocks, work groups, subagent rows, approvals/secrets/forms,
 //! turn image galleries, jump-to-latest button, and turns scrubber.
 
-use crate::ui::shapes::{Smooth, wavy_rule};
+use crate::ui::shapes::{Smooth, group_corners, wavy_rule};
 use crate::ui::parts::Tactile;
 use crate::platform::{Haptic, feel};
 use crate::file_ref::ParsedFileRef;
@@ -28,7 +28,7 @@ use crate::timeline::{
 use crate::ui::drawer::PreviewTarget;
 use crate::ui::timeline_virtual::{
     GlobalFindIndex, ListDiff, VirtualRow, VirtualRowSpec,
-    active_turn_for_scroll_top, block_texts, collect_md_block_texts, diff_row_keys, row_key_hash, selectable,
+    active_turn_for_scroll_top, block_texts, collect_md_block_texts, diff_row_keys, group_bubble, row_key_hash, selectable,
     spans_to_raw_text,
 };
 use crate::ui::{TavcodeApp, decode_gpui_image};
@@ -1677,6 +1677,7 @@ pub(crate) fn render_compact_timeline(
 /// Rebuild at most once per rendered frame, even during a burst of stream events.
 pub(super) struct TimelineContent {
     running: bool,
+    bubbles: bool,
     blocks: Vec<TimelineBlock>,
     galleries: HashMap<String, Vec<TurnImage>>,
     secret_status: HashMap<String, String>,
@@ -1684,6 +1685,69 @@ pub(super) struct TimelineContent {
     background_tasks: Vec<BackgroundTask>,
     /// What the computer said was running when `background_tasks` was made.
     live_tasks: Vec<ThreadBackgroundTask>,
+}
+
+impl TimelineContent {
+    fn new(events: &[ThreadEvent], running: bool, live_tasks: &[ThreadBackgroundTask], bubbles: bool) -> Self {
+        let secret_status = secret_status(events);
+        let pending_forms = pending_forms(events);
+        let (blocks, galleries, background_tasks) = if bubbles {
+            // Each uninterrupted stream already has its own event. Keep these in
+            // order before work folding can collect earlier text into a group.
+            let visible: Vec<_> = events.iter()
+                .filter(|e| visible_in_bubbles(e, &secret_status))
+                .cloned()
+                .collect();
+            let galleries = turn_images(&visible);
+            let blocks = visible.into_iter()
+                .filter(|e| !matches!(e.kind.as_str(), "assistant_delta" | "assistant_message")
+                    || !event_text_ref(e).trim().is_empty())
+                .map(|event| TimelineBlock::Event {
+                    is_final: event.kind == "assistant_message"
+                        && (event.payload.get("stopReason").and_then(Value::as_str) == Some("end_turn")
+                            || event.payload.get("phase").and_then(Value::as_str) == Some("final_answer")),
+                    event,
+                })
+                .collect();
+            (blocks, galleries, Vec::new())
+        } else {
+            (build_timeline_blocks(events, running), turn_images(events), background_tasks(events, live_tasks))
+        };
+        Self {
+            running,
+            bubbles,
+            blocks,
+            galleries,
+            secret_status,
+            pending_forms,
+            background_tasks,
+            live_tasks: live_tasks.to_vec(),
+        }
+    }
+
+    fn reply_text<'a>(&self, event: &'a ThreadEvent) -> Option<&'a str> {
+        match event.kind.as_str() {
+            "assistant_delta" | "assistant_message" => Some(event_text_ref(event)),
+            // Only fail_turn emits an error. Failed tools have a tool status.
+            "error" if self.bubbles => Some("回覆失敗"),
+            _ => None,
+        }
+    }
+}
+
+fn visible_in_bubbles(event: &ThreadEvent, secret_status: &HashMap<String, String>) -> bool {
+    let flag = |key| event.payload.get(key).and_then(Value::as_bool) == Some(true);
+    match event.kind.as_str() {
+        "user_message" => event.payload.get("source").and_then(Value::as_str) != Some("subagent"),
+        "assistant_delta" | "assistant_message" | "error" | "html_render" => true,
+        // Leave requests actionable until the user answers them.
+        "approval_request" => !flag("resolved"),
+        "secret_request" => {
+            let id = event.payload.get("requestId").and_then(Value::as_str).unwrap_or(&event.id);
+            !flag("interrupted") && !secret_status.contains_key(id)
+        }
+        _ => false,
+    }
 }
 
 /// How each request for a secret was answered.
@@ -1885,6 +1949,22 @@ fn render_virtual_row(
         .borrow_mut()
         .set_virtual_cursor(&ctx.scope, Some(spec.doc_order_start));
 
+    let above = space_above_row(ctx, ix);
+    let wrap_reply = |inner: AnyElement| {
+        let Some(part) = spec.bubble else { return wrap_virtual_row(inner, ctx) };
+        let padding = t.ui.tokens.spacing.lg;
+        let corners = group_corners(part.index, part.count, t.card_radius(), 0.0);
+        let bubble = div()
+            .max_w(relative(0.87))
+            .min_w_0()
+            .when(part.count > 1, |s| s.w_full())
+            .px(px(padding))
+            .pt(px(if part.index == 0 { padding } else { above }))
+            .when(part.index + 1 == part.count, |s| s.pb(px(padding)))
+            .smooth_corners(corners, t.muted)
+            .child(inner);
+        wrap_virtual_row(div().w_full().flex().child(bubble).into_any_element(), ctx)
+    };
     let element = match &spec.kind {
         VirtualRow::TopPadding => div().h(px(if t.is_compact() { 6.0 } else { 16.0 })).w_full().flex_none().into_any_element(),
         VirtualRow::BottomPadding => div().h(px(if t.is_compact() { 12.0 } else { 36.0 })).w_full().flex_none().into_any_element(),
@@ -1977,7 +2057,7 @@ fn render_virtual_row(
                 color: t.accent.into(),
             });
             let inner = div()
-                .w_full()
+                .when(spec.bubble.is_none_or(|part| part.count > 1), |s| s.w_full())
                 .text_size(px(prose_size(t)))
                 .line_height(px(reply_line_height(t)))
                 .text_color(t.text)
@@ -2008,7 +2088,7 @@ fn render_virtual_row(
                     cx,
                 ))
                 .into_any_element();
-            wrap_virtual_row(inner, ctx)
+            wrap_reply(inner)
         }
         VirtualRow::AssistantCodeChunk {
             block_idx,
@@ -2039,7 +2119,7 @@ fn render_virtual_row(
                 t,
                 cx,
             );
-            wrap_virtual_row(inner, ctx)
+            wrap_reply(inner)
         }
         VirtualRow::AssistantTypingTail {
             block_idx: _,
@@ -2056,13 +2136,19 @@ fn render_virtual_row(
                 let left = bounds.left() + px(REPLY_DOT * 0.5);
                 dot.paint(point(left, bounds.top()), bounds.size.height, window);
             };
-            wrap_virtual_row(
-                canvas(|_, _, _| (), paint)
-                    .w_full()
-                    .h(px(reply_line_height(t)))
-                    .into_any_element(),
-                ctx,
-            )
+            let tail = canvas(|_, _, _| (), paint).w_full().h(px(reply_line_height(t)));
+            // Before the first glyph there is no Markdown row to drive the reveal.
+            if spec.bubble.is_some() && reply.blocks.is_empty() && reply.is_typing() {
+                wrap_reply(
+                    tail.w(px(REPLY_DOT)).with_animation(
+                        SharedString::from(format!("reveal-{event_id}")),
+                        activity_animation(REPLY_DOT_PULSE),
+                        |el, _| el,
+                    ).into_any_element(),
+                )
+            } else {
+                wrap_reply(tail.into_any_element())
+            }
         }
         VirtualRow::AssistantFooter {
             block_idx,
@@ -2160,7 +2246,9 @@ fn render_virtual_row(
     };
 
     ctx.selection.borrow_mut().set_virtual_cursor(&ctx.scope, None);
-    div().w_full().pt(px(space_above_row(ctx, ix))).child(element).into_any_element()
+    // Gaps between Markdown blocks belong inside the continuous surface.
+    let outside = if spec.bubble.is_some_and(|part| part.index > 0) { 0.0 } else { above };
+    div().w_full().pt(px(outside)).child(element).into_any_element()
 }
 
 /// Space a row wants above and below itself. Rows not named here bring their own.
@@ -2347,10 +2435,11 @@ fn render_timeline_inner(
         ThreadStatus::Running | ThreadStatus::WaitingSubagent | ThreadStatus::NeedsApproval
     );
 
+    let bubbles = app.modal_state.assistant_bubbles;
     if app
         .blocks_cache
         .get(&tid)
-        .is_some_and(|cached| cached.running != is_running || cached.live_tasks != thread.background_tasks)
+        .is_some_and(|cached| cached.bubbles != bubbles || cached.running != is_running || cached.live_tasks != thread.background_tasks)
     {
         app.blocks_cache.remove(&tid);
     }
@@ -2358,15 +2447,7 @@ fn render_timeline_inner(
         .blocks_cache
         .entry(tid.clone())
         .or_insert_with(|| {
-            Arc::new(TimelineContent {
-                running: is_running,
-                blocks: build_timeline_blocks(&events, is_running),
-                galleries: turn_images(&events),
-                secret_status: secret_status(&events),
-                pending_forms: pending_forms(&events),
-                background_tasks: background_tasks(&events, &thread.background_tasks),
-                live_tasks: thread.background_tasks.clone(),
-            })
+            Arc::new(TimelineContent::new(&events, is_running, &thread.background_tasks, bubbles))
         })
         .clone();
     let blocks = &content.blocks;
@@ -2460,6 +2541,7 @@ fn render_timeline_inner(
             key,
             doc_order_start: start,
             kind,
+            bubble: None,
         });
     };
 
@@ -2531,7 +2613,7 @@ fn render_timeline_inner(
                         },
                         user.text.iter().cloned().collect(),
                     );
-                } else if matches!(event.kind.as_str(), "assistant_message" | "assistant_delta") {
+                } else if let Some(text) = content.reply_text(event) {
                     let streaming = live_id.as_deref() == Some(event.id.as_str());
                     let typing = streaming;
                     let reply = {
@@ -2539,12 +2621,13 @@ fn render_timeline_inner(
                         replies.reduce_motion = reduce_motion;
                         replies.get(
                             &event.id,
-                            event_text_ref(event),
+                            text,
                             streaming,
-                            is_fresh(&event.created_at),
+                            event.kind != "error" && is_fresh(&event.created_at),
                             now,
                         )
                     };
+                    let message_start = rows.len();
                     let total_md = reply.blocks.len();
                     let show_dot = !reduce_motion && (typing || reply.is_typing());
                     let needs_tail_dot =
@@ -2634,6 +2717,9 @@ fn render_timeline_inner(
                         );
                     }
 
+                    if bubbles {
+                        group_bubble(&mut rows[message_start..]);
+                    }
                     if *is_final {
                         let copied = app
                             .timeline_state
@@ -2786,7 +2872,9 @@ fn render_timeline_inner(
     }
 
     if thread.status == ThreadStatus::Running
-        && newest.is_some_and(|e| e.kind == "user_message")
+        && newest.is_some_and(|e| e.kind == "user_message"
+            || bubbles && content.reply_text(e).is_none() && pending_forms.is_empty()
+                && !matches!(e.kind.as_str(), "approval_request" | "secret_request"))
     {
         push_row(
             &mut rows,

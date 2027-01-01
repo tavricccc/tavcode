@@ -4,10 +4,45 @@ use crate::ui::shapes::Smooth;
 use crate::ui::parts::Tactile;
 use crate::protocol::ThemeJsonV1;
 use crate::theme::{ThemeTokens, parse_hex_color};
-use crate::ui::modals::settings::{BtnVariant, ConfirmActionKind, PendingConfirm, render_md_btn};
+use crate::ui::modals::settings::{BtnVariant, ConfirmActionKind, PendingConfirm, render_md_btn, render_setting_row, render_switch};
 use crate::ui::parts::{TooltipExt, icon_button};
 use crate::ui::{TavcodeApp, UiSignal};
 use gpui::{AnyElement, Context, FontWeight, Rgba, SharedString, div, prelude::*, px, rgb, svg};
+
+pub fn render_appearance_section(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
+    let bubbles = render_switch(
+        "assistant-bubbles",
+        app.modal_state.assistant_bubbles,
+        false,
+        t,
+        cx.listener(|this, _, _, cx| {
+            this.modal_state.assistant_bubbles = !this.modal_state.assistant_bubbles;
+            if let Err(err) = this.modal_state.save_preferences() {
+                this.modal_state.assistant_bubbles = !this.modal_state.assistant_bubbles;
+                this.toast(format!("設定儲存失敗：{err}"), true);
+            } else {
+                this.timeline_state.selection.borrow_mut().clear();
+                this.timeline_state.find_results.clear();
+            }
+            cx.notify();
+        }),
+    );
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(t.ui.tokens.spacing.xxl))
+        .child(render_setting_row(
+            "AI 訊息氣泡",
+            Some("每段回覆各用一個氣泡，隱藏思考和工具紀錄".into()),
+            bubbles.into_any_element(),
+            true,
+            true,
+            t,
+        ))
+        .child(crate::ui::bundle_page::render_page(app, "settings.appearance", t, cx))
+        .into_any_element()
+}
 
 pub fn interface_update(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
     use tavcode_ui_bundle::UiSource;

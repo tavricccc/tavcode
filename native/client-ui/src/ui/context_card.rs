@@ -23,10 +23,11 @@ pub fn render_context_card(
     cx: &mut Context<TavcodeApp>,
 ) -> impl IntoElement {
     let t = app.theme.clone();
+    let show_work = !app.modal_state.assistant_bubbles;
     let children: Vec<Thread> = app
         .threads
         .iter()
-        .filter(|x| x.parent_thread_id.as_deref() == Some(thread.id.as_str()))
+        .filter(|x| show_work && x.parent_thread_id.as_deref() == Some(thread.id.as_str()))
         .cloned()
         .collect();
     let parent_events = app.events_by_thread.get(&thread.id);
@@ -293,6 +294,7 @@ pub fn render_context_card(
 
     // Section 3: Background tasks (per-thread background tasks, matching ContextCard.tsx)
     let bg_tasks = parent_events
+        .filter(|_| show_work)
         .map(|evs| background_tasks(evs, &thread.background_tasks))
         .unwrap_or_default();
     if !bg_tasks.is_empty() {

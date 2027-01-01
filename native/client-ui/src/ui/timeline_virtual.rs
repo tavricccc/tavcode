@@ -73,6 +73,23 @@ pub struct VirtualRowSpec {
     /// Stable global starting `order` index into `ScopeTextStore::doc_nodes` for this row.
     pub doc_order_start: usize,
     pub kind: VirtualRow,
+    pub bubble: Option<BubblePart>,
+}
+
+/// Markdown and code can span many list rows inside one message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BubblePart {
+    pub index: usize,
+    pub count: usize,
+}
+
+pub fn group_bubble(rows: &mut [VirtualRowSpec]) {
+    let count = rows.len();
+    for (index, row) in rows.iter_mut().enumerate() {
+        // Only the edges change height when another block streams in.
+        row.key = row_key_hash(16, &(row.key, index == 0, index + 1 == count));
+        row.bubble = Some(BubblePart { index, count });
+    }
 }
 
 /// Precomputed global search index over every `DocTextNode` (including off-screen rows).

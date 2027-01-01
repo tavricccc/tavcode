@@ -48,7 +48,7 @@ const SETTINGS_PAGES: &[NavPage] = &[
         label: "外觀",
         icon: "icons/palette.svg",
         group: "",
-        terms: "主題 深色 淺色 Theme",
+        terms: "主題 深色 淺色 Theme AI 訊息氣泡 對話 思考 工具",
     },
     NavPage {
         id: "voice",
@@ -215,7 +215,7 @@ pub fn render_section(app: &TavcodeApp, open: Open, t: &ThemeTokens, window: &mu
     match open {
         Open::Page(id) => bundle_page::render_page(app, &id, t, cx).into_any_element(),
         Open::Section(SettingsSection::General) => settings::general::render_general_section(app, t, cx).into_any_element(),
-        Open::Section(SettingsSection::Appearance) => bundle_page::render_page(app, "settings.appearance", t, cx).into_any_element(),
+        Open::Section(SettingsSection::Appearance) => settings::appearance::render_appearance_section(app, t, cx),
         Open::Section(SettingsSection::Voice) => settings::voice::render_voice_section(app, t, window, cx).into_any_element(),
         Open::Section(SettingsSection::Providers) => settings::providers::render_providers_section(app, t, cx).into_any_element(),
         Open::Section(SettingsSection::Devices) => settings::devices::render_devices_section(app, t, cx).into_any_element(),
