@@ -381,6 +381,34 @@ mod tests {
     use crate::ui::messages::{SelectionEndpoint, TextSelectionState};
 
     #[test]
+    fn a_growing_bubble_remeasures_the_previous_bottom_and_keeps_earlier_rows() {
+        let rows = |count: usize| {
+            let mut rows: Vec<_> = (0..count).map(|index| VirtualRowSpec {
+                key: row_key_hash(5, &index),
+                doc_order_start: index,
+                kind: VirtualRow::AssistantMdBlock {
+                    block_idx: 0, event_id: "a".into(), md_block_idx: index,
+                    is_first: index == 0, is_last_block: index + 1 == count,
+                    streaming: true, typing: true,
+                },
+                bubble: None,
+            }).collect();
+            group_bubble(&mut rows);
+            rows
+        };
+        let first = rows(1);
+        let two = rows(2);
+        let three = rows(3);
+        assert_ne!(first[0].key, two[0].key);
+        assert_eq!(two[0].key, three[0].key);
+        assert_ne!(two[1].key, three[1].key);
+        for (index, row) in three.iter().enumerate() {
+            assert_eq!(row.bubble, Some(BubblePart { index, count: 3 }));
+            assert_eq!(row.doc_order_start, index);
+        }
+    }
+
+    #[test]
     fn splits_long_code_block_into_lossless_chunks() {
         let lines: Vec<String> = (1..=205).map(|i| format!("let line_{i} = {i};")).collect();
         let full = lines.join("\n");
