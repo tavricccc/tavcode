@@ -242,8 +242,12 @@ pub fn is_rate_limit_error(message: &str) -> bool {
         || lower.contains("rate_limit")
         || lower.contains("usage limit")
         || lower.contains("usage_limit")
+        || lower.contains("weekly limit")
+        || lower.contains("session limit")
         || lower.contains("limit reached")
         || lower.contains("usage cap")
+        || (lower.contains("hit your ") && lower.contains("limit"))
+        || (lower.contains("reached your ") && lower.contains("limit"))
         || lower.contains("quota")
         || lower.contains("out of credits")
         || lower.contains("insufficient_quota")
@@ -276,6 +280,27 @@ pub fn quota_reset_delay(message: &str) -> Option<Duration> {
         .filter_map(|(i, unit)| Some(parts.get(i + 1)?.as_str().parse::<i64>().ok()? * unit))
         .sum();
     (seconds > 0).then(|| Duration::seconds(seconds))
+}
+
+#[test]
+fn detects_rate_limit_errors() {
+    for msg in [
+        "You've hit your weekly limit · resets 3pm (Asia/Taipei) (-32003)",
+        "You've hit your limit · resets 5pm (Asia/Taipei)",
+        "You've hit your 5-hour limit · resets 8pm",
+        "You've reached your daily limit",
+        "Session limit exceeded",
+        "429 rate limit exceeded, retry later",
+    ] {
+        assert!(is_rate_limit_error(msg), "should match: {msg}");
+    }
+    for msg in [
+        "Connection reset by peer",
+        "Invalid API key",
+        "Context window exceeded",
+    ] {
+        assert!(!is_rate_limit_error(msg), "should not match: {msg}");
+    }
 }
 
 #[test]
