@@ -10,10 +10,11 @@ use crate::ui::composer::{render_composer_with_menus, render_composer_zone};
 use crate::ui::header::render_chat_header;
 use crate::ui::messages::{first_message, render_thread_timeline};
 use crate::ui::panes::PaneId;
-use crate::ui::parts::{TooltipExt, alpha, dropdown, icon, popup_row};
+use crate::ui::parts::{TooltipExt, alpha, dropdown, icon, loader, popup_row};
 use crate::ui::phone::sheet::{Sheet, SheetHandle};
 use crate::ui::{TavcodeApp, context_card};
-use gpui::{AnyElement, Context, FontWeight, SharedString, Window, canvas, div, prelude::*, px};
+use gpui::{Animation, AnimationExt, AnyElement, Context, FontWeight, SharedString, Window, canvas, div, prelude::*, px};
+use std::time::{Duration, Instant};
 
 /// Between the side card and the right edge of its pane.
 const CARD_MARGIN: f32 = 15.0;
@@ -164,7 +165,12 @@ pub fn render_chat_pane(
                                     .flex_col()
                                     .child(match first {
                                         Some((started, text)) => first_message(narrow, started, text, &t, cx),
-                                        None => render_thread_timeline(app, &thr, narrow, rail_inset, &t, cx).into_any_element(),
+                                        None if app.opening(&thr.id) => opening_mark(&thr.id, &t),
+                                        None => {
+                                            let arrived = app.history_arrived.as_ref().filter(|(id, _)| *id == thr.id).map(|(_, at)| *at).filter(|_| !cx.reduce_motion());
+                                            let timeline = render_thread_timeline(app, &thr, narrow, rail_inset, &t, cx);
+                                            appearing(arrived, timeline)
+                                        }
                                     })
                                     .child(lifted(lift, render_composer_zone(app, Some(&thr), pane.width, &t, cx))),
                             )
@@ -214,6 +220,45 @@ pub fn render_chat_pane(
                     }
                 }),
         )
+}
+
+/// Shown in place of the messages until they arrive, unless that is almost at once.
+pub(super) fn opening_mark(thread_id: &str, t: &ThemeTokens) -> AnyElement {
+    const DELAY: f32 = 0.4;
+    let id = SharedString::from(format!("opening-{thread_id}"));
+    div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .child(loader(SharedString::from(format!("{id}-loader")), 28.0, t.accent))
+                .with_animation(id, Animation::new(Duration::from_millis(300)), |el, progress| {
+                    el.opacity(((progress - DELAY) / (1.0 - DELAY)).max(0.0))
+                }),
+        )
+        .into_any_element()
+}
+
+/// Fades the messages in when they just arrived.
+fn appearing(arrived: Option<Instant>, timeline: impl IntoElement) -> AnyElement {
+    let shown = arrived.map_or(1.0, |at| (at.elapsed().as_secs_f32() / 0.2).min(1.0));
+    div()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .flex_col()
+        .opacity(shown)
+        .child(timeline)
+        .when(shown < 1.0, |el| {
+            el.child(canvas(|_, _, _| (), |_, _, window, _| window.request_animation_frame()).absolute().size_0())
+        })
+        .into_any_element()
 }
 
 /// Draws the reply box above its place while it moves down.

@@ -1844,7 +1844,11 @@ fn render_subagent_live_view(
                 .children(app.thread_state(child, true)),
         )
         // Compact TimelineView for the subagent thread
-        .child(render_compact_timeline(app, child, t, cx))
+        .child(if app.opening(&child.id) {
+            crate::ui::chat::opening_mark(&child.id, t)
+        } else {
+            render_compact_timeline(app, child, t, cx).into_any_element()
+        })
         // Shared Composer targeting this specific subagent thread (independent draft, attachments & send target)
         .child(crate::ui::composer::render_reply_composer(
             app,

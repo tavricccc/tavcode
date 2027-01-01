@@ -283,6 +283,11 @@ pub enum UiSignal {
     FormReplyFailed(String, String),
     RemoteReady(Box<anyhow::Result<remote::Connection>>),
     WsEvent(WsEvent),
+    /// Messages saved on this device, `None` when there are none.
+    SavedHistory {
+        thread_id: String,
+        events: Option<Vec<ThreadEvent>>,
+    },
     HistoryLoaded {
         thread_id: String,
         requested_before: Option<i64>,
@@ -475,6 +480,8 @@ pub struct TavcodeApp {
     blocks_cache: HashMap<String, Arc<messages::TimelineContent>>,
     history_before: HashMap<String, i64>,
     loading_history: HashMap<String, Option<i64>>,
+    /// The conversation whose messages arrived last while it was open and empty.
+    history_arrived: Option<(String, Instant)>,
     pub expanded_work_ids: HashSet<String>,
     pub timeline_state: messages::TimelineState,
     pub drawer_state: drawer::DrawerState,
@@ -958,6 +965,7 @@ impl TavcodeApp {
             blocks_cache: HashMap::new(),
             history_before: HashMap::new(),
             loading_history: HashMap::new(),
+            history_arrived: None,
             expanded_work_ids: HashSet::new(),
             timeline_state: messages::TimelineState::default(),
             drawer_state: drawer::DrawerState::default(),
@@ -1815,6 +1823,7 @@ impl TavcodeApp {
                 }
                 self.usage = snap.usage;
                 self.processes = snap.processes;
+                self.show_saved_peers();
                 self.leave_offline(cx);
 
                 // Resolve paired remote devices: fetch `/api/peers/connections`, verify
@@ -1899,6 +1908,7 @@ impl TavcodeApp {
                 }
                 WsEvent::Message(msg) => self.handle_ws_message(msg, cx),
             },
+            UiSignal::SavedHistory { thread_id, events } => self.show_saved_history(thread_id, events),
             UiSignal::HistoryLoaded { thread_id, requested_before, result } => {
                 // A resync or thread deletion supersedes an outstanding older page.
                 if self.loading_history.get(&thread_id) != Some(&requested_before) { return; }
@@ -1918,6 +1928,11 @@ impl TavcodeApp {
                         crate::timeline::prepend_history(Arc::make_mut(existing), page.events);
                     }
                     return;
+                }
+                self.offline.saved.remove(&thread_id);
+                // The first message of a new conversation is already on screen.
+                if !self.events_by_thread.contains_key(&thread_id) && self.first_message(Some(&thread_id)).is_none() {
+                    self.history_arrived = Some((thread_id.clone(), Instant::now()));
                 }
                 let events = page.commands.into_iter().chain(page.events).collect();
                 self.events_by_thread.insert(thread_id.clone(), Arc::new(replay_thread_events(events)));
@@ -2715,7 +2730,7 @@ impl TavcodeApp {
             if let Some((env_id, cwd)) = draft_target {
                 self.set_draft_target(env_id, cwd, cx);
             }
-            if !self.events_by_thread.contains_key(&thread_id) {
+            if !self.events_by_thread.contains_key(&thread_id) || self.offline.saved.contains(&thread_id) {
                 self.fetch_thread_history(thread_id.clone());
             } else {
                 let last_seq = self
@@ -2828,6 +2843,8 @@ impl TavcodeApp {
         self.events_by_thread.remove(thread_id);
         self.history_before.remove(thread_id);
         self.loading_history.remove(thread_id);
+        self.offline.loading.remove(thread_id);
+        self.offline.saved.remove(thread_id);
         self.blocks_cache.remove(thread_id);
         self.composer_inputs.remove(thread_id);
         self.queue.edits.remove(thread_id);
@@ -2895,26 +2912,29 @@ impl TavcodeApp {
         }
         let api = self.api.clone();
         let ui_tx = self.ui_tx.clone();
-        let base = match self
-            .threads
-            .iter()
-            .find(|t| t.id == thread_id)
-            .map(|t| self.base_url_for_env(&t.environment_id))
-        {
-            Some(Ok(b)) => b,
-            Some(Err(_)) if self.remote.connected && before.is_none() => {
+        let Some(env_id) = self.threads.iter().find(|t| t.id == thread_id).map(|t| t.environment_id.clone()) else { return };
+        if before.is_none() && self.offline.connecting.contains(&env_id) {
+            return self.load_offline_history(thread_id);
+        }
+        let base = match self.base_url_for_env(&env_id) {
+            Ok(b) => b,
+            Err(_) if before.is_none() && (self.remote.connected || !self.is_primary_env(&env_id)) => {
                 return self.load_offline_history(thread_id);
             }
-            Some(Err(err)) => {
+            Err(err) => {
                 let _ = ui_tx.send(UiSignal::Toast {
                     text: err,
                     is_error: true,
                 });
                 return;
             }
-            None => return,
         };
+        self.offline.loading.remove(&thread_id);
         self.loading_history.insert(thread_id.clone(), before);
+        // The computer itself answers as fast as its disk.
+        if before.is_none() && (base.is_some() || self.remote.connected) && !self.events_by_thread.contains_key(&thread_id) {
+            self.read_saved_history(thread_id.clone());
+        }
         self.rt.spawn(async move {
             let result = match api.history_page(&thread_id, before, base.as_deref()).await {
                 Ok(page) => Ok(page),

@@ -1,13 +1,15 @@
-//! Recent conversations of one host, kept on this device for reading while the host is out of
-//! reach. Each conversation has a file of its own, so a save only writes what changed.
+//! Recent conversations of one host, kept on this device to show them before the host answers and
+//! while it is out of reach. Each conversation has a file of its own, so a save only writes what changed.
 
-use crate::protocol::{Project, Thread, ThreadEvent};
+use crate::protocol::{Project, Thread, ThreadEvent, ThreadStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// Conversations in the list, and how many of them keep their messages.
+const MAX_LISTED: usize = 200;
 const MAX_THREADS: usize = 24;
 const MAX_EVENTS: usize = 300;
 const MAX_THREAD_BYTES: usize = 1024 * 1024;
@@ -24,11 +26,11 @@ pub struct CachedThreads {
     pub projects: Vec<Project>,
 }
 
-/// The conversations worth keeping, newest first.
+/// The conversations worth listing, newest first.
 pub fn recent(threads: &[Thread]) -> Vec<Thread> {
     let mut main: Vec<&Thread> = threads.iter().filter(|t| t.parent_thread_id.is_none()).collect();
     main.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-    main.into_iter().take(MAX_THREADS).cloned().collect()
+    main.into_iter().take(MAX_LISTED).cloned().collect()
 }
 
 #[derive(Debug, Clone)]
@@ -56,14 +58,26 @@ impl OfflineCache {
         self.dir().join(format!("{}.events.json", file_name(thread_id)))
     }
 
-    /// Writes the list and the changed conversations, then removes those no longer in the list.
+    /// Writes the list and the changed conversations. Messages are kept for the newest
+    /// conversations and the `open` ones.
     pub fn save(
         &self,
         list: &CachedThreads,
+        open: &HashSet<String>,
         changed: Vec<(String, Arc<Vec<ThreadEvent>>)>,
     ) -> io::Result<()> {
+        let kept: HashSet<&str> = list
+            .threads
+            .iter()
+            .enumerate()
+            .filter(|(at, thread)| *at < MAX_THREADS || open.contains(&thread.id))
+            .map(|(_, thread)| thread.id.as_str())
+            .collect();
         std::fs::create_dir_all(self.dir())?;
         for (id, events) in changed {
+            if !kept.contains(id.as_str()) {
+                continue;
+            }
             let bytes = newest_events(&events)?;
             // The interface copies a list it shares, so let go before the slow part.
             drop(events);
@@ -72,7 +86,7 @@ impl OfflineCache {
         write(&self.dir().join(INDEX), &serde_json::to_vec(list)?)?;
         write(&self.root.join(LAST_HOST), self.host.as_bytes())?;
 
-        let kept: HashSet<PathBuf> = list.threads.iter().map(|t| self.events_path(&t.id)).collect();
+        let kept: HashSet<PathBuf> = kept.into_iter().map(|id| self.events_path(id)).collect();
         for entry in std::fs::read_dir(self.dir())?.flatten() {
             let path = entry.path();
             if path.to_string_lossy().ends_with(".events.json") && !kept.contains(&path) {
@@ -83,7 +97,15 @@ impl OfflineCache {
     }
 
     pub fn threads(&self) -> Option<CachedThreads> {
-        read(&self.dir().join(INDEX)).filter(|list: &CachedThreads| !list.threads.is_empty())
+        let mut list: CachedThreads = read(&self.dir().join(INDEX))?;
+        for thread in &mut list.threads {
+            // Nobody knows whether it is still at work.
+            if matches!(thread.status, ThreadStatus::Running | ThreadStatus::WaitingSubagent | ThreadStatus::NeedsApproval) {
+                thread.status = ThreadStatus::Idle;
+            }
+            thread.background_tasks.clear();
+        }
+        (!list.threads.is_empty()).then_some(list)
     }
 
     /// `None` when the conversation was never opened on this device.
@@ -172,25 +194,31 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tavcode_offline_cache_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let cache = OfflineCache::new(&dir, "env_home");
-        let all: Vec<Thread> = (0..30)
+        let mut all: Vec<Thread> = (0..30)
             .map(|i| thread(&format!("t_{i:02}"), &format!("2026-12-30T00:{i:02}:00Z")))
             .collect();
+        all[29].status = ThreadStatus::Running;
+        let open = HashSet::from(["t_01".to_string()]);
         let list = |threads: &[Thread]| CachedThreads { projects: vec![], saved_at: 1, threads: recent(threads) };
 
         let first = vec![
             ("t_29".to_string(), events("t_29", 350, "short")),
             ("t_28".to_string(), events("t_28", 20, &"x".repeat(100_000))),
+            ("t_01".to_string(), events("t_01", 1, "open")),
+            ("t_00".to_string(), events("t_00", 1, "old")),
         ];
-        cache.save(&list(&all), first).unwrap();
+        cache.save(&list(&all), &open, first).unwrap();
         let last = OfflineCache::last(&dir).unwrap();
         let loaded = last.threads().unwrap();
-        assert_eq!((loaded.threads.len(), loaded.threads[0].id.as_str()), (MAX_THREADS, "t_29"));
+        assert_eq!((loaded.threads.len(), loaded.threads[0].id.as_str()), (30, "t_29"));
+        assert_eq!(loaded.threads[0].status, ThreadStatus::Idle);
+        assert!(last.events("t_01").is_some() && last.events("t_00").is_none());
         assert_eq!(last.events("t_29").unwrap().first().unwrap().seq, 50);
         let large = last.events("t_28").unwrap();
         assert!(large.len() < 20 && large.last().unwrap().seq == 19);
 
         // A save without news keeps what is there, and a removed conversation loses its file.
-        cache.save(&list(&all[..29]), Vec::new()).unwrap();
+        cache.save(&list(&all[..29]), &open, Vec::new()).unwrap();
         assert!(cache.events("t_29").is_none());
         assert!(cache.events("t_28").is_some());
 

@@ -458,6 +458,7 @@ impl TavcodeApp {
         }
         self.peers.retain(|p| p.id != id);
         self.peers_to_refresh.remove(id);
+        self.offline.connecting.remove(id);
         self.peer_instances.remove(id);
         self.remote.member_settings.remove(id);
         if self.remote.managed_id.as_deref() == Some(id) {
@@ -484,6 +485,10 @@ impl TavcodeApp {
         }
     }
 
+    pub(super) fn peer_link_works(&self, id: &str) -> bool {
+        self.peer_links.get(id).is_some_and(|link| link.connected)
+    }
+
     pub(super) fn close_link(&mut self, id: &str) {
         if let Some(link) = self.peer_links.remove(id) {
             let _ = link.tx.send(WsCommand::Shutdown);
@@ -499,6 +504,9 @@ impl TavcodeApp {
         if let Some(peer) = self.peers.iter_mut().find(|p| p.id == id) {
             peer.active_url = None;
             peer.status = "offline".to_string();
+        }
+        if self.offline.connecting.remove(id) {
+            self.stop_waiting_for_devices();
         }
     }
 
@@ -540,12 +548,18 @@ impl TavcodeApp {
             .map(|(id, link)| (id.clone(), link.url.clone()))
             .collect();
         let before = self.thread_versions();
+        let unanswered = self.offline.connecting.clone();
 
         self.rt.spawn(async move {
             if let Ok(ids) = api.group_members().await {
                 let _ = ui_tx.send(UiSignal::GroupMembers(sync_gen, ids));
             }
-            let Ok(grants) = api.get_peer_connections().await else { return };
+            let Ok(grants) = api.get_peer_connections().await else {
+                for peer_id in unanswered {
+                    let _ = ui_tx.send(UiSignal::PeerOffline { sync_gen, peer_id });
+                }
+                return;
+            };
             let _ = ui_tx.send(UiSignal::GroupGrants(sync_gen, grants.clone()));
             let checks = peers.into_iter().map(|peer| {
                 let grant = grants.iter().find(|g| g.id == peer.id);
@@ -614,6 +628,7 @@ impl TavcodeApp {
         peer.active_url = Some(active_url.clone());
         peer.status = "online".to_string();
         self.peers_to_refresh.remove(&peer_id);
+        self.offline.connecting.remove(&peer_id);
         self.peer_instances.insert(peer_id.clone(), snapshot.instances);
         self.peer_auto_resume.insert(peer_id.clone(), snapshot.settings.auto_resume_enabled);
         self.remote.member_settings.insert(peer_id.clone(), snapshot.settings);

@@ -251,6 +251,7 @@ impl TavcodeApp {
                 });
                 if self.remote.retry {
                     self.enter_offline(cx);
+                    self.stop_waiting_for_devices();
                 }
                 return;
             }
