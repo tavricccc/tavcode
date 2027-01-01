@@ -89,7 +89,8 @@ struct LiveSession {
     last_activity: std::time::Instant,
     busy: bool,
     steer_ready: Arc<tokio::sync::Notify>,
-    first_prompt_sent: bool,
+    // None before the first ordinary message. Commands must stay at byte zero.
+    prompted_as_bot: Option<bool>,
     knowledge: Knowledge,
     pending_approvals: HashMap<String, PendingApproval>,
     pending_forms: HashMap<String, PendingForm>,
@@ -99,6 +100,37 @@ struct LiveSession {
     used_tool: bool,
     commands: Option<Value>,
     activity: Activity,
+}
+
+#[derive(Default)]
+struct PromptIntro {
+    first: bool,
+    role: Option<bool>,
+}
+
+impl PromptIntro {
+    fn next(previous: &mut Option<bool>, bot: bool, command: bool) -> Self {
+        if command {
+            return Self::default();
+        }
+        let last = previous.replace(bot);
+        Self {
+            first: last.is_none(),
+            role: (last.unwrap_or(false) != bot).then_some(bot),
+        }
+    }
+}
+
+#[test]
+fn bot_instructions_only_on_entry_and_role_changes() {
+    let mut previous = None;
+    assert!(!PromptIntro::next(&mut previous, true, true).first);
+    let start = PromptIntro::next(&mut previous, true, false);
+    assert!(start.first && start.role == Some(true));
+    assert!(PromptIntro::next(&mut previous, true, false).role.is_none());
+    assert!(PromptIntro::next(&mut previous, false, true).role.is_none());
+    assert_eq!(PromptIntro::next(&mut previous, false, false).role, Some(false));
+    assert_eq!(PromptIntro::next(&mut previous, true, false).role, Some(true));
 }
 
 fn build_first_turn_intro(thread: &Thread) -> String {
@@ -705,16 +737,18 @@ impl SessionManager {
         self.idle_changed.notify_one();
     }
 
-    fn prompt_blocks(&self, thread: &Thread, input: &SendMessageInput, intro: bool, handoff: Option<&str>, caps: &PromptCapabilities) -> Vec<Value> {
+    fn prompt_blocks(&self, thread: &Thread, input: &SendMessageInput, intro: PromptIntro, handoff: Option<&str>, caps: &PromptCapabilities) -> Vec<Value> {
         let mut text = String::new();
-        if intro {
+        if intro.first {
             text.push_str(&build_first_turn_intro(thread));
             text.push_str("\n\n");
         }
         text.push_str(handoff.unwrap_or(""));
         if !is_slash_command(&input.content) {
-            if thread.bot {
-                text.push_str("<bot>For this turn: answer directly and briefly. For requested delegation, send only the goal, constraints and checks via delegate_task, then end the turn. Combine reports. Surface decisions, blockers and final results only.</bot>\n");
+            match intro.role {
+                Some(true) => text.push_str("<bot>Until the next runtime_info, answer briefly. For requested delegation, send only the goal, constraints and checks via delegate_task, then end the turn. Combine reports. Surface decisions, blockers and final results only.</bot>\n"),
+                Some(false) => text.push_str("<runtime_info>Bot mode off. Resume normal replies.</runtime_info>\n"),
+                None => {}
             }
             text.push_str(&build_turn_context_block(&input.content, &self.store));
         }
@@ -815,8 +849,7 @@ impl SessionManager {
                 self.prompt_began(s);
                 s.assistant_buffer.clear();
                 s.used_tool = false;
-                let intro = !is_command && !s.first_prompt_sent;
-                s.first_prompt_sent |= intro;
+                let intro = PromptIntro::next(&mut s.prompted_as_bot, thread.bot, is_command);
                 (intro, s.steer_ready.clone())
             } else {
                 return false;
@@ -846,7 +879,7 @@ impl SessionManager {
                         Some(q.remove(0))
                     });
                     let Some((id, msg)) = next else { continue };
-                    let blocks = self.prompt_blocks(&thread, &msg, false, None, &prompt_caps);
+                    let blocks = self.prompt_blocks(&thread, &msg, PromptIntro::default(), None, &prompt_caps);
                     let result = client.request("_session/steering", json!({
                         "sessionId": session_id, "prompt": blocks,
                         "_meta": {"steering": {"idleBehavior": "promptRequired"}}
@@ -1172,7 +1205,7 @@ impl SessionManager {
             last_activity: std::time::Instant::now(),
             busy: false,
             steer_ready: Default::default(),
-            first_prompt_sent: false,
+            prompted_as_bot: None,
             knowledge: if continues { Knowledge::UpToDate } else { Knowledge::Behind },
             pending_approvals: HashMap::new(),
             pending_forms: HashMap::new(),

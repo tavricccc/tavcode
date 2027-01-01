@@ -1237,6 +1237,11 @@ impl McpServer {
                     .filter(|s| !s.is_empty())
                     .map(String::from)
                     .unwrap_or_else(|| task.chars().take(64).collect());
+                let prompt = if caller_thread.as_ref().is_some_and(|t| t.bot) && !task.starts_with('/') {
+                    format!("{task}\n\nKeep the final report brief: outcome, verification, unresolved risks and decisions. Omit progress logs.")
+                } else {
+                    task.to_owned()
+                };
                 let child = self
                     .sessions
                     .create_thread(CreateThreadInput {
@@ -1259,7 +1264,7 @@ impl McpServer {
                             .and_then(|v| v.as_str())
                             .and_then(ThinkingLevel::from_str_opt),
                         runtime_mode,
-                        initial_prompt: Some(task.to_string()),
+                        initial_prompt: Some(prompt),
                         attachments: None,
                         auto_pull: None,
                         report_to,
