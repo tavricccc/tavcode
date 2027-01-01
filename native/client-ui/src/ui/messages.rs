@@ -1750,6 +1750,15 @@ struct VirtualRenderCtx {
 }
 
 /// Shared by streamed blocks, full messages and Markdown previews.
+fn user_margin_above(t: &ThemeTokens) -> f32 {
+    if t.is_compact() { 12.0 } else { 16.0 }
+}
+
+/// Above the first message of a conversation.
+fn top_padding(t: &ThemeTokens) -> f32 {
+    if t.is_compact() { 6.0 } else { 16.0 }
+}
+
 fn prose_size(t: &ThemeTokens) -> f32 {
     t.ui.tokens.typography.styles.body_large.size
 }
@@ -1774,6 +1783,39 @@ pub(super) fn message_in(started: Instant, key: u64, content: AnyElement) -> Any
             let progress = curve((started.elapsed().as_secs_f32() / duration.as_secs_f32()).min(1.0));
             el.opacity(0.65 + 0.35 * progress).top(px(9.0 * (1.0 - progress)))
         }).into_any_element()
+}
+
+/// The message that opens a conversation, where its row will be once the conversation has it.
+pub(super) fn first_message(narrow: bool, started: Instant, text: String, t: &ThemeTokens, cx: &App) -> AnyElement {
+    let composer = t.ui.components.composer.get(t.size);
+    let inset = if narrow { composer.outer_padding_x_narrow } else { composer.outer_padding_x };
+    let bubble = div().w_full().flex().justify_end().child(
+        div()
+            .max_w(relative(0.87))
+            .min_w_0()
+            .p(px(t.ui.tokens.spacing.lg))
+            .smooth(t.card_radius(), t.message_surface)
+            .text_color(t.message_foreground)
+            .text_size(px(prose_size(t)))
+            .line_height(px(reply_line_height(t)))
+            .child(SharedString::from(text)),
+    ).into_any_element();
+    div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .overflow_hidden()
+        .pt(px(top_padding(t) + user_margin_above(t)))
+        .px(px(inset))
+        .child(
+            div()
+                .w_full()
+                .max_w(px(composer.max_width))
+                .mx_auto()
+                .px(px(t.ui.tokens.spacing.xs))
+                .child(if cx.reduce_motion() { bubble } else { message_in(started, 0, bubble) }),
+        )
+        .into_any_element()
 }
 
 /// Lets a message or step that has just come in rise into place. Rows that scroll into view stay still.
@@ -1939,7 +1981,7 @@ fn render_virtual_row(
         wrap_virtual_row(div().w_full().flex().child(bubble).into_any_element(), ctx)
     };
     let element = match &spec.kind {
-        VirtualRow::TopPadding => div().h(px(if t.is_compact() { 6.0 } else { 16.0 })).w_full().flex_none().into_any_element(),
+        VirtualRow::TopPadding => div().h(px(top_padding(t))).w_full().flex_none().into_any_element(),
         VirtualRow::BottomPadding => div().h(px(if t.is_compact() { 12.0 } else { 36.0 })).w_full().flex_none().into_any_element(),
         VirtualRow::OlderHistory { before } => {
             let tid = ctx.thread.id.clone();
@@ -2334,11 +2376,10 @@ fn render_virtual_row(
 
 /// Space a row wants above and below itself. Rows not named here bring their own.
 fn row_margins(ctx: &VirtualRenderCtx, row: &VirtualRow) -> (f32, f32) {
-    let phone = ctx.t.is_compact();
     match row {
         VirtualRow::EventBlock { block_idx, .. } => match ctx.content.blocks.get(*block_idx) {
             Some(TimelineBlock::Event { event, .. }) if event.kind == "user_message" => {
-                if phone { (12.0, 8.0) } else { (16.0, 8.0) }
+                (user_margin_above(&ctx.t), 8.0)
             }
             _ => (0.0, 0.0),
         },

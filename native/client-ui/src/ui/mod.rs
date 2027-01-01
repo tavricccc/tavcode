@@ -56,7 +56,9 @@ use gpui::{
     UniformListScrollHandle, Window, actions, div, point, prelude::*, px,
 };
 use serde_json::json;
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -564,6 +566,11 @@ pub struct TavcodeApp {
     pub send_mode: String,
     pub send_mode_by_key: HashMap<String, String>,
     sending: HashMap<String, OutgoingMessage>,
+    /// What opened the newest conversation, and its id once there is one. It is on screen from the
+    /// moment it is sent until the conversation has its first event.
+    first_message: Option<(Option<String>, OutgoingMessage)>,
+    /// The lower edge of the reply box in the middle of the new chat page.
+    draft_composer_bottom: Rc<Cell<f32>>,
     resume: resume::ResumeState,
     queue: queue::QueueState,
     /// Requests for a permission or a secret that were answered and wait to be confirmed.
@@ -1031,6 +1038,8 @@ impl TavcodeApp {
             send_mode: "steer".to_string(),
             send_mode_by_key: HashMap::new(),
             sending: HashMap::new(),
+            first_message: None,
+            draft_composer_bottom: Rc::default(),
             resume: Default::default(),
             queue: Default::default(),
             answering: HashSet::new(),
@@ -2059,6 +2068,10 @@ impl TavcodeApp {
             }
             UiSignal::ThreadCreated(t) => {
                 let id = t.id.clone();
+                // A message that waits for the quota is no part of the conversation yet.
+                self.first_message = self.first_message.take()
+                    .filter(|(known, _)| known.is_none() && t.auto_resume.is_none())
+                    .map(|(_, message)| (Some(id.clone()), message));
                 self.upsert_thread(*t);
                 // Replace the unsent new-chat pane (`None`) if open, else focused pane.
                 if self.layout.index(&None).is_some() {
@@ -2118,7 +2131,10 @@ impl TavcodeApp {
                 {
                     self.handle_ws_message(WsServerMessage::ThreadEvent { event: *event }, cx);
                 }
-                self.sending.remove(&target_key);
+                let sent = self.sending.remove(&target_key);
+                if target_key == "new" {
+                    self.first_message = sent.map(|message| (None, message));
+                }
                 self.save_ui_state_soon(cx);
                 // Only remove the exact attachments included in this send
                 if !sent_attachment_ids.is_empty() {
@@ -2420,6 +2436,11 @@ impl TavcodeApp {
                         && !event.payload.contains_key("source")
                     {
                         message.echoed = true;
+                        started = message.started;
+                    } else if let Some(message) = self.sending.get("new").or(self.first_message.as_ref().map(|(_, message)| message))
+                        && message.content == crate::timeline::event_text_ref(&event)
+                    {
+                        // It has already come in on the new chat page.
                         started = message.started;
                     }
                 }
@@ -3179,6 +3200,35 @@ impl TavcodeApp {
     pub fn send_composer_message(&mut self, content: String, cx: &mut Context<Self>) {
         let target = self.active_thread_id.clone();
         self.send_message_for_thread(target, content, cx);
+    }
+
+    /// The message that opens a conversation which has nothing else to show yet.
+    fn first_message(&self, thread_id: Option<&str>) -> Option<&OutgoingMessage> {
+        let Some(id) = thread_id else {
+            let created = self.first_message.as_ref().filter(|(id, _)| id.is_none());
+            return self.sending.get("new").or(created.map(|(_, message)| message));
+        };
+        let (_, message) = self.first_message.as_ref().filter(|(known, _)| known.as_deref() == Some(id))?;
+        let shown = self.events_by_thread.get(id).is_some_and(|events| events.iter().any(|e| e.kind == "user_message"));
+        (!shown).then_some(message)
+    }
+
+    /// How far above its place the reply box still is, on its way down from the new chat page.
+    fn composer_lift(&self, thread_id: Option<&str>, bottom: f32, cx: &App) -> f32 {
+        const MOVE: Duration = Duration::from_millis(340);
+        let message = match (&self.first_message, thread_id) {
+            (Some((Some(known), message)), Some(id)) if known == id => message,
+            (_, None) => match self.first_message(None) {
+                Some(message) => message,
+                None => return 0.0,
+            },
+            _ => return 0.0,
+        };
+        let (from, passed) = (self.draft_composer_bottom.get(), message.started.elapsed());
+        if from <= 0.0 || passed >= MOVE || self.phone.active() || cx.reduce_motion() {
+            return 0.0;
+        }
+        (bottom - from).max(0.0) * (1.0 - slide::curve(passed.as_secs_f32() / MOVE.as_secs_f32()))
     }
 
     fn begin_send(&mut self, key: &str, text: &str, content: &str, cx: &mut Context<Self>) {

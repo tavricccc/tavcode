@@ -976,11 +976,14 @@ impl TextInput {
         }
         match event.click_count {
             2 => {
+                // Where the system has a menu for text, a selection also has handles to drag.
+                self.touch_selected = has_text_menu();
                 let word = self.word_at(idx);
                 self.move_to(word.start, cx);
                 self.select_to(word.end, cx);
             }
             3.. => {
+                self.touch_selected = has_text_menu();
                 self.move_to(0, cx);
                 self.select_to(self.content.len(), cx);
             }

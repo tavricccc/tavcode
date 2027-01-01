@@ -362,7 +362,7 @@ pub fn render_composer_with_menus(
     div()
         .w_full()
         .relative()
-        .when_some(app.sending.get(&key).filter(|m| !m.echoed), |el, message| {
+        .when_some(app.sending.get(&key).filter(|m| !m.echoed && thread.is_some()), |el, message| {
             let bubble = div().w_full().flex().justify_end().pb(px(10.0)).child(
                 div().max_w(gpui::relative(0.87)).min_w_0()
                     .smooth(t.card_radius(), t.message_surface)

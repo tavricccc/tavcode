@@ -8,12 +8,12 @@ use crate::ui::projects::collect_project_choices;
 use crate::theme::ThemeTokens;
 use crate::ui::composer::{render_composer_with_menus, render_composer_zone};
 use crate::ui::header::render_chat_header;
-use crate::ui::messages::render_thread_timeline;
+use crate::ui::messages::{first_message, render_thread_timeline};
 use crate::ui::panes::PaneId;
 use crate::ui::parts::{TooltipExt, alpha, dropdown, icon, popup_row};
 use crate::ui::phone::sheet::{Sheet, SheetHandle};
 use crate::ui::{TavcodeApp, context_card};
-use gpui::{AnyElement, Context, FontWeight, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, FontWeight, SharedString, Window, canvas, div, prelude::*, px};
 
 /// Per-pane geometry and focus metadata passed from `panes::render_workspace`.
 #[derive(Debug, Clone)]
@@ -54,9 +54,17 @@ pub fn render_chat_pane(
             app.floating_card.as_deref() == pane.id.as_deref()
         };
 
+    let first = app.first_message(pane.id.as_deref()).map(|message| (message.started, message.preview.clone()));
+    let composer_style = t.ui.components.composer.get(app.size_class);
+    let narrow = pane.width < composer_style.narrow_below;
+    let resting = f32::from(window.viewport_size().height - window.insets().effective().bottom) - composer_style.outer_padding_bottom;
+    let lift = app.composer_lift(pane.id.as_deref(), resting, cx);
+    // The side card comes with the conversation. Its room is there from the first message on.
+    let card_room = card_visible || (thread.is_none() && first.is_some() && app.context_card_open);
+
     // Mirrors workspace.css `@container (1030px <= width < 1350px)`:
     // reserve right margin so the floating 274px ContextCard never covers messages.
-    let reserve_right = if card_visible && room && pane.width < 1350.0 {
+    let reserve_right = if card_room && room && pane.width < 1350.0 {
         (945.0 - 0.66 * pane.width).clamp(150.0, 270.0)
     } else {
         0.0
@@ -120,8 +128,21 @@ pub fn render_chat_pane(
                 .flex_col()
                 .relative()
                 .map(|container| {
-                    if let Some(thr) = thread.clone() {
-                        let narrow = pane.width < app.dynamic_ui.snapshot().components.composer.get(app.size_class).narrow_below;
+                    if let (None, Some((started, text))) = (&thread, first.clone()) {
+                        // Already laid out like the conversation it becomes, so nothing jumps when it is there.
+                        container.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .min_h_0()
+                                .h_full()
+                                .pr(px(reserve_right))
+                                .flex()
+                                .flex_col()
+                                .child(first_message(narrow, started, text, &t, cx))
+                                .child(lifted(lift, render_composer_zone(app, None, pane.width, &t, cx))),
+                        )
+                    } else if let Some(thr) = thread.clone() {
                         container
                             .child(
                                 div()
@@ -132,8 +153,11 @@ pub fn render_chat_pane(
                                     .pr(px(reserve_right))
                                     .flex()
                                     .flex_col()
-                                    .child(render_thread_timeline(app, &thr, narrow, &t, cx))
-                                    .child(render_composer_zone(app, Some(&thr), pane.width, &t, cx)),
+                                    .child(match first {
+                                        Some((started, text)) => first_message(narrow, started, text, &t, cx),
+                                        None => render_thread_timeline(app, &thr, narrow, &t, cx).into_any_element(),
+                                    })
+                                    .child(lifted(lift, render_composer_zone(app, Some(&thr), pane.width, &t, cx))),
                             )
                             // In-thread find overlay (Ctrl+F)
                             .when_some(find_active.clone(), |el, f| {
@@ -181,6 +205,13 @@ pub fn render_chat_pane(
                     }
                 }),
         )
+}
+
+/// Draws the reply box above its place while it moves down.
+fn lifted(lift: f32, composer: impl IntoElement) -> impl IntoElement {
+    div().flex_none().w_full().relative().top(px(-lift)).child(composer).when(lift > 0.0, |el| {
+        el.child(canvas(|_, _, _| (), |_, _, window, _| window.request_animation_frame()).absolute().size_0())
+    })
 }
 
 fn render_find_bar(
@@ -499,7 +530,10 @@ fn render_new_chat_view(
                         .mb(px(36.0))
                         .child("新對話"),
                 )
-                .child(render_composer_with_menus(app, None, pane_width, t, cx))
+                .child(div().relative().child(render_composer_with_menus(app, None, pane_width, t, cx)).child({
+                    let bottom = app.draft_composer_bottom.clone();
+                    canvas(move |bounds, _, _| bottom.set(bounds.bottom().into()), |_, _, _, _| ()).absolute().inset_0()
+                }))
                 .child(target),
         )
 }
