@@ -851,7 +851,7 @@ fn render_composer_box(
                         .when(!phone, |s| {
                             s.child(
                                 div()
-                                    .text_size(t.font(11.5))
+                                    .text_size(t.font(12.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(t.error)
                                     .child(format!("{}:{:02}", seconds / 60, seconds % 60)),
@@ -1222,7 +1222,7 @@ fn render_model_picker_popover(
                                 .pl(px(6.0))
                                 .flex()
                                 .items_center()
-                                .text_size(px(style.font_size - 0.5))
+                                .text_size(px(t.ui.tokens.typography.styles.label.size))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.text_muted)
                                 .child(div().flex_1().min_w_0().truncate().child(title))
@@ -1490,7 +1490,7 @@ fn render_composer_autocomplete(
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(t.font(12.5))
+                            .text_size(t.font(13.0))
                             .text_color(t.text_muted)
                             .child(desc),
                     )
@@ -1525,7 +1525,7 @@ fn render_composer_autocomplete(
                         this.autocomplete_index = 0;
                         cx.notify();
                     }))
-                    .text_size(t.font(12.5))
+                    .text_size(t.font(13.0))
                     .child(app.provider_mark(Some(&thr.environment_id), thr.provider_driver, &thr.provider_badge, 13.0))
                     .child(
                         div()

@@ -1345,7 +1345,7 @@ fn render_account_detail(
                                             .justify_between()
                                             .child(
                                                 div()
-                                                    .text_size(t.font(12.5))
+                                                    .text_size(t.font(13.0))
                                                     .text_color(t.text_muted)
                                                     .child("環境變數"),
                                             )
@@ -1776,7 +1776,7 @@ fn render_runtime_detail(
                                     .gap(px(3.0))
                                     .child(
                                         div()
-                                            .text_size(t.font(13.5))
+                                            .text_size(t.font(14.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(if node_error.is_some() {
                                                 t.error
@@ -1869,7 +1869,7 @@ fn render_runtime_detail(
         .when_some(rt.error.clone().filter(|e| !e.is_empty()), |el, err| {
             el.child(
                 div()
-                    .text_size(t.font(12.5))
+                    .text_size(t.font(13.0))
                     .text_color(t.error)
                     .whitespace_normal()
                     .child(SharedString::from(err)),

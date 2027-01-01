@@ -272,7 +272,7 @@ pub fn render_context_card(
                         .child(
                             div()
                                 .text_color(t.success)
-                                .text_size(t.font(12.5))
+                                .text_size(t.font(13.0))
                                 .child(SharedString::from(format!(
                                     "+{}",
                                     format_compact_count(thread.diff_added)
@@ -281,7 +281,7 @@ pub fn render_context_card(
                         .child(
                             div()
                                 .text_color(t.error)
-                                .text_size(t.font(12.5))
+                                .text_size(t.font(13.0))
                                 .child(SharedString::from(format!(
                                     "−{}",
                                     format_compact_count(thread.diff_removed)
@@ -430,7 +430,7 @@ pub fn render_context_card(
                                 s.child(
                                     div()
                                         .flex_none()
-                                        .text_size(t.font(11.5))
+                                        .text_size(t.font(12.0))
                                         .text_color(t.text_muted)
                                         .child(SharedString::from(format_short_duration(dur.unwrap()))),
                                 )

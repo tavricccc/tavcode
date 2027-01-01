@@ -144,7 +144,7 @@ impl TavcodeApp {
                 .h(px(30.0))
                 .pl(px(padding))
                 .pr(px(padding + if self.phone.active() { 0.0 } else { parts::caption_space() }))
-                .text_size(t.font(11.5))
+                .text_size(t.font(12.0))
                 .line_height(px(16.0))
                 .text_color(t.text_muted)
                 .child(parts::icon("wifi-off", 13.0, t.text_muted))

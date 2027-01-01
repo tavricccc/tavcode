@@ -447,7 +447,7 @@ pub fn render_token_usage(
                         .flex()
                         .items_center()
                         .gap(px(6.0))
-                        .text_size(px(12.5))
+                        .text_size(px(13.0))
                         .on_pick(cx.listener(move |this, _, _, cx| {
                             match group {
                                 Some(group) => drop(this.token_view.focus.remove(&group)),

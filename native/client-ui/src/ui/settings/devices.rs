@@ -314,7 +314,7 @@ pub fn render_devices_section(
                             .child(match (&qr_payload, pwa_valid) {
                                 (Some(payload), true) => render_qr_widget(payload, 148.0, t.nested_radius(t.card_radius(), 16.0)),
                                 _ => div()
-                                    .text_size(t.font(12.5))
+                                    .text_size(t.font(13.0))
                                     .text_color(t.text_muted)
                                     .child("請先開啟網路直接連線或 Cloudflare Tunnel")
                                     .into_any_element(),
@@ -337,7 +337,7 @@ pub fn render_devices_section(
                             ))
                             .child(
                                 div()
-                                    .text_size(t.font(11.5))
+                                    .text_size(t.font(12.0))
                                     .text_color(t.text_muted)
                                     .child(SharedString::from(format!("有效期限：{expires}"))),
                             ),
@@ -609,7 +609,7 @@ pub fn render_devices_section(
                             .gap(px(6.0))
                             .child(
                                 div()
-                                    .text_size(t.font(12.5))
+                                    .text_size(t.font(13.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .child("僅適用於自行部署的 HTTPS 網站"),
                             )

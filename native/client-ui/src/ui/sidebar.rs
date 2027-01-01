@@ -523,7 +523,9 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                 }
                 div().flex_none().max_w(gpui::relative(0.4)).truncate().child(thread.environment_name.clone()).into_any_element()
             }
-            ThreadRowItem::StatusChip => app.thread_state(thread, thread.unread)?,
+            ThreadRowItem::StatusChip => app.thread_state(thread, thread.unread)?
+                .h(px(style.row_detail_line_height.min(t.controls().chip_height)))
+                .into_any_element(),
             ThreadRowItem::RelativeTime => {
                 if thread.auto_resume.is_some() {
                     return None;
@@ -624,8 +626,8 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                     el.child(
                         div()
                             .mt(px(1.0))
-                            .text_size(t.font(11.5))
-                            .line_height(px(15.5))
+                            .text_size(px(style.row_detail_font_size))
+                            .line_height(px(style.row_detail_line_height))
                             .text_color(t.text_muted)
                             .truncate()
                             .child(snippet.replace('\n', " ")),

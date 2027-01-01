@@ -1092,6 +1092,7 @@ pub fn render_setting_row(
                 .child(
                     div()
                         .text_size(px(d.row_label_font_size))
+                        .line_height(px(d.row_label_font_size + 6.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(t.text)
                         .child(label.into()),
@@ -1099,8 +1100,9 @@ pub fn render_setting_row(
                 .when_some(description, |el, desc| {
                     el.child(
                         div()
-                            .mt(px(4.0))
+                            .mt(px(2.0))
                             .text_size(px(d.row_detail_font_size))
+                            .line_height(px(d.row_detail_font_size + 6.0))
                             .text_color(t.text_muted)
                             .child(desc),
                     )
@@ -1218,7 +1220,7 @@ fn render_confirm_sheet(message: SharedString, label: SharedString, t: &ThemeTok
         cx.notify();
     });
     let (accept, cancel) = (sheet.clone(), sheet.clone());
-    let wide = |button: gpui::Stateful<gpui::Div>| button.w_full().h(px(46.0)).text_size(px(14.5));
+    let wide = |button: gpui::Stateful<gpui::Div>| button.w_full().h(px(46.0)).text_size(px(14.0));
     Sheet::new("confirm-sheet", sheet, t, move |window, cx| closed(&(), window, cx))
         .child(
             div()

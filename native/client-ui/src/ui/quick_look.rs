@@ -272,7 +272,7 @@ pub fn render_quick_look_lightbox(
                                 .min_w_0()
                                 .truncate()
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_size(t.font(13.5))
+                                .text_size(t.font(14.0))
                                 .child(SharedString::from(ql.display_name)),
                         )
                         .when(!dims_label.is_empty(), |el| {
@@ -283,7 +283,7 @@ pub fn render_quick_look_lightbox(
                                     .py(px(2.0))
                                     .rounded_full()
                                     .bg(alpha(rgb(0xFFFFFF), 0.10))
-                                    .text_size(t.font(11.5))
+                                    .text_size(t.font(12.0))
                                     .text_color(rgb(0xC9C8D0))
                                     .child(SharedString::from(dims_label)),
                             )
@@ -499,7 +499,7 @@ pub fn render_quick_look_lightbox(
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(t.font(11.5))
+                .text_size(t.font(12.0))
                 .text_color(alpha(rgb(0xFFFFFF), 0.55))
                 .child(if has_gallery { "← → 切換圖片　·　雙擊放大或還原　·　Esc 關閉" } else { "滾輪縮放　·　雙擊放大或還原　·　Esc 關閉" }),
         )
@@ -657,7 +657,7 @@ pub(crate) fn render_quick_look_in_drawer(
                             .child(
                                 div()
                                     .px(px(3.0))
-                                    .text_size(t.font(11.5))
+                                    .text_size(t.font(12.0))
                                     .text_color(t.text_muted)
                                     .child(SharedString::from(format!(
                                         "{} / {}",
@@ -713,7 +713,7 @@ pub(crate) fn render_quick_look_in_drawer(
                                     .rounded_full()
                                     .flex()
                                     .items_center()
-                                    .text_size(t.font(11.5))
+                                    .text_size(t.font(12.0))
                                     .text_color(t.text_muted)
                                     .hover(|s| s.bg(t.hover_overlay()).text_color(t.text))
                                     .tip("重設為適應寬度", &t)
@@ -794,7 +794,7 @@ pub(crate) fn render_quick_look_in_drawer(
                                     .flex()
                                     .items_center()
                                     .gap(px(4.0))
-                                    .text_size(t.font(11.5))
+                                    .text_size(t.font(12.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .map(|s| {
                                         if is_sel {
@@ -838,7 +838,7 @@ pub(crate) fn render_quick_look_in_drawer(
                                     .rounded_full()
                                     .flex()
                                     .items_center()
-                                    .text_size(t.font(11.5))
+                                    .text_size(t.font(12.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(t.text_muted)
                                     .hover(|s| s.bg(t.hover_overlay()).text_color(t.text))
@@ -960,14 +960,14 @@ pub(crate) fn render_quick_look_in_drawer(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(t.font(12.5))
+                            .text_size(t.font(13.0))
                             .child(app.ql_find_input.clone()),
                     )
                     .when(!count_label.is_empty(), |bar| {
                         bar.child(
                             div()
                                 .flex_none()
-                                .text_size(t.font(11.5))
+                                .text_size(t.font(12.0))
                                 .text_color(t.text_muted)
                                 .child(SharedString::from(count_label)),
                         )
@@ -1103,7 +1103,7 @@ pub(crate) fn render_quick_look_in_drawer(
                         .when(!section.title.is_empty(), |el| {
                             el.child(
                                 div()
-                                    .text_size(t.font(12.5))
+                                    .text_size(t.font(13.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(t.text_muted)
                                     .child(SharedString::from(section.title.clone())),
@@ -1112,7 +1112,7 @@ pub(crate) fn render_quick_look_in_drawer(
                         .child(match &section.content {
                             SectionContent::Rows(rows) => render_table(rows, &t),
                             SectionContent::Text(text) => div()
-                                .text_size(t.font(13.5))
+                                .text_size(t.font(14.0))
                                 .line_height(px(22.0))
                                 .children(text.lines().map(|line| {
                                     div().min_h(px(22.0)).child(SharedString::from(line.to_owned()))
@@ -1235,7 +1235,7 @@ pub(crate) fn render_quick_look_in_drawer(
                                     .py(px(28.0))
                                     .flex()
                                     .justify_center()
-                                    .text_size(t.font(12.5))
+                                    .text_size(t.font(13.0))
                                     .text_color(t.text_muted)
                                     .child("此資料夾為空")
                                     .into_any_element()
@@ -1284,7 +1284,7 @@ pub(crate) fn render_quick_look_in_drawer(
                                                 el.child(
                                                     div()
                                                         .flex_none()
-                                                        .text_size(t.font(11.5))
+                                                        .text_size(t.font(12.0))
                                                         .text_color(t.text_muted)
                                                         .child(SharedString::from(
                                                             format_file_size(entry.size.unwrap()),
@@ -1506,7 +1506,7 @@ fn render_table(rows: &[Vec<String>], t: &ThemeTokens) -> AnyElement {
                             .border_r_1()
                             .border_b_1()
                             .border_color(t.border)
-                            .text_size(t.font(12.5))
+                            .text_size(t.font(13.0))
                             .child(SharedString::from(row.get(i).cloned().unwrap_or_default()))
                     }))
                 })),

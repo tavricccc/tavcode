@@ -317,7 +317,7 @@ pub fn render_processes_section(
                                 .flex()
                                 .items_center()
                                 .gap(px(10.0))
-                                .text_size(t.font(13.5))
+                                .text_size(t.font(14.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .on_tap(cx.listener(move |this, _, _, cx| {
                                     if !this
@@ -414,7 +414,7 @@ pub fn render_processes_section(
                                                 .items_center()
                                                 .justify_between()
                                                 .gap(px(12.0))
-                                                .text_size(t.font(12.5))
+                                                .text_size(t.font(13.0))
                                                 .child(
                                                     div()
                                                         .flex_1()
@@ -458,7 +458,7 @@ pub fn render_processes_section(
                                                         )
                                                         .child(
                                                             div()
-                                                                .text_size(t.font(11.5))
+                                                                .text_size(t.font(12.0))
                                                                 .text_color(t.text_muted)
                                                                 .truncate()
                                                                 .child(SharedString::from(format!(
@@ -472,7 +472,7 @@ pub fn render_processes_section(
                                                                 .flex_wrap()
                                                                 .items_center()
                                                                 .gap(px(8.0))
-                                                                .text_size(t.font(11.5))
+                                                                .text_size(t.font(12.0))
                                                                 .text_color(t.text_muted)
                                                                 .children(metas.into_iter().map(
                                                                     |m| {

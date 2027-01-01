@@ -1713,7 +1713,6 @@ fn pending_forms(events: &[ThreadEvent]) -> Vec<ThreadEvent> {
 
 struct VirtualRenderCtx {
     thread: Thread,
-    compact: bool,
     narrow: bool,
     scope: String,
     t: ThemeTokens,
@@ -1726,16 +1725,19 @@ struct VirtualRenderCtx {
     reduce_motion: bool,
 }
 
-/// Lines of a reply sit closer together on a phone.
-fn reply_line_height(t: &ThemeTokens) -> f32 {
-    REPLY_FONT * if t.is_compact() { 1.52 } else { 1.6 }
+/// Shared by streamed blocks, full messages and Markdown previews.
+fn prose_size(t: &ThemeTokens) -> f32 {
+    t.ui.tokens.typography.styles.body_large.size
 }
 
-/// Size of the buttons below a message.
-const COPY_BUTTON_SIZE: f32 = 26.0;
+fn reply_line_height(t: &ThemeTokens) -> f32 {
+    let style = &t.ui.tokens.typography.styles.body_large;
+    (style.size * style.line_height).round()
+}
 
-/// Text size of a reply.
-const REPLY_FONT: f32 = 14.25;
+const COPY_BUTTON_SIZE: f32 = 26.0;
+const CODE_FONT: f32 = 13.0;
+const CODE_LINE_HEIGHT: f32 = 20.0;
 
 /// Lets a message or step that has just come in rise into place. Rows that scroll into view stay still.
 fn arrive(app: &TavcodeApp, id: &str, content: AnyElement) -> AnyElement {
@@ -1754,16 +1756,19 @@ fn arrive(app: &TavcodeApp, id: &str, content: AnyElement) -> AnyElement {
         .into_any_element()
 }
 
-/// `narrow` keeps the text in line with the composer of a narrow pane.
-fn wrap_virtual_row(content: AnyElement, compact_mode: bool, narrow: bool) -> AnyElement {
+/// Match the composer column, with a small inset for text.
+fn wrap_virtual_row(content: AnyElement, ctx: &VirtualRenderCtx) -> AnyElement {
+    let composer = ctx.t.ui.components.composer.get(ctx.t.size);
+    let inset = if ctx.narrow { composer.outer_padding_x_narrow } else { composer.outer_padding_x };
     div()
         .w_full()
-        .px(px(if compact_mode || narrow { 13.0 } else { 27.0 }))
+        .px(px(inset))
         .child(
             div()
                 .w_full()
-                .when(!compact_mode, |s| s.max_w(px(720.0)).mx_auto())
-                .px(px(4.0))
+                .max_w(px(composer.max_width))
+                .mx_auto()
+                .px(px(ctx.t.ui.tokens.spacing.xs))
                 .child(content),
         )
         .into_any_element()
@@ -1808,8 +1813,8 @@ fn render_assistant_code_chunk(
         .when(is_first, |el| {
             el.child(
                 div()
-                    .px(px(14.0))
-                    .py(px(7.0))
+                    .px(px(12.0))
+                    .py(px(8.0))
                     .bg(mix_rgba(t.code_background, t.muted, 0.85))
                     .rounded_t(px(t.nested_radius(t.card_radius(), 1.0)))
                     .border_b_1()
@@ -1818,7 +1823,7 @@ fn render_assistant_code_chunk(
                     .items_center()
                     .justify_between()
                     .font_family(FONT_MONO)
-                    .text_size(px(11.5))
+                    .text_size(px(12.0))
                     .text_color(t.text_muted)
                     .child(SharedString::from(display_lang))
                     .child(
@@ -1845,12 +1850,12 @@ fn render_assistant_code_chunk(
                 .id(SharedString::from(format!("code-scroll-{uid}-c{chunk_idx}")))
                 .w_full()
                 .overflow_x_scroll()
-                .px(px(14.0))
+                .px(px(12.0))
                 .when(is_first, |s| s.pt(px(12.0)))
                 .when(is_last, |s| s.pb(px(12.0)))
                 .font_family(FONT_MONO)
-                .text_size(px(12.5))
-                .line_height(px(20.25))
+                .text_size(px(CODE_FONT))
+                .line_height(px(CODE_LINE_HEIGHT))
                 .text_color(t.code_foreground)
                 .whitespace_nowrap()
                 .flex()
@@ -1875,7 +1880,6 @@ fn render_virtual_row(
         return div().into_any_element();
     };
     let t = &ctx.t;
-    let (compact, narrow) = (ctx.compact, ctx.narrow);
 
     ctx.selection
         .borrow_mut()
@@ -1924,7 +1928,7 @@ fn render_virtual_row(
         }
         VirtualRow::TurnGallery { block_idx, key } => {
             if let Some(imgs) = ctx.content.galleries.get(key) {
-                wrap_virtual_row(render_turn_gallery(app, imgs, *block_idx, t, cx), compact, narrow)
+                wrap_virtual_row(render_turn_gallery(app, imgs, *block_idx, t, cx), ctx)
             } else {
                 div().into_any_element()
             }
@@ -1947,7 +1951,7 @@ fn render_virtual_row(
                     t,
                     cx,
                 );
-                el.map(|inner| wrap_virtual_row(arrive(app, &event.id, inner), compact, narrow))
+                el.map(|inner| wrap_virtual_row(arrive(app, &event.id, inner), ctx))
                     .unwrap_or_else(|| div().into_any_element())
             } else {
                 div().into_any_element()
@@ -1974,7 +1978,7 @@ fn render_virtual_row(
             });
             let inner = div()
                 .w_full()
-                .text_size(px(REPLY_FONT))
+                .text_size(px(prose_size(t)))
                 .line_height(px(reply_line_height(t)))
                 .text_color(t.text)
                 .flex()
@@ -2004,7 +2008,7 @@ fn render_virtual_row(
                     cx,
                 ))
                 .into_any_element();
-            wrap_virtual_row(inner, compact, narrow)
+            wrap_virtual_row(inner, ctx)
         }
         VirtualRow::AssistantCodeChunk {
             block_idx,
@@ -2035,7 +2039,7 @@ fn render_virtual_row(
                 t,
                 cx,
             );
-            wrap_virtual_row(inner, compact, narrow)
+            wrap_virtual_row(inner, ctx)
         }
         VirtualRow::AssistantTypingTail {
             block_idx: _,
@@ -2057,8 +2061,7 @@ fn render_virtual_row(
                     .w_full()
                     .h(px(reply_line_height(t)))
                     .into_any_element(),
-                compact,
-                narrow,
+                ctx,
             )
         }
         VirtualRow::AssistantFooter {
@@ -2080,8 +2083,8 @@ fn render_virtual_row(
             let footer = div()
                 .flex()
                 .items_center()
-                .gap(px(8.0))
-                .text_size(t.font(12.5))
+                .gap(px(4.0))
+                .text_size(px(t.ui.tokens.typography.styles.label.size))
                 .text_color(t.text_muted)
                 .child(
                     icon_button(SharedString::from(format!("copy-reply-{block_idx}")), if copied { "check" } else { "copy" }, if copied { "已複製" } else { "複製" }, COPY_BUTTON_SIZE, false, t,
@@ -2095,7 +2098,7 @@ fn render_virtual_row(
                 )
                 .when(!clock.is_empty(), |s| s.child(SharedString::from(clock)))
                 .into_any_element();
-            wrap_virtual_row(footer, compact, narrow)
+            wrap_virtual_row(footer, ctx)
         }
         VirtualRow::WorkGroup { block_idx } => {
             if let Some(TimelineBlock::Work {
@@ -2121,7 +2124,7 @@ fn render_virtual_row(
                     t,
                     cx,
                 );
-                wrap_virtual_row(el, compact, narrow)
+                wrap_virtual_row(el, ctx)
             } else {
                 div().into_any_element()
             }
@@ -2134,14 +2137,13 @@ fn render_virtual_row(
                 )),
                 SharedString::from(format!("wait-in-{}", ctx.thread.id)),
             ),
-            compact,
-            narrow,
+            ctx,
         ),
         VirtualRow::BackgroundTaskStrip => {
             if let Some(strip) =
                 render_background_task_strip(app, &ctx.thread, &ctx.content.background_tasks, t, cx)
             {
-                wrap_virtual_row(strip, compact, narrow)
+                wrap_virtual_row(strip, ctx)
             } else {
                 div().into_any_element()
             }
@@ -2150,7 +2152,7 @@ fn render_virtual_row(
             if !ctx.content.pending_forms.is_empty() {
                 let forms_el =
                     super::forms::render_pending_forms(app, &ctx.thread, &ctx.content.pending_forms, t, cx);
-                wrap_virtual_row(forms_el, compact, narrow)
+                wrap_virtual_row(forms_el, ctx)
             } else {
                 div().into_any_element()
             }
@@ -2167,18 +2169,18 @@ fn row_margins(ctx: &VirtualRenderCtx, row: &VirtualRow) -> (f32, f32) {
     match row {
         VirtualRow::EventBlock { block_idx, .. } => match ctx.content.blocks.get(*block_idx) {
             Some(TimelineBlock::Event { event, .. }) if event.kind == "user_message" => {
-                if phone { (12.0, 4.0) } else { (16.0, 10.0) }
+                if phone { (12.0, 8.0) } else { (16.0, 8.0) }
             }
             _ => (0.0, 0.0),
         },
         VirtualRow::WorkGroup { block_idx } => match ctx.content.blocks.get(*block_idx) {
-            Some(TimelineBlock::Work { timing: Some(_), .. }) => if phone { (4.0, 4.0) } else { (8.0, 6.0) },
+            Some(TimelineBlock::Work { timing: Some(_), .. }) => (8.0, 8.0),
             _ => (0.0, 0.0),
         },
         VirtualRow::AssistantMdBlock { .. }
         | VirtualRow::AssistantCodeChunk { .. }
-        | VirtualRow::AssistantTypingTail { .. }
-        | VirtualRow::AssistantFooter { .. } => (6.0, 6.0),
+        | VirtualRow::AssistantTypingTail { .. } => (8.0, 4.0),
+        VirtualRow::AssistantFooter { .. } => (4.0, 8.0),
         _ => (0.0, 0.0),
     }
 }
@@ -2943,7 +2945,6 @@ fn render_timeline_inner(
     let click_cb = make_rich_click_cb(cx);
     let render_ctx = Rc::new(VirtualRenderCtx {
         thread: thread.clone(),
-        compact,
         narrow,
         scope: scope.clone(),
         t: t.clone(),
@@ -3116,7 +3117,7 @@ fn render_turns_scrubber(
                     .flex()
                     .items_center()
                     .gap(px(6.0))
-                    .text_size(t.font(12.5))
+                    .text_size(t.font(13.0))
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
@@ -3333,7 +3334,7 @@ fn render_work_block(
                 .child(wavy_rule(t.border).w_auto().absolute().bottom_0().left_0().right_0())
                 .flex()
                 .items_center()
-                .gap(px(7.0))
+                .gap(px(6.0))
                 .text_size(t.font(13.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if phone { t.text_muted } else { t.text })
@@ -3411,7 +3412,7 @@ fn render_work_batch(
                 .rounded(px(t.small_radius()))
                 .flex()
                 .items_center()
-                .gap(px(9.0))
+                .gap(px(8.0))
                 .text_size(t.font(13.0))
                 .text_color(row_color)
                 .hover(|s| s.bg(t.hover_overlay()).text_color(t.text))
@@ -3503,7 +3504,7 @@ fn render_work_step(
                 .py(px(2.0))
                 .flex()
                 .items_center()
-                .gap(px(9.0))
+                .gap(px(8.0))
                 .text_size(t.font(13.0))
                 .text_color(row_color)
                 .child(svg().path(crate::icons::svg_path("icons/check.svg")).size(px(14.0)).text_color(t.text_muted))
@@ -3592,7 +3593,7 @@ fn render_work_step(
                 .py(px(6.0))
                 .rounded(px(t.card_radius()))
                 .bg(t.muted)
-                .text_size(t.font(12.5))
+                .text_size(t.font(13.0))
                 .text_color(row_color)
                 .child(render_md_blocks(
                     app, &blocks, |bi| format!("thk-{uid}-{bi}"), None, 0, false, None, selection, click_cb, t, cx,
@@ -3613,7 +3614,7 @@ fn render_work_step(
                         .rounded(px(t.small_radius()))
                         .flex()
                         .items_center()
-                        .gap(px(9.0))
+                        .gap(px(8.0))
                         .text_size(t.font(13.0))
                         .text_color(row_color)
                         .hover(|s| s.bg(t.hover_overlay()).text_color(t.text))
@@ -3666,7 +3667,7 @@ fn render_work_step(
                         .rounded(px(t.small_radius()))
                         .flex()
                         .items_center()
-                        .gap(px(9.0))
+                        .gap(px(8.0))
                         .text_size(t.font(13.0))
                         .text_color(row_color)
                         .hover(|s| s.bg(t.hover_overlay()).text_color(t.text))
@@ -3748,8 +3749,8 @@ fn render_work_step(
                     .px(px(10.0))
                     .py(px(6.0))
                     .font_family(FONT_MONO)
-                    .text_size(px(11.5))
-                    .line_height(px(16.5))
+                    .text_size(px(12.0))
+                    .line_height(px(16.0))
                     .text_color(t.code_foreground)).track(&scroll)
                     .child(RichParagraph::plain_selectable(
                         format!("tool-out-{uid}"),
@@ -3774,7 +3775,7 @@ fn render_work_step(
                     .rounded(px(t.small_radius()))
                     .flex()
                     .items_center()
-                    .gap(px(9.0))
+                    .gap(px(8.0))
                     .text_size(t.font(13.0))
                     .text_color(row_color)
                     .when(has_details, |s| {
@@ -3969,7 +3970,7 @@ pub(super) fn render_subagent_row(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(t.font(12.5))
+                .text_size(t.font(13.0))
                 .text_color(summary_color)
                 .child(SharedString::from(summary)),
         )
@@ -4069,13 +4070,13 @@ fn render_turn_gallery(
                                 .into_any_element(),
                             Some(CachedGalleryImage::Failed(err)) => div()
                                 .px(px(8.0))
-                                .text_size(t.font(11.5))
+                                .text_size(t.font(12.0))
                                 .text_color(t.text_muted)
                                 .child(SharedString::from(err))
                                 .into_any_element(),
                             _ => div()
                                 .px(px(8.0))
-                                .text_size(t.font(11.5))
+                                .text_size(t.font(12.0))
                                 .text_color(t.text_muted)
                                 .child("載入中…")
                                 .into_any_element(),
@@ -4086,7 +4087,7 @@ fn render_turn_gallery(
                         .w_full()
                         .px(px(8.0))
                         .py(px(6.0))
-                        .text_size(t.font(11.5))
+                        .text_size(t.font(12.0))
                         .text_color(t.text_muted)
                         .truncate()
                         .child(SharedString::from(im.name.clone())),
@@ -4281,8 +4282,8 @@ fn render_user_bubble(
         Some(Block::Tight(s)) | Some(Block::Paragraph(s)) => s,
         _ => Vec::new(),
     };
-    let (pad_x, pad_y, leading) = if t.is_compact() { (13.0, 9.0, 1.52) } else { (18.0, 12.0, 1.65) };
     let bubble = t.card_radius();
+    let padding = t.ui.tokens.spacing.lg;
 
     div()
         .w_full()
@@ -4292,12 +4293,11 @@ fn render_user_bubble(
             div()
                 .max_w(relative(0.87))
                 .min_w_0()
-                .px(px(pad_x))
-                .py(px(pad_y))
+                .p(px(padding))
                 .smooth(bubble, t.message_surface)
                 .text_color(t.message_foreground)
-                .text_size(t.font(14.0))
-                .line_height(gpui::relative(leading))
+                .text_size(px(prose_size(t)))
+                .line_height(px(reply_line_height(t)))
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
@@ -4372,7 +4372,7 @@ fn render_user_bubble(
                                             .id(SharedString::from(format!("uimg-{idx}-{ai}")))
                                             .w(px(fit_w))
                                             .h(px(fit_h))
-                                            .rounded(px(t.nested_radius(bubble, pad_y)))
+                                            .rounded(px(t.nested_radius(bubble, padding)))
                                             .overflow_hidden()
                                             .on_tap(cx.listener(move |this, _, _, cx| {
                                                 this.open_preview_gallery(vec![target.clone()], 0, cx);
@@ -4410,7 +4410,7 @@ fn render_user_bubble(
                                                 .id(SharedString::from(format!("uimg-p-{idx}-{ai}")))
                                                 .w(px(156.0))
                                                 .h(px(112.0))
-                                                .rounded(px(t.nested_radius(bubble, pad_y)))
+                                                .rounded(px(t.nested_radius(bubble, padding)))
                                                 .border_1()
                                                 .border_color(t.border)
                                                 .bg(t.muted)
@@ -4435,7 +4435,7 @@ fn render_user_bubble(
                                         .id(SharedString::from(format!("ufile-{idx}-{ai}")))
                                         .h(px(26.0))
                                         .px(px(8.0))
-                                        .rounded(px(t.nested_radius(bubble, pad_y)))
+                                        .rounded(px(t.nested_radius(bubble, padding)))
                                         .bg(rgba_alpha(t.accent, 0.10))
                                         .border_1()
                                         .border_color(rgba_alpha(t.accent, 0.20))
@@ -4443,7 +4443,7 @@ fn render_user_bubble(
                                         .items_center()
                                         .gap(px(5.0))
                                         .text_color(t.accent)
-                                        .text_size(t.font(12.5))
+                                        .text_size(t.font(13.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .hover(|s| s.bg(rgba_alpha(t.accent, 0.16)))
                                         .on_tap(cx.listener(move |this, _, _, cx| {
@@ -4532,7 +4532,7 @@ fn render_assistant_message(
         .child(
             div()
                 .w_full()
-                .text_size(px(REPLY_FONT))
+                .text_size(px(prose_size(t)))
                 .line_height(px(reply_line_height(t)))
                 .text_color(t.text)
                 .flex()
@@ -4556,8 +4556,8 @@ fn render_assistant_message(
                     .mt(px(6.0))
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
-                    .text_size(t.font(12.5))
+                    .gap(px(4.0))
+                    .text_size(px(t.ui.tokens.typography.styles.label.size))
                     .text_color(t.text_muted)
                     .child(
                     icon_button(SharedString::from(format!("copy-reply-{idx}")), if copied { "check" } else { "copy" }, if copied { "已複製" } else { "複製" }, COPY_BUTTON_SIZE, false, t,
@@ -4691,7 +4691,7 @@ fn render_approval_card(
                             .rounded(px(999.0))
                             .bg(rgba_alpha(fg, 0.14))
                             .text_color(fg)
-                            .text_size(t.font(11.5))
+                            .text_size(t.font(12.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .flex()
                             .items_center()
@@ -4719,8 +4719,8 @@ fn render_approval_card(
                     .py(px(10.0))
                     .smooth(t.nested_radius(t.card_radius(), 15.0), t.code_background)
                     .font_family(FONT_MONO)
-                    .text_size(px(11.5))
-                    .line_height(px(17.8))
+                    .text_size(px(12.0))
+                    .line_height(px(18.0))
                     .text_color(t.code_foreground)
                     .child(RichParagraph::plain_selectable(
                         format!("appr-desc-{idx}"),
@@ -4859,7 +4859,7 @@ fn render_secret_card(
                         .rounded(px(999.0))
                         .bg(bg)
                         .text_color(fg)
-                        .text_size(t.font(11.5))
+                        .text_size(t.font(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .flex()
                         .items_center()
@@ -4882,7 +4882,7 @@ fn render_secret_card(
                         .into_any_element()
                 } else {
                     div()
-                        .text_size(t.font(11.5))
+                        .text_size(t.font(12.0))
                         .text_color(t.text_muted)
                         .child(if delivery_file {
                             "暫存檔傳遞 · 不留紀錄"
@@ -4896,7 +4896,7 @@ fn render_secret_card(
             el.child(
                 div()
                     .mt(px(6.0))
-                    .text_size(t.font(12.5))
+                    .text_size(t.font(13.0))
                     .line_height(gpui::relative(1.5))
                     .text_color(t.text_muted)
                     .child(SharedString::from(reason)),
@@ -4916,7 +4916,7 @@ fn render_secret_card(
                             .flex_1()
                             .min_w(px(180.0))
                             .h(px(34.0))
-                            .px(px(14.0))
+                            .px(px(12.0))
                             .rounded(px(t.control_radius()))
                             .bg(t.canvas)
                             .flex()
@@ -4952,12 +4952,12 @@ fn render_turn_notice(icon: &'static str, label: String, t: &ThemeTokens) -> Any
         .flex()
         .child(
             div()
-                .px(px(14.0))
+                .px(px(12.0))
                 .py(px(8.0))
                 .rounded_full()
                 .bg(t.muted)
                 .text_color(t.text_muted)
-                .text_size(t.font(12.5))
+                .text_size(t.font(13.0))
                 .font_weight(FontWeight::MEDIUM)
                 .flex()
                 .items_center()
@@ -5097,8 +5097,8 @@ fn render_waiting_strip(
             .smooth(t.card_radius(), t.muted)
             .flex()
             .items_center()
-            .gap(px(9.0))
-            .text_size(t.font(12.5))
+            .gap(px(8.0))
+            .text_size(t.font(13.0))
             .text_color(t.text_muted)
             .child(loader(SharedString::from(format!("waiting-{}", thread.id)), 14.0, t.accent))
             .child(div().min_w_0().truncate().child(SharedString::from(format!("等待中 · {title}"))))
@@ -5182,7 +5182,7 @@ fn render_background_task_strip(
                         .py(px(10.0))
                         .smooth_bordered(t.card_radius(), t.muted, t.border)
                         .font_family(FONT_MONO)
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .line_height(gpui::relative(1.4))
                         .text_color(t.code_foreground)
                         .child(SharedString::from(if active_task.output.is_empty() {
@@ -5202,8 +5202,8 @@ fn render_background_task_strip(
                     .smooth(t.card_radius(), t.muted)
                     .flex()
                     .items_center()
-                    .gap(px(9.0))
-                    .text_size(t.font(12.5))
+                    .gap(px(8.0))
+                    .text_size(t.font(13.0))
                     .text_color(t.text_muted)
                     .child(
                         div()
@@ -5247,25 +5247,21 @@ fn render_background_task_strip(
 
 /// Space above and below a block (`.chat-markdown`), in pixels.
 fn md_margins(block: &Block, in_item: bool) -> (f32, f32) {
-    const EM: f32 = 14.25;
     match block {
         Block::Tight(_) => (0.0, 0.0),
-        Block::Heading(level, _) => {
-            let size = EM * heading_scale(*level).0;
-            (size * 0.65, size * 0.25)
-        }
-        Block::Paragraph(_) | Block::List { .. } if in_item => (EM * 0.15, EM * 0.15),
-        _ => (EM * 0.35, EM * 0.35),
+        Block::Heading(..) => (20.0, 8.0),
+        Block::Paragraph(_) | Block::List { .. } if in_item => (4.0, 4.0),
+        _ => (10.0, 10.0),
     }
 }
 
-/// Font size, against the text around it, and line height of a heading.
-fn heading_scale(level: u8) -> (f32, f32) {
+fn heading_size(level: u8, t: &ThemeTokens) -> f32 {
+    let styles = &t.ui.tokens.typography.styles;
     match level {
-        1 => (1.32, 1.35),
-        2 => (1.18, 1.38),
-        3 => (1.06, 1.42),
-        _ => (1.0, 1.45),
+        1 => styles.headline.size,
+        2 => (styles.headline.size + styles.title.size) / 2.0,
+        3 => styles.title.size,
+        _ => styles.body_large.size,
     }
 }
 
@@ -5339,13 +5335,12 @@ fn render_md_block(
             ).with_dot(dot))
             .into_any_element(),
         Block::Heading(level, spans) => {
-            let (scale, leading) = heading_scale(*level);
-            let size = REPLY_FONT * scale;
+            let size = heading_size(*level, t);
             div()
                 .min_w_0()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(size))
-                .line_height(px(size * leading))
+                .line_height(px((size * 1.3).round()))
                 .text_color(t.text)
                 .child(RichParagraph::from_spans(
                     uid,
@@ -5376,8 +5371,8 @@ fn render_md_block(
                 // Header: color-mix(in srgb, var(--code-background) 85%, var(--muted))
                 .child(
                     div()
-                        .px(px(14.0))
-                        .py(px(7.0))
+                        .px(px(12.0))
+                        .py(px(8.0))
                         .bg(mix_rgba(t.code_background, t.muted, 0.85))
                         .rounded_t(px(t.nested_radius(t.card_radius(), 1.0)))
                         .border_b_1()
@@ -5386,7 +5381,7 @@ fn render_md_block(
                         .items_center()
                         .justify_between()
                         .font_family(FONT_MONO)
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(t.text_muted)
                         .child(SharedString::from(display_lang))
                         .child(
@@ -5407,17 +5402,16 @@ fn render_md_block(
                                 .child(if copied { "已複製" } else { "複製" }),
                         ),
                 )
-                // Code body: 12.5px mono, line-height 1.62 (20.25px), uniform code_foreground, horizontal scroll!
                 .child(
                     div()
                         .id(SharedString::from(format!("code-scroll-{uid}")))
                         .w_full()
                         .overflow_x_scroll()
-                        .px(px(14.0))
+                        .px(px(12.0))
                         .py(px(12.0))
                         .font_family(FONT_MONO)
-                        .text_size(px(12.5))
-                        .line_height(px(20.25)) // 12.5 * 1.62
+                        .text_size(px(CODE_FONT))
+                        .line_height(px(CODE_LINE_HEIGHT))
                         .text_color(t.code_foreground)
                         .whitespace_nowrap()
                         .flex()
@@ -5433,9 +5427,8 @@ fn render_md_block(
         }
         Block::Quote(inner) => div()
             .w_full()
-            .pl(px(13.5))
-            .pr(px(13.5))
-            .py(px(3.5))
+            .px(px(12.0))
+            .py(px(4.0))
             .border_l(px(3.0))
             .border_color(mix_rgba(t.accent, t.border, 0.45))
             .rounded_tr(px(t.small_radius()))
@@ -5452,17 +5445,19 @@ fn render_md_block(
                 _ => "▪",
             };
             // The markers stand in the indent.
-            let indent = REPLY_FONT * if t.is_compact() { 1.1 } else { 1.55 };
-            let tight = items.iter().all(|item| !item.iter().any(|b| matches!(b, Block::Paragraph(_))));
-            let gap = if tight && t.is_compact() { 0.0 } else { REPLY_FONT * 0.15 };
+            let digits = start.map_or(1, |n| {
+                let last = n.saturating_add(items.len().saturating_sub(1) as u64);
+                last.checked_ilog10().unwrap_or(0) + 1
+            });
+            let indent = 20.0 + (digits - 1) as f32 * prose_size(t) * 0.65;
             div()
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(px(gap))
+                .gap(px(t.ui.tokens.spacing.xs))
                 .children(items.iter().enumerate().map(|(i, item_blocks)| {
                     let marker = match start {
-                        Some(n) => format!("{}.", n + i as u64),
+                        Some(n) => format!("{}.", n.saturating_add(i as u64)),
                         None => bullet.to_string(),
                     };
                     let dot = dot.filter(|_| i + 1 == items.len());
@@ -5493,8 +5488,8 @@ fn render_md_block(
             let row_count = rows.len();
             div()
                 .w_full()
-                .text_size(px(13.25))
-                .line_height(px(21.2))
+                .text_size(px(t.ui.tokens.typography.styles.body.size))
+                .line_height(px(20.0))
                 .flex()
                 .flex_col()
                 .when(!head.is_empty(), |el| {
@@ -5512,7 +5507,7 @@ fn render_md_block(
                                     .flex_1()
                                     .min_w_0()
                                     .px(px(12.0))
-                                    .py(px(9.0))
+                                    .py(px(8.0))
                                     .child(RichParagraph::from_spans(
                                         format!("{uid}-th-{ci}"),
                                         cell,
@@ -5537,7 +5532,7 @@ fn render_md_block(
                                 .flex_1()
                                 .min_w_0()
                                 .px(px(12.0))
-                                .py(px(9.0))
+                                .py(px(8.0))
                                 .child(RichParagraph::from_spans(
                                     format!("{uid}-td-{ri}-{ci}"),
                                     cell,
@@ -5571,8 +5566,8 @@ pub(crate) fn render_markdown_document(
     div()
         .w_full()
         .font_family(FONT_SANS)
-        .text_size(px(REPLY_FONT))
-        .line_height(px(REPLY_FONT * 1.65))
+        .text_size(px(prose_size(t)))
+        .line_height(px(reply_line_height(t)))
         .text_color(t.text)
         .child(render_md_blocks(
             app, &blocks, |bi| format!("{uid_prefix}-{bi}"), None, 0, false, None, &selection, &click_cb, t, cx,
@@ -5756,4 +5751,29 @@ fn typing_dot_follows_text_and_leaves_when_it_stops() {
     let at = |ms| TypingDot::opacity(Duration::from_millis(ms));
     assert_eq!((at(0), at(1200), at(1480), at(60_000)), (1.0, 1.0, 0.0, 0.0));
     assert!(at(1340) > 0.4 && at(1340) < 0.6);
+}
+
+#[cfg(test)]
+mod typography_tests {
+    use super::*;
+
+    #[test]
+    fn markdown_blocks_share_space_and_keep_headings_with_their_text() {
+        let paragraph = Block::Paragraph(Vec::new());
+        let heading = Block::Heading(2, Vec::new());
+        let gap = md_gap(&paragraph, &paragraph, false);
+        assert_eq!(gap, md_margins(&paragraph, false).1);
+        assert!(md_gap(&paragraph, &heading, false) > md_gap(&heading, &paragraph, false));
+        assert!(md_gap(&paragraph, &paragraph, true) < gap);
+    }
+
+    #[test]
+    fn heading_sizes_descend_to_the_body_size() {
+        let theme = ThemeTokens::builtin("default", false);
+        for level in 1..4 {
+            assert!(heading_size(level, &theme) > heading_size(level + 1, &theme));
+        }
+        assert_eq!(heading_size(4, &theme), prose_size(&theme));
+        assert!(reply_line_height(&theme) > prose_size(&theme));
+    }
 }

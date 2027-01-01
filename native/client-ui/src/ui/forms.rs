@@ -418,7 +418,7 @@ fn render_field(
         .children(options)
         .children(input)
         .children(problem.map(|text| {
-            div().px(px(4.0)).pb(px(4.0)).text_size(t.font(12.5)).text_color(t.error).child(SharedString::from(text))
+            div().px(px(4.0)).pb(px(4.0)).text_size(t.font(13.0)).text_color(t.error).child(SharedString::from(text))
         }))
         .into_any_element()
 }
@@ -464,7 +464,7 @@ fn render_choice(
                 .child(SharedString::from(label.to_owned()))
                 .children(description.filter(|text| !text.is_empty()).map(|text| {
                     div()
-                        .text_size(t.font(12.5))
+                        .text_size(t.font(13.0))
                         .text_color(t.text_muted)
                         .child(SharedString::from(text.to_owned()))
                 })),

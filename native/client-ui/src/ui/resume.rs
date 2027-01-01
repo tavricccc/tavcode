@@ -315,7 +315,7 @@ fn render_exhausted(app: &TavcodeApp, thread: Option<&Thread>, t: &ThemeTokens, 
             .pr(px(6.0))
             .flex_row()
             .items_center()
-            .text_size(px(if phone { 14.0 } else { 12.5 }))
+            .text_size(px(if phone { 14.0 } else { 13.0 }))
             .text_color(t.text_muted)
             .child(icon("clock-3", 16.0, t.accent))
             .child(div().flex_1().min_w_0().child(format!("額度用完了，訊息會在 {when} 重置後送出")))

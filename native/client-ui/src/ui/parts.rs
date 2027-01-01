@@ -328,7 +328,7 @@ impl TavcodeApp {
     }
 
     /// Status chip of a thread; `None` for a finished chat that was already read.
-    pub fn thread_state(&self, thread: &Thread, show_idle: bool) -> Option<AnyElement> {
+    pub fn thread_state(&self, thread: &Thread, show_idle: bool) -> Option<Div> {
         let t = &self.theme;
         let chip = |name: Option<&str>, label: String, tone: Tone| {
             tone.chip(t, |size, fg| Some(match name {
@@ -336,7 +336,6 @@ impl TavcodeApp {
                 None => loader(SharedString::from(format!("loader-{}", thread.id)), size, fg).into_any_element(),
             }))
             .child(label)
-            .into_any_element()
         };
         if let Some(ar) = &thread.auto_resume {
             let paused = ar.provider_instance_id != thread.provider_instance_id

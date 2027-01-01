@@ -886,7 +886,7 @@ fn render_launcher(t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement 
                         .flex()
                         .items_center()
                         .gap(px(11.0))
-                        .text_size(t.font(13.5))
+                        .text_size(t.font(14.0))
                         .text_color(t.text)
                         .hover(|s| s.bg(t.hover_overlay()))
                         .active(|s| s.bg(t.press_overlay()))
@@ -931,7 +931,7 @@ fn render_files_surface(
             .py(px(32.0))
             .flex()
             .justify_center()
-            .text_size(t.font(12.5))
+            .text_size(t.font(13.0))
             .text_color(t.text_muted)
             .child("讀取資料夾中…")
             .into_any_element(),
@@ -939,7 +939,7 @@ fn render_files_surface(
             .py(px(32.0))
             .flex()
             .justify_center()
-            .text_size(t.font(12.5))
+            .text_size(t.font(13.0))
             .text_color(t.text_muted)
             .child("空資料夾")
             .into_any_element(),
@@ -1016,7 +1016,7 @@ fn collect_file_tree_rows(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .text_size(t.font(12.5))
+                .text_size(t.font(13.0))
                 .text_color(t.text)
                 .hover(|s| s.bg(t.hover_overlay()))
                 .active(|s| s.bg(t.press_overlay()))
@@ -1095,7 +1095,7 @@ fn render_diff_surface(
                         .child(div().font_weight(FontWeight::MEDIUM).text_color(t.text).child("變更"))
                         .child(
                             div()
-                                .text_size(t.font(11.5))
+                                .text_size(t.font(12.0))
                                 .text_color(t.text_muted)
                                 .child(SharedString::from(format!("{} 個檔案", files.len()))),
                         )
@@ -1168,7 +1168,7 @@ fn render_diff_surface(
                         .py(px(40.0))
                         .flex()
                         .justify_center()
-                        .text_size(t.font(12.5))
+                        .text_size(t.font(13.0))
                         .text_color(t.text_muted)
                         .child("讀取變更檔案中…")
                         .into_any_element()
@@ -1177,7 +1177,7 @@ fn render_diff_surface(
                         .py(px(40.0))
                         .flex()
                         .justify_center()
-                        .text_size(t.font(12.5))
+                        .text_size(t.font(13.0))
                         .text_color(t.text_muted)
                         .child("目前沒有 Git 變更")
                         .into_any_element()
@@ -1222,7 +1222,7 @@ fn render_diff_surface(
                                         .items_center()
                                         .justify_between()
                                         .gap(px(8.0))
-                                        .text_size(t.font(12.5))
+                                        .text_size(t.font(13.0))
                                         .hover(|s| s.bg(t.hover_overlay()))
                                         .active(|s| s.bg(t.press_overlay()))
                                         .on_tap(cx.listener(move |this, _, _, cx| {
@@ -1261,7 +1261,7 @@ fn render_diff_surface(
                                                 .flex()
                                                 .items_center()
                                                 .gap(px(6.0))
-                                                .text_size(t.font(11.5))
+                                                .text_size(t.font(12.0))
                                                 .child(
                                                     div()
                                                         .text_color(t.success)
@@ -1291,7 +1291,7 @@ fn render_diff_surface(
                                         .bg(t.code_background)
                                         .overflow_x_scroll()
                                         .font(font_mono())
-                                        .text_size(px(11.5))
+                                        .text_size(px(12.0))
                                         .line_height(px(18.4))
                                         .flex()
                                         .flex_col()
@@ -1461,7 +1461,7 @@ fn render_tasks_surface(
                                         .rounded(px(999.0))
                                         .bg(bg)
                                         .text_color(fg)
-                                        .text_size(t.font(11.5))
+                                        .text_size(t.font(12.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .flex()
                                         .items_center()
@@ -1498,7 +1498,7 @@ fn render_tasks_surface(
                                 .rounded(px(t.nested_radius(t.card_radius(), 12.0)))
                                 .bg(t.code_background)
                                 .font(font_mono())
-                                .text_size(px(11.5))
+                                .text_size(px(12.0))
                                 .line_height(px(17.8))
                                 .text_color(t.code_foreground)
                                 .child(SharedString::from(if task.output.is_empty() {
@@ -1726,7 +1726,7 @@ fn render_subagents_list(
                                         .child(
                                             div()
                                                 .font_weight(FontWeight::MEDIUM)
-                                                .text_size(t.font(13.5))
+                                                .text_size(t.font(14.0))
                                                 .text_color(t.text)
                                                 .truncate()
                                                 .child(SharedString::from(child.title)),
@@ -1750,7 +1750,7 @@ fn render_subagents_list(
                                         .items_end()
                                         .justify_center()
                                         .gap(px(2.0))
-                                        .text_size(t.font(11.5))
+                                        .text_size(t.font(12.0))
                                         .text_color(t.text_muted)
                                         .child(div().min_h(px(15.0)).child(SharedString::from(
                                             if child.status == ThreadStatus::Running {

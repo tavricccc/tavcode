@@ -104,7 +104,7 @@ pub fn render_chat_pane(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(t.font(12.5))
+                            .text_size(t.font(13.0))
                             .text_color(t.text)
                             .child(SharedString::from(format!("無法連上背景服務：{err}"))),
                     ),
@@ -230,7 +230,7 @@ fn render_find_bar(
             el.child(
                 div()
                     .flex_none()
-                    .text_size(t.font(11.5))
+                    .text_size(t.font(12.0))
                     .text_color(t.text_muted)
                     .child(SharedString::from(label)),
             )
@@ -445,7 +445,7 @@ fn render_project_menu(app: &TavcodeApp, choices: &[ProjectChoice], env_id: &str
                     .ml_auto()
                     .max_w(px(150.0))
                     .truncate()
-                    .text_size(t.font(11.5))
+                    .text_size(t.font(12.0))
                     .text_color(t.text_muted)
                     .child(SharedString::from(choice.place(&envs))),
             )
@@ -511,7 +511,8 @@ fn render_new_chat_view(
     let has_projects = !project_choices.is_empty();
     let devices = app.devices();
     let can_switch = devices.len() > 1;
-    let pad_x = if pane_width < 610.0 { 13.0 } else { 27.0 };
+    let composer = t.ui.components.composer.get(app.size_class);
+    let pad_x = if pane_width < composer.narrow_below { composer.outer_padding_x_narrow } else { composer.outer_padding_x };
 
     let phone = app.phone.active();
     let chip = if phone { t.controls().small_button_height } else { 28.0 };
@@ -622,7 +623,6 @@ fn render_new_chat_view(
         });
 
     if phone {
-        let composer = t.ui.components.composer.get(app.size_class);
         return div()
             .size_full()
             .flex()
@@ -651,7 +651,7 @@ fn render_new_chat_view(
         .child(
             div()
                 .w_full()
-                .max_w(px(720.0))
+                .max_w(px(composer.max_width))
                 .flex()
                 .flex_col()
                 .child(
