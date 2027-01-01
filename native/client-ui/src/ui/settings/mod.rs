@@ -172,6 +172,7 @@ pub struct ModalState {
     pub auto_pull: bool,
     pub file_preview: bool,
     pub assistant_bubbles: bool,
+    pub pet: crate::ui::pet::PetPreferences,
     pub quick_setup_version: String,
     pub quick_setup_step: usize,
     pub maintenance_cleaning: bool,
@@ -247,6 +248,7 @@ impl ModalState {
         std::fs::write(&tmp, serde_json::json!({
             "autoPull": self.auto_pull, "filePreview": self.file_preview,
             "assistantBubbles": self.assistant_bubbles,
+            "pet": self.pet,
             "quickSetupVersion": self.quick_setup_version
         }).to_string())?;
         std::fs::rename(tmp, path)
@@ -317,6 +319,7 @@ impl ModalState {
             auto_pull: prefs["autoPull"].as_bool().unwrap_or(true),
             file_preview: prefs["filePreview"].as_bool().unwrap_or(true),
             assistant_bubbles: prefs["assistantBubbles"].as_bool().unwrap_or(false),
+            pet: serde_json::from_value(prefs["pet"].clone()).unwrap_or_default(),
             quick_setup_version: prefs["quickSetupVersion"].as_str().unwrap_or("").to_string(),
             quick_setup_step: 0,
             maintenance_cleaning: false,

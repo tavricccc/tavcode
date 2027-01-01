@@ -23,6 +23,7 @@ pub mod modals;
 pub mod panes;
 pub mod parts;
 pub mod peers;
+mod pet;
 pub mod html_card;
 pub mod quick_look;
 pub mod phone;
@@ -591,6 +592,7 @@ pub struct TavcodeApp {
     pub send_mode: String,
     pub send_mode_by_key: HashMap<String, String>,
     sending: HashMap<String, OutgoingMessage>,
+    pet: pet::Pet,
     /// What opened the newest conversation, and its id once there is one. It is on screen from the
     /// moment it is sent until the conversation has its first event.
     first_message: Option<(Option<String>, OutgoingMessage)>,
@@ -1069,6 +1071,7 @@ impl TavcodeApp {
             send_mode: "steer".to_string(),
             send_mode_by_key: HashMap::new(),
             sending: HashMap::new(),
+            pet: Default::default(),
             first_message: None,
             draft_composer_bottom: Rc::default(),
             resume: Default::default(),
@@ -1183,6 +1186,7 @@ impl TavcodeApp {
 
         let mut app = app;
         app.sync_input_colors(cx);
+        app.sync_pet_window(cx);
         if let Some(res) = ready_bootstrap {
             match res {
                 Ok(snap) => app.handle_signal(UiSignal::BootstrapLoaded(Box::new(snap)), cx),

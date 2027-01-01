@@ -4,7 +4,7 @@ use crate::ui::shapes::Smooth;
 use crate::ui::parts::Tactile;
 use crate::protocol::ThemeJsonV1;
 use crate::theme::{ThemeTokens, parse_hex_color};
-use crate::ui::modals::settings::{BtnVariant, ConfirmActionKind, PendingConfirm, render_md_btn, render_setting_row, render_switch};
+use crate::ui::modals::settings::{BtnVariant, ConfirmActionKind, PendingConfirm, render_md_btn, render_setting_group, render_setting_row, render_switch};
 use crate::ui::parts::{TooltipExt, icon_button};
 use crate::ui::{TavcodeApp, UiSignal};
 use gpui::{AnyElement, Context, FontWeight, Rgba, SharedString, div, prelude::*, px, rgb, svg};
@@ -32,14 +32,21 @@ pub fn render_appearance_section(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Con
         .flex()
         .flex_col()
         .gap(px(t.ui.tokens.spacing.xxl))
-        .child(render_setting_row(
+        .child(render_setting_group(vec![render_setting_row(
             "聊天氣泡模式",
             Some("每段 AI 回覆各用一個氣泡，隱藏思考和工具紀錄".into()),
             bubbles.into_any_element(),
             true,
+            false,
+            t,
+        ), render_setting_row(
+            "桌寵 Clawd",
+            None,
+            crate::ui::pet::render_mode_setting(app, t, cx),
+            false,
             true,
             t,
-        ))
+        )], t))
         .child(crate::ui::bundle_page::render_page(app, "settings.appearance", t, cx))
         .into_any_element()
 }

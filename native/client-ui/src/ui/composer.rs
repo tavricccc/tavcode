@@ -378,6 +378,7 @@ pub fn render_composer_with_menus(
         })
         .children(super::queue::render(app, thread, t, cx))
         .child(render_composer_box(app, thread, &key, input, &text, is_running, pane_width, t, cx))
+        .child(app.pet.composer_marker(key.clone()))
         .when_some(ac, |el, kind| {
             el.child(
                 deferred(render_composer_autocomplete(

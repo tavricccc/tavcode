@@ -44,7 +44,8 @@ impl Platform for DesktopPlatform {
             | Feature::Recording
             | Feature::AudioPreview
             | Feature::VideoPreview
-            | Feature::PdfPreview => cfg!(windows),
+            | Feature::PdfPreview
+            | Feature::FloatingPet => cfg!(windows),
         }
     }
 
@@ -184,6 +185,11 @@ impl Platform for DesktopPlatform {
 
     fn show_window(&self, window: &Window) {
         system::show_window(window);
+    }
+
+    #[cfg(windows)]
+    fn float_window(&self, window: &Window) -> Option<std::rc::Rc<dyn Fn(gpui::Point<i32>)>> {
+        system::float_window(window)
     }
 
     fn create_tray(

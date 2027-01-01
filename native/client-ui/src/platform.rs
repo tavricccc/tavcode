@@ -5,8 +5,9 @@
 //! what it supports. [`Platform::supports`] has to agree with it: the interface hides the rest.
 
 use anyhow::{Result, anyhow};
-use gpui::{App, Bounds, ClipboardItem, Pixels, RenderImage, Window};
+use gpui::{App, Bounds, ClipboardItem, Pixels, Point, RenderImage, Window};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use tavcode_client_core::api::ApiClient;
 use tavcode_client_core::connection::{DaemonConfig, DaemonStartResult};
@@ -43,6 +44,8 @@ pub enum Feature {
     PdfPreview,
     /// The system can show files the app cannot, in a viewer above it.
     SystemViewer,
+    /// The pet can live in a window of its own above all others.
+    FloatingPet,
 }
 
 /// What the tray menu, or a second launch of the app, asks for.
@@ -368,6 +371,12 @@ pub trait Platform: Send + Sync + 'static {
     /// Undoes `hide_window` and brings the window to the front.
     fn show_window(&self, window: &Window) {
         window.activate_window();
+    }
+
+    /// Keeps a small window from ever taking the keyboard. Returns what moves it so that a point in it,
+    /// in device pixels, is under the pointer. Never call that during an update of the window.
+    fn float_window(&self, _window: &Window) -> Option<Rc<dyn Fn(Point<i32>)>> {
+        None
     }
 
     /// `on_action` may run on any thread.

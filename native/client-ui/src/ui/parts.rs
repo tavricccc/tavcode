@@ -695,48 +695,56 @@ thread_local! {
 pub fn drag_area(id: SharedString, on_drag: impl Fn(DragStep, &mut Window, &mut App) + 'static) -> impl IntoElement {
     canvas(
         |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
-        move |_, hitbox, window, _| {
-            use gpui::TouchPhase;
-            let step = std::rc::Rc::new(move |phase, position, pass: gpui::DispatchPhase, window: &mut Window, cx: &mut App| {
-                if phase == TouchPhase::Started {
-                    if !pass.bubble() || !hitbox.is_hovered(window) {
-                        return;
-                    }
-                    DRAGGED.set(Some(id.clone()));
-                } else if !pass.capture() || DRAGGED.with_borrow(|dragged| dragged.as_ref() != Some(&id)) {
-                    return;
-                }
-                if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
-                    DRAGGED.set(None);
-                }
-                on_drag(DragStep { phase, position }, window, cx);
-                window.prevent_default();
-                cx.stop_propagation();
-            });
-            let touch = step.clone();
-            window.on_mouse_event(move |event: &gpui::TouchDragEvent, pass, window, cx| {
-                touch(event.phase, event.position, pass, window, cx);
-            });
-            let down = step.clone();
-            window.on_mouse_event(move |event: &gpui::MouseDownEvent, pass, window, cx| {
-                if event.button == MouseButton::Left {
-                    down(TouchPhase::Started, event.position, pass, window, cx);
-                }
-            });
-            let moved = step.clone();
-            window.on_mouse_event(move |event: &gpui::MouseMoveEvent, pass, window, cx| {
-                let phase = if event.dragging() { TouchPhase::Moved } else { TouchPhase::Cancelled };
-                moved(phase, event.position, pass, window, cx);
-            });
-            window.on_mouse_event(move |event: &gpui::MouseUpEvent, pass, window, cx| {
-                if event.button == MouseButton::Left {
-                    step(TouchPhase::Ended, event.position, pass, window, cx);
-                }
-            });
-        },
+        move |_, hitbox, window, _| follow_drag(id, hitbox, window, on_drag),
     )
     .absolute()
     .inset_0()
+}
+
+/// What a [`drag_area`] does, for a hitbox anywhere. Call it while painting.
+pub fn follow_drag(
+    id: SharedString,
+    hitbox: gpui::Hitbox,
+    window: &mut Window,
+    on_drag: impl Fn(DragStep, &mut Window, &mut App) + 'static,
+) {
+    use gpui::TouchPhase;
+    let step = std::rc::Rc::new(move |phase, position, pass: gpui::DispatchPhase, window: &mut Window, cx: &mut App| {
+        if phase == TouchPhase::Started {
+            if !pass.bubble() || !hitbox.is_hovered(window) {
+                return;
+            }
+            DRAGGED.set(Some(id.clone()));
+        } else if !pass.capture() || DRAGGED.with_borrow(|dragged| dragged.as_ref() != Some(&id)) {
+            return;
+        }
+        if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+            DRAGGED.set(None);
+        }
+        on_drag(DragStep { phase, position }, window, cx);
+        window.prevent_default();
+        cx.stop_propagation();
+    });
+    let touch = step.clone();
+    window.on_mouse_event(move |event: &gpui::TouchDragEvent, pass, window, cx| {
+        touch(event.phase, event.position, pass, window, cx);
+    });
+    let down = step.clone();
+    window.on_mouse_event(move |event: &gpui::MouseDownEvent, pass, window, cx| {
+        if event.button == MouseButton::Left {
+            down(TouchPhase::Started, event.position, pass, window, cx);
+        }
+    });
+    let moved = step.clone();
+    window.on_mouse_event(move |event: &gpui::MouseMoveEvent, pass, window, cx| {
+        let phase = if event.dragging() { TouchPhase::Moved } else { TouchPhase::Cancelled };
+        moved(phase, event.position, pass, window, cx);
+    });
+    window.on_mouse_event(move |event: &gpui::MouseUpEvent, pass, window, cx| {
+        if event.button == MouseButton::Left {
+            step(TouchPhase::Ended, event.position, pass, window, cx);
+        }
+    });
 }
 
 /// Covers its parent and reports a finger held still on it. Taps and scrolling pass through.

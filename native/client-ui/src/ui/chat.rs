@@ -80,6 +80,14 @@ pub fn render_chat_pane(
     // The turn marks stand beside the card, which can reach further in than the reserved room.
     let rail_inset = if card_visible && room { (card_reach - reserve_right).max(0.0) } else { 0.0 };
 
+    // Before the messages, which leave room for it.
+    let pet = if pane.focused {
+        let beside = reserve_right + (pane.width - reserve_right - composer_style.max_width).max(0.0) / 2.0;
+        app.render_pet(pane.id.as_deref(), beside, cx)
+    } else {
+        None
+    };
+
     let find_active = thread
         .as_ref()
         .zip(app.find.as_ref())
@@ -222,6 +230,7 @@ pub fn render_chat_pane(
         .child(header)
         .when(phone, |el| el.children(app.render_offline_bar(cx)))
         .child(content)
+        .children(pet)
 }
 
 /// Shown in place of the messages until they arrive, unless that is almost at once.
@@ -463,7 +472,13 @@ fn render_new_chat_view(
         .mb(px(8.0))
         .flex()
         .items_center()
-        .justify_center()
+        .map(|el| {
+            if app.pet_on_draft() && pane_width < composer.narrow_below {
+                el.justify_start().pr(px(app.pet_width()))
+            } else {
+                el.justify_center()
+            }
+        })
         .flex_wrap()
         .gap(px(4.0))
         .text_size(t.font(13.0))

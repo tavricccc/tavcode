@@ -1975,7 +1975,7 @@ fn render_virtual_row(
     };
     let element = match &spec.kind {
         VirtualRow::TopPadding => div().h(px(top_padding(t))).w_full().flex_none().into_any_element(),
-        VirtualRow::BottomPadding => div().h(px(if t.is_compact() { 12.0 } else { 36.0 })).w_full().flex_none().into_any_element(),
+        VirtualRow::BottomPadding => div().h(px(if t.is_compact() { 12.0 } else { 36.0 } + app.pet.room_below(&ctx.thread.id))).w_full().flex_none().into_any_element(),
         VirtualRow::OlderHistory { before } => {
             let tid = ctx.thread.id.clone();
             let loading = app.loading_history.contains_key(&tid);
@@ -3049,7 +3049,7 @@ fn render_timeline_inner(
         &mut rows,
         &mut doc_texts,
         &mut order_to_row,
-        row_key_hash(15, &0u8),
+        row_key_hash(15, &(app.pet.room_below(&tid) as u32)),
         VirtualRow::BottomPadding,
         Vec::new(),
     );

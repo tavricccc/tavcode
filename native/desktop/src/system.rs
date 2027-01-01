@@ -248,6 +248,42 @@ pub fn show_window(window: &gpui::Window) {
     window.activate_window();
 }
 
+/// Keeps the window from taking the keyboard, and returns what moves it with the pointer.
+#[cfg(windows)]
+pub fn float_window(window: &gpui::Window) -> Option<std::rc::Rc<dyn Fn(gpui::Point<i32>)>> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Foundation::{POINT, RECT};
+    use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, GetWindowRect, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+        SetWindowLongPtrW, SetWindowPos, WS_EX_NOACTIVATE,
+    };
+    let RawWindowHandle::Win32(h) = HasWindowHandle::window_handle(window).ok()?.as_raw() else {
+        return None;
+    };
+    let hwnd = h.hwnd.get();
+    // SAFETY: the window is open, and only its style changes.
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd as _, GWL_EXSTYLE);
+        SetWindowLongPtrW(hwnd as _, GWL_EXSTYLE, style | WS_EX_NOACTIVATE as isize);
+    }
+    Some(std::rc::Rc::new(move |grip| {
+        let hwnd = hwnd as _;
+        let (mut pointer, mut inside) = (POINT { x: 0, y: 0 }, POINT { x: 0, y: 0 });
+        let mut frame = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        // SAFETY: every call checks the handle itself and writes to the values above.
+        unsafe {
+            if GetCursorPos(&mut pointer) == 0 || GetWindowRect(hwnd, &mut frame) == 0 || ClientToScreen(hwnd, &mut inside) == 0 {
+                return;
+            }
+            // The content may begin inside of the frame.
+            let x = pointer.x - grip.x - (inside.x - frame.left);
+            let y = pointer.y - grip.y - (inside.y - frame.top);
+            SetWindowPos(hwnd, std::ptr::null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }))
+}
+
 // --- Windows Auto-Start (HKCU\Software\Microsoft\Windows\CurrentVersion\Run) ---
 
 #[cfg(windows)]
