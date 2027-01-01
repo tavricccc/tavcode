@@ -1937,7 +1937,7 @@ dependencies = [
 
 [[package]]
 name = "tavcode-daemon"
-version = "0.5.9"
+version = "0.6.0"
 dependencies = [
  "aes-gcm",
  "axum",
