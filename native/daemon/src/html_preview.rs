@@ -242,7 +242,44 @@ fn find_headless_browser() -> Option<PathBuf> {
     None
 }
 
-async fn run_browser_cmd(browser: &Path, args: &[String]) -> Result<String, String> {
+struct BrowserOutput {
+    stdout: String,
+    stderr: String,
+}
+
+/// Arguments both launches share. Each gets its own profile, so the second never waits for the first
+/// to let go of it.
+fn browser_args(profile_dir: &Path) -> Vec<String> {
+    vec![
+        "--headless=new".to_string(),
+        format!("--user-data-dir={}", profile_dir.to_string_lossy()),
+        // With administrator rights, Edge and Chrome start again without them and the process we wait
+        // for ends at once, with no output.
+        "--do-not-de-elevate".to_string(),
+        "--no-first-run".to_string(),
+        "--disable-gpu".to_string(),
+        "--proxy-server=http://127.0.0.1:0".to_string(),
+        "--disable-background-networking".to_string(),
+        "--hide-scrollbars".to_string(),
+        "--virtual-time-budget=2000".to_string(),
+    ]
+}
+
+/// The screenshot, once it is complete. The browser can end a moment before the file is written.
+async fn read_screenshot(path: &Path) -> Option<Vec<u8>> {
+    const PNG_END: &[u8] = b"IEND\xaeB`\x82";
+    for _ in 0..30 {
+        if let Ok(bytes) = fs::read(path) {
+            if bytes.ends_with(PNG_END) {
+                return Some(bytes);
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    None
+}
+
+async fn run_browser_cmd(browser: &Path, args: &[String]) -> Result<BrowserOutput, String> {
     #[cfg(windows)]
     let mut cmd = {
         let s = browser.to_string_lossy().to_ascii_lowercase();
@@ -288,7 +325,10 @@ async fn run_browser_cmd(browser: &Path, args: &[String]) -> Result<String, Stri
             }
         ));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    Ok(BrowserOutput {
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    })
 }
 
 pub async fn preview_html(
@@ -387,29 +427,15 @@ pub async fn render_page(prepared: &str, page: PageOptions) -> Result<HtmlPrevie
     fs::write(&html_path, full_doc).map_err(|e| e.to_string())?;
     let file_url = format!("file:///{}", html_path.to_string_lossy().replace('\\', "/"));
 
-    let profile_dir = tmp_dir.join("profile");
-    let _ = fs::create_dir_all(&profile_dir);
-    let user_data_arg = format!("--user-data-dir={}", profile_dir.to_string_lossy());
-
     let mut content_height: u64 = 420;
     let mut console_logs: Vec<String> = Vec::new();
 
     // Keep browser default sandbox enabled; block outbound network via unreachable proxy + strict CSP.
-    let dom_args = vec![
-        "--headless=new".to_string(),
-        user_data_arg.clone(),
-        "--disable-gpu".to_string(),
-        "--proxy-server=http://127.0.0.1:0".to_string(),
-        "--disable-background-networking".to_string(),
-        "--hide-scrollbars".to_string(),
-        format!("--window-size={width},900"),
-        "--virtual-time-budget=2000".to_string(),
-        "--dump-dom".to_string(),
-        file_url.clone(),
-    ];
+    let mut dom_args = browser_args(&tmp_dir.join("profile-dom"));
+    dom_args.extend([format!("--window-size={width},900"), "--dump-dom".to_string(), file_url.clone()]);
     let dom_res = run_browser_cmd(&browser, &dom_args).await;
     let dom_stdout = match dom_res {
-        Ok(s) => s,
+        Ok(out) => out.stdout,
         Err(e) => {
             let _ = fs::remove_dir_all(&tmp_dir);
             return Err(format!("html_preview DOM probe failed: {e}"));
@@ -443,32 +469,23 @@ pub async fn render_page(prepared: &str, page: PageOptions) -> Result<HtmlPrevie
         }
     }
 
-    let shot_args = vec![
-        "--headless=new".to_string(),
-        user_data_arg,
-        "--disable-gpu".to_string(),
-        "--proxy-server=http://127.0.0.1:0".to_string(),
-        "--disable-background-networking".to_string(),
-        "--hide-scrollbars".to_string(),
+    let mut shot_args = browser_args(&tmp_dir.join("profile-shot"));
+    shot_args.extend([
         format!("--window-size={width},{content_height}"),
         format!("--force-device-scale-factor={scale}"),
-        "--virtual-time-budget=2000".to_string(),
         format!("--screenshot={}", png_path.to_string_lossy()),
         file_url,
-    ];
-    if let Err(e) = run_browser_cmd(&browser, &shot_args).await {
-        let _ = fs::remove_dir_all(&tmp_dir);
-        return Err(format!("html_preview screenshot failed: {e}"));
-    }
-
-    let png_bytes = fs::read(&png_path).map_err(|_| {
-        let _ = fs::remove_dir_all(&tmp_dir);
-        "html_preview failed: headless browser did not produce a screenshot file".to_string()
-    })?;
+    ]);
+    let shot = match run_browser_cmd(&browser, &shot_args).await {
+        Ok(out) => read_screenshot(&png_path).await.ok_or_else(|| {
+            let said = out.stderr.trim();
+            let tail = said.char_indices().rev().nth(239).map_or(said, |(at, _)| &said[at..]);
+            format!("html_preview failed: {} did not produce a screenshot file. {tail}", browser.display())
+        }),
+        Err(e) => Err(format!("html_preview screenshot failed: {e}")),
+    };
     let _ = fs::remove_dir_all(&tmp_dir);
-    if png_bytes.len() < 8 || &png_bytes[0..8] != b"\x89PNG\r\n\x1a\n" {
-        return Err("html_preview failed: produced screenshot is not a valid PNG".to_string());
-    }
+    let png_bytes = shot?;
 
     Ok(HtmlPreviewResult {
         content_height,
