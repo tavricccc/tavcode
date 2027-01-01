@@ -55,7 +55,12 @@ pub fn leave_now(app: &mut TavcodeApp, to: Leave, cx: &mut Context<TavcodeApp>) 
     app.modal_state.provider_detail = None;
     match to {
         Leave::ProviderList => {}
-        Leave::Close => app.active_modal = ActiveModal::None,
+        Leave::Close => {
+            if matches!(app.active_modal, ActiveModal::QuickSetup) {
+                app.mark_quick_setup_done();
+            }
+            app.active_modal = ActiveModal::None;
+        }
         Leave::Page(id) => app.active_modal = ActiveModal::Page(id),
         Leave::Section(section) => {
             app.active_modal = ActiveModal::Settings(section);

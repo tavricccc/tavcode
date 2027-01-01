@@ -781,7 +781,7 @@ fn render_providers_list(
         })
 }
 
-fn render_tool_row(
+pub(crate) fn render_tool_row(
     idx: usize,
     tool: &ToolInfo,
     device_id: &str,
@@ -2278,7 +2278,7 @@ pub fn login_checked(app: &mut TavcodeApp, env_id: String, instance: ProviderIns
     }
 }
 
-fn launch_provider_login(
+pub(crate) fn launch_provider_login(
     app: &mut TavcodeApp,
     device_id: &str,
     id: &str,
@@ -2376,7 +2376,7 @@ fn run_runtime_check(
     cx.notify();
 }
 
-fn run_runtime_update(
+pub(crate) fn run_runtime_update(
     app: &mut TavcodeApp,
     device_id: &str,
     driver: DriverKind,

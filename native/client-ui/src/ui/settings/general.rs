@@ -507,6 +507,28 @@ pub fn render_general_section(
                 ], t))
         })
         // === 應用程式更新 ===
+        // === 快速設定 ===
+        .child(render_section_h3("快速設定", false, t))
+        .child(render_setting_group(vec![render_setting_row(
+            "重新執行快速設定",
+            Some(SharedString::from("重新調整外觀風格、AI 工具與遠端連線")),
+            render_md_btn(
+                "gen-open-quick-setup",
+                "開啟",
+                None,
+                BtnVariant::Tonal,
+                true,
+                false,
+                t,
+                cx.listener(|this, _, _, cx| {
+                    this.open_quick_setup(cx);
+                }),
+            )
+            .into_any_element(),
+            true,
+            true,
+            t,
+        )], t))
         .when(supports(Feature::Update), |el| {
             el
                 .child(render_section_h3("應用程式更新", false, t))

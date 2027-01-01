@@ -177,6 +177,7 @@ pub enum ActiveModal {
     /// A page of the UI bundle, by ID.
     Page(Arc<str>),
     Usage,
+    QuickSetup,
 }
 
 #[derive(Debug, Clone)]
@@ -934,6 +935,7 @@ impl TavcodeApp {
             Some("voice") => ActiveModal::Settings(SettingsSection::Voice),
             Some("devices") | Some("environments") => ActiveModal::Settings(SettingsSection::Devices),
             Some("processes") => ActiveModal::Settings(SettingsSection::Processes),
+            Some("quick-setup") => ActiveModal::QuickSetup,
             _ => ActiveModal::None,
         };
 
@@ -1889,6 +1891,12 @@ impl TavcodeApp {
                     }
                 }
                 self.save_offline(true);
+                if matches!(self.active_modal, ActiveModal::None)
+                    && !self.daemon_cfg.is_unpaired()
+                    && self.modal_state.quick_setup_version != modals::quick_setup::QUICK_SETUP_VERSION
+                {
+                    self.open_quick_setup(cx);
+                }
             }
             UiSignal::FormReplyFailed(request_id, error) => {
                 self.timeline_state.forms.busy.remove(&request_id);
@@ -4722,6 +4730,25 @@ impl TavcodeApp {
         self.usage_tokens_open = false;
         self.active_modal = ActiveModal::Usage;
         self.refresh_old_usage();
+    }
+
+    /// Opens the quick setup flow for 0.7.0 (also reachable from settings).
+    pub fn open_quick_setup(&mut self, cx: &mut Context<Self>) {
+        self.modal_state.quick_setup_step = 0;
+        self.modal_state.open_select = None;
+        self.modal_state.open_sheet = None;
+        self.active_modal = ActiveModal::QuickSetup;
+        if let Some(env_id) = self.local_environment.as_ref().map(|e| e.id.clone()) {
+            modals::settings::providers::fetch_tools_for_device(self, &env_id);
+        }
+        cx.notify();
+    }
+
+    pub fn mark_quick_setup_done(&mut self) {
+        if self.modal_state.quick_setup_version != modals::quick_setup::QUICK_SETUP_VERSION {
+            self.modal_state.quick_setup_version = modals::quick_setup::QUICK_SETUP_VERSION.to_string();
+            let _ = self.modal_state.save_preferences();
+        }
     }
 
     /// Brings quotas on screen up to date without a message. New ones arrive as live updates.

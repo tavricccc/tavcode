@@ -400,6 +400,9 @@ impl TavcodeApp {
             icon_button("page-back", "chevron-left", t.ui.text.header.back.to_string(), style.top_button_size, false, t,
                 cx.listener(|this, _, window, cx| this.phone_back(window, cx)))
         };
+        if matches!(modal, ActiveModal::QuickSetup) {
+            return modals::quick_setup::render_quick_setup_phone_page(self, window, cx);
+        }
         let Some(open) = modals::Open::of(modal) else {
             let button = back(window, cx);
             return self.render_usage_page(Some(button.into_any_element()), window, cx);

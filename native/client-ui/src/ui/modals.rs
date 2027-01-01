@@ -5,6 +5,8 @@
 pub mod settings;
 #[path = "usage.rs"]
 pub mod usage;
+#[path = "quick_setup.rs"]
+pub mod quick_setup;
 
 use crate::ui::shapes::Smooth;
 use crate::ui::parts::Tactile;
@@ -118,6 +120,7 @@ pub fn render_active_modal(
             ActiveModal::Settings(section) => render_settings_dialog(app, Open::Section(*section), &t, window, cx),
             ActiveModal::Page(id) => render_settings_dialog(app, Open::Page(id.clone()), &t, window, cx),
             ActiveModal::Usage => usage::render_usage_dialog(app, &t, window, cx),
+            ActiveModal::QuickSetup => quick_setup::render_quick_setup_dialog(app, &t, window, cx),
             ActiveModal::None => div().into_any_element(),
         })
         .map(|el| crate::ui::parts::enter(el, "modal-backdrop-enter", &t.motion().modal))
@@ -137,7 +140,7 @@ impl Open {
         match modal {
             ActiveModal::Settings(section) => Some(Self::Section(*section)),
             ActiveModal::Page(id) => Some(Self::Page(id.clone())),
-            ActiveModal::Usage | ActiveModal::None => None,
+            ActiveModal::Usage | ActiveModal::QuickSetup | ActiveModal::None => None,
         }
     }
 

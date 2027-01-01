@@ -654,7 +654,7 @@ fn render_unpair(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeApp>
     ))
 }
 
-fn render_qr_widget(value: &str, size: f32, radius: f32) -> AnyElement {
+pub(crate) fn render_qr_widget(value: &str, size: f32, radius: f32) -> AnyElement {
     let Some(qr) = encode_qr(value) else {
         return div().into_any_element();
     };
@@ -730,7 +730,7 @@ pub(super) fn stop_tunnel(app: &mut TavcodeApp) {
 }
 
 /// Changes how others reach this computer. A pairing code already shown holds the old addresses.
-fn patch_connection(app: &mut TavcodeApp, patch: serde_json::Value, failure: &'static str) {
+pub(crate) fn patch_connection(app: &mut TavcodeApp, patch: serde_json::Value, failure: &'static str) {
     app.active_pair_bundle = None;
     let Some(api) = managed_api(app) else { return };
     app.modal_state.devices_tunnel_busy = true;
@@ -744,7 +744,7 @@ fn patch_connection(app: &mut TavcodeApp, patch: serde_json::Value, failure: &'s
 }
 
 /// Opens a conversation on the managed computer whose agent sets the tunnel up.
-fn set_up_tunnel_with_ai(app: &mut TavcodeApp, cx: &mut Context<TavcodeApp>) {
+pub(crate) fn set_up_tunnel_with_ai(app: &mut TavcodeApp, cx: &mut Context<TavcodeApp>) {
     let Some(device) = app.remote.managed_id.clone().or_else(|| app.primary_environment.as_ref().map(|e| e.id.clone())) else {
         return;
     };
