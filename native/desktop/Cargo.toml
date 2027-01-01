@@ -42,6 +42,7 @@ sha2 = "0.11"
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"] }
 tray-icon = "0.25"
+zstd = { version = "0.13", default-features = false }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "net", "io-util"] }
@@ -61,11 +62,17 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
+    "Win32_Storage_EnhancedStorage",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
     "Win32_System_WinRT_Direct3D11",
+    "Win32_UI_Shell_PropertiesSystem",
 ] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_UI_Input_Ime",

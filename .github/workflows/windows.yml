@@ -103,6 +103,43 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  install:
+    if: ${{ !inputs.installer_only }}
+    needs: installer
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: tavcode-windows
+          path: setup
+      # The last release that used NSIS.
+      - name: Download the previous installer
+        run: gh release download v0.5.8 --repo $env:GITHUB_REPOSITORY --pattern 'tavcode-native-win-x64-*.exe' --dir previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Install, update and uninstall
+        run: ./native/desktop/scripts/test-installer.ps1 -Setup (Get-Item setup/*.exe).FullName -Previous (Get-Item previous/*.exe).FullName
+
+  desktop:
+    if: ${{ !inputs.installer_only }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup default ${{ env.RUST_VERSION }}
+      - name: Test the desktop program and the installer
+        working-directory: native/desktop
+        run: cargo test --locked --no-fail-fast
+
   daemon:
     if: ${{ !inputs.installer_only }}
     runs-on: windows-latest

@@ -47,7 +47,6 @@ mbx check --workspace --all-targets --all-features --locked
 原生版的建置仍會讀取 `apps/desktop`：
 
 - `build/icon.png`、`build/icon.ico`：程式與工作列圖示
-- `electron-builder.json`、`build/` 內的安裝腳本：原生安裝檔的設定
 - `package.json`：安裝檔的版本號
 
 `npm test` 和 `npm run typecheck` 也包含這兩個資料夾。改了 `packages/shared` 之後，要確認它們仍然通過。

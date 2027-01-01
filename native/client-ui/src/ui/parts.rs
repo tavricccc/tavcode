@@ -216,47 +216,56 @@ pub fn title_bar() -> Div {
         .window_control_area(WindowControlArea::Drag)
 }
 
-/// Minimise, maximise/restore and close, drawn over the top-right corner like Electron's overlay.
-pub fn caption_buttons(window: &Window, dark: bool) -> impl IntoElement {
+fn caption_button(id: &'static str, glyph: &'static str, area: WindowControlArea, dark: bool) -> impl IntoElement {
     let symbol = rgb(if dark { 0xEEEAF5 } else { 0x433F50 });
     let glyph_font = Font {
         family: "Segoe Fluent Icons".into(),
         fallbacks: Some(FontFallbacks::from_fonts(vec!["Segoe MDL2 Assets".into()])),
         ..Default::default()
     };
-    let button = |id: &'static str, glyph: &'static str, area: WindowControlArea| {
-        div()
-            .id(id)
-            .occlude()
-            .w(px(CAPTION_BUTTON))
-            .h_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .font(glyph_font.clone())
-            .text_size(px(10.0))
-            .text_color(symbol)
-            .window_control_area(area)
-            .map(|s| match area {
-                WindowControlArea::Close => s
-                    .hover(|h| h.bg(rgb(0xC42B1C)).text_color(rgb(0xFFFFFF)))
-                    .active(|h| h.bg(rgb(0xC83C31)).text_color(rgb(0xFFFFFF))),
-                _ => s
-                    .hover(|h| h.bg(alpha(symbol, 0.1)))
-                    .active(|h| h.bg(alpha(symbol, 0.06))),
-            })
-            .child(glyph)
-    };
-    let max = if window.is_maximized() { "\u{E923}" } else { "\u{E922}" };
     div()
-        .absolute()
-        .top_0()
-        .right_0()
-        .h(px(BAR_HEIGHT))
+        .id(id)
+        .occlude()
+        .w(px(CAPTION_BUTTON))
+        .h_full()
         .flex()
-        .child(button("window-min", "\u{E921}", WindowControlArea::Min))
-        .child(button("window-max", max, WindowControlArea::Max))
-        .child(button("window-close", "\u{E8BB}", WindowControlArea::Close))
+        .items_center()
+        .justify_center()
+        .font(glyph_font)
+        .text_size(px(10.0))
+        .text_color(symbol)
+        .window_control_area(area)
+        .map(|s| match area {
+            WindowControlArea::Close => s
+                .hover(|h| h.bg(rgb(0xC42B1C)).text_color(rgb(0xFFFFFF)))
+                .active(|h| h.bg(rgb(0xC83C31)).text_color(rgb(0xFFFFFF))),
+            _ => s
+                .hover(|h| h.bg(alpha(symbol, 0.1)))
+                .active(|h| h.bg(alpha(symbol, 0.06))),
+        })
+        .child(glyph)
+}
+
+fn caption_bar() -> Div {
+    div().absolute().top_0().right_0().h(px(BAR_HEIGHT)).flex()
+}
+
+/// Minimise, maximise/restore and close, drawn over the top-right corner like Electron's overlay.
+pub fn caption_buttons(window: &Window, dark: bool) -> impl IntoElement {
+    let max = if window.is_maximized() { "\u{E923}" } else { "\u{E922}" };
+    caption_bar()
+        .child(caption_button("window-min", "\u{E921}", WindowControlArea::Min, dark))
+        .child(caption_button("window-max", max, WindowControlArea::Max, dark))
+        .child(close_symbol(dark))
+}
+
+/// Only the close button, for a window with a fixed size.
+pub fn close_button(dark: bool) -> impl IntoElement {
+    caption_bar().child(close_symbol(dark))
+}
+
+fn close_symbol(dark: bool) -> impl IntoElement {
+    caption_button("window-close", "\u{E8BB}", WindowControlArea::Close, dark)
 }
 
 /// Two-letter project badge, or a dashed bubble for a chat without a project.

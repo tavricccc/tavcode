@@ -100,7 +100,7 @@ npm test
 
 ### Build the Windows Installer
 
-Run `./native/desktop/scripts/installer.ps1` in PowerShell to build the [native desktop](./native/desktop/README.md). The installer is written to `release/native/`. Use Settings → General to check GitHub, download a verified native update and restart when idle. The GPUI installer uses silent NSIS for Windows registration and compatibility with existing installations.
+Run `./native/desktop/scripts/installer.ps1` in PowerShell to build the [native desktop](./native/desktop/README.md). The installer is written to `release/native/`. Use Settings → General to check GitHub, download a verified native update and restart when idle. The installer checks every file, replaces only what changed and keeps existing shortcuts and registration.
 
 To build the Electron installer, run the following command.
 

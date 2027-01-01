@@ -1,4 +1,4 @@
-# Used by the GPUI installer and the detached developer updater.
+# Used by the detached developer updater. The installer does the same in src/installer/processes.rs.
 param(
     [Parameter(Mandatory)][string]$InstallDir,
     [int]$Port = 4380,

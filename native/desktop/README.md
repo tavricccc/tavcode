@@ -8,9 +8,13 @@
 
 更新程式會核對本機背景服務的執行檔路徑和連接埠。對話執行中、等待核准或正在寫入時，更新會等候並重試，可以取消。閒置後先讓背景服務安全退出，再通知桌面版連同系統匣一起關閉。舊原生版沒有退出通知，會在確認背景服務已停止後嘗試關閉視窗，仍留在系統匣才結束該安裝的桌面程序。無法確認服務身分時，請先從系統匣結束程式與背景服務再重試。
 
-正式安裝檔由 GitHub Actions 的 `Windows` 流程建置，步驟在 `AGENTS.md` 的「發布」。需要在本機打包時，在專案根目錄執行 `./native/desktop/scripts/installer.ps1`，會產生 `release/native/tavcode-native-win-x64-<版本>.exe` 和對應的 `latest.yml`。可加 `-UseExistingBundle` 打包已確認的可攜版，或用 `-OutputDir release/native/preview` 隔離測試檔。外層 GPUI 程式驗證內嵌安裝檔後，以靜默模式執行 NSIS，沿用 Electron 的應用程式識別碼、安裝位置、捷徑和解除安裝紀錄。原生版沿用 `~/.tavcode`。發布時須同時上傳外層安裝檔與同次建置的 `latest.yml`。
+正式安裝檔由 GitHub Actions 的 `Windows` 流程建置，步驟在 `AGENTS.md` 的「發布」。需要在本機打包時，在專案根目錄執行 `./native/desktop/scripts/installer.ps1`，會產生 `release/native/tavcode-native-win-x64-<版本>.exe` 和對應的 `latest.yml`。可加 `-UseExistingBundle` 打包已確認的可攜版，或用 `-OutputDir release/native/preview` 隔離測試檔。安裝程式沿用 Electron 的應用程式識別碼、安裝位置、捷徑和解除安裝紀錄，可直接更新 Electron 版和 0.5.8 以前的原生版。原生版沿用 `~/.tavcode`。發布時須同時上傳外層安裝檔與同次建置的 `latest.yml`。
 
-可用安裝檔的 `--verify` 或 `--verify-ui` 驗證內嵌檔案，兩者都不執行安裝。使用 PowerShell 7 執行 `./native/desktop/scripts/test-update-close.ps1 -CheckIdleTimer` 會啟動隔離的程式副本和模擬代理，測試核准等待、閒置釋放、接續對話與系統匣退出。
+安裝程式直接把檔案寫到安裝位置，不經過 NSIS。更新時先在 tavcode 執行期間把有變動的檔案解到安裝資料夾內的暫存區，關閉 tavcode 後才改名換上；中途失敗會換回舊檔。解除安裝由 `tavcode.exe --uninstall` 執行，只刪除 `.tavcode-files` 列出的項目。
+
+安裝檔的 `--verify` 會檢查內嵌檔案，`--preview ready|working|waiting|failed|uninstall` 只顯示該狀態的畫面，都不執行安裝。修改安裝畫面的文字後，要執行 `uv run --with fonttools native/desktop/scripts/build_setup_fonts.py` 更新內嵌字型。`scripts/test-installer.ps1` 會實際安裝、更新與解除安裝，只在 GitHub Actions 執行。
+
+使用 PowerShell 7 執行 `./native/desktop/scripts/test-update-close.ps1 -CheckIdleTimer` 會啟動隔離的程式副本和模擬代理，測試核准等待、閒置釋放、接續對話與系統匣退出。
 
 在本機使用 `./native/desktop/scripts/update-running-native.ps1` 可套用已建好的原生可攜版。更新程式會確認連接埠由這份安裝的背景服務使用，等所有對話閒置，再請背景服務檢查待寫入資料並安全停止。若還原失敗，備份位置會記在 `%LOCALAPPDATA%\tavcode-native-update.log`。
 
@@ -45,6 +49,7 @@
   - `platform.rs` — 介面需要的系統功能。各平台外殼實作 `Platform`，開視窗前呼叫 `platform::install`。
 - `src/` — Windows 外殼
   - `main.rs`, `setup.rs` — 桌面程式與安裝程式的進入點。
+  - `installer/` — 安裝、更新與解除安裝：檔案封裝、換檔、關閉程式、Windows 登錄與視窗。
   - `platform.rs` — 桌面版的 `Platform` 實作。
   - `daemon.rs` — 尋找、啟動與停止原生 `tavcode-daemon.exe`（不自動退回 Node）。
   - `system.rs`, `update.rs` — 視窗位置、單一實例、登入自動啟動、系統匣、檔案總管、檔案對話框與更新。
