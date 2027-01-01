@@ -17,11 +17,14 @@ pub struct PeerLink {
 /// `updated_at` of every known thread when a snapshot was requested.
 pub type ThreadVersions = HashMap<String, String>;
 
-/// Folders of another device, shown while choosing where a new chat runs.
+/// Folders of the selected device, shown while choosing where a new chat runs.
 pub struct FolderBrowse {
     pub env_id: String,
     pub seq: u64,
     pub listing: Option<DirListing>,
+    pub projects: bool,
+    pub creating: bool,
+    pub loading: bool,
     pub error: Option<String>,
 }
 
@@ -225,71 +228,86 @@ impl TavcodeApp {
 
     // -------------------- Folders of another device --------------------
 
-    pub fn pick_new_thread_folder(&mut self, cx: &mut Context<Self>) {
-        let env_id = self.draft_env().unwrap_or_default().to_string();
-        let here = self.local_environment.as_ref().is_some_and(|e| e.id == env_id);
-        if here {
-            self.project_menu_open = false;
-            let picked = crate::platform::platform().pick_folder();
-            cx.spawn(async move |this, cx| {
-                if let Some(dir) = picked.await {
-                    let _ = this.update(cx, |this, cx| {
-                        this.set_draft_target(env_id, dir, cx);
-                        cx.notify();
-                    });
-                }
-            })
-            .detach();
-            return;
+    pub fn pick_new_thread_folder(&mut self, projects: bool, cx: &mut Context<Self>) {
+        let env_id = self.draft_env().unwrap_or_default().to_owned();
+        self.select_folder_device(env_id, projects, cx);
+    }
+
+    pub fn select_folder_device(&mut self, env_id: String, projects: bool, cx: &mut Context<Self>) {
+        let start = if self.draft_env() == Some(&env_id) { self.new_thread_cwd.clone() } else { String::new() };
+        self.folder_browse = Some(FolderBrowse {
+            env_id, projects, seq: 0, listing: None, error: None, creating: false, loading: false,
+        });
+        self.folder_path_input.update(cx, |input, cx| input.set_text(start.clone(), cx));
+        if !projects {
+            self.browse_folder(start, cx);
         }
-        // The system dialog only knows this computer.
-        self.project_menu_open = true;
-        let start = self.new_thread_cwd.clone();
-        self.browse_folder(env_id, start, cx);
+        cx.notify();
     }
 
-    pub fn browse_folder(&mut self, env_id: String, dir: String, cx: &mut Context<Self>) {
-        self.open_folder(env_id, dir, false, cx);
+    pub fn pick_system_folder(&mut self, env_id: String, cx: &mut Context<Self>) {
+        self.folder_browse = None;
+        cx.notify();
+        let picked = crate::platform::platform().pick_folder();
+        cx.spawn(async move |this, cx| {
+            if let Some(dir) = picked.await {
+                let _ = this.update(cx, |this, cx| this.set_draft_target(env_id, dir, cx));
+            }
+        }).detach();
     }
 
-    /// Goes to a folder that was typed, and says so when there is none.
+    pub fn browse_folder(&mut self, dir: String, cx: &mut Context<Self>) {
+        self.open_folder(dir, false, None, cx);
+    }
+
     pub fn browse_typed_folder(&mut self, dir: String, cx: &mut Context<Self>) {
-        if let Some(env_id) = self.folder_browse.as_ref().map(|b| b.env_id.clone()) {
-            self.open_folder(env_id, dir, true, cx);
-        }
+        self.open_folder(dir, true, None, cx);
     }
 
-    fn open_folder(&mut self, env_id: String, dir: String, typed: bool, cx: &mut Context<Self>) {
+    pub fn create_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(b) = self.folder_browse.as_ref().filter(|b| b.creating && !b.loading) else { return };
+        let Some(parent) = b.listing.as_ref().map(|l| l.dir.clone()) else { return };
+        let name = self.folder_name_input.read(cx).text().trim().to_owned();
+        self.open_folder(parent, true, Some(name), cx);
+    }
+
+    fn open_folder(&mut self, dir: String, typed: bool, name: Option<String>, cx: &mut Context<Self>) {
+        let Some(b) = self.folder_browse.as_ref() else { return };
+        if b.projects || b.loading && b.creating { return; }
+        let base = self.base_url_for_env(&b.env_id);
         self.folder_browse_seq += 1;
         let seq = self.folder_browse_seq;
-        let listing = self
-            .folder_browse
-            .take()
-            .filter(|b| b.env_id == env_id)
-            .and_then(|b| b.listing);
-        let base = self.base_url_for_env(&env_id);
-        let error = base.as_ref().err().cloned();
-        self.folder_browse = Some(FolderBrowse { env_id, seq, listing, error });
+        let b = self.folder_browse.as_mut().unwrap();
+        b.seq = seq;
+        b.loading = base.is_ok();
+        b.creating = name.is_some();
+        b.error = base.as_ref().err().cloned();
         cx.notify();
         let Ok(base) = base else { return };
         let (api, tx) = (self.api.clone(), self.ui_tx.clone());
         self.rt.spawn(async move {
-            let result = api.browse_dirs(&dir, typed, base.as_deref()).await.map_err(|e| e.to_string());
+            let result = match name {
+                Some(name) => api.create_folder(&dir, &name, base.as_deref()).await,
+                None => api.browse_dirs(&dir, typed, base.as_deref()).await,
+            }.map_err(|e| e.to_string());
             let _ = tx.send(UiSignal::FolderBrowsed { seq, result });
         });
     }
 
     pub fn handle_folder_browsed(&mut self, seq: u64, result: Result<DirListing, String>, cx: &mut Context<Self>) {
         let Some(browse) = self.folder_browse.as_mut().filter(|b| b.seq == seq) else { return };
+        browse.loading = false;
         match result {
             Ok(listing) => {
+                browse.creating = false;
                 browse.error = None;
                 let dir = listing.dir.clone();
                 browse.listing = Some(listing);
                 self.folder_path_input.update(cx, |input, cx| input.set_text(dir, cx));
             }
-            Err(error) => browse.error = Some(format!("無法讀取資料夾：{error}")),
+            Err(error) => browse.error = Some(error),
         }
+        cx.notify();
     }
 
     // -------------------- Connections --------------------

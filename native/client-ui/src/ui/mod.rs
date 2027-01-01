@@ -1,4 +1,5 @@
 pub mod chat;
+mod folder_picker;
 pub mod composer;
 pub mod context_card;
 pub mod drawer;
@@ -472,7 +473,6 @@ pub struct TavcodeApp {
     /// The account whose models are being read.
     pub discovering_models: Option<String>,
     pub filter_open: bool,
-    pub project_menu_open: bool,
     pub device_menu_open: bool,
     pub row_menu: Option<(Point<Pixels>, String)>,
     pub find: Option<FindState>,
@@ -570,6 +570,7 @@ pub struct TavcodeApp {
     pub composer_inputs: HashMap<String, Entity<TextInput>>,
     pub peer_url_input: Entity<TextInput>,
     pub peer_code_input: Entity<TextInput>,
+    pub folder_name_input: Entity<TextInput>,
     pub folder_path_input: Entity<TextInput>,
     pub secret_input: Entity<TextInput>,
     pub prov_display_name_input: Entity<TextInput>,
@@ -633,10 +634,18 @@ impl TavcodeApp {
         let composer_input =
             cx.new(|cx| TextInput::new(cx, "輸入訊息，/ 開啟指令，@ 引用對話", true));
         let peer_url_input = cx.new(|cx| TextInput::new(cx, if daemon_cfg.is_unpaired() { "192.168.1.10:4380" } else { "https://your-peer.example 或 http://192.168.1.10:4380" }, false));
+        let folder_name_input = cx.new(|cx| TextInput::new(cx, "新資料夾名稱", false));
+        cx.subscribe(&folder_name_input, |this, _, ev: &TextInputEvent, cx| {
+            if let TextInputEvent::Submitted(_) = ev {
+                this.create_folder(cx);
+            }
+        }).detach();
         let folder_path_input = cx.new(|cx| TextInput::new(cx, "輸入路徑後按 Enter 前往", false));
         cx.subscribe(&folder_path_input, |this, _, ev: &TextInputEvent, cx| {
             if let TextInputEvent::Submitted(path) = ev {
                 this.browse_typed_folder(path.trim().to_string(), cx);
+            } else if this.folder_browse.is_some() {
+                cx.notify();
             }
         })
         .detach();
@@ -931,7 +940,6 @@ impl TavcodeApp {
             ui_state_change: 0,
             discovering_models: None,
             filter_open: false,
-            project_menu_open: false,
             device_menu_open: false,
             row_menu: None,
             find: None,
@@ -1020,6 +1028,7 @@ impl TavcodeApp {
             peer_url_input,
             peer_code_input,
             folder_path_input,
+            folder_name_input,
             secret_input,
             prov_display_name_input,
             prov_name_input,
@@ -1343,6 +1352,7 @@ impl TavcodeApp {
         }
         self.peer_url_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         self.peer_code_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
+        self.folder_name_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         self.folder_path_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         self.secret_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         self.prov_display_name_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
@@ -4753,8 +4763,7 @@ impl TavcodeApp {
             self.model_picker_target = None;
         } else if self.device_menu_open {
             self.device_menu_open = false;
-        } else if self.project_menu_open {
-            self.project_menu_open = false;
+        } else if self.folder_browse.is_some() {
             self.folder_browse = None;
         } else if self.filter_open {
             self.filter_open = false;
@@ -5047,7 +5056,7 @@ impl TavcodeApp {
             || self.model_picker_open
             || self.model_picker_target.is_some()
             || self.device_menu_open
-            || self.project_menu_open
+            || self.folder_browse.is_some()
             || self.filter_open
             || self.floating_card.is_some()
             || self.find.is_some()
@@ -5390,6 +5399,9 @@ impl Render for TavcodeApp {
                 el.child(modals::render_active_modal(self, window, cx))
             })
             // Closing the app asks here too, with or without an open dialog.
+            .when_some(self.folder_browse.as_ref(), |el, browse| {
+                el.child(folder_picker::render(self, browse, &t, window, cx))
+            })
             .when_some(self.modal_state.confirm.clone(), |el, confirm| {
                 el.child(modals::settings::render_confirm_overlay(self, &confirm, &t, cx))
             })

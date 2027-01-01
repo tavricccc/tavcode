@@ -4,7 +4,7 @@
 use crate::ui::shapes::Smooth;
 use crate::ui::parts::{Tactile, rounded_icon_button};
 use crate::protocol::Thread;
-use crate::ui::projects::{ProjectChoice, collect_project_choices};
+use crate::ui::projects::collect_project_choices;
 use crate::theme::ThemeTokens;
 use crate::ui::composer::{render_composer_with_menus, render_composer_zone};
 use crate::ui::header::render_chat_header;
@@ -277,104 +277,8 @@ fn render_find_bar(
     crate::ui::parts::enter(bar, "find-in", &t.motion().stream_notice)
 }
 
-fn close_project_menu(app: &mut TavcodeApp) {
-    app.project_menu_open = false;
-    app.folder_browse = None;
-}
-
 fn close_device_menu(app: &mut TavcodeApp) {
     app.device_menu_open = false;
-}
-
-/// Folders of the chosen device, for when the system dialog of this computer cannot help.
-fn folder_rows(app: &TavcodeApp, sheet: &SheetHandle, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> Vec<AnyElement> {
-    let browse = app.folder_browse.as_ref();
-    let env_id = browse.map(|b| b.env_id.clone()).unwrap_or_default();
-    let listing = browse.and_then(|b| b.listing.clone());
-    let error = browse.and_then(|b| b.error.clone());
-    let folder_row = |id: gpui::ElementId, dir: String, cx: &mut Context<TavcodeApp>| {
-        let env_id = env_id.clone();
-        popup_row(id, false, t, cx.listener(move |this, _, _, cx| {
-            this.browse_folder(env_id.clone(), dir.clone(), cx);
-        }))
-    };
-    let mut list = Vec::new();
-    // The path can be typed, and home and the drives are one click away from any folder.
-    let roots = listing.as_ref().map(|l| l.roots.clone()).unwrap_or_default();
-    let current = listing.as_ref().map(|l| l.dir.clone()).unwrap_or_default();
-    list.push(
-        div()
-            .mb(px(4.0))
-            .px(px(10.0))
-            .py(px(6.0))
-            .rounded(px(t.control_radius()))
-            .bg(t.muted)
-            .child(app.folder_path_input.clone())
-            .into_any_element(),
-    );
-    list.push(div().flex().flex_wrap().gap(px(4.0)).mb(px(4.0)).children(
-        roots.into_iter().enumerate().map(|(i, root)| {
-            let env_id = env_id.clone();
-            let selected = root == current;
-            let label = if i == 0 { "家目錄".to_owned() } else { root.trim_end_matches('\\').to_owned() };
-            div()
-                .id(("folder-root", i))
-                .h(px(26.0))
-                .px(px(10.0))
-                .rounded_full()
-                .flex()
-                .items_center()
-                .gap(px(5.0))
-                .text_size(t.font(12.0))
-                .map(|s| if selected {
-                    s.bg(t.accent_surface).text_color(t.accent_surface_foreground)
-                } else {
-                    s.bg(t.muted).text_color(t.text).hover(|h| h.bg(t.hover_overlay()))
-                })
-                .on_tap(cx.listener(move |this, _, _, cx| {
-                    this.browse_folder(env_id.clone(), root.clone(), cx);
-                }))
-                .when(i == 0, |s| s.child(icon("house", 12.0, t.text_muted)))
-                .child(if label.is_empty() { "/".to_owned() } else { label })
-        }),
-    ).into_any_element());
-    if let Some(listing) = listing {
-        let (choose_env, choose_dir) = (env_id.clone(), listing.dir.clone());
-        let sheet = sheet.clone();
-        list.push(
-            popup_row("folder-choose", true, t, cx.listener(move |this, _, window, cx| {
-                this.dismiss(&sheet, close_project_menu, window);
-                this.set_draft_target(choose_env.clone(), choose_dir.clone(), cx);
-            }))
-            .child(icon("check", 14.0, t.accent_surface_foreground))
-            .child(div().min_w_0().truncate().child(SharedString::from(format!(
-                "使用「{}」", crate::ui::peers::folder_name(&listing.dir)
-            ))))
-            .into_any_element(),
-        );
-        if let Some(parent) = listing.parent {
-            list.push(
-                folder_row("folder-up".into(), parent, cx)
-                    .child(icon("arrow-up", 14.0, t.text_muted))
-                    .child("上一層")
-                    .into_any_element(),
-            );
-        }
-        for (i, entry) in listing.entries.into_iter().enumerate() {
-            list.push(
-                folder_row(("folder-entry", i).into(), entry.path, cx)
-                    .child(icon("folder", 14.0, t.text_muted))
-                    .child(div().min_w_0().truncate().child(SharedString::from(entry.name)))
-                    .into_any_element(),
-            );
-        }
-    } else if error.is_none() {
-        list.push(div().p(px(10.0)).text_color(t.text_muted).child("讀取資料夾中…").into_any_element());
-    }
-    if let Some(error) = error {
-        list.push(div().p(px(10.0)).text_color(t.error).child(SharedString::from(error)).into_any_element());
-    }
-    list
 }
 
 fn render_device_menu(
@@ -409,66 +313,6 @@ fn render_device_menu(
         sheet,
         close_device_menu,
         |menu| menu.absolute().top(px(36.0)).left_0().w(px(240.0)).max_h(px(280.0)).overflow_y_scroll(),
-        rows,
-        t,
-        cx,
-    )
-}
-
-/// Projects of all devices, or the folders of one.
-fn render_project_menu(app: &TavcodeApp, choices: &[ProjectChoice], env_id: &str, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
-    let sheet = SheetHandle::default();
-    let labels = &t.ui.text.phone;
-    let browsing = app.folder_browse.is_some();
-    let rows = if browsing {
-        folder_rows(app, &sheet, t, cx)
-    } else {
-        let (envs, online) = (app.environments(), app.online_devices());
-        let mut rows = Vec::new();
-        if !app.phone.active() {
-            rows.push(div().px(px(10.0)).py(px(4.0)).text_size(t.font(11.0)).text_color(t.text_muted).child("專案清單").into_any_element());
-        }
-        rows.extend(choices.iter().enumerate().map(|(i, choice)| {
-            let selected = choice.is_at(env_id, &app.new_thread_cwd);
-            let target = choice.locate(env_id, &online).cloned();
-            let sheet = sheet.clone();
-            popup_row(("proj-choice", i), selected, t, cx.listener(move |this, _, window, cx| {
-                this.dismiss(&sheet, close_project_menu, window);
-                if let Some((env, path)) = target.clone() {
-                    this.set_draft_target(env, path, cx);
-                }
-            }))
-            .child(icon("folder", 14.0, t.text_muted))
-            .child(div().min_w_0().truncate().child(SharedString::from(choice.name.clone())))
-            .child(
-                div()
-                    .ml_auto()
-                    .max_w(px(150.0))
-                    .truncate()
-                    .text_size(t.font(12.0))
-                    .text_color(t.text_muted)
-                    .child(SharedString::from(choice.place(&envs))),
-            )
-            .into_any_element()
-        }));
-        rows.push(div().h(px(1.0)).mx(px(8.0)).my(px(4.0)).bg(t.border).into_any_element());
-        rows.push(
-            popup_row("proj-browse", false, t, cx.listener(|this, _, _, cx| this.pick_new_thread_folder(cx)))
-                .text_color(t.accent)
-                .child(icon("folder-open", 14.0, t.accent))
-                .child("瀏覽其他資料夾…")
-                .into_any_element(),
-        );
-        rows
-    };
-    let (width, height) = if browsing { (400.0, 340.0) } else { (360.0, 280.0) };
-    dropdown(
-        app,
-        "project-menu",
-        if browsing { &labels.choose_folder } else { &labels.choose_project }.to_string(),
-        sheet,
-        close_project_menu,
-        |menu| menu.absolute().top(px(44.0)).left_0().w(px(width)).max_h(px(height)).overflow_y_scroll(),
         rows,
         t,
         cx,
@@ -515,7 +359,7 @@ fn render_new_chat_view(
     let pad_x = if pane_width < composer.narrow_below { composer.outer_padding_x_narrow } else { composer.outer_padding_x };
 
     let phone = app.phone.active();
-    let chip = if phone { t.controls().small_button_height } else { 28.0 };
+    let chip = if phone { t.controls().small_button_height } else { 36.0 };
     // Working directory, device and worktree (`.cwd`)
     let target = div()
         .relative()
@@ -529,7 +373,7 @@ fn render_new_chat_view(
         .child(
             div()
                 .id("btn-pick-cwd")
-                .map(|s| if phone { s.flex_1().min_w(px(155.0)).bg(t.muted) } else { s.max_w(px(320.0)) })
+                .map(|s| if phone { s.flex_1().min_w(px(155.0)).bg(t.muted) } else { s.flex_1().min_w(px(160.0)).bg(t.canvas) })
                 .h(px(chip))
                 .px(px(10.0))
                 .rounded(px(t.control_radius()))
@@ -541,13 +385,7 @@ fn render_new_chat_view(
                 .active(|s| s.bg(t.press_overlay()))
                 .tip(if cwd_display.is_empty() { "選擇專案或資料夾".to_string() } else { cwd_display.clone() }, t)
                 .on_tap(cx.listener(move |this, _, _, cx| {
-                    if has_projects || this.project_menu_open {
-                        this.project_menu_open = !this.project_menu_open;
-                        this.folder_browse = None;
-                        cx.notify();
-                    } else {
-                        this.pick_new_thread_folder(cx);
-                    }
+                    this.pick_new_thread_folder(has_projects, cx);
                 }))
                 .child(icon("folder-open", 15.0, t.text_muted))
                 .child(div().min_w_0().truncate().child(SharedString::from(folder_label)))
@@ -617,10 +455,7 @@ fn render_new_chat_view(
                     },
                 ))
                 .child(if phone { "Worktree" } else { "新 Worktree" }),
-        )
-        .when(app.project_menu_open, |el| {
-            el.child(render_project_menu(app, &project_choices, &effective_env_id, t, cx))
-        });
+        );
 
     if phone {
         return div()

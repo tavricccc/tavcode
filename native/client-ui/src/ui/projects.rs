@@ -17,21 +17,8 @@ impl ProjectChoice {
         self.locations.iter().any(|(env, at)| env == env_id && at == path)
     }
 
-    /// The chosen device always wins. Another one is used only when the project is not on it.
-    pub fn locate(&self, env_id: &str, online: &[String]) -> Option<&(String, String)> {
-        let on = |wanted: &dyn Fn(&String) -> bool| self.locations.iter().find(|(env, _)| wanted(env));
-        on(&|env| env == env_id).or_else(|| on(&|env| online.contains(env))).or(self.locations.first())
-    }
-
-    pub fn place(&self, devices: &[(String, String)]) -> String {
-        let name = |env: &str| devices.iter().find(|(id, _)| id == env).map(|(_, name)| name.as_str());
-        match self.locations.as_slice() {
-            [(env, path)] => match name(env) {
-                Some(device) if devices.len() > 1 => format!("{device} · {path}"),
-                _ => path.clone(),
-            },
-            many => many.iter().filter_map(|(env, _)| name(env)).collect::<Vec<_>>().join(" · "),
-        }
+    pub fn paths_on<'a>(&'a self, device: &'a str) -> impl Iterator<Item = &'a str> {
+        self.locations.iter().filter(move |(id, _)| id == device).map(|(_, path)| path.as_str())
     }
 }
 
@@ -99,10 +86,8 @@ mod tests {
 
         let repo = &choices[0];
         assert!(repo.is_at("mac", "/src/repo"));
-        let devices = [("pc".to_owned(), "PC".to_owned()), ("mac".to_owned(), "Mac".to_owned())];
-        assert_eq!(repo.place(&devices), "PC · Mac");
-        assert_eq!(choices[1].place(&devices), "Mac · /src/demo");
-        assert_eq!(repo.locate("mac", &[]).unwrap().1, "/src/repo");
-        assert_eq!(repo.locate("phone", &["mac".to_owned()]).unwrap().1, "/src/repo");
+        assert_eq!(repo.paths_on("mac").collect::<Vec<_>>(), ["/src/repo"]);
+        assert_eq!(repo.paths_on("phone").next(), None);
+        assert_eq!(choices[1].paths_on("pc").next(), None);
     }
 }
