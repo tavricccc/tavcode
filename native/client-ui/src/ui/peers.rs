@@ -225,6 +225,18 @@ impl TavcodeApp {
             .collect()
     }
 
+    /// The chosen account and model, or the closest ones the device has.
+    pub(super) fn model_for_device(&self, id: &str) -> Option<DraftModel> {
+        let current = DraftModel {
+            instance_id: self.selected_provider_instance_id.clone(),
+            model: self.selected_model.clone(),
+            thinking: self.selected_thinking,
+        };
+        let accounts = self.instances_for(Some(id));
+        let choice = fit_selection(accounts, &current).unwrap_or(current);
+        accounts.iter().any(|i| i.enabled && Some(&i.id) == choice.instance_id.as_ref()).then_some(choice)
+    }
+
     /// Keeps the new chat's account and model on its own device.
     pub fn sync_draft_selection(&mut self) {
         let current = DraftModel {

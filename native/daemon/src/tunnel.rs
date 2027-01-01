@@ -122,7 +122,7 @@ impl TunnelManager {
             return self.get_status().await;
         }
 
-        let Ok(bin) = which::which("cloudflared") else {
+        let Some(bin) = crate::toolchain::find_on_host("cloudflared") else {
             self.inner.lock().await.last_error =
                 Some("這台電腦找不到 cloudflared，請先安裝".to_string());
             return self.get_status().await;

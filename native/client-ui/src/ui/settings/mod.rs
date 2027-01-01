@@ -477,6 +477,8 @@ pub fn on_open_settings_section(
             app.tunnel_token_input.update(cx, |i, cx| i.clear(cx));
             let th = app.settings.tunnel_hostname.clone();
             app.tunnel_hostname_input.update(cx, |i, cx| i.set_text(th, cx));
+            // An agent may have started the tunnel since.
+            app.refresh_primary();
         }
         SettingsSection::Processes => {
             processes::refresh_processes_now(app);

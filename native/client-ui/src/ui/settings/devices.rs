@@ -8,6 +8,9 @@ use crate::ui::modals::settings::{
     BtnVariant, ConfirmActionKind, ModalSignal, PendingConfirm, StatusTone, render_md_btn,
     render_md_icon_btn, render_md_status, render_pill_input, render_switch,
 };
+use crate::connection::DaemonConfig;
+use crate::protocol::CreateThreadInput;
+use crate::ui::modals::settings::leave::{Leave, leave_now};
 use crate::ui::{TavcodeApp, UiSignal};
 use chrono::{DateTime, Local};
 use gpui::{
@@ -525,8 +528,19 @@ pub fn render_devices_section(
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .justify_end()
                             .gap(px(8.0))
+                            .child(render_md_btn(
+                                "dev-tunnel-ai",
+                                "請 AI 設定",
+                                Some("icons/bot.svg"),
+                                BtnVariant::Secondary,
+                                false,
+                                app.modal_state.devices_tunnel_busy,
+                                t,
+                                cx.listener(|this, _, _, cx| set_up_tunnel_with_ai(this, cx)),
+                            ))
                             .when(tunnel_running, |el| el.child(render_md_btn(
                                 "dev-tunnel-stop",
                                 "停用",
@@ -727,6 +741,73 @@ fn patch_connection(app: &mut TavcodeApp, patch: serde_json::Value, failure: &'s
         }
         let _ = tx.send(UiSignal::ModalSignal(ModalSignal::DevicesBusyDone));
     });
+}
+
+/// Opens a conversation on the managed computer whose agent sets the tunnel up.
+fn set_up_tunnel_with_ai(app: &mut TavcodeApp, cx: &mut Context<TavcodeApp>) {
+    let Some(device) = app.remote.managed_id.clone().or_else(|| app.primary_environment.as_ref().map(|e| e.id.clone())) else {
+        return;
+    };
+    let Some(choice) = app.model_for_device(&device) else {
+        app.toast("這台電腦上沒有可用的服務供應商", true);
+        cx.notify();
+        return;
+    };
+    let api = match app.device_api(Some(&device)) {
+        Ok(api) => api,
+        Err(error) => {
+            app.toast(error, true);
+            cx.notify();
+            return;
+        }
+    };
+    let prompt = tunnel_prompt(&device, &app.daemon_cfg);
+    let (auto_pull, runtime_mode) = (app.modal_state.auto_pull, app.selected_runtime_mode);
+    let tx = app.ui_tx.clone();
+    app.rt.spawn(async move {
+        let created = async {
+            // It belongs to no project, so it runs in the home folder.
+            let home = api.browse_dirs("", false, None).await?;
+            api.create_thread(&CreateThreadInput {
+                auto_pull,
+                environment_id: Some(device),
+                project_id: None,
+                parent_thread_id: None,
+                title: Some("設定 Cloudflare Tunnel".to_string()),
+                cwd: home.dir,
+                isolation: Some("shared".to_string()),
+                provider_instance_id: choice.instance_id.unwrap_or_default(),
+                model: Some(choice.model),
+                thinking_level: Some(choice.thinking),
+                runtime_mode: Some(runtime_mode),
+                initial_prompt: Some(prompt),
+                attachments: None,
+            }, None).await
+        };
+        let _ = tx.send(match created.await {
+            Ok(thread) => UiSignal::ThreadCreated(Box::new(thread)),
+            Err(e) => UiSignal::Toast { text: format!("建立對話失敗：{e}"), is_error: true },
+        });
+    });
+    leave_now(app, Leave::Close, cx);
+}
+
+/// The port of another computer is unknown here, so its agent starts from the usual one.
+fn tunnel_prompt(device: &str, daemon: &DaemonConfig) -> String {
+    let port = if daemon.is_trusted_local_endpoint { daemon.port } else { 4380 };
+    include_str!("tunnel_setup.md")
+        .replace("{{ADDRESS}}", &format!("http://127.0.0.1:{port}"))
+        .replace("{{DEVICE}}", device)
+}
+
+#[test]
+fn the_tunnel_prompt_names_the_computer() {
+    let prompt = tunnel_prompt("env_1", &DaemonConfig {
+        host: "127.0.0.1".into(), port: 5000, base_url: "http://127.0.0.1:5000".into(),
+        auth_token: None, no_spawn: false, is_trusted_local_endpoint: true,
+    });
+    assert!(prompt.contains("http://127.0.0.1:5000") && prompt.contains("env_1"));
+    assert!(!prompt.contains("{{"));
 }
 
 fn restart_tunnel_from_settings(app: &mut TavcodeApp, cx: &mut Context<TavcodeApp>) {

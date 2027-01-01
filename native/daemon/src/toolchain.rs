@@ -289,20 +289,7 @@ impl ToolManager {
         if let Some(dirs) = &self.host_dirs {
             return dirs.clone();
         }
-        let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
-            .map(|p| std::env::split_paths(&p).collect())
-            .unwrap_or_default();
-        // Programs installed after the daemon started are only in the registry's PATH.
-        #[cfg(windows)]
-        if std::env::var_os("TAVCODE_IGNORE_REGISTRY_PATH").is_none() {
-            for dir in registry_path_dirs() {
-                if !dirs.iter().any(|d| same_path(d, &dir)) {
-                    dirs.push(dir);
-                }
-            }
-        }
-        dirs.retain(|d| !d.as_os_str().is_empty());
-        dirs
+        system_search_dirs()
     }
 
     /// Starts an install and returns at once; follow it with [`ToolManager::info`].
@@ -670,6 +657,28 @@ fn read_version(exe: &Path) -> Option<String> {
     let text = String::from_utf8_lossy(&out.stdout);
     let version = text.split_whitespace().last()?.trim_start_matches('v').to_string();
     (version_key(&version).0 > 0).then_some(version)
+}
+
+fn system_search_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    // Programs installed after the daemon started are only in the registry's PATH.
+    #[cfg(windows)]
+    if std::env::var_os("TAVCODE_IGNORE_REGISTRY_PATH").is_none() {
+        for dir in registry_path_dirs() {
+            if !dirs.iter().any(|d| same_path(d, &dir)) {
+                dirs.push(dir);
+            }
+        }
+    }
+    dirs.retain(|d| !d.as_os_str().is_empty());
+    dirs
+}
+
+/// Finds a program of this computer, also one installed after the daemon started.
+pub fn find_on_host(name: &str) -> Option<PathBuf> {
+    find_program(name, &std::env::join_paths(system_search_dirs()).ok()?)
 }
 
 #[cfg(windows)]
