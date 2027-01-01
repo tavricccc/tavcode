@@ -33,8 +33,13 @@ impl SessionManager {
         };
         let mut queues = self.queued_messages.lock();
         let gone = "訊息已開始處理或已移除";
-        let list = queues.get_mut(thread).ok_or(gone)?;
-        let pos = list.iter().position(|(key, _)| key == id).ok_or(gone)?;
+        let Some((list, pos)) = queues.get_mut(thread).and_then(|list| {
+            let pos = list.iter().position(|(key, _)| key == id)?;
+            Some((list, pos))
+        }) else {
+            drop(queues);
+            return self.edit_scheduled(thread, id, action, content);
+        };
         let mut change = json!({"id":id});
         match action {
             "edit" => {
@@ -70,6 +75,33 @@ impl SessionManager {
         Ok(())
     }
 
+    fn edit_scheduled(&self, thread: &str, id: &str, action: &str, content: Option<&str>) -> Result<(), String> {
+        let busy = self.resuming.lock();
+        if busy.contains(thread) {
+            return Err("排程正在送出".into());
+        }
+        let gone = "訊息已開始處理或已移除";
+        let mut ar = self.store.get_thread(thread).and_then(|t| t.auto_resume).ok_or(gone)?;
+        let pos = ar
+            .items
+            .iter()
+            .position(|m| m.id == id && m.attempted != Some(true))
+            .ok_or(gone)?;
+        if action == "edit" {
+            ar.items[pos].content = content
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .ok_or("請輸入訊息")?
+                .to_owned();
+        } else {
+            let next = move_to(pos, ar.items.len(), action)
+                .filter(|&i| ar.items[i].attempted != Some(true))
+                .ok_or("無法移動這則訊息")?;
+            ar.items.swap(pos, next);
+        }
+        self.save_recovery(thread, ar).map(|_| ())
+    }
+
     pub fn change_recovery(&self, id: &str, action: &str, version: &str) -> Result<Thread, String> {
         let busy = self.resuming.lock();
         if busy.contains(id) {
@@ -92,6 +124,10 @@ impl SessionManager {
             "wake" => ar.snoozed_until = None,
             _ => return Err("無法變更排程，請確認重置時間".into()),
         }
+        self.save_recovery(id, ar)
+    }
+
+    fn save_recovery(&self, id: &str, mut ar: ThreadAutoResume) -> Result<Thread, String> {
         ar.updated_at = now_iso();
         let updated = self
             .store
@@ -163,4 +199,19 @@ fn recovery_keeps_requests_separate() {
     );
     assert!(rest.iter().all(|m| m.mode.as_deref() == Some("queue")));
     assert!(scheduled_turns(vec![], false).is_none());
+}
+
+#[test]
+fn snooze_ends_at_the_deadline() {
+    let mut ar: ThreadAutoResume = serde_json::from_value(json!({
+        "resumeAt":"2030-01-01T00:00:00Z", "reason":"limit_reached", "providerInstanceId":"test",
+        "items":[], "createdAt":"", "updatedAt":""
+    }))
+    .unwrap();
+    assert!(!ar.snoozed());
+    assert_eq!(ar.automatic, None);
+    ar.snoozed_until = Some((Utc::now() + Duration::hours(1)).to_rfc3339());
+    assert!(ar.snoozed());
+    ar.snoozed_until = Some((Utc::now() - Duration::hours(1)).to_rfc3339());
+    assert!(!ar.snoozed());
 }

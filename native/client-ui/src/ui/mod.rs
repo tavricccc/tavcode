@@ -2800,6 +2800,8 @@ impl TavcodeApp {
         self.loading_history.remove(thread_id);
         self.blocks_cache.remove(thread_id);
         self.composer_inputs.remove(thread_id);
+        self.queue.edits.remove(thread_id);
+        self.queue.expanded.remove(thread_id);
         self.pending_attachments_by_key.remove(thread_id);
         if self.floating_card.as_deref() == Some(thread_id) {
             self.floating_card = None;
@@ -3163,13 +3165,8 @@ impl TavcodeApp {
         provider_instance_id: Option<&str>,
         environment_id: Option<&str>,
     ) -> bool {
-        if let Some(thr) = thread {
-            if let Some(ar) = &thr.auto_resume {
-                if ar.provider_instance_id == thr.provider_instance_id
-                {
-                    return true;
-                }
-            }
+        if thread.is_some_and(|thr| thr.auto_resume.as_ref().is_some_and(|ar| ar.provider_instance_id == thr.provider_instance_id)) {
+            return true;
         }
         self.auto_resume_for(environment_id)
             && self
@@ -3280,9 +3277,7 @@ impl TavcodeApp {
             let active_schedule_reset = thread
                 .auto_resume
                 .as_ref()
-                .filter(|ar| {
-                    ar.provider_instance_id == thread.provider_instance_id
-                })
+                .filter(|ar| ar.provider_instance_id == thread.provider_instance_id)
                 .map(|ar| ar.resume_at.clone());
             let standby_reset = if active_schedule_reset.is_none()
                 && self.auto_resume_for(Some(&thread.environment_id))

@@ -1739,7 +1739,10 @@ impl TimelineContent {
         match event.kind.as_str() {
             "assistant_delta" | "assistant_message" => Some(event_text_ref(event)),
             // Only fail_turn emits an error. Failed tools have a tool status.
-            "error" if self.bubbles => Some("回覆失敗"),
+            "error" if self.bubbles => match event.payload.get("reason").and_then(Value::as_str) {
+                Some("rate_limit" | "limit_reached") => Some("已達用量上限"),
+                _ => Some("回覆失敗"),
+            },
             _ => None,
         }
     }
@@ -4319,7 +4322,7 @@ fn render_event_block(
                 let title = if turn_limit {
                     "本回合已達上限"
                 } else if rate_limit {
-                    "已達使用上限"
+                    "已達用量上限"
                 } else if refusal {
                     "模型拒絕回應"
                 } else {
@@ -5849,7 +5852,9 @@ mod bubble_tests {
             event("e", "error", json!({"message": "internal details", "reason": "rate_limit"})),
         ];
         let content = TimelineContent::new(&events, false, &[], true);
-        assert_eq!(messages(&content), [("a", "部分結果"), ("e", "回覆失敗")]);
+        assert_eq!(messages(&content), [("a", "部分結果"), ("e", "已達用量上限")]);
+        let failed = [event("e", "error", json!({"message": "internal details"}))];
+        assert_eq!(messages(&TimelineContent::new(&failed, false, &[], true)), [("e", "回覆失敗")]);
         assert_eq!(event_text_ref(&events[4]), "internal details");
     }
 

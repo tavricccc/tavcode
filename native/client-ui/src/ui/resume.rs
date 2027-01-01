@@ -4,7 +4,6 @@ use crate::ui::shapes::Smooth;
 use crate::format::{format_reset_time, format_wait};
 use crate::protocol::{AutoResumeItem, Thread, WithdrawnMessage};
 use crate::theme::ThemeTokens;
-use crate::ui::bounce::bouncy_box;
 use crate::ui::controls::{BtnVariant, button};
 use crate::ui::parts::{icon, icon_button, loader};
 use crate::ui::modals::usage;
@@ -72,7 +71,8 @@ impl TavcodeApp {
                 ResumeAction::Recovery(change) => api.change_recovery(&id, change, &version, base).await,
             };
             if result.is_ok() && action == ResumeAction::Cancel {
-                for draft in drafts {
+                // Restoring prepends each message to the existing draft.
+                for draft in drafts.into_iter().rev() {
                     let _ = tx.send(UiSignal::RestoreDraft(id.clone(), draft));
                 }
             }
@@ -101,32 +101,6 @@ impl TavcodeApp {
                 self.resume.errors.insert(thread_id, format!("{what}：{error}"));
             }
         }
-    }
-
-    /// Takes one message out of the schedule, into the reply box when `edit`.
-    fn remove_resume_item(&mut self, thread_id: &str, item: &AutoResumeItem, edit: bool) {
-        let Some(thread) = self.threads.iter().find(|t| t.id == thread_id) else { return };
-        let base = self.base_url_for_env(&thread.environment_id);
-        let draft = edit.then(|| WithdrawnMessage { content: item.content.clone(), attachments: item.attachments.clone() });
-        let (id, item_id) = (thread_id.to_owned(), item.id.clone());
-        let (api, tx) = (self.api.clone(), self.ui_tx.clone());
-        self.rt.spawn(async move {
-            let result = match base {
-                Ok(base) => api.remove_auto_resume_item(&id, &item_id, base.as_deref()).await.map_err(|e| e.to_string()),
-                Err(error) => Err(error),
-            };
-            match result {
-                Ok(updated) => {
-                    if let Some(draft) = draft {
-                        let _ = tx.send(UiSignal::RestoreDraft(id, draft));
-                    }
-                    let _ = tx.send(UiSignal::ThreadUpdated(Box::new(updated)));
-                }
-                Err(error) => {
-                    let _ = tx.send(UiSignal::Toast { text: format!("移除失敗：{error}"), is_error: true });
-                }
-            }
-        });
     }
 
 
@@ -243,7 +217,7 @@ fn render_schedule(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut 
                 .flex()
                 .flex_col()
                 .child(div().truncate().font_weight(FontWeight::SEMIBOLD).text_size(px(title_size)).text_color(t.text).child(title))
-                .child(div().truncate().text_size(px(detail_size)).text_color(t.text_muted).child(detail)),
+                .child(div().text_size(px(detail_size)).text_color(t.text_muted).child(detail)),
         );
     let head = head.when(!manual && !switched && !paused && snoozed.is_none(), |head| head.child(
         icon_button(SharedString::from(format!("resume-check-{id}")), "rotate-cw", "檢查額度，恢復後立即送出",
@@ -251,47 +225,10 @@ fn render_schedule(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut 
     )).child(cancel);
     let below = (!buttons.is_empty()).then(|| div().flex().flex_wrap().items_center().gap(px(4.0)).children(buttons));
 
-    let items: Vec<_> = unsent(&schedule.items).cloned().collect();
-    let rows = (!items.is_empty()).then(|| {
-        let list = div()
-            .id(SharedString::from(format!("resume-items-{id}")))
-            .max_h(px(if phone { 144.0 } else { 120.0 }))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(4.0));
-        bouncy_box(SharedString::from(format!("resume-bounce-{id}")), list).children(items.into_iter().map(|item| {
-            let files = item.attachments.as_ref().map_or(0, Vec::len);
-            let text = match (item.content.trim(), files) {
-                ("", files) => format!("{files} 個附件"),
-                (text, 0) => text.replace('\n', " "),
-                (text, files) => format!("{} · {files} 個附件", text.replace('\n', " ")),
-            };
-            let tool = |name: &'static str, tip: &'static str, edit: bool| {
-                let (id, item) = (id.clone(), item.clone());
-                icon_button(SharedString::from(format!("resume-{name}-{}", item.id)), name, tip, size, false, t,
-                    cx.listener(move |this, _, _, _| this.remove_resume_item(&id, &item, edit)))
-            };
-            div()
-                .flex_none()
-                .pl(px(12.0))
-                .pr(px(4.0))
-                .py(px(2.0))
-                .rounded(px(t.nested_radius(t.card_radius(), 12.0)))
-                .bg(t.canvas)
-                .flex()
-                .items_center()
-                .text_size(px(title_size))
-                .child(div().flex_1().min_w_0().truncate().text_color(t.text).child(text))
-                .child(tool("pencil", "移回輸入框", true))
-                .child(tool("trash-2", "刪除", false))
-        }))
-    });
     Some(
         card(t)
             .child(head)
             .children(error.map(|error| div().text_size(px(detail_size)).text_color(t.error).child(error)))
-            .children(rows)
             .children(below)
             .into_any_element(),
     )

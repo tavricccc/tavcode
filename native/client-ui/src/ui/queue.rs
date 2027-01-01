@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub(super) struct QueueState {
-    expanded: HashSet<String>,
+    pub(super) expanded: HashSet<String>,
     busy: HashSet<String>,
     pub(super) edits: HashMap<String, (String, Entity<TextInput>)>,
 }
@@ -36,6 +36,10 @@ impl TavcodeApp {
             Ok(base) => base,
             Err(error) => return self.toast(error, true),
         };
+        let scheduled = thread
+            .auto_resume
+            .as_ref()
+            .is_some_and(|ar| ar.items.iter().any(|item| item.id == id));
         let content = self
             .queue
             .edits
@@ -47,7 +51,13 @@ impl TavcodeApp {
         self.queue.busy.insert(tid.clone());
         cx.notify();
         self.rt.spawn(async move {
-            let result = if action == "remove" {
+            let result = if action == "remove" && scheduled {
+                api.remove_auto_resume_item(&tid, &id, base.as_deref())
+                    .await
+                    .map(|thread| {
+                        let _ = tx.send(UiSignal::ThreadUpdated(Box::new(thread)));
+                    })
+            } else if action == "remove" {
                 api.withdraw_queued_message(&tid, &id, base.as_deref())
                     .await
                     .map(|_| ())
@@ -97,6 +107,14 @@ impl TavcodeApp {
     }
 }
 
+struct Item<'a> {
+    id: &'a String,
+    text: &'a str,
+    files: usize,
+    steer: bool,
+    scheduled: bool,
+}
+
 pub(super) fn render(
     app: &TavcodeApp,
     thread: &Thread,
@@ -104,25 +122,117 @@ pub(super) fn render(
     cx: &mut Context<TavcodeApp>,
 ) -> Option<AnyElement> {
     let tid = &thread.id;
-    let events = app.events_by_thread.get(tid)?;
-    let mut items: Vec<_> = events
-        .iter()
-        .rev()
-        .take_while(|e| e.kind == "user_message")
-        .filter(|e| waiting(e))
-        .collect();
-    items.reverse();
+    let mut items = Vec::new();
+    if let Some(events) = app.events_by_thread.get(tid) {
+        items.extend(
+            events
+                .iter()
+                .rev()
+                .take_while(|e| e.kind == "user_message")
+                .filter(|e| waiting(e))
+                .map(|e| Item {
+                    id: &e.id,
+                    text: event_text_ref(e),
+                    files: e
+                        .payload
+                        .get("attachments")
+                        .and_then(|v| v.as_array())
+                        .map_or(0, Vec::len),
+                    steer: e.payload.get("mode").and_then(|v| v.as_str()) == Some("steer"),
+                    scheduled: false,
+                }),
+        );
+        items.reverse();
+        items.sort_by_key(|item| !item.steer);
+    }
+    if let Some(ar) = &thread.auto_resume {
+        items.extend(ar.items.iter().filter(|m| m.attempted != Some(true)).map(|m| Item {
+            id: &m.id,
+            text: &m.content,
+            files: m.attachments.as_ref().map_or(0, Vec::len),
+            steer: false,
+            scheduled: true,
+        }));
+    }
+    // A turn can start on another device while this editor still has unsaved text.
+    if let Some((id, input)) = app.queue.edits.get(tid)
+        && !items.iter().any(|e| e.id == id)
+        && !app.queue.busy.contains(tid)
+    {
+        let key = tid.clone();
+        let discard = tid.clone();
+        return Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .p(px(8.0))
+                .bg(t.muted)
+                .child("原訊息已離開佇列")
+                .child(input.clone())
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(4.0))
+                        .child(button(
+                            format!("discard-{id}"),
+                            "捨棄修改",
+                            None,
+                            BtnVariant::Text,
+                            true,
+                            false,
+                            false,
+                            t,
+                            cx.listener(move |this, _, _, cx| {
+                                this.queue.edits.remove(&discard);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(button(
+                            format!("recover-{id}"),
+                            "移到輸入框",
+                            None,
+                            BtnVariant::Tonal,
+                            true,
+                            false,
+                            false,
+                            t,
+                            cx.listener(move |this, _, window, cx| {
+                                if let Some((_, input)) = this.queue.edits.remove(&key) {
+                                    let text = input.read(cx).text().to_owned();
+                                    let composer = this.composer_input_for(Some(&key), cx);
+                                    composer.update(cx, |i, cx| {
+                                        let draft = if i.text().is_empty() {
+                                            text
+                                        } else {
+                                            format!("{text}\n\n{}", i.text())
+                                        };
+                                        i.set_text(draft, cx);
+                                    });
+                                    window.focus(&composer.focus_handle(cx), cx);
+                                    cx.notify();
+                                }
+                            }),
+                        )),
+                )
+                .into_any_element(),
+        );
+    }
     let total = items.len();
     if total == 0 {
         return None;
     }
     let expanded = app.queue.expanded.contains(tid);
     let busy = app.queue.busy.contains(tid);
-    let edit = app.queue.edits.get(tid).filter(|(id, _)| items.iter().any(|e| e.id == *id));
+    let edit = app
+        .queue
+        .edits
+        .get(tid)
+        .filter(|(id, _)| items.iter().any(|e| e.id == id));
     let collapsed = total > 3 && !expanded && edit.is_none();
     let shown = if collapsed { 2 } else { total };
     let size = if app.phone.active() { 36.0 } else { 28.0 };
-    let steer = |e: &ThreadEvent| e.payload.get("mode").and_then(|v| v.as_str()) == Some("steer");
     let mut panel = div()
         .id(SharedString::from(format!("queue-{tid}")))
         .max_h(px((app.usable_height * 0.31).clamp(108.0, 270.0)))
@@ -132,7 +242,7 @@ pub(super) fn render(
         .gap(px(5.0))
         .mb(px(6.0));
     for (idx, event) in items.iter().take(shown).enumerate() {
-        let id = &event.id;
+        let id = event.id;
         let act = |action: &'static str, cx: &mut Context<TavcodeApp>| {
             let (tid, id) = (tid.clone(), id.clone());
             let view = cx.entity().downgrade();
@@ -184,12 +294,8 @@ pub(super) fn render(
                     )),
             );
         } else {
-            let text = event_text_ref(event).to_owned();
-            let files = event
-                .payload
-                .get("attachments")
-                .and_then(|v| v.as_array())
-                .map_or(0, Vec::len);
+            let text = event.text.to_owned();
+            let files = event.files;
             let mut preview = text.replace('\n', " ");
             if files > 0 {
                 preview.push_str(&format!("  ·  {files} 個附件"));
@@ -197,17 +303,18 @@ pub(super) fn render(
             let mut tools = div()
                 .flex()
                 .items_center()
+                .flex_wrap()
                 .gap(px(2.0))
                 .text_size(t.font(12.0))
                 .text_color(t.text_muted)
-                .child(if steer(event) {
+                .child(if event.steer {
                     "Steer".into()
                 } else {
-                    format!("排隊中 {}", idx + 1)
+                    format!("第 {} 則待送", idx + 1)
                 })
                 .child(div().flex_1());
-            if !steer(event) {
-                if idx > 0 && !steer(items[idx - 1]) {
+            if !event.steer {
+                if idx > 0 && !items[idx - 1].steer && items[idx - 1].scheduled == event.scheduled {
                     tools = tools.child(icon_button(
                         SharedString::from(format!("up-{id}")),
                         "chevron-up",
@@ -218,7 +325,7 @@ pub(super) fn render(
                         act("up", cx),
                     ));
                 }
-                if idx + 1 < total && !steer(items[idx + 1]) {
+                if idx + 1 < total && !items[idx + 1].steer && items[idx + 1].scheduled == event.scheduled {
                     tools = tools.child(icon_button(
                         SharedString::from(format!("down-{id}")),
                         "chevron-down",
@@ -229,9 +336,15 @@ pub(super) fn render(
                         act("down", cx),
                     ));
                 }
+            }
+            if !event.steer && !event.scheduled {
                 tools = tools.child(button(
                     format!("promote-{id}"),
-                    "立即送出",
+                    if text.trim_start().starts_with('/') {
+                        "優先執行"
+                    } else {
+                        "立即送出"
+                    },
                     Some("arrow-up"),
                     BtnVariant::Text,
                     true,
