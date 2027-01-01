@@ -129,6 +129,19 @@ impl TavcodeApp {
         }
     }
 
+    /// The account's display name. A thread stores only its internal name, such as `claude`.
+    pub fn account_name(&self, thread: &Thread) -> String {
+        self.instances_for(Some(&thread.environment_id))
+            .iter()
+            .find(|i| i.id == thread.provider_instance_id)
+            .map(|i| &i.display_name)
+            .into_iter()
+            .chain([&thread.provider_instance_name])
+            .find(|name| !name.is_empty())
+            .cloned()
+            .unwrap_or_else(|| thread.provider_driver.label().to_string())
+    }
+
     pub fn auto_resume_for(&self, env_id: Option<&str>) -> bool {
         match env_id {
             Some(id) if !self.is_primary_env(id) => self.peer_auto_resume.get(id).copied().unwrap_or(true),

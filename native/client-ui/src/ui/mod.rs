@@ -671,7 +671,7 @@ impl TavcodeApp {
         let ql_find_input = cx.new(|cx| TextInput::new(cx, "在檔案中搜尋…", false));
         let model_search_input = cx.new(|cx| TextInput::new(cx, "搜尋模型", false));
         let composer_input =
-            cx.new(|cx| TextInput::new(cx, "輸入訊息，/ 開啟指令，@ 引用對話", true));
+            cx.new(|cx| TextInput::new(cx, "", true));
         let peer_url_input = cx.new(|cx| TextInput::new(cx, if daemon_cfg.is_unpaired() { "192.168.1.10:4380" } else { "https://your-peer.example 或 http://192.168.1.10:4380" }, false));
         let folder_name_input = cx.new(|cx| TextInput::new(cx, "新資料夾名稱", false));
         cx.subscribe(&folder_name_input, |this, _, ev: &TextInputEvent, cx| {
@@ -1204,7 +1204,7 @@ impl TavcodeApp {
         if let Some(existing) = self.composer_inputs.get(tid) {
             return existing.clone();
         }
-        let inp = cx.new(|cx| TextInput::new(cx, self.dynamic_ui.snapshot().text.composer.placeholder.to_string(), true));
+        let inp = cx.new(|cx| TextInput::new(cx, "", true));
         let mut sel: gpui::Hsla = self.theme.accent.into();
         sel.a = 0.25;
         let (t, p, a) = (self.theme.text, self.theme.placeholder, self.theme.accent);
@@ -1388,7 +1388,6 @@ impl TavcodeApp {
         self.model_search_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         for inp in std::iter::once(&self.composer_input).chain(self.composer_inputs.values()) {
             inp.update(cx, |i, cx| {
-                i.set_placeholder(snapshot.text.composer.placeholder.to_string());
                 i.set_colors(t, p, a, sel);
                 cx.notify();
             });

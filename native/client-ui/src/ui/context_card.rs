@@ -444,11 +444,7 @@ pub fn render_context_card(
     }
 
     // Section 5: Provider account & collapsible 2-column remaining quota tracks
-    let inst_label = if thread.provider_instance_name.is_empty() {
-        thread.provider_driver.label().to_string()
-    } else {
-        thread.provider_instance_name.clone()
-    };
+    let inst_label = app.account_name(thread);
     let has_windows = !usage_windows.is_empty();
     let limits_open = app.context_limits_open;
     card = card.child(

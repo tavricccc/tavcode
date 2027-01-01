@@ -503,7 +503,7 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
     let place = if show_device {
         thread.environment_name.clone()
     } else {
-        thread.branch.clone().filter(|b| !b.is_empty()).unwrap_or_else(|| thread.provider_instance_name.clone())
+        thread.branch.clone().filter(|b| !b.is_empty()).unwrap_or_else(|| app.account_name(thread))
     };
     let snippet = (!app.filter_query.trim().is_empty())
         .then(|| app.search_matches.get(&thread.id))

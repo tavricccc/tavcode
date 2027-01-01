@@ -314,6 +314,20 @@ pub fn render_reply_composer(
     render_composer_zone(app, Some(thread), pane_width, t, cx)
 }
 
+/// The agent the next message goes to.
+fn composer_driver(app: &TavcodeApp, thread: Option<&Thread>) -> DriverKind {
+    let env_id = thread.map(|thr| thr.environment_id.as_str()).or_else(|| app.draft_env());
+    let account = match thread {
+        Some(thr) => Some(&thr.provider_instance_id),
+        None => app.selected_provider_instance_id.as_ref(),
+    };
+    account
+        .and_then(|id| app.instances_for(env_id).iter().find(|i| i.id == *id))
+        .map(|i| i.driver)
+        .or_else(|| thread.map(|thr| thr.provider_driver))
+        .unwrap_or(DriverKind::Claude)
+}
+
 /// Composer card with its menus and the card about resuming.
 pub fn render_composer_with_menus(
     app: &mut TavcodeApp,
@@ -337,11 +351,8 @@ pub fn render_composer_with_menus(
         (r.text().to_string(), r.cursor())
     };
     let ac = detect_autocomplete(app, thread, &text, cursor);
-    let snap = app.dynamic_ui.snapshot();
     let menu_open = ac.is_some();
-    let hint = &snap.text.composer.placeholder;
-    // A phone has no room for the part about shortcuts.
-    let hint = if app.phone.active() { hint.split('，').next().unwrap_or(hint) } else { hint }.to_string();
+    let hint = format!("問問 {}", composer_driver(app, thread).label());
     input.update(cx, |i, _| {
         i.set_menu_open(menu_open);
         i.set_placeholder(hint);
@@ -455,10 +466,7 @@ fn render_composer_box(
     let current_inst = inst_id
         .as_deref()
         .and_then(|id| app.instances_for(env_id).iter().find(|i| i.id == id));
-    let driver = current_inst
-        .map(|i| i.driver)
-        .or_else(|| thread.map(|thr| thr.provider_driver))
-        .unwrap_or(DriverKind::Claude);
+    let driver = composer_driver(app, thread);
     let badge = current_inst
         .map(|i| i.badge.as_str())
         .or_else(|| thread.map(|thr| thr.provider_badge.as_str()))
