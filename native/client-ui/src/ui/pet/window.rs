@@ -1,8 +1,7 @@
 //! The pet in a small window above all others. It follows every conversation at once.
 
 use super::mind::{Body, Mind, Mood};
-use super::sprites::Sprites;
-use super::{Alarm, BODY, PetMode, TavcodeApp, is_far};
+use super::{Alarm, BODY, PetMode, TavcodeApp, any_turn, is_far};
 use crate::platform::platform;
 use crate::ui::parts::{DragStep, follow_drag};
 use gpui::{
@@ -13,7 +12,9 @@ use gpui::{
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const CELL: f32 = 3.0;
+const UNIT: f32 = 6.0;
+/// Room for what it holds, in its own pixels: from the middle to each side, above the ground and below.
+const ROOM: (f32, f32, f32) = (19.0, 26.0, 2.0);
 /// From the edges of the screen, the first time.
 const MARGIN: f32 = 24.0;
 const DOUBLE_TAP: Duration = Duration::from_millis(400);
@@ -33,8 +34,7 @@ pub struct PetWindow {
 }
 
 fn window_size() -> gpui::Size<Pixels> {
-    let (width, height) = Sprites::get().size();
-    size(px(width * CELL), px(height * CELL))
+    size(px(ROOM.0 * 2.0 * UNIT), px((ROOM.1 + ROOM.2) * UNIT))
 }
 
 /// Where the window was, unless that screen is gone. Otherwise the corner of the main screen.
@@ -99,7 +99,7 @@ impl TavcodeApp {
 
 impl PetWindow {
     fn new(app: Entity<TavcodeApp>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut mind = Mind::new(Instant::now());
+        let mut mind = Mind::new(Instant::now(), any_turn());
         mind.watch(None, app.read(cx).pet_mood_overall(), 0, Instant::now());
         let watch = [
             cx.observe(&app, |this, app, cx| {
@@ -174,13 +174,13 @@ impl Render for PetWindow {
             |bounds, window, _| {
                 // Never more than the window holds.
                 let scale = window.scale_factor();
-                let cell = px((CELL * scale).floor().max(1.0) / scale);
-                let feet = point(bounds.center().x, bounds.bottom());
-                let body = size(cell * (BODY.0 * 2.0), cell * BODY.1);
+                let unit = px((UNIT * scale).floor().max(1.0) / scale);
+                let feet = point(bounds.center().x, bounds.bottom() - unit * ROOM.2);
+                let body = size(unit * (BODY.0 * 2.0), unit * BODY.1);
                 let body = Bounds::new(point(feet.x - body.width / 2.0, feet.y - body.height), body);
-                (window.insert_hitbox(body, HitboxBehavior::Normal), feet, cell)
+                (window.insert_hitbox(body, HitboxBehavior::Normal), feet, unit)
             },
-            move |_, (hitbox, feet, cell), window, cx| {
+            move |_, (hitbox, feet, unit), window, cx| {
                 follow_drag("pet-window".into(), hitbox, window, move |step, window, cx| {
                     let _ = this.update(cx, |this, cx| this.drag(step, window, cx));
                 });
@@ -188,13 +188,12 @@ impl Render for PetWindow {
                 let _ = painted.update(cx, |this, cx| {
                     let now = Instant::now();
                     let held = this.grip.is_some_and(|(_, moved)| moved);
-                    let (clip, elapsed) = this.mind.clip(if held { Body::Held } else { Body::Still }, now);
+                    let shown = this.mind.show(if held { Body::Held } else { Body::Still }, now);
                     // The flag of the app also stops motion while its own window is hidden.
                     let still = platform().reduce_motion();
-                    let frame = Sprites::get().frame(clip, if still { Duration::ZERO } else { elapsed });
-                    Sprites::get().paint(frame, feet, cell, false, window);
+                    shown.scene().paint(if still { Duration::ZERO } else { shown.elapsed }, feet, unit, false, window);
                     if !still {
-                        this.alarm.set(now + frame.left, view, cx);
+                        this.alarm.set(now + shown.pause(), view, cx);
                     }
                 });
             },

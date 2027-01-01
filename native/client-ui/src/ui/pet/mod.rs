@@ -2,11 +2,11 @@
 //! conversation in front, or in a window of its own above all others.
 
 mod mind;
-mod sprites;
+mod scenes;
 mod window;
 
 use crate::platform::{Feature, Haptic, feel, supports};
-use crate::protocol::ThreadStatus;
+use crate::protocol::{Thread, ThreadStatus};
 use crate::theme::ThemeTokens;
 use crate::ui::parts::{CARD_GAP, DragStep, follow_drag};
 use crate::ui::slide::curve;
@@ -15,19 +15,21 @@ use gpui::{
     App, Bounds, Context, EntityId, HitboxBehavior, IntoElement, Pixels, Point, Styled, Task, TouchPhase, WeakEntity,
     Window, WindowHandle, canvas, point, px, size,
 };
-use mind::{Body, Mind, Mood};
+use mind::{Body, Job, Mind, Mood};
 use serde::{Deserialize, Serialize};
-use sprites::{Clip, Sprites, cell};
+use scenes::{Act, unit};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-/// Size of one pixel of the pictures.
-const CELL: f32 = 2.0;
-const CELL_PHONE: f32 = 5.0 / 3.0;
-/// The part of a picture that the body fills: from the middle to each side, and above the feet.
-const BODY: (f32, f32) = (20.0, 25.0);
+/// Size of one pixel of the scenes.
+const UNIT: f32 = 5.0;
+const UNIT_PHONE: f32 = 4.0;
+/// The part of a scene that the body fills: from the middle to each side, and above the ground.
+const BODY: (f32, f32) = (7.5, 10.0);
+/// How far most scenes reach to the right of the body, where the pet holds its things.
+const REACH: f32 = 20.0;
 /// Between the pet and the end of what it stands on.
 const MARGIN: f32 = 12.0;
 /// How near to the top of the reply box it has to be let go to climb on it again.
@@ -170,7 +172,7 @@ pub struct Pet {
 impl Default for Pet {
     fn default() -> Self {
         let stage = Stage {
-            mind: Mind::new(Instant::now()),
+            mind: Mind::new(Instant::now(), any_turn()),
             spot: None,
             feet: Point::default(),
             walk: None,
@@ -180,6 +182,11 @@ impl Default for Pet {
         };
         Self { stage: Rc::new(RefCell::new(stage)), composers: Composers::default(), room: None, window: None }
     }
+}
+
+/// A number that differs from start to start.
+fn any_turn() -> usize {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_secs() as usize)
 }
 
 impl Pet {
@@ -228,34 +235,38 @@ fn dropped(feet: Point<Pixels>, pane: Bounds<Pixels>, composer: Bounds<Pixels>) 
 
 impl TavcodeApp {
     fn pet_size(&self) -> f32 {
-        if self.phone.active() { CELL_PHONE } else { CELL }
+        if self.phone.active() { UNIT_PHONE } else { UNIT }
     }
 
     fn pet_mood(&self, thread_id: Option<&str>) -> Mood {
         let sending = self.sending.contains_key(&composer_key(thread_id));
         let thread = thread_id.and_then(|id| self.threads.iter().find(|thread| thread.id == id));
         match thread {
-            Some(thread) if thread.status != ThreadStatus::Running && sending => Mood::Working,
-            Some(thread) => {
-                let last = self.events_by_thread.get(&thread.id).and_then(|events| events.last());
-                Mood::of(thread.status, last.is_some_and(|event| event.kind == "thinking_delta"))
-            }
-            None if sending => Mood::Working,
-            None => Mood::Calm,
+            Some(thread) if thread.status != ThreadStatus::Running && sending => Mood::Busy(Job::Other),
+            Some(thread) => self.or_offline(self.mood_of(thread)),
+            None if sending => Mood::Busy(Job::Other),
+            None => self.or_offline(Mood::Calm),
         }
+    }
+
+    fn mood_of(&self, thread: &Thread) -> Mood {
+        Mood::of(thread.status, self.events_by_thread.get(&thread.id).map_or(&[], |events| &events[..]))
+    }
+
+    fn or_offline(&self, mood: Mood) -> Mood {
+        if mood == Mood::Calm && self.offline.active() { Mood::Offline } else { mood }
     }
 
     /// The mood for all conversations together, most urgent first.
     fn pet_mood_overall(&self) -> Mood {
-        let any = |wanted: &[ThreadStatus]| self.threads.iter().any(|thread| wanted.contains(&thread.status));
-        if any(&[ThreadStatus::NeedsApproval]) {
-            Mood::Waiting
-        } else if any(&[ThreadStatus::Running, ThreadStatus::WaitingSubagent]) {
-            Mood::Working
-        } else {
-            let newest = self.threads.iter().max_by(|a, b| a.updated_at.cmp(&b.updated_at));
-            newest.map_or(Mood::Calm, |thread| Mood::of(thread.status, false))
-        }
+        let newest = |wanted: &[ThreadStatus]| {
+            let wanted = self.threads.iter().filter(|thread| wanted.is_empty() || wanted.contains(&thread.status));
+            wanted.max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+        };
+        let thread = newest(&[ThreadStatus::NeedsApproval])
+            .or_else(|| newest(&[ThreadStatus::Running, ThreadStatus::WaitingSubagent]))
+            .or_else(|| newest(&[]));
+        self.or_offline(thread.map_or(Mood::Calm, |thread| self.mood_of(thread)))
     }
 
     /// Whether the pet stands on the reply box of a new conversation, where the buttons above leave it room.
@@ -303,22 +314,24 @@ impl TavcodeApp {
                 move |pane, window, cx| {
                     // Only the reply box of this very frame counts.
                     let composer = composers.borrow_mut().remove(&key)?;
-                    let cell = cell(wanted, window.scale_factor());
-                    let (half, height) = (cell * BODY.0, cell * BODY.1);
+                    let unit = unit(wanted, window.scale_factor());
+                    let (half, height) = (unit * BODY.0, unit * BODY.1);
                     let to = target(spot, pane, composer, half, height);
                     let feet = pane.origin + stage.borrow_mut().step(spot, to, cx.reduce_motion(), Instant::now());
                     let body = Bounds::new(point(feet.x - half, feet.y - height), size(half * 2.0, height));
-                    Some((window.insert_hitbox(body, HitboxBehavior::BlockMouse), feet, cell, composer))
+                    Some((window.insert_hitbox(body, HitboxBehavior::BlockMouse), feet, unit, composer))
                 },
                 move |pane, shown, window, cx| {
-                    let Some((hitbox, feet, cell, composer)) = shown else { return };
+                    let Some((hitbox, feet, unit, composer)) = shown else { return };
                     let view = window.current_view();
                     let held = painted.clone();
                     follow_drag("pet".into(), hitbox, window, move |step, _, cx| {
                         drag(&held, &app, step, feet, pane, composer, cx);
                         cx.notify(view);
                     });
-                    painted.borrow_mut().paint(feet, cell, window, cx);
+                    // What it holds goes to the side with room for it.
+                    let turned = feet.x + unit * REACH > pane.right() && feet.x - unit * REACH > pane.left();
+                    painted.borrow_mut().paint(feet, unit, turned, window, cx);
                 },
             )
             .absolute()
@@ -362,25 +375,24 @@ impl Stage {
         self.feet
     }
 
-    fn paint(&mut self, feet: Point<Pixels>, cell: Pixels, window: &mut Window, cx: &mut App) {
+    fn paint(&mut self, feet: Point<Pixels>, unit: Pixels, turned: bool, window: &mut Window, cx: &mut App) {
         let now = Instant::now();
         let body = match (&self.grip, &self.walk) {
             (Some(grip), _) if grip.moved => Body::Held,
             (_, Some(_)) => Body::Walking,
             _ => Body::Still,
         };
-        let (clip, elapsed) = self.mind.clip(body, now);
+        let shown = self.mind.show(body, now);
         let still = cx.reduce_motion();
-        let frame = Sprites::get().frame(clip, if still { Duration::ZERO } else { elapsed });
-        Sprites::get().paint(frame, feet, cell, clip == Clip::Walk && self.left, window);
+        let mirrored = if shown.act == Act::Walk { self.left } else { turned };
+        shown.scene().paint(if still { Duration::ZERO } else { shown.elapsed }, feet, unit, mirrored, window);
         if self.walk.is_some() {
             window.request_animation_frame();
             return;
         }
         // Nobody watches it rest in a window behind others, so save the power.
-        let resting = matches!(clip, Clip::Idle | Clip::Sleep | Clip::Doze);
-        if !still && (window.is_window_active() || !resting) {
-            self.alarm.set(now + frame.left, window.current_view(), cx);
+        if !still && (window.is_window_active() || !self.mind.is_resting()) {
+            self.alarm.set(now + shown.pause(), window.current_view(), cx);
         }
     }
 }
