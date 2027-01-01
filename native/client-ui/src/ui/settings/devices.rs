@@ -92,7 +92,7 @@ pub fn render_devices_section(
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(3.0))
+                            .gap(px(t.dialog().row_gap))
                             .children(remote_peers.into_iter().enumerate().map(|(i, peer)| {
                                 let removable = !app.is_primary_env(&peer.id)
                                     || (app.remote.connected && app.online_devices().iter().any(|id| id != &peer.id));
@@ -111,9 +111,10 @@ pub fn render_devices_section(
                                     .unwrap_or_else(|| "離線".to_string());
 
                                 div()
-                                    .px(px(16.0))
+                                    .px(px(t.dialog().row_padding_x))
                                     .py(px(14.0))
                                     .smooth_corners(group_corners(i, count, outer, inner), t.muted)
+                                    .children(super::row_line(i == 0, t.dialog().row_padding_x, t))
                                     .flex()
                                     .items_center()
                                     .justify_between()

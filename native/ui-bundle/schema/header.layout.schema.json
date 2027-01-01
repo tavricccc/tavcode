@@ -4,7 +4,7 @@
       "enum": [
         "SidebarButton",
         "BackButton",
-        "ProjectMark",
+        "ProviderMark",
         "ProjectName",
         "ThreadTitle",
         "ConnectionStatus",

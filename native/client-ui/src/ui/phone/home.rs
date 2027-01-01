@@ -5,7 +5,7 @@ use crate::ui::parts::Tactile;
 use super::{PhoneTab, chip_line, filter_chip, page_body, page_frame, toolbar_buttons, top_bar};
 use crate::theme::ThemeTokens;
 use crate::ui::modals;
-use crate::ui::modals::settings::{SelectLook, SelectOption, render_select};
+use crate::ui::modals::settings::{SelectLook, SelectOption, render_select, row_line};
 use crate::ui::parts::{alpha, fade_in, icon, icon_button, tap_while_gliding};
 use crate::ui::slide::curve;
 use crate::ui::{TavcodeApp, sidebar};
@@ -146,28 +146,31 @@ impl TavcodeApp {
         let t = &self.theme;
         let style = &t.ui.components.phone;
         let bottom = window.insets().effective().bottom + px(self.dock_space());
-        // Pages come in order; a named group starts a new card.
-        let mut groups: Vec<(&'static str, Vec<_>)> = Vec::new();
+        const ICON: f32 = 20.0;
+        const ICON_GAP: f32 = 16.0;
+        let padding = t.dialog().row_padding_x;
+        // The general pages, then those of the named groups together: each has only one or two.
+        let mut groups: Vec<Vec<_>> = Vec::new();
         for page in modals::nav_items(self) {
-            if groups.is_empty() || !page.group.is_empty() {
-                groups.push((page.group, Vec::new()));
+            if groups.is_empty() || (groups.len() == 1 && !page.group.is_empty()) {
+                groups.push(Vec::new());
             }
             let target = page.open.clone();
             let row = div()
                 .id(page.id.clone())
                 .w_full()
                 .min_h(px(style.list_row_height))
-                .px(px(14.0))
+                .px(px(padding))
                 .flex()
                 .items_center()
-                .gap(px(12.0))
+                .gap(px(ICON_GAP))
                 .text_size(px(style.list_font_size))
                 .active(|s| s.bg(alpha(t.text, 0.08)))
                 .on_pick(cx.listener(move |this, _, _, cx| modals::go(this, &target, cx)))
-                .child(gpui::svg().path(crate::icons::svg_path(&page.icon)).size(px(18.0)).text_color(t.text_muted))
+                .child(gpui::svg().path(crate::icons::svg_path(&page.icon)).size(px(ICON)).flex_none().text_color(t.text_muted))
                 .child(div().flex_1().min_w_0().truncate().child(page.label))
                 .child(icon("chevron-right", 16.0, alpha(t.text_muted, 0.6)));
-            groups.last_mut().expect("pushed above").1.push(row);
+            groups.last_mut().expect("pushed above").push(row);
         }
         page_frame()
             .child(
@@ -180,20 +183,17 @@ impl TavcodeApp {
             )
             .children(self.render_offline_bar(cx))
             .child(crate::ui::bounce::bouncy_area("settings-list-bounce", page_body("settings-list").pt(px(4.0)).px(px(style.page_padding_x)).pb(bottom).children(groups.into_iter().map(
-                |(name, rows)| {
+                |rows| {
                     let count = rows.len();
                     // Clipping would keep square corners, so every row is rounded itself.
                     let rows = rows.into_iter().enumerate().map(|(i, row)| {
                         let corners = group_corners(i, count, t.radius(style.list_radius), t.dialog().row_inner_radius);
                         let row = row.rounded_t(corners.top_left).rounded_b(corners.bottom_left);
-                        div().smooth_corners(corners, t.muted).child(row)
+                        div().smooth_corners(corners, t.muted).children(row_line(i == 0, padding + ICON + ICON_GAP, t)).child(row)
                     });
                     div()
                         .flex_none()
                         .mb(px(style.list_group_gap))
-                        .when(!name.is_empty(), |el| {
-                            el.child(div().ml(px(14.0)).mb(px(8.0)).text_size(t.font(12.0)).font_weight(FontWeight::MEDIUM).text_color(t.text_muted).child(name))
-                        })
                         .child(div().flex().flex_col().gap(px(t.dialog().row_gap)).children(rows))
                 },
             ))).track(&self.phone.settings_scroll))

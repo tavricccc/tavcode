@@ -1064,7 +1064,7 @@ pub fn render_md_status(
 pub fn render_section_h3(title: &'static str, is_first: bool, t: &ThemeTokens) -> impl IntoElement {
     // Phones have small grey headings closer to their rows (`.m-settings-detail h3`).
     let (side, above, below, size, color) = if t.is_compact() {
-        (4.0, if is_first { 2.0 } else { 18.0 }, 6.0, 12.0, t.text_muted)
+        (t.dialog().row_padding_x, if is_first { 2.0 } else { 24.0 }, 8.0, 13.0, t.text_muted)
     } else {
         (15.0, if is_first { 0.0 } else { 34.0 }, 12.0, 16.0, t.text)
     };
@@ -1098,6 +1098,7 @@ pub fn render_setting_row(
         .px(px(d.row_padding_x))
         .py(px(d.row_padding_y))
         .smooth_corners(gpui::Corners { top_left: top, top_right: top, bottom_right: bottom, bottom_left: bottom }, t.muted)
+        .children(row_line(is_first, d.row_padding_x, t))
         .flex()
         .items_center()
         .justify_between()
@@ -1130,6 +1131,13 @@ pub fn render_setting_row(
         )
         .child(div().max_w_full().child(control))
         .into_any_element()
+}
+
+/// The line above a row of a card, from `inset` on. Rows with space between them need none.
+pub fn row_line(is_first: bool, inset: f32, t: &ThemeTokens) -> Option<impl IntoElement + use<>> {
+    let d = t.dialog();
+    (!is_first && d.row_gap == 0.0)
+        .then(|| div().absolute().top_0().left(px(inset)).right(px(d.row_padding_x)).h(px(1.0)).bg(with_alpha(t.text, 0.09)))
 }
 
 pub fn render_setting_group(rows: Vec<AnyElement>, t: &ThemeTokens) -> impl IntoElement {

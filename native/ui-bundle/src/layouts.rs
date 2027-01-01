@@ -20,7 +20,7 @@ items!(ComposerItem("composer") {
 });
 
 items!(HeaderItem("header") {
-    SidebarButton, BackButton, ProjectMark, ProjectName, ThreadTitle, ConnectionStatus, FindButton,
+    SidebarButton, BackButton, ProviderMark, ProjectName, ThreadTitle, ConnectionStatus, FindButton,
     SettleButton, DetailsButton, PaneCounter, SplitButton, ClosePaneButton, DrawerButton,
 });
 

@@ -3,7 +3,7 @@
   "regular": {
     "leading": [
       "SidebarButton",
-      "ProjectMark",
+      "ProviderMark",
       "ProjectName",
       "ThreadTitle"
     ],
@@ -21,7 +21,7 @@
   "compact": {
     "leading": [
       "BackButton",
-      "ProjectMark",
+      "ProviderMark",
       "ThreadTitle"
     ],
     "trailing": [

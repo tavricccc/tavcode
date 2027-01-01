@@ -6,7 +6,7 @@ use crate::protocol::Thread;
 use crate::theme::ThemeTokens;
 use crate::ui::TavcodeApp;
 use crate::ui::chat::PaneInfo;
-use crate::ui::parts::{TooltipExt, alpha, caption_space, icon, icon_button, project_mark, tap_while_gliding, title_bar};
+use crate::ui::parts::{TooltipExt, alpha, caption_space, icon, icon_button, tap_while_gliding, title_bar};
 use crate::platform::{Feature, supports};
 use crate::ws::WsConnectionState;
 use tavcode_ui_bundle::HeaderItem;
@@ -87,11 +87,12 @@ pub(super) fn render_chat_header(
                 }))
                 .into_any_element()
             }
-            HeaderItem::ProjectMark => {
+            HeaderItem::ProviderMark => {
                 if tight {
                     return None;
                 }
-                project_mark(thread?, t, 16.0)
+                let thread = thread?;
+                app.provider_mark(Some(&thread.environment_id), thread.provider_driver, &thread.provider_badge, 16.0).into_any_element()
             }
             HeaderItem::ProjectName => {
                 if narrow {

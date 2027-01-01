@@ -1395,7 +1395,7 @@ fn render_tasks_surface(
                 .flex_col()
                 .gap(px(3.0))
                 .children(tasks.into_iter().enumerate().map(|(i, task)| {
-                    let corners = group_corners(i, count, t.card_radius(), t.dialog().row_inner_radius);
+                    let corners = group_corners(i, count, t.card_radius(), t.ui.tokens.radius.xs);
                     let open = app.drawer_state.expanded_tasks.contains(&task.id);
                     let toggle_id = task.id.clone();
                     let task_stop_label = task.stop_label;

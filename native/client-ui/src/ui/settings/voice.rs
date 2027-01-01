@@ -289,9 +289,10 @@ pub fn render_voice_section(
                     false, false, t),
                 // Multiline 轉錄指令 + 儲存語音設定 button
                 div()
-                    .px(px(16.0))
+                    .px(px(t.dialog().row_padding_x))
                     .py(px(13.0))
                     .smooth_corners(group_corners(1, 2, outer, inner), t.muted)
+                    .children(super::row_line(false, t.dialog().row_padding_x, t))
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
