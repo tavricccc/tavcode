@@ -1,5 +1,5 @@
 use crate::types::{ProviderModelInfo, RuntimeMode, ThinkingLevel};
-use chrono::Duration;
+use chrono::{DateTime, Datelike, Duration, Month, NaiveDate, NaiveTime, TimeZone, Utc};
 use regex::Regex;
 use serde_json::{json, Value};
 use std::sync::OnceLock;
@@ -269,8 +269,16 @@ pub fn trailing_quota_notice(text: &str) -> Option<&str> {
     re.is_match(line).then(|| line.trim_start_matches(['⚠', '\u{FE0F}']).trim_start())
 }
 
+/// When the quota a message reports is available again, read from "Resets in 4h7m3s" or
+/// "resets 12:40am (Asia/Taipei)". The CLI runs on this device, so its clock is the one of `now`.
+pub fn quota_reset_at<Tz: TimeZone>(message: &str, now: &DateTime<Tz>) -> Option<DateTime<Utc>> {
+    quota_reset_delay(message)
+        .map(|delay| now.to_utc() + delay)
+        .or_else(|| quota_reset_clock(message, now))
+}
+
 /// Reads the wait from "Resets in 4h7m3s".
-pub fn quota_reset_delay(message: &str) -> Option<Duration> {
+fn quota_reset_delay(message: &str) -> Option<Duration> {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
         Regex::new(r"(?i)\bresets in (?:(\d{1,3})d)?(?:(\d{1,4})h)?(?:(\d{1,5})m)?(?:(\d{1,6})s)?").unwrap()
@@ -280,6 +288,69 @@ pub fn quota_reset_delay(message: &str) -> Option<Duration> {
         .filter_map(|(i, unit)| Some(parts.get(i + 1)?.as_str().parse::<i64>().ok()? * unit))
         .sum();
     (seconds > 0).then(|| Duration::seconds(seconds))
+}
+
+/// Reads "resets 3pm", "resets Jan 5, 3:30pm" and "try again at Jan 5th, 2027 3:30 PM".
+fn quota_reset_clock<Tz: TimeZone>(message: &str, now: &DateTime<Tz>) -> Option<DateTime<Utc>> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)\b(?:resets(?: at)?|try again at)\s+",
+            r"(?:(?P<month>jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?",
+            r"(?:,?\s+(?P<year>\d{4}))?(?:,|\s+at)?\s+)?",
+            r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s?(?P<half>[ap])m\b",
+        ))
+        .unwrap()
+    });
+    let parts = re.captures(message)?;
+    let number = |name: &str| parts.name(name).and_then(|m| m.as_str().parse::<u32>().ok());
+    let hour = number("hour").filter(|hour| (1..=12).contains(hour))? % 12;
+    let afternoon = parts["half"].eq_ignore_ascii_case("p");
+    let time = NaiveTime::from_hms_opt(hour + if afternoon { 12 } else { 0 }, number("minute").unwrap_or(0), 0)?;
+    let at = |day: NaiveDate| Some(now.timezone().from_local_datetime(&day.and_time(time)).earliest()?.to_utc());
+    let now_utc = now.to_utc();
+    // The message may arrive a little after the time it names.
+    let recent = now_utc - Duration::minutes(10);
+    let today = now.date_naive();
+    let reset = if let Some(month) = parts.name("month") {
+        let month = month.as_str().parse::<Month>().ok()?.number_from_month();
+        let on = |year| at(NaiveDate::from_ymd_opt(year, month, number("day")?)?);
+        match number("year") {
+            Some(year) => on(year as i32)?,
+            None => on(today.year()).filter(|at| *at >= recent).or_else(|| on(today.year() + 1))?,
+        }
+    } else {
+        at(today).filter(|at| *at >= recent).or_else(|| at(today.succ_opt()?))?
+    };
+    (reset >= recent).then(|| reset.max(now_utc + Duration::minutes(1)))
+}
+
+#[test]
+fn reads_the_time_a_quota_is_reset() {
+    let taipei = chrono::FixedOffset::east_opt(8 * 3_600).unwrap();
+    let reset = |message: &str, now: &str| {
+        let now = DateTime::parse_from_rfc3339(now).unwrap().with_timezone(&taipei);
+        quota_reset_at(message, &now).map(|at| at.with_timezone(&taipei).format("%Y-%m-%d %H:%M").to_string())
+    };
+    let evening = "2027-01-01T22:25:03+08:00";
+    for (message, expected) in [
+        ("You've hit your 5-hour limit · resets 12:40am (Asia/Taipei) (-32003)", "2027-01-02 00:40"),
+        ("You've hit your 5-hour limit · resets 11pm", "2027-01-01 23:00"),
+        ("You've hit your limit · resets 12pm (Asia/Taipei)", "2027-01-02 12:00"),
+        ("You've hit your weekly limit · resets Jan 8, 3pm (Asia/Taipei)", "2027-01-08 15:00"),
+        ("You've hit your weekly limit · resets Jan 8 at 3:30pm (Asia/Taipei)", "2027-01-08 15:30"),
+        ("You've hit your usage limit. Try again at 11:45 PM.", "2027-01-01 23:45"),
+        ("You've hit your usage limit. Try again at Jan 5th, 2027 3:45 PM.", "2027-01-05 15:45"),
+        ("Individual quota reached. Resets in 4h7m3s.", "2027-01-02 02:32"),
+        // Already over when the message arrives.
+        ("You've hit your 5-hour limit · resets 10:20pm", "2027-01-01 22:26"),
+    ] {
+        assert_eq!(reset(message, evening).as_deref(), Some(expected), "{message}");
+    }
+    assert_eq!(reset("resets Jan 2, 3pm", "2026-12-30T12:00:00+08:00").as_deref(), Some("2027-01-02 15:00"));
+    for message in ["429 rate limit exceeded, retry later", "resets 25pm", "resets Feb 31, 3pm", "resets 3", "resets Jan 5, 2026, 3pm"] {
+        assert_eq!(reset(message, evening), None, "{message}");
+    }
 }
 
 #[test]

@@ -4,7 +4,7 @@ mod handoff;
 pub mod waits;
 
 use crate::acp::options::{
-    build_custom_mcp_server, build_mcp_http_server, extract_context_usage, is_rate_limit_error, parse_session_options, quota_reset_delay, trailing_quota_notice,
+    build_custom_mcp_server, build_mcp_http_server, extract_context_usage, is_rate_limit_error, parse_session_options, quota_reset_at, trailing_quota_notice,
     runtime_mode_candidates, ParsedSessionOptions,
 };
 use crate::acp::{AcpClient, AcpEvent};
@@ -2123,8 +2123,8 @@ impl SessionManager {
         let snapshots = self.store.list_usage_snapshots();
         let snap = snapshots.iter().find(|s| s.provider_instance_id == thread.provider_instance_id);
         let now = Utc::now();
-        let after = |delay: Duration| (now + delay).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let resume_at = quota_reset_delay(error).map(after)
+        let resume_at = quota_reset_at(error, &now.with_timezone(&Local))
+            .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
             .or_else(|| exhausted_reset_at(snap, now.timestamp_millis(), &thread.model))
             .unwrap_or_default();
         let ts = now_iso();
