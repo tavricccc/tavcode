@@ -1,6 +1,6 @@
 //! Pending turns stay outside the transcript until the agent starts them.
 use super::controls::{BtnVariant, button};
-use super::parts::{Tactile, TooltipExt, dropdown, icon, icon_button, popup_row};
+use super::parts::{Tactile, TooltipExt, dropdown, hover_icon_button, icon, icon_button, popup_row};
 use super::phone::sheet::SheetHandle;
 use super::shapes::Smooth;
 use super::{TavcodeApp, UiSignal};
@@ -384,7 +384,7 @@ fn render_tools(
         }
     };
     let tool = |name: &str, symbol: &str, tip: &'static str, t: &ThemeTokens, on_click| {
-        icon_button(SharedString::from(format!("{name}-{id}")), symbol, tip, 28.0, false, t, on_click)
+        hover_icon_button(SharedString::from(format!("{name}-{id}")), symbol, tip, 28.0, t, on_click)
     };
     let mut tools = div().flex_none().flex().items_center();
     if can_guide(item) {
@@ -408,12 +408,11 @@ fn render_tools(
     }
     if editable {
         let (tid, id, text) = (tid.to_owned(), id.clone(), item.text.to_owned());
-        tools = tools.child(icon_button(
+        tools = tools.child(hover_icon_button(
             SharedString::from(format!("edit-{id}")),
             "pencil",
             "編輯",
             28.0,
-            false,
             t,
             cx.listener(move |this, _, window, cx| this.edit_queue(tid.clone(), id.clone(), text.clone(), window, cx)),
         ));

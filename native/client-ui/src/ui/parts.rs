@@ -190,10 +190,36 @@ pub fn rounded_icon_button(
     t: &ThemeTokens,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    bare_icon_button(id, name, tip, size, radius, pressed, t, on_click).occlude()
+}
+
+/// An [`icon_button`] that a row shows while the pointer is over it. It does not `occlude`, which
+/// would end the hover of the row, and with it the button, as soon as the pointer reaches it.
+pub fn hover_icon_button(
+    id: impl Into<ElementId>,
+    name: &str,
+    tip: impl Into<SharedString>,
+    size: f32,
+    t: &ThemeTokens,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    bare_icon_button(id, name, tip, size, t.control_radius(), false, t, on_click)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bare_icon_button(
+    id: impl Into<ElementId>,
+    name: &str,
+    tip: impl Into<SharedString>,
+    size: f32,
+    radius: f32,
+    pressed: bool,
+    t: &ThemeTokens,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
     div()
         .id(id)
         .group(FACE_GROUP)
-        .occlude()
         .relative()
         .size(px(size))
         .flex_none()
