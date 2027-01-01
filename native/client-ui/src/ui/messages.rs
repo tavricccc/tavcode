@@ -1662,6 +1662,26 @@ impl TimelineContent {
     }
 }
 
+/// The message the agent got along with a notice.
+fn agent_message(event: &ThreadEvent) -> Option<&str> {
+    event.payload.get("message").and_then(Value::as_str).filter(|_| event.kind == "system_notice")
+}
+
+/// The beginning of a long text, `None` for one that is short enough to show whole.
+fn beginning(text: &str) -> Option<String> {
+    const LINES: usize = 6;
+    const CHARS: usize = 400;
+    let start: String = text.lines().take(LINES).collect::<Vec<_>>().join("\n").chars().take(CHARS).collect();
+    (start.len() < text.trim_end().len()).then(|| format!("{}…", start.trim_end()))
+}
+
+#[test]
+fn long_messages_to_the_agent_start_shortened() {
+    assert_eq!(beginning("one\ntwo\n"), None);
+    assert_eq!(beginning("1\n2\n3\n4\n5\n6\n7").as_deref(), Some("1\n2\n3\n4\n5\n6…"));
+    assert_eq!(beginning(&"字".repeat(401)).unwrap().chars().count(), 401);
+}
+
 /// The account ran out of quota. The tray above the reply box says what happens next.
 fn is_usage_limit(event: &ThreadEvent) -> bool {
     matches!(event.payload.get("reason").and_then(Value::as_str), Some("rate_limit" | "limit_reached"))
@@ -1672,6 +1692,7 @@ fn visible_in_bubbles(event: &ThreadEvent, secret_status: &HashMap<String, Strin
     match event.kind.as_str() {
         "user_message" => event.payload.get("source").and_then(Value::as_str) != Some("subagent"),
         "assistant_delta" | "assistant_message" | "error" | "html_render" | "files_sent" => true,
+        "system_notice" => agent_message(event).is_some(),
         // Leave requests actionable until the user answers them.
         "approval_request" => !flag("resolved"),
         "secret_request" => {
@@ -4478,6 +4499,9 @@ fn render_event_block(
         }
         "error" | "system_notice" => {
             let text = event_text(event);
+            if let Some(message) = agent_message(event) {
+                return Some(render_agent_message(app, &event.id, message, t, cx));
+            }
             if event.kind == "system_notice" && event.payload.contains_key("resumeAt") {
                 return Some(render_turn_notice("icons/rotate-cw.svg", text, t));
             }
@@ -5277,6 +5301,38 @@ fn render_turn_notice(icon: &'static str, label: String, t: &ThemeTokens) -> Any
                 .child(SharedString::from(label)),
         )
         .into_any_element()
+}
+
+/// A message tavcode sent to the agent, which looks like one of the user. A long one opens with a tap.
+fn render_agent_message(app: &TavcodeApp, event_id: &str, message: &str, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
+    let short = beginning(message);
+    let long = short.is_some();
+    let open = app.timeline_state.expanded_alerts.contains(event_id);
+    let toggle_id = event_id.to_string();
+    let shown = short.filter(|_| !open).unwrap_or_else(|| message.trim_end().to_owned());
+    let bubble = div()
+        .id(SharedString::from(format!("agent-message-{event_id}")))
+        .max_w(relative(0.87))
+        .min_w_0()
+        .p(px(t.ui.tokens.spacing.lg))
+        .smooth(t.card_radius(), t.message_surface)
+        .text_color(t.message_foreground)
+        .text_size(px(prose_size(t)))
+        .line_height(px(reply_line_height(t)))
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(div().w_full().min_w_0().child(SharedString::from(shown)))
+        .when(long, |el| {
+            el.child(div().text_size(t.font(13.0)).opacity(0.7).child(if open { "收合" } else { "顯示全部" }))
+                .on_tap(cx.listener(move |this, _, _, cx| {
+                    if !this.timeline_state.expanded_alerts.remove(&toggle_id) {
+                        this.timeline_state.expanded_alerts.insert(toggle_id.clone());
+                    }
+                    cx.notify();
+                }))
+        });
+    div().w_full().my(px(user_margin_above(t))).flex().justify_end().child(bubble).into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]

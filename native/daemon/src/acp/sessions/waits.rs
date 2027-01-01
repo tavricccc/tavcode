@@ -302,9 +302,9 @@ impl SessionManager {
         }
     }
 
-    /// The user sees the notice, the agent gets the message.
+    /// The agent gets the message. The user sees it too, in place of the notice.
     async fn tell(self: &Arc<Self>, thread_id: &str, notice: &str, message: &str) {
-        self.emit_custom_event(thread_id, "system_notice", json!({ "content": notice, "reason": "wait" }));
+        self.emit_custom_event(thread_id, "system_notice", json!({ "content": notice, "reason": "wait", "message": message }));
         let input = SendMessageInput {
             content: message.to_owned(),
             expected_selection: None,
@@ -315,7 +315,7 @@ impl SessionManager {
             provider_instance_id: None,
             mode: Some("queue".into()),
         };
-        // Clients leave messages of this source out: the notice says it already.
+        // Clients leave messages of this source out: the notice has it already.
         if let Err(e) = self.send_message_with_source(thread_id, input, Some("subagent")).await {
             eprintln!("[waits] could not wake {thread_id}: {e}");
         }
