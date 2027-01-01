@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/workspace.style.schema.json",
   "regular": {
-    "radius": 24,
+    "radius": 16,
     "minPaneWidth": 420,
     "maxPanes": 4,
     "drawerWidth": 474,

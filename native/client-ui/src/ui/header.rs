@@ -11,7 +11,7 @@ use crate::platform::{Feature, supports};
 use crate::ws::WsConnectionState;
 use tavcode_ui_bundle::HeaderItem;
 use gpui::{
-    AnyElement, ClipboardItem, Context, FontWeight, PathBuilder, Rgba, Window, canvas, div, point, prelude::*, px,
+    AnyElement, ClipboardItem, Context, FontWeight, PathBuilder, Window, canvas, div, point, prelude::*, px,
 };
 
 /// Share of the context window in use, or `None` when the agent has not reported it.
@@ -57,7 +57,7 @@ pub(super) fn render_chat_header(
     window: &Window,
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
-) -> impl IntoElement {
+) -> impl IntoElement + use<> {
     let snap = app.dynamic_ui.snapshot();
     let style = snap.components.header.get(app.size_class);
     let layout = snap.layouts.header.get(app.size_class);
@@ -66,7 +66,6 @@ pub(super) fn render_chat_header(
     let narrow = pane.width < style.narrow_below;
     let tight = supports(Feature::WindowControls) && pane.width < style.tight_below && pane.last && !app.drawer_open;
     let caption = if pane.last && !app.drawer_open { caption_space() } else { 0.0 };
-    let focus_bg: Rgba = crate::ui::parts::mix(t.accent, t.canvas, 0.06);
     let size = style.button_size;
     let gap = if tight { 0.0 } else if narrow { style.narrow_gap } else { style.gap };
 
@@ -305,12 +304,6 @@ pub(super) fn render_chat_header(
         .gap(px(gap))
         .text_size(px(style.font_size))
         .font_weight(FontWeight(f32::from(style.font_weight)))
-        .when(pane.split, |el| {
-            el.border_b_1().border_color(t.border).when(pane.focused, |el| {
-                el.bg(focus_bg)
-                    .child(div().absolute().left_0().right_0().bottom_0().h(px(style.focus_line_height)).bg(t.accent))
-            })
-        })
         .children(leading)
         .child(div().flex_1())
         .children(trailing)

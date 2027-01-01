@@ -2,7 +2,7 @@
 //! The layout rules mirror `apps/web/src/lib/chatLayout.ts`.
 
 use crate::theme::ThemeTokens;
-use crate::ui::parts::{alpha, icon};
+use crate::ui::parts::{CARD_GAP, alpha, icon};
 use crate::ui::{TavcodeApp, chat};
 use gpui::{
     Context, DragMoveEvent, FontWeight, MouseButton, SharedString, Window, div, prelude::*, px,
@@ -132,6 +132,8 @@ impl TavcodeApp {
         let mut width = super::parts::usable_width(window);
         if self.sidebar_open && !spec.overlay {
             width -= self.sidebar_width_in(window);
+        } else if !spec.overlay {
+            width -= CARD_GAP;
         }
         if self.drawer_open && !spec.overlay {
             width -= self.drawer_width_in(window);
@@ -196,7 +198,7 @@ pub fn render_workspace(app: &mut TavcodeApp, window: &mut Window, cx: &mut Cont
         let pane_width = width * app.layout.shares[ix] / total;
         let info = chat::PaneInfo {
             id: id.clone(),
-            width: pane_width,
+            width: pane_width - CARD_GAP,
             focused: ix == active,
             last: i + 1 == shown,
             split: count > 1,
@@ -273,7 +275,7 @@ pub fn render_workspace(app: &mut TavcodeApp, window: &mut Window, cx: &mut Cont
                             .absolute()
                             .top_0()
                             .bottom_0()
-                            .right(px(-5.0))
+                            .right(px(CARD_GAP / 2.0 - 5.5))
                             .w(px(11.0))
                             .flex()
                             .justify_center()
@@ -287,14 +289,6 @@ pub fn render_workspace(app: &mut TavcodeApp, window: &mut Window, cx: &mut Cont
                                 }
                                 cx.notify();
                             }))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .h_full()
-                                    .w(px(1.0))
-                                    .bg(if active { t.accent } else { t.border })
-                                    .group_hover("divider", |s| s.bg(t.accent)),
-                            )
                             .child(
                                 div()
                                     .w(px(3.0))

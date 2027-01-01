@@ -56,6 +56,7 @@ model! {
         pub trailing: Vec<HeaderItem>,
     }
 
+    /// `toolbar` is a column of labelled rows above the conversations.
     /// `compact` is the home page of a phone: `header` is its title, `toolbar` the buttons beside it and
     /// `footer` the dock.
     pub struct SidebarLayout {

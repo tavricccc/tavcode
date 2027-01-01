@@ -16,8 +16,7 @@
     "titlePaddingX": 4,
     "projectMaxShare": 0.24,
     "counterFontSize": 12,
-    "contextRingSize": 16,
-    "focusLineHeight": 2
+    "contextRingSize": 16
   },
   "compact": {
     "height": 44,

@@ -9,16 +9,16 @@ use crate::theme::ThemeTokens;
 use crate::ui::bounce::{Scrolled, bouncy, bouncy_area};
 use crate::ui::panes::ThreadDrag;
 use crate::ui::parts::{
-    BAR_HEIGHT, FACE_GROUP, TooltipExt, alpha, badge_pill, drag_area, driver_mark, dropdown, face, fade_in, icon, icon_button, long_press_area, popup,
-    popup_row, project_mark, title_bar,
+    BAR_HEIGHT, FACE_GROUP, TooltipExt, alpha, chevron_icon, badge_pill, drag_area, driver_mark, dropdown, face, fade_in, icon, icon_button, long_press_area, popup,
+    popup_row, project_mark, shortcut_hint, title_bar,
 };
 use crate::ui::phone::sheet::SheetHandle;
-use crate::ui::sidebar_list::{HEADING_HEIGHT, Line, Lines, day_of};
+use crate::ui::sidebar_list::{BELOW_HEIGHT, HEADING_HEIGHT, Line, Lines, day_of};
 use crate::ui::swipe::{SwipeAction, SwipeRow};
 use crate::ui::{ActiveModal, SettingsSection, TavcodeApp};
 use gpui::{
-    AnyElement, ClickEvent, ClipboardItem, Context, Focusable, FontWeight, MouseButton, MouseDownEvent,
-    SharedString, Window, deferred, div, img, linear_color_stop, linear_gradient, prelude::*, px,
+    AnyElement, ClickEvent, ClipboardItem, Context, Div, Focusable, FontWeight, MouseButton, MouseDownEvent,
+    SharedString, Stateful, Window, deferred, div, img, linear_color_stop, linear_gradient, prelude::*, px,
 };
 use std::rc::Rc;
 use tavcode_ui_bundle::{SidebarItem, ThreadMenuItem, ThreadRowItem};
@@ -113,8 +113,15 @@ pub fn render_sidebar(app: &mut TavcodeApp, window: &mut Window, cx: &mut Contex
     let mut parts = |items: &[SidebarItem]| -> Vec<AnyElement> {
         items.iter().map(|item| render_part(app, *item, has_query, &t, cx)).collect()
     };
-    let toolbar = parts(&layout.toolbar);
     let footer = parts(&layout.footer);
+    let toolbar: Vec<AnyElement> = layout
+        .toolbar
+        .iter()
+        .map(|item| match button_of(app, *item) {
+            Some(button) => nav_row(app, button, &t, cx),
+            None => render_part(app, *item, has_query, &t, cx),
+        })
+        .collect();
     let search = search_below.then(|| render_part(app, SidebarItem::SearchField, has_query, &t, cx));
     let filter = |top: f32, right: f32, cx: &mut Context<TavcodeApp>| {
         app.filter_open.then(|| deferred(render_filter(app, top, right, &t, cx)).with_priority(2))
@@ -150,7 +157,7 @@ pub fn render_sidebar(app: &mut TavcodeApp, window: &mut Window, cx: &mut Contex
                     .flex_none()
                     .relative()
                     .flex()
-                    .items_center()
+                    .flex_col()
                     .mx(px(style.toolbar_margin_x))
                     .mt(px(style.toolbar_margin_top))
                     .mb(px(style.toolbar_margin_bottom))
@@ -183,6 +190,61 @@ pub(super) fn search_button(app: &TavcodeApp, size: f32, searching: bool, t: &Th
     let labels = &snap.text.sidebar;
     let (name, tip) = if searching { ("x", &labels.search_clear) } else { ("search", &labels.search_placeholder) };
     icon_button("toggle-search", name, tip.to_string(), size, searching, t, cx.listener(|this, _, window, cx| this.toggle_search(window, cx)))
+        .into_any_element()
+}
+
+/// A button that leads somewhere: as an icon, or as a row with its name.
+struct NavButton {
+    id: &'static str,
+    icon: &'static str,
+    label: std::sync::Arc<str>,
+    act: fn(&mut TavcodeApp, &mut Context<TavcodeApp>),
+}
+
+fn button_of(app: &TavcodeApp, item: SidebarItem) -> Option<NavButton> {
+    let snap = app.dynamic_ui.snapshot();
+    let labels = &snap.text.sidebar;
+    let button = |id, icon, label: &std::sync::Arc<str>, act| Some(NavButton { id, icon, label: label.clone(), act });
+    match item {
+        SidebarItem::NewThreadButton => button("new-chat", "square-pen", &labels.new_thread, |app, cx| app.start_new_chat(cx)),
+        SidebarItem::SettingsButton => button("open-settings", "settings", &labels.settings, |app, cx| app.open_settings(SettingsSection::General, cx)),
+        SidebarItem::ProcessesButton => button("open-processes", "activity", &labels.processes, |app, cx| app.open_settings(SettingsSection::Processes, cx)),
+        SidebarItem::UsageButton => button("open-usage", "chart-column", &labels.usage, |app, cx| {
+            app.open_quota();
+            cx.notify();
+        }),
+        SidebarItem::AppearanceButton => {
+            button("toggle-appearance", if app.dark_mode { "sun" } else { "moon" }, &labels.appearance, |app, cx| app.toggle_appearance(cx))
+        }
+        _ => None,
+    }
+}
+
+/// In line with the conversations below.
+fn nav_row(app: &TavcodeApp, button: NavButton, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
+    let snap = app.dynamic_ui.snapshot();
+    let style = snap.components.sidebar.get(app.size_class);
+    let (label, keys) = match shortcut_hint(&button.label) {
+        Some((label, keys)) => (label.to_owned(), Some(keys.to_owned())),
+        None => (button.label.to_string(), None),
+    };
+    let act = button.act;
+    div()
+        .id(button.id)
+        .w_full()
+        .h(px(34.0))
+        .px(px(style.row_padding_x))
+        .rounded(px(t.radius(style.row_radius)))
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .text_size(px(style.row_title_font_size))
+        .hover(|s| s.bg(t.sidebar_row_hover))
+        .active(|s| s.bg(alpha(t.text, 0.09)))
+        .on_tap(cx.listener(move |this, _, _, cx| act(this, cx)))
+        .child(icon(button.icon, MARK_SIZE, t.sidebar_muted_foreground))
+        .child(div().flex_1().min_w_0().truncate().child(label))
+        .children(keys.map(|keys| div().flex_none().text_size(px(style.row_detail_font_size)).text_color(t.text_muted).child(keys)))
         .into_any_element()
 }
 
@@ -262,35 +324,12 @@ pub(super) fn render_part(app: &TavcodeApp, item: SidebarItem, has_query: bool, 
                 .child(icon("square-pen", 16.0, t.accent_foreground))
             .into_any_element()
         }
-        SidebarItem::SettingsButton => {
-            icon_button("open-settings", "settings", labels.settings.to_string(), size, false, t, cx.listener(|this, _, _, cx| {
-                this.open_settings(SettingsSection::General, cx);
-            }))
-            .into_any_element()
+        SidebarItem::SettingsButton | SidebarItem::ProcessesButton | SidebarItem::UsageButton | SidebarItem::AppearanceButton => {
+            let button = button_of(app, item).expect("each of these is a button");
+            let act = button.act;
+            icon_button(button.id, button.icon, button.label.to_string(), size, false, t, cx.listener(move |this, _, _, cx| act(this, cx)))
+                .into_any_element()
         }
-        SidebarItem::ProcessesButton => {
-            icon_button("open-processes", "activity", labels.processes.to_string(), size, false, t, cx.listener(|this, _, _, cx| {
-                this.open_settings(SettingsSection::Processes, cx);
-            }))
-            .into_any_element()
-        }
-        SidebarItem::UsageButton => {
-            icon_button("open-usage", "chart-column", labels.usage.to_string(), size, false, t, cx.listener(|this, _, _, cx| {
-                this.open_quota();
-                cx.notify();
-            }))
-            .into_any_element()
-        }
-        SidebarItem::AppearanceButton => icon_button(
-            "toggle-appearance",
-            if app.dark_mode { "sun" } else { "moon" },
-            labels.appearance.to_string(),
-            size,
-            false,
-            t,
-            cx.listener(|this, _, _, cx| this.toggle_appearance(cx)),
-        )
-        .into_any_element(),
     }
 }
 
@@ -368,8 +407,12 @@ pub(super) fn render_list(
     let snap = app.dynamic_ui.snapshot();
     let style = snap.components.sidebar.get(app.size_class);
     let today = chrono::Local::now().date_naive();
-    let days = threads.iter().map(|thread| (!thread.bot && !app.needs_attention(thread)).then(|| day_of(&thread.last_message_at, today)));
-    let lines = Rc::new(Lines::new(days, style.row_height));
+    // Results of a search are single conversations.
+    let below: Vec<Vec<Below>> = threads.iter().map(|thread| if has_query { Vec::new() } else { app.lines_below(thread) }).collect();
+    let rows = threads.iter().zip(&below).map(|(thread, below)| {
+        ((!thread.bot && !app.needs_attention(thread)).then(|| day_of(&thread.last_message_at, today)), below.len())
+    });
+    let lines = Rc::new(Lines::new(rows, style.row_height));
     let threads = Rc::new(threads);
     let grip = render_grip(app, &threads, &lines, end, t, cx);
     let heading = |name: &'static str| {
@@ -392,6 +435,7 @@ pub(super) fn render_list(
             .map(|line| match line {
                 Line::Heading(name) => heading(name),
                 Line::Row(ix) => render_row(app, &threads[*ix], t, cx),
+                Line::Below { row, at } => render_below(app, &threads[*row], &below[*row][*at], t, cx),
             })
             .collect()
     };
@@ -566,13 +610,162 @@ const MARK_SIZE: f32 = 16.0;
 fn subagents_of(app: &TavcodeApp, thread: &Thread) -> (Vec<DriverKind>, usize) {
     let mut others = Vec::new();
     let mut children = 0;
-    for child in app.threads.iter().filter(|child| child.parent_thread_id.as_deref() == Some(thread.id.as_str())) {
+    for child in app.subagents_in_list(thread) {
         children += 1;
         if child.provider_driver != thread.provider_driver && !others.contains(&child.provider_driver) {
             others.push(child.provider_driver);
         }
     }
     (others, children.max(thread.total_subagents as usize))
+}
+
+/// A line below a conversation.
+enum Below {
+    Subagent(Box<Thread>),
+    /// This many finished subagents are not listed.
+    Ended(usize),
+}
+
+fn at_work(thread: &Thread) -> bool {
+    matches!(thread.status, ThreadStatus::Running | ThreadStatus::WaitingSubagent | ThreadStatus::NeedsApproval) || thread.awaits_background()
+}
+
+impl TavcodeApp {
+    fn subagents_in_list<'a>(&'a self, parent: &'a Thread) -> impl Iterator<Item = &'a Thread> {
+        self.threads.iter().filter(|child| child.parent_thread_id.as_deref() == Some(parent.id.as_str()))
+    }
+
+    /// Whether the conversation is the open one. A phone lists them on a page of their own, so there is none.
+    fn is_open(&self, thread: &Thread) -> bool {
+        !self.phone.active() && self.active_thread_id.as_deref() == Some(thread.id.as_str())
+    }
+
+    /// Unless the user decided, the open conversation shows its subagents while some are at work.
+    fn shows_subagents(&self, thread: &Thread) -> bool {
+        if self.filter_include_subagents || thread.bot {
+            return false;
+        }
+        self.subagents_shown.get(&thread.id).copied().unwrap_or_else(|| {
+            let open = self.is_open(thread);
+            self.subagents_in_list(thread).any(|child| self.is_open(child) || (open && at_work(child)))
+        })
+    }
+
+    fn lines_below(&self, thread: &Thread) -> Vec<Below> {
+        if !self.shows_subagents(thread) {
+            return Vec::new();
+        }
+        let mut children: Vec<&Thread> = self.subagents_in_list(thread).collect();
+        children.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
+        let listed = |child: &Thread| at_work(child) || self.is_open(child);
+        let ended = children.iter().filter(|child| !listed(child)).count();
+        // A line that stands for one of them, or for all, would only be in the way.
+        let all = ended <= 1 || ended == children.len() || self.ended_subagents_shown.contains(&thread.id);
+        let mut lines: Vec<Below> =
+            children.into_iter().filter(|child| all || listed(child)).map(|child| Below::Subagent(Box::new(child.clone()))).collect();
+        if !all {
+            lines.push(Below::Ended(ended));
+        }
+        lines
+    }
+
+    fn toggle_subagents(&mut self, id: &str) {
+        let Some(thread) = self.threads.iter().find(|thread| thread.id == id) else { return };
+        let shown = self.shows_subagents(thread);
+        self.subagents_shown.insert(id.to_owned(), !shown);
+        self.ended_subagents_shown.remove(id);
+    }
+}
+
+/// What a click, a drag and the menu do on the line of a conversation.
+fn opens_thread(row: Stateful<Div>, thread: &Thread, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> Stateful<Div> {
+    let (click_id, menu_id) = (thread.id.clone(), thread.id.clone());
+    let drag = ThreadDrag { id: thread.id.clone(), title: thread.title.clone().into(), theme: t.clone() };
+    row.on_tap(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+        if this.row_swipe.close() {
+            cx.notify();
+        } else if ev.modifiers().shift {
+            this.open_beside(Some(click_id.clone()), window, cx);
+        } else {
+            window.blur(cx);
+            this.select_thread(click_id.clone(), cx);
+        }
+    }))
+    .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+        this.row_menu = Some((ev.position, menu_id.clone()));
+        cx.notify();
+    }))
+    .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+}
+
+/// Opens the menu of a conversation with a long press. Has to be the last child.
+fn press_for_menu(thread: &Thread, cx: &mut Context<TavcodeApp>) -> impl IntoElement {
+    let (id, view) = (thread.id.clone(), cx.entity().downgrade());
+    long_press_area(move |at, _, cx| {
+        let _ = view.update(cx, |this, cx| {
+            feel(Haptic::Medium);
+            this.row_menu = Some((at, id.clone()));
+            cx.notify();
+        });
+    })
+}
+
+/// A line below `parent`, hanging from a rule under its logo.
+fn render_below(app: &TavcodeApp, parent: &Thread, below: &Below, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
+    let snap = app.dynamic_ui.snapshot();
+    let style = snap.components.sidebar.get(app.size_class);
+    let id = match below {
+        Below::Subagent(child) => format!("subagent-{}", child.id),
+        Below::Ended(_) => format!("ended-{}", parent.id),
+    };
+    let active = matches!(below, Below::Subagent(child) if app.is_open(child));
+    let row = div()
+        .id(SharedString::from(id))
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .h(px(BELOW_HEIGHT - 2.0))
+        .px(px(8.0))
+        .rounded(px(t.radius(style.row_radius)))
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .text_size(px(13.0))
+        .map(|s| if active { s.bg(t.sidebar_row_active) } else { s.hover(|h| h.bg(t.sidebar_row_hover)) })
+        .active(|s| s.bg(alpha(t.text, 0.09)));
+    let row = match below {
+        Below::Subagent(child) => opens_thread(row, child, t, cx)
+            .child(driver_mark(child.provider_driver, 14.0, t))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(t.text)
+                    .when(active, |el| el.font_weight(FontWeight::SEMIBOLD))
+                    .child(crate::format::single_line_title(&child.title)),
+            )
+            .children(app.thread_state_text(child, false).map(|state| state.text_size(px(style.row_detail_font_size))))
+            .child(press_for_menu(child, cx)),
+        Below::Ended(count) => {
+            let id = parent.id.clone();
+            row.text_color(t.text_muted)
+                .on_tap(cx.listener(move |this, _, _, cx| {
+                    this.ended_subagents_shown.insert(id.clone());
+                    cx.notify();
+                }))
+                .child(format!("另外 {count} 個已結束"))
+        }
+    };
+    div()
+        .w_full()
+        .h(px(BELOW_HEIGHT))
+        .pl(px(style.row_margin_x + style.row_padding_x + MARK_SIZE / 2.0))
+        .pr(px(style.row_margin_x))
+        .flex()
+        .child(div().flex_none().w(px(1.0)).h_full().mr(px(7.0)).bg(t.border))
+        .child(row)
+        .into_any_element()
 }
 
 /// Logos that overlap. `behind` is the colour of the row, and `hovered` the one under the pointer.
@@ -598,8 +791,7 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
     let snap = app.dynamic_ui.snapshot();
     let style = snap.components.sidebar.get(app.size_class);
     let layout = snap.layouts.sidebar.get(app.size_class);
-    // A phone lists conversations on a page of their own, so none of them is the open one.
-    let active = !app.phone.active() && app.active_thread_id.as_deref() == Some(thread.id.as_str());
+    let active = app.is_open(thread);
     let one_line = layout.row_top.contains(&ThreadRowItem::ThreadTitle);
     let in_pane = !active && !app.phone.active() && app.layout.panes.iter().any(|p| p.as_deref() == Some(thread.id.as_str()));
     let show_device = app.environments().len() > 1 || app.filter_env.is_some();
@@ -614,15 +806,22 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
     let status = || has_status.then(|| app.thread_state_text(thread, thread.unread)).flatten();
     // The pointer finds a button where the time is. A finger swipes the row instead.
     let can_settle = !app.phone.active() && !thread.bot && !works && thread.auto_resume.is_none();
-    let snippet = (!app.filter_query.trim().is_empty())
+    let has_query = !app.filter_query.trim().is_empty();
+    let snippet = has_query
         .then(|| app.search_matches.get(&thread.id))
         .flatten()
         .map(|m| m.snippet.clone())
         .filter(|s| !s.trim().is_empty());
-    let (click_id, menu_id, press_id) = (thread.id.clone(), thread.id.clone(), thread.id.clone());
-    let press = cx.entity().downgrade();
     let card_height = style.row_height - style.row_gap;
-    let drag = ThreadDrag { id: thread.id.clone(), title: thread.title.clone().into(), theme: t.clone() };
+    let can_unfold = !app.filter_include_subagents && !has_query && app.subagents_in_list(thread).next().is_some();
+    let unfolded = can_unfold && app.shows_subagents(thread);
+    let toggle_id = thread.id.clone();
+    let toggle = cx.listener(move |this, _: &ClickEvent, _, cx| {
+        cx.stop_propagation();
+        this.toggle_subagents(&toggle_id);
+        cx.notify();
+    });
+    let toggle = Rc::new(toggle);
     let line = || div().h(px(style.row_detail_line_height)).flex().items_center().gap(px(style.row_detail_gap)).text_size(px(style.row_detail_font_size)).line_height(px(style.row_detail_line_height));
     let count = |sign: &str, n: i64, c: gpui::Rgba| {
         div().flex_none().text_color(c).child(format!("{sign}{}", format_compact_count(n)))
@@ -707,6 +906,24 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                         }
                     })
                     .child(total.to_string())
+                    .when(can_unfold, |el| {
+                        let toggle = toggle.clone();
+                        // Larger than what it shows, so that a finger finds it.
+                        let area = div()
+                            .id(SharedString::from(format!("unfold-{}", thread.id)))
+                            .absolute()
+                            .top(px(-6.0))
+                            .bottom(px(-6.0))
+                            .left(px(-8.0))
+                            .right(px(-10.0))
+                            .rounded(px(t.control_radius()))
+                            .hover(|s| s.bg(t.hover_overlay()))
+                            .active(|s| s.bg(t.press_overlay()))
+                            .on_tap(move |event, window, cx| toggle(event, window, cx));
+                        el.relative()
+                            .child(chevron_icon(SharedString::from(format!("unfold-mark-{}", thread.id)), unfolded, 12.0, color))
+                            .child(area)
+                    })
                     .into_any_element()
             }
             ThreadRowItem::DiffStats => {
@@ -771,8 +988,7 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
         .px(px(style.row_margin_x))
         .pb(px(style.row_gap))
         .child(
-            div()
-                .id(SharedString::from(format!("thread-{}", thread.id)))
+            opens_thread(div().id(SharedString::from(format!("thread-{}", thread.id))), thread, t, cx)
                 .group(group.clone())
                 .relative()
                 .overflow_hidden()
@@ -791,21 +1007,6 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                 .when(in_pane, |s| {
                     s.child(div().absolute().left_0().top_0().bottom_0().w(px(3.0)).bg(crate::ui::parts::alpha(t.accent, 0.5)))
                 })
-                .on_tap(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                    if this.row_swipe.close() {
-                        cx.notify();
-                    } else if ev.modifiers().shift {
-                        this.open_beside(Some(click_id.clone()), window, cx);
-                    } else {
-                        window.blur(cx);
-                        this.select_thread(click_id.clone(), cx);
-                    }
-                }))
-                .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    this.row_menu = Some((ev.position, menu_id.clone()));
-                    cx.notify();
-                }))
-                .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
                 // Rows without space between them are told apart by a line.
                 .when(style.row_gap == 0.0, |s| s.border_b_1().border_color(crate::ui::parts::alpha(t.border, 0.65)))
                 .child(
@@ -835,13 +1036,7 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                         .when(thread.bot && one_line, |el| el.child(icon("bot", 14.0, color)))
                         .children(layout.row_bottom.iter().filter_map(|item| part(*item))),
                 )
-                .child(long_press_area(move |at, _, cx| {
-                    let _ = press.update(cx, |this, cx| {
-                        feel(Haptic::Medium);
-                        this.row_menu = Some((at, press_id.clone()));
-                        cx.notify();
-                    });
-                })),
+                .child(press_for_menu(thread, cx)),
         )
         .into_any_element();
     if !app.phone.active() {

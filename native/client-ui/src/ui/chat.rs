@@ -1,7 +1,6 @@
 //! Conversation pane: 40px header, in-thread find bar, scrollable timeline,
 //! responsive floating ContextCard, shared Composer, and New Chat view.
 
-use crate::ui::shapes::Smooth;
 use crate::ui::parts::{Tactile, rounded_icon_button};
 use crate::protocol::Thread;
 use crate::ui::projects::collect_project_choices;
@@ -10,10 +9,11 @@ use crate::ui::composer::{render_composer_with_menus, render_composer_zone};
 use crate::ui::header::render_chat_header;
 use crate::ui::messages::{first_message, render_thread_timeline};
 use crate::ui::panes::PaneId;
-use crate::ui::parts::{TooltipExt, alpha, dropdown, icon, loader, popup_row};
+use crate::ui::parts::{CARD_GAP, TooltipExt, alpha, content_card, dropdown, icon, loader, popup_row};
 use crate::ui::phone::sheet::{Sheet, SheetHandle};
 use crate::ui::{TavcodeApp, context_card};
 use gpui::{Animation, AnimationExt, AnyElement, Context, FontWeight, SharedString, Window, canvas, div, prelude::*, px};
+use chrono::Timelike;
 use std::time::{Duration, Instant};
 
 /// Between the side card and the right edge of its pane.
@@ -63,7 +63,7 @@ pub fn render_chat_pane(
     let first = app.first_message(pane.id.as_deref()).map(|message| (message.started, message.preview.clone()));
     let composer_style = t.ui.components.composer.get(app.size_class);
     let narrow = pane.width < composer_style.narrow_below;
-    let resting = f32::from(window.viewport_size().height - window.insets().effective().bottom) - composer_style.outer_padding_bottom;
+    let resting = f32::from(window.viewport_size().height - window.insets().effective().bottom) - composer_style.outer_padding_bottom - CARD_GAP;
     let lift = app.composer_lift(pane.id.as_deref(), resting, cx);
     // The side card comes with the conversation. Its room is there from the first message on.
     let card_room = card_visible || (thread.is_none() && first.is_some() && app.context_card_open);
@@ -86,24 +86,14 @@ pub fn render_chat_pane(
         .filter(|(thr, f)| f.thread_id == thr.id)
         .map(|(_, f)| f.clone());
 
-    div()
-        .flex_1()
-        .min_w_0()
-        .h_full()
-        .flex()
-        .flex_col()
-        .relative()
-        // Top 40px Header Bar (also window drag titlebar)
-        .child(render_chat_header(
-            app,
-            &pane,
-            thread.as_ref(),
-            card_visible,
-            window,
-            &t,
-            cx,
-        ))
-        .when(phone, |el| el.children(app.render_offline_bar(cx)))
+    let header = render_chat_header(app, &pane, thread.as_ref(), card_visible, window, &t, cx).into_any_element();
+    // A phone has the whole page for the conversation.
+    let content = if phone {
+        div().flex_1().min_h_0().min_w_0().flex().flex_col().relative()
+    } else {
+        content_card(pane.split && pane.focused, &t)
+    };
+    let content = content
         // Daemon error banner if disconnected
         .when_some(app.daemon_error.clone(), |el, err| {
             el.child(
@@ -219,7 +209,19 @@ pub fn render_chat_pane(
                         container.child(render_new_chat_view(app, pane.width, &t, cx))
                     }
                 }),
-        )
+        );
+
+    div()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .flex()
+        .flex_col()
+        .relative()
+        // Top 40px Header Bar (also window drag titlebar)
+        .child(header)
+        .when(phone, |el| el.children(app.render_offline_bar(cx)))
+        .child(content)
 }
 
 /// Shown in place of the messages until they arrive, unless that is almost at once.
@@ -444,28 +446,31 @@ fn render_new_chat_view(
     let pad_x = if pane_width < composer.narrow_below { composer.outer_padding_x_narrow } else { composer.outer_padding_x };
 
     let phone = app.phone.active();
-    let chip = if phone { t.controls().small_button_height } else { 36.0 };
-    // Working directory, device and worktree (`.cwd`)
+    // Where the conversation will work: three equal, quiet buttons.
+    let chip = |id: &'static str| {
+        div()
+            .id(id)
+            .h(px(if phone { t.controls().small_button_height } else { 32.0 }))
+            .max_w_full()
+            .px(px(10.0))
+            .rounded(px(t.control_radius()))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+    };
     let target = div()
         .relative()
-        .map(|s| if phone { s.mb(px(8.0)) } else { s.mt(px(12.0)).px(px(8.0)).py(px(6.0)).smooth(t.card_radius(), t.muted) })
+        .mb(px(8.0))
         .flex()
         .items_center()
+        .justify_center()
         .flex_wrap()
-        .gap(px(6.0))
+        .gap(px(4.0))
         .text_size(t.font(13.0))
+        .text_color(t.text_muted)
         // Project / folder selector trigger
         .child(
-            div()
-                .id("btn-pick-cwd")
-                .map(|s| if phone { s.flex_1().min_w(px(155.0)).bg(t.muted) } else { s.flex_1().min_w(px(160.0)).bg(t.canvas) })
-                .h(px(chip))
-                .px(px(10.0))
-                .rounded(px(t.control_radius()))
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .text_color(t.text)
+            chip("btn-pick-cwd")
                 .hover(|s| s.bg(t.hover_overlay()))
                 .active(|s| s.bg(t.press_overlay()))
                 .tip(if cwd_display.is_empty() { "選擇專案或資料夾".to_string() } else { cwd_display.clone() }, t)
@@ -478,16 +483,7 @@ fn render_new_chat_view(
         )
         // Execution device indicator / switcher
         .when(!phone || can_switch, |el| el.child(div().relative().child(
-            div()
-                .id("btn-draft-env")
-                .h(px(chip))
-                .px(px(8.0))
-                .rounded(px(t.control_radius()))
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .text_color(t.text_muted)
-                .when(phone, |s| s.bg(t.muted))
+            chip("btn-draft-env")
                 .when(can_switch, |el| {
                     el
                         .hover(|s| s.bg(t.hover_overlay()))
@@ -510,19 +506,12 @@ fn render_new_chat_view(
         ))
         // Git Worktree toggle
         .child(
-            div()
-                .id("btn-toggle-worktree")
-                .h(px(chip))
-                .px(px(10.0))
-                .rounded(px(t.control_radius()))
-                .flex()
-                .items_center()
-                .gap(px(6.0))
+            chip("btn-toggle-worktree")
                 .map(|s| {
                     if worktree {
                         s.bg(t.accent_surface).text_color(t.accent_surface_foreground)
                     } else {
-                        s.text_color(t.text_muted).when(phone, |s| s.bg(t.muted)).hover(|h| h.bg(t.hover_overlay()))
+                        s.hover(|h| h.bg(t.hover_overlay()))
                     }
                 })
                 .tip("自動建立獨立的 Git Worktree", t)
@@ -539,26 +528,16 @@ fn render_new_chat_view(
                         t.text_muted
                     },
                 ))
-                .child(if phone { "Worktree" } else { "新 Worktree" }),
+                .child("新 Worktree"),
         );
 
-    if phone {
-        return div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_end()
-            .px(px(composer.outer_padding_x))
-            .pb(px(composer.outer_padding_bottom))
-            .child(
-                div()
-                    .w_full()
-                    .max_w(px(composer.max_width))
-                    .child(target)
-                    .child(render_composer_with_menus(app, None, pane_width, t, cx)),
-            );
-    }
+    let heading = div()
+        .text_size(px(22.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(t.text)
+        .text_center()
+        .child(greeting(chrono::Local::now().hour()));
+    // The reply box of a phone stays above the keyboard, and the greeting takes the room that is left.
     div()
         .flex_1()
         .size_full()
@@ -567,27 +546,33 @@ fn render_new_chat_view(
         .items_center()
         .justify_center()
         .px(px(pad_x))
-        .pb(px(56.0))
+        .pb(px(if phone { composer.outer_padding_bottom } else { 56.0 }))
+        .child(if phone {
+            heading.flex_1().min_h_0().flex().items_center().justify_center()
+        } else {
+            heading.mb(px(28.0))
+        })
         .child(
             div()
                 .w_full()
                 .max_w(px(composer.max_width))
                 .flex()
                 .flex_col()
-                .child(
-                    div()
-                        .text_size(px(22.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.text)
-                        .flex()
-                        .justify_center()
-                        .mb(px(36.0))
-                        .child("新對話"),
-                )
+                .child(target)
                 .child(div().relative().child(render_composer_with_menus(app, None, pane_width, t, cx)).child({
                     let bottom = app.draft_composer_bottom.clone();
                     canvas(move |bounds, _, _| bottom.set(bounds.bottom().into()), |_, _, _, _| ()).absolute().inset_0()
-                }))
-                .child(target),
+                })),
         )
+}
+
+/// Above a new conversation, by the hour.
+fn greeting(hour: u32) -> &'static str {
+    match hour {
+        5..=10 => "早安，今天先動哪一塊？",
+        11..=13 => "吃飽沒？剩下的交給我",
+        14..=17 => "下午了，來做點厲害的",
+        18..=22 => "晚上好，還有什麼想完成的？",
+        _ => "夜深了，你去睡，我來做",
+    }
 }

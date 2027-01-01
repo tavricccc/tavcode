@@ -4,14 +4,15 @@
     "header": [
       "CollapseButton",
       "SearchField",
-      "FilterButton",
-      "NewThreadButton"
+      "FilterButton"
     ],
-    "toolbar": [],
+    "toolbar": [
+      "NewThreadButton",
+      "UsageButton"
+    ],
     "footer": [
       "SettingsButton",
       "ProcessesButton",
-      "UsageButton",
       "AppearanceButton"
     ],
     "rowTop": [

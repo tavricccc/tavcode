@@ -13,7 +13,7 @@ use crate::ui::shapes::Smooth;
 use crate::ui::slide::Slide;
 use crate::ui::phone::sheet::{Sheet, SheetHandle, sheet_rows};
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, ClickEvent, Context, Div, ElementId, Font, FontFallbacks,
+    Animation, AnimationExt, AnyElement, App, ClickEvent, Context, Div, ElementId, 
     FontWeight, Hsla, MouseButton, PathBuilder, Rgba, SharedString, Stateful, Svg, Transformation,
     Window, WindowControlArea, canvas, deferred, div, img, percentage, point, prelude::*, px, rgb, svg,
 };
@@ -28,6 +28,8 @@ pub fn caption_space() -> f32 {
     if supports(Feature::WindowControls) { 142.0 } else { 0.0 }
 }
 const CAPTION_BUTTON: f32 = 46.0;
+/// Space around the cards that hold the conversations and the drawer.
+pub const CARD_GAP: f32 = 8.0;
 
 pub fn alpha(color: Rgba, a: f32) -> Hsla {
     let mut c: Hsla = color.into();
@@ -55,7 +57,7 @@ struct Tooltip {
 }
 
 /// Hints in the bundle and the file viewer use both styles of parentheses.
-fn shortcut_hint(text: &str) -> Option<(&str, &str)> {
+pub fn shortcut_hint(text: &str) -> Option<(&str, &str)> {
     let (label, keys) = text.strip_suffix(')').and_then(|s| s.rsplit_once(" ("))
         .or_else(|| text.strip_suffix('）')?.rsplit_once('（'))?;
     (keys.starts_with("Ctrl+") && !label.is_empty()).then_some((label, keys))
@@ -242,34 +244,54 @@ pub fn title_bar() -> Div {
         .window_control_area(WindowControlArea::Drag)
 }
 
-fn caption_button(id: &'static str, glyph: &'static str, area: WindowControlArea, dark: bool) -> impl IntoElement {
-    let symbol = rgb(if dark { 0xEEEAF5 } else { 0x433F50 });
-    let glyph_font = Font {
-        family: "Segoe Fluent Icons".into(),
-        fallbacks: Some(FontFallbacks::from_fonts(vec!["Segoe MDL2 Assets".into()])),
-        ..Default::default()
+/// The sheet below a title bar that holds a conversation or the drawer. The window shows around it.
+pub fn content_card(focused: bool, t: &ThemeTokens) -> Div {
+    div()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .mr(px(CARD_GAP))
+        .mb(px(CARD_GAP))
+        .flex()
+        .flex_col()
+        .relative()
+        .bg(t.canvas)
+        .border_1()
+        .border_color(if focused { t.accent } else { t.border })
+        .rounded(px(t.radius(t.ui.components.workspace.get(t.size).radius)))
+}
+
+/// The whole corner reacts, and the face of an ordinary button shows it.
+fn caption_button(id: &'static str, symbol: &'static str, area: WindowControlArea, dark: bool) -> impl IntoElement {
+    let close = area == WindowControlArea::Close;
+    let color = rgb(if dark { 0xEEEAF5 } else { 0x433F50 });
+    let (hovered, pressed): (Hsla, Hsla) = if close {
+        (rgb(0xC42B1C).into(), rgb(0xA52519).into())
+    } else {
+        (alpha(color, 0.1), alpha(color, 0.17))
     };
     div()
         .id(id)
+        .group(id)
         .occlude()
         .w(px(CAPTION_BUTTON))
         .h_full()
         .flex()
         .items_center()
         .justify_center()
-        .font(glyph_font)
-        .text_size(px(10.0))
-        .text_color(symbol)
         .window_control_area(area)
-        .map(|s| match area {
-            WindowControlArea::Close => s
-                .hover(|h| h.bg(rgb(0xC42B1C)).text_color(rgb(0xFFFFFF)))
-                .active(|h| h.bg(rgb(0xC83C31)).text_color(rgb(0xFFFFFF))),
-            _ => s
-                .hover(|h| h.bg(alpha(symbol, 0.1)))
-                .active(|h| h.bg(alpha(symbol, 0.06))),
-        })
-        .child(glyph)
+        .child(
+            div()
+                .id("caption-face")
+                .size(px(FACE))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .group_hover(id, move |s| s.bg(hovered))
+                .group_active(id, move |s| s.bg(pressed))
+                .child(icon(symbol, 16.0, color).when(close, |el| el.group_hover(id, |s| s.text_color(rgb(0xFFFFFF))))),
+        )
 }
 
 fn caption_bar() -> Div {
@@ -278,9 +300,9 @@ fn caption_bar() -> Div {
 
 /// Minimise, maximise/restore and close, drawn over the top-right corner like Electron's overlay.
 pub fn caption_buttons(window: &Window, dark: bool) -> impl IntoElement {
-    let max = if window.is_maximized() { "\u{E923}" } else { "\u{E922}" };
+    let max = if window.is_maximized() { "window-restore" } else { "window-maximize" };
     caption_bar()
-        .child(caption_button("window-min", "\u{E921}", WindowControlArea::Min, dark))
+        .child(caption_button("window-min", "window-minimize", WindowControlArea::Min, dark))
         .child(caption_button("window-max", max, WindowControlArea::Max, dark))
         .child(close_symbol(dark))
 }
@@ -291,7 +313,7 @@ pub fn close_button(dark: bool) -> impl IntoElement {
 }
 
 fn close_symbol(dark: bool) -> impl IntoElement {
-    caption_button("window-close", "\u{E8BB}", WindowControlArea::Close, dark)
+    caption_button("window-close", "x", WindowControlArea::Close, dark)
 }
 
 /// Two-letter project badge, or a dashed bubble for a chat without a project.

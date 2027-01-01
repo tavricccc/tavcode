@@ -80,7 +80,6 @@ model! {
         pub project_max_share: f32 [0.0, 1.0],
         pub counter_font_size: f32 [8.0, 24.0],
         pub context_ring_size: f32 [8.0, 48.0],
-        pub focus_line_height: f32 [0.0, 8.0],
     }
 
     pub struct SidebarStyle {

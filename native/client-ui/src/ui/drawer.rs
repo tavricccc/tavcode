@@ -17,7 +17,7 @@ use crate::timeline::{
     background_tasks, clean_single_line, format_elapsed_ms, format_relative_time_compact,
 };
 use crate::ui::messages::{render_compact_timeline, rgba_alpha};
-use crate::ui::parts::{TooltipExt, caption_space, full_width_of_content, icon, icon_button, title_bar};
+use crate::ui::parts::{TooltipExt, caption_space, content_card, full_width_of_content, icon, icon_button, title_bar};
 use crate::ui::phone::sheet::SheetHandle;
 use crate::ui::quick_look::render_quick_look_in_drawer;
 use crate::ui::{QuickLookState, SurfaceTab, TavcodeApp};
@@ -25,6 +25,7 @@ use gpui::{
     AnyElement, ClipboardItem, Context, FontWeight, MouseButton, SharedString, Window, div,
     prelude::*, px, rgba, svg,
 };
+use crate::ui::parts::CARD_GAP;
 use std::collections::{HashMap, HashSet};
 
 pub const PREVIEW_TAB: &str = "preview";
@@ -515,15 +516,12 @@ pub fn render_surface_drawer(
         }
     }
 
-    let body = render_drawer_body(app, parent.as_ref(), active_tab.as_ref(), width, None, &t, window, cx);
+    let body = render_drawer_body(app, parent.as_ref(), active_tab.as_ref(), width - CARD_GAP, None, &t, window, cx);
 
     div()
         .w(px(width))
         .flex_none()
         .h_full()
-        .bg(t.canvas)
-        .border_l_1()
-        .border_color(t.border)
         .flex()
         .flex_col()
         .overflow_hidden()
@@ -716,12 +714,7 @@ pub fn render_surface_drawer(
         )
         // Body
         .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .flex()
-                .flex_col()
+            content_card(false, &t)
                 .overflow_hidden()
                 .child(body),
         )

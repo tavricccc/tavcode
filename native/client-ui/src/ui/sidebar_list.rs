@@ -5,6 +5,8 @@ use std::ops::Range;
 
 /// Height of the line that names a day.
 pub(super) const HEADING_HEIGHT: f32 = 36.0;
+/// Height of a line below a conversation, such as one of its subagents.
+pub(super) const BELOW_HEIGHT: f32 = 30.0;
 /// Extra space drawn above and below the visible part.
 const MARGIN: f32 = 240.0;
 
@@ -13,6 +15,8 @@ pub(super) enum Line {
     Heading(&'static str),
     /// Index of the conversation.
     Row(usize),
+    /// A line that belongs to the conversation `row`.
+    Below { row: usize, at: usize },
 }
 
 pub(super) struct Lines {
@@ -22,11 +26,11 @@ pub(super) struct Lines {
 }
 
 impl Lines {
-    /// `days` has the name of the day of each conversation, `None` for those without a heading.
-    pub fn new(days: impl IntoIterator<Item = Option<&'static str>>, row_height: f32) -> Self {
+    /// Each conversation has the name of its day, `None` for no heading, and the number of lines below it.
+    pub fn new(rows: impl IntoIterator<Item = (Option<&'static str>, usize)>, row_height: f32) -> Self {
         let mut list = Self { lines: Vec::new(), tops: vec![0.0] };
         let mut current = None;
-        for (ix, day) in days.into_iter().enumerate() {
+        for (ix, (day, below)) in rows.into_iter().enumerate() {
             if day != current
                 && let Some(day) = day
             {
@@ -34,6 +38,9 @@ impl Lines {
             }
             current = day;
             list.push(Line::Row(ix), row_height);
+            for at in 0..below {
+                list.push(Line::Below { row: ix, at }, BELOW_HEIGHT);
+            }
         }
         list
     }
@@ -77,7 +84,7 @@ impl Lines {
     /// The conversation at a distance from the top; a heading stands for the one below it.
     pub fn row_at(&self, y: f32) -> Option<usize> {
         self.lines.get(self.at(y)..)?.iter().find_map(|line| match line {
-            Line::Row(ix) => Some(*ix),
+            Line::Row(ix) | Line::Below { row: ix, .. } => Some(*ix),
             Line::Heading(_) => None,
         })
     }
@@ -103,7 +110,7 @@ mod tests {
 
     #[test]
     fn each_day_is_named_once_below_what_needs_attention() {
-        let lines = Lines::new([None, Some("今天"), Some("今天"), Some("更早")], 50.0);
+        let lines = Lines::new([(None, 0), (Some("今天"), 0), (Some("今天"), 0), (Some("更早"), 0)], 50.0);
         let all = lines.get(0..lines.len());
         assert_eq!(
             all,
@@ -116,8 +123,20 @@ mod tests {
     }
 
     #[test]
+    fn lines_below_belong_to_their_conversation() {
+        let lines = Lines::new([(Some("今天"), 2), (Some("今天"), 0)], 50.0);
+        assert_eq!(
+            lines.get(0..lines.len()),
+            [Line::Heading("今天"), Line::Row(0), Line::Below { row: 0, at: 0 }, Line::Below { row: 0, at: 1 }, Line::Row(1)]
+        );
+        assert_eq!(lines.height(), HEADING_HEIGHT + 100.0 + 2.0 * BELOW_HEIGHT);
+        assert_eq!(lines.row_at(HEADING_HEIGHT + 51.0), Some(0));
+        assert_eq!(lines.row_at(HEADING_HEIGHT + 50.0 + 2.0 * BELOW_HEIGHT), Some(1));
+    }
+
+    #[test]
     fn only_lines_near_the_visible_part_are_drawn() {
-        let lines = Lines::new((0..1000).map(|_| None), 50.0);
+        let lines = Lines::new((0..1000).map(|_| (None, 0)), 50.0);
         let shown = lines.visible(20_000.0, 600.0);
         assert!(lines.top(shown.start) <= 20_000.0 && lines.top(shown.end) >= 20_600.0);
         assert!(shown.len() < 30);

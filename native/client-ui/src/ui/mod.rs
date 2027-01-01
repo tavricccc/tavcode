@@ -539,6 +539,10 @@ pub struct TavcodeApp {
     pub search_matches: HashMap<String, ThreadSearchMatch>,
     pub filter_status: String,
     pub filter_include_subagents: bool,
+    /// Conversations whose subagents the user showed or hid in the list.
+    subagents_shown: HashMap<String, bool>,
+    /// Conversations that also list their finished subagents.
+    ended_subagents_shown: HashSet<String>,
     pub filter_show_settled: bool,
 
     // Drawer data
@@ -1013,6 +1017,8 @@ impl TavcodeApp {
             search_matches: HashMap::new(),
             filter_status: "all".to_string(),
             filter_include_subagents: false,
+            subagents_shown: HashMap::new(),
+            ended_subagents_shown: HashSet::new(),
             filter_show_settled: false,
             diff_files: Vec::new(),
             selected_diff_path: None,
@@ -5416,7 +5422,7 @@ impl Render for TavcodeApp {
                     let left = if this.sidebar_open {
                         this.sidebar_width_in(window)
                     } else {
-                        0.0
+                        parts::CARD_GAP
                     };
                     let width = this.workspace_width(window);
                     let shown = this.pane_capacity(window).min(this.layout.panes.len());
@@ -5473,7 +5479,7 @@ impl Render for TavcodeApp {
                         ),
                 )
             })
-            // 2. Main Conversation Workspace (rounded left corners when persistent sidebar is open)
+            // 2. Main Conversation Workspace: cards on the color of the sidebar
             .when(!spec.overlay, |el| el.child(
                 div()
                     .flex_1()
@@ -5481,11 +5487,8 @@ impl Render for TavcodeApp {
                     .h_full()
                     .flex()
                     .flex_row()
-                    .bg(t.canvas)
-                    .when(with_side, |el| {
-                        el.rounded_tl(px(t.radius(workspace.radius)))
-                            .rounded_bl(px(t.radius(workspace.radius)))
-                    })
+                    // The sidebar has this space inside of it.
+                    .pl(px(parts::CARD_GAP * (1.0 - left)))
                     .overflow_hidden()
                     .relative()
                     .child(
@@ -5523,8 +5526,8 @@ impl Render for TavcodeApp {
                                         .absolute()
                                         .top(px(parts::BAR_HEIGHT))
                                         .bottom_0()
-                                        .left(px(-4.0))
-                                        .w(px(7.0))
+                                        .left(px(-parts::CARD_GAP))
+                                        .w(px(parts::CARD_GAP))
                                         .cursor_col_resize()
                                         .hover(|s| s.bg(parts::alpha(t.accent, 0.23)))
                                         .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {

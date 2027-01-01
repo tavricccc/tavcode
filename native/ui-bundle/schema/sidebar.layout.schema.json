@@ -18,7 +18,7 @@
     },
     "SidebarLayout": {
       "additionalProperties": false,
-      "description": "`compact` is the home page of a phone: `header` is its title, `toolbar` the buttons beside it and\n`footer` the dock.",
+      "description": "`toolbar` is a column of labelled rows above the conversations.\n`compact` is the home page of a phone: `header` is its title, `toolbar` the buttons beside it and\n`footer` the dock.",
       "properties": {
         "footer": {
           "items": {
