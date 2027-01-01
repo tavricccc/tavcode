@@ -8,7 +8,7 @@ mod window;
 use crate::platform::{Feature, Haptic, feel, supports};
 use crate::protocol::{Thread, ThreadStatus};
 use crate::theme::ThemeTokens;
-use crate::ui::parts::{CARD_GAP, DragStep, follow_drag};
+use crate::ui::parts::{DragStep, follow_drag};
 use crate::ui::slide::curve;
 use crate::ui::{TavcodeApp, composer_key};
 use gpui::{
@@ -66,12 +66,12 @@ impl PetMode {
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Place {
-    /// On the reply box of a new conversation, and beside the one of a running conversation if there is room.
+    /// At the end of the reply box.
     #[default]
     Home,
     /// On the reply box, at this share of its width.
     Composer(f32),
-    /// Anywhere else, as shares of the conversation.
+    /// At a side of a phone, as shares of the conversation.
     Free(f32, f32),
 }
 
@@ -96,7 +96,6 @@ impl PetPreferences {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Spot {
     OnComposer,
-    BesideComposer,
     Composer(f32),
     Free(f32, f32),
 }
@@ -192,6 +191,11 @@ fn any_turn() -> usize {
 }
 
 impl Pet {
+    /// Whether it has a window of its own.
+    pub fn is_on_desktop(&self) -> bool {
+        self.window.is_some()
+    }
+
     /// Goes into a reply box and tells where it is.
     pub fn composer_marker(&self, key: String) -> impl IntoElement + use<> {
         let composers = self.composers.clone();
@@ -212,7 +216,6 @@ fn target(spot: Spot, pane: Bounds<Pixels>, composer: Bounds<Pixels>, half: Pixe
     let end = composer.right() - px(MARGIN) - half;
     let feet = match spot {
         Spot::OnComposer => point(end, composer.top()),
-        Spot::BesideComposer => point(pane.right() - px(CARD_GAP + MARGIN) - half, composer.bottom()),
         Spot::Composer(share) => {
             let first = composer.left() + half;
             point((composer.left() + composer.size.width * share).min(composer.right() - half).max(first), composer.top())
@@ -226,20 +229,21 @@ fn target(spot: Spot, pane: Bounds<Pixels>, composer: Bounds<Pixels>, half: Pixe
     )
 }
 
-/// The place for a pet let go with its feet at `feet`, in the window.
-fn dropped(feet: Point<Pixels>, pane: Bounds<Pixels>, composer: Bounds<Pixels>) -> Place {
+/// The place for a pet let go with its feet at `feet`, in the window. Only a phone has places at its sides.
+fn dropped(feet: Point<Pixels>, pane: Bounds<Pixels>, composer: Bounds<Pixels>, phone: bool) -> Place {
     let over = feet.x >= composer.left() && feet.x <= composer.right();
-    if over && feet.y > composer.top() - px(SNAP) {
-        return Place::Composer((feet.x - composer.left()) / composer.size.width);
+    if !phone || (over && feet.y > composer.top() - px(SNAP)) {
+        return Place::Composer(((feet.x - composer.left()) / composer.size.width).clamp(0.0, 1.0));
     }
     Place::Free((feet.x - pane.left()) / pane.size.width, (feet.y - pane.top()) / pane.size.height)
 }
 
 impl Place {
-    /// On a phone, where it would cover the text anywhere else, it goes to the nearest side.
-    fn on_phone(self) -> Self {
+    /// Where it may be, so that it never covers the text: older versions let it go anywhere.
+    fn allowed(self, phone: bool) -> Self {
         match self {
-            Self::Free(x, y) => Self::Free(x.clamp(0.0, 1.0).round(), y.max(HIGHEST)),
+            Self::Free(x, y) if phone => Self::Free(x.clamp(0.0, 1.0).round(), y.max(HIGHEST)),
+            Self::Free(x, _) => Self::Composer(x.clamp(0.0, 1.0)),
             place => place,
         }
     }
@@ -248,8 +252,7 @@ impl Place {
 impl TavcodeApp {
     /// Where the user wants it, as far as this screen allows.
     fn pet_place(&self) -> Place {
-        let place = self.modal_state.pet.place;
-        if self.phone.active() { place.on_phone() } else { place }
+        self.modal_state.pet.place.allowed(self.phone.active())
     }
 
     fn pet_size(&self) -> f32 {
@@ -289,8 +292,7 @@ impl TavcodeApp {
 
     /// Whether the pet stands on the reply box of a new conversation, where the buttons above leave it room.
     pub(super) fn pet_on_draft(&self) -> bool {
-        let pet = &self.modal_state.pet;
-        pet.mode() == PetMode::InApp && !matches!(pet.place, Place::Free(..))
+        self.modal_state.pet.mode() == PetMode::InApp && !matches!(self.pet_place(), Place::Free(..))
     }
 
     /// Room the pet needs at the side of a new conversation.
@@ -299,10 +301,8 @@ impl TavcodeApp {
     }
 
     /// Decides where the pet goes in this frame, before the messages that make room for it are drawn.
-    /// `beside` is the space between the reply box and the right edge.
-    fn pet_spot(&mut self, thread_id: Option<&str>, beside: f32) -> Spot {
+    fn pet_spot(&mut self, thread_id: Option<&str>) -> Spot {
         let spot = match self.pet_place() {
-            Place::Home if thread_id.is_some() && beside >= self.pet_width() + MARGIN + CARD_GAP => Spot::BesideComposer,
             Place::Home => Spot::OnComposer,
             Place::Composer(share) => Spot::Composer(share),
             Place::Free(x, y) => Spot::Free(x, y),
@@ -314,18 +314,18 @@ impl TavcodeApp {
 
     /// The pet over a conversation. `None` when it is somewhere else. Comes before the messages are
     /// built, and has to be painted after the reply box.
-    pub(super) fn render_pet(&mut self, thread_id: Option<&str>, beside: f32, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    pub(super) fn render_pet(&mut self, thread_id: Option<&str>, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         if self.modal_state.pet.mode() != PetMode::InApp {
             self.pet.room = None;
             return None;
         }
-        let spot = self.pet_spot(thread_id, beside);
+        let spot = self.pet_spot(thread_id);
         let key = composer_key(thread_id);
         let typed = self.composer_input_existing(thread_id).map_or(0, |input| input.read(cx).text().len());
         self.pet.stage.borrow_mut().mind.watch(thread_id, self.pet_mood(thread_id), typed, Instant::now());
 
         let (stage, composers) = (self.pet.stage.clone(), self.pet.composers.clone());
-        let (wanted, app) = (self.pet_size(), cx.weak_entity());
+        let (wanted, phone, app) = (self.pet_size(), self.phone.active(), cx.weak_entity());
         let painted = stage.clone();
         Some(
             canvas(
@@ -344,7 +344,7 @@ impl TavcodeApp {
                     let view = window.current_view();
                     let held = painted.clone();
                     follow_drag("pet".into(), hitbox, window, move |step, _, cx| {
-                        drag(&held, &app, step, feet, pane, composer, cx);
+                        drag(&held, &app, step, feet, pane, composer, phone, cx);
                         cx.notify(view);
                     });
                     // What it holds goes to the side with room for it.
@@ -417,7 +417,7 @@ impl Stage {
 
 fn drag(
     stage: &Rc<RefCell<Stage>>, app: &WeakEntity<TavcodeApp>, step: DragStep, feet: Point<Pixels>, pane: Bounds<Pixels>,
-    composer: Bounds<Pixels>, cx: &mut App,
+    composer: Bounds<Pixels>, phone: bool, cx: &mut App,
 ) {
     let now = Instant::now();
     let mut stage = stage.borrow_mut();
@@ -447,7 +447,7 @@ fn drag(
                 }
                 return;
             }
-            let place = dropped(pane.origin + stage.feet, pane, composer);
+            let place = dropped(pane.origin + stage.feet, pane, composer, phone);
             // The same place again would not count as a change, and it has to settle there too.
             stage.spot = Some(Spot::Free(f32::NAN, f32::NAN));
             drop(stage);
@@ -495,10 +495,10 @@ mod tests {
     const HEIGHT: Pixels = px(50.0);
 
     #[test]
-    fn stands_on_the_reply_box_or_beside_it() {
+    fn stands_on_the_reply_box() {
         let (pane, composer) = (area(300.0, 0.0, 1200.0, 900.0), area(540.0, 780.0, 720.0, 100.0));
         assert_eq!(target(Spot::OnComposer, pane, composer, HALF, HEIGHT), point(px(908.0), px(780.0)));
-        assert_eq!(target(Spot::BesideComposer, pane, composer, HALF, HEIGHT), point(px(1140.0), px(880.0)));
+        assert_eq!(target(Spot::Composer(0.5), pane, composer, HALF, HEIGHT), point(px(600.0), px(780.0)));
     }
 
     #[test]
@@ -511,17 +511,19 @@ mod tests {
     #[test]
     fn climbs_on_the_reply_box_when_let_go_near_it() {
         let (pane, composer) = (area(0.0, 0.0, 400.0, 800.0), area(20.0, 700.0, 360.0, 60.0));
-        assert_eq!(dropped(point(px(200.0), px(670.0)), pane, composer), Place::Composer(0.5));
-        assert_eq!(dropped(point(px(200.0), px(740.0)), pane, composer), Place::Composer(0.5));
-        assert_eq!(dropped(point(px(200.0), px(400.0)), pane, composer), Place::Free(0.5, 0.5));
+        assert_eq!(dropped(point(px(200.0), px(670.0)), pane, composer, true), Place::Composer(0.5));
+        assert_eq!(dropped(point(px(200.0), px(740.0)), pane, composer, true), Place::Composer(0.5));
+        assert_eq!(dropped(point(px(200.0), px(400.0)), pane, composer, true), Place::Free(0.5, 0.5));
+        assert_eq!(dropped(point(px(200.0), px(400.0)), pane, composer, false), Place::Composer(0.5));
     }
 
     #[test]
-    fn a_phone_keeps_it_on_the_reply_box_or_at_a_side() {
-        assert_eq!(Place::Free(0.4, 0.5).on_phone(), Place::Free(0.0, 0.5));
-        assert_eq!(Place::Free(0.6, 0.0).on_phone(), Place::Free(1.0, HIGHEST));
-        assert_eq!(Place::Composer(0.3).on_phone(), Place::Composer(0.3));
-        assert_eq!(Place::Home.on_phone(), Place::Home);
+    fn it_stays_on_the_reply_box_or_at_a_side_of_a_phone() {
+        assert_eq!(Place::Free(0.4, 0.5).allowed(true), Place::Free(0.0, 0.5));
+        assert_eq!(Place::Free(0.6, 0.0).allowed(true), Place::Free(1.0, HIGHEST));
+        assert_eq!(Place::Composer(0.3).allowed(true), Place::Composer(0.3));
+        assert_eq!(Place::Home.allowed(true), Place::Home);
+        assert_eq!(Place::Free(0.4, 0.5).allowed(false), Place::Composer(0.4));
     }
 
     #[test]
@@ -531,11 +533,11 @@ mod tests {
         let (now, a, b) = (Instant::now(), point(px(0.0), px(100.0)), point(px(210.0), px(100.0)));
         assert_eq!(stage.step(Spot::OnComposer, a, false, now), a);
         assert_eq!(stage.step(Spot::OnComposer, b, false, now), b);
-        assert_eq!(stage.step(Spot::BesideComposer, a, false, now), b);
+        assert_eq!(stage.step(Spot::Composer(0.5), a, false, now), b);
         assert!(stage.left);
-        let middle = stage.step(Spot::BesideComposer, a, false, now + Duration::from_millis(250));
+        let middle = stage.step(Spot::Composer(0.5), a, false, now + Duration::from_millis(250));
         assert!(middle.x > a.x && middle.x < b.x);
-        assert_eq!(stage.step(Spot::BesideComposer, a, false, now + Duration::from_secs(2)), a);
+        assert_eq!(stage.step(Spot::Composer(0.5), a, false, now + Duration::from_secs(2)), a);
         assert!(stage.walk.is_none());
         assert_eq!(stage.step(Spot::OnComposer, b, true, now), b, "no walking with reduced motion");
     }

@@ -82,8 +82,7 @@ pub fn render_chat_pane(
 
     // Before the messages, which leave room for it.
     let pet = if pane.focused {
-        let beside = reserve_right + (pane.width - reserve_right - composer_style.max_width).max(0.0) / 2.0;
-        app.render_pet(pane.id.as_deref(), beside, cx)
+        app.render_pet(pane.id.as_deref(), cx)
     } else {
         None
     };

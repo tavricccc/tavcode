@@ -1168,7 +1168,8 @@ impl TavcodeApp {
         window.on_window_should_close(cx, move |window, cx| {
             platform().remember_window(window);
             let to_tray = weak
-                .read_with(cx, |app, _| app.tray.is_some() && app.settings.close_to_tray)
+                // The pet on the desktop goes on without this window, and it can bring it back.
+                .read_with(cx, |app, _| app.tray.is_some() && (app.settings.close_to_tray || app.pet.is_on_desktop()))
                 .unwrap_or(false);
             if to_tray {
                 platform().hide_window(window);
