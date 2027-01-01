@@ -30,7 +30,7 @@ function Send-TestRequest($Path, $Body, $Method = 'Post') {
     Invoke-RestMethod "$url/api/$Path" -Method $Method -ContentType 'application/json' -Body ($Body | ConvertTo-Json)
 }
 function Invoke-TestClose {
-    # The installer embeds the script and invokes Windows PowerShell without a console.
+    # Windows PowerShell without a console, like the developer updater in the background.
     $info = [Diagnostics.ProcessStartInfo]::new("$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe")
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true

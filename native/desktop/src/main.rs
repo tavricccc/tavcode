@@ -16,9 +16,33 @@ use tavcode_desktop::system::{
     load_window_state, set_app_user_model_id,
 };
 
+#[cfg(windows)]
+fn uninstall(silent: bool) {
+    use tavcode_desktop::installer::{Job, Progress, remove_self, show, uninstall};
+    let result = if silent {
+        uninstall(&Progress::default()).and_then(|_| remove_self())
+    } else {
+        show(Job::Uninstall, tavcode_client_ui::theme::embedded_fonts(), None)
+    };
+    if let Err(err) = result {
+        eprintln!("{err}");
+        std::process::exit(1);
+    }
+}
+
 fn main() {
     let boot_started_at = Instant::now();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    if args.iter().any(|a| a == "--uninstall") {
+        uninstall(args.iter().any(|a| a.eq_ignore_ascii_case("/S")));
+        return;
+    }
+    // Installers up to 0.5.8 (NSIS) run the program in the uninstall entry, then copy their own
+    // files over these. There is nothing to do for it.
+    if args.iter().any(|a| a.starts_with("_?=")) {
+        return;
+    }
     let start_in_background = args.iter().any(|a| a == "--background");
 
     // Enforce single-instance unless TAVCODE_ISOLATED=1

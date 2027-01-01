@@ -5,13 +5,16 @@ use std::{io::Write, path::PathBuf, time::Duration};
 
 pub const FEED: &str = "https://api.github.com/repos/tavricccc/tavcode/releases/latest";
 
+/// electron-builder's per-user install key for dev.tav.tavcode.
+#[cfg(windows)]
+pub const INSTALL_KEY: &str = r"Software\1c01eae3-4c5e-54e7-94d1-3f058342b4e5";
+
 pub fn install_dir() -> Result<PathBuf> {
     #[cfg(windows)]
     {
         use winreg::{RegKey, enums::HKEY_CURRENT_USER};
-        // electron-builder's existing per-user install key for dev.tav.tavcode.
         if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER)
-            .open_subkey(r"Software\1c01eae3-4c5e-54e7-94d1-3f058342b4e5")
+            .open_subkey(INSTALL_KEY)
         {
             let path: String = key.get_value("InstallLocation")?;
             ensure!(PathBuf::from(&path).is_absolute(), "無法確認安裝位置");

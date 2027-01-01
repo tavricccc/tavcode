@@ -98,7 +98,7 @@ npm test
 
 ### 打包 Windows 安裝檔
 
-在 PowerShell 執行 `./native/desktop/scripts/installer.ps1` 可建置[原生桌面版](./native/desktop/README.md)，安裝檔會輸出到 `release/native/`。可在「設定 → 一般」檢查 GitHub 上的原生版本，找到新版後按「更新並重啟」。GPUI 安裝程式會驗證安裝檔，再透過 NSIS 靜默安裝，沿用原有捷徑和解除安裝紀錄。
+在 PowerShell 執行 `./native/desktop/scripts/installer.ps1` 可建置[原生桌面版](./native/desktop/README.md)，安裝檔會輸出到 `release/native/`。可在「設定 → 一般」檢查 GitHub 上的原生版本，找到新版後按「更新並重啟」。安裝程式會驗證每個檔案，只更換有變動的部分，並沿用原有捷徑和解除安裝紀錄。
 
 如需建置 Electron 版，請執行下列指令。
 

@@ -4,6 +4,8 @@
 mod audio;
 pub mod daemon;
 #[cfg(windows)]
+pub mod installer;
+#[cfg(windows)]
 mod notify;
 #[cfg(windows)]
 mod pdf;
