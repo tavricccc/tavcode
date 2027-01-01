@@ -13,12 +13,12 @@
     "contextCardFontSize": 13,
     "findBarWidth": 310,
     "findBarHeight": 38,
-    "toastMargin": 14,
-    "toastGap": 7,
+    "toastMargin": 16,
+    "toastGap": 8,
     "toastPaddingX": 12,
     "toastPaddingY": 8,
     "toastRadius": 16,
-    "toastFontSize": 12.5
+    "toastFontSize": 13
   },
   "compact": {
     "radius": 0,
@@ -27,6 +27,6 @@
     "drawerMinWidth": 320,
     "drawerExpandedShare": 1,
     "findBarHeight": 44,
-    "contextCardFontSize": 14.5
+    "contextCardFontSize": 14
   }
 }

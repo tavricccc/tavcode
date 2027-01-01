@@ -9,12 +9,12 @@
     "shadow": "dialog",
     "navWidth": 235,
     "sectionGap": 24,
-    "sectionTitleFontSize": 14,
+    "sectionTitleFontSize": 16,
     "sectionTitleGap": 12,
-    "rowGap": 3,
+    "rowGap": 2,
     "rowMinHeight": 64,
     "rowPaddingX": 16,
-    "rowPaddingY": 13,
+    "rowPaddingY": 12,
     "rowContentGap": 16,
     "rowOuterRadius": 16,
     "rowInnerRadius": 4,
@@ -25,12 +25,12 @@
     "maxWidthShare": 1,
     "maxHeightShare": 1,
     "radius": 0,
-    "sectionTitleFontSize": 12,
-    "sectionTitleGap": 6,
+    "sectionTitleFontSize": 14,
+    "sectionTitleGap": 8,
     "rowMinHeight": 44,
-    "rowPaddingX": 14,
+    "rowPaddingX": 16,
     "rowPaddingY": 10,
-    "rowContentGap": 6,
-    "rowLabelFontSize": 13.5
+    "rowContentGap": 8,
+    "rowLabelFontSize": 14
   }
 }

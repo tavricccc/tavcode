@@ -7,10 +7,10 @@
     "radius": 24,
     "railWidth": 54,
     "railRowHeight": 36,
-    "rowHeight": 33,
+    "rowHeight": 34,
     "rowRadius": 16,
     "searchHeight": 34,
-    "fontSize": 12.5
+    "fontSize": 14
   },
   "compact": {
     "width": 360,

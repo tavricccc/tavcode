@@ -6,18 +6,18 @@
     "padding": 6,
     "gap": 2,
     "radius": 16,
-    "fontSize": 13,
+    "fontSize": 14,
     "rowPaddingX": 10,
     "rowPaddingY": 6,
-    "rowGap": 9,
+    "rowGap": 8,
     "rowRadius": 10,
-    "rowLineHeight": 21,
+    "rowLineHeight": 20,
     "iconSize": 16,
     "filterWidth": 200,
     "threadMenuWidth": 180
   },
   "compact": {
-    "rowPaddingY": 11,
+    "rowPaddingY": 12,
     "fontSize": 14
   }
 }
