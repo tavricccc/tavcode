@@ -247,7 +247,7 @@ fn render_schedule(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut 
     };
     let size = if app.phone.active() { 40.0 } else { 28.0 };
     let mark = if checking {
-        loader(SharedString::from(format!("resume-loader-{id}")), 16.0, t.accent).into_any_element()
+        loader(SharedString::from(format!("resume-loader-{id}")), 16.0, t.accent, t).into_any_element()
     } else {
         icon("clock-3", 16.0, if quiet { t.text_muted } else { t.accent }).into_any_element()
     };
@@ -289,7 +289,7 @@ fn render_exhausted(app: &TavcodeApp, thread: Option<&Thread>, t: &ThemeTokens, 
     Some(
         head(app, mark, "已達用量上限".to_owned(), Some(detail), t)
             .child(if app.modal_state.usage_refreshing {
-                div().size(px(size)).flex_none().flex().items_center().justify_center().child(loader("quota-checking", 16.0, t.text_muted)).into_any_element()
+                div().size(px(size)).flex_none().flex().items_center().justify_center().child(loader("quota-checking", 16.0, t.text_muted, t)).into_any_element()
             } else {
                 icon_button("quota-check", "rotate-cw", "重新檢查額度", size, false, t, cx.listener(|this, _, _, cx| {
                     usage::refresh_quotas(this);

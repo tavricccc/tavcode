@@ -224,7 +224,7 @@ pub fn render_quick_look_lightbox(
         div()
             .id(id)
             .size(px(32.0))
-            .rounded_full()
+            .rounded(px(t.pill_radius(32.0)))
             .flex()
             .items_center()
             .justify_center()
@@ -487,7 +487,7 @@ fn picture_bar(
             .id(SharedString::from(format!("{place}-{name}")))
             .size(px(side))
             .flex_none()
-            .rounded_full()
+            .rounded(px(t.pill_radius(side)))
             .flex()
             .items_center()
             .justify_center()
@@ -505,7 +505,7 @@ fn picture_bar(
         .on_click(|_, _, cx| cx.stop_propagation())
         .flex_none()
         .p(px(4.0))
-        .rounded_full()
+        .rounded(px(t.pill_radius(side + 8.0)))
         .bg(look.background)
         .text_color(text)
         .when(look.floating, |s| {
@@ -542,7 +542,7 @@ fn picture_bar(
                 .id(SharedString::from(format!("{place}-zoom-reset")))
                 .h(px(side))
                 .items_center()
-                .rounded_full()
+                .rounded(px(t.pill_radius(side)))
                 .hover(move |s| s.bg(hover))
                 .tip("適應視窗", t)
                 .on_tap(cx.listener(|this, _, _, cx| {
@@ -617,7 +617,7 @@ pub(crate) fn render_quick_look_in_drawer(
             .items_center()
             .justify_center()
             .text_size(t.font(13.0))
-            .child(loader("ql-starting", 32.0, t.accent))
+            .child(loader("ql-starting", 32.0, t.accent, &t))
             .into_any_element();
     };
 
@@ -928,7 +928,7 @@ pub(crate) fn render_quick_look_in_drawer(
                 .gap(px(12.0))
                 .text_size(t.font(12.0))
                 .text_color(t.text_muted)
-                .child(loader("ql-loading", 32.0, t.accent))
+                .child(loader("ql-loading", 32.0, t.accent, &t))
                 .children(app.preview_progress.filter(|(id, percent)| *id == ql.request_id && *percent < 100)
                     .map(|(_, percent)| SharedString::from(format!("{percent}%"))))
                 .into_any_element(),
@@ -1338,7 +1338,7 @@ pub(crate) fn render_quick_look_in_drawer(
                         .occlude()
                         .p(px(4.0))
                         .pl(px(14.0))
-                        .rounded_full()
+                        .rounded(px(t.pill_radius(38.0)))
                         .bg(t.surface_overlay)
                         .border_1()
                         .border_color(t.border)

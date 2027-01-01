@@ -573,7 +573,7 @@ fn render_providers_list(
                                         div()
                                             .px(px(4.0))
                                             .py(px(1.0))
-                                            .rounded_full()
+                                            .rounded(px(t.pill_radius(14.0)))
                                             .bg(t.secondary)
                                             .text_size(px(10.0))
                                             .font_weight(FontWeight::SEMIBOLD)

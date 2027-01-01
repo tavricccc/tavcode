@@ -214,7 +214,7 @@ impl TavcodeApp {
                 SidebarItem::SettingsButton => tabs.push((PhoneTab::Settings, "settings", labels.phone.settings.clone())),
                 SidebarItem::NewThreadButton => {
                     compose = Some(
-                        surface(t)
+                        surface(style.dock_height, t)
                             .id("home-new-thread")
                             .size(px(style.dock_height))
                             .flex_none()
@@ -255,12 +255,12 @@ impl TavcodeApp {
                     .items_center()
                     .gap(px(style.dock_gap))
                     .child(
-                        surface(t).flex_1().h(px(style.dock_height)).p(px(style.dock_inset)).child(
+                        surface(style.dock_height, t).flex_1().h(px(style.dock_height)).p(px(style.dock_inset)).child(
                             div()
                                 .relative()
                                 .size_full()
                                 .flex()
-                                .child(div().absolute().top_0().bottom_0().left(gpui::relative(pill * share)).w(gpui::relative(share)).rounded_full().bg(t.accent_surface))
+                                .child(div().absolute().top_0().bottom_0().left(gpui::relative(pill * share)).w(gpui::relative(share)).rounded(px(t.nested_radius(t.pill_radius(style.dock_height), style.dock_inset))).bg(t.accent_surface))
                                 .children(tabs.into_iter().enumerate().map(|(i, (tab, symbol, ..))| {
                                     let on = tab == self.phone.tab;
                                     div()
@@ -297,6 +297,6 @@ impl TavcodeApp {
 }
 
 /// Floats over the page (`.m-tabbar`, `.m-fab`).
-fn surface(t: &ThemeTokens) -> gpui::Div {
-    div().occlude().rounded_full().bg(t.canvas).shadow(t.shadow(tavcode_ui_bundle::ShadowToken::FloatingCard)).flex().items_center()
+fn surface(height: f32, t: &ThemeTokens) -> gpui::Div {
+    div().occlude().rounded(px(t.pill_radius(height))).bg(t.canvas).shadow(t.shadow(tavcode_ui_bundle::ShadowToken::FloatingCard)).flex().items_center()
 }

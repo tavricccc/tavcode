@@ -563,7 +563,7 @@ fn render_composer_box(
                             .items_center()
                             .gap(px(6.0))
                             .text_color(t.accent)
-                            .child(loader("voice-transcribing", 13.0, t.accent))
+                            .child(loader("voice-transcribing", 13.0, t.accent, t))
                             .child(labels.voice_transcribing.to_string())
                             .into_any_element(),
                         crate::voice::VoiceState::Failed(err) => div()
@@ -656,7 +656,7 @@ fn render_composer_box(
                         .flex_none()
                         .w(px(MODE_CHIP_WIDTH))
                         .h(px(32.0))
-                        .rounded_full()
+                        .rounded(px(t.pill_radius(32.0)))
                         .bg(t.canvas)
                         .flex()
                         .items_center()
@@ -675,12 +675,13 @@ fn render_composer_box(
                         .child(label.to_string());
                     return Some(fade_in(chip, SharedString::from(format!("mode-in-{key}"))));
                 }
+                let mode_radius = t.pill_radius(style.send_mode_font_size * 1.6 + 12.0);
                 let choice = |mode: &'static str, picked: bool, label: String, hint: String| {
                     let key = key.to_string();
                     div()
                         .id(SharedString::from(format!("mode-{mode}-{key}")))
                         .tip(hint, t)
-                        .rounded_full()
+                        .rounded(px(t.nested_radius(mode_radius, 2.0)))
                         .px(px(10.0))
                         .py(px(4.0))
                         .font_weight(FontWeight::MEDIUM)
@@ -700,7 +701,7 @@ fn render_composer_box(
                 let toggle = div()
                     .flex_none()
                     .p(px(2.0))
-                    .rounded_full()
+                    .rounded(px(mode_radius))
                     .bg(t.canvas)
                     .flex()
                     .items_center()
@@ -725,7 +726,7 @@ fn render_composer_box(
                     .items_center()
                     .gap(px(if phone { 3.0 } else { 6.0 }))
                     .when(phone, |s| s.flex_none().justify_center().min_w(px(style.voice_button_size)))
-                    .child(face(style.model_picker_height, None, style.model_picker_height, None, t))
+                    .child(face(style.model_picker_height, None, t.pill_radius(style.model_picker_height), None, t))
                     .tip(labels.choose_model.to_string(), t)
                     .on_tap(cx.listener(move |this, _, _, cx| {
                         if this.model_picker_target.as_deref() == Some(picker_key.as_str()) {
@@ -799,7 +800,7 @@ fn render_composer_box(
                             this.stop_thread(tid);
                         }
                     }))
-                    .child(if compact_stop {
+                    .child(if compact_stop || t.style.plain_shapes {
                         div().absolute().inset_0().rounded_full().bg(bg).into_any_element()
                     } else {
                         icon("send-scallop", style.send_button_size, bg)
@@ -836,7 +837,7 @@ fn render_composer_box(
                         .flex_none()
                         .h(px(size))
                         .w(px(RETRY_WIDTH))
-                        .rounded_full()
+                        .rounded(px(t.pill_radius(size)))
                         .bg(t.accent_surface)
                         .text_color(t.accent_surface_foreground)
                         .text_size(t.font(12.0))
@@ -858,7 +859,7 @@ fn render_composer_box(
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(loader(SharedString::from(format!("voice-busy-{key}")), 14.0, t.accent))
+                            .child(loader(SharedString::from(format!("voice-busy-{key}")), 14.0, t.accent, t))
                             .into_any_element(),
                     );
                 }
@@ -874,7 +875,7 @@ fn render_composer_box(
                         .h(px(size))
                         .min_w(px(size))
                         .when(!phone, |s| s.px(px(10.0)))
-                        .rounded_full()
+                        .rounded(px(t.pill_radius(size)))
                         .bg(alpha(t.error, 0.14))
                         .flex()
                         .items_center()
@@ -964,7 +965,11 @@ fn render_composer_box(
                             window.blur(cx);
                         }
                     }))
-                    .child(icon("send-scallop", style.send_button_size, bg))
+                    .child(if t.style.plain_shapes {
+                        div().absolute().inset_0().rounded_full().bg(bg).into_any_element()
+                    } else {
+                        icon("send-scallop", style.send_button_size, bg).into_any_element()
+                    })
                     .child(
                         div()
                             .absolute()
@@ -989,7 +994,7 @@ fn render_composer_box(
         .w_full()
         .map(|el| {
             let radius = t.radius(style.radius);
-            if t.outlined_composer {
+            if t.style.outlined_composer {
                 el.smooth_bordered(radius, t.canvas, t.border)
             } else {
                 el.smooth(radius, t.message_surface)

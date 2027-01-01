@@ -823,16 +823,19 @@ pub fn render_segments<V: AsRef<str> + Clone + 'static>(
     let c = t.controls();
     let bounds: controls::SegmentBounds = Rc::new(RefCell::new(vec![Default::default(); options.len()]));
     let at = options.iter().position(|(value, _)| value.as_ref() == active);
+    let outer = t.pill_radius(c.segment_height + c.segment_inset * 2.0);
+    let inner = t.nested_radius(outer, c.segment_inset);
     let pill = at.map(|at| controls::SegmentPill {
         id: SharedString::from(format!("{id}-pill")).into(),
         at,
         bounds: bounds.clone(),
         color: t.accent_surface,
+        radius: inner,
     });
     div()
         .relative()
         .p(px(c.segment_inset))
-        .rounded(px(999.0))
+        .rounded(px(outer))
         .bg(bg_override.unwrap_or(t.canvas))
         .flex()
         .flex_none()
@@ -847,7 +850,7 @@ pub fn render_segments<V: AsRef<str> + Clone + 'static>(
                 .relative()
                 .h(px(c.segment_height))
                 .px(px(c.segment_padding_x))
-                .rounded(px(999.0))
+                .rounded(px(inner))
                 .flex()
                 .items_center()
                 .justify_center()

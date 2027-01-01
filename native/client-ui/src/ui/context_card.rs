@@ -365,7 +365,7 @@ pub fn render_context_card(
                                 .id("ctx-open-subagents-drawer")
                                 .size(px(30.0))
                                 .flex_none()
-                                .rounded_full()
+                                .rounded(px(t.pill_radius(30.0)))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -426,7 +426,7 @@ pub fn render_context_card(
                             )
                             .child(div().flex_1().min_w_0().truncate().child(SharedString::from(sub.title)))
                             .when(running, |s| {
-                                s.child(loader(SharedString::from(format!("ctx-sub-load-{i}")), 12.0, t.text_muted))
+                                s.child(loader(SharedString::from(format!("ctx-sub-load-{i}")), 12.0, t.text_muted, &t))
                             })
                             .when(!running && dur.is_some(), |s| {
                                 s.child(

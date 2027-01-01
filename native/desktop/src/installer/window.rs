@@ -163,7 +163,7 @@ impl Setup {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .child(loader("waiting", 16., t.accent))
+                            .child(loader("waiting", 16., t.accent, t))
                             .child(note("對話結束後會自動繼續".into())),
                     )
                     .child(button("cancel", "取消", None, BtnVariant::Text, true, false, false, t, cx.listener(|ui, _, _, cx| {
@@ -234,7 +234,7 @@ impl Render for Setup {
                     .child(div().pt(px(2.)).text_size(px(14.)).line_height(px(20.)).text_color(t.text_muted).child(line)),
             )
             .child(div().pt(px(28.)).child(self.action(&t, cx)))
-            .child(close_button(dark))
+            .child(close_button(&t))
     }
 }
 

@@ -441,7 +441,7 @@ pub fn render_token_usage(
                         .max_w_full()
                         .pl(px(12.0))
                         .pr(px(9.0))
-                        .rounded(px(999.0))
+                        .rounded(px(t.pill_radius(28.0)))
                         .bg(with_alpha(t.accent, 0.14))
                         .hover(|s| s.bg(with_alpha(t.accent, 0.22)))
                         .flex()

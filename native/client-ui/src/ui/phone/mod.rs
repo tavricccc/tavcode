@@ -495,7 +495,7 @@ impl TavcodeApp {
                     .pb(bottom)
                     .child(usage::render_usage_body(self, width, t, cx)))
                 .track(&self.phone.usage_scroll)
-                .refresh(usage::refreshing(self), t.text_muted, move |window, cx| refresh(&(), window, cx))
+                .refresh(usage::refreshing(self), t, move |window, cx| refresh(&(), window, cx))
             })
             .into_any_element()
     }
@@ -597,7 +597,7 @@ pub(super) fn filter_chip(
             div()
                 .h(px(style.chip_height))
                 .px(px(style.chip_padding_x))
-                .rounded_full()
+                .rounded(px(t.pill_radius(style.chip_height)))
                 .flex()
                 .items_center()
                 .gap(px(3.0))

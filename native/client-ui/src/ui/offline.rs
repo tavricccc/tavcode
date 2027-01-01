@@ -224,7 +224,7 @@ impl TavcodeApp {
                 })
                 .child(div().flex_1().min_w_0().truncate().children(saved))
                 .when(self.remote.busy, |el| {
-                    el.child(parts::loader("offline-connecting", 11.0, t.text_muted))
+                    el.child(parts::loader("offline-connecting", 11.0, t.text_muted, t))
                         .child(div().flex_none().child("連線中"))
                 })
                 .when(retry, |el| {

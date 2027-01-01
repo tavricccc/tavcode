@@ -62,7 +62,6 @@ fn shell(id: SharedString, variant: BtnVariant, disabled: bool, t: &ThemeTokens,
         .flex_none()
         .items_center()
         .justify_center()
-        .rounded_full()
         .bg(background)
         .text_color(text)
         .map(|s| {
@@ -116,11 +115,11 @@ pub fn button(
                 .child(label.into()),
         )
         .when(busy, |s| {
-            s.child(div().absolute().inset_0().flex().items_center().justify_center().child(loader(spinner, c.icon_size, text)))
+            s.child(div().absolute().inset_0().flex().items_center().justify_center().child(loader(spinner, c.icon_size, text, t)))
         })
 }
 
-/// A round button with only an icon.
+/// A button with only an icon, round unless the theme is plain.
 pub fn icon_only(
     id: impl Into<SharedString>,
     icon: &'static str,
@@ -132,8 +131,10 @@ pub fn icon_only(
 ) -> Stateful<Div> {
     let c = t.controls();
     let (_, text) = variant.colors(t);
+    let size = if small { c.small_button_height } else { c.button_height };
     shell(id.into(), variant, disabled, t, Box::new(on_click))
-        .size(px(if small { c.small_button_height } else { c.button_height }))
+        .size(px(size))
+        .rounded(px(t.pill_radius(size)))
         .child(svg().path(crate::icons::svg_path(icon)).size(px(c.icon_size)).flex_none().text_color(text))
 }
 
@@ -234,12 +235,13 @@ pub struct SegmentPill {
     pub at: usize,
     pub bounds: SegmentBounds,
     pub color: Rgba,
+    pub radius: f32,
 }
 
 impl RenderOnce for SegmentPill {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let at = slide_to(self.id, self.at as f32, window, cx);
-        let (bounds, color) = (self.bounds, self.color);
+        let (bounds, color, radius) = (self.bounds, self.color, px(self.radius));
         canvas(
             |_, _, _| (),
             move |_, _, window, _| {
@@ -253,7 +255,7 @@ impl RenderOnce for SegmentPill {
                     point(between(from.origin.x, to.origin.x), from.origin.y),
                     size(between(from.size.width, to.size.width), from.size.height),
                 );
-                window.paint_quad(fill(pill, color).corner_radii(pill.size.height / 2.0));
+                window.paint_quad(fill(pill, color).corner_radii(radius.min(pill.size.height / 2.0)));
             },
         )
         .absolute()

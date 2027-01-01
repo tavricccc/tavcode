@@ -563,7 +563,7 @@ pub fn render_surface_drawer(
                                 .max_w(px(165.0))
                                 .h(px(26.0))
                                 .px(px(5.0))
-                                .rounded_full()
+                                .rounded(px(t.pill_radius(26.0)))
                                 .flex()
                                 .items_center()
                                 .gap(px(2.0))
@@ -634,7 +634,7 @@ pub fn render_surface_drawer(
                                             .id(SharedString::from(format!("dtab-x-{ti}")))
                                                 .w(px(16.0))
                                             .h(px(18.0))
-                                            .rounded(px(999.0))
+                                            .rounded(px(t.pill_radius(18.0)))
                                             .flex()
                                             .items_center()
                                             .justify_center()
@@ -757,7 +757,7 @@ pub(super) fn render_surface_sheet(
                     .items_center()
                     .gap(px(6.0))
                     .child(
-                        div().flex_1().min_w_0().p(px(2.0)).rounded_full().bg(t.muted).flex().gap(px(2.0)).children(
+                        div().flex_1().min_w_0().p(px(2.0)).rounded(px(t.pill_radius(42.0))).bg(t.muted).flex().gap(px(2.0)).children(
                             LAUNCHER.iter().map(|&(kind, label, key, _)| {
                                 let picked = kind == current;
                                 div()
@@ -765,7 +765,7 @@ pub(super) fn render_surface_sheet(
                                     .flex_1()
                                     .min_w_0()
                                     .h(px(38.0))
-                                    .rounded_full()
+                                    .rounded(px(t.nested_radius(t.pill_radius(42.0), 2.0)))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -895,7 +895,7 @@ fn render_launcher(t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement 
                             div()
                                 .px(px(5.0))
                                 .py(px(1.0))
-                                .rounded_full()
+                                .rounded(px(t.pill_radius(16.0)))
                                 .bg(t.hover_overlay())
                                 .text_size(t.font(12.0))
                                 .text_color(t.text_muted)
@@ -1126,7 +1126,7 @@ fn render_diff_surface(
                         .id("diff-refresh")
                         .w(px(28.0))
                         .h(px(28.0))
-                        .rounded(px(999.0))
+                        .rounded(px(t.pill_radius(28.0)))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -1454,7 +1454,7 @@ fn render_tasks_surface(
                                         .h(px(22.0))
                                         .pl(px(6.0))
                                         .pr(px(8.0))
-                                        .rounded(px(999.0))
+                                        .rounded(px(t.pill_radius(22.0)))
                                         .bg(bg)
                                         .text_color(fg)
                                         .text_size(t.font(12.0))

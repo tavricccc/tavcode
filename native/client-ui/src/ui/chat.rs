@@ -246,7 +246,7 @@ pub(super) fn opening_mark(thread_id: &str, t: &ThemeTokens) -> AnyElement {
         .justify_center()
         .child(
             div()
-                .child(loader(SharedString::from(format!("{id}-loader")), 28.0, t.accent))
+                .child(loader(SharedString::from(format!("{id}-loader")), 28.0, t.accent, t))
                 .with_animation(id, Animation::new(Duration::from_millis(300)), |el, progress| {
                     el.opacity(((progress - DELAY) / (1.0 - DELAY)).max(0.0))
                 }),

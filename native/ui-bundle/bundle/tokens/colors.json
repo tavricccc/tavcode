@@ -163,7 +163,12 @@
     {
       "id": "builtin/clean",
       "name": "Clean",
-      "outlinedComposer": true,
+      "style": {
+        "round": 0.65,
+        "shadowStrength": 0.5,
+        "plainShapes": true,
+        "outlinedComposer": true
+      },
       "palette": {
         "light": {
           "canvas": "#FFFFFF",

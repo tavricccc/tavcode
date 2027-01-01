@@ -13,8 +13,8 @@ use crate::ui::shapes::Smooth;
 use crate::ui::slide::Slide;
 use crate::ui::phone::sheet::{Sheet, SheetHandle, sheet_rows};
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, ClickEvent, Context, Div, ElementId, 
-    FontWeight, Hsla, MouseButton, PathBuilder, Rgba, SharedString, Stateful, Svg, Transformation,
+    Animation, AnimationExt, AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId,
+    FontWeight, Hsla, MouseButton, PathBuilder, Pixels, Rgba, SharedString, Stateful, Svg, Transformation,
     Window, WindowControlArea, canvas, deferred, div, img, percentage, point, prelude::*, px, rgb, svg,
 };
 use std::cell::{Cell, RefCell};
@@ -262,9 +262,9 @@ pub fn content_card(focused: bool, t: &ThemeTokens) -> Div {
 }
 
 /// The whole corner reacts, and the face of an ordinary button shows it.
-fn caption_button(id: &'static str, symbol: &'static str, area: WindowControlArea, dark: bool) -> impl IntoElement {
+fn caption_button(id: &'static str, symbol: &'static str, area: WindowControlArea, t: &ThemeTokens) -> impl IntoElement {
     let close = area == WindowControlArea::Close;
-    let color = rgb(if dark { 0xEEEAF5 } else { 0x433F50 });
+    let color = rgb(if t.dark { 0xEEEAF5 } else { 0x433F50 });
     let (hovered, pressed): (Hsla, Hsla) = if close {
         (rgb(0xC42B1C).into(), rgb(0xA52519).into())
     } else {
@@ -284,7 +284,7 @@ fn caption_button(id: &'static str, symbol: &'static str, area: WindowControlAre
             div()
                 .id("caption-face")
                 .size(px(FACE))
-                .rounded_full()
+                .rounded(px(t.pill_radius(FACE)))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -299,21 +299,21 @@ fn caption_bar() -> Div {
 }
 
 /// Minimise, maximise/restore and close, drawn over the top-right corner like Electron's overlay.
-pub fn caption_buttons(window: &Window, dark: bool) -> impl IntoElement {
+pub fn caption_buttons(window: &Window, t: &ThemeTokens) -> impl IntoElement {
     let max = if window.is_maximized() { "window-restore" } else { "window-maximize" };
     caption_bar()
-        .child(caption_button("window-min", "window-minimize", WindowControlArea::Min, dark))
-        .child(caption_button("window-max", max, WindowControlArea::Max, dark))
-        .child(close_symbol(dark))
+        .child(caption_button("window-min", "window-minimize", WindowControlArea::Min, t))
+        .child(caption_button("window-max", max, WindowControlArea::Max, t))
+        .child(close_symbol(t))
 }
 
 /// Only the close button, for a window with a fixed size.
-pub fn close_button(dark: bool) -> impl IntoElement {
-    caption_bar().child(close_symbol(dark))
+pub fn close_button(t: &ThemeTokens) -> impl IntoElement {
+    caption_bar().child(close_symbol(t))
 }
 
-fn close_symbol(dark: bool) -> impl IntoElement {
-    caption_button("window-close", "x", WindowControlArea::Close, dark)
+fn close_symbol(t: &ThemeTokens) -> impl IntoElement {
+    caption_button("window-close", "x", WindowControlArea::Close, t)
 }
 
 /// Two-letter project badge, or a dashed bubble for a chat without a project.
@@ -389,7 +389,7 @@ impl TavcodeApp {
     /// Status chip of a thread; `None` for a finished chat that was already read.
     pub fn thread_state(&self, thread: &Thread, show_idle: bool) -> Option<Div> {
         let (symbol, label, tone) = self.thread_status(thread, show_idle)?;
-        Some(tone.chip(&self.theme, |size, fg| Some(status_symbol(symbol, thread, size, fg))).child(label))
+        Some(tone.chip(&self.theme, |size, fg| Some(status_symbol(symbol, thread, size, fg, &self.theme))).child(label))
     }
 
     /// The same without a background, for a list.
@@ -404,7 +404,7 @@ impl TavcodeApp {
                 .gap(px(4.0))
                 .text_color(color)
                 .whitespace_nowrap()
-                .child(status_symbol(symbol, thread, 12.0, color))
+                .child(status_symbol(symbol, thread, 12.0, color, &self.theme))
                 .child(label),
         )
     }
@@ -435,10 +435,10 @@ impl TavcodeApp {
     }
 }
 
-fn status_symbol(name: Option<&str>, thread: &Thread, size: f32, color: Rgba) -> AnyElement {
+fn status_symbol(name: Option<&str>, thread: &Thread, size: f32, color: Rgba, t: &ThemeTokens) -> AnyElement {
     match name {
         Some(name) => icon(name, size, color).into_any_element(),
-        None => loader(SharedString::from(format!("loader-{}", thread.id)), size, color).into_any_element(),
+        None => loader(SharedString::from(format!("loader-{}", thread.id)), size, color, t).into_any_element(),
     }
 }
 
@@ -446,7 +446,7 @@ fn status_symbol(name: Option<&str>, thread: &Thread, size: f32, color: Rgba) ->
 pub fn badge_pill(badge: String, t: &ThemeTokens) -> Div {
     div()
         .px(px(3.0))
-        .rounded_full()
+        .rounded(px(t.pill_radius(13.0)))
         .bg(t.secondary)
         .border_1()
         .border_color(t.surface)
@@ -497,7 +497,7 @@ impl Tone {
             .gap(px(c.chip_gap))
             .h(px(c.chip_height))
             .px(px(5.0))
-            .rounded_full()
+            .rounded(px(t.pill_radius(c.chip_height)))
             .bg(bg)
             .text_color(fg)
             .text_size(px(c.chip_font_size))
@@ -515,54 +515,62 @@ pub(super) fn activity_animation(period: Duration) -> Animation {
     Animation::new(period).repeat_synced().with_steps(steps)
 }
 
-/// Morphing & spinning Material Design 3 Expressive loader (`md3e-loader-shape`).
-pub fn loader(id: impl Into<ElementId>, size: f32, color: impl Into<Hsla>) -> impl IntoElement {
+/// Turns while something runs: a morphing Material 3 Expressive shape, or a ring in a plain theme.
+pub fn loader(id: impl Into<ElementId>, size: f32, color: impl Into<Hsla>, t: &ThemeTokens) -> impl IntoElement {
     let color: Hsla = color.into();
-    div().size(px(size)).flex_none().with_animation(
-        id,
-        activity_animation(Duration::from_millis(2800)),
-        move |el, delta| {
-            let phase = (delta * SHAPES.len() as f32) % SHAPES.len() as f32;
-            let a = (phase.floor() as usize) % SHAPES.len();
-            let b = (a + 1) % SHAPES.len();
-            // Smooth ease inside each morph quarter
-            let raw_t = phase.fract();
-            let t = raw_t * raw_t * (3.0 - 2.0 * raw_t);
-            let angle = delta * std::f32::consts::TAU;
-            let pulse = 1.0 - 0.06 * (delta * 8.0 * std::f32::consts::PI).sin().abs();
-            el.child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, _| {
-                        let center = bounds.center();
-                        let w = f32::from(bounds.size.width) * pulse;
-                        let h = f32::from(bounds.size.height) * pulse;
-                        let (sin, cos) = angle.sin_cos();
-                        let mut path = PathBuilder::fill();
-                        for i in 0..SHAPES[a].len() {
-                            let (ax, ay) = SHAPES[a][i];
-                            let (bx, by) = SHAPES[b][i];
-                            let nx = (ax + (bx - ax) * t) / 100.0 - 0.5;
-                            let ny = (ay + (by - ay) * t) / 100.0 - 0.5;
-                            let rx = nx * cos - ny * sin;
-                            let ry = nx * sin + ny * cos;
-                            let pt = center + point(px(rx * w), px(ry * h));
-                            if i == 0 {
-                                path.move_to(pt);
-                            } else {
-                                path.line_to(pt);
-                            }
-                        }
-                        path.close();
-                        if let Ok(built) = path.build() {
-                            window.paint_path(built, color);
-                        }
-                    },
-                )
-                .size_full(),
-            )
-        },
-    )
+    let plain = t.style.plain_shapes;
+    let period = Duration::from_millis(if plain { 1200 } else { 2800 });
+    div().size(px(size)).flex_none().with_animation(id, activity_animation(period), move |el, delta| {
+        let paint = move |bounds: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
+            if plain { paint_ring(bounds, delta, color, window) } else { paint_morph(bounds, delta, color, window) }
+        };
+        el.child(canvas(|_, _, _| (), paint).size_full())
+    })
+}
+
+/// A faint ring with a quarter of it in full color, `turn` (0 to 1) of the way around.
+fn paint_ring(bounds: Bounds<Pixels>, turn: f32, color: Hsla, window: &mut Window) {
+    const STEPS: usize = 48;
+    let center = bounds.center();
+    let size = f32::from(bounds.size.width);
+    let stroke = (size * 0.12).clamp(1.5, 3.0);
+    let radius = (size - stroke) / 2.0;
+    for (steps, color) in [(STEPS, color.opacity(0.2)), (STEPS / 4, color)] {
+        let mut path = PathBuilder::stroke(px(stroke));
+        for i in 0..=steps {
+            let (sin, cos) = ((turn + i as f32 / STEPS as f32) * std::f32::consts::TAU).sin_cos();
+            let at = center + point(px(cos * radius), px(sin * radius));
+            if i == 0 { path.move_to(at) } else { path.line_to(at) }
+        }
+        if let Ok(path) = path.build() {
+            window.paint_path(path, color);
+        }
+    }
+}
+
+fn paint_morph(bounds: Bounds<Pixels>, delta: f32, color: Hsla, window: &mut Window) {
+    let phase = (delta * SHAPES.len() as f32) % SHAPES.len() as f32;
+    let a = (phase.floor() as usize) % SHAPES.len();
+    let b = (a + 1) % SHAPES.len();
+    // Smooth ease inside each morph quarter
+    let raw_t = phase.fract();
+    let t = raw_t * raw_t * (3.0 - 2.0 * raw_t);
+    let pulse = 1.0 - 0.06 * (delta * 8.0 * std::f32::consts::PI).sin().abs();
+    let center = bounds.center();
+    let w = f32::from(bounds.size.width) * pulse;
+    let h = f32::from(bounds.size.height) * pulse;
+    let (sin, cos) = (delta * std::f32::consts::TAU).sin_cos();
+    let mut path = PathBuilder::fill();
+    for (i, ((ax, ay), (bx, by))) in SHAPES[a].into_iter().zip(SHAPES[b]).enumerate() {
+        let nx = (ax + (bx - ax) * t) / 100.0 - 0.5;
+        let ny = (ay + (by - ay) * t) / 100.0 - 0.5;
+        let at = center + point(px((nx * cos - ny * sin) * w), px((nx * sin + ny * cos) * h));
+        if i == 0 { path.move_to(at) } else { path.line_to(at) }
+    }
+    path.close();
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
+    }
 }
 
 /// Ease-out cubic curve matching MD3 Expressive spatial deceleration.

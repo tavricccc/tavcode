@@ -2,8 +2,9 @@
 //! GPUI stops at the ends and leaves this to the container.
 
 use crate::platform::{Haptic, feel};
+use crate::theme::ThemeTokens;
 use gpui::{
-    AnyElement, App, Bounds, Element, ElementId, Entity, GlobalElementId, Hitbox, Hsla, HitboxBehavior, InspectorElementId, LayoutId,
+    AnyElement, App, Bounds, Element, ElementId, Entity, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, LayoutId,
     ListState, Pixels, ScrollEvent, ScrollHandle, ScrollSource, Stateful, StyleRefinement, TouchPhase, Window, canvas, div,
     point, prelude::*, px,
 };
@@ -231,7 +232,7 @@ pub struct Bouncy {
 
 struct Refresh {
     busy: bool,
-    color: Hsla,
+    theme: ThemeTokens,
     start: OnRefresh,
 }
 
@@ -239,8 +240,8 @@ type OnRefresh = Rc<dyn Fn(&mut Window, &mut App)>;
 
 impl Bouncy {
     /// Pulling the top down calls `start`. The content stays a little lower while `busy`.
-    pub fn refresh(mut self, busy: bool, color: impl Into<Hsla>, start: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        self.refresh = Some(Refresh { busy, color: color.into(), start: Rc::new(start) });
+    pub fn refresh(mut self, busy: bool, t: &ThemeTokens, start: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.refresh = Some(Refresh { busy, theme: t.clone(), start: Rc::new(start) });
         self
     }
 
@@ -278,7 +279,7 @@ impl RenderOnce for Bouncy {
                     .flex()
                     .justify_center()
                     .opacity(shown)
-                    .child(loader("refresh-loader", 22.0, refresh.color))
+                    .child(loader("refresh-loader", 22.0, refresh.theme.text_muted, &refresh.theme))
             })
         });
         div()

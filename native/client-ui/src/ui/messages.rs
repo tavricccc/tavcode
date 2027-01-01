@@ -2,7 +2,7 @@
 //! and mouse text selection, code blocks, work groups, subagent rows, approvals/secrets/forms,
 //! turn image galleries, jump-to-latest button, and turns scrubber.
 
-use crate::ui::shapes::{Smooth, group_corners, wavy_rule};
+use crate::ui::shapes::{Smooth, group_corners, rule};
 use crate::ui::parts::{Tactile, TooltipExt};
 use crate::platform::{Haptic, feel};
 use crate::file_ref::{ParsedFileRef, RefKind};
@@ -1903,7 +1903,7 @@ fn render_assistant_code_chunk(
                             .id(SharedString::from(format!("copy-code-{uid}")))
                             .px(px(8.0))
                             .py(px(2.0))
-                            .rounded_full()
+                            .rounded(px(t.pill_radius(20.0)))
                             .hover(|s| s.bg(t.hover_overlay()))
                             .active(|s| s.bg(t.press_overlay()))
                             .on_tap(cx.listener(move |this, _, _, cx| {
@@ -1993,7 +1993,7 @@ fn render_virtual_row(
                         .id(SharedString::from(format!("older-history-{}", ctx.scope)))
                         .px(px(12.0))
                         .py(px(6.0))
-                        .rounded_full()
+                        .rounded(px(t.pill_radius(32.0)))
                         .text_size(t.font(13.0))
                         .text_color(t.text_muted)
                         .when(!loading, |el| {
@@ -3223,7 +3223,7 @@ fn render_timeline_inner(
                     .ml(px(-19.0))
                     .w(px(38.0))
                     .h(px(38.0))
-                    .rounded(px(999.0))
+                    .rounded(px(t.pill_radius(38.0)))
                     .bg(t.surface_overlay)
                     .border_1()
                     .border_color(t.border)
@@ -3330,7 +3330,7 @@ fn render_turns_scrubber(
                     .max_w_full()
                     .px(px(12.0))
                     .py(px(6.0))
-                    .rounded(px(999.0))
+                    .rounded(px(t.pill_radius(32.0)))
                     .bg(t.surface_overlay)
                     .border_1()
                     .border_color(t.border)
@@ -3551,7 +3551,7 @@ fn render_work_block(
                 .pb(px(if phone { 4.0 } else { 5.0 }))
                 .px(px(2.0))
                 .when(phone, |s| s.min_h(px(38.0)))
-                .child(wavy_rule(t.border).w_auto().absolute().bottom_0().left_0().right_0())
+                .child(rule(t).w_auto().absolute().bottom_0().left_0().right_0())
                 .flex()
                 .items_center()
                 .gap(px(6.0))
@@ -3575,6 +3575,7 @@ fn render_work_block(
                         SharedString::from(format!("work-loader-{id}")),
                         13.0,
                         t.accent,
+                        t,
                     ))
                 })
                 .child(label)
@@ -5023,7 +5024,7 @@ fn render_approval_card(
                             .h(px(22.0))
                             .pl(px(6.0))
                             .pr(px(8.0))
-                            .rounded(px(999.0))
+                            .rounded(px(t.pill_radius(22.0)))
                             .bg(rgba_alpha(fg, 0.14))
                             .text_color(fg)
                             .text_size(t.font(12.0))
@@ -5191,7 +5192,7 @@ fn render_secret_card(
                         .h(px(22.0))
                         .pl(px(6.0))
                         .pr(px(8.0))
-                        .rounded(px(999.0))
+                        .rounded(px(t.pill_radius(22.0)))
                         .bg(bg)
                         .text_color(fg)
                         .text_size(t.font(12.0))
@@ -5289,7 +5290,7 @@ fn render_turn_notice(icon: &'static str, label: String, t: &ThemeTokens) -> Any
             div()
                 .px(px(12.0))
                 .py(px(8.0))
-                .rounded_full()
+                .rounded(px(t.pill_radius(34.0)))
                 .bg(t.muted)
                 .text_color(t.text_muted)
                 .text_size(t.font(13.0))
@@ -5467,7 +5468,7 @@ fn render_waiting_strip(
             .gap(px(8.0))
             .text_size(t.font(13.0))
             .text_color(t.text_muted)
-            .child(loader(SharedString::from(format!("waiting-{}", thread.id)), 14.0, t.accent))
+            .child(loader(SharedString::from(format!("waiting-{}", thread.id)), 14.0, t.accent, t))
             .child(div().min_w_0().truncate().child(SharedString::from(format!("等待中 · {title}"))))
             .children(elapsed.map(|ms| div().flex_none().child(SharedString::from(format_elapsed_ms(ms)))))
             .child(strip_button("waiting-details", "詳情", t, cx.listener(move |this, _, _, cx| {
@@ -5756,7 +5757,7 @@ fn render_md_block(
                                 .id(SharedString::from(format!("copy-code-{uid}")))
                                 .px(px(8.0))
                             .py(px(2.0))
-                            .rounded_full()
+                            .rounded(px(t.pill_radius(20.0)))
                                 .hover(|s| s.bg(t.hover_overlay()))
                                 .active(|s| s.bg(t.press_overlay()))
                                 .on_tap(cx.listener(move |this, _, _, cx| {
@@ -5913,7 +5914,7 @@ fn render_md_block(
                 }))
                 .into_any_element()
         }
-        Block::Rule => wavy_rule(t.border).into_any_element(),
+        Block::Rule => rule(t).into_any_element(),
     }
 }
 

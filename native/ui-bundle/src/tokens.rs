@@ -188,10 +188,21 @@ model! {
         #[schemars(regex(pattern = "^builtin/[a-z0-9-]+$"))]
         pub id: Arc<str>,
         pub name: Arc<str>,
-        /// Draws the message box as a line around the page color instead of a filled box.
-        #[serde(default)]
-        pub outlined_composer: bool,
+        pub style: ThemeStyle,
         pub palette: ByMode<Palette>,
+    }
+
+    /// What a theme decides beside its colors. The default is the look of Material 3 Expressive.
+    pub struct ThemeStyle {
+        /// Multiplies the corner radii.
+        pub round: f32 [0.0, 2.0],
+        /// Multiplies the opacity of shadows.
+        pub shadow_strength: f32 [0.0, 1.0],
+        /// Small corners, circles, straight lines and a plain spinner instead of pills, scallops, waves
+        /// and the morphing loader.
+        pub plain_shapes: bool,
+        /// Draws the message box as a line around the page color instead of a filled box.
+        pub outlined_composer: bool,
     }
 
     pub struct DriverColors {
@@ -237,6 +248,12 @@ model! {
     }
 }
 
+impl Default for ThemeStyle {
+    fn default() -> Self {
+        Self { round: 1.0, shadow_strength: 1.0, plain_shapes: false, outlined_composer: false }
+    }
+}
+
 /// Colors with every scheme already worked out.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Colors {
@@ -254,6 +271,11 @@ impl Colors {
     /// The built-in theme such as `builtin/clean`. The default theme and its schemes are not among them.
     pub fn theme(&self, id: &str) -> Option<&BuiltinTheme> {
         self.themes.iter().find(|t| &*t.id == id)
+    }
+
+    /// The style of a built-in theme; the default one for everything else.
+    pub fn style(&self, id: &str) -> ThemeStyle {
+        self.theme(id).map(|t| t.style.clone()).unwrap_or_default()
     }
 
     /// The palette of a built-in theme or of a scheme such as `default/blue`; the first scheme when `id` is unknown.

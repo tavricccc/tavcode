@@ -467,7 +467,7 @@ pub(super) fn render_list(
                 this.refresh_threads();
                 cx.notify();
             });
-            list.refresh(app.phone.refreshing, t.text_muted, move |window, cx| refresh(&(), window, cx)).into_any_element()
+            list.refresh(app.phone.refreshing, t, move |window, cx| refresh(&(), window, cx)).into_any_element()
         } else {
             list.into_any_element()
         }
@@ -571,7 +571,7 @@ fn render_grip(
                             .max_w_full()
                             .h(px(38.0))
                             .px(px(14.0))
-                            .rounded_full()
+                            .rounded(px(t.pill_radius(38.0)))
                             .bg(t.surface_overlay)
                             .border_1()
                             .border_color(t.border)

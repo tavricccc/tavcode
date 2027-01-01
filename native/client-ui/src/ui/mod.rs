@@ -5644,7 +5644,7 @@ impl Render for TavcodeApp {
                             let symbol = if toast.is_error {
                                 parts::icon("circle-alert", 16.0, t.error).into_any_element()
                             } else if let Some(running) = &toast.running {
-                                parts::loader(("toast-running", running.id), 14.0, t.accent).into_any_element()
+                                parts::loader(("toast-running", running.id), 14.0, t.accent, &t).into_any_element()
                             } else {
                                 parts::icon("info", 16.0, t.text_muted).into_any_element()
                             };
@@ -5680,7 +5680,7 @@ impl Render for TavcodeApp {
             })
             // 8. Window buttons overlaid in top-right 40px titlebar
             .when(supports(Feature::WindowControls), |el| {
-                el.child(parts::caption_buttons(window, self.dark_mode))
+                el.child(parts::caption_buttons(window, &self.theme))
             })
     }
 }

@@ -12,18 +12,17 @@
         "name": {
           "type": "string"
         },
-        "outlinedComposer": {
-          "default": false,
-          "description": "Draws the message box as a line around the page color instead of a filled box.",
-          "type": "boolean"
-        },
         "palette": {
           "$ref": "#/$defs/ByMode"
+        },
+        "style": {
+          "$ref": "#/$defs/ThemeStyle"
         }
       },
       "required": [
         "id",
         "name",
+        "style",
         "palette"
       ],
       "type": "object"
@@ -356,6 +355,35 @@
         "name",
         "swatch"
       ],
+      "type": "object"
+    },
+    "ThemeStyle": {
+      "additionalProperties": false,
+      "description": "What a theme decides beside its colors. The default is the look of Material 3 Expressive.",
+      "properties": {
+        "outlinedComposer": {
+          "description": "Draws the message box as a line around the page color instead of a filled box.",
+          "type": "boolean"
+        },
+        "plainShapes": {
+          "description": "Small corners, circles, straight lines and a plain spinner instead of pills, scallops, waves\nand the morphing loader.",
+          "type": "boolean"
+        },
+        "round": {
+          "description": "Multiplies the corner radii.",
+          "format": "float",
+          "maximum": 2.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "shadowStrength": {
+          "description": "Multiplies the opacity of shadows.",
+          "format": "float",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        }
+      },
       "type": "object"
     }
   },

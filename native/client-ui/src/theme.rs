@@ -5,7 +5,7 @@ use crate::protocol::ThemeJsonV1;
 use gpui::{BoxShadow, Font, FontFallbacks, Hsla, Pixels, Rgba, point, px, rgb, rgba};
 use std::borrow::Cow;
 use std::sync::Arc;
-use tavcode_ui_bundle::{ColorToken, ControlStyle, MenuStyle, Motion, SettingsStyle, ShadowToken, SizeClass, UiSnapshot};
+use tavcode_ui_bundle::{ColorToken, ControlStyle, MenuStyle, Motion, SettingsStyle, ShadowToken, SizeClass, ThemeStyle, UiSnapshot};
 
 pub const FONT_SANS: &str = "SweiInter";
 pub const FONT_MONO: &str = "JetBrains Mono";
@@ -52,7 +52,6 @@ pub fn embedded_fonts() -> Vec<Cow<'static, [u8]>> {
 pub struct ThemeTokens {
     pub id: String,
     pub dark: bool,
-    pub round: f32,
     pub canvas: Rgba,
     pub chrome: Rgba,
     pub toolbar: Rgba,
@@ -86,8 +85,7 @@ pub struct ThemeTokens {
     pub error: Rgba,
     pub warning: Rgba,
     pub success: Rgba,
-    /// The message box is a line around the page color instead of a filled box.
-    pub outlined_composer: bool,
+    pub style: ThemeStyle,
     /// Sizes, shadows and motion come from here, picked for `size`.
     pub ui: Arc<UiSnapshot>,
     pub size: SizeClass,
@@ -95,7 +93,7 @@ pub struct ThemeTokens {
 
 impl ThemeTokens {
     pub fn radius(&self, base_px: f32) -> f32 {
-        (base_px * self.round).max(0.0)
+        (base_px * self.style.round).max(0.0)
     }
 
     /// Small rows, and links within a text.
@@ -115,6 +113,11 @@ impl ThemeTokens {
     /// Dialogs, floating panels and bottom sheets.
     pub fn panel_radius(&self) -> f32 {
         self.radius(self.ui.tokens.radius.xl)
+    }
+
+    /// Chips, segments and other controls `height` tall: pills, or small corners in a plain theme.
+    pub fn pill_radius(&self, height: f32) -> f32 {
+        if self.style.plain_shapes { self.radius(height * 0.4) } else { 9999.0 }
     }
 
     /// Corners of a surface `padding` inside one with the corners `outer`, so the gap keeps its width
@@ -156,7 +159,6 @@ impl ThemeTokens {
         Self {
             id: theme_id.to_string(),
             dark,
-            round: 1.0,
             canvas: rgba(palette.canvas.0),
             chrome: rgba(palette.chrome.0),
             toolbar: rgba(palette.toolbar.0),
@@ -190,7 +192,7 @@ impl ThemeTokens {
             error: rgba(palette.error.0),
             warning: rgba(palette.warning.0),
             success: rgba(palette.success.0),
-            outlined_composer: ui.tokens.colors.theme(theme_id).is_some_and(|theme| theme.outlined_composer),
+            style: ui.tokens.colors.style(theme_id),
             size,
             ui,
         }
@@ -216,7 +218,7 @@ impl ThemeTokens {
         let layers = self.ui.tokens.shadows.get(token).iter();
         layers
             .map(|s| BoxShadow {
-                color: rgba(s.color.0).into(),
+                color: Hsla::from(rgba(s.color.0)).opacity(self.style.shadow_strength),
                 offset: point(px(s.x), px(s.y)),
                 blur_radius: px(s.blur),
                 spread_radius: px(s.spread),
@@ -274,7 +276,7 @@ impl ThemeTokens {
         base.id = id.to_string();
         if let Some(css) = &json.css {
             if let Some(r) = extract_css_number(css, "--round") {
-                base.round = r.clamp(0.0, 2.0);
+                base.style.round = r.clamp(0.0, 2.0);
             }
         }
         let map = if dark {
@@ -362,4 +364,18 @@ pub fn monogram_tone(monogram: &str) -> (Rgba, Rgba) {
     let hash = monogram.encode_utf16().fold(0u32, |h, c| h.wrapping_mul(31).wrapping_add(c as u32));
     let (bg, fg) = TONES[hash as usize % TONES.len()];
     (rgba(bg << 8 | 0x24), rgb(fg))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_plain_theme_gives_up_pills_and_strong_shadows() {
+        let (usual, clean) = (ThemeTokens::builtin("default", false), ThemeTokens::builtin("builtin/clean", false));
+        assert!(usual.pill_radius(30.0) >= 15.0 && clean.pill_radius(30.0) < 15.0);
+        assert!(clean.card_radius() < usual.card_radius());
+        let strength = |t: &ThemeTokens| t.shadow(ShadowToken::Dialog)[0].color.a;
+        assert!(strength(&clean) < strength(&usual));
+    }
 }

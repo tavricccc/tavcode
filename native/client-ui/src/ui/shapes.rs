@@ -1,6 +1,7 @@
-//! Shapes GPUI has no style for: corners of continuous curvature, and wavy horizontal rules.
+//! Shapes GPUI has no style for: corners of continuous curvature, and horizontal rules.
 
-use gpui::{Bounds, Canvas, Corners, Hsla, PathBuilder, Pixels, Point, Window, canvas, point, prelude::*, px};
+use crate::theme::ThemeTokens;
+use gpui::{Bounds, Canvas, Corners, Hsla, PathBuilder, Pixels, Point, Window, canvas, fill, point, prelude::*, px, size};
 
 /// How much of a corner eases into the straight edges, as in Apple's `.continuous`.
 const SMOOTHING: f32 = 0.6;
@@ -132,12 +133,18 @@ pub fn group_corners(at: usize, count: usize, outer: f32, inner: f32) -> Corners
     Corners { top_left: top, top_right: top, bottom_right: bottom, bottom_left: bottom }
 }
 
-pub fn wavy_rule(color: impl Into<Hsla>) -> Canvas<()> {
-    let color = color.into();
+/// A line across: a wave, or straight in a plain theme.
+pub fn rule(t: &ThemeTokens) -> Canvas<()> {
+    let (color, straight) = (Hsla::from(t.border), t.style.plain_shapes);
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
             if !in_sight(bounds, window) {
+                return;
+            }
+            if straight {
+                let top = bounds.origin + point(px(0.0), px((WAVE_HEIGHT / 2.0).floor()));
+                window.paint_quad(fill(Bounds::new(top, size(bounds.size.width, px(1.0))), color));
                 return;
             }
             let length = f32::from(bounds.size.width);
@@ -166,7 +173,6 @@ pub fn wavy_rule(color: impl Into<Hsla>) -> Canvas<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::size;
 
     #[test]
     fn a_corner_ends_as_far_along_the_second_edge_as_it_starts_on_the_first() {
