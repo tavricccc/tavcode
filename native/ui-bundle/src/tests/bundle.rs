@@ -65,7 +65,7 @@ fn a_built_in_theme_brings_its_own_colors() {
 fn only_a_built_in_theme_changes_the_style() {
     let colors = &UiSnapshot::builtin().tokens.colors;
     let clean = colors.style("builtin/clean");
-    assert!(clean.plain_shapes && clean.outlined_composer && clean.round < 1.0 && clean.shadow_strength < 1.0);
+    assert!(clean.plain_shapes && clean.outlined_composer && clean.shadow_strength < 1.0);
     for id in ["default", "default/blue", "builtin/unknown"] {
         assert_eq!(colors.style(id), ThemeStyle::default());
     }

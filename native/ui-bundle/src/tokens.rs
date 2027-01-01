@@ -198,8 +198,7 @@ model! {
         pub round: f32 [0.0, 2.0],
         /// Multiplies the opacity of shadows.
         pub shadow_strength: f32 [0.0, 1.0],
-        /// Small corners, circles, straight lines and a plain spinner instead of pills, scallops, waves
-        /// and the morphing loader.
+        /// Circles, straight lines and a plain spinner instead of scallops, waves and the morphing loader.
         pub plain_shapes: bool,
         /// Draws the message box as a line around the page color instead of a filled box.
         pub outlined_composer: bool,

@@ -109,12 +109,10 @@ pub fn render_context_card(
         });
     let mut card = crate::ui::bounce::bouncy_box("context-card-bounce", card);
 
-    let mut has_section = false;
-    let section = |with_border: bool| {
+    let section = || {
         div()
             .px(px(pad_x))
             .py(px(pad_y))
-            .when(with_border, |s| s.border_t_1().border_color(t.border))
             .flex()
             .flex_col()
             .gap(px(2.0))
@@ -133,7 +131,7 @@ pub fn render_context_card(
             "—".to_string()
         };
         card = card.child(
-            section(has_section)
+            section()
                 .child(
                     div()
                         .h(px(row_height))
@@ -162,7 +160,6 @@ pub fn render_context_card(
                     el.child(div().mx(px(10.0)).mb(px(6.0)).child(quota_track(p as f64, 4.0, &t)))
                 }),
         );
-        has_section = true;
     }
 
     // Section 1: Device + folder (+ local Explorer / Editor actions)
@@ -170,7 +167,7 @@ pub fn render_context_card(
     let dir_editor = dir.clone();
     let editor_name = editor_display_name(&app.settings.default_editor);
     card = card.child(
-        section(has_section)
+        section()
             .child(
                 div()
                     .id("ctx-open-files")
@@ -237,12 +234,11 @@ pub fn render_context_card(
                 )
             }),
     );
-    has_section = true;
 
     // Section 2: Git branch & diff
     if let Some(branch) = &thread.branch {
         card = card.child(
-            section(has_section)
+            section()
                 .child(
                     div()
                         .h(px(row_height))
@@ -300,7 +296,7 @@ pub fn render_context_card(
     if !bg_tasks.is_empty() {
         let active_count = bg_tasks.iter().filter(|task| task.active).count();
         card = card.child(
-            section(has_section).child(
+            section().child(
                 div()
                     .id("ctx-bg-tasks")
                     .h(px(row_height))
@@ -332,7 +328,7 @@ pub fn render_context_card(
         let count_str = children.len().to_string();
         let expanded = app.subagents_expanded;
         card = card.child(
-            section(has_section)
+            section()
                 .child(
                     div()
                         .flex()
@@ -365,7 +361,7 @@ pub fn render_context_card(
                                 .id("ctx-open-subagents-drawer")
                                 .size(px(30.0))
                                 .flex_none()
-                                .rounded(px(t.pill_radius(30.0)))
+                                .rounded_full()
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -448,7 +444,7 @@ pub fn render_context_card(
     let has_windows = !usage_windows.is_empty();
     let limits_open = app.context_limits_open;
     card = card.child(
-        section(has_section)
+        section()
             .child(
                 div()
                     .id("ctx-open-usage")

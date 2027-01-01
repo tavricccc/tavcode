@@ -139,9 +139,9 @@ impl Painter<'_> {
                     .into_any_element()
             }
             Node::List(n) => {
-                let rows = self.nodes(&n.children, at, cx).into_iter().enumerate();
+                let rows = self.nodes(&n.children, at, cx);
                 self.container(n, div().flex().flex_col())
-                    .children(rows.map(|(i, row)| div().when(i > 0, |s| s.border_t_1().border_color(t.border)).child(row)))
+                    .children(rows)
                     .into_any_element()
             }
             Node::Scroll(n) => crate::ui::bounce::bouncy_box(SharedString::from(format!("{at}/bounce")), div()

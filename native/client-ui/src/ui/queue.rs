@@ -212,7 +212,7 @@ pub(super) fn render(
             .text_size(t.font(if app.phone.active() { 15.0 } else { 14.0 }))
             .text_color(t.text)
             .children(head)
-            .when(divided, |el| el.child(div().flex_none().h(px(1.0)).mx(px(10.0)).my(px(4.0)).bg(t.border)))
+            .when(divided, |el| el.child(div().flex_none().h(px(8.0))))
             .children(list)
             .children(menu)
             .into_any_element(),

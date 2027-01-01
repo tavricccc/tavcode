@@ -100,8 +100,6 @@ pub fn render_quick_setup_dialog(
                 .min_h(px(52.0))
                 .pl(px(20.0))
                 .pr(px(14.0))
-                .border_b_1()
-                .border_color(t.border)
                 .flex()
                 .items_center()
                 .gap(px(12.0))
@@ -161,8 +159,6 @@ pub fn render_quick_setup_dialog(
             div()
                 .min_h(px(58.0))
                 .px(px(20.0))
-                .border_t_1()
-                .border_color(t.border)
                 .flex()
                 .items_center()
                 .justify_between()
@@ -274,8 +270,6 @@ pub fn render_quick_setup_phone_page(
                 .flex_none()
                 .h(px(style.bar_height))
                 .px(px(16.0))
-                .border_b_1()
-                .border_color(t.border)
                 .flex()
                 .items_center()
                 .justify_between()
@@ -313,8 +307,6 @@ pub fn render_quick_setup_phone_page(
                 .px(px(style.page_padding_x))
                 .pt(px(12.0))
                 .pb(insets.bottom + px(16.0))
-                .border_t_1()
-                .border_color(t.border)
                 .child(
                     render_md_btn(
                         "qs-phone-done",
@@ -631,7 +623,6 @@ fn render_ai_tools_step(
                                 .to_string();
 
                             div()
-                                .when(idx > 0, |s| s.border_t_1().border_color(t.border))
                                 .min_h(px(50.0))
                                 .px(px(16.0))
                                 .py(px(9.0))
@@ -715,7 +706,6 @@ fn render_ai_tools_step(
                             let needs_node = is_npm && node_missing;
 
                             div()
-                                .when(idx > 0, |s| s.border_t_1().border_color(t.border))
                                 .min_h(px(50.0))
                                 .px(px(16.0))
                                 .py(px(9.0))

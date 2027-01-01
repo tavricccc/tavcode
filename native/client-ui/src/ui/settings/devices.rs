@@ -114,7 +114,6 @@ pub fn render_devices_section(
                                     .px(px(t.dialog().row_padding_x))
                                     .py(px(14.0))
                                     .smooth_corners(group_corners(i, count, outer, inner), t.muted)
-                                    .children(super::row_line(i == 0, t.dialog().row_padding_x, t))
                                     .flex()
                                     .items_center()
                                     .justify_between()

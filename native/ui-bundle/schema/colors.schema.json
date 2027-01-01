@@ -366,7 +366,7 @@
           "type": "boolean"
         },
         "plainShapes": {
-          "description": "Small corners, circles, straight lines and a plain spinner instead of pills, scallops, waves\nand the morphing loader.",
+          "description": "Circles, straight lines and a plain spinner instead of scallops, waves and the morphing loader.",
           "type": "boolean"
         },
         "round": {

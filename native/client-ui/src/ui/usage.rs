@@ -229,8 +229,6 @@ pub fn render_usage_dialog(
                 .min_h(px(48.0))
                 .pl(px(20.0))
                 .pr(px(15.0))
-                .border_b_1()
-                .border_color(t.border)
                 .flex()
                 .items_center()
                 .gap(px(10.0))
@@ -291,10 +289,9 @@ fn render_usage_group(
                 .px(px(16.0))
                 .flex()
                 .flex_col()
-                .children(accounts.iter().enumerate().map(|(idx, acct)| {
+                .children(accounts.iter().map(|acct| {
                     let label = account_label(acct, accounts);
                     div()
-                        .when(idx > 0, |s| s.border_t_1().border_color(t.border))
                         .py(px(14.0))
                         .flex()
                         .map(|s| if narrow { s.flex_col().gap(px(10.0)) } else { s.items_center().gap(px(20.0)) })

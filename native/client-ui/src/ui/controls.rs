@@ -119,7 +119,7 @@ pub fn button(
         })
 }
 
-/// A button with only an icon, round unless the theme is plain.
+/// A button with only an icon, round.
 pub fn icon_only(
     id: impl Into<SharedString>,
     icon: &'static str,
@@ -134,7 +134,7 @@ pub fn icon_only(
     let size = if small { c.small_button_height } else { c.button_height };
     shell(id.into(), variant, disabled, t, Box::new(on_click))
         .size(px(size))
-        .rounded(px(t.pill_radius(size)))
+        .rounded_full()
         .child(svg().path(crate::icons::svg_path(icon)).size(px(c.icon_size)).flex_none().text_color(text))
 }
 
@@ -235,13 +235,12 @@ pub struct SegmentPill {
     pub at: usize,
     pub bounds: SegmentBounds,
     pub color: Rgba,
-    pub radius: f32,
 }
 
 impl RenderOnce for SegmentPill {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let at = slide_to(self.id, self.at as f32, window, cx);
-        let (bounds, color, radius) = (self.bounds, self.color, px(self.radius));
+        let (bounds, color) = (self.bounds, self.color);
         canvas(
             |_, _, _| (),
             move |_, _, window, _| {
@@ -255,7 +254,7 @@ impl RenderOnce for SegmentPill {
                     point(between(from.origin.x, to.origin.x), from.origin.y),
                     size(between(from.size.width, to.size.width), from.size.height),
                 );
-                window.paint_quad(fill(pill, color).corner_radii(radius.min(pill.size.height / 2.0)));
+                window.paint_quad(fill(pill, color).corner_radii(pill.size.height / 2.0));
             },
         )
         .absolute()

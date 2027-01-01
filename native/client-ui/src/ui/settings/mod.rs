@@ -823,19 +823,16 @@ pub fn render_segments<V: AsRef<str> + Clone + 'static>(
     let c = t.controls();
     let bounds: controls::SegmentBounds = Rc::new(RefCell::new(vec![Default::default(); options.len()]));
     let at = options.iter().position(|(value, _)| value.as_ref() == active);
-    let outer = t.pill_radius(c.segment_height + c.segment_inset * 2.0);
-    let inner = t.nested_radius(outer, c.segment_inset);
     let pill = at.map(|at| controls::SegmentPill {
         id: SharedString::from(format!("{id}-pill")).into(),
         at,
         bounds: bounds.clone(),
         color: t.accent_surface,
-        radius: inner,
     });
     div()
         .relative()
         .p(px(c.segment_inset))
-        .rounded(px(outer))
+        .rounded_full()
         .bg(bg_override.unwrap_or(t.canvas))
         .flex()
         .flex_none()
@@ -850,7 +847,7 @@ pub fn render_segments<V: AsRef<str> + Clone + 'static>(
                 .relative()
                 .h(px(c.segment_height))
                 .px(px(c.segment_padding_x))
-                .rounded(px(inner))
+                .rounded_full()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1098,7 +1095,6 @@ pub fn render_setting_row(
         .px(px(d.row_padding_x))
         .py(px(d.row_padding_y))
         .smooth_corners(gpui::Corners { top_left: top, top_right: top, bottom_right: bottom, bottom_left: bottom }, t.muted)
-        .children(row_line(is_first, d.row_padding_x, t))
         .flex()
         .items_center()
         .justify_between()
@@ -1131,13 +1127,6 @@ pub fn render_setting_row(
         )
         .child(div().max_w_full().child(control))
         .into_any_element()
-}
-
-/// The line above a row of a card, from `inset` on. Rows with space between them need none.
-pub fn row_line(is_first: bool, inset: f32, t: &ThemeTokens) -> Option<impl IntoElement + use<>> {
-    let d = t.dialog();
-    (!is_first && d.row_gap == 0.0)
-        .then(|| div().absolute().top_0().left(px(inset)).right(px(d.row_padding_x)).h(px(1.0)).bg(with_alpha(t.text, 0.09)))
 }
 
 pub fn render_setting_group(rows: Vec<AnyElement>, t: &ThemeTokens) -> impl IntoElement {

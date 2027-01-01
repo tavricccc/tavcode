@@ -13,7 +13,7 @@ use crate::ui::parts::{
     popup_row, project_mark, shortcut_hint, title_bar,
 };
 use crate::ui::phone::sheet::SheetHandle;
-use crate::ui::sidebar_list::{BELOW_HEIGHT, HEADING_HEIGHT, Line, Lines, day_of};
+use crate::ui::sidebar_list::{BELOW_GAP, HEADING_HEIGHT, Line, Lines, day_of};
 use crate::ui::swipe::{SwipeAction, SwipeRow};
 use crate::ui::{ActiveModal, SettingsSection, TavcodeApp};
 use gpui::{
@@ -412,7 +412,7 @@ pub(super) fn render_list(
     let rows = threads.iter().zip(&below).map(|(thread, below)| {
         ((!thread.bot && !app.needs_attention(thread)).then(|| day_of(&thread.last_message_at, today)), below.len())
     });
-    let lines = Rc::new(Lines::new(rows, style.row_height));
+    let lines = Rc::new(Lines::new(rows, style.row_height, below_height(app)));
     let threads = Rc::new(threads);
     let grip = render_grip(app, &threads, &lines, end, t, cx);
     let heading = |name: &'static str| {
@@ -435,7 +435,7 @@ pub(super) fn render_list(
             .map(|line| match line {
                 Line::Heading(name) => heading(name),
                 Line::Row(ix) => render_row(app, &threads[*ix], t, cx),
-                Line::Below { row, at } => render_below(app, &threads[*row], &below[*row][*at], t, cx),
+                Line::Below { row, at } => render_below(app, &threads[*row], &below[*row], *at, t, cx),
             })
             .collect()
     };
@@ -571,7 +571,7 @@ fn render_grip(
                             .max_w_full()
                             .h(px(38.0))
                             .px(px(14.0))
-                            .rounded(px(t.pill_radius(38.0)))
+                            .rounded_full()
                             .bg(t.surface_overlay)
                             .border_1()
                             .border_color(t.border)
@@ -605,6 +605,8 @@ fn render_grip(
 
 /// Size of the logo in front of a title.
 const MARK_SIZE: f32 = 16.0;
+/// Space between a logo and the title after it.
+const LOGO_GAP: f32 = 8.0;
 
 /// The providers that other conversations work with for this one, each once, and the number of all subagents.
 fn subagents_of(app: &TavcodeApp, thread: &Thread) -> (Vec<DriverKind>, usize) {
@@ -710,10 +712,16 @@ fn press_for_menu(thread: &Thread, cx: &mut Context<TavcodeApp>) -> impl IntoEle
     })
 }
 
-/// A line below `parent`, hanging from a rule under its logo.
-fn render_below(app: &TavcodeApp, parent: &Thread, below: &Below, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
+/// Height of a line below a conversation, enough for a finger on a phone.
+fn below_height(app: &TavcodeApp) -> f32 {
+    if app.phone.active() { 42.0 } else { 30.0 }
+}
+
+/// Line `at` of those below `parent`. Its logo starts where the title of `parent` does.
+fn render_below(app: &TavcodeApp, parent: &Thread, lines: &[Below], at: usize, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
     let snap = app.dynamic_ui.snapshot();
     let style = snap.components.sidebar.get(app.size_class);
+    let below = &lines[at];
     let id = match below {
         Below::Subagent(child) => format!("subagent-{}", child.id),
         Below::Ended(_) => format!("ended-{}", parent.id),
@@ -724,18 +732,18 @@ fn render_below(app: &TavcodeApp, parent: &Thread, below: &Below, t: &ThemeToken
         .relative()
         .flex_1()
         .min_w_0()
-        .h(px(BELOW_HEIGHT - 2.0))
-        .px(px(8.0))
-        .rounded(px(t.radius(style.row_radius)))
+        .h(px(below_height(app) - 2.0))
+        .px(px(LOGO_GAP))
+        .rounded(px(t.control_radius()))
         .flex()
         .items_center()
-        .gap(px(8.0))
-        .text_size(px(13.0))
+        .gap(px(LOGO_GAP))
+        .text_size(px(style.row_title_font_size - 1.0))
         .map(|s| if active { s.bg(t.sidebar_row_active) } else { s.hover(|h| h.bg(t.sidebar_row_hover)) })
         .active(|s| s.bg(alpha(t.text, 0.09)));
     let row = match below {
         Below::Subagent(child) => opens_thread(row, child, t, cx)
-            .child(driver_mark(child.provider_driver, 14.0, t))
+            .child(driver_mark(child.provider_driver, MARK_SIZE, t))
             .child(
                 div()
                     .flex_1()
@@ -754,16 +762,19 @@ fn render_below(app: &TavcodeApp, parent: &Thread, below: &Below, t: &ThemeToken
                     this.ended_subagents_shown.insert(id.clone());
                     cx.notify();
                 }))
+                // In line with the titles above it.
+                .pl(px(LOGO_GAP + MARK_SIZE + LOGO_GAP))
                 .child(format!("另外 {count} 個已結束"))
         }
     };
     div()
         .w_full()
-        .h(px(BELOW_HEIGHT))
-        .pl(px(style.row_margin_x + style.row_padding_x + MARK_SIZE / 2.0))
-        .pr(px(style.row_margin_x))
+        .h(px(below_height(app)))
+        .when(at + 1 == lines.len(), |el| el.mb(px(BELOW_GAP)))
+        .pl(px(style.row_margin_x + style.row_padding_x + MARK_SIZE))
+        // What stands at the end lines up with the end of the other rows.
+        .pr(px(style.row_margin_x + style.row_padding_x - LOGO_GAP))
         .flex()
-        .child(div().flex_none().w(px(1.0)).h_full().mr(px(7.0)).bg(t.border))
         .child(row)
         .into_any_element()
 }
@@ -1007,8 +1018,6 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                 .when(in_pane, |s| {
                     s.child(div().absolute().left_0().top_0().bottom_0().w(px(3.0)).bg(crate::ui::parts::alpha(t.accent, 0.5)))
                 })
-                // Rows without space between them are told apart by a line.
-                .when(style.row_gap == 0.0, |s| s.border_b_1().border_color(crate::ui::parts::alpha(t.border, 0.65)))
                 .child(
                     line()
                         .relative()
@@ -1032,7 +1041,7 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                 .child(
                     line()
                         // In line with the title, past the logo.
-                        .when(one_line, |el| el.pl(px(MARK_SIZE + 8.0)))
+                        .when(one_line, |el| el.pl(px(MARK_SIZE + LOGO_GAP)))
                         .when(thread.bot && one_line, |el| el.child(icon("bot", 14.0, color)))
                         .children(layout.row_bottom.iter().filter_map(|item| part(*item))),
                 )
@@ -1115,7 +1124,7 @@ fn render_filter(app: &TavcodeApp, top: f32, right: f32, t: &ThemeTokens, cx: &m
                 .child(icon("server", 14.0, t.text_muted))
                 .child(div().min_w_0().truncate().child(name))
             }))
-            .child(div().h(px(1.0)).mx(px(8.0)).my(px(4.0)).bg(t.border))
+            .child(div().h(px(8.0)))
         })
         .children([
             ("all", &labels.filter_all),

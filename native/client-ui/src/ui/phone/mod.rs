@@ -418,8 +418,6 @@ impl TavcodeApp {
                     .px(px(6.0))
                     .pr(px(6.0 + caption_space()))
                     .gap(px(6.0))
-                    .border_b_1()
-                    .border_color(t.border)
                     .child(back(window, cx))
                     .child(
                         div()
@@ -597,7 +595,7 @@ pub(super) fn filter_chip(
             div()
                 .h(px(style.chip_height))
                 .px(px(style.chip_padding_x))
-                .rounded(px(t.pill_radius(style.chip_height)))
+                .rounded_full()
                 .flex()
                 .items_center()
                 .gap(px(3.0))

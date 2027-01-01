@@ -115,11 +115,6 @@ impl ThemeTokens {
         self.radius(self.ui.tokens.radius.xl)
     }
 
-    /// Chips, segments and other controls `height` tall: pills, or small corners in a plain theme.
-    pub fn pill_radius(&self, height: f32) -> f32 {
-        if self.style.plain_shapes { self.radius(height * 0.4) } else { 9999.0 }
-    }
-
     /// Corners of a surface `padding` inside one with the corners `outer`, so the gap keeps its width
     /// around the bend. Never below 4, unless the theme asks for square corners.
     pub fn nested_radius(&self, outer: f32, padding: f32) -> f32 {
@@ -371,10 +366,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_plain_theme_gives_up_pills_and_strong_shadows() {
+    fn clean_keeps_the_corners_and_has_lighter_shadows() {
         let (usual, clean) = (ThemeTokens::builtin("default", false), ThemeTokens::builtin("builtin/clean", false));
-        assert!(usual.pill_radius(30.0) >= 15.0 && clean.pill_radius(30.0) < 15.0);
-        assert!(clean.card_radius() < usual.card_radius());
+        assert_eq!(clean.card_radius(), usual.card_radius());
         let strength = |t: &ThemeTokens| t.shadow(ShadowToken::Dialog)[0].color.a;
         assert!(strength(&clean) < strength(&usual));
     }

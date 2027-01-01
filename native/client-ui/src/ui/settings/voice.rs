@@ -292,7 +292,6 @@ pub fn render_voice_section(
                     .px(px(t.dialog().row_padding_x))
                     .py(px(13.0))
                     .smooth_corners(group_corners(1, 2, outer, inner), t.muted)
-                    .children(super::row_line(false, t.dialog().row_padding_x, t))
                     .flex()
                     .flex_col()
                     .gap(px(8.0))

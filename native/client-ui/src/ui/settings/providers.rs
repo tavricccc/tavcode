@@ -548,7 +548,6 @@ fn render_providers_list(
                         .id(SharedString::from(format!("prov-row-{idx}")))
                         .when(idx == 0, |s| s.rounded_t(px(t.card_radius())))
                         .when(idx + 1 == rows, |s| s.rounded_b(px(t.card_radius())))
-                        .when(idx > 0, |s| s.border_t_1().border_color(t.border))
                         .min_h(px(44.0))
                         .px(px(16.0))
                         .py(px(9.0))
@@ -573,7 +572,7 @@ fn render_providers_list(
                                         div()
                                             .px(px(4.0))
                                             .py(px(1.0))
-                                            .rounded(px(t.pill_radius(14.0)))
+                                            .rounded_full()
                                             .bg(t.secondary)
                                             .text_size(px(10.0))
                                             .font_weight(FontWeight::SEMIBOLD)
@@ -625,7 +624,6 @@ fn render_providers_list(
                         div()
                             .id("prov-signed-out")
                             .when(rows == 1, |s| s.rounded_t(px(t.card_radius())))
-                            .when(rows > 1, |s| s.border_t_1().border_color(t.border))
                             .rounded_b(px(t.card_radius()))
                             .min_h(px(44.0))
                             .px(px(16.0))
@@ -711,7 +709,6 @@ fn render_providers_list(
                         .id(SharedString::from(format!("rt-row-{idx}")))
                         .when(idx == 0, |s| s.rounded_t(px(t.card_radius())))
                         .when(idx + 1 == runtimes.len(), |s| s.rounded_b(px(t.card_radius())))
-                        .when(idx > 0, |s| s.border_t_1().border_color(t.border))
                         .min_h(px(44.0))
                         .px(px(16.0))
                         .py(px(9.0))
@@ -819,7 +816,6 @@ pub(crate) fn render_tool_row(
     let track_bg = with_alpha(t.text, 0.09);
 
     div()
-        .when(idx > 0, |s| s.border_t_1().border_color(t.border))
         .min_h(px(52.0))
         .px(px(16.0))
         .py(px(10.0))
@@ -1528,8 +1524,6 @@ fn render_storage_locations_block(
     let multi = locations.is_some_and(|l| l.len() > 1);
 
     div()
-        .border_t_1()
-        .border_color(t.border)
         .pt(px(12.0))
         .pb(px(4.0))
         .flex()

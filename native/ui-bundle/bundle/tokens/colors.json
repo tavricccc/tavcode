@@ -164,7 +164,7 @@
       "id": "builtin/clean",
       "name": "Clean",
       "style": {
-        "round": 0.65,
+        "round": 1,
         "shadowStrength": 0.5,
         "plainShapes": true,
         "outlinedComposer": true

@@ -441,7 +441,7 @@ pub fn render_token_usage(
                         .max_w_full()
                         .pl(px(12.0))
                         .pr(px(9.0))
-                        .rounded(px(t.pill_radius(28.0)))
+                        .rounded_full()
                         .bg(with_alpha(t.accent, 0.14))
                         .hover(|s| s.bg(with_alpha(t.accent, 0.22)))
                         .flex()
@@ -710,7 +710,6 @@ fn render_ranking(
                             }
                             cx.notify();
                         }))
-                        .when(i > 0, |s| s.border_t_1().border_color(t.border))
                         .py(px(11.0))
                         .flex()
                         .items_center()

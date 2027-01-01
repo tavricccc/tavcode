@@ -243,10 +243,7 @@ pub(super) fn render_pending_forms(
         .flex()
         .flex_col()
         .overflow_hidden()
-        .children(forms.iter().enumerate().map(|(index, event)| {
-            render_form(app, thread, event, t, cx)
-                .when(index > 0, |s| s.border_t_1().border_color(t.border))
-        }))
+        .children(forms.iter().map(|event| render_form(app, thread, event, t, cx)))
         .into_any_element()
 }
 

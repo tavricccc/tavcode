@@ -5,7 +5,7 @@ use crate::ui::parts::Tactile;
 use super::{PhoneTab, chip_line, filter_chip, page_body, page_frame, toolbar_buttons, top_bar};
 use crate::theme::ThemeTokens;
 use crate::ui::modals;
-use crate::ui::modals::settings::{SelectLook, SelectOption, render_select, row_line};
+use crate::ui::modals::settings::{SelectLook, SelectOption, render_select};
 use crate::ui::parts::{alpha, fade_in, icon, icon_button, tap_while_gliding};
 use crate::ui::slide::curve;
 use crate::ui::{TavcodeApp, sidebar};
@@ -146,6 +146,7 @@ impl TavcodeApp {
         let t = &self.theme;
         let style = &t.ui.components.phone;
         let bottom = window.insets().effective().bottom + px(self.dock_space());
+        const TITLE: f32 = 28.0;
         const ICON: f32 = 20.0;
         const ICON_GAP: f32 = 16.0;
         let padding = t.dialog().row_padding_x;
@@ -176,20 +177,20 @@ impl TavcodeApp {
             .child(
                 top_bar(t).child(
                     div()
-                        .text_size(px(t.ui.components.sidebar.compact.brand_font_size))
+                        .text_size(px(TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(t.ui.text.phone.settings.to_string()),
                 ),
             )
             .children(self.render_offline_bar(cx))
-            .child(crate::ui::bounce::bouncy_area("settings-list-bounce", page_body("settings-list").pt(px(4.0)).px(px(style.page_padding_x)).pb(bottom).children(groups.into_iter().map(
+            .child(crate::ui::bounce::bouncy_area("settings-list-bounce", page_body("settings-list").pt(px(12.0)).px(px(style.page_padding_x)).pb(bottom).children(groups.into_iter().map(
                 |rows| {
                     let count = rows.len();
                     // Clipping would keep square corners, so every row is rounded itself.
                     let rows = rows.into_iter().enumerate().map(|(i, row)| {
                         let corners = group_corners(i, count, t.radius(style.list_radius), t.dialog().row_inner_radius);
                         let row = row.rounded_t(corners.top_left).rounded_b(corners.bottom_left);
-                        div().smooth_corners(corners, t.muted).children(row_line(i == 0, padding + ICON + ICON_GAP, t)).child(row)
+                        div().smooth_corners(corners, t.muted).child(row)
                     });
                     div()
                         .flex_none()
@@ -214,7 +215,7 @@ impl TavcodeApp {
                 SidebarItem::SettingsButton => tabs.push((PhoneTab::Settings, "settings", labels.phone.settings.clone())),
                 SidebarItem::NewThreadButton => {
                     compose = Some(
-                        surface(style.dock_height, t)
+                        surface(t)
                             .id("home-new-thread")
                             .size(px(style.dock_height))
                             .flex_none()
@@ -255,12 +256,12 @@ impl TavcodeApp {
                     .items_center()
                     .gap(px(style.dock_gap))
                     .child(
-                        surface(style.dock_height, t).flex_1().h(px(style.dock_height)).p(px(style.dock_inset)).child(
+                        surface(t).flex_1().h(px(style.dock_height)).p(px(style.dock_inset)).child(
                             div()
                                 .relative()
                                 .size_full()
                                 .flex()
-                                .child(div().absolute().top_0().bottom_0().left(gpui::relative(pill * share)).w(gpui::relative(share)).rounded(px(t.nested_radius(t.pill_radius(style.dock_height), style.dock_inset))).bg(t.accent_surface))
+                                .child(div().absolute().top_0().bottom_0().left(gpui::relative(pill * share)).w(gpui::relative(share)).rounded_full().bg(t.accent_surface))
                                 .children(tabs.into_iter().enumerate().map(|(i, (tab, symbol, ..))| {
                                     let on = tab == self.phone.tab;
                                     div()
@@ -297,6 +298,6 @@ impl TavcodeApp {
 }
 
 /// Floats over the page (`.m-tabbar`, `.m-fab`).
-fn surface(height: f32, t: &ThemeTokens) -> gpui::Div {
-    div().occlude().rounded(px(t.pill_radius(height))).bg(t.canvas).shadow(t.shadow(tavcode_ui_bundle::ShadowToken::FloatingCard)).flex().items_center()
+fn surface(t: &ThemeTokens) -> gpui::Div {
+    div().occlude().rounded_full().bg(t.canvas).shadow(t.shadow(tavcode_ui_bundle::ShadowToken::FloatingCard)).flex().items_center()
 }
