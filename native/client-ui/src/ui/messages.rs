@@ -2256,15 +2256,83 @@ fn render_virtual_row(
         VirtualRow::WaitingDot => {
             let inner = if ctx.content.bubbles {
                 let padding = t.ui.tokens.spacing.lg;
-                let bubble = div()
+                let active_subs: Vec<&Thread> = app
+                    .threads
+                    .iter()
+                    .filter(|x| {
+                        x.parent_thread_id.as_deref() == Some(ctx.thread.id.as_str())
+                            && matches!(
+                                x.status,
+                                ThreadStatus::Running | ThreadStatus::WaitingSubagent | ThreadStatus::NeedsApproval
+                            )
+                    })
+                    .collect();
+                let has_subs = !active_subs.is_empty();
+                let mut bubble = div()
+                    .id(SharedString::from(format!("typing-bubble-{}", ctx.thread.id)))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
                     .px(px(padding))
                     .py(px((padding - 2.0).max(8.0)))
-                    .smooth(t.card_radius(), t.muted)
-                    .child(typing_dots(
-                        SharedString::from(format!("typing-dots-{}", ctx.thread.id)),
-                        t.text_muted,
-                        ctx.reduce_motion,
-                    ));
+                    .smooth(t.card_radius(), t.muted);
+                if has_subs {
+                    const MAX_VISIBLE: usize = 4;
+                    let extra = active_subs.len().saturating_sub(MAX_VISIBLE);
+                    let mut stack = div().flex().items_center().flex_none();
+                    for (i, sub) in active_subs.iter().take(MAX_VISIBLE).enumerate() {
+                        stack = stack.child(
+                            div()
+                                .flex_none()
+                                .size(px(22.0))
+                                .rounded_full()
+                                .bg(t.canvas)
+                                .border_2()
+                                .border_color(t.muted)
+                                .when(i > 0, |el| el.ml(px(-7.0)))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(app.provider_mark(
+                                    Some(&sub.environment_id),
+                                    sub.provider_driver,
+                                    &sub.provider_badge,
+                                    13.0,
+                                )),
+                        );
+                    }
+                    if extra > 0 {
+                        stack = stack.child(
+                            div()
+                                .flex_none()
+                                .size(px(22.0))
+                                .rounded_full()
+                                .bg(t.canvas)
+                                .border_2()
+                                .border_color(t.muted)
+                                .ml(px(-7.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(10.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(t.text_muted)
+                                .child(SharedString::from(format!("+{extra}"))),
+                        );
+                    }
+                    bubble = bubble
+                        .cursor_pointer()
+                        .hover(|s| s.bg(t.hover_overlay()))
+                        .on_tap(cx.listener(|this, _, _, cx| {
+                            this.open_surface(crate::ui::SurfaceTab::Subagents, cx);
+                        }))
+                        .child(stack);
+                }
+                let bubble = bubble.child(typing_dots(
+                    SharedString::from(format!("typing-dots-{}", ctx.thread.id)),
+                    t.text_muted,
+                    ctx.reduce_motion,
+                ));
                 let row = div().w_full().flex().child(bubble);
                 if ctx.reduce_motion {
                     row.into_any_element()

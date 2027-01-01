@@ -27,7 +27,7 @@ pub fn render_context_card(
     let children: Vec<Thread> = app
         .threads
         .iter()
-        .filter(|x| show_work && x.parent_thread_id.as_deref() == Some(thread.id.as_str()))
+        .filter(|x| x.parent_thread_id.as_deref() == Some(thread.id.as_str()))
         .cloned()
         .collect();
     let parent_events = app.events_by_thread.get(&thread.id);
@@ -81,12 +81,12 @@ pub fn render_context_card(
     let style = snap.components.workspace.get(app.size_class);
     let in_sheet = app.phone.active();
     // Rows, padding of a section, and icons (`.context-in-sheet`).
-    let (row_height, pad_x, pad_y, mark) = if in_sheet { (44.0, 12.0, 4.0, 17.0) } else { (32.0, 10.0, 8.0, 15.0) };
+    let (row_height, pad_x, pad_y, mark) = if in_sheet { (40.0, 6.0, 8.0, 16.0) } else { (32.0, 10.0, 8.0, 15.0) };
     let row_radius = t.nested_radius(t.panel_radius(), pad_x);
     let card = div()
         .id("context-card")
         .map(|el| if in_sheet {
-            el.w_full()
+            el.w_full().pb(px(12.0))
         } else {
             el.occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
