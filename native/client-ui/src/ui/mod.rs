@@ -112,6 +112,42 @@ pub fn composer_key(target: Option<&str>) -> String {
     target.unwrap_or("new").to_string()
 }
 
+struct OutgoingMessage {
+    started: Instant,
+    draft: String,
+    content: String,
+    preview: String,
+    echoed: bool,
+}
+
+impl OutgoingMessage {
+    fn restore(&self, current: &str) -> String {
+        if self.echoed || self.draft.is_empty() {
+            current.to_owned()
+        } else if current.is_empty() {
+            self.draft.clone()
+        } else {
+            format!("{}\n\n{current}", self.draft)
+        }
+    }
+}
+
+
+#[test]
+fn failed_send_keeps_both_the_original_message_and_the_next_draft() {
+    let mut message = OutgoingMessage {
+        started: Instant::now(),
+        draft: "上一則".into(),
+        content: "上一則".into(),
+        preview: "上一則".into(),
+        echoed: false,
+    };
+    assert_eq!(message.restore(""), "上一則");
+    assert_eq!(message.restore("下一則"), "上一則\n\n下一則");
+    message.echoed = true;
+    assert_eq!(message.restore("下一則"), "下一則");
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SurfaceTab {
     Subagents,
@@ -297,7 +333,7 @@ pub enum UiSignal {
     RestoreDraft(String, WithdrawnMessage),
     MessageSent {
         target_key: String,
-        sent_text: String,
+        accepted: Option<Box<ThreadEvent>>,
         sent_attachment_ids: Vec<u64>,
     },
     SearchResultsLoaded {
@@ -523,7 +559,7 @@ pub struct TavcodeApp {
     /// `"steer"` (即時引導) or `"queue"` (排隊) when sending while a thread is running.
     pub send_mode: String,
     pub send_mode_by_key: HashMap<String, String>,
-    sending: HashSet<String>,
+    sending: HashMap<String, OutgoingMessage>,
     resume: resume::ResumeState,
     /// Requests for a permission or a secret that were answered and wait to be confirmed.
     answering: HashSet<String>,
@@ -988,7 +1024,7 @@ impl TavcodeApp {
             selected_runtime_mode: RuntimeMode::AutoAcceptEdits,
             send_mode: "steer".to_string(),
             send_mode_by_key: HashMap::new(),
-            sending: HashSet::new(),
+            sending: HashMap::new(),
             resume: Default::default(),
             answering: HashSet::new(),
             next_attachment_id,
@@ -1198,7 +1234,10 @@ impl TavcodeApp {
         let mut attachments = self.unopened_attachments.clone();
         let open = self.composer_inputs.iter().map(|(id, input)| (id.as_str(), input));
         for (id, input) in open.chain([("", &self.composer_input)]) {
-            let (text, files) = self.draft_to_save(if id.is_empty() { "new" } else { id }, input.read(cx).text());
+            let key = if id.is_empty() { "new" } else { id };
+            let current = input.read(cx).text();
+            let pending = self.sending.get(key).map(|m| m.restore(current));
+            let (text, files) = self.draft_to_save(key, pending.as_deref().unwrap_or(current));
             if !text.trim().is_empty() {
                 drafts.insert(id.to_owned(), text);
             }
@@ -2039,7 +2078,11 @@ impl TavcodeApp {
                 self.remove_thread_local(&tid, cx);
             }
             UiSignal::SendFailed(key, error) => {
-                self.sending.remove(&key);
+                if let Some(message) = self.sending.remove(&key)
+                    && let Some(input) = self.composer_input_existing((key != "new").then_some(&key))
+                {
+                    input.update(cx, |i, cx| i.set_text(message.restore(i.text()), cx));
+                }
                 self.toast(error, true);
             }
             UiSignal::RestoreDraft(thread_id, draft) => {
@@ -2056,17 +2099,17 @@ impl TavcodeApp {
             }
             UiSignal::MessageSent {
                 target_key,
-                sent_text,
+                accepted,
                 sent_attachment_ids,
             } => {
-                self.sending.remove(&target_key);
-                // Only clear the specific composer if user has not already started typing a new draft
-                let target_opt = (target_key != "new").then_some(target_key.as_str());
-                if let Some(inp) = self.composer_input_existing(target_opt).cloned() {
-                    if inp.read(cx).text().trim() == sent_text.trim() {
-                        inp.update(cx, |i, cx| i.clear(cx));
-                    }
+                // HTTP may finish before the live event arrives.
+                if let Some(event) = accepted
+                    && !self.events_by_thread.get(&target_key).is_some_and(|events| events.iter().rev().any(|e| e.id == event.id))
+                {
+                    self.handle_ws_message(WsServerMessage::ThreadEvent { event: *event }, cx);
                 }
+                self.sending.remove(&target_key);
+                self.save_ui_state_soon(cx);
                 // Only remove the exact attachments included in this send
                 if !sent_attachment_ids.is_empty() {
                     if let Some(list) = self.pending_attachments_by_key.get_mut(&target_key) {
@@ -2355,8 +2398,23 @@ impl TavcodeApp {
                 }
             }
             WsServerMessage::ThreadEvent { event } => {
+                let mut started = Instant::now();
+                if event.kind == "user_message" {
+                    if self.events_by_thread.get(&event.thread_id).is_some_and(|events| {
+                        events.iter().rev().take(64).any(|old| old.id == event.id)
+                    }) {
+                        return;
+                    }
+                    if let Some(message) = self.sending.get_mut(&event.thread_id)
+                        && message.content == crate::timeline::event_text_ref(&event)
+                        && !event.payload.contains_key("source")
+                    {
+                        message.echoed = true;
+                        started = message.started;
+                    }
+                }
                 if !cx.reduce_motion() {
-                    self.timeline_state.note_message(&event, Instant::now());
+                    self.timeline_state.note_message(&event, started);
                 }
                 if event.kind == "form_request" {
                     let id = event.payload.get("requestId").and_then(|v| v.as_str()).unwrap_or(&event.id);
@@ -3137,6 +3195,24 @@ impl TavcodeApp {
         self.send_message_for_thread(target, content, cx);
     }
 
+    fn begin_send(&mut self, key: &str, text: &str, content: &str, cx: &mut Context<Self>) {
+        let mut preview = text.to_owned();
+        for (id, file) in self.attachments_for(key) {
+            preview = preview.replace(&attachment_marker(*id), &file.name);
+        }
+        let mut draft = String::new();
+        if let Some(input) = self.composer_input_existing((key != "new").then_some(key))
+            && input.read(cx).text().trim() == text.trim()
+        {
+            draft = input.read(cx).text().to_owned();
+            input.update(cx, |i, cx| i.clear(cx));
+        }
+        self.sending.insert(key.to_owned(), OutgoingMessage {
+            started: Instant::now(), draft, content: content.to_owned(), preview, echoed: false,
+        });
+        cx.notify();
+    }
+
     /// Sends a message strictly to `target_thread_id` (or creates a new thread when `None`),
     /// so split panes and subagent composers never misroute into another thread.
     pub fn send_message_for_thread(
@@ -3154,7 +3230,7 @@ impl TavcodeApp {
             return;
         }
         let target_key = composer_key(target_thread_id.as_deref());
-        if self.sending.contains(&target_key) { return; }
+        if self.sending.contains_key(&target_key) { return; }
         if self.try_local_command(target_thread_id.as_deref(), &content, cx) {
             return;
         }
@@ -3211,7 +3287,7 @@ impl TavcodeApp {
                     return;
                 }
             };
-            self.sending.insert(target_key.clone());
+            self.begin_send(&target_key, &sent_text, &content, cx);
             // Whoever sends wants to see the message and its reply, wherever they had scrolled to.
             self.timeline_state.follow_newest(&tid);
             let active_schedule_reset = thread
@@ -3253,7 +3329,7 @@ impl TavcodeApp {
                         Ok(updated) => {
                             let _ = ui_tx.send(UiSignal::MessageSent {
                                 target_key,
-                                sent_text,
+                                accepted: None,
                                 sent_attachment_ids,
                             });
                             let _ = ui_tx.send(UiSignal::ThreadUpdated(Box::new(updated)));
@@ -3294,10 +3370,12 @@ impl TavcodeApp {
             };
             self.rt.spawn(async move {
                 match api.send_message(&tid, &input, base.as_deref()).await {
-                    Ok(_) => {
+                    Ok(mut response) => {
                         let _ = ui_tx.send(UiSignal::MessageSent {
                             target_key,
-                            sent_text,
+                            accepted: response.get_mut("event").and_then(|value| {
+                                serde_json::from_value(value.take()).ok()
+                            }),
                             sent_attachment_ids,
                         });
                     }
@@ -3332,7 +3410,7 @@ impl TavcodeApp {
                 }
                 None => None,
             };
-            self.sending.insert(target_key.clone());
+            self.begin_send(&target_key, &sent_text, &content, cx);
             let standby_reset = if self.auto_resume_for(env_id.as_deref()) {
                 self.quota_exhausted_reset_at(Some(&inst_id), env_id.as_deref())
             } else {
@@ -3376,7 +3454,7 @@ impl TavcodeApp {
                                 Ok(thread) => {
                                     let _ = ui_tx.send(UiSignal::MessageSent {
                                         target_key,
-                                        sent_text,
+                                        accepted: None,
                                         sent_attachment_ids,
                                     });
                                     let _ = ui_tx.send(UiSignal::ThreadCreated(Box::new(thread)));
@@ -3422,7 +3500,7 @@ impl TavcodeApp {
                     Ok(thread) => {
                         let _ = ui_tx.send(UiSignal::MessageSent {
                             target_key,
-                            sent_text,
+                            accepted: None,
                             sent_attachment_ids,
                         });
                         let _ = ui_tx.send(UiSignal::ThreadCreated(Box::new(thread)));

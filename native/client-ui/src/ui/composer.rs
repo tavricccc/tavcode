@@ -351,6 +351,20 @@ pub fn render_composer_with_menus(
     div()
         .w_full()
         .relative()
+        .when_some(app.sending.get(&key).filter(|m| !m.echoed), |el, message| {
+            let bubble = div().w_full().flex().justify_end().pb(px(10.0)).child(
+                div().max_w(gpui::relative(0.87)).min_w_0()
+                    .smooth(t.card_radius(), t.message_surface)
+                    .p(px(t.ui.tokens.spacing.lg)).text_color(t.message_foreground)
+                    .text_size(t.font(15.0)).line_height(px(22.0))
+                    .child(div().max_h(px(110.0)).overflow_hidden().child(message.preview.clone()))
+            ).into_any_element();
+            el.child(if cx.reduce_motion() {
+                bubble
+            } else {
+                super::messages::message_in(message.started, 0, bubble)
+            })
+        })
         .children(super::resume::render_resume_card(app, thread, t, cx))
         .child(render_composer_box(app, thread, &key, input, &text, is_running, pane_width, t, cx))
         .when_some(ac, |el, kind| {
@@ -420,7 +434,7 @@ fn render_composer_box(
     let uploading = app.attachments_for(key).iter().any(|(id, file)| {
         file.path.is_none() && file.data_url.is_none() && text.contains(&super::attachment_marker(*id))
     });
-    let can_send = !text.trim().is_empty() && !app.sending.contains(key) && !uploading;
+    let can_send = !text.trim().is_empty() && !app.sending.contains_key(key) && !uploading;
     let target_id_opt = thread.map(|thr| thr.id.clone());
 
     let (inst_id, model_id, thinking_lvl) = if let Some(thr) = thread {

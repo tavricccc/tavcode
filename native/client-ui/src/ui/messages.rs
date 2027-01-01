@@ -679,7 +679,7 @@ impl TimelineState {
         }
         if let Some(at) = events.iter().rposition(|event| event.id == shown) {
             let now = Instant::now();
-            self.arrivals.extend(events[at + 1..].iter().map(|event| (event.id.clone(), now)));
+            self.arrivals.extend(events[at + 1..].iter().filter(|e| e.kind != "user_message").map(|event| (event.id.clone(), now)));
         }
     }
 
@@ -2056,7 +2056,7 @@ fn render_virtual_row(
                 el.map(|inner| {
                     let inner = if ctx.reduce_motion {
                         inner
-                    } else if ctx.content.bubbles && event.kind == "user_message" {
+                    } else if event.kind == "user_message" {
                         match app.timeline_state.arrivals.get(&event.id) {
                             Some(at) => message_in(*at, spec.key, inner),
                             None => inner,
