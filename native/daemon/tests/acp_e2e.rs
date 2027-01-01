@@ -387,7 +387,8 @@ async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate()
     assert!(rows.iter().any(|e| e.payload["messageId"] == queued["event"]["id"]
         && e.payload["status"] == "withdrawn"));
 
-    // Quota measured before the schedule is ignored. Recovered quota resumes early, once.
+    // Without a known reset time only the user sends it again. With one, quota measured before the
+    // schedule is ignored, and recovered quota resumes early, once.
     let store = &daemon.state.store;
     let current = store.get_thread(&thread_id).unwrap();
     let mut recovered: tavcode_daemon::types::ProviderUsageSnapshot = serde_json::from_value(json!({
@@ -405,6 +406,13 @@ async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate()
         .filter(|e| e.kind == "user_message").count();
     let before = user_messages();
     recovered.checked_at = "2099-01-01T00:00:00Z".into();
+    let mut schedule = store.get_thread(&thread_id).unwrap().auto_resume.unwrap();
+    assert_eq!(schedule.resume_at, "");
+    sessions.reconcile_auto_resumes_with_usage(std::slice::from_ref(&recovered));
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(user_messages(), before, "an unknown reset time must wait for the user");
+    schedule.resume_at = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+    store.update_thread(&thread_id, tavcode_daemon::db::ThreadPatch { auto_resume: Some(Some(schedule)), ..Default::default() });
     sessions.reconcile_auto_resumes_with_usage(std::slice::from_ref(&recovered));
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
     while store.get_thread(&thread_id).unwrap().auto_resume.is_none_or(|ar| ar.retry_count.is_none()) {

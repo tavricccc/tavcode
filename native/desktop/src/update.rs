@@ -23,7 +23,8 @@ pub fn install_dir() -> Result<PathBuf> {
     }
     Ok(dirs::data_local_dir()
         .context("找不到使用者目錄")?
-        .join("Programs/tavcode"))
+        .join("Programs")
+        .join("tavcode"))
 }
 
 fn verify_digest(hash: Sha256, expected: &str) -> Result<()> {
