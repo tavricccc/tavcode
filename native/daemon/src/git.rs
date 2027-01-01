@@ -44,6 +44,9 @@ const IGNORED_DIRS: &[&str] = &[
     "target",
 ];
 
+/// The most that is read of all new files together to count their lines.
+const UNTRACKED_READ_LIMIT: u64 = 64 * 1024 * 1024;
+
 const ADJECTIVES: &[&str] = &[
     "amber", "blue", "bold", "bright", "calm", "clear", "cool", "crisp", "deep", "fair", "fast",
     "fresh", "gold", "green", "keen", "kind", "light", "mint", "neat", "pale", "pure", "quick",
@@ -413,7 +416,7 @@ impl GitService {
                 let entries = parse_git_name_status(&st_out);
                 let mut total_added = 0i64;
                 let mut total_removed = 0i64;
-                let files: Vec<DiffFileSummary> = entries
+                let mut files: Vec<DiffFileSummary> = entries
                     .into_iter()
                     .map(|(path, status, old_path)| {
                         let (a, r) = stats.get(&path).copied().unwrap_or((0, 0));
@@ -428,6 +431,24 @@ impl GitService {
                         }
                     })
                     .collect();
+                // `git diff` leaves out files that were never added to the index.
+                for (path, added) in self.untracked_files(cwd).await {
+                    total_added += added;
+                    match files.iter_mut().find(|f| f.path == path) {
+                        // Removed from the index, but still in the folder.
+                        Some(file) => {
+                            file.added += added;
+                            file.status = "modified".to_string();
+                        }
+                        None => files.push(DiffFileSummary {
+                            path,
+                            status: "untracked".to_string(),
+                            added,
+                            removed: 0,
+                            old_path: None,
+                        }),
+                    }
+                }
                 return DiffSummaryResult {
                     branch,
                     added: total_added,
@@ -439,7 +460,7 @@ impl GitService {
         }
 
         let (st_code, st_out, _) = self
-            .run_git(cwd, &["status", "--porcelain=v1", "-z"], 10)
+            .run_git(cwd, &["status", "--porcelain=v1", "-z", "--untracked-files=all"], 10)
             .await;
         if st_code != 0 {
             return DiffSummaryResult {
@@ -453,7 +474,13 @@ impl GitService {
         let (_, ns_head, _) = self
             .run_git(cwd, &["diff", "--numstat", "-z", "HEAD"], 10)
             .await;
-        let stats = parse_git_numstat(&ns_head);
+        let mut stats = parse_git_numstat(&ns_head);
+        stats.extend(
+            self.untracked_files(cwd)
+                .await
+                .into_iter()
+                .map(|(path, added)| (path, (added, 0))),
+        );
         let entries = parse_git_status_porcelain(&st_out);
         let mut total_added = 0i64;
         let mut total_removed = 0i64;
@@ -480,6 +507,33 @@ impl GitService {
             files,
             source: "working_tree".to_string(),
         }
+    }
+
+    /// New files of the repository that no ignore rule covers, with their number of lines. The
+    /// paths start at the root of the repository, like those of `git diff`.
+    async fn untracked_files(&self, cwd: &Path) -> Vec<(String, i64)> {
+        let (root_code, root, _) = self.run_git(cwd, &["rev-parse", "--show-toplevel"], 5).await;
+        let (code, out, _) = self
+            .run_git(
+                cwd,
+                &["ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--", ":/"],
+                10,
+            )
+            .await;
+        if root_code != 0 || code != 0 {
+            return vec![];
+        }
+        let root = PathBuf::from(root.trim_end_matches(['\r', '\n']));
+        tokio::task::spawn_blocking(move || {
+            let mut budget = UNTRACKED_READ_LIMIT;
+            out.split('\0')
+                // A repository inside this one ends with a slash.
+                .filter(|path| !path.is_empty() && !path.ends_with('/'))
+                .map(|path| (path.to_string(), count_lines(&root.join(path), &mut budget)))
+                .collect()
+        })
+        .await
+        .unwrap_or_default()
     }
 
     pub async fn get_file_diff(
@@ -909,6 +963,27 @@ pub struct WorktreeCleanupResult {
     pub worktree_removed: bool,
     pub branch_deleted: bool,
     pub skipped_reason: Option<&'static str>,
+}
+
+/// Lines as `git diff --numstat` counts them. Binary files, links and files over the remaining
+/// budget count as zero.
+fn count_lines(path: &Path, budget: &mut u64) -> i64 {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if !meta.is_file() || meta.len() > *budget {
+        return 0;
+    }
+    *budget -= meta.len();
+    let Ok(bytes) = fs::read(path) else {
+        return 0;
+    };
+    if bytes.iter().take(8000).any(|b| *b == 0) {
+        return 0;
+    }
+    let ends = bytes.iter().filter(|b| **b == b'\n').count();
+    let open_end = bytes.last().is_some_and(|b| *b != b'\n');
+    (ends + usize::from(open_end)) as i64
 }
 
 pub fn parse_git_numstat(output: &str) -> HashMap<String, (i64, i64)> {

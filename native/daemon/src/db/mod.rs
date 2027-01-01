@@ -1557,6 +1557,18 @@ impl DaemonStore {
         Ok(if changed > 0 { self.get_thread(id) } else { None })
     }
 
+    /// Corrects the line counts without marking the thread as updated.
+    pub fn set_diff_counts(&self, id: &str, added: i64, removed: i64) -> Option<Thread> {
+        self.writer
+            .lock()
+            .execute(
+                "UPDATE threads SET diff_added = ?2, diff_removed = ?3 WHERE id = ?1",
+                params![id, added, removed],
+            )
+            .ok()?;
+        self.get_thread(id)
+    }
+
     pub fn update_thread(&self, id: &str, patch: ThreadPatch) -> Option<Thread> {
         let existing = self.get_thread(id)?;
         let ts = now_iso();

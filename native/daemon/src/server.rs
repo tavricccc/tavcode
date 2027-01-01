@@ -1578,13 +1578,12 @@ async fn handle_thread_diff(
         return err_json(StatusCode::NOT_FOUND, "Thread not found");
     };
     let root = thread.worktree_path.as_deref().unwrap_or(&thread.cwd);
-    Json(
-        state
-            .git
-            .get_diff_summary(root, thread.base_commit.as_deref())
-            .await,
-    )
-    .into_response()
+    let diff = state
+        .git
+        .get_diff_summary(root, thread.base_commit.as_deref())
+        .await;
+    state.sessions.record_diff(&thread, &diff);
+    Json(diff).into_response()
 }
 
 async fn handle_thread_diff_file(

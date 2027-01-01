@@ -318,6 +318,18 @@ impl SessionManager {
         *self.mcp_endpoint_url.lock() = url;
     }
 
+    /// Keeps the line counts of the list in step with the changes that are shown.
+    pub fn record_diff(&self, thread: &Thread, diff: &crate::git::DiffSummaryResult) {
+        if diff.source == "unavailable"
+            || (thread.diff_added, thread.diff_removed) == (diff.added, diff.removed)
+        {
+            return;
+        }
+        if let Some(updated) = self.store.set_diff_counts(&thread.id, diff.added, diff.removed) {
+            self.emit_thread_upsert(updated);
+        }
+    }
+
     fn emit_thread_upsert(&self, thread: Thread) {
         if let Some(ref cb) = *self.callbacks.lock() {
             (cb.on_thread_upsert)(thread);
