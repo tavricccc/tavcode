@@ -501,6 +501,38 @@ pub fn reply_dot(id: impl Into<ElementId>, color: impl Into<Hsla>) -> AnyElement
         .into_any_element()
 }
 
+/// Three staggered bouncing dots shown inside the typing bubble while the assistant is working.
+pub fn typing_dots(id: impl AsRef<str>, color: impl Into<Hsla>, reduce_motion: bool) -> AnyElement {
+    const DOT_SIZE: f32 = 6.5;
+    const DOT_GAP: f32 = 5.0;
+    const PERIOD: Duration = Duration::from_millis(1200);
+    let color: Hsla = color.into();
+    let base_id = id.as_ref();
+    let mut row = div().flex().items_center().gap(px(DOT_GAP)).h(px(16.0));
+    for (idx, offset) in [0.0_f32, 0.18, 0.36].into_iter().enumerate() {
+        let dot = div().flex_none().size(px(DOT_SIZE)).rounded_full().bg(color);
+        if reduce_motion {
+            row = row.child(dot.opacity(0.55));
+        } else {
+            row = row.child(dot.relative().with_animation(
+                SharedString::from(format!("{base_id}-{idx}")),
+                activity_animation(PERIOD),
+                move |el, phase| {
+                    let local = (phase - offset).rem_euclid(1.0);
+                    // Smooth pulse over the first half of the cycle, resting for the second half.
+                    let lift = if local < 0.5 {
+                        (local * 2.0 * std::f32::consts::PI).sin()
+                    } else {
+                        0.0
+                    };
+                    el.top(px(-3.5 * lift)).opacity(0.35 + 0.6 * lift)
+                },
+            ));
+        }
+    }
+    row.into_any_element()
+}
+
 /// Chevron of something that opens. It turns from right to down when `open` changes.
 #[derive(IntoElement)]
 pub struct Chevron {

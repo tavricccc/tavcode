@@ -12,7 +12,7 @@ use crate::ui::modals::settings::render_md_btn;
 use crate::ui::disclosure::{Disclosures, disclosure};
 use crate::ui::slide::{Slide, curve};
 use crate::ui::scroll::TimelineMotion;
-use crate::ui::parts::{activity_animation, chevron_icon, drag_area, driver_mark, fade_in, full_width_of_content, icon, icon_button, loader, reply_dot, reply_dot_size, REPLY_DOT, REPLY_DOT_PULSE};
+use crate::ui::parts::{activity_animation, chevron_icon, drag_area, driver_mark, fade_in, full_width_of_content, icon, icon_button, loader, reply_dot, reply_dot_size, typing_dots, REPLY_DOT, REPLY_DOT_PULSE};
 use crate::markdown::{Block, Span, SpanKind, parse_markdown, parse_user_text, stabilize_markdown};
 use crate::protocol::{
     ApprovalDecisionInput, DriverKind, FormReply, SecretSubmissionInput, Thread, ThreadEvent,
@@ -2253,16 +2253,35 @@ fn render_virtual_row(
                 div().into_any_element()
             }
         }
-        VirtualRow::WaitingDot => wrap_virtual_row(
-            fade_in(
-                div().py(px(8.0)).child(reply_dot(
-                    SharedString::from(format!("wait-dot-{}", ctx.thread.id)),
-                    t.accent,
-                )),
-                SharedString::from(format!("wait-in-{}", ctx.thread.id)),
-            ),
-            ctx,
-        ),
+        VirtualRow::WaitingDot => {
+            let inner = if ctx.content.bubbles {
+                let padding = t.ui.tokens.spacing.lg;
+                let bubble = div()
+                    .px(px(padding))
+                    .py(px((padding - 2.0).max(8.0)))
+                    .smooth(t.card_radius(), t.muted)
+                    .child(typing_dots(
+                        SharedString::from(format!("typing-dots-{}", ctx.thread.id)),
+                        t.text_muted,
+                        ctx.reduce_motion,
+                    ));
+                let row = div().w_full().flex().child(bubble);
+                if ctx.reduce_motion {
+                    row.into_any_element()
+                } else {
+                    fade_in(row, SharedString::from(format!("wait-in-{}", ctx.thread.id)))
+                }
+            } else {
+                fade_in(
+                    div().py(px(8.0)).child(reply_dot(
+                        SharedString::from(format!("wait-dot-{}", ctx.thread.id)),
+                        t.accent,
+                    )),
+                    SharedString::from(format!("wait-in-{}", ctx.thread.id)),
+                )
+            };
+            wrap_virtual_row(inner, ctx)
+        }
         VirtualRow::BackgroundTaskStrip => {
             if let Some(strip) =
                 render_background_task_strip(app, &ctx.thread, &ctx.content.background_tasks, t, cx)
@@ -2920,8 +2939,14 @@ fn render_timeline_inner(
         );
     }
 
-    if !bubbles && thread.status == ThreadStatus::Running && newest.is_some_and(|e| e.kind == "user_message")
-    {
+    let show_waiting = if bubbles {
+        matches!(thread.status, ThreadStatus::Running | ThreadStatus::WaitingSubagent)
+            && content.pending_forms.is_empty()
+            && !newest.is_some_and(|e| matches!(e.kind.as_str(), "approval_request" | "secret_request"))
+    } else {
+        thread.status == ThreadStatus::Running && newest.is_some_and(|e| e.kind == "user_message")
+    };
+    if show_waiting {
         push_row(
             &mut rows,
             &mut doc_texts,
