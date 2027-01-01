@@ -95,6 +95,19 @@ lto = "thin"
 codegen-units = 1
 opt-level = 3
 
+# Only these change from build to build. Their parts compile side by side, and LTO joins them again.
+[profile.release.package.tavcode]
+codegen-units = 16
+
+[profile.release.package.tavcode-client-core]
+codegen-units = 16
+
+[profile.release.package.tavcode-client-ui]
+codegen-units = 16
+
+[profile.release.package.tavcode-ui-bundle]
+codegen-units = 16
+
 # Quick builds for side-by-side visual checks; ship with `release`.
 [profile.lab]
 inherits = "release"

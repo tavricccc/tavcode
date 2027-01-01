@@ -95,15 +95,7 @@ if ($HasUiKey) {
 }
 if ($LASTEXITCODE -ne 0) { throw "The interface bundle is not valid" }
 
-# 1. Build native desktop release binary (fail fast on any error)
-& (Join-Path $PSScriptRoot "build.ps1")
-
-$DesktopExe = Join-Path $RepoRootNorm "native\desktop\target\release\tavcode.exe"
-if (-not (Test-Path -LiteralPath $DesktopExe)) {
-    throw "Desktop binary missing after build: $DesktopExe"
-}
-
-# 2. Ensure fresh native Rust daemon release binary (auto-build if missing, stale, or -RebuildDaemon)
+# 1. Ensure fresh native Rust daemon release binary (auto-build if missing, stale, or -RebuildDaemon)
 $DaemonManifest = Join-Path $RepoRootNorm "native\daemon\Cargo.toml"
 $DaemonExe = Join-Path $RepoRootNorm "native\daemon\target\release\tavcode-daemon.exe"
 $DaemonStale = Test-OutputStale $DaemonExe @(
@@ -111,18 +103,19 @@ $DaemonStale = Test-OutputStale $DaemonExe @(
     (Join-Path $RepoRootNorm "native\daemon\Cargo.toml"),
     (Join-Path $RepoRootNorm "native\daemon\Cargo.lock")
 )
+# It shares nothing with the rest, so it builds while the next steps run.
+$DaemonBuild = $null
 if ($RebuildDaemon -or $DaemonStale) {
     Write-Host "Building fresh native Rust daemon release binary..."
-    & cargo build --release --manifest-path $DaemonManifest
-    if ($LASTEXITCODE -ne 0) {
-        throw "cargo build --release failed for native/daemon (exit code $LASTEXITCODE)"
-    }
-}
-if (-not (Test-Path -LiteralPath $DaemonExe)) {
-    throw "Native Rust daemon binary not found at $DaemonExe"
+    $DaemonBuild = Start-Process cargo -NoNewWindow -PassThru -ArgumentList @(
+        "build", "--locked", "--release", "--manifest-path", "`"$DaemonManifest`"")
+    # Without the handle the exit code is lost.
+    $null = $DaemonBuild.Handle
 }
 
-# 3. Ensure fresh apps/web/dist (auto-build if missing, stale, or -RebuildWeb)
+try {
+
+# 2. Ensure fresh apps/web/dist (auto-build if missing, stale, or -RebuildWeb)
 $WebDistSrc = Join-Path $RepoRootNorm "apps\web\dist"
 $WebIndexSrc = Join-Path $WebDistSrc "index.html"
 $WebStale = Test-OutputStale $WebIndexSrc @(
@@ -145,6 +138,28 @@ if ($RebuildWeb -or $WebStale) {
 }
 if (-not (Test-Path -LiteralPath $WebIndexSrc)) {
     throw "Web dist missing after build: $WebIndexSrc"
+}
+
+# 3. Build native desktop release binary (fail fast on any error)
+& (Join-Path $PSScriptRoot "build.ps1")
+
+$DesktopExe = Join-Path $RepoRootNorm "native\desktop\target\release\tavcode.exe"
+if (-not (Test-Path -LiteralPath $DesktopExe)) {
+    throw "Desktop binary missing after build: $DesktopExe"
+}
+
+if ($DaemonBuild) {
+    $DaemonBuild.WaitForExit()
+    if ($DaemonBuild.ExitCode -ne 0) {
+        throw "cargo build --release failed for native/daemon (exit code $($DaemonBuild.ExitCode))"
+    }
+}
+
+} finally {
+    if ($DaemonBuild -and -not $DaemonBuild.HasExited) { $DaemonBuild.Kill($true) }
+}
+if (-not (Test-Path -LiteralPath $DaemonExe)) {
+    throw "Native Rust daemon binary not found at $DaemonExe"
 }
 
 # 4. Assemble clean portable bundle directory with marker guard

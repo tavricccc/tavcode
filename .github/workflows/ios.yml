@@ -69,7 +69,10 @@ jobs:
             ~/.cargo/registry/cache
             native/ios/target
           key: ios-${{ runner.arch }}-${{ matrix.target }}-rust${{ env.RUST_VERSION }}-xcode${{ steps.tools.outputs.xcode }}-${{ hashFiles('native/ios/Cargo.lock', 'native/ios/Cargo.toml') }}
-          restore-keys: ios-${{ runner.arch }}-${{ matrix.target }}-rust${{ env.RUST_VERSION }}-xcode${{ steps.tools.outputs.xcode }}-${{ hashFiles('native/ios/Cargo.lock', 'native/ios/Cargo.toml') }}
+          # Cargo builds again only what changed since an older cache.
+          restore-keys: |
+            ios-${{ runner.arch }}-${{ matrix.target }}-rust${{ env.RUST_VERSION }}-xcode${{ steps.tools.outputs.xcode }}-${{ hashFiles('native/ios/Cargo.lock', 'native/ios/Cargo.toml') }}
+            ios-${{ runner.arch }}-${{ matrix.target }}-rust${{ env.RUST_VERSION }}-xcode${{ steps.tools.outputs.xcode }}-
 
       - name: Build
         run: scripts/package.sh ${{ matrix.kind }}

@@ -125,7 +125,10 @@ pub fn pack(stub: &Path, bundle: &Path, version: &str, out: &Path) -> Result<()>
     let mut files = Vec::new();
     list(bundle, "", &mut files)?;
     files.retain(|(path, _)| path != OWNED);
-    files.sort();
+    // Largest first, so no thread is left alone with a big file at the end.
+    files.sort_by_cached_key(|(path, source)| {
+        (std::cmp::Reverse(std::fs::metadata(source).map_or(0, |file| file.len())), path.clone())
+    });
     let mut owned: BTreeSet<&str> = files.iter().map(|(path, _)| top(path)).collect();
     owned.insert(OWNED);
     let owned = owned.into_iter().collect::<Vec<_>>().join("\n");
@@ -151,7 +154,7 @@ pub fn pack(stub: &Path, bundle: &Path, version: &str, out: &Path) -> Result<()>
     parallel(&files, |(path, source)| add(path, &std::fs::read(source)?))?;
 
     let (mut target, data_len, mut files) = output.into_inner().unwrap();
-    // Largest first, so no thread is left alone with a big file at the end.
+    // The same order again for unpacking, whichever was finished first.
     files.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.path.cmp(&b.path)));
     let index = serde_json::to_vec(&Index { version: version.into(), files })?;
     let index = zstd::bulk::compress(&index, 19)?;

@@ -3,7 +3,8 @@ $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..\..")
 $Manifest = Join-Path $RepoRoot "native\desktop\Cargo.toml"
 
 $env:_LINK_ = "/DEBUG:NONE"
-& cargo build --release --bin tavcode --manifest-path $Manifest
+# The installer shares nearly everything with the program, so both are linked in one go.
+& cargo build --locked --release --bin tavcode --bin tavcode-setup --manifest-path $Manifest
 if ($LASTEXITCODE -ne 0) {
     throw "cargo build --release failed for native/desktop (exit code $LASTEXITCODE)"
 }

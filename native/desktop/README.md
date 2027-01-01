@@ -55,7 +55,7 @@
   - `system.rs`, `update.rs` — 視窗位置、單一實例、登入自動啟動、系統匣、檔案總管、檔案對話框與更新。
   - `audio.rs`, `video.rs`, `pdf.rs`, `voice.rs`, `notify.rs` — 以 Windows 內建功能播放影音、繪製 PDF、錄音與通知。
 - `scripts/`
-  - `build.ps1` — 建置精簡 Release 版 `tavcode.exe`。
+  - `build.ps1` — 建置精簡 Release 版 `tavcode.exe` 和安裝程式。
   - `package.ps1` — 組合獨立可攜目錄（`tavcode.exe` + 同目錄 `tavcode-daemon.exe` + 圖示）。
   - `run.ps1` — 啟動本機桌面程式（支援隔離測試參數）。
   - `benchmark.ps1` / `electron_bench.cjs` — 可重現的隔離效能基準腳本（複製執行檔至暫存目錄避開檔案鎖、啟動隔離 `tavcode-daemon.exe` 與隨機 loopback 埠、交替量測 GPUI 與隔離 Electron 5 輪中位數）。
