@@ -2,7 +2,7 @@
 
 建議兩台電腦各自提供 HTTPS 網址（透過 Cloudflare Tunnel），手機使用一個獨立的 HTTPS 靜態入口（推薦部署在 Cloudflare Workers Static Assets）。兩台電腦不必同時開機才能使用各自的專案，第一次雙向配對時則需要兩台都在線。
 
-> 最快的做法：在「設定 → 裝置與連線 → Cloudflare Tunnel」按「請 AI 設定」，AI 會完成下面的 Tunnel 步驟，只有註冊、登入和選網域要自己做。
+> 最快的做法：在「設定 → 裝置與連線 → Cloudflare Tunnel」按「請 AI 設定」，AI 會完成 Tunnel 設定，只有註冊和登入要自己做。沒有網域也可以，會改用免費的 `workers.dev` 網址。
 
 ## 部署電腦端（Windows 桌面版 + Cloudflare Tunnel）
 
