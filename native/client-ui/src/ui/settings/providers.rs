@@ -612,7 +612,7 @@ fn render_providers_list(
                         .child(
                             svg()
                                 .path(crate::icons::svg_path("icons/chevron-right.svg"))
-                                .size(px(15.0))
+                                .size(px(16.0))
                                 .text_color(t.text_muted),
                         )
                 })),
@@ -723,7 +723,7 @@ fn render_providers_list(
                         .child(
                             svg()
                                 .path(crate::icons::svg_path("icons/chevron-right.svg"))
-                                .size(px(15.0))
+                                .size(px(16.0))
                                 .text_color(t.text_muted),
                         )
                 })),

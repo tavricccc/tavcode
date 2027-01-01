@@ -374,7 +374,7 @@ fn render_field(
                     .child(
                         svg()
                             .path(crate::icons::svg_path("icons/message-square-plus.svg"))
-                            .size(px(15.0))
+                            .size(px(16.0))
                             .text_color(t.text_muted),
                     )
                     .child(if filled { "編輯補充" } else { "補充或自訂回答" }),

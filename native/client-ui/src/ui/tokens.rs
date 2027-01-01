@@ -456,7 +456,7 @@ pub fn render_token_usage(
                             cx.notify();
                         }))
                         .child(div().min_w_0().truncate().child(SharedString::from(name)))
-                        .child(icon("x", 13.0, t.text))
+                        .child(icon("x", 14.0, t.text))
                 }),
             ))
         })

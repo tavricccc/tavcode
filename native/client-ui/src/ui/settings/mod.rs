@@ -951,7 +951,7 @@ pub fn render_select(
             })
             .active(|s| s.opacity(0.7))
             .child(div().min_w_0().truncate().child(SharedString::from(current_label)))
-            .child(icon("chevron-down", 13.0, t.text_muted))
+            .child(icon("chevron-down", 14.0, t.text_muted))
     };
 
     div()

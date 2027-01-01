@@ -728,7 +728,7 @@ fn render_composer_box(
                                 .child(SharedString::from(model_label)),
                         )
                     })
-                    .when(phone && !(one_row && choosing_mode), |s| s.child(icon("chevron-down", 13.0, t.text_muted)))
+                    .when(phone && !(one_row && choosing_mode), |s| s.child(icon("chevron-down", 14.0, t.text_muted)))
                 .into_any_element()
             }
             ComposerItem::CancelRecordingButton => {
@@ -1357,7 +1357,7 @@ fn render_model_picker_popover(
                                                     )
                                                 })
                                                 .child(div().flex_1().min_w_0().truncate().child(SharedString::from(m.label)))
-                                                .when(is_cur, |s| s.child(icon("check", 13.0, t.accent_surface_foreground))),
+                                                .when(is_cur, |s| s.child(icon("check", 14.0, t.accent_surface_foreground))),
                                         )
                                         .child(
                                             div()
@@ -1408,7 +1408,7 @@ fn render_model_picker_popover(
                         .items_center()
                         .gap(px(8.0))
                         .text_size(px(style.font_size.max(13.0)))
-                        .child(icon("search", 15.0, t.text_muted))
+                        .child(icon("search", 16.0, t.text_muted))
                         .child(div().flex_1().min_w_0().child(app.model_search_input.clone())),
                 ),
         );

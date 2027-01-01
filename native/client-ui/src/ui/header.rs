@@ -151,7 +151,7 @@ pub(super) fn render_chat_header(
                                 .flex_none()
                                 .invisible()
                                 .group_hover(FACE_GROUP, |s| s.visible())
-                                .child(icon("copy", 13.0, t.text)),
+                                .child(icon("copy", 14.0, t.text)),
                         )
                     })
                 .into_any_element()

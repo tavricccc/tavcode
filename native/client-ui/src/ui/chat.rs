@@ -99,7 +99,7 @@ pub fn render_chat_pane(
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(icon("circle-alert", 15.0, t.error))
+                    .child(icon("circle-alert", 16.0, t.error))
                     .child(
                         div()
                             .flex_1()
@@ -387,9 +387,9 @@ fn render_new_chat_view(
                 .on_tap(cx.listener(move |this, _, _, cx| {
                     this.pick_new_thread_folder(has_projects, cx);
                 }))
-                .child(icon("folder-open", 15.0, t.text_muted))
+                .child(icon("folder-open", 16.0, t.text_muted))
                 .child(div().min_w_0().truncate().child(SharedString::from(folder_label)))
-                .child(icon("chevron-down", 13.0, alpha(t.text_muted, 0.7))),
+                .child(icon("chevron-down", 14.0, alpha(t.text_muted, 0.7))),
         )
         // Execution device indicator / switcher
         .when(!phone || can_switch, |el| el.child(div().relative().child(
@@ -416,7 +416,7 @@ fn render_new_chat_view(
                 .child(icon("server", 14.0, t.text_muted))
                 .child(div().max_w(px(if phone { 90.0 } else { 180.0 })).truncate().child(SharedString::from(env_name)))
                 .when(can_switch, |el| {
-                    el.child(icon("chevron-down", 13.0, alpha(t.text_muted, 0.7)))
+                    el.child(icon("chevron-down", 14.0, alpha(t.text_muted, 0.7)))
                 }),
             )
             .when(app.device_menu_open, |el| {

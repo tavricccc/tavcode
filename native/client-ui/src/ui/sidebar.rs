@@ -165,7 +165,7 @@ pub(super) fn render_part(app: &TavcodeApp, item: SidebarItem, has_query: bool, 
                 .items_center()
                 .gap(px(8.0))
                 .text_size(px(style.search_font_size))
-                .child(icon("search", 15.0, t.text_muted))
+                .child(icon("search", 16.0, t.text_muted))
                 .child(app.search_input.clone())
                 .when(has_query, |el| {
                     el.child(rounded_icon_button("search-clear", "x", labels.search_clear.to_string(), 28.0, t.nested_radius(t.control_radius(), (style.search_height - 28.0) / 2.0), false, t, cx.listener(|this, _, _, cx| {
@@ -568,7 +568,7 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                 if !show_device {
                     return None;
                 }
-                icon("server", 13.0, color).into_any_element()
+                icon("server", 14.0, color).into_any_element()
             }
             ThreadRowItem::Place => div().flex_1().min_w_0().truncate().child(place.clone()).into_any_element(),
             ThreadRowItem::SubagentCount => {
@@ -580,7 +580,7 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                     .flex()
                     .items_center()
                     .gap(px(style.row_detail_gap))
-                    .child(icon("bot", 13.0, color))
+                    .child(icon("bot", 14.0, color))
                     .child(thread.total_subagents.to_string())
                     .into_any_element()
             }

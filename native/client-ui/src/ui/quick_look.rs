@@ -1192,7 +1192,7 @@ pub(crate) fn render_quick_look_in_drawer(
                                 let target_sub = segments[..=si].join("/");
                                 let target_name = seg.clone();
                                 vec![
-                                    icon("chevron-right", 13.0, rgba_alpha(t.text_muted, 0.45))
+                                    icon("chevron-right", 14.0, rgba_alpha(t.text_muted, 0.45))
                                         .into_any_element(),
                                     div()
                                         .id(SharedString::from(format!("ql-crumb-{si}")))
@@ -1272,7 +1272,7 @@ pub(crate) fn render_quick_look_in_drawer(
                                                     cx,
                                                 );
                                             }))
-                                            .child(icon(icon_name, 15.0, icon_color))
+                                            .child(icon(icon_name, 16.0, icon_color))
                                             .child(
                                                 div()
                                                     .flex_1()

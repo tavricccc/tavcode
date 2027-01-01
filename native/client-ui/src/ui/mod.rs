@@ -5490,11 +5490,11 @@ impl Render for TavcodeApp {
                         .gap(px(workspace.toast_gap))
                         .children(self.toasts.iter().enumerate().map(|(i, toast)| {
                             let symbol = if toast.is_error {
-                                parts::icon("circle-alert", 15.0, t.error).into_any_element()
+                                parts::icon("circle-alert", 16.0, t.error).into_any_element()
                             } else if let Some(id) = toast.running {
                                 parts::loader(("toast-running", id), 14.0, t.accent).into_any_element()
                             } else {
-                                parts::icon("info", 15.0, t.text_muted).into_any_element()
+                                parts::icon("info", 16.0, t.text_muted).into_any_element()
                             };
                             let shown = div()
                                 .id(SharedString::from(format!("toast-{i}-{}", toast.key())))

@@ -147,7 +147,7 @@ impl TavcodeApp {
                 .text_size(t.font(12.0))
                 .line_height(px(16.0))
                 .text_color(t.text_muted)
-                .child(parts::icon("wifi-off", 13.0, t.text_muted))
+                .child(parts::icon("wifi-off", 14.0, t.text_muted))
                 .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(t.text).child("離線"))
                 .child(div().flex_1().min_w_0().truncate().children(saved))
                 .when(self.remote.busy, |el| {

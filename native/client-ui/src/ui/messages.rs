@@ -3245,7 +3245,7 @@ fn render_timeline_inner(
                     .child(
                         svg()
                             .path(crate::icons::svg_path("icons/arrow-down.svg"))
-                            .size(px(17.0))
+                            .size(px(16.0))
                             .text_color(t.text),
                     );
             let id = SharedString::from(format!("jump-in-{tid_jump}"));
@@ -3771,13 +3771,13 @@ fn render_work_step(
                             .child(match status {
                                 "completed" => svg()
                                     .path(crate::icons::svg_path("icons/check.svg"))
-                                    .size(px(15.0))
+                                    .size(px(16.0))
                                     .mt(px(2.0))
                                     .text_color(t.accent)
                                     .into_any_element(),
                                 "in_progress" => svg()
                                     .path(crate::icons::svg_path("icons/circle-dot.svg"))
-                                    .size(px(15.0))
+                                    .size(px(16.0))
                                     .mt(px(2.0))
                                     .text_color(t.accent)
                                     .into_any_element(),
@@ -3866,7 +3866,7 @@ fn render_work_step(
                                 .truncate()
                                 .child(SharedString::from(first_line)),
                         )
-                        .child(chevron_icon(SharedString::from(format!("step-chevron-{}", ev.id)), open, 13.0, t.text_muted)),
+                        .child(chevron_icon(SharedString::from(format!("step-chevron-{}", ev.id)), open, 14.0, t.text_muted)),
                 )
                 .children(body)
                 .into_any_element(),
@@ -4038,7 +4038,7 @@ fn render_work_step(
                                 .text_color(t.error),
                         )
                     })
-                    .when(has_details, |s| s.child(chevron_icon(SharedString::from(format!("step-chevron-{}", ev.id)), open, 13.0, t.text_muted))),
+                    .when(has_details, |s| s.child(chevron_icon(SharedString::from(format!("step-chevron-{}", ev.id)), open, 14.0, t.text_muted))),
             )
             .children(body)
             .into_any_element(),
@@ -4179,7 +4179,7 @@ pub(super) fn render_subagent_row(
         } else {
             svg()
                 .path(crate::icons::svg_path("icons/bot.svg"))
-                .size(px(15.0))
+                .size(px(16.0))
                 .text_color(t.text_muted)
                 .into_any_element()
         })
@@ -4216,7 +4216,7 @@ pub(super) fn render_subagent_row(
                 .child(
                     svg()
                         .path(crate::icons::svg_path(status_icon))
-                        .size(px(13.0))
+                        .size(px(14.0))
                         .text_color(meta_color),
                 ),
         )
@@ -4669,7 +4669,7 @@ fn render_user_bubble(
                                         }))
                                         .child(icon(
                                             crate::file_icons::file_icon(&name),
-                                            13.0,
+                                            14.0,
                                             t.accent,
                                         ))
                                         .child(SharedString::from(name))

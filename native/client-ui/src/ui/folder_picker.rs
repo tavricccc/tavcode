@@ -52,7 +52,7 @@ pub(super) fn render(
             ""
         };
         button(("picker-device", i), id == b.env_id, t)
-            .child(icon("server", 15.0, t.text_muted))
+            .child(icon("server", 16.0, t.text_muted))
             .child(div().max_w(px(190.0)).truncate().child(format!("{name}{note}")))
             .when(!reachable, |s| s.opacity(0.5))
             .when(reachable, |s| {
@@ -348,7 +348,7 @@ fn folders(app: &TavcodeApp, b: &FolderBrowse, t: &ThemeTokens, cx: &mut Context
                 .justify_between()
                 .child(
                     button("folder-new", false, t)
-                        .child(icon("plus", 15.0, t.text))
+                        .child(icon("plus", 16.0, t.text))
                         .child("新增資料夾")
                         .on_tap(cx.listener(|this, _, window, cx| {
                             if let Some(b) = &mut this.folder_browse {
