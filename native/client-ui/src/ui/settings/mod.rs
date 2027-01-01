@@ -1061,7 +1061,7 @@ pub fn render_md_status(
 pub fn render_section_h3(title: &'static str, is_first: bool, t: &ThemeTokens) -> impl IntoElement {
     // Phones have small grey headings closer to their rows (`.m-settings-detail h3`).
     let (side, above, below, size, color) = if t.is_compact() {
-        (t.dialog().row_padding_x, if is_first { 2.0 } else { 24.0 }, 8.0, 13.0, t.text_muted)
+        (t.dialog().row_padding_x, if is_first { 2.0 } else { 18.0 }, 6.0, 12.0, t.text_muted)
     } else {
         (15.0, if is_first { 0.0 } else { 34.0 }, 12.0, 16.0, t.text)
     };

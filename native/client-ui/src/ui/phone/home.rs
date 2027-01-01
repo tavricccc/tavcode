@@ -146,9 +146,8 @@ impl TavcodeApp {
         let t = &self.theme;
         let style = &t.ui.components.phone;
         let bottom = window.insets().effective().bottom + px(self.dock_space());
-        const TITLE: f32 = 28.0;
-        const ICON: f32 = 20.0;
-        const ICON_GAP: f32 = 16.0;
+        const ICON: f32 = 18.0;
+        const ICON_GAP: f32 = 12.0;
         let padding = t.dialog().row_padding_x;
         // The general pages, then those of the named groups together: each has only one or two.
         let mut groups: Vec<Vec<_>> = Vec::new();
@@ -177,7 +176,7 @@ impl TavcodeApp {
             .child(
                 top_bar(t).child(
                     div()
-                        .text_size(px(TITLE))
+                        .text_size(px(t.ui.components.sidebar.compact.brand_font_size))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(t.ui.text.phone.settings.to_string()),
                 ),

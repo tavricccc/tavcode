@@ -28,13 +28,11 @@
     "sectionTitleFontSize": 14,
     "sectionTitleGap": 8,
     "rowGap": 0,
-    "rowMinHeight": 50,
-    "rowPaddingX": 20,
-    "rowPaddingY": 12,
-    "rowContentGap": 12,
-    "rowOuterRadius": 26,
+    "rowMinHeight": 44,
+    "rowPaddingX": 16,
+    "rowPaddingY": 10,
+    "rowContentGap": 8,
     "rowInnerRadius": 0,
-    "rowLabelFontSize": 16,
-    "rowDetailFontSize": 13
+    "rowLabelFontSize": 14
   }
 }

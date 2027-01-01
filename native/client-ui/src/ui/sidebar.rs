@@ -714,7 +714,7 @@ fn press_for_menu(thread: &Thread, cx: &mut Context<TavcodeApp>) -> impl IntoEle
 
 /// Height of a line below a conversation, enough for a finger on a phone.
 fn below_height(app: &TavcodeApp) -> f32 {
-    if app.phone.active() { 42.0 } else { 30.0 }
+    if app.phone.active() { 38.0 } else { 30.0 }
 }
 
 /// Line `at` of those below `parent`. Its logo starts where the title of `parent` does.
