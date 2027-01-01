@@ -267,6 +267,13 @@ impl TavcodeApp {
     pub fn create_folder(&mut self, cx: &mut Context<Self>) {
         let Some(b) = self.folder_browse.as_ref().filter(|b| b.creating && !b.loading) else { return };
         let Some(parent) = b.listing.as_ref().map(|l| l.dir.clone()) else { return };
+        if self.folder_path_input.read(cx).text() != parent {
+            if let Some(b) = self.folder_browse.as_mut() {
+                b.error = Some("路徑已變更，請先按「前往」確認位置".into());
+            }
+            cx.notify();
+            return;
+        }
         let name = self.folder_name_input.read(cx).text().trim().to_owned();
         self.open_folder(parent, true, Some(name), cx);
     }

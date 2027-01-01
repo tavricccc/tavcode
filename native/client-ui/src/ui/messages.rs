@@ -1703,7 +1703,8 @@ impl TimelineContent {
             // order before work folding can collect earlier text into a group.
             let visible: Vec<_> = events.iter()
                 // The daemon finalizes each segment independently, including commentary before tools.
-                .filter(|e| !(running && e.kind == "assistant_delta"))
+                // Live chunks have no persisted sequence, even if the running status arrives late.
+                .filter(|e| e.kind != "assistant_delta" || e.seq > 0)
                 .filter(|e| visible_in_bubbles(e, &secret_status))
                 .cloned()
                 .collect();
@@ -5827,7 +5828,7 @@ mod bubble_tests {
         let expected = [("q", "檢查一下"), ("a", "先檢查"), ("b", "換個方法"), ("c", "結果\n\n正常")];
         let live = TimelineContent::new(&events, true, &[], true);
         assert_eq!(messages(&live), expected[..3]);
-        assert_eq!(messages(&TimelineContent::new(&events, false, &[], true)), expected);
+        assert_eq!(messages(&TimelineContent::new(&events, false, &[], true)), expected[..3]);
         assert!(live.galleries.is_empty());
         let mut saved = event("c", "assistant_message", json!({
             "_streamKey": "c", "content": "結果\n\n正常", "stopReason": "end_turn",
