@@ -787,6 +787,7 @@ pub fn dropdown(
     }
     let menu = place(popup(id, t)).on_mouse_down_out(cx.listener(move |this, _, _, cx| {
         close(this);
+        this.dropdown_closed_at = Some(Instant::now());
         cx.notify();
     }));
     let menu = bouncy_box(SharedString::from(format!("{id}-bounce")), menu).children(rows);
@@ -796,6 +797,11 @@ pub fn dropdown(
 }
 
 impl TavcodeApp {
+    /// Whether a click on the button of a menu should open it, and not only end the press that closed it.
+    pub(super) fn may_open_dropdown(&mut self) -> bool {
+        self.dropdown_closed_at.take().is_none_or(|at| at.elapsed() > Duration::from_millis(400))
+    }
+
     /// Closes a [`dropdown`] from one of its rows.
     pub fn dismiss(&mut self, sheet: &SheetHandle, close: fn(&mut Self), window: &mut Window) {
         if self.phone.active() {

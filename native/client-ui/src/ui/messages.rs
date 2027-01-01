@@ -27,6 +27,7 @@ use crate::timeline::{
 };
 use crate::ui::drawer::PreviewTarget;
 use crate::ui::timeline_virtual::{
+    CHIP_END, CHIP_GAP, CHIP_ICON, CODE_END, CODE_START, push_code_text,
     GlobalFindIndex, ListDiff, VirtualRow, VirtualRowSpec,
     active_turn_for_scroll_top, block_texts, collect_md_block_texts, diff_row_keys, group_bubble, row_key_hash, selectable,
     spans_to_raw_text,
@@ -38,7 +39,7 @@ use gpui::{
     HighlightStyle, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId,
     ListAlignment, ListOffset, ListScrollEvent, ListState, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, Rgba, ScrollHandle, SharedString,
-    StrikethroughStyle, StyledText, TextAlign, TextRun, UnderlineStyle, Window, canvas, div, fill,
+    StrikethroughStyle, StyledText, UnderlineStyle, Window, canvas, div, fill,
     img, list, point, prelude::*, px, relative, svg,
 };
 use serde_json::Value;
@@ -899,10 +900,6 @@ pub(crate) fn decode_data_url_image_with_dims(
     decoded
 }
 
-pub(crate) fn decode_data_url_image(data_url: &str) -> Option<Arc<gpui::Image>> {
-    decode_data_url_image_with_dims(data_url).0
-}
-
 // ---------------------------------------------------------------------------
 // Single-shaped RichParagraph element (StyledText + painted chips + selection)
 // ---------------------------------------------------------------------------
@@ -917,27 +914,38 @@ enum ClickTarget {
     ThreadRef(String),
 }
 
-enum ChipMark {
+enum ChipLook {
+    /// Behind inline code.
+    Fill(Hsla),
+    /// In front of the name of a file or conversation.
     Icon(SharedString),
-    Label(SharedString),
-}
-
-struct MiniBadge {
-    mark: ChipMark,
-    color: Hsla,
 }
 
 struct PaintedChip {
     range: Range<usize>,
     inner_start: usize,
-    bg: Hsla,
-    border: Option<Hsla>,
-    radius: f32,
-    v_inset: f32,
-    mini_badge: Option<MiniBadge>,
+    look: ChipLook,
 }
 
 type ClickCallback = Rc<dyn Fn(&ClickTarget, &mut Window, &mut App)>;
+
+/// How the parts of source code look in this theme.
+pub(crate) fn code_colors(source: &str, lang: &str, t: &ThemeTokens) -> Vec<(Range<usize>, HighlightStyle)> {
+    use crate::highlight::Token;
+    crate::highlight::highlight(source, lang)
+        .into_iter()
+        .map(|(range, token)| {
+            let color = match token {
+                Token::Comment => t.text_muted,
+                Token::String | Token::Added => t.success,
+                Token::Number => t.warning,
+                Token::Keyword => t.accent,
+                Token::Removed => t.error,
+            };
+            (range, HighlightStyle { color: Some(color.into()), ..HighlightStyle::default() })
+        })
+        .collect()
+}
 
 struct ParagraphLocation {
     scope: String,
@@ -958,9 +966,20 @@ struct RichParagraph {
     selection: Rc<RefCell<TextSelectionState>>,
     selection_bg: Hsla,
     dot: Option<TypingDot>,
+    accent: Hsla,
+    chip_radius: f32,
 }
 
 impl RichParagraph {
+    /// Colours the words of source code. Only for plain text.
+    fn with_code_colors(mut self, lang: &str, t: &ThemeTokens) -> Self {
+        let colors = code_colors(&self.raw_text, lang, t);
+        if !colors.is_empty() {
+            self.styled = StyledText::new(self.raw_text.clone()).with_highlights(colors);
+        }
+        self
+    }
+
     fn with_dot(mut self, dot: Option<TypingDot>) -> Self {
         self.dot = dot;
         self
@@ -1027,12 +1046,10 @@ impl RichParagraph {
                         continue;
                     }
                     let start = full.len();
-                    full.push('\u{00A0}');
-                    full.push('\u{2060}');
+                    full.push_str(CODE_START);
                     let inner_start = full.len();
-                    full.push_str(&span.text);
-                    full.push('\u{2060}');
-                    full.push('\u{00A0}');
+                    push_code_text(&mut full, &span.text);
+                    full.push_str(CODE_END);
                     let end = full.len();
                     let mut hs = HighlightStyle {
                         color: Some(t.code_foreground.into()),
@@ -1060,56 +1077,34 @@ impl RichParagraph {
                     chips.push(PaintedChip {
                         range: start..end,
                         inner_start,
-                        bg: t.code_background.into(),
-                        border: None,
-                        radius: t.small_radius(),
-                        v_inset: 1.0,
-                        mini_badge: None,
+                        look: ChipLook::Fill(t.code_background.into()),
                     });
                 }
                 SpanKind::File(_) | SpanKind::Thread => {
                     let chip_start = full.len();
-                    let (mark, target) = if let SpanKind::File(file) = &span.kind {
+                    let (symbol, target) = if let SpanKind::File(file) = &span.kind {
                         let target = ClickTarget::FileRef {
                             file: (**file).clone(),
                             event_id: event_id.clone(),
                         };
-                        (ChipMark::Icon(format!("icons/{}.svg", file.icon()).into()), target)
+                        (format!("icons/{}.svg", file.icon()), target)
                     } else {
-                        (ChipMark::Label("#".into()), ClickTarget::ThreadRef(span.text.clone()))
+                        ("icons/message-square.svg".to_owned(), ClickTarget::ThreadRef(span.text.clone()))
                     };
 
-                    // Compact invisible spacer reserving horizontal room for the mark in front of the name.
-                    // Because RichParagraph strips `\u{00A0}`/`\u{2060}`/`\u{2009}` on copy, selecting text stays clean.
-                    let badge_start = full.len();
-                    full.push('\u{00A0}');
-                    full.push('\u{2060}');
-                    let badge_inner_start = full.len();
-                    let spacer_units = if matches!(mark, ChipMark::Icon(_)) { 2 } else { 1 };
-                    for _ in 0..spacer_units {
-                        full.push('\u{00A0}');
-                        full.push('\u{2060}');
-                    }
-                    if spacer_units > 1 {
-                        full.push('\u{2009}');
-                    }
-                    let badge_end = full.len();
-                    font_overrides.push((badge_start..badge_end, SharedString::from(FONT_MONO)));
+                    // The mono font gives the spaces a fixed width, which the icon then covers.
+                    full.push_str(CHIP_ICON);
+                    font_overrides.push((chip_start..full.len(), SharedString::from(FONT_MONO)));
                     chips.push(PaintedChip {
-                        range: badge_start..badge_end,
-                        inner_start: badge_inner_start,
-                        bg: rgba_alpha(t.accent, if t.dark { 0.22 } else { 0.13 }),
-                        border: Some(rgba_alpha(t.accent, if t.dark { 0.36 } else { 0.26 })),
-                        radius: 4.5,
-                        v_inset: 2.5,
-                        mini_badge: Some(MiniBadge { mark, color: t.accent.into() }),
+                        range: chip_start..full.len(),
+                        inner_start: chip_start + CODE_START.len(),
+                        look: ChipLook::Icon(symbol.into()),
                     });
 
-                    // Small visual gap + filename + line badge in accent color
-                    full.push('\u{2009}');
+                    full.push_str(CHIP_GAP);
                     let name_start = full.len();
                     full.push_str(&span.text);
-                    full.push('\u{2009}');
+                    full.push_str(CHIP_END);
                     let chip_end = full.len();
                     highlights.push((
                         name_start..chip_end,
@@ -1165,6 +1160,8 @@ impl RichParagraph {
             selection: selection.clone(),
             selection_bg: rgba_alpha(t.accent, if t.dark { 0.35 } else { 0.22 }),
             dot: None,
+            accent: t.accent.into(),
+            chip_radius: t.small_radius(),
         }
     }
 
@@ -1185,6 +1182,8 @@ impl RichParagraph {
             selection: selection.clone(),
             selection_bg: rgba_alpha(t.accent, if t.dark { 0.35 } else { 0.22 }),
             dot: None,
+            accent: t.accent.into(),
+            chip_radius: t.small_radius(),
         }
     }
 }
@@ -1356,90 +1355,35 @@ impl Element for RichParagraph {
 
         // 1. Paint chip backgrounds & the marks in front of names
         for chip in &self.chips {
-            if let Some(badge) = &chip.mini_badge {
-                if let (Some(mut p_start), Some(p_end)) = (
-                    layout.position_for_index(chip.range.start),
-                    layout.position_for_index(chip.range.end),
-                ) {
+            match &chip.look {
+                ChipLook::Icon(path) => {
+                    let Some(mut start) = layout.position_for_index(chip.range.start) else { continue };
                     let lh = layout.line_height();
-                    if let Some(p_in) = layout.position_for_index(chip.inner_start) {
-                        if p_in.y > p_start.y + lh * 0.5 {
-                            p_start = point(layout.bounds().left(), p_in.y);
+                    if let Some(inner) = layout.position_for_index(chip.inner_start) {
+                        if inner.y > start.y + lh * 0.5 {
+                            start = point(layout.bounds().left(), inner.y);
                         }
                     }
-                    let slot_w = if (p_end.y - p_start.y).abs() < lh * 0.5 {
-                        (p_end.x - p_start.x).max(px(14.0))
-                    } else {
-                        px(24.0)
-                    };
-                    let label = match &badge.mark {
-                        ChipMark::Label(label) => label,
-                        ChipMark::Icon(path) => {
-                            let size = px(15.0);
-                            let at = point(p_start.x, p_start.y + (lh - size) * 0.5);
-                            let _ = window.paint_svg(
-                                Bounds::new(at, gpui::size(size, size)),
-                                path.clone(),
-                                None,
-                                gpui::TransformationMatrix::unit(),
-                                badge.color,
-                                cx,
-                            );
-                            continue;
-                        }
-                    };
-                    let mut mono = crate::theme::font_mono();
-                    mono.weight = FontWeight::BOLD;
-                    let run = TextRun {
-                        len: label.len(),
-                        font: mono,
-                        color: badge.color,
-                        background_color: None,
-                        underline: None,
-                        strikethrough: None,
-                    };
-                    let shaped = window.text_system().shape_line(
-                        label.clone(),
-                        px(9.5),
-                        &[run],
+                    let side = px(15.0);
+                    let _ = window.paint_svg(
+                        Bounds::new(point(start.x, start.y + (lh - side) * 0.5), gpui::size(side, side)),
+                        path.clone(),
                         None,
-                    );
-                    let badge_h = px(15.5).min(lh - px(2.0)).max(px(12.0));
-                    let badge_w = slot_w.max(shaped.width + px(7.0));
-                    let top_y = p_start.y + (lh - badge_h) * 0.5 + px(0.5);
-                    let rect = Bounds::new(
-                        point(p_start.x, top_y),
-                        gpui::size(badge_w, badge_h),
-                    );
-                    let mut q = fill(rect, chip.bg).corner_radii(px(chip.radius));
-                    if let Some(bc) = chip.border {
-                        q = q.border_widths(px(1.0)).border_color(bc);
-                    }
-                    window.paint_quad(q);
-                    let text_origin = point(
-                        rect.origin.x + (badge_w - shaped.width) * 0.5,
-                        rect.origin.y + (badge_h - px(12.0)) * 0.5,
-                    );
-                    let _ = shaped.paint(
-                        text_origin,
-                        px(12.0),
-                        TextAlign::Left,
-                        None,
-                        window,
+                        gpui::TransformationMatrix::unit(),
+                        self.accent,
                         cx,
                     );
                 }
-            } else {
-                paint_range_rects(
+                ChipLook::Fill(color) => paint_range_rects(
                     &layout,
                     &chip.range,
                     Some(chip.inner_start),
-                    chip.bg,
-                    chip.border,
-                    chip.radius,
-                    chip.v_inset,
+                    *color,
+                    None,
+                    self.chip_radius,
+                    1.0,
                     window,
-                );
+                ),
             }
         }
 
@@ -1958,7 +1902,7 @@ fn render_assistant_code_chunk(
                     chunk_text,
                     t,
                     selection.clone(),
-                ))),
+                ).with_code_colors(lang, t))),
         )
         .into_any_element()
 }
@@ -4238,7 +4182,7 @@ pub(super) fn render_subagent_row(
 }
 
 // ---------------------------------------------------------------------------
-// Turn Image Gallery (4:3 image tiles matching conversationFiles.css)
+// Turn Image Gallery: one large picture, or tiles of the same size
 // ---------------------------------------------------------------------------
 
 fn render_turn_gallery(
@@ -4261,15 +4205,19 @@ fn render_turn_gallery(
         })
         .collect();
 
+    let alone = images.len() == 1;
     div()
         .w_full()
         .mt(px(12.0))
         .mb(px(18.0))
         .flex()
         .flex_wrap()
-        .gap(px(10.0))
+        .gap(px(8.0))
         .children(images.iter().enumerate().map(|(i, im)| {
-            let embedded = || im.data_url.as_deref().and_then(decode_data_url_image).map(|image| CachedGalleryImage::Ready(image, None));
+            let embedded = || {
+                let (image, size) = decode_data_url_image_with_dims(im.data_url.as_deref()?);
+                image.map(|image| CachedGalleryImage::Ready(image, size))
+            };
             let decoded = if im.data_url.is_some() && !im.named {
                 embedded()
             } else {
@@ -4280,59 +4228,57 @@ fn render_turn_gallery(
                     other => other,
                 }
             };
+            let natural = match &decoded {
+                Some(CachedGalleryImage::Ready(_, size)) => *size,
+                _ => None,
+            };
+            // The height stays the same while a picture loads, so the conversation does not jump.
+            let (width, height) = match natural {
+                Some((w, h)) if alone => ((240.0 * w as f32 / h.max(1) as f32).clamp(120.0, 420.0), 240.0),
+                _ if alone => (320.0, 240.0),
+                _ => (168.0, 126.0),
+            };
+            let small = natural.is_some_and(|(w, h)| (w as f32) < width && (h as f32) < height);
             let targets = gallery_targets.clone();
             div()
                 .id(SharedString::from(format!("gal-{uid}-{i}")))
-                .w(px(148.0))
+                .w(px(width))
+                .max_w_full()
+                .h(px(height))
                 .rounded(px(t.card_radius()))
-                .bg(t.surface)
+                .bg(t.muted)
                 .border_1()
                 .border_color(t.border)
                 .overflow_hidden()
                 .flex()
-                .flex_col()
+                .items_center()
+                .justify_center()
                 .hover(|s| s.border_color(mix_rgba(t.accent, t.border, 0.45)))
+                .active(|s| s.opacity(0.85))
+                .tip(im.name.clone(), t)
                 .on_tap(cx.listener(move |this, _, _, cx| {
                     this.open_preview_gallery(targets.clone(), i, cx);
                 }))
-                .child(
-                    div()
+                .child(match decoded {
+                    Some(CachedGalleryImage::Ready(image, _)) => img(image)
+                        .size_full()
+                        .rounded(px(t.nested_radius(t.card_radius(), 1.0)))
+                        .object_fit(if small { ObjectFit::ScaleDown } else { ObjectFit::Cover })
+                        .into_any_element(),
+                    Some(CachedGalleryImage::Failed(error)) => div()
                         .w_full()
-                        .h(px(111.0)) // 4:3 aspect ratio
-                        .bg(t.muted)
-                        .overflow_hidden()
+                        .px(px(10.0))
                         .flex()
+                        .flex_col()
                         .items_center()
-                        .justify_center()
-                        .child(match decoded {
-                            Some(CachedGalleryImage::Ready(arc_img, _)) => img(arc_img)
-                                .size_full()
-                                .object_fit(ObjectFit::Cover)
-                                .into_any_element(),
-                            Some(CachedGalleryImage::Failed(err)) => div()
-                                .px(px(8.0))
-                                .text_size(t.font(12.0))
-                                .text_color(t.text_muted)
-                                .child(SharedString::from(err))
-                                .into_any_element(),
-                            _ => div()
-                                .px(px(8.0))
-                                .text_size(t.font(12.0))
-                                .text_color(t.text_muted)
-                                .child("載入中…")
-                                .into_any_element(),
-                        }),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .px(px(8.0))
-                        .py(px(6.0))
+                        .gap(px(6.0))
                         .text_size(t.font(12.0))
                         .text_color(t.text_muted)
-                        .truncate()
-                        .child(SharedString::from(im.name.clone())),
-                )
+                        .child(icon("file-image", 20.0, t.text_muted))
+                        .child(div().max_w_full().truncate().child(SharedString::from(error)))
+                        .into_any_element(),
+                    _ => icon("image", 20.0, mix_rgba(t.text_muted, t.muted, 0.5)).into_any_element(),
+                })
         }))
         .into_any_element()
 }

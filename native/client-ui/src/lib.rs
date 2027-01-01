@@ -11,6 +11,6 @@ pub mod ui;
 pub mod video;
 
 use tavcode_client_core::{
-    api, connection, document, file_icons, file_ref, format, markdown, media, notice,
+    api, connection, document, file_icons, file_ref, format, highlight, markdown, media, notice,
     offline_cache, pairing, project_paths, protocol, timeline, ui_state, voice, ws,
 };

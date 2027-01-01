@@ -480,7 +480,7 @@ pub(super) fn menu_button(
     icon_button(SharedString::from(format!("more-{name}")), "ellipsis", "更多", size, false, t,
         cx.listener(move |this, _, window, cx| {
             window.blur(cx);
-            this.queue.menu = (this.queue.menu.as_ref() != Some(&menu)).then(|| menu.clone());
+            this.queue.menu = (this.queue.menu.as_ref() != Some(&menu) && this.may_open_dropdown()).then(|| menu.clone());
             cx.notify();
         }))
 }

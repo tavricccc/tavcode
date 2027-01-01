@@ -409,7 +409,7 @@ fn render_new_chat_view(
                         .active(|s| s.bg(t.press_overlay()))
                         .tip("執行裝置", t)
                         .on_tap(cx.listener(|this, _, _, cx| {
-                            this.device_menu_open = !this.device_menu_open;
+                            this.device_menu_open = !this.device_menu_open && this.may_open_dropdown();
                             cx.notify();
                         }))
                 })

@@ -258,6 +258,25 @@ pub fn block_texts(block: &Block) -> Vec<SharedString> {
     texts
 }
 
+// Padding around inline code and references. Copying and searching leave these characters out.
+pub const CODE_START: &str = "\u{00A0}\u{2060}";
+pub const CODE_END: &str = "\u{2060}\u{00A0}";
+/// Room for the icon in front of a name. `\u{2060}` keeps both on one line.
+pub const CHIP_ICON: &str = "\u{00A0}\u{2060}\u{00A0}\u{2060}\u{00A0}\u{2060}\u{2009}";
+pub const CHIP_GAP: &str = "\u{2009}\u{2060}";
+pub const CHIP_END: &str = "\u{2009}";
+
+/// A line may end after a slash, which would leave the one of `/compact` on its own.
+pub fn push_code_text(full: &mut String, text: &str) {
+    match text.strip_prefix('/') {
+        Some(rest) if !rest.is_empty() => {
+            full.push_str("/\u{2060}");
+            full.push_str(rest);
+        }
+        _ => full.push_str(text),
+    }
+}
+
 /// Produces the EXACT raw text string that `RichParagraph::from_spans` registers
 /// so pre-indexed `DocTextNode` byte offsets match painted `TextLayout` byte offsets 1-to-1.
 pub fn spans_to_raw_text(spans: &[Span]) -> String {
@@ -271,33 +290,16 @@ pub fn spans_to_raw_text(spans: &[Span]) -> String {
             }
             SpanKind::Code => {
                 if !span.text.is_empty() {
-                    full.push('\u{00A0}');
-                    full.push('\u{2060}');
-                    full.push_str(&span.text);
-                    full.push('\u{2060}');
-                    full.push('\u{00A0}');
+                    full.push_str(CODE_START);
+                    push_code_text(&mut full, &span.text);
+                    full.push_str(CODE_END);
                 }
             }
-            SpanKind::File(_) => {
-                full.push('\u{00A0}');
-                full.push('\u{2060}');
-                for _ in 0..2 {
-                    full.push('\u{00A0}');
-                    full.push('\u{2060}');
-                }
-                full.push('\u{2009}');
-                full.push('\u{2009}');
+            SpanKind::File(_) | SpanKind::Thread => {
+                full.push_str(CHIP_ICON);
+                full.push_str(CHIP_GAP);
                 full.push_str(&span.text);
-                full.push('\u{2009}');
-            }
-            SpanKind::Thread => {
-                full.push('\u{00A0}');
-                full.push('\u{2060}');
-                full.push('\u{00A0}');
-                full.push('\u{2060}');
-                full.push('\u{2009}');
-                full.push_str(&span.text);
-                full.push('\u{2009}');
+                full.push_str(CHIP_END);
             }
             SpanKind::Task(done) => {
                 full.push_str(if *done { "☑ " } else { "☐ " });

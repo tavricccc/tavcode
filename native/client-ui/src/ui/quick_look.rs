@@ -1,13 +1,14 @@
 //! In-Drawer Quick Look Preview & Full-Window Image Lightbox.
 //!
 //! Features:
+//! - One row on top: the name with its size, what is used most, and `⋯` for the rest.
 //! - Folders: breadcrumbs + entry list via owning device API, drill down, go back.
-//! - Files: Markdown preview & CSV/TSV table (with `預覽`/`原始碼` toggle),
-//!   monospace source view (with TC fallback), line numbers, click/Shift+click line selection,
+//! - Files: Markdown preview & CSV/TSV table (with `預覽`/`原始碼` switch),
+//!   coloured source with line numbers, click/Shift+click line selection,
 //!   inline text search with match counter & prev/next auto-scroll jump, copy selected/all content.
 //! - PDF pages, office text and tables, HTML pages as pictures, audio and video.
 //! - Images: smooth wheel zoom (`25%`–`600%`), click-drag pan, double-click fit ↔ 200%,
-//!   full-window Lightbox overlay, gallery prev/next counter, supports daemon files and data URLs.
+//!   controls that float over the picture, full-window Lightbox overlay, gallery prev/next counter, supports daemon files and data URLs.
 //! - Strict local-vs-remote security policy:
 //!   * Local desktop (`is_local_device`): NEVER shows Download; files offer Open & Reveal; folders offer Open Folder.
 //!   * Remote device (`!is_local_device`): offers Download for files and NEVER opens a local path.
@@ -16,8 +17,9 @@ use crate::ui::parts::Tactile;
 use crate::theme::{ThemeTokens, font_mono};
 use crate::ui::phone::sheet::SheetHandle;
 use crate::ui::drawer::{DrawerTabKind, PreviewTarget};
-use crate::ui::messages::{render_markdown_document, rgba_alpha};
-use crate::ui::parts::{TooltipExt, alpha, caption_space, full_width_of_content, icon, icon_button};
+use crate::ui::messages::{code_colors, render_markdown_document, rgba_alpha};
+use crate::ui::modals::settings::render_segments;
+use crate::ui::parts::{TooltipExt, alpha, caption_space, dropdown, full_width_of_content, icon, icon_button, loader, mix, popup_row};
 use crate::media;
 use crate::platform::{Feature, MediaPlayer, supports};
 use crate::video::Video;
@@ -26,10 +28,15 @@ use crate::ui::html_card::{file_key, is_html_name, picture};
 use crate::ui::{QuickLookBody, TavcodeApp};
 use gpui::{
     AnyElement, ClipboardItem, Context, CursorStyle, FontWeight, DispatchPhase, MouseButton,
-    MouseDownEvent, ObjectFit, ScrollEvent, SharedString, Window, canvas, div, img, prelude::*, px, rgb, rgba,
+    MouseDownEvent, ObjectFit, Rgba, ScrollEvent, SharedString, StyledText, Window, canvas, div, img, prelude::*, px, rgb, rgba,
 };
 use std::collections::HashSet;
 use std::sync::Arc;
+
+/// Height of one line of source, which jumping to a line counts with.
+pub(super) const SOURCE_LINE_HEIGHT: f32 = 19.8;
+/// Room under a picture for the controls that float there.
+const PICTURE_BAR: f32 = 64.0;
 
 // Keep short axes centred and never let a drag lose the picture off-screen.
 fn image_layout(
@@ -155,6 +162,7 @@ pub fn render_quick_look_lightbox(
     let Some(ql) = app.quick_look.clone() else {
         return div().into_any_element();
     };
+    let pages = pages_of(app, &ql.body);
     let (arc_img, dimensions) = match ql.body {
         QuickLookBody::Image { gpui_image: Some(image), dimensions, .. }
         | QuickLookBody::Pdf { image, dimensions, .. } => (image, dimensions),
@@ -186,13 +194,11 @@ pub fn render_quick_look_lightbox(
             _ => None,
         })
         .unwrap_or_default();
-    let has_gallery = gallery.len() > 1;
     let zoom = app.drawer_state.effective_ql_zoom();
-    let zoom_pct = (zoom * 100.0).round() as u32;
     let panning = app.drawer_state.ql_panning;
     let vp = window.viewport_size();
     let (draw_w, draw_h, pan_x, pan_y) = image_layout(
-        dimensions, f32::from(vp.width) - 32.0, f32::from(vp.height) - 100.0,
+        dimensions, f32::from(vp.width) - 32.0, f32::from(vp.height) - 52.0 - PICTURE_BAR - 16.0,
         zoom, app.drawer_state.ql_pan_x, app.drawer_state.ql_pan_y,
     );
 
@@ -279,95 +285,11 @@ pub fn render_quick_look_lightbox(
                             el.child(
                                 div()
                                     .flex_none()
-                                    .px(px(7.0))
-                                    .py(px(2.0))
-                                    .rounded_full()
-                                    .bg(alpha(rgb(0xFFFFFF), 0.10))
                                     .text_size(t.font(12.0))
                                     .text_color(rgb(0xC9C8D0))
                                     .child(SharedString::from(dims_label)),
                             )
                         }),
-                )
-                // Gallery controls
-                .when(has_gallery, |el| {
-                    let prev_i = gallery_index as isize - 1;
-                    let next_i = gallery_index as isize + 1;
-                    let total = gallery.len();
-                    el.child(lb_btn(
-                        "lb-prev",
-                        "chevron-left",
-                        "上一張",
-                        Box::new(cx.listener(move |this, _, _, cx| {
-                            this.set_preview_gallery_index(prev_i, cx);
-                        })),
-                    ))
-                    .child(
-                        div()
-                            .px(px(4.0))
-                            .text_size(t.font(12.0))
-                            .text_color(rgb(0xD4D4DA))
-                            .child(SharedString::from(format!(
-                                "{} / {total}",
-                                gallery_index + 1
-                            ))),
-                    )
-                    .child(lb_btn(
-                        "lb-next",
-                        "chevron-right",
-                        "下一張",
-                        Box::new(cx.listener(move |this, _, _, cx| {
-                            this.set_preview_gallery_index(next_i, cx);
-                        })),
-                    ))
-                })
-                // Zoom controls
-                .child(
-                    div()
-                        .px(px(4.0))
-                        .h(px(34.0))
-                        .rounded_full()
-                        .bg(alpha(rgb(0xFFFFFF), 0.10))
-                        .flex()
-                        .items_center()
-                        .gap(px(2.0))
-                        .child(lb_btn(
-                            "lb-zoom-out",
-                            "zoom-out",
-                            "縮小",
-                            Box::new(cx.listener(|this, _, _, cx| {
-                                this.ql_zoom_by(1.0 / 1.25);
-                                cx.notify();
-                            })),
-                        ))
-                        .child(
-                            div()
-                                .id("lb-zoom-reset")
-                                .h(px(28.0))
-                                .px(px(8.0))
-                                .rounded_full()
-                                .flex()
-                                .items_center()
-                                .text_size(t.font(12.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(0xF4F4F6))
-                                .hover(|s| s.bg(alpha(rgb(0xFFFFFF), 0.14)))
-                                .tip("重設為適應視窗", &t)
-                                .on_tap(cx.listener(|this, _, _, cx| {
-                                    this.ql_reset_zoom();
-                                    cx.notify();
-                                }))
-                                .child(SharedString::from(format!("{zoom_pct}%"))),
-                        )
-                        .child(lb_btn(
-                            "lb-zoom-in",
-                            "zoom-in",
-                            "放大",
-                            Box::new(cx.listener(|this, _, _, cx| {
-                                this.ql_zoom_by(1.25);
-                                cx.notify();
-                            })),
-                        )),
                 )
                 .when(authorized && caps.can_open_in_os, |el| {
                     el.child(lb_btn(
@@ -487,23 +409,196 @@ pub fn render_quick_look_lightbox(
                         .child(
                             img(arc_img)
                                 .size_full()
+                                .rounded(px(4.0))
                                 .object_fit(ObjectFit::Contain),
                         ),
                 ),
         )
-        // Bottom hint strip
         .child(
-            div()
-                .flex_none()
-                .h(px(32.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(t.font(12.0))
-                .text_color(alpha(rgb(0xFFFFFF), 0.55))
-                .child(if has_gallery { "← → 切換圖片　·　雙擊放大或還原　·　Esc 關閉" } else { "滾輪縮放　·　雙擊放大或還原　·　Esc 關閉" }),
+            div().flex_none().h(px(PICTURE_BAR)).flex().items_center().justify_center()
+                .child(picture_bar(app, "lb", pages, &PictureBarLook::over_black(), &t, cx)),
         )
         .into_any_element()
+}
+
+/// How many pictures or pages there are to turn, and which one shows.
+#[derive(Clone, Copy)]
+enum Pages {
+    Gallery(usize, usize),
+    Pdf(usize, usize),
+}
+
+fn pages_of(app: &TavcodeApp, body: &QuickLookBody) -> Option<Pages> {
+    if let QuickLookBody::Pdf { page, pages, .. } = body {
+        return (*pages > 1).then_some(Pages::Pdf(*page as usize, *pages as usize));
+    }
+    let in_folder = app.quick_look.as_ref().is_some_and(|ql| !ql.subpath.is_empty());
+    app.drawer_state.tabs.iter().find_map(|tab| match &tab.kind {
+        DrawerTabKind::Preview { gallery, index } if gallery.len() > 1 && !in_folder => {
+            Some(Pages::Gallery(*index, gallery.len()))
+        }
+        _ => None,
+    })
+}
+
+struct PictureBarLook {
+    background: gpui::Hsla,
+    text: gpui::Hsla,
+    hover: gpui::Hsla,
+    line: gpui::Hsla,
+    floating: bool,
+}
+
+impl PictureBarLook {
+    fn over_black() -> Self {
+        Self {
+            background: alpha(rgb(0xFFFFFF), 0.10),
+            text: rgb(0xF4F4F6).into(),
+            hover: alpha(rgb(0xFFFFFF), 0.14),
+            line: alpha(rgb(0xFFFFFF), 0.16),
+            floating: false,
+        }
+    }
+
+    fn of_theme(t: &ThemeTokens) -> Self {
+        Self {
+            background: t.surface_overlay.into(),
+            text: t.text.into(),
+            hover: t.hover_overlay(),
+            line: t.border.into(),
+            floating: true,
+        }
+    }
+}
+
+/// Turning pages and zooming, in one pill under the picture.
+fn picture_bar(
+    app: &TavcodeApp,
+    place: &'static str,
+    pages: Option<Pages>,
+    look: &PictureBarLook,
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+) -> AnyElement {
+    let side = if t.is_compact() { 40.0 } else { 30.0 };
+    let (text, hover) = (look.text, look.hover);
+    let control = |name: &str, symbol: &'static str, tip: &'static str, enabled: bool| {
+        div()
+            .id(SharedString::from(format!("{place}-{name}")))
+            .size(px(side))
+            .flex_none()
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon(symbol, 16.0, text))
+            .map(|s| if enabled { s.hover(move |s| s.bg(hover)).active(|s| s.opacity(0.7)).tip(tip, t) } else { s.opacity(0.3) })
+    };
+    let label = |text: String| {
+        div().min_w(px(44.0)).flex().justify_center().text_size(t.font(12.0)).child(SharedString::from(text))
+    };
+    let percent = (app.drawer_state.effective_ql_zoom() * 100.0).round() as u32;
+    div()
+        .id(SharedString::from(format!("{place}-bar")))
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .flex_none()
+        .p(px(4.0))
+        .rounded_full()
+        .bg(look.background)
+        .text_color(text)
+        .when(look.floating, |s| {
+            s.border_1().border_color(look.line).shadow(t.shadow(tavcode_ui_bundle::ShadowToken::FindBar))
+        })
+        .flex()
+        .items_center()
+        .when_some(pages, |el, pages| {
+            let (at, count, previous, next) = match pages {
+                Pages::Gallery(at, count) => (at, count, "上一張", "下一張"),
+                Pages::Pdf(at, count) => (at, count, "上一頁", "下一頁"),
+            };
+            let turn = move |this: &mut TavcodeApp, step: isize, cx: &mut Context<TavcodeApp>| match pages {
+                Pages::Gallery(at, _) => this.set_preview_gallery_index(at as isize + step, cx),
+                Pages::Pdf(..) => this.turn_pdf_page(step as i32),
+            };
+            el.child(
+                control("previous", "chevron-left", previous, at > 0)
+                    .on_tap(cx.listener(move |this, _, _, cx| if at > 0 { turn(this, -1, cx) })),
+            )
+            .child(label(format!("{} / {count}", at + 1)))
+            .child(
+                control("next", "chevron-right", next, at + 1 < count)
+                    .on_tap(cx.listener(move |this, _, _, cx| if at + 1 < count { turn(this, 1, cx) })),
+            )
+            .child(div().flex_none().w(px(1.0)).h(px(16.0)).mx(px(4.0)).bg(look.line))
+        })
+        .child(control("zoom-out", "zoom-out", "縮小", percent > 25).on_tap(cx.listener(|this, _, _, cx| {
+            this.ql_zoom_by(1.0 / 1.25);
+            cx.notify();
+        })))
+        .child(
+            label(format!("{percent}%"))
+                .id(SharedString::from(format!("{place}-zoom-reset")))
+                .h(px(side))
+                .items_center()
+                .rounded_full()
+                .hover(move |s| s.bg(hover))
+                .tip("適應視窗", t)
+                .on_tap(cx.listener(|this, _, _, cx| {
+                    this.ql_reset_zoom();
+                    cx.notify();
+                })),
+        )
+        .child(control("zoom-in", "zoom-in", "放大", percent < 600).on_tap(cx.listener(|this, _, _, cx| {
+            this.ql_zoom_by(1.25);
+            cx.notify();
+        })))
+        .into_any_element()
+}
+
+/// What stands next to the name: the size of a picture, the lines of a text.
+fn summary(ql: &crate::ui::QuickLookState) -> Option<String> {
+    match &ql.body {
+        QuickLookBody::Image { dimensions, bytes_len, .. } => {
+            let size = dimensions.map(|(w, h)| format!("{w} × {h}"));
+            let bytes = (*bytes_len > 0).then(|| format_file_size(*bytes_len as u64));
+            let parts: Vec<String> = size.into_iter().chain(bytes).collect();
+            (!parts.is_empty()).then(|| parts.join(" · "))
+        }
+        QuickLookBody::Pdf { pages, .. } => Some(format!("{pages} 頁")),
+        QuickLookBody::TextFile { target_line: Some(from), end_line: Some(to), .. } if to > from => {
+            Some(format!("第 {from}–{to} 行"))
+        }
+        QuickLookBody::TextFile { target_line: Some(line), .. } => Some(format!("第 {line} 行")),
+        QuickLookBody::TextFile { content, truncated: false, .. } => Some(format!("{} 行", content.lines().count())),
+        QuickLookBody::Folder { entries, .. } if !entries.is_empty() => Some(format!("{} 個項目", entries.len())),
+        _ => None,
+    }
+}
+
+fn close_preview_menu(app: &mut TavcodeApp) {
+    app.drawer_state.ql_menu_open = false;
+}
+
+/// A large icon with a few words, in place of a preview.
+fn notice(symbol: &str, color: Rgba, text: String, t: &ThemeTokens) -> gpui::Div {
+    div()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(14.0))
+        .p(px(24.0))
+        .text_size(t.font(13.0))
+        .line_height(px(20.0))
+        .text_color(t.text_muted)
+        .child(icon(symbol, 36.0, color))
+        .when(!text.is_empty(), |el| {
+            el.child(div().max_w(px(360.0)).text_center().child(SharedString::from(text)))
+        })
 }
 
 pub(crate) fn render_quick_look_in_drawer(
@@ -522,8 +617,7 @@ pub(crate) fn render_quick_look_in_drawer(
             .items_center()
             .justify_center()
             .text_size(t.font(13.0))
-            .text_color(t.text_muted)
-            .child("讀取中…")
+            .child(loader("ql-starting", 32.0, t.accent))
             .into_any_element();
     };
 
@@ -532,44 +626,25 @@ pub(crate) fn render_quick_look_in_drawer(
         && !ql.resolved_path.is_empty()
         && !matches!(ql.body, QuickLookBody::Loading | QuickLookBody::Error(_));
     let can_go_back = ql.parent_subpath.is_some();
+    let pages = pages_of(app, &ql.body);
     let is_image = !ql.is_folder && matches!(ql.body, QuickLookBody::Image { .. } | QuickLookBody::Pdf { .. });
     let is_text = !ql.is_folder && matches!(ql.body, QuickLookBody::TextFile { .. });
-    let has_gallery = !ql.is_folder && ql.subpath.is_empty() && gallery.len() > 1;
     let is_data_url = ql.anchor_path.starts_with("data:")
         || gallery
             .get(gallery_index)
             .is_some_and(|g| g.data_url.is_some());
-
-    let line_suffix = match &ql.body {
-        QuickLookBody::TextFile {
-            target_line: Some(s),
-            end_line: Some(e),
-            ..
-        } if *e > *s => format!(" · L{s}–{e}"),
-        QuickLookBody::TextFile {
-            target_line: Some(s),
-            ..
-        } => format!(" · L{s}"),
-        _ => String::new(),
-    };
-
     let has_rich_toggle = is_text
         && (is_markdown_name(&ql.display_name)
             || is_csv_or_tsv(&ql.display_name).is_some()
             || is_html_name(&ql.display_name));
     let source_mode = app.drawer_state.ql_source_mode;
     let zoom = app.drawer_state.effective_ql_zoom();
-    let zoom_pct = (zoom * 100.0).round() as u32;
     let find_open = is_text && app.drawer_state.ql_find_open;
-    let selected_count = app.drawer_state.ql_selected_lines.map(|(a, b)| a.abs_diff(b) + 1);
+    let selected_count = app.drawer_state.ql_selected_lines.filter(|_| is_text).map(|(a, b)| a.abs_diff(b) + 1);
 
     let full_text_for_copy = match &ql.body {
         QuickLookBody::TextFile { content, .. } => Some(content.clone()),
         QuickLookBody::Document(sections) => Some(document_text(sections)),
-        _ => None,
-    };
-    let pdf_pages = match &ql.body {
-        QuickLookBody::Pdf { page, pages, .. } => Some((*page, *pages)),
         _ => None,
     };
     let path_for_copy = if ql.resolved_path.is_empty() {
@@ -577,33 +652,73 @@ pub(crate) fn render_quick_look_in_drawer(
     } else {
         ql.resolved_path.clone()
     };
+    let side = if t.is_compact() { t.ui.components.phone.top_button_size } else { 30.0 };
+
+    // Everything that is not needed at once.
+    let menu_sheet = SheetHandle::default();
+    let mut choices: Vec<AnyElement> = Vec::new();
+    let mut choice = |symbol: &'static str, label: &'static str, cx: &mut Context<TavcodeApp>,
+                      act: Box<dyn Fn(&mut TavcodeApp, &mut Context<TavcodeApp>)>| {
+        let sheet = menu_sheet.clone();
+        choices.push(
+            popup_row(("ql-choice", choices.len()), false, &t, cx.listener(move |this, _, window, cx| {
+                this.dismiss(&sheet, close_preview_menu, window);
+                act(this, cx);
+                cx.notify();
+            }))
+            .child(icon(symbol, 16.0, t.text_muted))
+            .child(label)
+            .into_any_element(),
+        );
+    };
+    if authorized && caps.can_reveal_in_explorer {
+        choice("folder-open", "在檔案總管中顯示", cx, Box::new(|this, _| this.quick_look_local_reveal()));
+    }
+    if authorized && !is_data_url {
+        choice("copy", "複製路徑", cx, Box::new(move |this, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(path_for_copy.clone()));
+            this.toast("已複製路徑", false);
+        }));
+    }
+    if is_text && (source_mode || !has_rich_toggle) {
+        let label = if app.drawer_state.ql_no_wrap { "自動換行" } else { "不換行" };
+        choice("wrap-text", label, cx, Box::new(|this, _| {
+            this.drawer_state.ql_no_wrap = !this.drawer_state.ql_no_wrap;
+        }));
+    }
+    let has_choices = !choices.is_empty();
+    let menu = (app.drawer_state.ql_menu_open && has_choices).then(|| {
+        dropdown(app, "ql-menu", ql.display_name.clone(), menu_sheet, close_preview_menu,
+            |menu| menu.absolute().top(gpui::relative(1.0)).right_0().mt(px(4.0)).w(px(200.0)), choices, &t, cx)
+    });
 
     div()
         .flex_1()
         .min_h_0()
         .w_full()
+        .relative()
         .flex()
         .flex_col()
         .text_color(t.text)
         .text_size(t.font(13.0))
-        // Keep the filename visible above image actions on narrow drawers.
         .child(
             div()
                 .flex_none()
-                .px(px(10.0))
-                .py(px(7.0))
+                .min_h(px(44.0))
+                .pl(px(if can_go_back || sheet.is_some() { 6.0 } else { 14.0 }))
+                .pr(px(8.0))
+                .py(px(6.0))
                 .border_b_1()
                 .border_color(t.border)
                 .flex()
                 .items_center()
                 .gap(px(4.0))
-                .when(is_image && app.drawer_width_in(window) < 540.0, |el| el.flex_col().items_start())
                 .when(can_go_back, |el| {
                     el.child(icon_button(
                         "ql-back",
                         "chevron-left",
                         "返回上一層",
-                        28.0,
+                        side,
                         false,
                         &t,
                         cx.listener(|this, _, _, cx| {
@@ -625,310 +740,100 @@ pub(crate) fn render_quick_look_in_drawer(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .when(is_image && app.drawer_width_in(window) < 540.0, |el| el.flex_none().w_full())
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_size(t.font(13.0))
-                        .truncate()
-                        .child(SharedString::from(format!("{}{}", ql.display_name, line_suffix))),
-                )
-                .child(
-                    div()
-                        .flex_none()
                         .flex()
-                        .items_center()
-                        .gap(px(2.0))
-                        .when(is_image, |el| el.max_w(gpui::relative(1.0)).flex_wrap())
-                        // Gallery navigation
-                        .when(has_gallery, |el| {
-                            let prev_i = gallery_index as isize - 1;
-                            let next_i = gallery_index as isize + 1;
-                            let total = gallery.len();
-                            el.child(icon_button(
-                                "ql-gal-prev",
-                                "chevron-left",
-                                "上一張",
-                                28.0,
-                                false,
-                                &t,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.set_preview_gallery_index(prev_i, cx);
-                                }),
-                            ))
-                            .child(
-                                div()
-                                    .px(px(3.0))
-                                    .text_size(t.font(12.0))
-                                    .text_color(t.text_muted)
-                                    .child(SharedString::from(format!(
-                                        "{} / {}",
-                                        gallery_index + 1,
-                                        total
-                                    ))),
-                            )
-                            .child(icon_button(
-                                "ql-gal-next",
-                                "chevron-right",
-                                "下一張",
-                                28.0,
-                                false,
-                                &t,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.set_preview_gallery_index(next_i, cx);
-                                }),
-                            ))
-                        })
-                        .when_some(pdf_pages, |el, (page, pages)| {
-                            el.child(icon_button("ql-pdf-prev", "chevron-left", "上一頁", 28.0, false, &t,
-                                cx.listener(|this, _, _, _| this.turn_pdf_page(-1)))
-                                .when(page == 0, |b| b.opacity(0.35)))
-                            .child(
-                                div()
-                                    .text_size(t.font(12.0))
-                                    .text_color(t.text_muted)
-                                    .child(SharedString::from(format!("{} / {pages}", page + 1))),
-                            )
-                            .child(icon_button("ql-pdf-next", "chevron-right", "下一頁", 28.0, false, &t,
-                                cx.listener(|this, _, _, _| this.turn_pdf_page(1)))
-                                .when(page + 1 >= pages, |b| b.opacity(0.35)))
-                        })
-                        // Image zoom & lightbox controls
-                        .when(is_image, |el| {
-                            el.child(icon_button(
-                                "ql-zoom-out",
-                                "zoom-out",
-                                "縮小",
-                                28.0,
-                                false,
-                                &t,
+                        .flex_col()
+                        .child(
+                            div()
+                                .w_full()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(t.font(13.0))
+                                .line_height(px(18.0))
+                                .child(SharedString::from(ql.display_name.clone())),
+                        )
+                        .children(summary(&ql).map(|text| {
+                            div()
+                                .w_full()
+                                .truncate()
+                                .text_size(t.font(11.5))
+                                .line_height(px(15.0))
+                                .text_color(t.text_muted)
+                                .child(SharedString::from(text))
+                        })),
+                )
+                .when(has_rich_toggle, |el| {
+                    el.child(div().flex_none().mr(px(4.0)).child(render_segments(
+                        "ql-view".into(),
+                        vec![("preview", "預覽".into()), ("source", "原始碼".into())],
+                        if source_mode { "source" } else { "preview" },
+                        Some(t.muted),
+                        &t,
+                        cx,
+                        |this, view, cx| {
+                            this.drawer_state.ql_source_mode = view == "source";
+                            if this.drawer_state.ql_find_open && view != "source" {
+                                this.drawer_state.ql_find_open = false;
+                                this.drawer_state.ql_find_query.clear();
+                            }
+                            cx.notify();
+                        },
+                    )))
+                })
+                .when(is_text, |el| {
+                    el.child(icon_button("ql-find-toggle", "search", "在檔案中搜尋", side, find_open, &t,
+                        cx.listener(|this, _, window, cx| this.toggle_ql_find(window, cx))))
+                })
+                .when_some(full_text_for_copy, |el, full_text| {
+                    el.child(icon_button("ql-copy-content", "copy", "複製全文", side, false, &t,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(full_text.clone()));
+                            this.toast("已複製檔案內容", false);
+                            cx.notify();
+                        })))
+                })
+                .when(is_image, |el| {
+                    el.child(icon_button("ql-open-lightbox", "maximize-2", "全視窗檢視", side, false, &t,
+                        cx.listener(|this, _, _, cx| {
+                            this.drawer_state.ql_lightbox_open = true;
+                            this.drawer_state.ql_pan_x = 0.0;
+                            this.drawer_state.ql_pan_y = 0.0;
+                            cx.notify();
+                        })))
+                })
+                .when(authorized && caps.can_open_in_os, |el| {
+                    el.child(icon_button("ql-local-open", "external-link", "以系統程式開啟", side, false, &t,
+                        cx.listener(|this, _, _, cx| {
+                            this.quick_look_local_open();
+                            cx.notify();
+                        })))
+                })
+                .when(authorized && caps.can_open_folder_in_explorer, |el| {
+                    el.child(icon_button("ql-local-open-folder", "folder-open", "在檔案總管中開啟", side, false, &t,
+                        cx.listener(|this, _, _, cx| {
+                            this.quick_look_local_open_folder();
+                            cx.notify();
+                        })))
+                })
+                .when(authorized && !ql.is_folder && caps.can_download, |el| {
+                    el.child(icon_button("ql-remote-download", "download", "下載原檔", side, false, &t,
+                        cx.listener(|this, _, _, cx| {
+                            this.quick_look_remote_download();
+                            cx.notify();
+                        })))
+                })
+                .when(has_choices, |el| {
+                    el.child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .child(icon_button("ql-more", "ellipsis", "更多", side, app.drawer_state.ql_menu_open, &t,
                                 cx.listener(|this, _, _, cx| {
-                                    this.ql_zoom_by(1.0 / 1.25);
+                                    this.drawer_state.ql_menu_open = !this.drawer_state.ql_menu_open && this.may_open_dropdown();
                                     cx.notify();
-                                }),
-                            ))
-                            .child(
-                                div()
-                                    .id("ql-zoom-reset")
-                                    .h(px(26.0))
-                                    .px(px(6.0))
-                                    .rounded_full()
-                                    .flex()
-                                    .items_center()
-                                    .text_size(t.font(12.0))
-                                    .text_color(t.text_muted)
-                                    .hover(|s| s.bg(t.hover_overlay()).text_color(t.text))
-                                    .tip("重設為適應寬度", &t)
-                                    .on_tap(cx.listener(|this, _, _, cx| {
-                                        this.ql_reset_zoom();
-                                        cx.notify();
-                                    }))
-                                    .child(SharedString::from(format!("{zoom_pct}%"))),
-                            )
-                            .child(icon_button(
-                                "ql-zoom-in",
-                                "zoom-in",
-                                "放大",
-                                28.0,
-                                false,
-                                &t,
-                                cx.listener(|this, _, _, cx| {
-                                    this.ql_zoom_by(1.25);
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(icon_button(
-                                "ql-open-lightbox",
-                                "maximize-2",
-                                "全視窗燈箱檢視",
-                                28.0,
-                                false,
-                                &t,
-                                cx.listener(|this, _, _, cx| {
-                                    this.drawer_state.ql_lightbox_open = true;
-                                    this.drawer_state.ql_pan_x = 0.0;
-                                    this.drawer_state.ql_pan_y = 0.0;
-                                    cx.notify();
-                                }),
-                            ))
-                        })
-                        // Text file: inline search toggle
-                        .when(is_text, |el| {
-                            el.child(icon_button(
-                                "ql-find-toggle",
-                                "search",
-                                "在檔案中搜尋",
-                                28.0,
-                                find_open,
-                                &t,
-                                cx.listener(|this, _, window, cx| {
-                                    this.toggle_ql_find(window, cx);
-                                }),
-                            ))
-                        })
-                        .when(is_text && (source_mode || !has_rich_toggle), |el| {
-                            el.child(icon_button(
-                                "ql-wrap",
-                                "wrap-text",
-                                "自動換行",
-                                28.0,
-                                !app.drawer_state.ql_no_wrap,
-                                &t,
-                                cx.listener(|this, _, _, cx| {
-                                    this.drawer_state.ql_no_wrap = !this.drawer_state.ql_no_wrap;
-                                    cx.notify();
-                                }),
-                            ))
-                        })
-                        // Text file: copy selected lines or full content
-                        .when_some(full_text_for_copy, |el, full_text| {
-                            let label = match selected_count {
-                                Some(n) => format!("複製 {n} 行"),
-                                None => "複製內容".to_string(),
-                            };
-                            let is_sel = selected_count.is_some();
-                            el.child(
-                                div()
-                                    .id("ql-copy-content")
-                                    .h(px(26.0))
-                                    .px(px(8.0))
-                                    .rounded_full()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.0))
-                                    .text_size(t.font(12.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .map(|s| {
-                                        if is_sel {
-                                            s.bg(t.accent_surface)
-                                                .text_color(t.accent_surface_foreground)
-                                        } else {
-                                            s.text_color(t.text_muted)
-                                                .hover(|h| h.bg(t.hover_overlay()).text_color(t.text))
-                                        }
-                                    })
-                                    .tip(
-                                        if is_sel {
-                                            "複製所選行（Ctrl+C）"
-                                        } else {
-                                            "複製檔案全文"
-                                        },
-                                        &t,
-                                    )
-                                    .on_tap(cx.listener(move |this, _, _, cx| {
-                                        if let Some(sel) = this.ql_selected_text() {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(sel));
-                                            this.toast("已複製選取內容", false);
-                                        } else {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                full_text.clone(),
-                                            ));
-                                            this.toast("已複製檔案內容", false);
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child(SharedString::from(label)),
-                            )
-                        })
-                        // Preview / Source toggle for Markdown & CSV
-                        .when(has_rich_toggle, |el| {
-                            el.child(
-                                div()
-                                    .id("ql-toggle-source")
-                                    .h(px(26.0))
-                                    .px(px(8.0))
-                                    .rounded_full()
-                                    .flex()
-                                    .items_center()
-                                    .text_size(t.font(12.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(t.text_muted)
-                                    .hover(|s| s.bg(t.hover_overlay()).text_color(t.text))
-                                    .on_tap(cx.listener(|this, _, _, cx| {
-                                        this.drawer_state.ql_source_mode =
-                                            !this.drawer_state.ql_source_mode;
-                                        cx.notify();
-                                    }))
-                                    .child(if source_mode { "預覽" } else { "原始碼" }),
-                            )
-                        })
-                        // Local file: Open in OS
-                        .when(authorized && caps.can_open_in_os, |el| {
-                            el.child(icon_button(
-                                "ql-local-open",
-                                "external-link",
-                                "以系統程式開啟",
-                                28.0,
-                                false,
-                                &t,
-                                cx.listener(|this, _, _, cx| {
-                                    this.quick_look_local_open();
-                                    cx.notify();
-                                }),
-                            ))
-                        })
-                        // Local file: Reveal in Explorer
-                        .when(authorized && caps.can_reveal_in_explorer, |el| {
-                            el.child(icon_button(
-                                "ql-local-reveal",
-                                "folder-open",
-                                "在檔案總管中顯示",
-                                28.0,
-                                false,
-                                &t,
-                                cx.listener(|this, _, _, cx| {
-                                    this.quick_look_local_reveal();
-                                    cx.notify();
-                                }),
-                            ))
-                        })
-                        // Local folder: Open folder in Explorer
-                        .when(authorized && caps.can_open_folder_in_explorer, |el| {
-                            el.child(icon_button(
-                                "ql-local-open-folder",
-                                "folder-open",
-                                "在檔案總管中開啟",
-                                28.0,
-                                false,
-                                &t,
-                                cx.listener(|this, _, _, cx| {
-                                    this.quick_look_local_open_folder();
-                                    cx.notify();
-                                }),
-                            ))
-                        })
-                        // Remote file ONLY: Download
-                        .when(authorized && !ql.is_folder && caps.can_download, |el| {
-                            el.child(icon_button(
-                                "ql-remote-download",
-                                "download",
-                                "下載原檔",
-                                28.0,
-                                false,
-                                &t,
-                                cx.listener(|this, _, _, cx| {
-                                    this.quick_look_remote_download();
-                                    cx.notify();
-                                }),
-                            ))
-                        })
-                        // Copy path
-                        .when(authorized && !is_data_url, |el| {
-                            el.child(icon_button(
-                                "ql-copy-path",
-                                "copy",
-                                "複製路徑",
-                                28.0,
-                                false,
-                                &t,
-                                cx.listener(move |this, _, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        path_for_copy.clone(),
-                                    ));
-                                    this.toast("已複製路徑", false);
-                                    cx.notify();
-                                }),
-                            ))
-                        }),
-                ),
+                                })))
+                            .children(menu),
+                    )
+                }),
         )
         // Optional inline text search bar
         .when(find_open, |el| {
@@ -1016,39 +921,21 @@ pub(crate) fn render_quick_look_in_drawer(
         .child(match show_pdf_as_image(ql.body) {
             QuickLookBody::Loading => div()
                 .flex_1()
-                .p(px(14.0))
-                .text_color(t.text_muted)
-                .child(match app.preview_progress {
-                    Some((id, percent)) if id == ql.request_id && percent < 100 => {
-                        SharedString::from(format!("讀取中… {percent}%"))
-                    }
-                    _ => "讀取中…".into(),
-                })
-                .into_any_element(),
-            QuickLookBody::Error(err) => div()
-                .flex_1()
-                .p(px(14.0))
-                .child(
-                    div()
-                        .p(px(14.0))
-                        .rounded(px(t.card_radius()))
-                        .bg(rgba_alpha(t.error, 0.10))
-                        .text_color(t.error)
-                        .text_size(t.font(13.0))
-                        .line_height(px(19.5))
-                        .child(SharedString::from(err)),
-                )
-                .into_any_element(),
-            QuickLookBody::Unsupported { reason } => div()
-                .flex_1()
                 .flex()
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(14.0))
-                .p(px(14.0))
+                .gap(px(12.0))
+                .text_size(t.font(12.0))
                 .text_color(t.text_muted)
-                .child(SharedString::from(reason))
+                .child(loader("ql-loading", 32.0, t.accent))
+                .children(app.preview_progress.filter(|(id, percent)| *id == ql.request_id && *percent < 100)
+                    .map(|(_, percent)| SharedString::from(format!("{percent}%"))))
+                .into_any_element(),
+            QuickLookBody::Error(err) => notice("circle-alert", t.error, err, &t).into_any_element(),
+            // The name stands above already.
+            QuickLookBody::Unsupported { reason } => notice(crate::file_icons::file_icon(&ql.display_name), t.text_muted,
+                if reason == ql.display_name { "這種檔案無法預覽".to_owned() } else { reason }, &t)
                 .when(authorized && (caps.can_reveal_in_explorer || caps.can_download), |el| {
                     el.child(
                         crate::ui::controls::button(
@@ -1121,12 +1008,8 @@ pub(crate) fn render_quick_look_in_drawer(
                         })
                 })))
                 .into_any_element(),
-            QuickLookBody::Audio(player) => div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .p(px(20.0))
-                .child(player_controls(player, |p| p, &t, cx))
+            QuickLookBody::Audio(player) => notice("file-audio", t.text_muted, String::new(), &t)
+                .child(div().w_full().max_w(px(420.0)).child(player_controls(player, |p| p, &t, cx)))
                 .into_any_element(),
             QuickLookBody::Video(player) => render_video(player, &t, window, cx),
             QuickLookBody::Folder { entries, .. } => {
@@ -1151,8 +1034,8 @@ pub(crate) fn render_quick_look_in_drawer(
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    // Breadcrumbs
-                    .child(
+                    // Where a folder inside the first one is. The first one is named above.
+                    .when(!at_root, |el| el.child(
                         div()
                             .flex_none()
                             .px(px(12.0))
@@ -1217,7 +1100,7 @@ pub(crate) fn render_quick_look_in_drawer(
                                         .into_any_element(),
                                 ]
                             })),
-                    )
+                    ))
                     // Folder entry list
                     .child(
                         crate::ui::bounce::bouncy("ql-folder-scroll-bounce", crate::ui::bounce::Scrolled::Area(app.ql_scroll.clone()), div()
@@ -1237,7 +1120,7 @@ pub(crate) fn render_quick_look_in_drawer(
                                     .justify_center()
                                     .text_size(t.font(13.0))
                                     .text_color(t.text_muted)
-                                    .child("此資料夾為空")
+                                    .child("沒有檔案")
                                     .into_any_element()
                             } else {
                                 div()
@@ -1311,7 +1194,7 @@ pub(crate) fn render_quick_look_in_drawer(
             } => {
                 if let Some(arc_img) = gpui_image {
                     let drawer_w = (app.drawer_width_in(window) - 24.0).max(260.0);
-                    let drawer_h = (f32::from(window.viewport_size().height) - 140.0).max(240.0);
+                    let drawer_h = (f32::from(window.viewport_size().height) - 120.0 - PICTURE_BAR).max(240.0);
                     let (draw_w, draw_h, pan_x, pan_y) = image_layout(
                         dimensions, drawer_w, drawer_h, zoom,
                         app.drawer_state.ql_pan_x, app.drawer_state.ql_pan_y,
@@ -1323,8 +1206,12 @@ pub(crate) fn render_quick_look_in_drawer(
                         .flex_1()
                         .min_h_0()
                         .w_full()
+                        .relative()
                         .overflow_hidden()
-                        .p(px(10.0))
+                        .bg(mix(t.muted, t.canvas, 0.6))
+                        .px(px(12.0))
+                        .pt(px(12.0))
+                        .pb(px(PICTURE_BAR))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -1371,16 +1258,17 @@ pub(crate) fn render_quick_look_in_drawer(
                                 .child(
                                     img(arc_img)
                                         .size_full()
+                                        .rounded(px(t.small_radius()))
                                         .object_fit(ObjectFit::Contain),
                                 ),
                         )
+                        .child(
+                            div().absolute().bottom(px(12.0)).left_0().right_0().flex().justify_center()
+                                .child(picture_bar(app, "ql", pages, &PictureBarLook::of_theme(&t), &t, cx)),
+                        )
                         .into_any_element()
                 } else {
-                    div()
-                        .flex_1()
-                        .p(px(14.0))
-                        .text_color(t.error)
-                        .child("無法解碼圖片內容")
+                    notice("file-image", t.text_muted, "無法解碼這張圖片".to_owned(), &t)
                         .into_any_element()
                 }
             }
@@ -1398,8 +1286,9 @@ pub(crate) fn render_quick_look_in_drawer(
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .p(px(14.0))
-                        .child(render_markdown_document(app, &content, "ql-md", &t, cx)))
+                        .px(px(20.0))
+                        .py(px(16.0))
+                        .child(div().w_full().max_w(px(760.0)).mx_auto().child(render_markdown_document(app, &content, "ql-md", &t, cx))))
                         .into_any_element()
                 } else if !source_mode && is_html_name(&ql.display_name) {
                     let shot = app.timeline_state.html_shots.get(&file_key(ql.request_id));
@@ -1431,6 +1320,7 @@ pub(crate) fn render_quick_look_in_drawer(
                     render_source_preview(
                         app,
                         &content,
+                        crate::highlight::language_of(&ql.display_name),
                         truncated,
                         target_line,
                         end_line,
@@ -1439,6 +1329,40 @@ pub(crate) fn render_quick_look_in_drawer(
                     )
                 }
             }
+        })
+        .when_some(selected_count, |el, count| {
+            el.child(
+                div().absolute().bottom(px(14.0)).left_0().right_0().flex().justify_center().child(
+                    div()
+                        .id("ql-selection")
+                        .occlude()
+                        .p(px(4.0))
+                        .pl(px(14.0))
+                        .rounded_full()
+                        .bg(t.surface_overlay)
+                        .border_1()
+                        .border_color(t.border)
+                        .shadow(t.shadow(tavcode_ui_bundle::ShadowToken::FindBar))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(SharedString::from(format!("已選 {count} 行")))
+                        .child(crate::ui::controls::button("ql-copy-lines", "複製", None,
+                            crate::ui::controls::BtnVariant::Filled, true, false, false, &t,
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(text) = this.ql_selected_text() {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                                    this.toast("已複製選取內容", false);
+                                }
+                                cx.notify();
+                            })))
+                        .child(icon_button("ql-selection-clear", "x", "取消選取", side, false, &t,
+                            cx.listener(|this, _, _, cx| {
+                                this.drawer_state.ql_selected_lines = None;
+                                cx.notify();
+                            }))),
+                ),
+            )
         })
         .into_any_element()
 }
@@ -1482,9 +1406,25 @@ fn column_widths(rows: &[Vec<String>]) -> Vec<usize> {
     widths
 }
 
+/// Columns of numbers, which line up on the right. The first row is the heading.
+fn number_columns(rows: &[Vec<String>], columns: usize) -> Vec<bool> {
+    let number = |cell: &str| {
+        let cell = cell.trim().trim_start_matches(['$', '-', '+']).trim_end_matches('%');
+        cell.starts_with(|c: char| c.is_ascii_digit()) && cell.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | ','))
+    };
+    (0..columns)
+        .map(|at| {
+            let mut cells = rows.iter().skip(1).filter_map(|row| row.get(at)).filter(|cell| !cell.trim().is_empty()).peekable();
+            cells.peek().is_some() && cells.all(|cell| number(cell))
+        })
+        .collect()
+}
+
 fn render_table(rows: &[Vec<String>], t: &ThemeTokens) -> AnyElement {
     let widths: Vec<f32> =
-        column_widths(rows).into_iter().map(|w| (w as f32 * 7.2 + 22.0).clamp(56.0, 300.0)).collect();
+        column_widths(rows).into_iter().map(|w| (w as f32 * 7.2 + 28.0).clamp(56.0, 300.0)).collect();
+    let numbers = number_columns(rows, widths.len());
+    let radius = t.control_radius();
     full_width_of_content(div())
         .flex()
         .flex_col()
@@ -1493,22 +1433,28 @@ fn render_table(rows: &[Vec<String>], t: &ThemeTokens) -> AnyElement {
             div()
                 .flex()
                 .flex_col()
-                .border_t_1()
-                .border_l_1()
+                .rounded(px(radius))
+                .border_1()
                 .border_color(t.border)
-                .children(rows.iter().map(|row| {
-                    div().flex().flex_row().children(widths.iter().enumerate().map(|(i, width)| {
-                        div()
-                            .w(px(*width))
-                            .flex_none()
-                            .px(px(10.0))
-                            .py(px(5.0))
-                            .border_r_1()
-                            .border_b_1()
-                            .border_color(t.border)
-                            .text_size(t.font(13.0))
-                            .child(SharedString::from(row.get(i).cloned().unwrap_or_default()))
-                    }))
+                .overflow_hidden()
+                .children(rows.iter().enumerate().map(|(at, row)| {
+                    div()
+                        .flex()
+                        .flex_row()
+                        .when(at == 0, |s| {
+                            s.bg(t.muted).rounded_t(px(t.nested_radius(radius, 1.0))).font_weight(FontWeight::SEMIBOLD)
+                        })
+                        .when(at > 0, |s| s.border_t_1().border_color(t.border).hover(|s| s.bg(t.hover_overlay())))
+                        .children(widths.iter().enumerate().map(|(i, width)| {
+                            div()
+                                .w(px(*width))
+                                .flex_none()
+                                .px(px(12.0))
+                                .py(px(7.0))
+                                .when(numbers[i], |s| s.text_right())
+                                .text_size(t.font(13.0))
+                                .child(SharedString::from(row.get(i).cloned().unwrap_or_default()))
+                        }))
                 })),
         )
         .when(rows.len() >= MAX_ROWS || widths.len() >= MAX_COLUMNS, |el| {
@@ -1644,11 +1590,17 @@ fn player_controls<P: ?Sized + 'static>(
 fn table_columns_fit_their_widest_cell() {
     let rows = vec![vec!["a".into(), "名稱".into()], vec!["abc".into()]];
     assert_eq!(column_widths(&rows), [3, 4]);
+    let rows: Vec<Vec<String>> = [["項目", "金額", "編號"], ["a", "1,200.5", "A1"], ["b", "-3%", "2"]]
+        .map(|row| row.map(String::from).to_vec())
+        .to_vec();
+    assert_eq!(number_columns(&rows, 3), [false, true, false]);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_source_preview(
     app: &TavcodeApp,
     content: &str,
+    lang: &str,
     truncated: bool,
     target_line: Option<u32>,
     end_line: Option<u32>,
@@ -1677,15 +1629,36 @@ fn render_source_preview(
     } else {
         (1, total_lines, false)
     };
-    let lines: Vec<(usize, String)> = if total_lines == 0 {
-        Vec::new()
-    } else {
-        all_lines[win_start - 1..win_end]
-            .iter()
-            .enumerate()
-            .map(|(i, l)| (win_start + i, (*l).to_string()))
-            .collect()
-    };
+    let shown = if total_lines == 0 { &[][..] } else { &all_lines[win_start - 1..win_end] };
+    let source = shown.join("\n");
+    let mut colors = code_colors(&source, lang, t).into_iter().peekable();
+    let mut line_start = 0;
+    let lines: Vec<(usize, StyledText)> = shown
+        .iter()
+        .enumerate()
+        .map(|(i, line)| {
+            let line_end = line_start + line.len();
+            let mut parts = Vec::new();
+            while let Some((range, style)) = colors.peek() {
+                if range.start >= line_end {
+                    break;
+                }
+                let part = range.start.max(line_start)..range.end.min(line_end);
+                if !part.is_empty() {
+                    parts.push((part.start - line_start..part.end - line_start, *style));
+                }
+                // A comment or string may go on in the next line.
+                if range.end > line_end {
+                    break;
+                }
+                colors.next();
+            }
+            line_start = line_end + 1;
+            let text = if line.is_empty() { " ".to_owned() } else { (*line).to_owned() };
+            (win_start + i, StyledText::new(text).with_highlights(parts))
+        })
+        .collect();
+    let gutter = win_end.max(1).to_string().len().max(2) as f32 * 7.2;
     let out_of_range = hi_start > total_lines && total_lines > 0;
     let no_wrap = app.drawer_state.ql_no_wrap;
     let sel_range = app.drawer_state.ql_selected_lines.map(|(a, b)| (a.min(b), a.max(b)));
@@ -1696,10 +1669,12 @@ fn render_source_preview(
         .flex_1()
         .min_h_0()
         .overflow_scroll()
-        .p(px(12.0))
+        .pt(px(10.0))
+        // The last lines stay clear of what floats over them.
+        .pb(px(if sel_range.is_some() { 64.0 } else { 16.0 }))
         .font(font_mono())
         .text_size(px(12.0))
-        .line_height(px(19.8))
+        .line_height(px(SOURCE_LINE_HEIGHT))
         .flex()
         .flex_col()
         .when(truncated || windowed || out_of_range, |el| {
@@ -1712,13 +1687,14 @@ fn render_source_preview(
             };
             el.child(
                 div()
+                    .px(px(14.0))
                     .mb(px(8.0))
                     .text_size(t.font(12.0))
                     .text_color(t.text_muted)
                     .child(SharedString::from(msg)),
             )
         })
-        .children(lines.into_iter().map(|(lineno, line_str)| {
+        .children(lines.into_iter().map(|(lineno, line)| {
             let is_target = hi_start > 0 && lineno >= hi_start && lineno <= hi_end;
             let is_active_match = active_match_line == Some(lineno);
             let is_match = match_set.contains(&lineno);
@@ -1727,7 +1703,7 @@ fn render_source_preview(
             let row_bg: Option<gpui::Hsla> = if is_active_match {
                 Some(alpha(t.warning, 0.28))
             } else if is_selected || is_target {
-                Some(t.accent_surface.into())
+                Some(alpha(t.accent, if t.dark { 0.20 } else { 0.11 }))
             } else if is_match {
                 Some(alpha(t.warning, 0.14))
             } else {
@@ -1737,17 +1713,20 @@ fn render_source_preview(
             div()
                 .id(("ql-src-line", lineno))
                 .map(|s| if no_wrap { full_width_of_content(s) } else { s.w_full() })
-                .px(px(4.0))
-                .rounded(px(4.0))
+                .relative()
+                .pl(px(14.0))
+                .pr(px(14.0))
                 .flex()
                 .items_start()
-                .gap(px(10.0))
-                .when_some(row_bg, |s, bg| s.bg(bg))
-                .when(is_active_match, |s| s.border_1().border_color(t.warning))
-                .when(!is_active_match && is_target, |s| {
-                    s.border_1().border_color(t.accent)
+                .gap(px(16.0))
+                .map(|s| match row_bg {
+                    Some(bg) => s.bg(bg),
+                    None => s.hover(|s| s.bg(t.hover_overlay())),
                 })
-                .hover(|s| s.bg(t.hover_overlay()))
+                .when(is_active_match || is_target, |s| {
+                    let color = if is_active_match { t.warning } else { t.accent };
+                    s.child(div().absolute().left_0().top_0().bottom_0().w(px(2.0)).bg(color))
+                })
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -1768,7 +1747,7 @@ fn render_source_preview(
                 )
                 .child(
                     div()
-                        .w(px(38.0))
+                        .w(px(gutter))
                         .flex_none()
                         .flex()
                         .justify_end()
@@ -1784,11 +1763,7 @@ fn render_source_preview(
                     div()
                         .map(|s| if no_wrap { s.flex_none().whitespace_nowrap() } else { s.flex_1().min_w_0() })
                         .text_color(t.text)
-                        .child(SharedString::from(if line_str.is_empty() {
-                            " ".to_string()
-                        } else {
-                            line_str
-                        })),
+                        .child(line),
                 )
         })))
         .into_any_element()

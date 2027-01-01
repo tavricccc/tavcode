@@ -512,6 +512,8 @@ pub struct TavcodeApp {
     pub discovering_models: Option<String>,
     pub filter_open: bool,
     pub device_menu_open: bool,
+    /// When a press outside last closed a menu. The button that opened it gets that press too.
+    dropdown_closed_at: Option<Instant>,
     pub row_menu: Option<(Point<Pixels>, String)>,
     pub find: Option<FindState>,
     pub quick_look: Option<QuickLookState>,
@@ -980,6 +982,7 @@ impl TavcodeApp {
             discovering_models: None,
             filter_open: false,
             device_menu_open: false,
+            dropdown_closed_at: None,
             row_menu: None,
             find: None,
             quick_look: None,
@@ -2033,7 +2036,7 @@ impl TavcodeApp {
                                     1
                                 };
                                 let rel_row = target.saturating_sub(win_start).saturating_sub(4);
-                                let scroll_y = (rel_row as f32) * 19.0;
+                                let scroll_y = (rel_row as f32) * quick_look::SOURCE_LINE_HEIGHT;
                                 self.ql_scroll.set_offset(point(px(0.0), px(-scroll_y)));
                             } else {
                                 self.ql_scroll.set_offset(point(px(0.0), px(0.0)));
@@ -4738,7 +4741,7 @@ impl TavcodeApp {
         let line = matches[self.drawer_state.ql_find_match_idx % matches.len()];
         let row = line.saturating_sub(5);
         self.ql_scroll
-            .set_offset(point(px(0.0), px(-(row as f32) * 19.8)));
+            .set_offset(point(px(0.0), px(-(row as f32) * quick_look::SOURCE_LINE_HEIGHT)));
     }
 
     pub fn step_ql_find_match(&mut self, delta: isize) {
@@ -4811,6 +4814,8 @@ impl TavcodeApp {
             self.ql_reset_zoom();
         } else if self.row_menu.is_some() {
             self.row_menu = None;
+        } else if self.drawer_state.ql_menu_open {
+            self.drawer_state.ql_menu_open = false;
         } else if self.drawer_state.ql_find_open {
             self.drawer_state.ql_find_open = false;
             self.drawer_state.ql_find_query.clear();

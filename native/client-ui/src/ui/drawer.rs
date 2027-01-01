@@ -110,6 +110,8 @@ pub struct DrawerState {
     pub ql_find_query: String,
     pub ql_find_match_idx: usize,
     pub ql_selected_lines: Option<(usize, usize)>,
+    /// The menu with the less common actions of the preview.
+    pub ql_menu_open: bool,
     pub hovered_tab_id: Option<String>,
 }
 
@@ -128,6 +130,7 @@ impl DrawerState {
         self.ql_find_query.clear();
         self.ql_find_match_idx = 0;
         self.ql_selected_lines = None;
+        self.ql_menu_open = false;
     }
 
     pub fn effective_ql_zoom(&self) -> f32 {
