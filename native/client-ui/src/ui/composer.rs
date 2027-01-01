@@ -351,6 +351,7 @@ pub fn render_composer_with_menus(
     div()
         .w_full()
         .relative()
+        .children(thread.and_then(|thread| super::queue::render(app, thread, t, cx)))
         .when_some(app.sending.get(&key).filter(|m| !m.echoed), |el, message| {
             let bubble = div().w_full().flex().justify_end().pb(px(10.0)).child(
                 div().max_w(gpui::relative(0.87)).min_w_0()

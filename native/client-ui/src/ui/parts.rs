@@ -339,7 +339,7 @@ impl TavcodeApp {
         };
         if let Some(ar) = &thread.auto_resume {
             let paused = ar.provider_instance_id != thread.provider_instance_id
-                || (ar.reason != "manual" && !self.auto_resume_for(Some(&thread.environment_id)));
+                || (ar.reason != "manual" && !ar.automatic.unwrap_or_else(|| self.auto_resume_for(Some(&thread.environment_id))));
             if paused {
                 return Some(chip(Some("clock-3"), "已暫停".into(), Tone::Muted));
             }

@@ -10,7 +10,6 @@ use crate::ui::parts::{icon, icon_button, loader};
 use crate::ui::modals::usage;
 use crate::ui::{TavcodeApp, UiSignal};
 use gpui::{AnyElement, App, Context, FontWeight, SharedString, Window, div, prelude::*, px};
-use serde_json::json;
 use std::collections::HashMap;
 
 /// How the background service starts the detail of a schedule it could not send.
@@ -23,6 +22,7 @@ pub enum ResumeAction {
     /// Reads the quota again and sends if there is room.
     Check,
     Cancel,
+    Recovery(&'static str),
 }
 
 /// What was asked of each schedule and has not been answered, and what went wrong last.
@@ -52,10 +52,12 @@ impl TavcodeApp {
                 return;
             }
         };
+        let version = thread.auto_resume.as_ref().map(|ar| ar.updated_at.clone()).unwrap_or_default();
         // Cancelling gives the words back.
         let drafts: Vec<_> = thread
             .auto_resume
             .iter()
+            .filter(|_| action == ResumeAction::Cancel)
             .flat_map(|schedule| unsent(&schedule.items))
             .map(|item| WithdrawnMessage { content: item.content.clone(), attachments: item.attachments.clone() })
             .collect();
@@ -67,6 +69,7 @@ impl TavcodeApp {
                 ResumeAction::Send => api.trigger_auto_resume_now(&id, base).await,
                 ResumeAction::Check => api.check_auto_resume(&id, base).await,
                 ResumeAction::Cancel => api.cancel_auto_resume(&id, base).await,
+                ResumeAction::Recovery(change) => api.change_recovery(&id, change, &version, base).await,
             };
             if result.is_ok() && action == ResumeAction::Cancel {
                 for draft in drafts {
@@ -93,6 +96,7 @@ impl TavcodeApp {
                     ResumeAction::Send => "沒有送出",
                     ResumeAction::Check => "無法檢查額度",
                     ResumeAction::Cancel => "沒有取消",
+                    ResumeAction::Recovery(_) => "無法更新自動送出",
                 };
                 self.resume.errors.insert(thread_id, format!("{what}：{error}"));
             }
@@ -125,25 +129,7 @@ impl TavcodeApp {
         });
     }
 
-    /// Turns sending after a reset back on, on the device of a waiting conversation.
-    fn enable_auto_resume(&mut self, env_id: &str, cx: &mut Context<Self>) {
-        let base = match self.base_url_for_env(env_id) {
-            Ok(base) => base,
-            Err(error) => return self.toast(error, true),
-        };
-        if self.is_primary_env(env_id) {
-            self.settings.auto_resume_enabled = true;
-        } else {
-            self.peer_auto_resume.insert(env_id.to_owned(), true);
-        }
-        let (api, tx) = (self.api.clone(), self.ui_tx.clone());
-        self.rt.spawn(async move {
-            if let Err(error) = api.patch_settings(&json!({ "autoResumeEnabled": true }), base.as_deref()).await {
-                let _ = tx.send(UiSignal::Toast { text: format!("開啟失敗：{error}"), is_error: true });
-            }
-        });
-        cx.notify();
-    }
+
 }
 
 fn card(t: &ThemeTokens) -> gpui::Div {
@@ -179,23 +165,27 @@ fn render_schedule(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut 
     let manual = schedule.reason == "manual";
     let continues = schedule.reason == "limit_reached";
     let switched = schedule.provider_instance_id != thread.provider_instance_id;
-    let turned_off = !manual && !app.auto_resume_for(Some(&thread.environment_id));
+    let turned_off = !manual && !schedule.automatic.unwrap_or_else(|| app.auto_resume_for(Some(&thread.environment_id)));
+    let snoozed = schedule.snoozed_until.as_deref()
+        .filter(|at| chrono::DateTime::parse_from_rfc3339(at).is_ok_and(|at| at > now));
     let paused = switched || turned_off;
-    let wait = format_wait(&schedule.resume_at, now);
+    let display_at = snoozed.filter(|at| chrono::DateTime::parse_from_rfc3339(at).ok()
+        > chrono::DateTime::parse_from_rfc3339(&schedule.resume_at).ok()).unwrap_or(&schedule.resume_at);
+    let wait = format_wait(display_at, now);
     let busy = app.resume.busy.get(id).copied();
     let checking = busy == Some(ResumeAction::Check) || (!paused && !manual && wait.is_none());
 
-    let title = match (switched, turned_off, manual, continues) {
-        (true, ..) => "排程已暫停",
-        (_, true, ..) => "自動送出已關閉",
-        (_, _, true, _) => "已排定送出",
-        (_, _, _, true) => "額度用完，重置後自動繼續",
-        _ => "額度重置後自動送出",
-    };
+    let title = if switched { "排程已暫停" } else if manual { "已排定送出" } else { "已達用量上限" };
     let detail = match &wait {
         _ if switched => "切回原本的供應商後才會送出".to_owned(),
-        _ if turned_off => "開啟後會在額度重置時送出".to_owned(),
-        Some(wait) => format!("{} · 還有 {wait}", format_reset_time(&schedule.resume_at, now)),
+        Some(wait) => {
+            let at = format_reset_time(display_at, now);
+            let state = if manual { "送出" } else if turned_off { "重置，自動送出已暫停" }
+                else if snoozed.is_some() { "解除暫停並檢查額度" }
+                else if continues { "自動繼續" } else { "自動送出" };
+            format!("{at} {state} · 還有 {wait}")
+        }
+        None if turned_off => "自動送出已暫停，待送訊息已保留".to_owned(),
         None if manual => "即將送出".to_owned(),
         None => "正在確認額度".to_owned(),
     };
@@ -210,13 +200,19 @@ fn render_schedule(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut 
         }
     };
     let mut buttons = Vec::new();
-    if turned_off && !switched {
-        let env = thread.environment_id.clone();
-        buttons.push(button(format!("resume-on-{id}"), "開啟自動送出", None, BtnVariant::Tonal, !phone, busy.is_some(), false, t,
-            cx.listener(move |this, _, _, cx| this.enable_auto_resume(&env, cx))));
-    } else if !manual && !switched {
-        buttons.push(button(format!("resume-check-{id}"), "檢查額度", None, BtnVariant::Secondary, !phone, busy.is_some(),
-            busy == Some(ResumeAction::Check), t, act(ResumeAction::Check)));
+    if !manual && !switched {
+        let (toggle, label) = if turned_off {
+            ("resume", if wait.is_some() { "重置後繼續" } else { "恢復自動送出" })
+        } else { ("pause", "暫停自動送出") };
+        let toggle = ResumeAction::Recovery(toggle);
+        buttons.push(button(format!("resume-toggle-{id}"), label, None, BtnVariant::Text, true,
+            busy.is_some(), busy == Some(toggle), t, act(toggle)));
+        if wait.is_some() && (!turned_off || snoozed.is_some()) {
+            let (change, label) = if snoozed.is_some() { ("wake", "立即喚醒") } else { ("snooze", "等到重置") };
+            let change = ResumeAction::Recovery(change);
+            buttons.push(button(format!("snooze-{id}"), label, None, BtnVariant::Text, true,
+                busy.is_some(), busy == Some(change), t, act(change)));
+        }
     }
     if !switched {
         let label = if continues { "立即繼續" } else { "立即送出" };
@@ -247,13 +243,11 @@ fn render_schedule(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut 
                 .child(div().truncate().font_weight(FontWeight::SEMIBOLD).text_size(px(title_size)).text_color(t.text).child(title))
                 .child(div().truncate().text_size(px(detail_size)).text_color(t.text_muted).child(detail)),
         );
-    // A phone has the buttons side by side below, in reach of the thumb.
-    let (head, below) = if phone {
-        let row = (!buttons.is_empty()).then(|| div().flex().gap(px(8.0)).children(buttons.into_iter().map(|button| button.flex_1())));
-        (head.child(cancel), row)
-    } else {
-        (head.child(div().flex_none().flex().items_center().gap(px(6.0)).children(buttons).child(cancel)), None)
-    };
+    let head = head.when(!manual && !switched && !paused && snoozed.is_none(), |head| head.child(
+        icon_button(SharedString::from(format!("resume-check-{id}")), "rotate-cw", "檢查額度，恢復後立即送出",
+            size, false, t, act(ResumeAction::Check))
+    )).child(cancel);
+    let below = (!buttons.is_empty()).then(|| div().flex().flex_wrap().items_center().gap(px(4.0)).children(buttons));
 
     let items: Vec<_> = unsent(&schedule.items).cloned().collect();
     let rows = (!items.is_empty()).then(|| {
@@ -304,7 +298,7 @@ fn render_schedule(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut 
 fn render_exhausted(app: &TavcodeApp, thread: Option<&Thread>, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> Option<AnyElement> {
     let provider = thread.map(|t| t.provider_instance_id.as_str()).or(app.selected_provider_instance_id.as_deref());
     let env = thread.map(|t| t.environment_id.as_str()).or_else(|| app.draft_env());
-    let reset_at = app.quota_exhausted_reset_at(provider, env).filter(|_| app.auto_resume_for(env))?;
+    let reset_at = app.quota_exhausted_reset_at(provider, env)?;
     let phone = app.phone.active();
     let when = format_reset_time(&reset_at, chrono::Utc::now());
     let size = if phone { 38.0 } else { 28.0 };
@@ -318,7 +312,7 @@ fn render_exhausted(app: &TavcodeApp, thread: Option<&Thread>, t: &ThemeTokens, 
             .text_size(px(if phone { 14.0 } else { 13.0 }))
             .text_color(t.text_muted)
             .child(icon("clock-3", 16.0, t.accent))
-            .child(div().flex_1().min_w_0().child(format!("額度用完了，訊息會在 {when} 重置後送出")))
+            .child(div().flex_1().min_w_0().child(if app.auto_resume_for(env) { format!("已達用量上限 · {when} 重置後自動送出") } else { format!("已達用量上限 · {when} 重置，自動送出已關閉") }))
             .child(if refreshing {
                 div().size(px(size)).flex_none().flex().items_center().justify_center().child(loader("quota-checking", 16.0, t.text_muted)).into_any_element()
             } else {

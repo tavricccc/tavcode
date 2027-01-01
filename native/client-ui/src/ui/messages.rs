@@ -2616,6 +2616,9 @@ fn render_timeline_inner(
     for (bi, block) in blocks.iter().enumerate() {
         match block {
             TimelineBlock::Event { event, is_final } => {
+                if super::queue::waiting(event) {
+                    continue;
+                }
                 if let Some(imgs) = galleries.get(&event.id) {
                     push_row(
                         &mut rows,
@@ -4438,16 +4441,7 @@ fn render_user_bubble(
                                 .child("Steer")
                         ))
                         .when(!is_sent, |row| row.child(if is_pending { "排隊中" } else { "已取消，未送出" }))
-                        .when(is_pending && !is_sent, |row| {
-                            let tid = event.thread_id.clone();
-                            let id = event.id.clone();
-                            row.child(div().id(SharedString::from(format!("withdraw-{id}")))
-                                .rounded_full().px(px(6.0)).text_color(t.accent)
-                                .hover(|s| s.bg(t.hover_overlay()))
-                                .active(|s| s.bg(t.press_overlay()))
-                                .on_tap(cx.listener(move |this, _, _, _| this.withdraw_queued_message(&tid, &id)))
-                                .child("撤回編輯"))
-                        })
+
                 ))
                 .when(!attachments.is_empty(), |el| {
                     el.child(

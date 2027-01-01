@@ -14,6 +14,7 @@ mod projects;
 mod welcome;
 mod remote;
 mod resume;
+mod queue;
 mod ui_updates;
 pub mod header;
 pub mod loader_shapes;
@@ -323,6 +324,7 @@ pub enum UiSignal {
     },
     /// The conversations asked for by pulling the list have arrived, or could not be read.
     ThreadsRefreshed(Result<(), String>),
+    QueueAnswered { thread_id: String, action: String, result: Result<(), String> },
     ResumeAnswered { thread_id: String, action: resume::ResumeAction, result: Result<Box<Thread>, String> },
     /// An answer to a permission or a secret did not arrive.
     AnswerFailed(String, String),
@@ -561,6 +563,7 @@ pub struct TavcodeApp {
     pub send_mode_by_key: HashMap<String, String>,
     sending: HashMap<String, OutgoingMessage>,
     resume: resume::ResumeState,
+    queue: queue::QueueState,
     /// Requests for a permission or a secret that were answered and wait to be confirmed.
     answering: HashSet<String>,
     pub next_attachment_id: u64,
@@ -1026,6 +1029,7 @@ impl TavcodeApp {
             send_mode_by_key: HashMap::new(),
             sending: HashMap::new(),
             resume: Default::default(),
+            queue: Default::default(),
             answering: HashSet::new(),
             next_attachment_id,
             pending_attachments_by_key: HashMap::new(),
@@ -1376,6 +1380,9 @@ impl TavcodeApp {
             inp.set_colors(t, p, a, sel);
             cx.notify();
         });
+        for (_, input) in self.queue.edits.values() {
+            input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
+        }
         self.find_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         self.ql_find_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         self.model_search_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
@@ -2066,6 +2073,7 @@ impl TavcodeApp {
                     self.toast(format!("更新對話失敗：{error}"), true);
                 }
             }
+            UiSignal::QueueAnswered { thread_id, action, result } => self.queue_answered(thread_id, action, result, cx),
             UiSignal::ResumeAnswered { thread_id, action, result } => self.resume_answered(thread_id, action, result),
             UiSignal::AnswerFailed(request_id, error) => {
                 self.answering.remove(&request_id);
@@ -3050,26 +3058,6 @@ impl TavcodeApp {
         }
     }
 
-    pub fn withdraw_queued_message(&self, thread_id: &str, event_id: &str) {
-        let Some(thread) = self.threads.iter().find(|t| t.id == thread_id) else { return };
-        let base = self.base_url_for_env(&thread.environment_id);
-        let id = thread_id.to_owned();
-        let event = event_id.to_owned();
-        let api = self.api.clone();
-        let tx = self.ui_tx.clone();
-        self.rt.spawn(async move {
-            let result = match base {
-                Ok(base) => api.withdraw_queued_message(&id, &event, base.as_deref()).await.map_err(|e| e.to_string()),
-                Err(error) => Err(error),
-            };
-            let signal = match result {
-                Ok(draft) => UiSignal::RestoreDraft(id, draft),
-                Err(error) => UiSignal::Toast { text: format!("撤回失敗：{error}"), is_error: true },
-            };
-            let _ = tx.send(signal);
-        });
-    }
-
     pub fn update_thread_model(
         &mut self,
         target_thread_id: Option<&str>,
@@ -3178,7 +3166,6 @@ impl TavcodeApp {
         if let Some(thr) = thread {
             if let Some(ar) = &thr.auto_resume {
                 if ar.provider_instance_id == thr.provider_instance_id
-                    && (ar.reason == "manual" || self.auto_resume_for(Some(&thr.environment_id)))
                 {
                     return true;
                 }
@@ -3295,7 +3282,6 @@ impl TavcodeApp {
                 .as_ref()
                 .filter(|ar| {
                     ar.provider_instance_id == thread.provider_instance_id
-                        && (ar.reason == "manual" || self.auto_resume_for(Some(&thread.environment_id)))
                 })
                 .map(|ar| ar.resume_at.clone());
             let standby_reset = if active_schedule_reset.is_none()
