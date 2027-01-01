@@ -5,7 +5,7 @@
 
 use crate::ui::shapes::Smooth;
 use crate::ui::parts::Tactile;
-use crate::ui::parts::driver_mark;
+use crate::ui::parts::{driver_mark, icon};
 use crate::protocol::*;
 use crate::platform::platform;
 use crate::text_input::TextInput;
@@ -66,6 +66,7 @@ pub fn fetch_instance_storage(app: &mut TavcodeApp, device_id: &str, instance_id
 pub fn select_provider_device(app: &mut TavcodeApp, env_id: String, cx: &mut Context<TavcodeApp>) {
     app.modal_state.provider_device_id = env_id.clone();
     app.modal_state.provider_detail = None;
+    app.modal_state.signed_out_shown = false;
     app.modal_state.remote_error.clear();
     let base = target_base_url_for_device(app, &env_id);
     if base.is_none() {
@@ -490,6 +491,12 @@ fn render_providers_list(
         *driver_counts.entry(inst.driver).or_insert(0) += 1;
     }
 
+    let waits = |inst: &ProviderInstance| app.modal_state.waiting_logins.contains_key(&(device_id.to_string(), inst.id.clone()));
+    let signed_out = |inst: &ProviderInstance| inst.signed_in == Some(false) && !waits(inst);
+    let hidden = if app.modal_state.signed_out_shown { 0 } else { instances.iter().filter(|inst| signed_out(inst)).count() };
+    let listed: Vec<&ProviderInstance> = instances.iter().filter(|inst| hidden == 0 || !signed_out(inst)).collect();
+    let rows = listed.len() + usize::from(hidden > 0);
+
     div()
         .flex()
         .flex_col()
@@ -512,7 +519,7 @@ fn render_providers_list(
                             .child("尚未新增供應商"),
                     )
                 })
-                .children(instances.iter().enumerate().map(|(idx, inst)| {
+                .children(listed.into_iter().enumerate().map(|(idx, inst)| {
                     let inst_clone = inst.clone();
                     let dev_id = device_id.to_string();
                     let sub = inst
@@ -525,11 +532,7 @@ fn render_providers_list(
                     let warn = inst.enabled && inst.signed_in == Some(false);
                     let meta = if !inst.enabled {
                         "已停用"
-                    } else if app
-                        .modal_state
-                        .waiting_logins
-                        .contains_key(&(device_id.to_string(), inst.id.clone()))
-                    {
+                    } else if waits(inst) {
                         "等待登入"
                     } else if inst.signed_in == Some(false) {
                         "尚未登入"
@@ -544,7 +547,7 @@ fn render_providers_list(
                     div()
                         .id(SharedString::from(format!("prov-row-{idx}")))
                         .when(idx == 0, |s| s.rounded_t(px(t.card_radius())))
-                        .when(idx + 1 == instances.len(), |s| s.rounded_b(px(t.card_radius())))
+                        .when(idx + 1 == rows, |s| s.rounded_b(px(t.card_radius())))
                         .when(idx > 0, |s| s.border_t_1().border_color(t.border))
                         .min_h(px(44.0))
                         .px(px(16.0))
@@ -615,7 +618,32 @@ fn render_providers_list(
                                 .size(px(16.0))
                                 .text_color(t.text_muted),
                         )
-                })),
+                }))
+                // Still the way to sign in to them.
+                .when(hidden > 0, |el| {
+                    el.child(
+                        div()
+                            .id("prov-signed-out")
+                            .when(rows == 1, |s| s.rounded_t(px(t.card_radius())))
+                            .when(rows > 1, |s| s.border_t_1().border_color(t.border))
+                            .rounded_b(px(t.card_radius()))
+                            .min_h(px(44.0))
+                            .px(px(16.0))
+                            .flex()
+                            .items_center()
+                            .text_size(t.font(13.0))
+                            .text_color(t.text_muted)
+                            .hover(|s| s.bg(t.hover_overlay()))
+                            .active(|s| s.bg(t.press_overlay()))
+                            .on_tap(cx.listener(|this, _, _, cx| {
+                                this.modal_state.signed_out_shown = true;
+                                cx.notify();
+                            }))
+                            .child(format!("{hidden} 個尚未登入"))
+                            .child(div().flex_1())
+                            .child(icon("chevron-down", 16.0, t.text_muted)),
+                    )
+                }),
         )
         // === ACP 執行環境 ===
         .child(

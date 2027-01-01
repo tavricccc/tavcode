@@ -189,6 +189,8 @@ pub struct ModalState {
     // Providers + Issue #1/#2/#3 state
     pub provider_device_id: String,
     pub provider_detail: Option<ProviderDetail>,
+    /// The list of accounts also has those that are not signed in.
+    pub signed_out_shown: bool,
     pub provider_draft: ProviderDraftState,
     /// The account form as last opened or saved.
     pub provider_draft_saved: String,
@@ -325,6 +327,7 @@ impl ModalState {
             voice_saving: false,
             provider_device_id: String::new(),
             provider_detail: None,
+            signed_out_shown: false,
             provider_draft: ProviderDraftState::default(),
             provider_draft_saved: String::new(),
             prov_config_dir_input,
@@ -442,6 +445,7 @@ pub fn on_open_settings_section(
     app.modal_state.open_select = None;
     if section != SettingsSection::Providers {
         app.modal_state.provider_detail = None;
+        app.modal_state.signed_out_shown = false;
     }
     match section {
         SettingsSection::General => {

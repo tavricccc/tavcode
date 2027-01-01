@@ -151,7 +151,8 @@ pub fn render_usage_body(app: &TavcodeApp, width: f32, t: &ThemeTokens, cx: &mut
             let accounts: Vec<ProviderUsageSnapshot> = app
                 .usage
                 .iter()
-                .filter(|u| u.driver == driver && (env_filter == "all" || u.environment_id == env_filter))
+                // A failed reading keeps the last quota, so an account without any is not signed in or not installed.
+                .filter(|u| u.driver == driver && !u.windows.is_empty() && (env_filter == "all" || u.environment_id == env_filter))
                 .cloned()
                 .collect();
             (!accounts.is_empty()).then(|| render_usage_group(driver, &accounts, show_env_name, width < NARROW, now, t))
@@ -321,8 +322,7 @@ fn render_usage_group(
                                     )
                                 }),
                         )
-                        // .usage-windows or .usage-unavailable
-                        .child(if !acct.windows.is_empty() {
+                        .child(
                             div()
                                 .map(|s| if narrow { s.w_full() } else { s.flex_1().min_w_0() })
                                 .flex()
@@ -330,15 +330,8 @@ fn render_usage_group(
                                 .flex_wrap()
                                 .gap_x(px(24.0))
                                 .gap_y(px(12.0))
-                                .children(acct.windows.iter().map(|w| render_quota(w, now, t)))
-                                .into_any_element()
-                        } else {
-                            div()
-                                .text_size(t.font(12.0))
-                                .text_color(t.text_muted)
-                                .child(unavailable_text(acct.reason.as_deref()))
-                                .into_any_element()
-                        })
+                                .children(acct.windows.iter().map(|w| render_quota(w, now, t))),
+                        )
                 })),
         )
         .into_any_element()
@@ -478,15 +471,6 @@ fn account_label(account: &ProviderUsageSnapshot, group: &[ProviderUsageSnapshot
         format!("{name} · {}", account.provider_instance_name)
     } else {
         name.to_string()
-    }
-}
-
-fn unavailable_text(reason: Option<&str>) -> &'static str {
-    match reason {
-        Some("not_signed_in") => "尚未登入",
-        Some("cli_missing") => "尚未安裝 CLI",
-        Some("probe_failed") => "暫時無法取得額度",
-        _ => "尚無額度資料",
     }
 }
 
