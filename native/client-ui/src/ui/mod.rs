@@ -2355,6 +2355,9 @@ impl TavcodeApp {
                 }
             }
             WsServerMessage::ThreadEvent { event } => {
+                if !cx.reduce_motion() {
+                    self.timeline_state.note_message(&event, Instant::now());
+                }
                 if event.kind == "form_request" {
                     let id = event.payload.get("requestId").and_then(|v| v.as_str()).unwrap_or(&event.id);
                     self.notify_question(&event.thread_id, id, cx);

@@ -683,6 +683,13 @@ impl TimelineState {
         }
     }
 
+    pub(super) fn note_message(&mut self, event: &ThreadEvent, started: Instant) {
+        if matches!(event.kind.as_str(), "assistant_message" | "user_message" | "error") {
+            self.arrivals.retain(|_, at| at.elapsed() < ARRIVAL);
+            self.arrivals.insert(event.id.clone(), started);
+        }
+    }
+
     fn is_arriving(&self, id: &str) -> bool {
         self.arrivals.get(id).is_some_and(|at| at.elapsed() < ARRIVAL)
     }
@@ -1695,6 +1702,8 @@ impl TimelineContent {
             // Each uninterrupted stream already has its own event. Keep these in
             // order before work folding can collect earlier text into a group.
             let visible: Vec<_> = events.iter()
+                // The daemon finalizes each segment independently, including commentary before tools.
+                .filter(|e| !(running && e.kind == "assistant_delta"))
                 .filter(|e| visible_in_bubbles(e, &secret_status))
                 .cloned()
                 .collect();
@@ -1802,6 +1811,19 @@ fn reply_line_height(t: &ThemeTokens) -> f32 {
 const COPY_BUTTON_SIZE: f32 = 26.0;
 const CODE_FONT: f32 = 13.0;
 const CODE_LINE_HEIGHT: f32 = 20.0;
+
+/// All Markdown rows share the same clock, even if the list mounts them a frame apart.
+pub(super) fn message_in(started: Instant, key: u64, content: AnyElement) -> AnyElement {
+    let duration = Duration::from_millis(190);
+    if started.elapsed() >= duration {
+        return content;
+    }
+    div().relative().w_full().child(content)
+        .with_animation(SharedString::from(format!("message-in-{key}")), gpui::Animation::new(duration), move |el, _| {
+            let progress = curve((started.elapsed().as_secs_f32() / duration.as_secs_f32()).min(1.0));
+            el.opacity(0.65 + 0.35 * progress).top(px(9.0 * (1.0 - progress)))
+        }).into_any_element()
+}
 
 /// Lets a message or step that has just come in rise into place. Rows that scroll into view stay still.
 fn arrive(app: &TavcodeApp, id: &str, content: AnyElement) -> AnyElement {
@@ -2031,7 +2053,19 @@ fn render_virtual_row(
                     t,
                     cx,
                 );
-                el.map(|inner| wrap_virtual_row(arrive(app, &event.id, inner), ctx))
+                el.map(|inner| {
+                    let inner = if ctx.reduce_motion {
+                        inner
+                    } else if ctx.content.bubbles && event.kind == "user_message" {
+                        match app.timeline_state.arrivals.get(&event.id) {
+                            Some(at) => message_in(*at, spec.key, inner),
+                            None => inner,
+                        }
+                    } else {
+                        arrive(app, &event.id, inner)
+                    };
+                    wrap_virtual_row(inner, ctx)
+                })
                     .unwrap_or_else(|| div().into_any_element())
             } else {
                 div().into_any_element()
@@ -2248,6 +2282,14 @@ fn render_virtual_row(
     ctx.selection.borrow_mut().set_virtual_cursor(&ctx.scope, None);
     // Gaps between Markdown blocks belong inside the continuous surface.
     let outside = if spec.bubble.is_some_and(|part| part.index > 0) { 0.0 } else { above };
+    let element = if !ctx.reduce_motion && spec.bubble.is_some()
+        && let VirtualRow::AssistantMdBlock { event_id, .. } | VirtualRow::AssistantCodeChunk { event_id, .. } = &spec.kind
+        && let Some(started) = app.timeline_state.arrivals.get(event_id)
+    {
+        message_in(*started, spec.key, element)
+    } else {
+        element
+    };
     div().w_full().pt(px(outside)).child(element).into_any_element()
 }
 
@@ -2427,7 +2469,8 @@ fn render_timeline_inner(
         .get(&tid)
         .cloned()
         .unwrap_or_default();
-    if !cx.reduce_motion() {
+    let bubbles = thread.bot || app.modal_state.assistant_bubbles;
+    if !bubbles && !cx.reduce_motion() {
         app.timeline_state.note_arrivals(&scope, &events);
     }
     let is_running = matches!(
@@ -2435,7 +2478,6 @@ fn render_timeline_inner(
         ThreadStatus::Running | ThreadStatus::WaitingSubagent | ThreadStatus::NeedsApproval
     );
 
-    let bubbles = thread.bot || app.modal_state.assistant_bubbles;
     if app
         .blocks_cache
         .get(&tid)
@@ -2614,11 +2656,11 @@ fn render_timeline_inner(
                         user.text.iter().cloned().collect(),
                     );
                 } else if let Some(text) = content.reply_text(event) {
-                    let streaming = live_id.as_deref() == Some(event.id.as_str());
+                    let streaming = !bubbles && live_id.as_deref() == Some(event.id.as_str());
                     let typing = streaming;
                     let reply = {
                         let mut replies = app.timeline_state.replies.borrow_mut();
-                        replies.reduce_motion = reduce_motion;
+                        replies.reduce_motion = reduce_motion || bubbles;
                         replies.get(
                             &event.id,
                             text,
@@ -2871,10 +2913,7 @@ fn render_timeline_inner(
         );
     }
 
-    if thread.status == ThreadStatus::Running
-        && newest.is_some_and(|e| e.kind == "user_message"
-            || bubbles && content.reply_text(e).is_none() && pending_forms.is_empty()
-                && !matches!(e.kind.as_str(), "approval_request" | "secret_request"))
+    if !bubbles && thread.status == ThreadStatus::Running && newest.is_some_and(|e| e.kind == "user_message")
     {
         push_row(
             &mut rows,
@@ -4391,13 +4430,13 @@ fn render_user_bubble(
                 .gap(px(6.0))
                 .when(waiting, |el| el.child(
                     div().flex().items_center().gap(px(8.0)).text_size(t.font(12.0)).text_color(t.text_muted)
-                        .child(if is_sent {
-                            "等待 agent 讀取"
-                        } else if is_pending {
-                            "排隊中"
-                        } else {
-                            "已取消，未送出"
-                        })
+                        .when(is_sent, |row| row.child(
+                            div().flex().items_center().gap(px(4.0)).rounded_full().px(px(7.0))
+                                .bg(t.accent_surface).text_color(t.accent_surface_foreground)
+                                .child(icon("corner-up-right", 12.0, t.accent_surface_foreground))
+                                .child("Steer")
+                        ))
+                        .when(!is_sent, |row| row.child(if is_pending { "排隊中" } else { "已取消，未送出" }))
                         .when(is_pending && !is_sent, |row| {
                             let tid = event.thread_id.clone();
                             let id = event.id.clone();
@@ -5787,13 +5826,15 @@ mod bubble_tests {
         ]);
         let expected = [("q", "檢查一下"), ("a", "先檢查"), ("b", "換個方法"), ("c", "結果\n\n正常")];
         let live = TimelineContent::new(&events, true, &[], true);
-        assert_eq!(messages(&live), expected);
+        assert_eq!(messages(&live), expected[..3]);
+        assert_eq!(messages(&TimelineContent::new(&events, false, &[], true)), expected);
         assert!(live.galleries.is_empty());
         let mut saved = event("c", "assistant_message", json!({
             "_streamKey": "c", "content": "結果\n\n正常", "stopReason": "end_turn",
         }));
         saved.seq = 12;
         merge_thread_event(&mut events, saved);
+        assert_eq!(messages(&TimelineContent::new(&events, true, &[], true)), expected);
         let finished = TimelineContent::new(&events, false, &[], true);
         assert_eq!(messages(&finished), expected);
         assert!(matches!(finished.blocks.last(), Some(TimelineBlock::Event { is_final: true, .. })));
