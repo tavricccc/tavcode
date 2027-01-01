@@ -1,0 +1,117 @@
+use super::*;
+
+impl ThreadAutoResume {
+    pub(super) fn snoozed(&self) -> bool {
+        self.snoozed_until
+            .as_deref()
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .is_some_and(|at| at > Utc::now())
+    }
+}
+
+fn move_to(index: usize, len: usize, action: &str) -> Option<usize> {
+    match action {
+        "up" => index.checked_sub(1),
+        "down" if index + 1 < len => Some(index + 1),
+        _ => None,
+    }
+}
+
+impl SessionManager {
+    /// Serialize edits with dequeue. Never withdraw and resend an item to change it.
+    pub async fn change_queue(
+        &self,
+        thread: &str,
+        id: &str,
+        action: &str,
+        content: Option<&str>,
+    ) -> Result<(), String> {
+        let notify = if action == "send" {
+            self.sessions.lock().await.get(thread).map(|s| s.steer_ready.clone())
+        } else {
+            None
+        };
+        let mut queues = self.queued_messages.lock();
+        let gone = "訊息已開始處理或已移除";
+        let list = queues.get_mut(thread).ok_or(gone)?;
+        let pos = list.iter().position(|(key, _)| key == id).ok_or(gone)?;
+        let mut change = json!({"id":id});
+        match action {
+            "edit" => {
+                let text = content.map(str::trim).filter(|v| !v.is_empty()).ok_or("請輸入訊息")?;
+                let mut event = self.store.get_message_file_event(thread, id).ok_or(gone)?;
+                event.payload["content"] = json!(text);
+                if !self.store.update_event_payload(id, &event.payload) {
+                    return Err("無法儲存訊息".into());
+                }
+                list[pos].1.content = text.to_owned();
+                change["content"] = json!(text);
+            }
+            "send" => {
+                let mut item = list.remove(pos);
+                item.1.mode = Some("steer".into());
+                let first = list.partition_point(|(_, input)| input.mode.as_deref() == Some("steer"));
+                list.insert(first, item);
+                change["mode"] = json!("steer");
+            }
+            _ => {
+                let next = move_to(pos, list.len(), action).ok_or("無法移動這則訊息")?;
+                if [pos, next].iter().any(|&i| list[i].1.mode.as_deref() == Some("steer")) {
+                    return Err("即時引導會優先送出".into());
+                }
+                list.swap(pos, next);
+            }
+        }
+        change["order"] = json!(list.iter().map(|(id, _)| id).collect::<Vec<_>>());
+        self.emit_custom_event(thread, "queue_changed", change);
+        if let Some(ready) = notify {
+            ready.notify_one();
+        }
+        Ok(())
+    }
+
+    pub fn change_recovery(&self, id: &str, action: &str, version: &str) -> Result<Thread, String> {
+        let busy = self.resuming.lock();
+        if busy.contains(id) {
+            return Err("訊息正在送出".into());
+        }
+        let mut ar = self
+            .store
+            .get_thread(id)
+            .and_then(|t| t.auto_resume)
+            .ok_or("排程已結束")?;
+        if ar.updated_at != version || ar.reason == "manual" {
+            return Err("排程已更新，請重試".into());
+        }
+        match action {
+            "pause" => ar.automatic = Some(false),
+            "resume" => ar.automatic = Some(true),
+            "snooze" if DateTime::parse_from_rfc3339(&ar.resume_at).is_ok_and(|at| at > Utc::now()) => {
+                ar.snoozed_until = Some(ar.resume_at.clone())
+            }
+            "wake" => ar.snoozed_until = None,
+            _ => return Err("無法變更排程，請確認重置時間".into()),
+        }
+        ar.updated_at = now_iso();
+        let updated = self
+            .store
+            .update_thread(
+                id,
+                ThreadPatch {
+                    auto_resume: Some(Some(ar)),
+                    ..Default::default()
+                },
+            )
+            .ok_or("無法儲存排程")?;
+        self.emit_thread_upsert(updated.clone());
+        Ok(updated)
+    }
+}
+
+#[test]
+fn queue_movement_stays_inside_the_list() {
+    assert_eq!(move_to(0, 2, "up"), None);
+    assert_eq!(move_to(0, 2, "down"), Some(1));
+    assert_eq!(move_to(1, 2, "down"), None);
+    assert_eq!(move_to(1, 2, "up"), Some(0));
+}

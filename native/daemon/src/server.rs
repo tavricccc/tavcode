@@ -741,11 +741,11 @@ fn build_router(state: Arc<AppState>) -> Router {
         )
         .route(
             "/api/threads/{id}/queue/{event_id}",
-            delete(handle_withdraw_queued),
+            delete(handle_withdraw_queued).patch(handle_change_queue),
         )
         .route(
             "/api/threads/{id}/auto-resume",
-            post(handle_queue_auto_resume).delete(handle_cancel_auto_resume),
+            post(handle_queue_auto_resume).delete(handle_cancel_auto_resume).patch(handle_change_recovery),
         )
         .route(
             "/api/threads/{id}/auto-resume/items/{item_id}",
@@ -1270,6 +1270,31 @@ async fn handle_delete_thread(
         Json(json!({ "ok": true })).into_response()
     } else {
         err_json(StatusCode::NOT_FOUND, "Thread not found")
+    }
+}
+
+async fn handle_change_queue(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, event_id)): AxumPath<(String, String)>,
+    Json(body): Json<Value>,
+) -> Response {
+    let action = body["action"].as_str().unwrap_or_default();
+    match state.sessions.change_queue(&id, &event_id, action, body["content"].as_str()).await {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(error) => err_json(StatusCode::CONFLICT, error),
+    }
+}
+
+async fn handle_change_recovery(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let action = body["action"].as_str().unwrap_or_default();
+    let version = body["version"].as_str().unwrap_or_default();
+    match state.sessions.change_recovery(&id, action, version) {
+        Ok(thread) => Json(thread).into_response(),
+        Err(error) => err_json(StatusCode::CONFLICT, error),
     }
 }
 

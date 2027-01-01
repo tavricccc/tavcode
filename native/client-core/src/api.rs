@@ -265,6 +265,21 @@ impl ApiClient {
         self.post_json(&path, &body, base).await
     }
 
+    pub async fn change_queue(
+        &self, thread_id: &str, event_id: &str, action: &str, content: Option<&str>, base: Option<&str>,
+    ) -> Result<()> {
+        let path = format!("/api/threads/{}/queue/{}", encode_segment(thread_id), encode_segment(event_id));
+        let _: Value = self.patch_json(&path, &json!({"action": action, "content": content}), base).await?;
+        Ok(())
+    }
+
+    pub async fn change_recovery(
+        &self, thread_id: &str, action: &str, version: &str, base: Option<&str>,
+    ) -> Result<Thread> {
+        let path = format!("/api/threads/{}/auto-resume", encode_segment(thread_id));
+        self.patch_json(&path, &json!({"action": action, "version": version}), base).await
+    }
+
     pub async fn withdraw_queued_message(
         &self, thread_id: &str, event_id: &str, base: Option<&str>,
     ) -> Result<WithdrawnMessage> {

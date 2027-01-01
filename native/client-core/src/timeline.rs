@@ -335,6 +335,23 @@ pub fn merge_thread_event(events: &mut Vec<ThreadEvent>, incoming: ThreadEvent) 
     }
     let mut waiting: Vec<ThreadEvent> = events.drain(split..).collect();
 
+    if incoming.kind == "queue_changed" {
+        if let Some(id) = text_field(&incoming, "id")
+            && let Some(item) = waiting.iter_mut().find(|e| e.id == id)
+        {
+            for key in ["content", "mode"] {
+                if let Some(value) = incoming.payload.get(key) {
+                    item.payload.insert(key.into(), value.clone());
+                }
+            }
+        }
+        if let Some(order) = incoming.payload.get("order").and_then(Value::as_array) {
+            waiting.sort_by_key(|e| order.iter().position(|id| id.as_str() == Some(e.id.as_str())));
+        }
+        events.extend(waiting);
+        return;
+    }
+
     if incoming.kind == "form_request" {
         let replaces = incoming
             .payload
@@ -2031,6 +2048,21 @@ mod tests {
         ] {
             assert!(!has_actions(&[reply.clone(), next], false));
         }
+    }
+
+    #[test]
+    fn edits_and_promotions_replay_without_extra_messages() {
+        let events = replay_thread_events(vec![
+            ev("a", "user_message", json!({"pending":true,"content":"first"})),
+            ev("b", "user_message", json!({"pending":true,"content":"second"})),
+            ev("edit", "queue_changed", json!({"id":"b","content":"edited","order":["b","a"]})),
+            ev("send", "queue_changed", json!({"id":"b","mode":"steer","order":["b","a"]})),
+        ]);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].id, "b");
+        assert_eq!(event_text_ref(&events[0]), "edited");
+        assert_eq!(text_field(&events[0], "mode"), Some("steer"));
+        assert_eq!(events[1].id, "a");
     }
 
     #[test]

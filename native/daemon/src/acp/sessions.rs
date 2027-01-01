@@ -1,4 +1,5 @@
 mod activity;
+mod queue;
 mod handoff;
 pub mod waits;
 
@@ -1003,7 +1004,7 @@ impl SessionManager {
             }
             Err(err_msg) => {
                 let rate_limited = is_rate_limit_error(&err_msg);
-                if rate_limited && self.store.get_app_settings().auto_resume_enabled {
+                if rate_limited {
                     // Command announcements, thoughts and incoming queue entries are not
                     // evidence that the agent received or acted on the original request.
                     self.schedule_interrupted_turn(&thread, input, used_tool || !cleaned.trim().is_empty(), &err_msg);
@@ -2106,6 +2107,7 @@ impl SessionManager {
             items.extend(schedule.items);
         }
         let schedule = ThreadAutoResume {
+            automatic: None, snoozed_until: None,
             resume_at, reason: "limit_reached".into(), detail: Some(error.to_owned()),
             provider_instance_id: thread.provider_instance_id.clone(), items,
             // A failed early resume waits for the reset time instead of retrying on every probe.
@@ -2143,6 +2145,7 @@ impl SessionManager {
             .unwrap_or_else(|| (Utc::now() + Duration::minutes(15)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
         let item = resume_item(content.to_owned(), attachments, &ts);
         let mut schedule = thread.auto_resume.unwrap_or(ThreadAutoResume {
+            automatic: None, snoozed_until: None,
             resume_at: next_resume.clone(),
             reason: reason.unwrap_or("manual").to_string(),
             detail: detail.map(String::from),
@@ -2205,6 +2208,21 @@ impl SessionManager {
         )?;
         self.emit_thread_upsert(updated.clone());
         Some(updated)
+    }
+
+    async fn resume_automatically(self: &Arc<Self>, id: &str, version: &str) -> Result<(), String> {
+        if !self.resuming.lock().insert(id.to_owned()) { return Ok(()); }
+        let current = self.store.get_thread(id).and_then(|t| t.auto_resume);
+        let result = if current.is_some_and(|ar| ar.updated_at == version && !ar.snoozed()
+            && (ar.reason == "manual" || ar.automatic.unwrap_or_else(|| self.store.get_app_settings().auto_resume_enabled)))
+        {
+            self.send_schedule(id).await.map(|_| ())
+        } else {
+            self.early_resumes.lock().remove(id);
+            Ok(())
+        };
+        self.resuming.lock().remove(id);
+        result
     }
 
     pub async fn trigger_auto_resume_now(self: &Arc<Self>, thread_id: &str) -> Result<Option<Thread>, String> {
@@ -2295,7 +2313,8 @@ impl SessionManager {
                 thread.status,
                 ThreadStatus::Running | ThreadStatus::WaitingSubagent | ThreadStatus::NeedsApproval
             );
-            if global_enabled
+            if ar.automatic.unwrap_or(global_enabled)
+                && !ar.snoozed()
                 && !busy
                 && ar.retry_count.is_none()
                 && snap.is_some_and(|s| measured_after(s, &ar.updated_at) && has_recovered_quota(s, &thread.model))
@@ -2303,7 +2322,7 @@ impl SessionManager {
                 self.early_resumes.lock().insert(thread.id.clone());
                 let sessions = self.clone();
                 tokio::spawn(async move {
-                    if sessions.trigger_auto_resume_now(&thread.id).await.is_err() {
+                    if sessions.resume_automatically(&thread.id, &ar.updated_at).await.is_err() {
                         sessions.early_resumes.lock().remove(&thread.id);
                     }
                 });
@@ -2340,7 +2359,8 @@ impl SessionManager {
             .into_iter()
             .filter_map(|thread| {
                 let schedule = thread.auto_resume.clone()?;
-                let ready = (schedule.reason == "manual" || enabled)
+                let ready = (schedule.reason == "manual" || schedule.automatic.unwrap_or(enabled))
+                    && !schedule.snoozed()
                     && schedule.provider_instance_id == thread.provider_instance_id
                     && !matches!(
                         thread.status,
@@ -2386,7 +2406,7 @@ impl SessionManager {
                     continue;
                 }
             }
-            if let Err(error) = self.trigger_auto_resume_now(&thread.id).await {
+            if let Err(error) = self.resume_automatically(&thread.id, &schedule.updated_at).await {
                 self.postpone_auto_resume(&thread.id, after(5), Some(format!("自動送出失敗：{error}")));
             }
         }
