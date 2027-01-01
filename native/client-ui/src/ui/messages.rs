@@ -3,9 +3,9 @@
 //! turn image galleries, jump-to-latest button, and turns scrubber.
 
 use crate::ui::shapes::{Smooth, group_corners, wavy_rule};
-use crate::ui::parts::Tactile;
+use crate::ui::parts::{Tactile, TooltipExt};
 use crate::platform::{Haptic, feel};
-use crate::file_ref::ParsedFileRef;
+use crate::file_ref::{ParsedFileRef, RefKind};
 use crate::ui::bounce::contain_scroll;
 use crate::ui::controls::BtnVariant;
 use crate::ui::modals::settings::render_md_btn;
@@ -367,7 +367,8 @@ pub struct FindResultSnapshot {
 #[derive(Debug, Clone)]
 pub enum CachedGalleryImage {
     Loading,
-    Ready(Arc<gpui::Image>),
+    /// With its size, unless it is a vector drawing.
+    Ready(Arc<gpui::Image>, Option<(u32, u32)>),
     Failed(String),
 }
 
@@ -1739,20 +1740,22 @@ impl TimelineContent {
         match event.kind.as_str() {
             "assistant_delta" | "assistant_message" => Some(event_text_ref(event)),
             // Only fail_turn emits an error. Failed tools have a tool status.
-            "error" if self.bubbles => match event.payload.get("reason").and_then(Value::as_str) {
-                Some("rate_limit" | "limit_reached") => Some("已達用量上限"),
-                _ => Some("回覆失敗"),
-            },
+            "error" if self.bubbles && !is_usage_limit(event) => Some("回覆失敗"),
             _ => None,
         }
     }
+}
+
+/// The account ran out of quota. The tray above the reply box says what happens next.
+fn is_usage_limit(event: &ThreadEvent) -> bool {
+    matches!(event.payload.get("reason").and_then(Value::as_str), Some("rate_limit" | "limit_reached"))
 }
 
 fn visible_in_bubbles(event: &ThreadEvent, secret_status: &HashMap<String, String>) -> bool {
     let flag = |key| event.payload.get(key).and_then(Value::as_bool) == Some(true);
     match event.kind.as_str() {
         "user_message" => event.payload.get("source").and_then(Value::as_str) != Some("subagent"),
-        "assistant_delta" | "assistant_message" | "error" | "html_render" => true,
+        "assistant_delta" | "assistant_message" | "error" | "html_render" | "files_sent" => true,
         // Leave requests actionable until the user answers them.
         "approval_request" => !flag("resolved"),
         "secret_request" => {
@@ -2607,6 +2610,9 @@ fn render_timeline_inner(
         if ev.kind == "html_render" {
             app.ensure_html_card(ev);
         }
+        for file in sent_files(ev).filter(|file| file.kind == RefKind::Image) {
+            app.ensure_gallery_image_loaded(&thread.id, &thread.environment_id, Some(&ev.id), &file.path);
+        }
         if ev.kind == "user_message" {
             if let Some(atts) = ev.payload.get("attachments").and_then(|v| v.as_array()) {
                 for att in atts {
@@ -2883,6 +2889,7 @@ fn render_timeline_inner(
                             matches!(event.payload.get("status").and_then(|v| v.as_str()), Some("stopped" | "turn_started"))
                         }
                         "html_render"
+                        | "files_sent"
                         | "approval_request"
                         | "secret_request"
                         | "context_compacted"
@@ -2903,11 +2910,16 @@ fn render_timeline_inner(
                         let set = |key: &str| event.payload.get(key).and_then(|v| v.as_bool()).unwrap_or(false);
                         let resolved = set("resolved") || set("running");
                         let expanded = app.timeline_state.expanded_alerts.contains(&event.id);
+                        // A picture takes its own height once it is there.
+                        let loaded = sent_files(event)
+                            .filter_map(|file| app.timeline_state.gallery_images.get(&format!("{}:{}", event.thread_id, file.path)))
+                            .filter(|image| !matches!(image, CachedGalleryImage::Loading))
+                            .count();
                         push_row(
                             &mut rows,
                             &mut doc_texts,
                             &mut order_to_row,
-                            row_key_hash(9, &(&event.id, resolved, expanded, texts.len())),
+                            row_key_hash(9, &(&event.id, resolved, expanded, texts.len(), loaded)),
                             VirtualRow::EventBlock {
                                 block_idx: bi,
                                 is_final: *is_final,
@@ -4257,7 +4269,7 @@ fn render_turn_gallery(
         .flex_wrap()
         .gap(px(10.0))
         .children(images.iter().enumerate().map(|(i, im)| {
-            let embedded = || im.data_url.as_deref().and_then(decode_data_url_image).map(CachedGalleryImage::Ready);
+            let embedded = || im.data_url.as_deref().and_then(decode_data_url_image).map(|image| CachedGalleryImage::Ready(image, None));
             let decoded = if im.data_url.is_some() && !im.named {
                 embedded()
             } else {
@@ -4293,7 +4305,7 @@ fn render_turn_gallery(
                         .items_center()
                         .justify_center()
                         .child(match decoded {
-                            Some(CachedGalleryImage::Ready(arc_img)) => img(arc_img)
+                            Some(CachedGalleryImage::Ready(arc_img, _)) => img(arc_img)
                                 .size_full()
                                 .object_fit(ObjectFit::Cover)
                                 .into_any_element(),
@@ -4329,6 +4341,108 @@ fn render_turn_gallery(
 // Individual Event Blocks (User Bubble, Assistant Markdown, Approvals, Alerts...)
 // ---------------------------------------------------------------------------
 
+/// The files of a `files_sent` event, which the agent handed over with a tool.
+fn sent_files(event: &ThreadEvent) -> impl Iterator<Item = ParsedFileRef> {
+    let files = (event.kind == "files_sent").then(|| event.payload.get("files").and_then(Value::as_array)).flatten();
+    files.into_iter().flatten().filter_map(|file| file.get("path").and_then(Value::as_str)).map(ParsedFileRef::from_path)
+}
+
+/// Pictures in full width, and a row to open for every other file.
+fn render_sent_files(
+    app: &TavcodeApp,
+    event: &ThreadEvent,
+    idx: usize,
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+) -> AnyElement {
+    let (pictures, files): (Vec<_>, Vec<_>) = sent_files(event).partition(|file| file.kind == RefKind::Image);
+    let targets: Vec<PreviewTarget> = pictures
+        .iter()
+        .map(|file| PreviewTarget {
+            thread_id: event.thread_id.clone(),
+            event_id: Some(event.id.clone()),
+            path: file.path.clone(),
+            name: file.name.clone(),
+            data_url: None,
+            line: None,
+            end_line: None,
+        })
+        .collect();
+    let caption = event.payload.get("caption").and_then(Value::as_str).filter(|text| !text.is_empty());
+    let framed = || div().w_full().rounded(px(t.card_radius())).border_1().border_color(t.border).overflow_hidden();
+
+    div()
+        .w_full()
+        .my(px(8.0))
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .children(pictures.into_iter().enumerate().map(|(i, file)| {
+            let image = app.timeline_state.gallery_images.get(&format!("{}:{}", event.thread_id, file.path));
+            let natural = match image {
+                Some(CachedGalleryImage::Ready(_, size)) => *size,
+                _ => None,
+            };
+            let targets = targets.clone();
+            framed()
+                .id(SharedString::from(format!("sent-picture-{idx}-{i}")))
+                // A small picture stays small.
+                .when_some(natural, |s, (w, _)| s.max_w(px((w as f32).max(120.0))))
+                .hover(|s| s.border_color(mix_rgba(t.accent, t.border, 0.45)))
+                .on_tap(cx.listener(move |this, _, _, cx| this.open_preview_gallery(targets.clone(), i, cx)))
+                .child(match image {
+                    Some(CachedGalleryImage::Ready(image, size)) => {
+                        let (w, h) = size.map_or((4.0, 3.0), |(w, h)| (w.max(1) as f32, h.max(1) as f32));
+                        // A very tall picture shows its top; the preview has the rest.
+                        div()
+                            .relative()
+                            .w_full()
+                            .max_h(px(520.0))
+                            .overflow_hidden()
+                            .child(div().relative().w_full().flex_none().aspect_ratio(w / h).child(
+                                img(image.clone()).absolute().inset_0().size_full().object_fit(ObjectFit::Contain),
+                            ))
+                            .into_any_element()
+                    }
+                    other => div()
+                        .h(px(111.0))
+                        .px(px(14.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(t.font(13.0))
+                        .text_color(t.text_muted)
+                        .child(match other {
+                            Some(CachedGalleryImage::Failed(error)) => format!("{}：{error}", file.name),
+                            _ => "載入中…".to_owned(),
+                        })
+                        .into_any_element(),
+                })
+        }))
+        .children(files.into_iter().enumerate().map(|(i, file)| {
+            let (symbol, name, event_id) = (file.icon(), file.name.clone(), event.id.clone());
+            framed()
+                .id(SharedString::from(format!("sent-file-{idx}-{i}")))
+                .h(px(44.0))
+                .px(px(14.0))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .text_size(t.font(14.0))
+                .text_color(t.text)
+                .hover(|s| s.bg(t.hover_overlay()))
+                .on_tap(cx.listener(move |this, _, _, cx| {
+                    this.open_quick_look(file.clone(), Some(event_id.clone()), cx);
+                }))
+                .child(icon(symbol, 16.0, t.text_muted))
+                .child(div().flex_1().min_w_0().truncate().child(name))
+        }))
+        .children(caption.map(|text| {
+            div().px(px(4.0)).text_size(t.font(13.0)).text_color(t.text_muted).child(SharedString::from(text.to_owned()))
+        }))
+        .into_any_element()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_event_block(
     app: &TavcodeApp,
@@ -4363,6 +4477,7 @@ fn render_event_block(
             cx,
         )),
         "html_render" => Some(super::html_card::render(app, event, t, cx)),
+        "files_sent" => Some(render_sent_files(app, event, idx, t, cx)),
         "approval_request" => Some(render_approval_card(app, event, idx, selection, t, cx)),
         "secret_request" => {
             let rid = event
@@ -4411,13 +4526,18 @@ fn render_event_block(
                 .unwrap_or("");
             let turn_limit = matches!(reason, "max_tokens" | "max_turn_requests");
             let refusal = reason == "refusal";
-            let rate_limit = matches!(reason, "rate_limit" | "limit_reached");
-            let limit = turn_limit || rate_limit;
-            if limit || refusal || event.kind == "error" {
+            if is_usage_limit(event) {
+                return Some(
+                    div()
+                        .id(SharedString::from(format!("limit-{}", event.id)))
+                        .tip(text, t)
+                        .child(render_turn_notice("icons/clock-3.svg", "已達用量上限，工作停在這裡".into(), t))
+                        .into_any_element(),
+                );
+            }
+            if turn_limit || refusal || event.kind == "error" {
                 let title = if turn_limit {
                     "本回合已達上限"
-                } else if rate_limit {
-                    "已達用量上限"
                 } else if refusal {
                     "模型拒絕回應"
                 } else {
@@ -4432,7 +4552,7 @@ fn render_event_block(
                 } else {
                     text
                 };
-                return Some(render_turn_alert(app, &event.id, title, detail, limit, idx, t, cx));
+                return Some(render_turn_alert(app, &event.id, title, detail, turn_limit, idx, t, cx));
             }
             let icon = if text.contains("已結案") {
                 "icons/archive.svg"
@@ -4497,8 +4617,8 @@ fn render_user_bubble(
         .get("cancelled")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let waiting = is_pending || is_cancelled;
     let is_sent = is_pending && is_sent(event);
+    let waiting = (is_pending && !is_sent) || is_cancelled;
     let attachments = event
         .payload
         .get("attachments")
@@ -4514,10 +4634,18 @@ fn render_user_bubble(
     let bubble = t.card_radius();
     let padding = t.ui.tokens.spacing.lg;
 
+    let caption = match (is_cancelled, is_pending, is_sent) {
+        (true, ..) => Some((None, "已取消，未送出")),
+        (_, true, true) => Some((Some("corner-up-right"), "即時引導")),
+        (_, true, false) => Some((None, "排隊中")),
+        _ => None,
+    };
+
     div()
         .w_full()
         .flex()
-        .justify_end()
+        .flex_col()
+        .items_end()
         .child(
             div()
                 .max_w(relative(0.87))
@@ -4530,17 +4658,6 @@ fn render_user_bubble(
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
-                .when(waiting, |el| el.child(
-                    div().flex().items_center().gap(px(8.0)).text_size(t.font(12.0)).text_color(t.text_muted)
-                        .when(is_sent, |row| row.child(
-                            div().flex().items_center().gap(px(4.0)).rounded_full().px(px(7.0))
-                                .bg(t.accent_surface).text_color(t.accent_surface_foreground)
-                                .child(icon("corner-up-right", 12.0, t.accent_surface_foreground))
-                                .child("Steer")
-                        ))
-                        .when(!is_sent, |row| row.child(if is_pending { "排隊中" } else { "已取消，未送出" }))
-
-                ))
                 .when(!attachments.is_empty(), |el| {
                     el.child(
                         div()
@@ -4614,7 +4731,7 @@ fn render_user_bubble(
                                             .into_any_element();
                                     } else if let Some(ref p) = path {
                                         let cache_key = format!("{}:{p}", event.thread_id);
-                                        if let Some(CachedGalleryImage::Ready(arc_img)) =
+                                        if let Some(CachedGalleryImage::Ready(arc_img, _)) =
                                             app.timeline_state.gallery_images.get(&cache_key).cloned()
                                         {
                                             let target = PreviewTarget {
@@ -4703,6 +4820,18 @@ fn render_user_bubble(
                     )
                 }),
         )
+        .children(caption.map(|(symbol, label)| {
+            div()
+                .pt(px(5.0))
+                .pr(px(6.0))
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .text_size(t.font(12.0))
+                .text_color(t.text_muted)
+                .children(symbol.map(|symbol| icon(symbol, 12.0, t.text_muted)))
+                .child(label)
+        }))
         .into_any_element()
 }
 
@@ -5864,9 +5993,9 @@ impl TavcodeApp {
                 .await
             {
                 Ok((bytes, mime)) => {
-                    let (img, _) = decode_gpui_image(&bytes, &mime);
+                    let (img, size) = decode_gpui_image(&bytes, &mime);
                     let state = match img {
-                        Some(arc_img) => CachedGalleryImage::Ready(arc_img),
+                        Some(arc_img) => CachedGalleryImage::Ready(arc_img, size),
                         None => CachedGalleryImage::Failed("無法解碼".to_string()),
                     };
                     let _ = ui_tx.send(crate::ui::UiSignal::GalleryImageLoaded { key, state });
@@ -5947,7 +6076,9 @@ mod bubble_tests {
             event("e", "error", json!({"message": "internal details", "reason": "rate_limit"})),
         ];
         let content = TimelineContent::new(&events, false, &[], true);
-        assert_eq!(messages(&content), [("a", "部分結果"), ("e", "已達用量上限")]);
+        // Running out of quota is a notice of its own.
+        assert_eq!(messages(&content), [("a", "部分結果")]);
+        assert!(matches!(content.blocks.last(), Some(TimelineBlock::Event { event, .. }) if is_usage_limit(event)));
         let failed = [event("e", "error", json!({"message": "internal details"}))];
         assert_eq!(messages(&TimelineContent::new(&failed, false, &[], true)), [("e", "回覆失敗")]);
         assert_eq!(event_text_ref(&events[4]), "internal details");

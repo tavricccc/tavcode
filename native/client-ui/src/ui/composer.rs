@@ -362,7 +362,6 @@ pub fn render_composer_with_menus(
     div()
         .w_full()
         .relative()
-        .children(thread.and_then(|thread| super::queue::render(app, thread, t, cx)))
         .when_some(app.sending.get(&key).filter(|m| !m.echoed), |el, message| {
             let bubble = div().w_full().flex().justify_end().pb(px(10.0)).child(
                 div().max_w(gpui::relative(0.87)).min_w_0()
@@ -377,7 +376,7 @@ pub fn render_composer_with_menus(
                 super::messages::message_in(message.started, 0, bubble)
             })
         })
-        .children(super::resume::render_resume_card(app, thread, t, cx))
+        .children(super::queue::render(app, thread, t, cx))
         .child(render_composer_box(app, thread, &key, input, &text, is_running, pane_width, t, cx))
         .when_some(ac, |el, kind| {
             el.child(
@@ -405,6 +404,9 @@ pub fn render_composer_with_menus(
             )
         })
 }
+
+/// Room for the longer of the two ways to send, with its icon.
+const MODE_CHIP_WIDTH: f32 = 100.0;
 
 fn close_attach_menu(app: &mut TavcodeApp) {
     app.attach_menu = None;
@@ -500,14 +502,15 @@ fn render_composer_box(
 
     let failed = voice_for_here && matches!(app.voice_state, crate::voice::VoiceState::Failed(_));
     let transcribing = voice_for_here && matches!(app.voice_state, crate::voice::VoiceState::Transcribing);
-    let choosing_mode = is_running && can_send;
+    // A command always waits for the end of the work.
+    let choosing_mode = is_running && can_send && !text.trim_start().starts_with('/');
 
     // A reply on a phone is one row until the text needs a second line (`.mobile-entry[data-reply]`).
     let one_row = phone && thread.is_some() && {
         let button = style.voice_button_size;
         let mut taken = style.attachment_button_size + button;
         if choosing_mode {
-            taken += button * 2.0 + 6.0;
+            taken += MODE_CHIP_WIDTH;
         }
         if supports(Feature::Recording) {
             taken += if failed { RETRY_WIDTH } else { button };
@@ -644,12 +647,42 @@ fn render_composer_box(
                     return None;
                 }
                 let is_steer = app.send_mode_for(key) != "queue";
-                let choice = |mode: &'static str, picked: bool, symbol: &str, label: String, hint: String| {
+                if phone {
+                    let key = key.to_string();
+                    let (symbol, label) = if is_steer { ("corner-up-right", &labels.steer) } else { ("list-plus", &labels.queue) };
+                    let chip = div()
+                        .id(SharedString::from(format!("mode-{key}")))
+                        .flex_none()
+                        .w(px(MODE_CHIP_WIDTH))
+                        .h(px(32.0))
+                        .rounded_full()
+                        .bg(t.canvas)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(5.0))
+                        .text_size(t.font(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .on_pick(cx.listener({
+                            let key = key.clone();
+                            move |this, _, _, cx| {
+                                this.set_send_mode_for(&key, if is_steer { "queue" } else { "steer" });
+                                cx.notify();
+                            }
+                        }))
+                        .child(icon(symbol, 16.0, t.accent))
+                        .child(label.to_string());
+                    return Some(fade_in(chip, SharedString::from(format!("mode-in-{key}"))));
+                }
+                let choice = |mode: &'static str, picked: bool, label: String, hint: String| {
                     let key = key.to_string();
                     div()
                         .id(SharedString::from(format!("mode-{mode}-{key}")))
                         .tip(hint, t)
                         .rounded_full()
+                        .px(px(10.0))
+                        .py(px(4.0))
+                        .font_weight(FontWeight::MEDIUM)
                         .map(|s| {
                             if picked {
                                 s.bg(t.accent_surface).text_color(t.accent_surface_foreground)
@@ -661,13 +694,7 @@ fn render_composer_box(
                             this.set_send_mode_for(&key, mode);
                             cx.notify();
                         }))
-                        .map(|s| {
-                            if !phone {
-                                return s.px(px(8.0)).py(px(3.0)).child(label);
-                            }
-                            let color = if picked { t.accent_surface_foreground } else { t.text_muted };
-                            s.w(px(style.voice_button_size)).h(px(28.0)).flex().items_center().justify_center().child(icon(symbol, 16.0, color))
-                        })
+                        .child(label)
                 };
                 let toggle = div()
                     .flex_none()
@@ -678,8 +705,8 @@ fn render_composer_box(
                     .items_center()
                     .gap(px(2.0))
                     .text_size(px(style.send_mode_font_size))
-                    .child(choice("steer", is_steer, "corner-up-right", labels.steer.to_string(), labels.steer_hint.to_string()))
-                    .child(choice("queue", !is_steer, "list-plus", labels.queue.to_string(), labels.queue.to_string()));
+                    .child(choice("steer", is_steer, labels.steer.to_string(), labels.steer_hint.to_string()))
+                    .child(choice("queue", !is_steer, labels.queue.to_string(), labels.queue.to_string()));
                 fade_in(toggle, SharedString::from(format!("mode-in-{key}")))
             }
             ComposerItem::ModelPicker => {

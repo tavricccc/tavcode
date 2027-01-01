@@ -4822,6 +4822,8 @@ impl TavcodeApp {
         } else if self.model_picker_open || self.model_picker_target.is_some() {
             self.model_picker_open = false;
             self.model_picker_target = None;
+        } else if self.queue.menu.take().is_some() {
+            // Only the menu closes.
         } else if self.device_menu_open {
             self.device_menu_open = false;
         } else if self.folder_browse.is_some() {
