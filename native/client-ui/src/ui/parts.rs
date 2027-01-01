@@ -5,7 +5,7 @@ use crate::format::format_short_countdown;
 use crate::platform::{Feature, Haptic, feel, supports};
 use crate::theme::monogram_tone;
 use crate::icons::driver_mark_image;
-use crate::protocol::{DriverKind, Thread, ThreadStatus};
+use crate::protocol::{DriverKind, Thread, ThreadAutoResume, ThreadStatus};
 use crate::theme::ThemeTokens;
 use crate::ui::TavcodeApp;
 use crate::ui::loader_shapes::SHAPES;
@@ -304,11 +304,16 @@ pub fn driver_mark(driver: DriverKind, size: f32, t: &ThemeTokens) -> impl IntoE
 }
 
 impl TavcodeApp {
-    /// Provider logo. The badge tells accounts of one provider apart, so a single account has none.
+    /// What tells the account apart from others of its provider; a single account has nothing.
+    pub fn account_badge(&self, env_id: Option<&str>, driver: DriverKind, badge: &str) -> Option<String> {
+        let many = self.instances_for(env_id).iter().filter(|i| i.driver == driver).nth(1).is_some();
+        (many && !badge.is_empty()).then(|| badge.chars().take(3).collect())
+    }
+
+    /// Provider logo with the badge of its account.
     pub fn provider_mark(&self, env_id: Option<&str>, driver: DriverKind, badge: &str, size: f32) -> Div {
         let t = &self.theme;
-        let many = self.instances_for(env_id).iter().filter(|i| i.driver == driver).nth(1).is_some();
-        let badge = (many && !badge.is_empty()).then(|| badge.chars().take(3).collect::<String>());
+        let badge = self.account_badge(env_id, driver, badge);
         div()
             .relative()
             .flex()
@@ -316,49 +321,59 @@ impl TavcodeApp {
             .items_center()
             .when(badge.is_some(), |s| s.mr(px(19.0)))
             .child(driver_mark(driver, size, t))
-            .when_some(badge, |s, b| {
-                s.child(
-                    div()
-                        .absolute()
-                        .left(px(size * 0.68))
-                        .bottom(px(-4.0))
-                        .px(px(3.0))
-                        .rounded_full()
-                        .bg(t.secondary)
-                        .border_1()
-                        .border_color(t.surface)
-                        .text_color(t.text)
-                        .text_size(px(9.0))
-                        .line_height(px(11.0))
-                        .whitespace_nowrap()
-                        .child(b),
-                )
-            })
+            .when_some(badge, |s, b| s.child(badge_pill(b, t).absolute().left(px(size * 0.68)).bottom(px(-4.0))))
+    }
+
+    /// Whether a conversation that waits for its quota will not go on by itself.
+    fn resume_paused(&self, thread: &Thread, resume: &ThreadAutoResume) -> bool {
+        resume.provider_instance_id != thread.provider_instance_id
+            || (resume.reason != "manual" && !resume.automatic.unwrap_or_else(|| self.auto_resume_for(Some(&thread.environment_id))))
+    }
+
+    /// Whether a conversation is at work, waits for an answer or has one that was not read yet.
+    pub fn needs_attention(&self, thread: &Thread) -> bool {
+        (thread.unread && !thread.settled)
+            || matches!(thread.status, ThreadStatus::Running | ThreadStatus::WaitingSubagent | ThreadStatus::NeedsApproval)
+            || thread.awaits_background()
+            || thread.auto_resume.as_ref().is_some_and(|resume| !self.resume_paused(thread, resume))
     }
 
     /// Status chip of a thread; `None` for a finished chat that was already read.
     pub fn thread_state(&self, thread: &Thread, show_idle: bool) -> Option<Div> {
-        let t = &self.theme;
-        let chip = |name: Option<&str>, label: String, tone: Tone| {
-            tone.chip(t, |size, fg| Some(match name {
-                Some(n) => icon(n, size, fg).into_any_element(),
-                None => loader(SharedString::from(format!("loader-{}", thread.id)), size, fg).into_any_element(),
-            }))
-            .child(label)
-        };
+        let (symbol, label, tone) = self.thread_status(thread, show_idle)?;
+        Some(tone.chip(&self.theme, |size, fg| Some(status_symbol(symbol, thread, size, fg))).child(label))
+    }
+
+    /// The same without a background, for a list.
+    pub fn thread_state_text(&self, thread: &Thread, show_idle: bool) -> Option<Div> {
+        let (symbol, label, tone) = self.thread_status(thread, show_idle)?;
+        let color = tone.on_page(&self.theme);
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(4.0))
+                .text_color(color)
+                .whitespace_nowrap()
+                .child(status_symbol(symbol, thread, 12.0, color))
+                .child(label),
+        )
+    }
+
+    /// Symbol, words and tone of the status; without a symbol it is at work.
+    fn thread_status(&self, thread: &Thread, show_idle: bool) -> Option<(Option<&'static str>, String, Tone)> {
         if let Some(ar) = &thread.auto_resume {
-            let paused = ar.provider_instance_id != thread.provider_instance_id
-                || (ar.reason != "manual" && !ar.automatic.unwrap_or_else(|| self.auto_resume_for(Some(&thread.environment_id))));
-            if paused {
-                return Some(chip(Some("clock-3"), "已暫停".into(), Tone::Muted));
+            if self.resume_paused(thread, ar) {
+                return Some((Some("clock-3"), "已暫停".into(), Tone::Muted));
             }
             if ar.resume_at.is_empty() {
-                return Some(chip(Some("clock-3"), "等待重試".into(), Tone::Muted));
+                return Some((Some("clock-3"), "等待重試".into(), Tone::Muted));
             }
             let label = format_short_countdown(&ar.resume_at, ar.reason != "limit_reached");
-            return Some(chip(Some("clock-3"), label, Tone::Accent));
+            return Some((Some("clock-3"), label, Tone::Accent));
         }
-        let (name, label, tone) = match thread.status {
+        let (symbol, label, tone) = match thread.status {
             ThreadStatus::Running => (None, "執行中", Tone::Accent),
             ThreadStatus::WaitingSubagent => (Some("clock-3"), "等待中", Tone::Muted),
             ThreadStatus::NeedsApproval => (Some("shield-question"), "待核准", Tone::Warning),
@@ -368,8 +383,30 @@ impl TavcodeApp {
             ThreadStatus::Idle => (Some("circle-check"), "已完成", Tone::Success),
             ThreadStatus::Stopped => (Some("circle-stop"), "已停止", Tone::Muted),
         };
-        Some(chip(name, label.into(), tone))
+        Some((symbol, label.into(), tone))
     }
+}
+
+fn status_symbol(name: Option<&str>, thread: &Thread, size: f32, color: Rgba) -> AnyElement {
+    match name {
+        Some(name) => icon(name, size, color).into_any_element(),
+        None => loader(SharedString::from(format!("loader-{}", thread.id)), size, color).into_any_element(),
+    }
+}
+
+/// The small label of an account, for the corner of its provider's logo.
+pub fn badge_pill(badge: String, t: &ThemeTokens) -> Div {
+    div()
+        .px(px(3.0))
+        .rounded_full()
+        .bg(t.secondary)
+        .border_1()
+        .border_color(t.surface)
+        .text_color(t.text)
+        .text_size(px(9.0))
+        .line_height(px(11.0))
+        .whitespace_nowrap()
+        .child(badge)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -382,10 +419,22 @@ pub enum Tone {
 }
 
 impl Tone {
+    /// Readable on the page itself.
+    fn on_page(self, t: &ThemeTokens) -> Rgba {
+        let deep = |color| mix(color, t.text, if t.dark { 0.9 } else { 0.72 });
+        match self {
+            Tone::Accent => t.accent,
+            Tone::Success => deep(t.success),
+            Tone::Warning => deep(t.warning),
+            Tone::Error => deep(t.error),
+            Tone::Muted => t.text_muted,
+        }
+    }
+
     /// A small status label, with space for a symbol or a live progress indicator.
     pub fn chip(self, t: &ThemeTokens, symbol: impl FnOnce(f32, Rgba) -> Option<AnyElement>) -> Div {
         let c = t.controls();
-        let tinted = |color| (alpha(color, 0.10), mix(color, t.text, if t.dark { 0.9 } else { 0.72 }));
+        let tinted = |color| (alpha(color, 0.10), self.on_page(t));
         let (bg, fg) = match self {
             Tone::Accent => (t.accent_surface.into(), t.accent_surface_foreground),
             Tone::Success => tinted(t.success),

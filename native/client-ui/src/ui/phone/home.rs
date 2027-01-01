@@ -9,7 +9,7 @@ use crate::ui::modals::settings::{SelectLook, SelectOption, render_select};
 use crate::ui::parts::{alpha, fade_in, icon, icon_button, tap_while_gliding};
 use crate::ui::slide::curve;
 use crate::ui::{TavcodeApp, sidebar};
-use gpui::{AnyElement, Context, Focusable, FontWeight, ScrollHandle, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, FontWeight, ScrollHandle, Window, div, prelude::*, px};
 use std::time::Instant;
 use tavcode_ui_bundle::SidebarItem;
 
@@ -17,7 +17,7 @@ impl TavcodeApp {
     /// The scrolled area of a tab.
     fn tab_scroll(&self, tab: PhoneTab) -> ScrollHandle {
         match tab {
-            PhoneTab::Threads => self.sidebar_scroll.0.borrow().base_handle.clone(),
+            PhoneTab::Threads => self.sidebar_scroll.clone(),
             PhoneTab::Usage => self.phone.usage_scroll.clone(),
             PhoneTab::Settings => self.phone.settings_scroll.clone(),
         }
@@ -54,7 +54,7 @@ impl TavcodeApp {
         let snap = self.dynamic_ui.snapshot();
         let layout = &snap.layouts.sidebar.compact;
         let has_query = !self.filter_query.trim().is_empty();
-        let searching = self.phone.search_open || has_query;
+        let searching = self.search_open || has_query;
         let title: Vec<_> = layout.header.iter().map(|item| sidebar::render_part(self, *item, has_query, t, cx)).collect();
         let buttons: Vec<_> = layout.toolbar.iter().filter_map(|item| self.render_top_button(*item, searching, t, cx)).collect();
         let threads = self.filtered_threads();
@@ -71,7 +71,7 @@ impl TavcodeApp {
                 el.child(fade_in(field, "home-search-in"))
             })
             .child(self.render_thread_filters(t, cx))
-            .child(sidebar::render_list(self, threads, has_query, window.insets().effective().bottom + px(self.dock_space()), t, cx))
+            .child(sidebar::render_list(self, threads, has_query, window.insets().effective().bottom + px(self.dock_space()), t, window, cx))
             .into_any_element()
     }
 
@@ -91,26 +91,7 @@ impl TavcodeApp {
                 cx.listener(|this, _, _, cx| this.toggle_appearance(cx)),
             )
             .into_any_element(),
-            SidebarItem::SearchField => icon_button(
-                "home-search",
-                if searching { "x" } else { "search" },
-                if searching { labels.search_clear.to_string() } else { labels.search_placeholder.to_string() },
-                size,
-                searching,
-                t,
-                cx.listener(move |this, _, window, cx| {
-                    this.phone.search_open = !searching;
-                    if searching {
-                        this.search_input.update(cx, |input, cx| input.clear(cx));
-                        window.blur(cx);
-                    } else {
-                        let focus = this.search_input.focus_handle(cx);
-                        window.focus(&focus, cx);
-                    }
-                    cx.notify();
-                }),
-            )
-            .into_any_element(),
+            SidebarItem::SearchField => sidebar::search_button(self, size, searching, t, cx),
             _ => return None,
         })
     }

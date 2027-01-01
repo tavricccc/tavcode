@@ -3,13 +3,11 @@
   "regular": {
     "header": [
       "CollapseButton",
-      "Brand"
-    ],
-    "toolbar": [
       "SearchField",
       "FilterButton",
       "NewThreadButton"
     ],
+    "toolbar": [],
     "footer": [
       "SettingsButton",
       "ProcessesButton",
@@ -17,17 +15,18 @@
       "AppearanceButton"
     ],
     "rowTop": [
-      "ProjectMark",
-      "ProjectName",
+      "ProviderMark",
+      "ThreadTitle",
       "StatusChip",
       "RelativeTime"
     ],
     "rowBottom": [
-      "DeviceIcon",
+      "ProjectName",
       "Place",
+      "DeviceIcon",
+      "DeviceName",
       "SubagentCount",
-      "DiffStats",
-      "ProviderMark"
+      "DiffStats"
     ]
   },
   "compact": {
@@ -44,18 +43,18 @@
       "NewThreadButton"
     ],
     "rowTop": [
-      "ProjectMark",
+      "ProviderMark",
       "ThreadTitle",
+      "StatusChip",
       "RelativeTime"
     ],
     "rowBottom": [
       "ProjectName",
+      "Place",
       "DeviceIcon",
       "DeviceName",
-      "StatusChip",
       "SubagentCount",
-      "DiffStats",
-      "ProviderMark"
+      "DiffStats"
     ]
   }
 }

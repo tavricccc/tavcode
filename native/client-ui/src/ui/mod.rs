@@ -28,6 +28,7 @@ pub mod quick_look;
 pub mod phone;
 pub mod responsive;
 pub mod sidebar;
+mod sidebar_list;
 mod disclosure;
 mod scroll;
 mod shapes;
@@ -53,7 +54,7 @@ use crate::ws::{WsCommand, WsConnectionState, WsEvent, spawn_daemon_socket};
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, KeyBinding,
     MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollHandle, SharedString,
-    UniformListScrollHandle, Window, actions, div, point, prelude::*, px,
+    Window, actions, div, point, prelude::*, px,
 };
 use serde_json::json;
 use std::cell::Cell;
@@ -513,6 +514,8 @@ pub struct TavcodeApp {
     /// The account whose models are being read.
     pub discovering_models: Option<String>,
     pub filter_open: bool,
+    /// The search field above the conversations is open.
+    search_open: bool,
     pub device_menu_open: bool,
     /// When a press outside last closed a menu. The button that opened it gets that press too.
     dropdown_closed_at: Option<Instant>,
@@ -629,7 +632,7 @@ pub struct TavcodeApp {
     pub theme_json_input: Entity<TextInput>,
     pub tunnel_hostname_input: Entity<TextInput>,
     pub tunnel_token_input: Entity<TextInput>,
-    pub sidebar_scroll: UniformListScrollHandle,
+    pub sidebar_scroll: ScrollHandle,
     pub ql_scroll: ScrollHandle,
     #[cfg(feature = "dev-client")]
     preview_size: usize,
@@ -988,6 +991,7 @@ impl TavcodeApp {
             ui_state_change: 0,
             discovering_models: None,
             filter_open: false,
+            search_open: false,
             device_menu_open: false,
             dropdown_closed_at: None,
             row_menu: None,
@@ -1090,7 +1094,7 @@ impl TavcodeApp {
             theme_json_input,
             tunnel_hostname_input,
             tunnel_token_input,
-            sidebar_scroll: UniformListScrollHandle::new(),
+            sidebar_scroll: ScrollHandle::new(),
             ql_scroll: ScrollHandle::new(),
             #[cfg(feature = "dev-client")]
             preview_size: 0,
@@ -2636,7 +2640,10 @@ impl TavcodeApp {
         // Bots stay in place when a background turn finishes.
         out.sort_by(|a, b| match (a.bot, b.bot) {
             (true, true) => a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)),
-            (false, false) => b.last_message_at.cmp(&a.last_message_at),
+            (false, false) => self
+                .needs_attention(b)
+                .cmp(&self.needs_attention(a))
+                .then_with(|| b.last_message_at.cmp(&a.last_message_at)),
             _ => b.bot.cmp(&a.bot),
         });
         out
@@ -4856,7 +4863,7 @@ impl TavcodeApp {
         (!picked.is_empty()).then(|| picked.join("\n"))
     }
 
-    fn on_close_overlay(&mut self, _: &CloseOverlay, _w: &mut Window, cx: &mut Context<Self>) {
+    fn on_close_overlay(&mut self, _: &CloseOverlay, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_state.confirm.is_some() {
             self.modal_state.confirm = None;
         } else if self.drawer_state.ql_lightbox_open {
@@ -4885,6 +4892,8 @@ impl TavcodeApp {
             self.folder_browse = None;
         } else if self.filter_open {
             self.filter_open = false;
+        } else if self.search_open && self.search_input.focus_handle(cx).is_focused(window) {
+            self.toggle_search(window, cx);
         } else if self.floating_card.is_some() {
             self.floating_card = None;
         } else if self.find.is_some() {

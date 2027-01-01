@@ -4,18 +4,21 @@ use crate::ui::parts::{Tactile, rounded_icon_button};
 use crate::platform::{Haptic, feel};
 use crate::format::{format_compact_count, format_relative_time};
 use crate::icons::brand_logo_image;
-use crate::protocol::{Thread, ThreadStatus};
+use crate::protocol::{DriverKind, Thread, ThreadStatus};
 use crate::theme::ThemeTokens;
 use crate::ui::bounce::{Scrolled, bouncy, bouncy_area};
 use crate::ui::panes::ThreadDrag;
-use crate::ui::parts::{TooltipExt, alpha, drag_area, dropdown, fade_in, icon, icon_button, long_press_area, popup, popup_row, project_mark, title_bar};
+use crate::ui::parts::{
+    BAR_HEIGHT, FACE_GROUP, TooltipExt, alpha, badge_pill, drag_area, driver_mark, dropdown, face, fade_in, icon, icon_button, long_press_area, popup,
+    popup_row, project_mark, title_bar,
+};
 use crate::ui::phone::sheet::SheetHandle;
+use crate::ui::sidebar_list::{HEADING_HEIGHT, Line, Lines, day_of};
 use crate::ui::swipe::{SwipeAction, SwipeRow};
 use crate::ui::{ActiveModal, SettingsSection, TavcodeApp};
 use gpui::{
-    AnyElement, ClickEvent, ClipboardItem, Context, FontWeight, MouseButton, MouseDownEvent,
+    AnyElement, ClickEvent, ClipboardItem, Context, Focusable, FontWeight, MouseButton, MouseDownEvent,
     SharedString, Window, deferred, div, img, linear_color_stop, linear_gradient, prelude::*, px,
-    uniform_list,
 };
 use std::rc::Rc;
 use tavcode_ui_bundle::{SidebarItem, ThreadMenuItem, ThreadRowItem};
@@ -70,6 +73,20 @@ impl TavcodeApp {
         self.show_in_focused_pane(None, cx);
         self.show_chat();
     }
+
+    /// Opens the search field, or closes it and shows every conversation again.
+    pub(super) fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let searching = self.search_open || !self.filter_query.trim().is_empty();
+        self.search_open = !searching;
+        if searching {
+            self.search_input.update(cx, |input, cx| input.clear(cx));
+            window.blur(cx);
+        } else {
+            let focus = self.search_input.focus_handle(cx);
+            window.focus(&focus, cx);
+        }
+        cx.notify();
+    }
 }
 
 pub fn render_sidebar(app: &mut TavcodeApp, window: &mut Window, cx: &mut Context<TavcodeApp>) -> impl IntoElement {
@@ -79,12 +96,31 @@ pub fn render_sidebar(app: &mut TavcodeApp, window: &mut Window, cx: &mut Contex
     let snap = app.dynamic_ui.snapshot();
     let style = snap.components.sidebar.get(app.size_class);
     let layout = snap.layouts.sidebar.get(app.size_class);
+    let searching = app.search_open || has_query;
+    // The title bar has no room for the search field, which opens below it.
+    let search_below = searching && layout.header.contains(&SidebarItem::SearchField);
+    let filter_in_header = layout.header.contains(&SidebarItem::FilterButton);
+    let header_start = layout.header.iter().take_while(|item| matches!(item, SidebarItem::CollapseButton | SidebarItem::Brand)).count();
+    let mut header: Vec<AnyElement> = layout
+        .header
+        .iter()
+        .map(|item| match item {
+            SidebarItem::SearchField => search_button(app, style.filter_button_size, searching, &t, cx),
+            _ => render_part(app, *item, has_query, &t, cx),
+        })
+        .collect();
+    header.insert(header_start, div().flex_1().into_any_element());
     let mut parts = |items: &[SidebarItem]| -> Vec<AnyElement> {
         items.iter().map(|item| render_part(app, *item, has_query, &t, cx)).collect()
     };
-    let header = parts(&layout.header);
     let toolbar = parts(&layout.toolbar);
     let footer = parts(&layout.footer);
+    let search = search_below.then(|| render_part(app, SidebarItem::SearchField, has_query, &t, cx));
+    let filter = |top: f32, right: f32, cx: &mut Context<TavcodeApp>| {
+        app.filter_open.then(|| deferred(render_filter(app, top, right, &t, cx)).with_priority(2))
+    };
+    let header_filter = filter_in_header.then(|| filter(BAR_HEIGHT, style.header_padding_right, cx)).flatten();
+    let toolbar_filter = (!filter_in_header).then(|| filter(style.search_height + 7.0, 0.0, cx)).flatten();
 
     div()
         .w(px(app.sidebar_width_in(window)))
@@ -96,25 +132,37 @@ pub fn render_sidebar(app: &mut TavcodeApp, window: &mut Window, cx: &mut Contex
         .text_color(t.sidebar_foreground)
         .relative()
         .child(
-            title_bar()
-                .gap(px(style.header_gap))
-                .pl(px(style.header_padding_left))
-                .pr(px(style.header_padding_right))
-                .children(header),
-        )
-        .child(
             div()
                 .flex_none()
                 .relative()
-                .flex()
-                .items_center()
-                .mx(px(style.toolbar_margin_x))
-                .mt(px(style.toolbar_margin_top))
-                .mb(px(style.toolbar_margin_bottom))
-                .children(toolbar)
-                .when(app.filter_open, |el| el.child(deferred(render_filter(app, &t, cx)).with_priority(2))),
+                .child(
+                    title_bar()
+                        .gap(px(style.header_gap))
+                        .pl(px(style.header_padding_left))
+                        .pr(px(style.header_padding_right))
+                        .children(header),
+                )
+                .children(header_filter),
         )
-        .child(render_list(app, threads, has_query, px(12.0), &t, cx))
+        .when(!toolbar.is_empty(), |el| {
+            el.child(
+                div()
+                    .flex_none()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .mx(px(style.toolbar_margin_x))
+                    .mt(px(style.toolbar_margin_top))
+                    .mb(px(style.toolbar_margin_bottom))
+                    .children(toolbar)
+                    .children(toolbar_filter),
+            )
+        })
+        .when_some(search, |el, search| {
+            let field = div().flex_none().flex().mx(px(style.toolbar_margin_x)).mb(px(style.toolbar_margin_bottom)).child(search);
+            el.child(fade_in(field, "sidebar-search-in"))
+        })
+        .child(render_list(app, threads, has_query, px(12.0), &t, window, cx))
         .when(!footer.is_empty(), |el| {
             el.child(
                 div()
@@ -127,6 +175,15 @@ pub fn render_sidebar(app: &mut TavcodeApp, window: &mut Window, cx: &mut Contex
                     .children(footer),
             )
         })
+}
+
+/// Opens the search field and closes it again.
+pub(super) fn search_button(app: &TavcodeApp, size: f32, searching: bool, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
+    let snap = app.dynamic_ui.snapshot();
+    let labels = &snap.text.sidebar;
+    let (name, tip) = if searching { ("x", &labels.search_clear) } else { ("search", &labels.search_placeholder) };
+    icon_button("toggle-search", name, tip.to_string(), size, searching, t, cx.listener(|this, _, window, cx| this.toggle_search(window, cx)))
+        .into_any_element()
 }
 
 /// One part of the header, the toolbar or the footer. The bundle decides where each one goes.
@@ -190,6 +247,7 @@ pub(super) fn render_part(app: &TavcodeApp, item: SidebarItem, has_query: bool, 
         SidebarItem::NewThreadButton => {
             div()
                 .id("new-chat")
+                .occlude()
                 .size(px(style.new_thread_button_size))
                 .flex_none()
                 .rounded(px(t.radius(style.new_thread_button_radius)))
@@ -243,6 +301,7 @@ pub(super) fn render_list(
     has_query: bool,
     end: gpui::Pixels,
     t: &ThemeTokens,
+    window: &Window,
     cx: &mut Context<TavcodeApp>,
 ) -> AnyElement {
     let frame = div().flex_1().min_h_0().w_full().relative().overflow_hidden();
@@ -302,13 +361,41 @@ pub(super) fn render_list(
                     .overflow_y_scroll()
                     .children(bots.iter().map(|bot| render_row(app, bot, t, cx))),
             )
-            .child(render_list(app, regular, has_query, end, t, cx))
+            .child(render_list(app, regular, has_query, end, t, window, cx))
             .into_any_element();
     }
 
+    let snap = app.dynamic_ui.snapshot();
+    let style = snap.components.sidebar.get(app.size_class);
+    let today = chrono::Local::now().date_naive();
+    let days = threads.iter().map(|thread| (!thread.bot && !app.needs_attention(thread)).then(|| day_of(&thread.last_message_at, today)));
+    let lines = Rc::new(Lines::new(days, style.row_height));
     let threads = Rc::new(threads);
-    let grip = render_grip(app, &threads, end, t, cx);
-    // Matched text makes a row taller, and `uniform_list` needs equal heights.
+    let grip = render_grip(app, &threads, &lines, end, t, cx);
+    let heading = |name: &'static str| {
+        div()
+            .h(px(HEADING_HEIGHT))
+            .pt(px(8.0))
+            .px(px(style.row_margin_x + style.row_padding_x))
+            .flex()
+            .items_center()
+            .text_size(px(style.row_detail_font_size))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(t.text_muted)
+            .child(name)
+            .into_any_element()
+    };
+    let mut draw = |range: std::ops::Range<usize>| -> Vec<AnyElement> {
+        lines
+            .get(range)
+            .iter()
+            .map(|line| match line {
+                Line::Heading(name) => heading(name),
+                Line::Row(ix) => render_row(app, &threads[*ix], t, cx),
+            })
+            .collect()
+    };
+    // Matched text makes a row taller, so the lines are not where `Lines` expects them.
     let snippets = has_query && threads.iter().any(|t| app.search_matches.contains_key(&t.id));
     let list = if snippets {
         let rows = div()
@@ -317,40 +404,20 @@ pub(super) fn render_list(
             .overflow_y_scroll()
             .pt(px(2.0))
             .pb(end)
-            .children(threads.iter().map(|thread| render_row(app, thread, t, cx)));
+            .children(draw(0..lines.len()));
         bouncy_area("thread-results-bounce", rows).into_any_element()
     } else {
-        let row_height = app.dynamic_ui.snapshot().components.sidebar.get(app.size_class).row_height;
-        // `uniform_list` leaves out the rows that only show in its bottom padding, which here is
-        // the part behind the dock. They hang below the last row it asks for.
-        let behind = (f32::from(end) / row_height).ceil() as usize;
-        let rows = uniform_list(
-            "thread-list",
-            threads.len(),
-            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                let t = this.theme.clone();
-                let more = range.end..(range.end + behind).min(threads.len());
-                let mut rows: Vec<_> = range.map(|ix| render_row(this, &threads[ix], &t, cx)).collect();
-                // A single row is the list measuring its height.
-                if rows.len() > 1 && let Some(last) = rows.pop() {
-                    let more: Vec<_> = more.map(|ix| render_row(this, &threads[ix], &t, cx)).collect();
-                    rows.push(
-                        div()
-                            .relative()
-                            .child(last)
-                            .child(div().absolute().top(gpui::relative(1.0)).left_0().w_full().children(more))
-                            .into_any_element(),
-                    );
-                }
-                rows
-            }),
-        )
-        .size_full()
-        .pt(px(2.0))
-        .pb(end)
-        .track_scroll(&app.sidebar_scroll);
-        let handle = app.sidebar_scroll.0.borrow().base_handle.clone();
-        let list = bouncy("thread-list-bounce", Scrolled::Area(handle), rows);
+        // The list is never taller than the window, whose height is known before the first frame.
+        let shown = lines.visible(f32::from(-app.sidebar_scroll.offset().y), f32::from(window.viewport_size().height));
+        let top = lines.top(shown.start);
+        let rows = div().id("thread-list").size_full().overflow_y_scroll().track_scroll(&app.sidebar_scroll).child(
+            div()
+                .relative()
+                .w_full()
+                .h(px(2.0 + lines.height()) + end)
+                .child(div().absolute().top(px(2.0 + top)).left_0().w_full().children(draw(shown))),
+        );
+        let list = bouncy("thread-list-bounce", Scrolled::Area(app.sidebar_scroll.clone()), rows);
         if app.phone.active() {
             let refresh = cx.listener(|this: &mut TavcodeApp, _: &(), _, cx| {
                 this.refresh_threads();
@@ -361,8 +428,6 @@ pub(super) fn render_list(
             list.into_any_element()
         }
     };
-    let snap = app.dynamic_ui.snapshot();
-    let style = snap.components.sidebar.get(app.size_class);
     let background = t.color(style.background);
     let clear = gpui::Rgba { a: 0.0, ..background };
     frame
@@ -393,23 +458,20 @@ struct GripTrack {
     /// How far the list is scrolled, of how much it can.
     scrolled: f32,
     range: f32,
-    row_height: f32,
 }
 
 impl GripTrack {
     /// Nothing until the list has been drawn once, or when all of it fits.
-    fn of(app: &TavcodeApp, rows: usize, end: gpui::Pixels) -> Option<Self> {
-        let scroll = app.sidebar_scroll.0.borrow();
-        let size = scroll.last_item_size?;
-        let range = f32::from(size.contents.height - size.item.height);
-        let bounds = scroll.base_handle.bounds();
+    fn of(app: &TavcodeApp, end: gpui::Pixels) -> Option<Self> {
+        let scroll = &app.sidebar_scroll;
+        let range = f32::from(scroll.max_offset().y);
+        let bounds = scroll.bounds();
         let travel = f32::from(bounds.size.height - end) - 5.0 - GRIP_HEIGHT;
-        (range > 0.0 && travel > 0.0 && rows > 0).then(|| Self {
+        (range > 0.0 && travel > 0.0).then(|| Self {
             top: f32::from(bounds.top()) + 5.0,
             travel,
-            scrolled: f32::from(-scroll.base_handle.offset().y).clamp(0.0, range),
+            scrolled: f32::from(-scroll.offset().y).clamp(0.0, range),
             range,
-            row_height: f32::from(size.contents.height) / rows as f32,
         })
     }
 
@@ -419,9 +481,16 @@ impl GripTrack {
 }
 
 /// A grip that scrolls the whole list with one drag and names the conversation beside it (`.thread-grip`).
-fn render_grip(app: &TavcodeApp, threads: &Rc<Vec<Thread>>, end: gpui::Pixels, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> Option<AnyElement> {
-    let rows = threads.len();
-    let track = GripTrack::of(app, rows, end)?;
+fn render_grip(
+    app: &TavcodeApp,
+    threads: &[Thread],
+    lines: &Rc<Lines>,
+    end: gpui::Pixels,
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+) -> Option<AnyElement> {
+    let track = GripTrack::of(app, end)?;
+    let lines = lines.clone();
     let held = app.list_grip.as_ref();
     let title = held.and_then(|grip| threads.get(grip.row)).map(|thread| crate::format::single_line_title(&thread.title));
     let view = cx.entity().downgrade();
@@ -475,18 +544,54 @@ fn render_grip(app: &TavcodeApp, threads: &Rc<Vec<Thread>>, end: gpui::Pixels, t
                     let y = f32::from(step.position.y);
                     if matches!(step.phase, gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled) {
                         app.list_grip = None;
-                    } else if let Some(track) = GripTrack::of(app, rows, end) {
+                    } else if let Some(track) = GripTrack::of(app, end) {
                         let at = app.list_grip.as_ref().map_or(y - track.top - track.grip(), |grip| grip.at);
                         let scrolled = ((y - track.top - at) / track.travel).clamp(0.0, 1.0) * track.range;
-                        let row = ((y - track.top + scrolled) / track.row_height).max(0.0) as usize;
-                        app.list_grip = Some(ListGrip { at, row: row.min(rows - 1) });
-                        app.sidebar_scroll.0.borrow().base_handle.set_offset(gpui::point(px(0.0), px(-scrolled)));
+                        if let Some(row) = lines.row_at(y - track.top + scrolled) {
+                            app.list_grip = Some(ListGrip { at, row });
+                        }
+                        app.sidebar_scroll.set_offset(gpui::point(px(0.0), px(-scrolled)));
                     }
                     cx.notify();
                 });
             }))
             .into_any_element(),
     )
+}
+
+/// Size of the logo in front of a title.
+const MARK_SIZE: f32 = 16.0;
+
+/// The providers that other conversations work with for this one, each once, and the number of all subagents.
+fn subagents_of(app: &TavcodeApp, thread: &Thread) -> (Vec<DriverKind>, usize) {
+    let mut others = Vec::new();
+    let mut children = 0;
+    for child in app.threads.iter().filter(|child| child.parent_thread_id.as_deref() == Some(thread.id.as_str())) {
+        children += 1;
+        if child.provider_driver != thread.provider_driver && !others.contains(&child.provider_driver) {
+            others.push(child.provider_driver);
+        }
+    }
+    (others, children.max(thread.total_subagents as usize))
+}
+
+/// Logos that overlap. `behind` is the colour of the row, and `hovered` the one under the pointer.
+fn logo_stack(drivers: &[DriverKind], group: &SharedString, behind: gpui::Rgba, hovered: gpui::Rgba, t: &ThemeTokens) -> gpui::Div {
+    div().flex().flex_none().items_center().children(drivers.iter().enumerate().map(|(i, driver)| {
+        div()
+            .flex_none()
+            .size(px(20.0))
+            .when(i > 0, |el| el.ml(px(-9.0)))
+            .rounded_full()
+            .bg(t.secondary)
+            .border_2()
+            .border_color(behind)
+            .group_hover(group.clone(), |s| s.border_color(hovered))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(driver_mark(*driver, 11.0, t))
+    }))
 }
 
 fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
@@ -500,11 +605,15 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
     let show_device = app.environments().len() > 1 || app.filter_env.is_some();
     let color = if active { t.accent_surface_foreground } else { t.sidebar_muted_foreground };
     let project = thread.project_name.clone().filter(|p| !p.is_empty()).unwrap_or_else(|| snap.text.header.no_project.to_string());
-    let place = if show_device {
-        thread.environment_name.clone()
-    } else {
-        thread.branch.clone().filter(|b| !b.is_empty()).unwrap_or_else(|| app.account_name(thread))
-    };
+    // Nearly every conversation is on the main branch, so only another one says something.
+    let branch = thread.branch.clone().filter(|b| !matches!(b.as_str(), "" | "main" | "master"));
+    let group = SharedString::from(format!("thread-row-{}", thread.id));
+    let works = matches!(thread.status, ThreadStatus::Running | ThreadStatus::WaitingSubagent | ThreadStatus::NeedsApproval);
+    // A bot is always there, so that it works is nothing new.
+    let has_status = !(thread.bot && thread.auto_resume.is_none() && matches!(thread.status, ThreadStatus::Running | ThreadStatus::WaitingSubagent));
+    let status = || has_status.then(|| app.thread_state_text(thread, thread.unread)).flatten();
+    // The pointer finds a button where the time is. A finger swipes the row instead.
+    let can_settle = !app.phone.active() && !thread.bot && !works && thread.auto_resume.is_none();
     let snippet = (!app.filter_query.trim().is_empty())
         .then(|| app.search_matches.get(&thread.id))
         .flatten()
@@ -533,17 +642,22 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
             .child(crate::format::single_line_title(&thread.title))
     };
     let part = |item: ThreadRowItem| -> Option<AnyElement> {
-        if thread.bot {
-            match item {
-                ThreadRowItem::RelativeTime | ThreadRowItem::SubagentCount | ThreadRowItem::DiffStats => return None,
-                ThreadRowItem::StatusChip if thread.auto_resume.is_none()
-                    && matches!(thread.status, ThreadStatus::Running | ThreadStatus::WaitingSubagent) => return None,
-                _ => {}
-            }
+        if thread.bot && matches!(item, ThreadRowItem::RelativeTime | ThreadRowItem::SubagentCount | ThreadRowItem::DiffStats) {
+            return None;
         }
         Some(match item {
             ThreadRowItem::ProjectMark => project_mark(thread, t, 13.0),
-            ThreadRowItem::ProjectName => div().flex_1().min_w_0().truncate().child(project.clone()).into_any_element(),
+            ThreadRowItem::ProjectName => div()
+                .min_w_0()
+                .map(|el| match (one_line, &branch) {
+                    (false, _) => el.flex_1(),
+                    // The branch is what gets shortened.
+                    (true, Some(_)) => el.flex_none().max_w(gpui::relative(0.5)),
+                    (true, None) => el,
+                })
+                .truncate()
+                .child(project.clone())
+                .into_any_element(),
             ThreadRowItem::ThreadTitle => title().flex_1().text_color(t.text).into_any_element(),
             ThreadRowItem::DeviceName => {
                 if !show_device {
@@ -551,16 +665,18 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                 }
                 div().flex_none().max_w(gpui::relative(0.4)).truncate().child(thread.environment_name.clone()).into_any_element()
             }
-            ThreadRowItem::StatusChip => app.thread_state(thread, thread.unread)?
-                .h(px(style.row_detail_line_height.min(t.controls().chip_height)))
+            ThreadRowItem::StatusChip => status()?
+                .when(can_settle && one_line, |el| el.group_hover(group.clone(), |s| s.invisible()))
                 .into_any_element(),
             ThreadRowItem::RelativeTime => {
-                if thread.auto_resume.is_some() {
+                // The status takes its place.
+                if thread.auto_resume.is_some() || (one_line && status().is_some()) {
                     return None;
                 }
                 div()
                     .flex_none()
                     .text_color(t.text_muted)
+                    .when(can_settle && one_line, |el| el.group_hover(group.clone(), |s| s.invisible()))
                     .child(format_relative_time(&thread.last_message_at))
                     .into_any_element()
             }
@@ -570,18 +686,27 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                 }
                 icon("server", 14.0, color).into_any_element()
             }
-            ThreadRowItem::Place => div().flex_1().min_w_0().truncate().child(place.clone()).into_any_element(),
+            ThreadRowItem::Place => div().min_w_0().truncate().child(format!("· {}", branch.as_ref()?)).into_any_element(),
             ThreadRowItem::SubagentCount => {
-                if thread.total_subagents == 0 {
+                let (others, total) = subagents_of(app, thread);
+                if total == 0 {
                     return None;
                 }
+                let behind = if active { t.sidebar_row_active } else { t.color(style.background) };
+                let hovered = if active || app.phone.active() { behind } else { t.sidebar_row_hover };
                 div()
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap(px(style.row_detail_gap))
-                    .child(icon("bot", 14.0, color))
-                    .child(thread.total_subagents.to_string())
+                    .gap(px(4.0))
+                    .map(|el| {
+                        if others.is_empty() {
+                            el.child(icon("bot", 14.0, color))
+                        } else {
+                            el.child(logo_stack(&others, &group, behind, hovered, t))
+                        }
+                    })
+                    .child(total.to_string())
                     .into_any_element()
             }
             ThreadRowItem::DiffStats => {
@@ -590,17 +715,55 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                 }
                 div()
                     .flex_none()
+                    .ml_auto()
                     .flex()
                     .gap(px(style.row_detail_gap))
                     .when(thread.diff_added > 0, |el| el.child(count("+", thread.diff_added, t.success)))
                     .when(thread.diff_removed > 0, |el| el.child(count("−", thread.diff_removed, t.error)))
                     .into_any_element()
             }
+            // The badge of the account goes below the logo, beside the second line.
+            ThreadRowItem::ProviderMark if one_line => div()
+                .relative()
+                .flex_none()
+                .size(px(MARK_SIZE))
+                .child(driver_mark(thread.provider_driver, MARK_SIZE, t))
+                .when_some(app.account_badge(Some(&thread.environment_id), thread.provider_driver, &thread.provider_badge), |el, badge| {
+                    let pill = badge_pill(badge, t);
+                    el.child(div().absolute().top(px(13.0)).left(px(-10.0)).right(px(-10.0)).flex().justify_center().child(pill))
+                })
+                .into_any_element(),
             ThreadRowItem::ProviderMark => app
                 .provider_mark(Some(&thread.environment_id), thread.provider_driver, &thread.provider_badge, 14.0)
                 .into_any_element(),
         })
     };
+
+    let settle = (can_settle && one_line).then(|| {
+        let (id, settled) = (thread.id.clone(), thread.settled);
+        let labels = &snap.text.thread_menu;
+        // Without `occlude`, which would end the hover of the row that shows the button.
+        div()
+            .id(SharedString::from(format!("settle-{}", thread.id)))
+            .group(FACE_GROUP)
+            .absolute()
+            .top(px((style.row_title_line_height - 28.0) / 2.0))
+            .right(px(-6.0))
+            .size(px(28.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .invisible()
+            .group_hover(group.clone(), |s| s.visible())
+            .on_tap(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.set_settled(&id, !settled);
+                cx.notify();
+            }))
+            .tip(if settled { labels.unsettle.to_string() } else { labels.settle.to_string() }, t)
+            .child(face(28.0, Some(28.0), t.control_radius(), None, t))
+            .child(icon(if settled { "archive-restore" } else { "archive" }, 16.0, t.text))
+    });
 
     let row = div()
         .w_full()
@@ -610,6 +773,7 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
         .child(
             div()
                 .id(SharedString::from(format!("thread-{}", thread.id)))
+                .group(group.clone())
                 .relative()
                 .overflow_hidden()
                 .w_full()
@@ -646,9 +810,11 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                 .when(style.row_gap == 0.0, |s| s.border_b_1().border_color(crate::ui::parts::alpha(t.border, 0.65)))
                 .child(
                     line()
-                        .when(one_line, |el| el.h(px(style.row_title_line_height)))
-                        .when(thread.bot, |el| el.child(icon("bot", 14.0, color)))
-                        .children(layout.row_top.iter().filter_map(|item| part(*item))),
+                        .relative()
+                        .when(one_line, |el| el.h(px(style.row_title_line_height)).gap(px(8.0)))
+                        .when(thread.bot && !one_line, |el| el.child(icon("bot", 14.0, color)))
+                        .children(layout.row_top.iter().filter_map(|item| part(*item)))
+                        .children(settle),
                 )
                 .when(!one_line, |el| el.child(title()))
                 .when_some(snippet, |el, snippet| {
@@ -664,8 +830,9 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                 })
                 .child(
                     line()
-                        // In line with the title, past the project mark.
-                        .when(one_line, |el| el.pl(px(15.0 + style.row_detail_gap)))
+                        // In line with the title, past the logo.
+                        .when(one_line, |el| el.pl(px(MARK_SIZE + 8.0)))
+                        .when(thread.bot && one_line, |el| el.child(icon("bot", 14.0, color)))
                         .children(layout.row_bottom.iter().filter_map(|item| part(*item))),
                 )
                 .child(long_press_area(move |at, _, cx| {
@@ -716,11 +883,11 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
     .into_any_element()
 }
 
-fn render_filter(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> impl IntoElement {
+/// `top` and `right` are where it opens, below its button.
+fn render_filter(app: &TavcodeApp, top: f32, right: f32, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> impl IntoElement {
     let snap = app.dynamic_ui.snapshot();
     let labels = &snap.text.sidebar;
     let menu = snap.components.menu.get(app.size_class);
-    let toolbar = snap.components.sidebar.get(app.size_class);
     let envs = app.environments();
     let check = |on: bool| {
         div()
@@ -736,8 +903,8 @@ fn render_filter(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeApp>
     };
     let filter = popup("filter-popup", t)
         .absolute()
-        .top(px(toolbar.search_height + 7.0))
-        .right_0()
+        .top(px(top))
+        .right(px(right))
         .w(px(menu.filter_width))
         .on_mouse_down_out(cx.listener(|this, _, _, cx| {
             this.filter_open = false;

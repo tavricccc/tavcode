@@ -101,7 +101,6 @@ pub struct PhoneState {
     pub chat_open: bool,
     /// Child conversations opened from each other, the visible one last.
     subagents: Vec<String>,
-    search_open: bool,
     usage_filter_open: bool,
     /// The list of conversations was pulled down and loads again.
     pub(super) refreshing: bool,
@@ -136,7 +135,6 @@ impl Default for PhoneState {
             tab: PhoneTab::Threads,
             chat_open: false,
             subagents: Vec::new(),
-            search_open: false,
             usage_filter_open: false,
             refreshing: false,
             usage_scroll: ScrollHandle::new(),
