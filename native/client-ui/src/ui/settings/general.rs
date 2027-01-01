@@ -515,18 +515,19 @@ pub fn render_general_section(
                     Some(SharedString::from(update_desc)),
                     render_md_btn(
                         "gen-check-update",
-                        match update_stage { "available" => "更新並重啟", "downloading" => "下載中", _ => "檢查更新" },
+                        match update_stage { "available" => "更新並重啟", "downloading" => "取消下載", _ => "檢查更新" },
                         None,
                         BtnVariant::Tonal,
                         true,
-                        matches!(update_stage, "checking" | "downloading"),
+                        update_stage == "checking",
                         t,
                         cx.listener(|this, _, _, cx| {
-                            if this.update_state.stage == "available" {
-                                this.install_update(cx);
-                            } else {
-                                this.check_for_updates_now(cx);
+                            match this.update_state.stage.as_str() {
+                                "available" => this.install_update(cx),
+                                "downloading" => this.cancel_update(),
+                                _ => this.check_for_updates_now(cx),
                             }
+                            cx.notify();
                         }),
                     )
                     .into_any_element(),

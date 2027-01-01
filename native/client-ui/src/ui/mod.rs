@@ -244,13 +244,20 @@ pub struct ToastMessage {
     pub is_error: bool,
     pub created: Instant,
     /// Set while it tells about something that still runs, so it does not time out.
-    pub running: Option<u64>,
+    pub running: Option<RunningTask>,
+}
+
+/// Something in the background that the user can stop.
+#[derive(Debug, Clone)]
+pub struct RunningTask {
+    id: u64,
+    task: tokio::task::AbortHandle,
 }
 
 impl ToastMessage {
     /// Stays the same while the text of a running one changes, so it slides in only once.
     fn key(&self) -> String {
-        self.running.map_or_else(|| self.text.clone(), |id| format!("running-{id}"))
+        self.running.as_ref().map_or_else(|| self.text.clone(), |running| format!("running-{}", running.id))
     }
 }
 
@@ -367,6 +374,7 @@ pub enum UiSignal {
     UploadProgress { target_key: String, id: u64, percent: u8 },
     PreviewProgress { request_id: u64, percent: u8 },
     /// A notice that stays while something runs. No text takes it away.
+    /// New text for the toast of something that runs, or that it ended.
     RunningNotice { id: u64, text: Option<String> },
     AttachmentUploaded {
         target_key: String,
@@ -567,6 +575,8 @@ pub struct TavcodeApp {
     pub token_reports: HashMap<String, TokenUsageReport>,
     pub auto_start_enabled: bool,
     pub update_state: UpdateState,
+    /// Set while an update is downloaded.
+    update_download: Option<tokio::task::AbortHandle>,
 
     // New thread / composer state
     pub draft_env_id: Option<String>,
@@ -1038,6 +1048,7 @@ impl TavcodeApp {
             token_view: tokens::TokenView::default(),
             token_reports: HashMap::new(),
             auto_start_enabled: platform().auto_start(),
+            update_download: None,
             update_state: UpdateState {
                 version: platform().app_version().to_string(),
                 automatic: false,
@@ -1657,7 +1668,7 @@ impl TavcodeApp {
         cx.notify();
         let mut state = self.update_state.clone();
         let tx = self.ui_tx.clone();
-        self.rt.spawn(async move {
+        let task = self.rt.spawn(async move {
             match platform().install_update(version).await {
                 Ok(()) => {
                     state.stage = "idle".into();
@@ -1670,6 +1681,15 @@ impl TavcodeApp {
             }
             let _ = tx.send(UiSignal::UpdateChecked(state));
         });
+        self.update_download = Some(task.abort_handle());
+    }
+
+    pub fn cancel_update(&mut self) {
+        if let Some(task) = self.update_download.take() {
+            task.abort();
+            self.update_state.stage = "available".into();
+            self.update_state.message = Some("已取消下載".into());
+        }
     }
 
     pub fn toast(&mut self, text: impl Into<String>, is_error: bool) {
@@ -2241,19 +2261,14 @@ impl TavcodeApp {
                 self.preview_progress = Some((request_id, percent));
             }
             UiSignal::RunningNotice { id, text } => {
-                let at = self.toasts.iter().position(|t| t.running == Some(id));
-                match (at, text) {
-                    (Some(at), Some(text)) => self.toasts[at].text = text,
-                    (Some(at), None) => {
-                        self.toasts.remove(at);
+                // Without a toast it was cancelled, and this was still on its way.
+                if let Some(at) = self.running_toast(id) {
+                    match text {
+                        Some(text) => self.toasts[at].text = text,
+                        None => {
+                            self.toasts.remove(at);
+                        }
                     }
-                    (None, Some(text)) => self.toasts.push(ToastMessage {
-                        text,
-                        is_error: false,
-                        created: Instant::now(),
-                        running: Some(id),
-                    }),
-                    (None, None) => {}
                 }
             }
             UiSignal::UploadProgress { target_key, id, percent } => {
@@ -2374,6 +2389,7 @@ impl TavcodeApp {
             }
             UiSignal::UpdateChecked(st) => {
                 self.update_state = st;
+                self.update_download = None;
             }
             UiSignal::VoiceTranscribed { generation, target_key, text } => {
                 if generation != self.voice_generation { return; }
@@ -4625,9 +4641,19 @@ impl TavcodeApp {
         .detach();
     }
 
+    fn running_toast(&self, id: u64) -> Option<usize> {
+        self.toasts.iter().position(|toast| toast.running.as_ref().is_some_and(|running| running.id == id))
+    }
+
+    fn cancel_running(&mut self, id: u64) {
+        if let Some(running) = self.running_toast(id).and_then(|at| self.toasts.remove(at).running) {
+            running.task.abort();
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn download_file(
-        &self,
+        &mut self,
         tid: String,
         eid: Option<String>,
         anchor: String,
@@ -4640,11 +4666,11 @@ impl TavcodeApp {
         let ui_tx = self.ui_tx.clone();
         static NEXT_ID: AtomicU64 = AtomicU64::new(0);
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        self.rt.spawn(async move {
+        let text = format!("正在下載 {name}…");
+        let task = self.rt.spawn(async move {
             let notice = |text| {
                 let _ = ui_tx.send(UiSignal::RunningNotice { id, text });
             };
-            notice(Some(format!("正在下載 {name}…")));
             let fetched = api
                 .get_file_bytes(&tid, eid.as_deref(), &anchor, sub.as_deref(), base.as_deref(), |percent| {
                     notice(Some(format!("正在下載 {name}… {percent}%")))
@@ -4662,6 +4688,12 @@ impl TavcodeApp {
                     });
                 }
             }
+        });
+        self.toasts.push(ToastMessage {
+            text,
+            is_error: false,
+            created: Instant::now(),
+            running: Some(RunningTask { id, task: task.abort_handle() }),
         });
     }
 
@@ -5580,8 +5612,8 @@ impl Render for TavcodeApp {
                         .children(self.toasts.iter().enumerate().map(|(i, toast)| {
                             let symbol = if toast.is_error {
                                 parts::icon("circle-alert", 16.0, t.error).into_any_element()
-                            } else if let Some(id) = toast.running {
-                                parts::loader(("toast-running", id), 14.0, t.accent).into_any_element()
+                            } else if let Some(running) = &toast.running {
+                                parts::loader(("toast-running", running.id), 14.0, t.accent).into_any_element()
                             } else {
                                 parts::icon("info", 16.0, t.text_muted).into_any_element()
                             };
@@ -5602,7 +5634,14 @@ impl Render for TavcodeApp {
                                 .line_height(px(workspace.toast_font_size + 6.0))
                                 .text_color(t.text)
                                 .child(symbol)
-                                .child(div().min_w_0().whitespace_normal().child(SharedString::from(toast.text.clone())));
+                                .child(div().min_w_0().whitespace_normal().child(SharedString::from(toast.text.clone())))
+                                .when_some(toast.running.as_ref().map(|running| running.id), |el, id| {
+                                    el.child(parts::icon_button(("toast-cancel", id), "x", "取消下載", self.touch_target().max(24.0), false, &t,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.cancel_running(id);
+                                            cx.notify();
+                                        })))
+                                });
                             let id = SharedString::from(format!("toast-in-{i}-{}", toast.key()));
                             parts::enter(shown, id, &t.motion().toast)
                         })),
