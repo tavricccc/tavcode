@@ -15,6 +15,11 @@ use crate::ui::phone::sheet::{Sheet, SheetHandle};
 use crate::ui::{TavcodeApp, context_card};
 use gpui::{AnyElement, Context, FontWeight, SharedString, Window, canvas, div, prelude::*, px};
 
+/// Between the side card and the right edge of its pane.
+const CARD_MARGIN: f32 = 15.0;
+/// The turn marks with the space around them.
+const TURN_MARKS: f32 = 30.0;
+
 /// Per-pane geometry and focus metadata passed from `panes::render_workspace`.
 #[derive(Debug, Clone)]
 pub struct PaneInfo {
@@ -62,13 +67,17 @@ pub fn render_chat_pane(
     // The side card comes with the conversation. Its room is there from the first message on.
     let card_room = card_visible || (thread.is_none() && first.is_some() && app.context_card_open);
 
-    // Mirrors workspace.css `@container (1030px <= width < 1350px)`:
-    // reserve right margin so the floating 274px ContextCard never covers messages.
+    // Reserve a right margin so that the card covers neither the messages nor the turn marks beside them.
+    let card_reach = t.ui.components.workspace.get(app.size_class).context_card_width + CARD_MARGIN;
     let reserve_right = if card_room && room && pane.width < 1350.0 {
-        (945.0 - 0.66 * pane.width).clamp(150.0, 270.0)
+        let side = card_reach + TURN_MARKS;
+        (composer_style.max_width + 2.0 * side - pane.width).min(side - composer_style.outer_padding_x).max(150.0)
     } else {
         0.0
     };
+
+    // The turn marks stand beside the card, which can reach further in than the reserved room.
+    let rail_inset = if card_visible && room { (card_reach - reserve_right).max(0.0) } else { 0.0 };
 
     let find_active = thread
         .as_ref()
@@ -155,7 +164,7 @@ pub fn render_chat_pane(
                                     .flex_col()
                                     .child(match first {
                                         Some((started, text)) => first_message(narrow, started, text, &t, cx),
-                                        None => render_thread_timeline(app, &thr, narrow, &t, cx).into_any_element(),
+                                        None => render_thread_timeline(app, &thr, narrow, rail_inset, &t, cx).into_any_element(),
                                     })
                                     .child(lifted(lift, render_composer_zone(app, Some(&thr), pane.width, &t, cx))),
                             )
@@ -194,7 +203,7 @@ pub fn render_chat_pane(
                             })
                             // Floating top-right ContextCard
                             .when(card_visible && !phone, |el| {
-                                let card = div().absolute().top(px(11.0)).right(px(15.0)).child(
+                                let card = div().absolute().top(px(11.0)).right(px(CARD_MARGIN)).child(
                                     context_card::render_context_card(app, &thr, !room, window, cx),
                                 );
                                 let id = SharedString::from(format!("ctx-card-enter-{}", thr.id));

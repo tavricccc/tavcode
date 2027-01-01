@@ -21,7 +21,7 @@ use crate::protocol::{
 use crate::platform::open_web_url;
 use crate::theme::{FONT_MONO, FONT_SANS, ThemeTokens};
 use crate::timeline::{
-    BackgroundTask, TimelineBlock, ToolCategory, Turn, TurnImage, WorkItem, background_tasks, build_timeline_blocks, clean_single_line,
+    BackgroundTask, TimelineBlock, ToolCategory, Turn, TurnImage, WorkItem, background_tasks, build_timeline_blocks, clean_single_line, compaction_notice,
     event_text, event_text_ref, extract_tool_meta, find_text_matches, format_clock_time, format_duration, format_elapsed_ms,
     join_selected_segments, summarize_work_group, turn_images, turn_cause_label,
 };
@@ -593,8 +593,6 @@ pub struct VirtualListEntry {
 
 pub struct TimelineState {
     replies: RefCell<ReplyCache>,
-    pub main_scrolls: HashMap<String, ScrollHandle>,
-    pub subagent_scrolls: HashMap<String, ScrollHandle>,
     pub virtual_lists: HashMap<String, VirtualListEntry>,
     follow_states: HashMap<String, Rc<RefCell<TimelineMotion>>>,
     pub find_results: HashMap<String, FindResultSnapshot>,
@@ -630,8 +628,6 @@ impl Default for TimelineState {
     fn default() -> Self {
         Self {
             replies: RefCell::default(),
-            main_scrolls: HashMap::new(),
-            subagent_scrolls: HashMap::new(),
             virtual_lists: HashMap::new(),
             follow_states: HashMap::new(),
             find_results: HashMap::new(),
@@ -712,28 +708,6 @@ impl TimelineState {
         }
     }
 
-    pub fn scroll_for(&mut self, thread_id: &str, compact: bool) -> ScrollHandle {
-        if compact {
-            self.subagent_scrolls
-                .entry(thread_id.to_string())
-                .or_default()
-                .clone()
-        } else {
-            self.main_scrolls
-                .entry(thread_id.to_string())
-                .or_default()
-                .clone()
-        }
-    }
-
-    pub fn existing_scroll(&self, thread_id: &str, compact: bool) -> Option<ScrollHandle> {
-        if compact {
-            self.subagent_scrolls.get(thread_id).cloned()
-        } else {
-            self.main_scrolls.get(thread_id).cloned()
-        }
-    }
-
     pub fn is_following_scope(&self, scope: &str) -> bool {
         self.follow_states
             .get(scope)
@@ -804,8 +778,6 @@ impl TimelineState {
     pub fn forget_thread(&mut self, thread_id: &str) {
         let main_scope = Self::scope_key(thread_id, false);
         let sub_scope = Self::scope_key(thread_id, true);
-        self.main_scrolls.remove(thread_id);
-        self.subagent_scrolls.remove(thread_id);
         self.virtual_lists.remove(&main_scope);
         self.virtual_lists.remove(&sub_scope);
         self.follow_states.remove(&main_scope);
@@ -1611,10 +1583,11 @@ pub(super) fn render_thread_timeline(
     app: &mut TavcodeApp,
     thread: &Thread,
     narrow: bool,
+    rail_inset: f32,
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> impl IntoElement {
-    render_timeline_inner(app, thread, false, narrow, t, cx)
+    render_timeline_inner(app, thread, false, narrow, rail_inset, t, cx)
 }
 
 pub(crate) fn render_compact_timeline(
@@ -1623,7 +1596,7 @@ pub(crate) fn render_compact_timeline(
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> impl IntoElement {
-    render_timeline_inner(app, thread, true, true, t, cx)
+    render_timeline_inner(app, thread, true, true, 0.0, t, cx)
 }
 
 /// Rebuild at most once per rendered frame, even during a burst of stream events.
@@ -1650,8 +1623,7 @@ impl TimelineContent {
                 // The daemon finalizes each segment independently, including commentary before tools.
                 // Live chunks have no persisted sequence, even if the running status arrives late.
                 .filter(|e| e.kind != "assistant_delta" || e.seq > 0)
-                .filter(|e| visible_in_bubbles(e, &secret_status))
-                .cloned()
+                .filter_map(|e| compaction_notice(e).or_else(|| visible_in_bubbles(e, &secret_status).then(|| e.clone())))
                 .collect();
             let galleries = turn_images(&visible);
             let blocks = visible.into_iter()
@@ -2533,11 +2505,12 @@ fn render_timeline_inner(
     thread: &Thread,
     compact: bool,
     narrow: bool,
+    // How far the side card reaches over the right edge.
+    rail_inset: f32,
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> impl IntoElement {
     let tid = thread.id.clone();
-    let scroll_handle = app.timeline_state.scroll_for(&tid, compact);
     let scope = TimelineState::scope_key(&tid, compact);
     let searching = !compact
         && app
@@ -3257,7 +3230,7 @@ fn render_timeline_inner(
                 &tid,
                 &turn_stops,
                 active_turn_idx,
-                &scroll_handle,
+                rail_inset,
                 t,
                 cx,
             ))
@@ -3269,7 +3242,7 @@ fn render_turns_scrubber(
     thread_id: &str,
     turns: &[(usize, String, String)],
     active_idx: usize,
-    _scroll_handle: &ScrollHandle,
+    inset: f32,
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> impl IntoElement {
@@ -3314,7 +3287,7 @@ fn render_turns_scrubber(
 
     div()
         .absolute()
-        .right(px(if phone { 0.0 } else { 8.0 }))
+        .right(px(if phone { 0.0 } else { 8.0 + inset }))
         .top(relative(0.5))
         .mt(px(-rail_height * 0.5))
         .h(px(rail_height))
@@ -4493,10 +4466,12 @@ fn render_event_block(
                 .get("afterTokens")
                 .or_else(|| event.payload.get("after"))
                 .and_then(|v| v.as_u64());
-            let running = event.payload.get("running").and_then(|v| v.as_bool()) == Some(true);
+            let set = |key: &str| event.payload.get(key).and_then(|v| v.as_bool()) == Some(true);
+            let size = |tokens: u64| crate::format::format_compact_count(tokens as i64);
             let label = match (before, after) {
-                _ if running => "正在壓縮上下文".to_string(),
-                (Some(b), Some(a)) => format!("已壓縮上下文 {b} → {a}"),
+                _ if set("running") => "正在壓縮上下文".to_string(),
+                _ if set("failed") => "壓縮上下文失敗".to_string(),
+                (Some(b), Some(a)) => format!("已壓縮上下文 {} → {}", size(b), size(a)),
                 _ => "已壓縮上下文".to_string(),
             };
             Some(render_turn_notice("icons/minimize-2.svg", label, t))
@@ -6069,6 +6044,23 @@ mod bubble_tests {
         let failed = [event("e", "error", json!({"message": "internal details"}))];
         assert_eq!(messages(&TimelineContent::new(&failed, false, &[], true)), [("e", "回覆失敗")]);
         assert_eq!(event_text_ref(&events[4]), "internal details");
+    }
+
+    #[test]
+    fn summarizing_the_conversation_shows_between_bubbles() {
+        let mut events = replay_thread_events(vec![
+            event("q", "user_message", json!({"content": "/compact"})),
+            event("c", "tool_call", json!({"toolCallId": "c", "title": "Compact conversation", "status": "in_progress"})),
+        ]);
+        let running = |events: &[ThreadEvent]| {
+            let content = TimelineContent::new(events, true, &[], true);
+            let Some(TimelineBlock::Event { event, .. }) = content.blocks.last() else { panic!("no notice") };
+            assert_eq!(event.kind, "context_compacted");
+            event.payload["running"].as_bool().unwrap()
+        };
+        assert!(running(&events));
+        merge_thread_event(&mut events, event("u", "tool_update", json!({"toolCallId": "c", "status": "completed"})));
+        assert!(!running(&events));
     }
 
     #[test]

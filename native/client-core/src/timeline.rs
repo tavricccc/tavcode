@@ -948,8 +948,8 @@ fn push_turn(
             continue;
         }
         group = None;
-        let event = if is_compaction(event) {
-            compaction_notice(event)
+        let event = if let Some(notice) = compaction_notice(event) {
+            notice
         } else {
             match pairs.get(&index) {
                 Some(&start) => subagent_result(&events[start], event),
@@ -960,12 +960,25 @@ fn push_turn(
     }
 }
 
-fn compaction_notice(event: &ThreadEvent) -> ThreadEvent {
-    let running = matches!(text_field(event, "status"), Some("pending" | "in_progress" | "running"));
+/// What to show while an agent summarizes the conversation, and once it has.
+pub fn compaction_notice(event: &ThreadEvent) -> Option<ThreadEvent> {
+    if !is_compaction(event) {
+        return None;
+    }
+    let fact = |key: &str| event.payload.get("_meta")?.pointer("/jetbrains/air/contextCompaction")?.get(key).cloned();
+    let (before, after) = (fact("preTokens"), fact("postTokens"));
+    let status = text_field(event, "status");
+    // The sizes come last, and saved history can lack the status that came before them.
+    let running = before.is_none() && matches!(status, Some("pending" | "in_progress" | "running"));
     let mut notice = event.clone();
     notice.kind = "context_compacted".into();
-    notice.payload = HashMap::from([("running".to_string(), Value::Bool(running))]);
-    notice
+    notice.payload = HashMap::from([
+        ("running".to_string(), Value::Bool(running)),
+        ("failed".to_string(), Value::Bool(status == Some("failed"))),
+    ]);
+    notice.payload.extend(before.map(|size| ("beforeTokens".to_string(), size)));
+    notice.payload.extend(after.map(|size| ("afterTokens".to_string(), size)));
+    Some(notice)
 }
 
 /// Why the agent began to work without a message from the user.
@@ -2267,6 +2280,20 @@ mod tests {
         assert_eq!(outline(&blocks), ["q", "t(t)+", "a+", "c"]);
         assert_eq!(seconds(&blocks), [10]);
         assert!(matches!(&blocks[3], TimelineBlock::Event { event, .. } if event.kind == "context_compacted"));
+    }
+
+    #[test]
+    fn a_summary_is_over_once_its_sizes_are_known() {
+        let meta = |facts: Value| json!({"jetbrains": {"air": {"contextCompaction": facts}}});
+        let notice = |payload: Value| compaction_notice(&at("c", "tool_call", 0, payload)).unwrap().payload;
+        let started = notice(json!({"status": "in_progress", "_meta": meta(json!({"version": 1}))}));
+        assert_eq!(started["running"], true);
+        // Clean-up of saved history dropped the update that said "completed".
+        let sized = notice(json!({"status": "in_progress", "_meta": meta(json!({"preTokens": 172220, "postTokens": 11363}))}));
+        assert_eq!((&sized["running"], &sized["beforeTokens"], &sized["afterTokens"]), (&json!(false), &json!(172220), &json!(11363)));
+        let failed = notice(json!({"status": "failed", "title": "Compact conversation"}));
+        assert_eq!((&failed["running"], &failed["failed"]), (&json!(false), &json!(true)));
+        assert!(compaction_notice(&at("t", "tool_call", 0, json!({"title": "Read"}))).is_none());
     }
 
     #[test]

@@ -268,13 +268,16 @@ pub fn compact_thread_events_in_db(
         i += 1;
     }
 
-    // 4. Deduplicate consecutive tool_update for the same toolCallId (keep latest)
-    let mut last_tool_update: HashMap<String, i64> = HashMap::new();
+    // 4. Deduplicate consecutive tool_update for the same toolCallId (keep latest).
+    // A later update can add facts without repeating the status, so the one that has it stays.
+    let mut last_tool_update: HashMap<String, (i64, bool)> = HashMap::new();
     for (seq, _, kind, payload_json) in &rows {
         if kind == "tool_update" {
             if let Ok(v) = serde_json::from_str::<Value>(payload_json) {
                 if let Some(tcid) = v.get("toolCallId").and_then(|x| x.as_str()) {
-                    if let Some(prev_seq) = last_tool_update.insert(tcid.to_string(), *seq) {
+                    let has_status = v.get("status").is_some_and(|s| !s.is_null());
+                    let previous = last_tool_update.insert(tcid.to_string(), (*seq, has_status));
+                    if let Some((prev_seq, _)) = previous.filter(|(_, prev_status)| has_status || !prev_status) {
                         to_delete.push(prev_seq);
                     }
                 }
@@ -354,5 +357,29 @@ pub fn compact_full_database(
         events_removed: total.events_removed,
         events_compacted: total.events_compacted,
         images_stripped: total.images_stripped,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_up_keeps_the_last_status_of_a_tool() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE events (seq INTEGER PRIMARY KEY, id TEXT, thread_id TEXT, kind TEXT, payload_json TEXT);")
+            .unwrap();
+        for (seq, payload) in [
+            (1, r#"{"toolCallId":"c","status":"in_progress"}"#),
+            (2, r#"{"toolCallId":"c","status":"completed"}"#),
+            (3, r#"{"toolCallId":"c","_meta":{"step":1}}"#),
+            (4, r#"{"toolCallId":"c","_meta":{"step":2}}"#),
+        ] {
+            conn.execute("INSERT INTO events VALUES (?1, ?1, 't', 'tool_update', ?2)", params![seq, payload]).unwrap();
+        }
+        compact_thread_events_in_db(&conn, "t", 0, None, true);
+        let mut stmt = conn.prepare("SELECT seq FROM events ORDER BY seq").unwrap();
+        let left: Vec<i64> = stmt.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(left, [2, 4]);
     }
 }
