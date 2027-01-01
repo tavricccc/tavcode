@@ -50,6 +50,19 @@ fn the_embedded_bundle_looks_like_the_desktop_app() {
 }
 
 #[test]
+fn a_built_in_theme_brings_its_own_colors() {
+    let colors = &UiSnapshot::builtin().tokens.colors;
+    let clean = colors.theme("builtin/clean").unwrap();
+    assert!(clean.outlined_composer);
+    for dark in [false, true] {
+        assert_eq!(colors.palette("builtin/clean", dark), clean.palette.get(dark));
+        assert_ne!(colors.palette("builtin/clean", dark), colors.palette("default", dark));
+    }
+    // A theme this version does not know falls back to the default one.
+    assert_eq!(colors.palette("builtin/unknown", false), colors.palette("default", false));
+}
+
+#[test]
 fn compact_values_start_from_the_regular_ones() {
     let ui = UiSnapshot::from_files(&edited(&[(
         "components/composer.json",

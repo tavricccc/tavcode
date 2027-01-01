@@ -86,6 +86,8 @@ pub struct ThemeTokens {
     pub error: Rgba,
     pub warning: Rgba,
     pub success: Rgba,
+    /// The message box is a line around the page color instead of a filled box.
+    pub outlined_composer: bool,
     /// Sizes, shadows and motion come from here, picked for `size`.
     pub ui: Arc<UiSnapshot>,
     pub size: SizeClass,
@@ -188,6 +190,7 @@ impl ThemeTokens {
             error: rgba(palette.error.0),
             warning: rgba(palette.warning.0),
             success: rgba(palette.success.0),
+            outlined_composer: ui.tokens.colors.theme(theme_id).is_some_and(|theme| theme.outlined_composer),
             size,
             ui,
         }

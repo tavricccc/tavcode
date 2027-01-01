@@ -986,7 +986,14 @@ fn render_composer_box(
     let form = div()
         .id(SharedString::from(format!("composer-drop-{key}")))
         .w_full()
-        .smooth(t.radius(style.radius), t.message_surface)
+        .map(|el| {
+            let radius = t.radius(style.radius);
+            if t.outlined_composer {
+                el.smooth_bordered(radius, t.canvas, t.border)
+            } else {
+                el.smooth(radius, t.message_surface)
+            }
+        })
         .on_drop::<ExternalPaths>(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
             this.upload_local_paths_for_target(drop_target.clone(), paths.paths().to_vec(), cx);
         }))

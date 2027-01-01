@@ -79,23 +79,23 @@ pub fn interface_update(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<Tavc
     group.into_any_element()
 }
 
-/// Whether one of the built-in color schemes is in use, rather than an imported theme.
-pub fn uses_builtin_theme(app: &TavcodeApp) -> bool {
+/// Whether the default theme is in use, the only one with color schemes to pick from.
+pub fn uses_default_theme(app: &TavcodeApp) -> bool {
     app.theme_id == "default" || app.theme_id.starts_with("default/")
 }
 
 pub fn theme_picker(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
     let cur_theme_id = app.theme_id.as_str();
-    let is_builtin_active = uses_builtin_theme(app);
+    let is_default_active = uses_default_theme(app);
 
-    // Build theme card entries: builtin MD3 Expressive + any custom themes
+    // Build theme card entries: default MD3 Expressive, the other built-in themes, then any custom themes
     let mut cards: Vec<(String, String, Rgba, Rgba, Rgba, Rgba, bool)> = Vec::new();
     let builtin_light = app.bundle_theme(
-        if is_builtin_active { cur_theme_id } else { "default" },
+        if is_default_active { cur_theme_id } else { "default" },
         false,
     );
     let builtin_dark = app.bundle_theme(
-        if is_builtin_active { cur_theme_id } else { "default" },
+        if is_default_active { cur_theme_id } else { "default" },
         true,
     );
     cards.push((
@@ -105,8 +105,20 @@ pub fn theme_picker(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeA
         builtin_light.accent,
         builtin_dark.canvas,
         builtin_dark.accent,
-        is_builtin_active,
+        is_default_active,
     ));
+    for theme in &t.ui.tokens.colors.themes {
+        let (light, dark) = (&theme.palette.light, &theme.palette.dark);
+        cards.push((
+            theme.id.to_string(),
+            theme.name.to_string(),
+            gpui::rgba(light.canvas.0),
+            gpui::rgba(light.accent.0),
+            gpui::rgba(dark.canvas.0),
+            gpui::rgba(dark.accent.0),
+            *theme.id == *cur_theme_id,
+        ));
+    }
     for (tid, th) in &app.custom_themes {
         let light_canvas = th
             .colors
@@ -211,6 +223,7 @@ fn render_theme_card(
 ) -> impl IntoElement {
     let tid = id.clone();
     let removed = name.clone();
+    let removable = id != "default" && t.ui.tokens.colors.theme(&id).is_none();
     div()
         .id(SharedString::from(format!("theme-card-{idx}")))
         .flex_1()
@@ -281,7 +294,7 @@ fn render_theme_card(
                     .text_color(t.accent),
             )
         })
-        .when(!id.starts_with("default"), |s| {
+        .when(removable, |s| {
             s.child(icon_button(
                 SharedString::from(format!("theme-remove-{idx}")),
                 "trash-2",

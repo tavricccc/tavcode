@@ -182,6 +182,18 @@ model! {
         pub swatch: ByMode<Color>,
     }
 
+    /// A built-in theme with its own colors, offered next to the default one and its schemes.
+    pub struct BuiltinTheme {
+        /// Holds a slash, which the ID of an imported theme never does.
+        #[schemars(regex(pattern = "^builtin/[a-z0-9-]+$"))]
+        pub id: Arc<str>,
+        pub name: Arc<str>,
+        /// Draws the message box as a line around the page color instead of a filled box.
+        #[serde(default)]
+        pub outlined_composer: bool,
+        pub palette: ByMode<Palette>,
+    }
+
     pub struct DriverColors {
         pub claude: ByMode<Color>,
         pub codex: ByMode<Color>,
@@ -213,6 +225,8 @@ model! {
         pub tinted: ByMode<Vec<ColorToken>>,
         #[schemars(length(min = 1, max = 24))]
         pub schemes: Vec<Scheme>,
+        #[schemars(length(max = 24))]
+        pub themes: Vec<BuiltinTheme>,
         pub backdrop: ByMode<Color>,
         /// The window's minimise, maximise and close symbols.
         pub caption: ByMode<Color>,
@@ -228,6 +242,7 @@ model! {
 pub struct Colors {
     palettes: Vec<ByMode<Palette>>,
     pub schemes: Vec<Scheme>,
+    pub themes: Vec<BuiltinTheme>,
     pub backdrop: ByMode<Color>,
     pub caption: ByMode<Color>,
     pub series: ByMode<Vec<Color>>,
@@ -236,8 +251,16 @@ pub struct Colors {
 }
 
 impl Colors {
-    /// The palette of a built-in scheme such as `default/blue`; the first scheme when `id` is unknown.
+    /// The built-in theme such as `builtin/clean`. The default theme and its schemes are not among them.
+    pub fn theme(&self, id: &str) -> Option<&BuiltinTheme> {
+        self.themes.iter().find(|t| &*t.id == id)
+    }
+
+    /// The palette of a built-in theme or of a scheme such as `default/blue`; the first scheme when `id` is unknown.
     pub fn palette(&self, id: &str, dark: bool) -> &Palette {
+        if let Some(theme) = self.theme(id) {
+            return theme.palette.get(dark);
+        }
         let at = self.schemes.iter().position(|s| &*s.id == id).unwrap_or(0);
         self.palettes[at].get(dark)
     }
@@ -258,6 +281,7 @@ impl From<ColorsFile> for Colors {
         Self {
             palettes,
             schemes: file.schemes,
+            themes: file.themes,
             backdrop: file.backdrop,
             caption: file.caption,
             series: file.series,

@@ -415,7 +415,7 @@ fn render_appearance_step(
                 .gap(px(12.0))
                 .child(render_section_h3("主題與配色", false, t))
                 .child(appearance::theme_picker(app, t, cx))
-                .when(appearance::uses_builtin_theme(app), |el| {
+                .when(appearance::uses_default_theme(app), |el| {
                     el.child(appearance::scheme_picker(app, t, cx))
                 }),
         )

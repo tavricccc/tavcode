@@ -1,5 +1,33 @@
 {
   "$defs": {
+    "BuiltinTheme": {
+      "additionalProperties": false,
+      "description": "A built-in theme with its own colors, offered next to the default one and its schemes.",
+      "properties": {
+        "id": {
+          "description": "Holds a slash, which the ID of an imported theme never does.",
+          "pattern": "^builtin/[a-z0-9-]+$",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "outlinedComposer": {
+          "default": false,
+          "description": "Draws the message box as a line around the page color instead of a filled box.",
+          "type": "boolean"
+        },
+        "palette": {
+          "$ref": "#/$defs/ByMode"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "palette"
+      ],
+      "type": "object"
+    },
     "ByMode": {
       "additionalProperties": false,
       "description": "One value for the light theme and one for the dark theme.",
@@ -364,6 +392,13 @@
     "series": {
       "$ref": "#/$defs/ByMode4",
       "description": "Chart colors, most used first."
+    },
+    "themes": {
+      "items": {
+        "$ref": "#/$defs/BuiltinTheme"
+      },
+      "maxItems": 24,
+      "type": "array"
     },
     "tinted": {
       "$ref": "#/$defs/ByMode2",

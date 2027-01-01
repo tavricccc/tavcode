@@ -286,7 +286,7 @@ impl Painter<'_> {
     /// Imported themes bring their own colors, so there is no scheme to pick.
     fn is_shown(&self, node: &Node) -> bool {
         match node {
-            Node::Slot(slot) => slot.name != ComponentSlot::SchemePicker || appearance::uses_builtin_theme(self.app),
+            Node::Slot(slot) => slot.name != ComponentSlot::SchemePicker || appearance::uses_default_theme(self.app),
             Node::Sheet(_) => false,
             _ => true,
         }
