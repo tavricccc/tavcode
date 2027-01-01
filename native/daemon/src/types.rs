@@ -320,6 +320,8 @@ pub struct Thread {
     pub acp_session_id: Option<String>,
     pub status: ThreadStatus,
     pub settled: bool,
+    #[serde(default)]
+    pub bot: bool,
     pub unread: bool,
     #[serde(default)]
     pub auto_resume: Option<ThreadAutoResume>,

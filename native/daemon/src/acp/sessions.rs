@@ -713,6 +713,9 @@ impl SessionManager {
         }
         text.push_str(handoff.unwrap_or(""));
         if !is_slash_command(&input.content) {
+            if thread.bot {
+                text.push_str("<bot>For this turn: answer directly and briefly. For requested delegation, send only the goal, constraints and checks via delegate_task, then end the turn. Combine reports. Surface decisions, blockers and final results only.</bot>\n");
+            }
             text.push_str(&build_turn_context_block(&input.content, &self.store));
         }
         text.push_str(&input.content);
@@ -1912,6 +1915,14 @@ impl SessionManager {
             );
             self.emit_thread_event(ev);
         }
+    }
+
+    pub fn set_bot(&self, id: &str, enabled: bool) -> Result<Option<Thread>, String> {
+        let updated = self.store.set_bot(id, enabled).map_err(|e| e.to_string())?;
+        if let Some(thread) = &updated {
+            self.emit_thread_upsert(thread.clone());
+        }
+        Ok(updated)
     }
 
     pub fn organize_thread(

@@ -13,6 +13,7 @@ const RECENT_CHARS: usize = 6_000;
 /// The same without notes from the previous agent.
 const RECENT_CHARS_ALONE: usize = 10_000;
 const MESSAGE_CHARS: usize = 2_500;
+const BOT_HISTORY_CHARS: usize = 4_000;
 const NOTES_CHARS: usize = 8_000;
 const MAX_FILES: usize = 40;
 const NOTES_TIME: Wait = Wait::from_secs(120);
@@ -61,8 +62,12 @@ fn render(message: &SpokenMessage, max: usize) -> String {
 
 /// Everything, when it is short enough.
 fn whole(messages: &[SpokenMessage]) -> Option<String> {
+    whole_with_limit(messages, WHOLE_CHARS)
+}
+
+fn whole_with_limit(messages: &[SpokenMessage], limit: usize) -> Option<String> {
     let chars: usize = messages.iter().map(|m| m.text.chars().count() + 24).sum();
-    (chars <= WHOLE_CHARS).then(|| messages.iter().map(|m| render(m, usize::MAX)).collect())
+    (chars <= limit).then(|| messages.iter().map(|m| render(m, usize::MAX)).collect())
 }
 
 /// The first request and the latest messages. Of the text an agent wrote between two messages
@@ -95,6 +100,17 @@ fn excerpt(messages: &[SpokenMessage], budget: usize) -> String {
     }
     out.extend(recent.into_iter().rev());
     out
+}
+
+// Keep the original request and newest result without a second model call.
+fn bot_excerpt(messages: &[SpokenMessage]) -> String {
+    let text = excerpt(messages, BOT_HISTORY_CHARS);
+    if text.chars().count() <= BOT_HISTORY_CHARS {
+        return text;
+    }
+    let head: String = text.chars().take(900).collect();
+    let tail: String = text.chars().rev().take(3_050).collect::<Vec<_>>().into_iter().rev().collect();
+    format!("{head}\n[… omitted …]\n{tail}")
 }
 
 /// What is left of the tightest quota the model counts against, in percent.
@@ -134,7 +150,11 @@ impl Handoff<'_> {
             "This is background, not a new request: the user's message follows after it. \
              Treat what is described as done as done, but check the current state of files before you rely on it.\n",
         );
-        let complete = whole(self.messages);
+        let complete = if self.thread.bot {
+            whole_with_limit(self.messages, BOT_HISTORY_CHARS)
+        } else {
+            whole(self.messages)
+        };
         if complete.is_none() {
             out.push_str(&format!(
                 "Only a part is included. When you need more, look it up in this one thread; the user allows it here: \
@@ -147,7 +167,11 @@ impl Handoff<'_> {
         }
         out.push_str("\n## Messages\n");
         out.push_str(&complete.unwrap_or_else(|| {
-            excerpt(self.messages, if self.notes.is_some() { RECENT_CHARS } else { RECENT_CHARS_ALONE })
+            if self.thread.bot {
+                bot_excerpt(self.messages)
+            } else {
+                excerpt(self.messages, if self.notes.is_some() { RECENT_CHARS } else { RECENT_CHARS_ALONE })
+            }
         }));
         if !self.files.is_empty() {
             out.push_str("## Files changed in this folder since the conversation began\n");
@@ -190,7 +214,7 @@ impl SessionManager {
 
         let previous = known.iter().find(|s| s.instance_id != instance_id);
         let mut notes = None;
-        if whole(&missed).is_none() {
+        if !thread.bot && whole(&missed).is_none() {
             // Older sessions than the last one know less than what is missing.
             if let Some(writer) = previous.filter(|s| s.seen_seq >= last.seq) {
                 notes = self.notes_from(thread, writer).await;
@@ -203,14 +227,19 @@ impl SessionManager {
         let name = |id: &str| self.instances.get(id).map_or_else(|| id.to_owned(), |i| i.display_name);
         let from = previous.map_or_else(|| name(&instance_id), |s| format!("{} · {}", name(&s.instance_id), s.model));
         let dir = thread.worktree_path.as_deref().unwrap_or(&thread.cwd);
-        let diff = self.git.get_diff_summary(dir, thread.base_commit.as_deref()).await;
+        let files = if thread.bot {
+            Vec::new()
+        } else {
+            let diff = self.git.get_diff_summary(dir, thread.base_commit.as_deref()).await;
+            diff.files.into_iter().map(|f| format!("{} ({})", f.path, f.status)).collect()
+        };
         let text = Handoff {
             thread,
             from: &from,
             returning: seen.is_some(),
             notes,
             messages: &missed,
-            files: diff.files.into_iter().map(|f| format!("{} ({})", f.path, f.status)).collect(),
+            files,
         }
         .text();
         if let Some(s) = self.sessions.lock().await.get_mut(&thread.id) {
@@ -440,6 +469,19 @@ mod tests {
         assert!(text.contains("answer 39") && text.contains("ask 39") && !text.contains("ask 3 "));
         assert!(!text.contains("STEP"));
         assert!(text.chars().count() < RECENT_CHARS + MESSAGE_CHARS);
+    }
+
+    #[test]
+    fn bot_history_keeps_request_and_result_within_budget() {
+        let messages = [
+            said(1, Speaker::User, &format!("需求{}", "甲".repeat(3500))),
+            said(2, Speaker::Agent, &format!("{}驗收", "乙".repeat(3500))),
+        ];
+        assert!(whole(&messages).is_some());
+        assert!(whole_with_limit(&messages, BOT_HISTORY_CHARS).is_none());
+        let text = bot_excerpt(&messages);
+        assert!(text.contains("需求") && text.contains("驗收"));
+        assert!(text.chars().count() <= BOT_HISTORY_CHARS);
     }
 
     #[test]

@@ -320,6 +320,8 @@ pub struct Thread {
     #[serde(default)]
     pub settled: bool,
     #[serde(default)]
+    pub bot: bool,
+    #[serde(default)]
     pub unread: bool,
     #[serde(default)]
     pub auto_resume: Option<ThreadAutoResume>,

@@ -478,7 +478,7 @@ impl DaemonStore {
             .collect();
 
         let threads: Vec<Thread> = conn
-            .prepare_cached(LIST_ALL_THREADS_SQL)
+            .prepare_cached(&format!("SELECT {THREAD_COLS} FROM threads ORDER BY last_message_at DESC, updated_at DESC"))
             .ok()
             .and_then(|mut s| s.query_map([], map_thread).ok()
                 .map(|it| it.filter_map(Result::ok).map(|thread| self.with_background_tasks(thread)).collect()))
@@ -1640,6 +1640,26 @@ impl DaemonStore {
                 ..Default::default()
             },
         )
+    }
+
+    pub fn set_bot(&self, id: &str, enabled: bool) -> rusqlite::Result<Option<Thread>> {
+        {
+            let mut conn = self.writer.lock();
+            let tx = conn.transaction()?;
+            if tx.execute(
+                "UPDATE threads SET updated_at = ?1 WHERE id = ?2 AND parent_thread_id IS NULL",
+                params![now_iso(), id],
+            )? == 0 {
+                return Ok(None);
+            }
+            if enabled {
+                tx.execute("INSERT OR IGNORE INTO bot_threads(thread_id) VALUES (?1)", [id])?;
+            } else {
+                tx.execute("DELETE FROM bot_threads WHERE thread_id = ?1", [id])?;
+            }
+            tx.commit()?;
+        }
+        Ok(self.get_thread(id))
     }
 
     pub fn delete_thread(&self, id: &str) -> bool {
@@ -3148,15 +3168,8 @@ const THREAD_COLS: &str = "id, environment_id, environment_name, project_id, pro
     provider_instance_id, provider_instance_name, provider_driver, provider_badge,
     model, thinking_level, runtime_mode, acp_session_id, status, settled, unread,
     auto_resume_json, diff_added, diff_removed, active_subagents, total_subagents,
-    context_used, context_max, created_at, updated_at, last_message_at";
-
-const LIST_ALL_THREADS_SQL: &str = "SELECT id, environment_id, environment_name, project_id, project_name, project_monogram,
-    parent_thread_id, title, cwd, worktree_path, branch, base_commit,
-    provider_instance_id, provider_instance_name, provider_driver, provider_badge,
-    model, thinking_level, runtime_mode, acp_session_id, status, settled, unread,
-    auto_resume_json, diff_added, diff_removed, active_subagents, total_subagents,
-    context_used, context_max, created_at, updated_at, last_message_at
-    FROM threads ORDER BY last_message_at DESC, updated_at DESC";
+    context_used, context_max, created_at, updated_at, last_message_at,
+    EXISTS(SELECT 1 FROM bot_threads WHERE thread_id = threads.id)";
 
 fn write_json_str(buf: &mut Vec<u8>, s: &str) {
     let bytes = s.as_bytes();
@@ -3315,6 +3328,10 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             last_message_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS bot_threads (
+            thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE
         );
 
         CREATE INDEX IF NOT EXISTS idx_threads_parent ON threads(parent_thread_id);
@@ -3605,6 +3622,7 @@ fn map_thread(r: &Row) -> rusqlite::Result<Thread> {
         created_at: r.get(30)?,
         updated_at: r.get(31)?,
         last_message_at: r.get(32)?,
+        bot: r.get(33)?,
     })
 }
 

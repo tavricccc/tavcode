@@ -300,6 +300,7 @@ async fn test_web_notifications_full_parity() {
         acp_session_id: None,
         status,
         settled: false,
+        bot: false,
         unread: false,
         auto_resume: None,
         diff_added: 0,
@@ -1361,6 +1362,51 @@ async fn test_static_fallback_path_containment() {
     daemon.close().await;
 }
 
+fn test_thread_input(env_id: &str, title: &str) -> CreateThreadRecordInput {
+    CreateThreadRecordInput {
+        id: None,
+        environment_id: env_id.to_owned(),
+        environment_name: "test".to_string(),
+        project_id: None,
+        project_name: None,
+        project_monogram: None,
+        parent_thread_id: None,
+        title: title.to_string(),
+        cwd: ".".to_string(),
+        worktree_path: None,
+        branch: None,
+        base_commit: None,
+        provider_instance_id: "inst_claude_shared".to_string(),
+        provider_instance_name: "claude".to_string(),
+        provider_driver: DriverKind::Claude,
+        provider_badge: "CL".to_string(),
+        model: "default".to_string(),
+        thinking_level: ThinkingLevel::Medium,
+        runtime_mode: RuntimeMode::Auto,
+        acp_session_id: None,
+        status: Some(ThreadStatus::Idle),
+    }
+}
+
+#[test]
+fn bot_role_survives_reopen_and_cannot_be_assigned_to_a_worker() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("bots.db");
+    let store = DaemonStore::open(&path).unwrap();
+    let env = store.get_environment_id();
+    let bot = store.create_thread(test_thread_input(&env, "Home"));
+    assert!(!bot.bot);
+    assert!(store.set_bot(&bot.id, true).unwrap().unwrap().bot);
+    let mut child = test_thread_input(&env, "Worker");
+    child.parent_thread_id = Some(bot.id.clone());
+    let worker = store.create_thread(child);
+    assert!(store.set_bot(&worker.id, true).unwrap().is_none());
+    drop(store);
+    let store = DaemonStore::open(&path).unwrap();
+    assert!(store.get_thread(&bot.id).unwrap().bot);
+    assert!(!store.set_bot(&bot.id, false).unwrap().unwrap().bot);
+}
+
 #[test]
 fn test_search_index_coherence_and_oversized_fallback() {
     let dir = TempDir::new().unwrap();
@@ -1368,31 +1414,7 @@ fn test_search_index_coherence_and_oversized_fallback() {
     let store = DaemonStore::open(&db_path).unwrap();
     let env_id = store.get_environment_id();
 
-    let mk_thread = |title: &str| {
-        store.create_thread(CreateThreadRecordInput {
-            id: None,
-            environment_id: env_id.clone(),
-            environment_name: "test".to_string(),
-            project_id: None,
-            project_name: None,
-            project_monogram: None,
-            parent_thread_id: None,
-            title: title.to_string(),
-            cwd: ".".to_string(),
-            worktree_path: None,
-            branch: None,
-            base_commit: None,
-            provider_instance_id: "inst_claude_shared".to_string(),
-            provider_instance_name: "claude".to_string(),
-            provider_driver: DriverKind::Claude,
-            provider_badge: "CL".to_string(),
-            model: "default".to_string(),
-            thinking_level: ThinkingLevel::Medium,
-            runtime_mode: RuntimeMode::Auto,
-            acp_session_id: None,
-            status: Some(ThreadStatus::Idle),
-        })
-    };
+    let mk_thread = |title: &str| store.create_thread(test_thread_input(&env_id, title));
 
     let t1 = mk_thread("t1");
     let t2 = mk_thread("t2");

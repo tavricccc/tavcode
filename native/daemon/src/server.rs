@@ -1532,7 +1532,12 @@ async fn handle_organize_thread(
         return err_json(StatusCode::BAD_REQUEST, "action is required");
     };
     let title = body.get("title").and_then(|v| v.as_str());
-    match state.sessions.organize_thread(&id, action, title) {
+    // Only the client can change roles, never the agent's thread_organize tool.
+    let result = match action {
+        "bot" | "unbot" => state.sessions.set_bot(&id, action == "bot"),
+        _ => state.sessions.organize_thread(&id, action, title),
+    };
+    match result {
         Ok(Some(t)) => Json(t).into_response(),
         Ok(None) => err_json(StatusCode::NOT_FOUND, "Thread not found"),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
