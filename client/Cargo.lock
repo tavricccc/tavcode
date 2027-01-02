@@ -1422,6 +1422,7 @@ dependencies = [
  "opencode-feature-office",
  "opencode-feature-open-in",
  "opencode-feature-panels",
+ "opencode-feature-pdf",
  "opencode-feature-plugin-boot",
  "opencode-feature-plugin-dormancy",
  "opencode-feature-projects",
@@ -1871,6 +1872,21 @@ dependencies = [
  "rune-theme-opencode",
  "rustc-hash",
  "serde_json",
+]
+
+[[package]]
+name = "opencode-feature-pdf"
+version = "0.0.1"
+dependencies = [
+ "opencode-i18n",
+ "opencode-kernel",
+ "opencode-kit",
+ "opencode-ui",
+ "rune",
+ "rune-kit-core",
+ "rune-theme-opencode",
+ "rustc-hash",
+ "windows",
 ]
 
 [[package]]
