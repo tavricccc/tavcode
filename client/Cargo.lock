@@ -1837,8 +1837,6 @@ dependencies = [
  "rune-sha",
  "rune-theme-opencode",
  "rustc-hash",
- "serde_json",
- "tar-zst",
  "ureq",
  "ureq-web",
  "windows",

@@ -270,7 +270,7 @@ pub fn open(kind: Kind, bytes: Vec<u8>, size: usize, waker: Option<rune::Waker>,
                 let has_cjk = send_open(id, kind, &bytes);
                 r.docs.insert(id, Doc::new(kind, bytes, State::Opening { waiters: vec![(Box::new(done), size)] }, has_cjk));
             }
-            EngineStatus::Starting if engine::is_installed() => {
+            EngineStatus::Starting | EngineStatus::Verifying if engine::is_installed() => {
                 r.docs.insert(id, Doc::new(kind, bytes, State::WaitingForEngine { waiters: vec![(Box::new(done), size)] }, false));
             }
             _ => {

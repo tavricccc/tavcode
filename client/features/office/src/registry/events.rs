@@ -77,7 +77,7 @@ fn on_engine_status(r: &mut Registry, status: EngineStatus) -> bool {
             }
             changed
         }
-        EngineStatus::Idle | EngineStatus::Downloading { .. } | EngineStatus::Verifying | EngineStatus::Starting => r.bump_waiting(),
+        EngineStatus::Idle | EngineStatus::Verifying | EngineStatus::Starting => r.bump_waiting(),
     }
 }
 
