@@ -141,7 +141,7 @@ async fn test_web_notifications_full_parity() {
     );
     assert_eq!(
         resolve_vapid_subject(Some("localhost"), Some("http://insecure.example.com")),
-        "https://github.com/tavricccc/tavcode"
+        "https://github.com/tavcode-dev/tavcode"
     );
 
     let mk_sub = |ep: &str, p256dh: String, auth: String| PushSubscription {
@@ -192,7 +192,7 @@ async fn test_web_notifications_full_parity() {
     assert!(enc.len() > 86);
     let vapid_hdr = build_vapid_auth_header(
         "https://fcm.googleapis.com/fcm/send/abc",
-        "https://github.com/tavricccc/tavcode",
+        "https://github.com/tavcode-dev/tavcode",
         &keys,
     )
     .unwrap();

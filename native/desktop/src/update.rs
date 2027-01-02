@@ -6,7 +6,7 @@ use std::{io::Write, path::PathBuf, time::Duration};
 /// The project by its number, which stays the same when it moves to another owner.
 pub const FEED: &str = "https://api.github.com/repositories/1514598219/releases/latest";
 
-/// Where the project is, and where it moves to. Nothing else may supply an installer.
+/// Where the project was, and where it is now. Nothing else may supply an installer.
 const REPOSITORIES: [&str; 2] = ["tavricccc/tavcode", "tavcode-dev/tavcode"];
 
 /// electron-builder's per-user install key for dev.tav.tavcode.

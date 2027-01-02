@@ -6,7 +6,7 @@
 
 視窗關掉也沒關係：`tavcode` 會在背景繼續幫你跑任務、遇到額度上限自動排隊續跑，真的需要你確認或回覆時才推播通知手機。
 
-[下載 Windows x64 安裝檔](https://github.com/tavricccc/tavcode/releases/latest)。只提供以 Rust 建置的原生版。0.2.0 以後的 Electron 版會自動更新成原生版，並保留對話。原生更新程式會等工作完成，再自動關閉背景服務與系統匣。
+[下載 Windows x64 安裝檔](https://github.com/tavcode-dev/tavcode/releases/latest)。只提供以 Rust 建置的原生版。0.2.0 以後的 Electron 版會自動更新成原生版，並保留對話。原生更新程式會等工作完成，再自動關閉背景服務與系統匣。
 
 ![tavcode 桌面版工作區](./docs/screenshots/desktop-workspace.png)
 
@@ -64,7 +64,7 @@
 ## 快速開始
 
 ### 事前準備
-- Windows 10 或 11（x64），[下載安裝檔](https://github.com/tavricccc/tavcode/releases/latest)
+- Windows 10 或 11（x64），[下載安裝檔](https://github.com/tavcode-dev/tavcode/releases/latest)
 - 至少裝好一個支援的代理程式（`claude`、`codex` 或 `agy`），或直接從「設定 → 服務供應商」安裝／更新
 - *（選配）* 如果想遠端連線或多台電腦配對，安裝 `cloudflared` 並放進 `PATH`
 

@@ -6,7 +6,7 @@
 
 ## 部署電腦端（Windows 桌面版 + Cloudflare Tunnel）
 
-1. 兩台都使用含雙向配對功能的同版 tavcode。從[發布頁](https://github.com/tavricccc/tavcode/releases/latest)下載安裝檔，安裝到各台電腦並各自登入要用的 agent、準備專案目錄和 Git 權限。
+1. 兩台都使用含雙向配對功能的同版 tavcode。從[發布頁](https://github.com/tavcode-dev/tavcode/releases/latest)下載安裝檔，安裝到各台電腦並各自登入要用的 agent、準備專案目錄和 Git 權限。
 2. 每台都要讓 tavcode 找得到 `cloudflared`。在 Cloudflare 建立各自獨立的 Tunnel，各設一個公開主機名稱（例如 `pc.example.com` 和 `laptop.example.com`），都指向各自電腦的 `http://127.0.0.1:4380`（如有改埠請改用實際值）。桌面版預設只監聽本機，不要直接填區網 IP 或對外開放 4380。
 3. 在各自的「設定 → 裝置與連線」填入該機的 Tunnel Token 與主機名稱，按「啟動 / 重啟 Tunnel」。確認兩個 HTTPS 網址的 `/api/health` 都能回傳資料，且 `environmentId` 不同。請勿分享 Token、配對碼或 QR Code。
 4. 在主機按「產生配對碼」，到另一台電腦的「連結遠端機器」輸入主機網址 `https://pc.example.com` 和配對碼。連結一次即可，兩邊的「已配對裝置」都應看到對方。變更公開網址後應重新配對。

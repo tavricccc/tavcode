@@ -165,7 +165,7 @@ pub fn resolve_vapid_subject(
             return v;
         }
     }
-    "https://github.com/tavricccc/tavcode".to_string()
+    "https://github.com/tavcode-dev/tavcode".to_string()
 }
 
 pub fn generate_vapid_keys() -> VapidKeys {

@@ -6,7 +6,7 @@ One clean workspace for **Claude Code**, **Codex**, and **Antigravity** — acro
 
 Close the window whenever you want: `tavcode` runs a lightweight background service so your agents keep working, automatically resume after rate limits, and ping your phone only when they actually need you.
 
-[Download for Windows x64](https://github.com/tavricccc/tavcode/releases/latest). Releases contain only the native Rust app. Electron installs from 0.2.0 on update to it automatically and keep their conversations. The native updater waits for active work to finish, then closes the background service and tray app.
+[Download for Windows x64](https://github.com/tavcode-dev/tavcode/releases/latest). Releases contain only the native Rust app. Electron installs from 0.2.0 on update to it automatically and keep their conversations. The native updater waits for active work to finish, then closes the background service and tray app.
 
 ![tavcode desktop workspace](./docs/screenshots/desktop-workspace.png)
 
@@ -64,7 +64,7 @@ Close the window whenever you want: `tavcode` runs a lightweight background serv
 ## Quick Start
 
 ### What You Need
-- Windows 10 or 11 (x64). [Download the installer](https://github.com/tavricccc/tavcode/releases/latest)
+- Windows 10 or 11 (x64). [Download the installer](https://github.com/tavcode-dev/tavcode/releases/latest)
 - At least one supported agent (`claude`, `codex`, or `agy`), or install/update them inside **Settings → Providers**
 - *(Optional)* `cloudflared` on your `PATH` if you want remote access or multi-device pairing
 
