@@ -17,7 +17,13 @@ impl SessionManager {
         let outdated = {
             let mut map = self.sessions.lock().await;
             match map.get(&thread.id) {
-                Some(s) if s.provider_instance_id != instance.id => map.remove(&thread.id),
+                Some(s)
+                    if s.provider_instance_id != instance.id
+                        || session_meta_for(s.driver, s.configured_mode)
+                            != session_meta_for(instance.driver, thread.runtime_mode) =>
+                {
+                    map.remove(&thread.id)
+                }
                 _ => None,
             }
         };
@@ -48,6 +54,7 @@ impl SessionManager {
                 let changed = configure_acp_session(
                     &client,
                     &session_id,
+                    instance.driver,
                     &mut opts,
                     &thread.model,
                     thread.thinking_level,
@@ -66,7 +73,8 @@ impl SessionManager {
             return Ok((client, session_id, caps));
         }
 
-        let (client, mut event_rx, init_res) = self.launch_agent(instance, work_dir).await?;
+        let (client, mut event_rx, init_res) =
+            self.launch_agent(instance, work_dir, thread.runtime_mode).await?;
         let supports_load = can_load_session(&init_res);
         let prompt_caps_val = init_res
             .get("agentCapabilities")
@@ -147,6 +155,7 @@ impl SessionManager {
         let changed = configure_acp_session(
             &client,
             &session_id,
+            instance.driver,
             &mut opts,
             &thread.model,
             thread.thinking_level,
@@ -232,6 +241,7 @@ impl SessionManager {
         &self,
         instance: &ProviderInstance,
         work_dir: &str,
+        mode: RuntimeMode,
     ) -> Result<(Arc<AcpClient>, tokio::sync::mpsc::UnboundedReceiver<AcpEvent>, Value), String> {
         let (command, mut args) = self
             .runtimes
@@ -239,7 +249,7 @@ impl SessionManager {
             .ok_or_else(|| format!("ACP runtime for \"{}\" is not installed", instance.driver.as_str()))?;
         args.extend(instance.launch_args.iter().flatten().cloned());
         let env = self.instances.build_env(instance, None);
-        let session_meta = (instance.driver == DriverKind::Claude && cfg!(windows)).then(claude_session_meta);
+        let session_meta = session_meta_for(instance.driver, mode);
         let (client, events) = AcpClient::spawn(&command, &args, work_dir, &env, session_meta)?;
         match client.initialize(instance.driver).await {
             Ok(init) => Ok((client, events, init)),
@@ -276,7 +286,9 @@ impl SessionManager {
             .instances
             .get(instance_id)
             .ok_or_else(|| format!("Provider instance \"{instance_id}\" not found"))?;
-        let (client, _events, _) = self.launch_agent(&instance, cwd).await?;
+        let (client, _events, _) = self
+            .launch_agent(&instance, cwd, RuntimeMode::ApprovalRequired)
+            .await?;
         let session_res = client.session_new(cwd, vec![]).await;
         client.dispose().await;
         let (_, raw) = session_res?;
@@ -355,6 +367,7 @@ pub(super) fn can_load_session(init: &Value) -> bool {
 pub(super) async fn configure_acp_session(
     client: &AcpClient,
     session_id: &str,
+    driver: DriverKind,
     opts: &mut ParsedSessionOptions,
     model_id: &str,
     level: ThinkingLevel,
@@ -389,7 +402,10 @@ pub(super) async fn configure_acp_session(
         }
     }
 
-    let candidates = runtime_mode_candidates(mode);
+    let candidates = runtime_mode_candidates(driver, mode);
+    if candidates.is_empty() {
+        return model_change;
+    }
     if let Some(ref mut mode_opt) = opts.mode {
         if let Some(&wanted) = candidates
             .iter()

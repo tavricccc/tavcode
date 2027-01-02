@@ -16,11 +16,11 @@ pub use live::*;
 use answers::*;
 
 use crate::acp::options::{
-    build_custom_mcp_server, build_mcp_http_server, extract_context_usage, is_rate_limit_error, parse_session_options, quota_reset_at, trailing_quota_notice,
-    runtime_mode_candidates, ParsedSessionOptions,
+    build_custom_mcp_server, build_mcp_http_server, extract_context_usage, is_rate_limit_error,
+    parse_session_options, quota_reset_at, runtime_mode_candidates, session_meta_for,
+    trailing_quota_notice, ParsedSessionOptions,
 };
 use crate::acp::{AcpClient, AcpEvent};
-use crate::bash_script::claude_session_meta;
 use crate::db::{now_iso, CreateThreadRecordInput, DaemonStore, ThreadPatch};
 use crate::git::GitService;
 use crate::instances::InstanceManager;

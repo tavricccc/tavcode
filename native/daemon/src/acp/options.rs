@@ -1,4 +1,4 @@
-use crate::types::{ProviderModelInfo, RuntimeMode, ThinkingLevel};
+use crate::types::{DriverKind, ProviderModelInfo, RuntimeMode, ThinkingLevel};
 use chrono::{DateTime, Datelike, Duration, Month, NaiveDate, NaiveTime, TimeZone, Utc};
 use regex::Regex;
 use serde_json::{json, Value};
@@ -227,12 +227,32 @@ pub fn parse_session_options(raw: &Value) -> ParsedSessionOptions {
     }
 }
 
-pub fn runtime_mode_candidates(mode: RuntimeMode) -> &'static [&'static str] {
+pub fn runtime_mode_candidates(driver: DriverKind, mode: RuntimeMode) -> &'static [&'static str] {
+    if !driver.supports_runtime_mode() {
+        return &[];
+    }
     match mode {
-        RuntimeMode::ApprovalRequired => &["read-only", "default"],
-        RuntimeMode::AutoAcceptEdits => &["acceptEdits", "accept-edits", "workspace-write", "auto"],
-        RuntimeMode::Auto => &["auto", "agent", "default"],
-        RuntimeMode::FullAccess => &["full-access", "agent-full-access", "bypassPermissions", "auto"],
+        RuntimeMode::ApprovalRequired => &["read-only", "default", "build"],
+        RuntimeMode::AutoAcceptEdits => {
+            &["acceptEdits", "accept-edits", "workspace-write", "auto", "build"]
+        }
+        RuntimeMode::Auto => &["auto", "agent", "default", "build"],
+        RuntimeMode::FullAccess => {
+            &["full-access", "agent-full-access", "bypassPermissions", "auto", "build"]
+        }
+    }
+}
+
+/// Per-driver `_meta` attached to ACP `session/new` and `session/load`.
+pub fn session_meta_for(driver: DriverKind, mode: RuntimeMode) -> Option<Value> {
+    match driver {
+        DriverKind::Claude if cfg!(windows) => Some(crate::bash_script::claude_session_meta()),
+        DriverKind::Grok => match mode {
+            RuntimeMode::FullAccess => Some(json!({ "yoloMode": true })),
+            RuntimeMode::Auto => Some(json!({ "autoMode": true })),
+            RuntimeMode::ApprovalRequired | RuntimeMode::AutoAcceptEdits => None,
+        },
+        _ => None,
     }
 }
 
@@ -434,4 +454,145 @@ fn custom_mcp_servers_always_carry_the_required_lists() {
         build(json!({ "name": "web", "type": "http", "url": "http://localhost/mcp" })),
         json!({ "name": "web", "type": "http", "url": "http://localhost/mcp", "headers": [] })
     );
+}
+
+#[test]
+fn parses_opencode_pi_and_grok_session_options_and_modes() {
+    let oc = parse_session_options(&json!({
+        "configOptions": [
+            {
+                "id": "model",
+                "category": "model",
+                "currentValue": "anthropic/claude-sonnet-4-5",
+                "options": [
+                    { "value": "anthropic/claude-sonnet-4-5", "name": "Anthropic / Claude Sonnet 4.5" }
+                ]
+            },
+            {
+                "id": "effort",
+                "category": "thought_level",
+                "currentValue": "default",
+                "options": [
+                    { "value": "low", "name": "Low" },
+                    { "value": "high", "name": "High" },
+                    { "value": "default", "name": "Default" }
+                ]
+            },
+            {
+                "id": "mode",
+                "category": "mode",
+                "currentValue": "build",
+                "options": [
+                    { "value": "build", "name": "Build" },
+                    { "value": "plan", "name": "Plan" }
+                ]
+            }
+        ]
+    }));
+    assert_eq!(oc.current.as_deref(), Some("anthropic/claude-sonnet-4-5"));
+    assert_eq!(oc.models.len(), 1);
+    assert_eq!(
+        oc.models[0].thinking_levels,
+        Some(vec![ThinkingLevel::Low, ThinkingLevel::High])
+    );
+    assert!(runtime_mode_candidates(DriverKind::Opencode, RuntimeMode::FullAccess).contains(&"build"));
+    assert!(!runtime_mode_candidates(DriverKind::Opencode, RuntimeMode::ApprovalRequired).contains(&"plan"));
+
+    let pi = parse_session_options(&json!({
+        "configOptions": [
+            {
+                "id": "model",
+                "category": "model",
+                "currentValue": "anthropic/claude-sonnet-4-5",
+                "options": [
+                    { "value": "anthropic/claude-sonnet-4-5", "name": "Claude Sonnet 4.5" }
+                ]
+            },
+            {
+                "id": "thought_level",
+                "category": "thought_level",
+                "currentValue": "medium",
+                "options": [
+                    { "value": "off", "name": "Thinking: off" },
+                    { "value": "minimal", "name": "Thinking: minimal" },
+                    { "value": "low", "name": "Thinking: low" },
+                    { "value": "medium", "name": "Thinking: medium" },
+                    { "value": "high", "name": "Thinking: high" },
+                    { "value": "xhigh", "name": "Thinking: xhigh" },
+                    { "value": "max", "name": "Thinking: max" }
+                ]
+            }
+        ],
+        "modes": {
+            "currentModeId": "medium",
+            "availableModes": [{ "id": "off", "name": "Thinking: off" }, { "id": "medium", "name": "Thinking: medium" }]
+        }
+    }));
+    assert_eq!(
+        pi.models[0].thinking_levels,
+        Some(vec![
+            ThinkingLevel::Low,
+            ThinkingLevel::Medium,
+            ThinkingLevel::High,
+            ThinkingLevel::Xhigh,
+            ThinkingLevel::Max,
+        ])
+    );
+    assert_eq!(pi.models[0].default_thinking_level, Some(ThinkingLevel::Medium));
+    assert!(runtime_mode_candidates(DriverKind::Pi, RuntimeMode::FullAccess).is_empty());
+
+    let grok = parse_session_options(&json!({
+        "configOptions": [
+            {
+                "id": "model",
+                "category": "model",
+                "currentValue": "grok-build",
+                "options": [{ "value": "grok-build", "name": "Grok Build" }]
+            },
+            {
+                "id": "reasoning_effort",
+                "category": "thought_level",
+                "currentValue": "high",
+                "options": [
+                    { "value": "minimal", "name": "Minimal" },
+                    { "value": "low", "name": "Low" },
+                    { "value": "medium", "name": "Medium" },
+                    { "value": "high", "name": "High" },
+                    { "value": "xhigh", "name": "XHigh" }
+                ]
+            }
+        ]
+    }));
+    assert_eq!(grok.current.as_deref(), Some("grok-build"));
+    assert_eq!(
+        grok.models[0].thinking_levels,
+        Some(vec![
+            ThinkingLevel::Low,
+            ThinkingLevel::Medium,
+            ThinkingLevel::High,
+            ThinkingLevel::Xhigh,
+        ])
+    );
+    assert_eq!(grok.models[0].default_thinking_level, Some(ThinkingLevel::High));
+
+    let grok_no_effort = parse_session_options(&json!({
+        "configOptions": [
+            {
+                "id": "model",
+                "category": "model",
+                "currentValue": "grok-fast",
+                "options": [{ "value": "grok-fast", "name": "Grok Fast" }]
+            }
+        ]
+    }));
+    assert_eq!(grok_no_effort.models[0].thinking_levels, None);
+    assert_eq!(
+        session_meta_for(DriverKind::Grok, RuntimeMode::FullAccess),
+        Some(json!({ "yoloMode": true }))
+    );
+    assert_eq!(
+        session_meta_for(DriverKind::Grok, RuntimeMode::Auto),
+        Some(json!({ "autoMode": true }))
+    );
+    assert_eq!(session_meta_for(DriverKind::Grok, RuntimeMode::ApprovalRequired), None);
 }
