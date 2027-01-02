@@ -308,7 +308,6 @@
   "rune.plugins.settingsError.title": "Nie udało się wyświetlić ustawień {{name}}",
   "rune.plugins.settingsError.description": "Ta strona ustawień zatrzymała się po błędzie skryptu. Przeładuj wtyczkę, aby spróbować ponownie.",
   "rune.codemode.interrupted": "Przerwano wykonywanie narzędzia",
-  "rune.office.openFailed": "Nie można wyświetlić tego pliku.",
   "rune.sidecar.startFailed": "Nie udało się uruchomić serwera: {{error}}",
   "rune.sidecar.missingCommand": "Brak polecenia usługi",
   "rune.sidecar.exitedWithCode": "Proces serwera zakończył się z kodem {{code}}",

@@ -306,7 +306,6 @@
   "rune.plugins.settingsError.title": "የ{{name}} ቅንብሮችን ማሳየት አልተሳካም",
   "rune.plugins.settingsError.description": "ይህ የቅንብሮች ገጽ ከስክሪፕት ስህተት በኋላ ቆሟል። እንደገና ለመሞከር ተሰኪውን ዳግም ይጫኑ።",
   "rune.codemode.interrupted": "የመሣሪያው አፈጻጸም ተቋርጧል",
-  "rune.office.openFailed": "ይህን ፋይል ማሳየት አልተቻለም።",
   "rune.sidecar.startFailed": "አገልጋዩን ማስጀመር አልተሳካም: {{error}}",
   "rune.sidecar.missingCommand": "የአገልግሎት ትዕዛዝ የለም",
   "rune.sidecar.exitedWithCode": "የአገልጋይ ሂደት በኮድ {{code}} ወጥቷል",

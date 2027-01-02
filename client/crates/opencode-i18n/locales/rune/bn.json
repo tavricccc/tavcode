@@ -306,7 +306,6 @@
   "rune.plugins.settingsError.title": "{{name}} সেটিংস রেন্ডার করা যায়নি",
   "rune.plugins.settingsError.description": "একটি স্ক্রিপ্ট ত্রুটির কারণে এই সেটিংস পৃষ্ঠাটি বন্ধ হয়ে গেছে। আবার চেষ্টা করতে প্লাগইনটি রিলোড করুন।",
   "rune.codemode.interrupted": "টুল চালানো ব্যাহত হয়েছে",
-  "rune.office.openFailed": "এই ফাইলটি দেখানো যায়নি।",
   "rune.sidecar.startFailed": "সার্ভার চালু করা যায়নি: {{error}}",
   "rune.sidecar.missingCommand": "সার্ভিস কমান্ড অনুপস্থিত",
   "rune.sidecar.exitedWithCode": "সার্ভার প্রসেস {{code}} কোডসহ বন্ধ হয়েছে",

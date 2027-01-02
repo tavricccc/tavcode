@@ -306,7 +306,6 @@
   "rune.plugins.settingsError.title": "{{name}} සැකසීම් විදැහුම් කිරීම අසාර්ථක විය",
   "rune.plugins.settingsError.description": "ස්ක්‍රිප්ට් දෝෂයකින් පසු මෙම සැකසීම් පිටුව නතර විය. නැවත උත්සාහ කිරීමට ප්ලගිනය නැවත පූරණය කරන්න.",
   "rune.codemode.interrupted": "මෙවලම ක්‍රියාත්මක කිරීමට බාධා විය",
-  "rune.office.openFailed": "මෙම ගොනුව පෙන්වීමට නොහැකි විය.",
   "rune.sidecar.startFailed": "සේවාදායකය ආරම්භ කිරීම අසාර්ථක විය: {{error}}",
   "rune.sidecar.missingCommand": "සේවා විධානය නොමැත",
   "rune.sidecar.exitedWithCode": "සේවාදායක ක්‍රියාවලිය {{code}} කේතය සමඟ පිටවිය",

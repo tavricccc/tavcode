@@ -306,7 +306,6 @@
   "rune.plugins.settingsError.title": "הצגת ההגדרות של {{name}} נכשלה",
   "rune.plugins.settingsError.description": "דף ההגדרות הזה נעצר בעקבות שגיאת סקריפט. טען מחדש את התוסף כדי לנסות שוב.",
   "rune.codemode.interrupted": "הרצת הכלי הופסקה",
-  "rune.office.openFailed": "לא ניתן להציג את הקובץ הזה.",
   "rune.sidecar.startFailed": "הפעלת השרת נכשלה: {{error}}",
   "rune.sidecar.missingCommand": "חסרה פקודת שירות",
   "rune.sidecar.exitedWithCode": "תהליך השרת הסתיים עם קוד {{code}}",

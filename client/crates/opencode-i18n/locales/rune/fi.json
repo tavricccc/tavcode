@@ -306,7 +306,6 @@
   "rune.plugins.settingsError.title": "Lisäosan {{name}} asetusten näyttäminen epäonnistui",
   "rune.plugins.settingsError.description": "Tämä asetussivu pysähtyi komentosarjavirheen vuoksi. Lataa lisäosa uudelleen ja yritä uudelleen.",
   "rune.codemode.interrupted": "Työkalun suoritus keskeytettiin",
-  "rune.office.openFailed": "Tätä tiedostoa ei voitu näyttää.",
   "rune.sidecar.startFailed": "Palvelimen käynnistäminen epäonnistui: {{error}}",
   "rune.sidecar.missingCommand": "Palvelukomento puuttuu",
   "rune.sidecar.exitedWithCode": "Palvelinprosessi päättyi koodilla {{code}}",

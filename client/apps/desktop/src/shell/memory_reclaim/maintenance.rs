@@ -550,10 +550,6 @@ fn run_quiet_cleanups(s: &mut App) {
             store.checkpoint_idle();
         }
     }
-    #[cfg(feature = "office")]
-    if !crate::office::is_open() {
-        let _ = crate::office::on_rest();
-    }
     crate::view::tab_preview::trim_idle(s);
     super::trim_view_tls_and_web_fetch(s);
     if !crate::windows::any_window_settings_open(s) {

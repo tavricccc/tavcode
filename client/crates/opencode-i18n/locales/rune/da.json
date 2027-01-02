@@ -306,7 +306,6 @@
   "rune.plugins.settingsError.title": "Indstillinger for {{name}} kunne ikke vises",
   "rune.plugins.settingsError.description": "Denne indstillingsside stoppede efter en scriptfejl. Genindlæs pluginnet for at prøve igen.",
   "rune.codemode.interrupted": "Værktøjskørsel afbrudt",
-  "rune.office.openFailed": "Denne fil kunne ikke vises.",
   "rune.sidecar.startFailed": "Kunne ikke starte serveren: {{error}}",
   "rune.sidecar.missingCommand": "Manglende tjenestekommando",
   "rune.sidecar.exitedWithCode": "Serverprocessen blev afsluttet med kode {{code}}",

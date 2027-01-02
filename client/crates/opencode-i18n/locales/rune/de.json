@@ -306,7 +306,6 @@
   "rune.plugins.settingsError.title": "Einstellungen für {{name}} konnten nicht dargestellt werden",
   "rune.plugins.settingsError.description": "Diese Einstellungsseite wurde nach einem Skriptfehler angehalten. Laden Sie das Plugin neu, um es erneut zu versuchen.",
   "rune.codemode.interrupted": "Tool-Ausführung unterbrochen",
-  "rune.office.openFailed": "Diese Datei konnte nicht angezeigt werden.",
   "rune.sidecar.startFailed": "Server konnte nicht gestartet werden: {{error}}",
   "rune.sidecar.missingCommand": "Fehlender Dienstbefehl",
   "rune.sidecar.exitedWithCode": "Serverprozess wurde mit Code {{code}} beendet",

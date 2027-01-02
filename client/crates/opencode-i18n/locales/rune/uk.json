@@ -306,7 +306,6 @@
   "rune.plugins.settingsError.title": "Не вдалося відобразити налаштування {{name}}",
   "rune.plugins.settingsError.description": "Роботу цієї сторінки налаштувань зупинено через помилку скрипту. Перезавантажте плагін, щоб спробувати ще раз.",
   "rune.codemode.interrupted": "Виконання інструмента перервано",
-  "rune.office.openFailed": "Не вдалося показати цей файл.",
   "rune.sidecar.startFailed": "Не вдалося запустити сервер: {{error}}",
   "rune.sidecar.missingCommand": "Відсутня команда служби",
   "rune.sidecar.exitedWithCode": "Процес сервера завершився з кодом {{code}}",

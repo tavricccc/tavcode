@@ -306,7 +306,6 @@
   "rune.plugins.settingsError.title": "Không thể hiển thị cài đặt của {{name}}",
   "rune.plugins.settingsError.description": "Trang cài đặt này đã dừng sau một lỗi tập lệnh. Tải lại plugin để thử lại.",
   "rune.codemode.interrupted": "Quá trình thực thi công cụ bị gián đoạn",
-  "rune.office.openFailed": "Không thể hiển thị tệp này.",
   "rune.sidecar.startFailed": "Không thể khởi động máy chủ: {{error}}",
   "rune.sidecar.missingCommand": "Thiếu lệnh dịch vụ",
   "rune.sidecar.exitedWithCode": "Tiến trình máy chủ đã thoát với mã {{code}}",

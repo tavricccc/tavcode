@@ -306,7 +306,6 @@
   "rune.plugins.settingsError.title": "{{name}} کی ترتیبات رینڈر نہیں ہو سکیں",
   "rune.plugins.settingsError.description": "اسکرپٹ کی خرابی کی وجہ سے ترتیبات کا یہ صفحہ رک گیا۔ دوبارہ کوشش کرنے کے لیے پلگ ان کو دوبارہ لوڈ کریں۔",
   "rune.codemode.interrupted": "ٹول کا اجرا منقطع ہو گیا",
-  "rune.office.openFailed": "یہ فائل نہیں دکھائی جا سکی۔",
   "rune.sidecar.startFailed": "سرور شروع کرنے میں ناکامی: {{error}}",
   "rune.sidecar.missingCommand": "سروس کمانڈ غائب ہے",
   "rune.sidecar.exitedWithCode": "سرور پروسیس کوڈ {{code}} کے ساتھ بند ہو گیا",

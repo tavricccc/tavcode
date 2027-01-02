@@ -306,7 +306,6 @@
   "rune.plugins.settingsError.title": "Prikaz nastavitev za {{name}} ni uspel",
   "rune.plugins.settingsError.description": "Ta stran z nastavitvami se je ustavila zaradi napake skripta. Ponovno naložite vtičnik, da poskusite znova.",
   "rune.codemode.interrupted": "Izvajanje orodja je bilo prekinjeno",
-  "rune.office.openFailed": "Te datoteke ni bilo mogoče prikazati.",
   "rune.sidecar.startFailed": "Zagon strežnika ni uspel: {{error}}",
   "rune.sidecar.missingCommand": "Manjka ukaz za storitev",
   "rune.sidecar.exitedWithCode": "Strežniški proces se je končal s kodo {{code}}",

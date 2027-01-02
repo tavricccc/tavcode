@@ -306,7 +306,6 @@
   "rune.plugins.settingsError.title": "Танзимоти {{name}} намоиш дода нашуд",
   "rune.plugins.settingsError.description": "Ин саҳифаи танзимот пас аз хатои скрипт қатъ шуд. Барои кӯшиши дубора плагинро аз нав бор кунед.",
   "rune.codemode.interrupted": "Иҷрои абзор қатъ шуд",
-  "rune.office.openFailed": "Ин файлро намоиш додан нашуд.",
   "rune.sidecar.startFailed": "Серверро оғоз кардан нашуд: {{error}}",
   "rune.sidecar.missingCommand": "Фармони хидмат мавҷуд нест",
   "rune.sidecar.exitedWithCode": "Раванди сервер бо коди {{code}} ба анҷом расид",

@@ -146,7 +146,6 @@
   "rune.plugins.settingsError.title": "{{name}} གཞི་སྒྲིག་ཚུ་སྟོན་ནི་ལུ་འཐུས་ཤོར་བྱུང་ཡོད",
   "rune.plugins.settingsError.description": "སི་ཀིརིཔཊི་འཛོལ་བ་བྱུང་བའི་ཤུལ་ལས་གཞི་སྒྲིག་ཤོག་ལེབ་འདི་བཀག་བཞག་ཡོད། བསྐྱར་དུ་ཚོད་ལྟ་འབད་ནིའི་དོན་ལུ་པ་ལག་ཨིན་འདི་ལོག་མངོན་གསལ་འབད།",
   "rune.codemode.interrupted": "ལག་ཆས་གཡོག་བཀོལ་ནི་བར་ཆད་བྱུང་ཡོད།",
-  "rune.office.openFailed": "ཡིག་སྣོད་འདི་སྟོན་མ་ཚུགས།",
   "rune.sidecar.startFailed": "སར་བར་འགོ་བཙུགས་ནི་ལུ་འཐུས་ཤོར་བྱུང་ཡོད: {{error}}",
   "rune.sidecar.missingCommand": "ཞབས་ཏོག་གི་བརྡ་བཀོད་བརླག་སྟོར་ཞུགས་ཡོད",
   "rune.sidecar.exitedWithCode": "སར་བར་གྱི་ལས་སྦྱོར་འདི་ཨང་རྟགས་ {{code}} དང་བཅས་ཕྱིར་ཐོན་ཡོད།",

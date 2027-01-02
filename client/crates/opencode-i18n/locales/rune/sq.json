@@ -306,7 +306,6 @@
   "rune.plugins.settingsError.title": "Shfaqja e cilësimeve të {{name}} dështoi",
   "rune.plugins.settingsError.description": "Kjo faqe cilësimesh u ndal pas një gabimi skripti. Ringarko shtojcën për të provuar përsëri.",
   "rune.codemode.interrupted": "Ekzekutimi i mjetit u ndërpre",
-  "rune.office.openFailed": "Ky skedar nuk mund të shfaqej.",
   "rune.sidecar.startFailed": "Nisja e serverit dështoi: {{error}}",
   "rune.sidecar.missingCommand": "Mungon komanda e shërbimit",
   "rune.sidecar.exitedWithCode": "Procesi i serverit u mbyll me kodin {{code}}",

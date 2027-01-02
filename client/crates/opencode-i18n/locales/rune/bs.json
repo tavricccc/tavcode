@@ -306,7 +306,6 @@
   "rune.plugins.settingsError.title": "Prikazivanje postavki za {{name}} nije uspjelo",
   "rune.plugins.settingsError.description": "Ova stranica postavki je zaustavljena nakon greške u skripti. Ponovo učitajte dodatak da biste pokušali ponovo.",
   "rune.codemode.interrupted": "Izvršavanje alata je prekinuto",
-  "rune.office.openFailed": "Ovu datoteku nije bilo moguće prikazati.",
   "rune.sidecar.startFailed": "Pokretanje servera nije uspjelo: {{error}}",
   "rune.sidecar.missingCommand": "Nedostaje naredba servisa",
   "rune.sidecar.exitedWithCode": "Proces servera je završen s kodom {{code}}",

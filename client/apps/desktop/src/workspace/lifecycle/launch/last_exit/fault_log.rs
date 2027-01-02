@@ -29,7 +29,6 @@ const SAFE_THREAD_PREFIXES: &[&str] = &[
     "last-exit",
     "preview-",
     "browser",
-    "office",
     "updater",
     "worker",
     "bg-",

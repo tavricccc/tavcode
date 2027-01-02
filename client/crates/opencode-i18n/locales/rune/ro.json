@@ -306,7 +306,6 @@
   "rune.plugins.settingsError.title": "Setările pentru {{name}} nu au putut fi afișate",
   "rune.plugins.settingsError.description": "Această pagină de setări s-a oprit în urma unei erori de script. Reîncarcă pluginul pentru a încerca din nou.",
   "rune.codemode.interrupted": "Execuția instrumentului a fost întreruptă",
-  "rune.office.openFailed": "Acest fișier nu a putut fi afișat.",
   "rune.sidecar.startFailed": "Pornirea serverului a eșuat: {{error}}",
   "rune.sidecar.missingCommand": "Lipsește comanda serviciului",
   "rune.sidecar.exitedWithCode": "Procesul serverului s-a încheiat cu codul {{code}}",

@@ -102,7 +102,6 @@ pub fn bundled_plugin_label(tier: Tier, id: &str) -> &'static str {
         "details" => "plugin:details",
         "file" => "plugin:file",
         "goal" => "plugin:goal",
-        "microsoft-office" => "plugin:microsoft-office",
         "pairing" => "plugin:pairing",
         "review" => "plugin:review",
         "rune-ui" => "plugin:rune-ui",

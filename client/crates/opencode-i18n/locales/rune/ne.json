@@ -306,7 +306,6 @@
   "rune.plugins.settingsError.title": "{{name}} सेटिङहरू रेन्डर गर्न सकिएन",
   "rune.plugins.settingsError.description": "स्क्रिप्ट त्रुटिका कारण यो सेटिङ पृष्ठ रोकियो। पुनः प्रयास गर्न प्लगइन पुनः लोड गर्नुहोस्।",
   "rune.codemode.interrupted": "टुल सञ्चालनमा अवरोध आयो",
-  "rune.office.openFailed": "यो फाइल देखाउन सकिएन।",
   "rune.sidecar.startFailed": "सर्भर सुरु गर्न सकिएन: {{error}}",
   "rune.sidecar.missingCommand": "सेवा कमान्ड उपलब्ध छैन",
   "rune.sidecar.exitedWithCode": "सर्भर प्रक्रिया कोड {{code}} सहित बन्द भयो",

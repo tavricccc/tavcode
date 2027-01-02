@@ -298,8 +298,6 @@ pub(crate) fn init_features() {
         rune_mcp::init();
         updater::init();
         settings::init();
-        #[cfg(feature = "office")]
-        office::init();
         #[cfg(not(target_arch = "wasm32"))]
         servers::init_sidecar();
     });
@@ -584,8 +582,6 @@ pub fn run_native() {
     }
     #[cfg(target_os = "macos")]
     rune::promote_launch_qos();
-    #[cfg(feature = "office")]
-    office::check_if_asked();
     launch::unwind_check_if_asked();
     if plugin_host::types::from_args() {
         return;
@@ -656,12 +652,10 @@ pub fn run_native() {
             .map(std::path::PathBuf::from)
             .as_deref(),
     );
-    // Where the browser and office engines live follows this app's data root (no I/O until opened).
+    // Where the browser engine lives follows this app's data root (no I/O until opened).
     if let Some(engine) = dirs::engine() {
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-        browser_pane::installer::set_home(engine.clone());
-        #[cfg(feature = "office")]
-        office::engine::set_home(engine);
+        browser_pane::installer::set_home(engine);
     }
     // Drive's run has no window: none of a window launch's platform hooks (the Mac app's launch,
     // the notification identity, the GPU/font warm-ups, the app icon) apply.

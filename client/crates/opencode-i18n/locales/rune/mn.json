@@ -306,7 +306,6 @@
   "rune.plugins.settingsError.title": "{{name}} тохиргоог харуулж чадсангүй",
   "rune.plugins.settingsError.description": "Скриптийн алдаа гарсны улмаас энэ тохиргооны хуудас зогслоо. Дахин оролдохын тулд нэмэлтийг дахин ачаална уу.",
   "rune.codemode.interrupted": "Хэрэгслийн гүйцэтгэл тасалдлаа",
-  "rune.office.openFailed": "Энэ файлыг харуулж чадсангүй.",
   "rune.sidecar.startFailed": "Серверийг эхлүүлж чадсангүй: {{error}}",
   "rune.sidecar.missingCommand": "Үйлчилгээний команд дутуу байна",
   "rune.sidecar.exitedWithCode": "Серверийн процесс {{code}} кодтойгоор дууслаа",

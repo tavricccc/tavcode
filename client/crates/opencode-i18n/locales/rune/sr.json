@@ -306,7 +306,6 @@
   "rune.plugins.settingsError.title": "Приказ подешавања за {{name}} није успео",
   "rune.plugins.settingsError.description": "Ова страница подешавања је престала са радом након грешке у скрипти. Поново учитајте додатак да бисте покушали поново.",
   "rune.codemode.interrupted": "Извршавање алата је прекинуто",
-  "rune.office.openFailed": "Ова датотека није могла да се прикаже.",
   "rune.sidecar.startFailed": "Покретање сервера није успело: {{error}}",
   "rune.sidecar.missingCommand": "Недостаје команда сервиса",
   "rune.sidecar.exitedWithCode": "Процес сервера је завршен са кодом {{code}}",

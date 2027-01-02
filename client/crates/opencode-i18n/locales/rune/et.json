@@ -306,7 +306,6 @@
   "rune.plugins.settingsError.title": "{{name}} seadete kuvamine nurjus",
   "rune.plugins.settingsError.description": "See seadete leht peatus skriptivea tõttu. Uuesti proovimiseks laadi pistikprogramm uuesti.",
   "rune.codemode.interrupted": "Tööriista täitmine katkestati",
-  "rune.office.openFailed": "Seda faili ei saanud kuvada.",
   "rune.sidecar.startFailed": "Serveri käivitamine nurjus: {{error}}",
   "rune.sidecar.missingCommand": "Teenuse käsk puudub",
   "rune.sidecar.exitedWithCode": "Serveriprotsess lõpetas koodiga {{code}}",

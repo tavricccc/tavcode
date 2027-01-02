@@ -754,8 +754,6 @@ pub(crate) fn quit_last() {
     crate::servers::sidecar::shutdown_on_quit(crate::background_notice::should_stop_service_on_quit());
     // First, so its threads have left their writes by the time the process ends.
     browser_pane::installer::quit();
-    #[cfg(feature = "office")]
-    crate::office::quit();
     rune::marks::mark("browser.engine.stopped");
     let deadline = if cfg!(pgo_generate) {
         120

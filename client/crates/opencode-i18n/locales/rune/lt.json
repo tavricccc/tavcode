@@ -306,7 +306,6 @@
   "rune.plugins.settingsError.title": "Nepavyko atvaizduoti {{name}} nustatymų",
   "rune.plugins.settingsError.description": "Šis nustatymų puslapis sustojo dėl scenarijaus klaidos. Įkelkite papildinį iš naujo, kad bandytumėte dar kartą.",
   "rune.codemode.interrupted": "Įrankio vykdymas nutrauktas",
-  "rune.office.openFailed": "Šio failo nepavyko parodyti.",
   "rune.sidecar.startFailed": "Nepavyko paleisti serverio: {{error}}",
   "rune.sidecar.missingCommand": "Trūksta tarnybos komandos",
   "rune.sidecar.exitedWithCode": "Serverio procesas baigė darbą su kodu {{code}}",

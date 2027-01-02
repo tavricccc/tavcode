@@ -52,10 +52,6 @@ pub(super) fn seed(mut found: Option<BTreeMap<String, Record>>) -> Option<BTreeM
     #[cfg(debug_assertions)]
     let repo_ids = super::sources::repo_builtin_ids();
     for (id, mut rec) in prebaked {
-        #[cfg(not(feature = "office"))]
-        if id == "microsoft-office" {
-            continue;
-        }
         #[cfg(debug_assertions)]
         if repo_ids.contains(id.as_str()) {
             continue;
@@ -102,10 +98,6 @@ pub(super) fn seed(mut found: Option<BTreeMap<String, Record>>) -> Option<BTreeM
 /// built-in, letting warm launches skip parsing `prebaked_en.json` with zero heap allocations.
 fn all_current(map: &BTreeMap<String, Record>) -> bool {
     super::sources::builtin_ids().all(|id| {
-        #[cfg(not(feature = "office"))]
-        if id == "microsoft-office" {
-            return true;
-        }
         let Some(embedded) = super::sources::embedded_hash(id) else {
             return true;
         };

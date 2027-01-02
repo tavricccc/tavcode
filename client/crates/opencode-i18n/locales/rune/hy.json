@@ -306,7 +306,6 @@
   "rune.plugins.settingsError.title": "Չհաջողվեց ցուցադրել «{{name}}» հավելման կարգավորումները",
   "rune.plugins.settingsError.description": "Կարգավորումների այս էջը դադարեց աշխատել սկրիպտի սխալի պատճառով։ Կրկին փորձելու համար վերաբեռնեք հավելումը։",
   "rune.codemode.interrupted": "Գործիքի կատարումն ընդհատվեց",
-  "rune.office.openFailed": "Այս ֆայլը հնարավոր չեղավ ցուցադրել։",
   "rune.sidecar.startFailed": "Չհաջողվեց գործարկել սերվերը՝ {{error}}",
   "rune.sidecar.missingCommand": "Բացակայում է ծառայության հրամանը",
   "rune.sidecar.exitedWithCode": "Սերվերի գործընթացն ավարտվեց {{code}} կոդով",

@@ -306,7 +306,6 @@
   "rune.plugins.settingsError.title": "{{name}} ayarları görüntülenemedi",
   "rune.plugins.settingsError.description": "Bu ayarlar sayfası bir betik hatası nedeniyle durdu. Tekrar denemek için eklentiyi yeniden yükleyin.",
   "rune.codemode.interrupted": "Araç yürütme kesintiye uğradı",
-  "rune.office.openFailed": "Bu dosya görüntülenemedi.",
   "rune.sidecar.startFailed": "Sunucu başlatılamadı: {{error}}",
   "rune.sidecar.missingCommand": "Hizmet komutu eksik",
   "rune.sidecar.exitedWithCode": "Sunucu işlemi {{code}} koduyla sonlandı",

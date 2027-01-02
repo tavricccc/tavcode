@@ -306,7 +306,6 @@
   "rune.plugins.settingsError.title": "ສະແດງການຕັ້ງຄ່າ {{name}} ບໍ່ສຳເລັດ",
   "rune.plugins.settingsError.description": "ໜ້າການຕັ້ງຄ່ານີ້ໄດ້ຢຸດເຮັດວຽກຫຼັງຈາກເກີດຂໍ້ຜິດພາດຂອງສະຄຣິບ. ໂຫຼດປລັກອິນໃໝ່ເພື່ອລອງໃໝ່.",
   "rune.codemode.interrupted": "ການເຮັດວຽກຂອງເຄື່ອງມືຖືກຂັດຈັງຫວະ",
-  "rune.office.openFailed": "ບໍ່ສາມາດສະແດງໄຟລ໌ນີ້ໄດ້.",
   "rune.sidecar.startFailed": "ເລີ່ມເຊີບເວີບໍ່ສຳເລັດ: {{error}}",
   "rune.sidecar.missingCommand": "ຂາດຄຳສັ່ງບໍລິການ",
   "rune.sidecar.exitedWithCode": "ຂະບວນການເຊີບເວີໄດ້ອອກດ້ວຍລະຫັດ {{code}}",

@@ -306,7 +306,6 @@
   "rune.plugins.settingsError.title": "فشل عرض إعدادات {{name}}",
   "rune.plugins.settingsError.description": "توقفت صفحة الإعدادات هذه بعد حدوث خطأ في البرنامج النصي. أعد تحميل الإضافة للمحاولة مجددًا.",
   "rune.codemode.interrupted": "تمت مقاطعة تنفيذ الأداة",
-  "rune.office.openFailed": "تعذّر عرض هذا الملف.",
   "rune.sidecar.startFailed": "فشل بدء تشغيل الخادم: {{error}}",
   "rune.sidecar.missingCommand": "أمر الخدمة مفقود",
   "rune.sidecar.exitedWithCode": "انتهت عملية الخادم بالرمز {{code}}",

@@ -306,7 +306,6 @@
   "rune.plugins.settingsError.title": "Det gick inte att visa inställningarna för {{name}}",
   "rune.plugins.settingsError.description": "Den här inställningssidan stoppades efter ett skriptfel. Ladda om tillägget för att försöka igen.",
   "rune.codemode.interrupted": "Verktygskörningen avbröts",
-  "rune.office.openFailed": "Den här filen kunde inte visas.",
   "rune.sidecar.startFailed": "Det gick inte att starta servern: {{error}}",
   "rune.sidecar.missingCommand": "Tjänstkommando saknas",
   "rune.sidecar.exitedWithCode": "Serverprocessen avslutades med kod {{code}}",

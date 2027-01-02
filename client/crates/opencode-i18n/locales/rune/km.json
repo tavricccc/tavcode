@@ -306,7 +306,6 @@
   "rune.plugins.settingsError.title": "ការបង្ហាញការកំណត់របស់ {{name}} បានបរាជ័យ",
   "rune.plugins.settingsError.description": "ទំព័រការកំណត់នេះបានឈប់ដំណើរការបន្ទាប់ពីមានកំហុសស្គ្រីប។ ផ្ទុកកម្មវិធីជំនួយឡើងវិញ ដើម្បីព្យាយាមម្តងទៀត។",
   "rune.codemode.interrupted": "ការដំណើរការឧបករណ៍ត្រូវបានរំខាន",
-  "rune.office.openFailed": "មិនអាចបង្ហាញឯកសារនេះបានទេ។",
   "rune.sidecar.startFailed": "មិនអាចចាប់ផ្តើមម៉ាស៊ីនមេបានទេ៖ {{error}}",
   "rune.sidecar.missingCommand": "បាត់ពាក្យបញ្ជាសេវាកម្ម",
   "rune.sidecar.exitedWithCode": "ដំណើរការម៉ាស៊ីនមេបានចាកចេញដោយមានកូដ {{code}}",

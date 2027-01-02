@@ -41,7 +41,6 @@ pub(crate) const EXCLUDED_SIBLING_BINARIES: &[&str] = &[
     "opencode-cli",
     "opencode-pty",
     "opencode-browser-engine",
-    "opencode-office-engine",
 ];
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

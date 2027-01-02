@@ -306,7 +306,6 @@
   "rune.plugins.settingsError.title": "Nastavení pluginu {{name}} se nepodařilo vykreslit",
   "rune.plugins.settingsError.description": "Tato stránka nastavení se zastavila po chybě skriptu. Znovu načtěte plugin a zkuste to znovu.",
   "rune.codemode.interrupted": "Provádění nástroje bylo přerušeno",
-  "rune.office.openFailed": "Tento soubor se nepodařilo zobrazit.",
   "rune.sidecar.startFailed": "Nepodařilo se spustit server: {{error}}",
   "rune.sidecar.missingCommand": "Chybí příkaz služby",
   "rune.sidecar.exitedWithCode": "Proces serveru byl ukončen s kódem {{code}}",

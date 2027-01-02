@@ -306,7 +306,6 @@
   "rune.plugins.settingsError.title": "แสดงผลการตั้งค่า {{name}} ไม่สำเร็จ",
   "rune.plugins.settingsError.description": "หน้าการตั้งค่านี้หยุดทำงานเนื่องจากข้อผิดพลาดของสคริปต์ โหลดปลั๊กอินซ้ำเพื่อลองอีกครั้ง",
   "rune.codemode.interrupted": "การทำงานของเครื่องมือถูกขัดจังหวะ",
-  "rune.office.openFailed": "ไม่สามารถแสดงไฟล์นี้ได้",
   "rune.sidecar.startFailed": "เริ่มการทำงานของเซิร์ฟเวอร์ไม่สำเร็จ: {{error}}",
   "rune.sidecar.missingCommand": "ไม่พบคำสั่งของบริการ",
   "rune.sidecar.exitedWithCode": "โพรเซสของเซิร์ฟเวอร์หยุดทำงานด้วยรหัส {{code}}",

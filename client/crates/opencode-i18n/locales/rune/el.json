@@ -306,7 +306,6 @@
   "rune.plugins.settingsError.title": "Αποτυχία εμφάνισης των ρυθμίσεων του {{name}}",
   "rune.plugins.settingsError.description": "Αυτή η σελίδα ρυθμίσεων σταμάτησε μετά από σφάλμα σεναρίου. Επαναφορτώστε το πρόσθετο για να προσπαθήσετε ξανά.",
   "rune.codemode.interrupted": "Η εκτέλεση του εργαλείου διακόπηκε",
-  "rune.office.openFailed": "Δεν ήταν δυνατή η εμφάνιση αυτού του αρχείου.",
   "rune.sidecar.startFailed": "Αποτυχία εκκίνησης διακομιστή: {{error}}",
   "rune.sidecar.missingCommand": "Λείπει η εντολή υπηρεσίας",
   "rune.sidecar.exitedWithCode": "Η διεργασία του διακομιστή τερματίστηκε με κωδικό {{code}}",
