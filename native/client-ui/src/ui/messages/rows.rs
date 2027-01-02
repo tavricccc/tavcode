@@ -441,70 +441,23 @@ pub(super) fn render_virtual_row(
         VirtualRow::WaitingDot => {
             let inner = if ctx.content.bubbles {
                 let padding = t.ui.tokens.spacing.lg;
-                let active_subs: Vec<&Thread> = app
-                    .threads
-                    .iter()
-                    .filter(|x| {
-                        x.parent_thread_id.as_deref() == Some(ctx.thread.id.as_str())
-                            && matches!(
-                                x.status,
-                                ThreadStatus::Running | ThreadStatus::WaitingSubagent | ThreadStatus::NeedsApproval
-                            )
-                    })
-                    .collect();
-                let has_subs = !active_subs.is_empty();
+                let working = working_subagents(&app.threads, &ctx.thread.id);
                 let mut bubble = div()
                     .id(SharedString::from(format!("typing-bubble-{}", ctx.thread.id)))
                     .flex()
                     .items_center()
                     .gap(px(8.0))
+                    .max_w_full()
                     // As tall as a reply of one line, which takes its place.
                     .h(px(reply_line_height(t) + padding * 2.0))
                     .px(px(padding))
                     .smooth(t.card_radius(), t.muted);
-                if has_subs {
-                    const MAX_VISIBLE: usize = 4;
-                    let extra = active_subs.len().saturating_sub(MAX_VISIBLE);
-                    let mut stack = div().flex().items_center().flex_none();
-                    for (i, sub) in active_subs.iter().take(MAX_VISIBLE).enumerate() {
-                        stack = stack.child(
-                            div()
-                                .flex_none()
-                                .size(px(22.0))
-                                .rounded_full()
-                                .bg(t.canvas)
-                                .border_2()
-                                .border_color(t.muted)
-                                .when(i > 0, |el| el.ml(px(-7.0)))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(app.provider_mark(
-                                    Some(&sub.environment_id),
-                                    sub.provider_driver,
-                                    &sub.provider_badge,
-                                    13.0,
-                                )),
-                        );
-                    }
-                    if extra > 0 {
-                        stack = stack.child(
-                            div()
-                                .flex_none()
-                                .size(px(22.0))
-                                .rounded_full()
-                                .bg(t.canvas)
-                                .border_2()
-                                .border_color(t.muted)
-                                .ml(px(-7.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(10.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(t.text_muted)
-                                .child(SharedString::from(format!("+{extra}"))),
-                        );
+                if let Some((label, needs_approval)) = working_subagents_label(&working) {
+                    let mut drivers: Vec<DriverKind> = Vec::new();
+                    for sub in &working {
+                        if !drivers.contains(&sub.provider_driver) {
+                            drivers.push(sub.provider_driver);
+                        }
                     }
                     bubble = bubble
                         .cursor_pointer()
@@ -512,7 +465,15 @@ pub(super) fn render_virtual_row(
                         .on_tap(cx.listener(|this, _, _, cx| {
                             this.open_surface(crate::ui::SurfaceTab::Subagents, cx);
                         }))
-                        .child(stack);
+                        .children(drivers.into_iter().map(|driver| driver_mark(driver, 15.0, t)))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(t.font(13.0))
+                                .text_color(if needs_approval { t.warning } else { t.text_muted })
+                                .child(SharedString::from(label)),
+                        );
                 }
                 let bubble = bubble.child(typing_dots(
                     SharedString::from(format!("typing-dots-{}", ctx.thread.id)),
@@ -617,4 +578,52 @@ fn space_above_row(ctx: &VirtualRenderCtx, ix: usize) -> f32 {
         return blocks.and_then(|b| Some(md_gap(b.get(last)?, b.get(block)?, false))).unwrap_or(0.0);
     }
     row_margins(ctx, &above.kind).1.max(row_margins(ctx, &row.kind).0)
+}
+
+/// The subagents of a conversation that have not finished.
+fn working_subagents<'a>(threads: &'a [Thread], parent: &str) -> Vec<&'a Thread> {
+    threads
+        .iter()
+        .filter(|thread| {
+            thread.parent_thread_id.as_deref() == Some(parent)
+                && matches!(
+                    thread.status,
+                    ThreadStatus::Running | ThreadStatus::WaitingSubagent | ThreadStatus::NeedsApproval
+                )
+        })
+        .collect()
+}
+
+/// What the subagents do, and whether one of them waits for the user.
+fn working_subagents_label(working: &[&Thread]) -> Option<(String, bool)> {
+    let waiting = working.iter().filter(|thread| thread.status == ThreadStatus::NeedsApproval).count();
+    let title = || clean_single_line(&working[0].title);
+    Some(match (working.len(), waiting) {
+        (0, _) => return None,
+        (1, 1) if !title().is_empty() => (format!("等待核准 · {}", title()), true),
+        (1, 0) if !title().is_empty() => (title(), false),
+        (_, 0) => (format!("{} 個子代理", working.len()), false),
+        (_, waiting) => (format!("{waiting} 個子代理等待核准"), true),
+    })
+}
+
+#[test]
+fn working_subagents_are_named_or_counted() {
+    let thread = |id: &str, parent: Option<&str>, status: &str| -> Thread {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "environmentId": "e", "parentThreadId": parent, "title": format!("做 {id}"),
+            "providerInstanceId": "p", "providerDriver": "claude", "status": status,
+        }))
+        .unwrap()
+    };
+    let label = |threads: &[Thread]| working_subagents_label(&working_subagents(threads, "main"));
+    let (a, b) = (thread("a", Some("main"), "running"), thread("b", Some("main"), "waiting_subagent"));
+    let done = thread("c", Some("main"), "idle");
+    let other = thread("d", Some("else"), "running");
+    assert_eq!(label(&[done.clone(), other.clone()]), None);
+    assert_eq!(label(&[a.clone(), done, other]), Some(("做 a".into(), false)));
+    assert_eq!(label(&[a.clone(), b]), Some(("2 個子代理".into(), false)));
+    let asks = thread("e", Some("main"), "needs_approval");
+    assert_eq!(label(&[asks.clone()]), Some(("等待核准 · 做 e".into(), true)));
+    assert_eq!(label(&[a, asks]), Some(("1 個子代理等待核准".into(), true)));
 }
