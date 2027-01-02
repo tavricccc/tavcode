@@ -130,7 +130,7 @@ fn standing(app: &TavcodeApp, thread: &Thread, schedule: &ThreadAutoResume) -> S
     Standing {
         manual,
         switched: schedule.provider_instance_id != thread.provider_instance_id,
-        turned_off: !manual && !schedule.automatic.unwrap_or_else(|| app.auto_resume_for(Some(&thread.environment_id))),
+        turned_off: !schedule.is_on(app.auto_resume_for(Some(&thread.environment_id))),
         snoozed: snoozed.is_some(),
         unknown: schedule.resume_at.is_empty(),
         at: format_reset_time(at, now),
@@ -143,7 +143,7 @@ fn standing(app: &TavcodeApp, thread: &Thread, schedule: &ThreadAutoResume) -> S
 pub(super) fn menu_actions(app: &TavcodeApp, thread: &Thread) -> Vec<(&'static str, &'static str, ResumeAction)> {
     let Some(schedule) = &thread.auto_resume else { return Vec::new() };
     let now = standing(app, thread, schedule);
-    if now.manual || now.switched || now.unknown {
+    if now.switched || now.unknown || now.manual && !now.turned_off {
         return Vec::new();
     }
     let mut actions = Vec::new();
@@ -217,7 +217,7 @@ fn render_schedule(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut 
     } else if now.unknown {
         (format!("不會自動{verb}"), Some("查不到重置時間".to_owned()))
     } else if now.turned_off {
-        (format!("自動{verb}已暫停"), now.wait.is_some().then(|| format!("{} 重置", now.at)))
+        (format!("自動{verb}已暫停"), now.wait.is_some().then(|| if now.manual { format!("原定 {} 送出", now.at) } else { format!("{} 重置", now.at) }))
     } else if checking {
         ("正在確認額度".to_owned(), None)
     } else if now.manual {
@@ -235,7 +235,7 @@ fn render_schedule(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut 
         }
     };
     let (label, action) = if now.turned_off && !now.unknown {
-        let label = match (now.wait.is_some(), now.continues) {
+        let label = match (now.wait.is_some() && !now.manual, now.continues) {
             (true, true) => "重置後繼續",
             (true, false) => "重置後送出",
             (false, true) => "恢復自動繼續",

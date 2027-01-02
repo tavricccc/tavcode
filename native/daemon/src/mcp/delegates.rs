@@ -155,6 +155,7 @@ impl McpServer {
             "lastMessage": last_msg,
             "updatedAt": thread.updated_at,
         });
+        base.as_object_mut().unwrap().extend(self.sessions.pending(&thread));
         if include_process || include_tools {
             let recent = self.store.get_recent_filtered_thread_events(
                 tid,
@@ -211,12 +212,9 @@ impl McpServer {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| "threadId is required".to_string())?;
-        let stopped = self.sessions.stop_session(tid, "由父對話取消").await;
-        // Messages held until a quota is reset would start the delegate again.
-        self.sessions.cancel_auto_resume(tid);
-        match stopped {
-            Some(t) => Ok(tool_result(
-                json!({ "ok": true, "threadId": t.id, "status": t.status }),
+        match self.sessions.cancel_delegate(tid).await {
+            Some((t, dropped)) => Ok(tool_result(
+                json!({ "ok": true, "threadId": t.id, "status": t.status, "droppedMessages": dropped }),
                 false,
             )),
             None => Ok(tool_result(

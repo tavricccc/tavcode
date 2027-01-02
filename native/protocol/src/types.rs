@@ -476,6 +476,14 @@ pub struct ThreadAutoResume {
     pub updated_at: String,
 }
 
+impl ThreadAutoResume {
+    /// Whether it sends itself at its time. `enabled` is the setting for conversations stopped by
+    /// a quota; a time the user chose does not depend on it.
+    pub fn is_on(&self, enabled: bool) -> bool {
+        self.automatic.unwrap_or(self.reason == "manual" || enabled)
+    }
+}
+
 /// Something an agent left running, which outlives its answer.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

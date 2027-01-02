@@ -111,7 +111,7 @@ impl SessionManager {
             .get_thread(id)
             .and_then(|t| t.auto_resume)
             .ok_or("排程已結束")?;
-        if ar.updated_at != version || ar.reason == "manual" {
+        if ar.updated_at != version || ar.reason == "manual" && !matches!(action, "pause" | "resume") {
             return Err("排程已更新，請重試".into());
         }
         match action {
@@ -126,7 +126,7 @@ impl SessionManager {
         self.save_recovery(id, ar)
     }
 
-    fn save_recovery(&self, id: &str, mut ar: ThreadAutoResume) -> Result<Thread, String> {
+    pub(super) fn save_recovery(&self, id: &str, mut ar: ThreadAutoResume) -> Result<Thread, String> {
         ar.updated_at = now_iso();
         let updated = self
             .store

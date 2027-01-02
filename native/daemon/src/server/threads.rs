@@ -316,7 +316,7 @@ pub(super) async fn handle_stop_thread(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    match state.sessions.stop_session(&id, "使用者手動停止").await {
+    match state.sessions.stop_by_user(&id).await {
         Some(t) => Json(t).into_response(),
         None => err_json(StatusCode::NOT_FOUND, "Thread not found"),
     }

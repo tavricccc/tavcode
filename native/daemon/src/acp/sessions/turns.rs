@@ -522,20 +522,7 @@ impl SessionManager {
             }
             live.client.dispose().await;
         }
-        // Cancel pending secrets
-        if let Some(map) = self.pending_secrets.lock().remove(thread_id) {
-            for (req_id, sec) in map {
-                let _ = sec.tx.send(None);
-                self.set_question(thread_id, &req_id, false);
-                let ev = self.store.append_event(
-                    thread_id,
-                    "secret_resolved",
-                    json!({ "requestId": req_id, "status": "cancelled" }),
-                    None,
-                );
-                self.emit_thread_event(ev);
-            }
-        }
+        self.cancel_secrets(thread_id);
         let ev = self.store.append_event(
             thread_id,
             "status_change",

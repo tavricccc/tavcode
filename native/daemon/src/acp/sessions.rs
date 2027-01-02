@@ -9,11 +9,15 @@ mod agent_events;
 mod answers;
 mod schedules;
 mod reports;
+mod pending;
+mod secrets;
 mod threads;
 
 use prompt::*;
 pub use live::*;
 use answers::*;
+pub use secrets::{SecretAnswer, SecretWait};
+use secrets::PendingSecret;
 
 use crate::acp::options::{
     build_custom_mcp_server, build_mcp_http_server, check_agent_version, extract_context_usage,
@@ -43,7 +47,6 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
-use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use activity::Activity;

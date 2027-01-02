@@ -11,10 +11,6 @@ pub(in crate::acp) struct PendingForm {
     pub(super) is_async: bool,
 }
 
-pub(in crate::acp) struct PendingSecret {
-    pub(super) tx: oneshot::Sender<Option<String>>,
-}
-
 impl SessionManager {
     pub async fn approve(&self, thread_id: &str, input: ApprovalDecisionInput) -> bool {
         let still_waiting = {
@@ -119,86 +115,6 @@ impl SessionManager {
             }
         }
         true
-    }
-
-    pub fn request_secret(
-        &self,
-        thread_id: &str,
-        label: &str,
-        description: Option<&str>,
-    ) -> (String, oneshot::Receiver<Option<String>>) {
-        let request_id = format!("sec_{}", Uuid::new_v4().simple());
-        let (tx, rx) = oneshot::channel();
-        self.pending_secrets
-            .lock()
-            .entry(thread_id.to_string())
-            .or_default()
-            .insert(request_id.clone(), PendingSecret { tx });
-        self.set_question(thread_id, &request_id, true);
-        let ev = self.store.append_event(
-            thread_id,
-            "secret_request",
-            json!({
-                "requestId": request_id,
-                "label": label,
-                "description": description,
-            }),
-            None,
-        );
-        self.emit_thread_event(ev);
-        (request_id, rx)
-    }
-
-    pub fn submit_secret(&self, thread_id: &str, input: SecretSubmissionInput) -> bool {
-        let pending = {
-            let mut outer = self.pending_secrets.lock();
-            outer
-                .get_mut(thread_id)
-                .and_then(|m| m.remove(&input.request_id))
-        };
-        let Some(sec) = pending else {
-            return false;
-        };
-        let value = if input.cancelled == Some(true) {
-            None
-        } else {
-            input.value
-        };
-        let status = if value.is_some() {
-            "submitted"
-        } else {
-            "cancelled"
-        };
-        let _ = sec.tx.send(value);
-        self.set_question(thread_id, &input.request_id, false);
-        let ev = self.store.append_event(
-            thread_id,
-            "secret_resolved",
-            json!({ "requestId": input.request_id, "status": status }),
-            None,
-        );
-        self.emit_thread_event(ev);
-        true
-    }
-
-    pub fn cancel_secret(&self, thread_id: &str, request_id: &str, status: &str) {
-        let removed = {
-            let mut outer = self.pending_secrets.lock();
-            outer
-                .get_mut(thread_id)
-                .and_then(|m| m.remove(request_id))
-                .is_some()
-        };
-        if removed {
-            self.set_question(thread_id, request_id, false);
-            let ev = self.store.append_event(
-                thread_id,
-                "secret_resolved",
-                json!({ "requestId": request_id, "status": status }),
-                None,
-            );
-            self.emit_thread_event(ev);
-        }
     }
 
     /// Tells every device whether the user has something to answer.

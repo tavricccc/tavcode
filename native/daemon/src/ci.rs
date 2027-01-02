@@ -35,7 +35,7 @@ impl Run {
     }
 
     fn failed(&self) -> bool {
-        self.is_over() && !matches!(self.result(), "success" | "neutral" | "skipped")
+        self.is_over() && !matches!(self.result(), "success" | "neutral" | "skipped" | "cancelled")
     }
 }
 
@@ -44,6 +44,8 @@ pub enum Verdict {
     NoRuns,
     Running,
     Passed,
+    /// Nothing failed, but somebody stopped a run.
+    Cancelled,
     Failed,
 }
 
@@ -67,10 +69,12 @@ pub fn verdict(runs: &[Run]) -> Verdict {
         Verdict::NoRuns
     } else if runs.iter().any(Run::failed) {
         Verdict::Failed
-    } else if runs.iter().all(Run::is_over) {
-        Verdict::Passed
-    } else {
+    } else if !runs.iter().all(Run::is_over) {
         Verdict::Running
+    } else if runs.iter().any(|run| run.result() == "cancelled") {
+        Verdict::Cancelled
+    } else {
+        Verdict::Passed
     }
 }
 
@@ -200,8 +204,11 @@ mod tests {
         ]);
         assert_eq!(runs.iter().map(|r| r.database_id).collect::<Vec<_>>(), [4, 2]);
         assert_eq!(verdict(&runs), Verdict::Passed);
-        // Nothing made up for this one.
-        assert_eq!(verdict(&current_runs(vec![run(1, "iOS", "push", "completed", "cancelled")])), Verdict::Failed);
+        // Nothing made up for this one. It says nothing about the code, and the others still count.
+        let stopped = run(1, "iOS", "push", "completed", "cancelled");
+        assert_eq!(verdict(std::slice::from_ref(&stopped)), Verdict::Cancelled);
+        assert_eq!(verdict(&[stopped.clone(), run(2, "Windows", "push", "in_progress", "")]), Verdict::Running);
+        assert_eq!(verdict(&[stopped, run(2, "Windows", "push", "completed", "failure")]), Verdict::Failed);
     }
 
     #[test]

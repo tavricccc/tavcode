@@ -41,7 +41,7 @@ fn build_first_turn_intro(thread: &Thread) -> String {
         .unwrap_or_else(|| "medium".to_string());
     format!(
         "<runtime_info>tavcode · {}/{} ({}) · cwd={}\n\
-Deferred MCP (tool_search/tool_call): thread_create/read/list/search/send/organize, wait_for_thread, wait_for_ci, notify_on_finish, wait_list/cancel, device_list, process_list/stop, html_preview/html_render, request_secret, schedule_task/list/update/run_now/cancel, mcp_server_update.\n\
+Deferred MCP (tool_search/tool_call): thread_create/read/list/search/send/organize/pending, wait_for_thread, wait_for_ci, notify_on_finish, wait_list/cancel, device_list, process_list/stop, html_preview/html_render, request_secret, schedule_task/list/update/run_now/cancel, mcp_server_update.\n\
 Rules:\n\
 - prepare_bash (deferred): before running long (>6000 bytes) or double-backslash Git Bash scripts on Windows, pass the original script as command and run the returned command in Bash through normal approvals. Never include secrets.\n\
 - Delegate only when explicitly requested, exclusively through tavcode delegate_task. Never use provider-native subagents, agent CLIs or thread_create as a substitute. If already delegated, any authorized additional work must be a sibling reporting to the root.\n\
@@ -52,7 +52,7 @@ Rules:\n\
 - To wait for another conversation: wait_for_thread. For GitHub CI of a pushed commit: wait_for_ci, never `gh run watch` or polling. Then end your turn; tavcode wakes you with the result.\n\
 - notify_on_finish: when the user wants another model told once this conversation ends.\n\
 - html_preview→html_render: for charts, comparisons, visuals, or visual/UI demos (never start a server for it).\n\
-- request_secret: for any login, token, PIN, pairing code, or sudo password only the user can give (never ask in chat; use delivery=\"file\" for sudo -S).\n\
+- request_secret: for any login, token, PIN, pairing code, or sudo password only the user can give (never ask in chat; use delivery=\"file\" for sudo -S). When it returns status \"waiting\", follow its next.\n\
 - schedule_task: when only asked to schedule, set the schedule without running the prompt immediately.\n\
 - mcp_server_update: when user asks to add or change MCP servers for agents (never edit config files manually).\n\
 - Link files as [name:line](file:///abs/path), images as ![alt](/abs/path).</runtime_info>",

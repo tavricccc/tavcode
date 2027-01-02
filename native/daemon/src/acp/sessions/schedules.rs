@@ -116,6 +116,10 @@ impl SessionManager {
     pub fn cancel_auto_resume(&self, thread_id: &str) -> Option<Thread> {
         let busy = self.resuming.lock();
         if busy.contains(thread_id) { return None; }
+        self.drop_schedule(thread_id)
+    }
+
+    pub(super) fn drop_schedule(&self, thread_id: &str) -> Option<Thread> {
         self.early_resumes.lock().remove(thread_id);
         let updated = self.store.update_thread(
             thread_id,
@@ -155,7 +159,7 @@ impl SessionManager {
         if !self.resuming.lock().insert(id.to_owned()) { return Ok(()); }
         let current = self.store.get_thread(id).and_then(|t| t.auto_resume);
         let result = if current.is_some_and(|ar| ar.updated_at == version && !queue::snoozed(&ar)
-            && (ar.reason == "manual" || ar.automatic.unwrap_or_else(|| self.store.get_app_settings().auto_resume_enabled)))
+            && ar.is_on(self.store.get_app_settings().auto_resume_enabled))
         {
             self.send_schedule(id).await.map(|_| ())
         } else {
@@ -218,7 +222,7 @@ impl SessionManager {
                 thread.status,
                 ThreadStatus::Running | ThreadStatus::WaitingSubagent | ThreadStatus::NeedsApproval
             );
-            if !ar.resume_at.is_empty() && ar.automatic.unwrap_or(global_enabled)
+            if !ar.resume_at.is_empty() && ar.is_on(global_enabled)
                 && !queue::snoozed(&ar)
                 && !busy
                 && ar.retry_count.is_none()
@@ -266,7 +270,7 @@ impl SessionManager {
             .into_iter()
             .filter_map(|thread| {
                 let schedule = thread.auto_resume.clone()?;
-                let ready = !schedule.resume_at.is_empty() && (schedule.reason == "manual" || schedule.automatic.unwrap_or(enabled))
+                let ready = !schedule.resume_at.is_empty() && schedule.is_on(enabled)
                     && !queue::snoozed(&schedule)
                     && schedule.provider_instance_id == thread.provider_instance_id
                     && !matches!(

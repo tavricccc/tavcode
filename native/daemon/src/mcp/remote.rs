@@ -10,6 +10,7 @@ const REMOTE_TOOLS: &[&str] = &[
     "thread_read",
     "thread_search",
     "thread_send",
+    "thread_pending",
     "delegate_task",
     "delegate_status",
     "task_status",

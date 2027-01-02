@@ -13,8 +13,8 @@ pub fn notice(
     match thread.status {
         ThreadStatus::NeedsApproval => Some(if thread.asks { "有問題等你回答" } else { "等待核准" }.to_owned()),
         ThreadStatus::Error if let Some(schedule) = &thread.auto_resume => {
-            let goes_on = schedule.reason == "manual"
-                || !schedule.resume_at.is_empty() && schedule.automatic.unwrap_or(settings.auto_resume_enabled);
+            let goes_on = schedule.is_on(settings.auto_resume_enabled)
+                && (schedule.reason == "manual" || !schedule.resume_at.is_empty());
             Some(if goes_on { "執行中斷，等待自動繼續" } else { "已達用量上限，工作已停下" }.to_owned())
         }
         ThreadStatus::Error => Some("執行失敗".to_owned()),

@@ -44,7 +44,7 @@ pub(super) fn eager_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "delegate_cancel",
-            "description": "Stop a delegated child thread and its process tree.",
+            "description": "Stop a delegated child thread and its process tree, and drop its messages that were not sent yet.",
             "inputSchema": {
                 "type": "object",
                 "required": ["threadId"],
@@ -244,15 +244,15 @@ pub(super) fn deferred_tool_defs() -> Vec<(Value, &'static str)> {
         (
             json!({
                 "name": "request_secret",
-                "description": "Ask the user for a password, token, PIN, or sudo secret via a masked UI prompt.",
+                "description": "Ask the user for a password, token, PIN, or sudo secret via a masked UI prompt. Waits up to 45 seconds, then returns status \"waiting\" while the prompt stays open: follow its `next`.",
                 "inputSchema": {
                     "type": "object",
-                    "required": ["label"],
                     "properties": {
-                        "label": { "type": "string" },
+                        "label": { "type": "string", "description": "Required for a new prompt." },
+                        "requestId": { "type": "string", "description": "An open prompt, instead of a new one: waits for its answer or gets it." },
                         "reason": { "type": "string" },
                         "delivery": { "type": "string", "enum": ["value", "file"] },
-                        "timeoutSeconds": { "type": "number" }
+                        "timeoutSeconds": { "type": "number", "description": "How long the prompt stays open. Default 900, at most 3600." }
                     },
                     "additionalProperties": false
                 }
@@ -359,6 +359,7 @@ pub(super) fn deferred_tool_defs() -> Vec<(Value, &'static str)> {
         ),
     ];
     tools.extend(devices::schemas());
+    tools.extend(pending::schemas());
     tools.extend(processes::schemas());
     tools.extend(servers::schemas());
     tools.extend(waits::schemas());

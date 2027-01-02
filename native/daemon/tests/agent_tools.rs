@@ -364,3 +364,105 @@ async fn a_question_closes_when_the_agent_stops_waiting() {
     wait_for("the question to close", || !asks()).await;
     assert_eq!(events(&daemon, &thread, "secret_resolved")[0]["status"], "cancelled");
 }
+
+#[tokio::test]
+async fn an_answer_that_comes_after_the_call_wakes_the_agent() {
+    let dir = TempDir::new().unwrap();
+    let daemon = start(&dir, 0).await;
+    let agent = add_mock_agent(&daemon).await;
+    let thread = add_thread(&daemon, &dir, &agent, "asker", "auto").await;
+    let sessions = &daemon.state.sessions;
+    let moment = std::time::Duration::from_millis(50);
+    let hour = std::time::Duration::from_secs(3600);
+    let asks = || daemon.state.store.get_thread(&thread).unwrap().asks;
+
+    let id = sessions.request_secret(&thread, "PIN", None, false, hour);
+    assert!(sessions.hear_secret(&thread, &id, moment).await.is_ok());
+    assert!(asks(), "the prompt outlives the call");
+
+    post(&daemon, &format!("/api/threads/{thread}/secret"), json!({ "requestId": id, "value": "hunter2" })).await;
+    assert!(!asks());
+    answer(&daemon, &thread, 1).await;
+    let told = events(&daemon, &thread, "user_message")[0]["content"].as_str().unwrap().to_owned();
+    assert!(told.contains(&id) && !told.contains("hunter2"), "{told}");
+    let got = call(&daemon, &thread, "request_secret", json!({ "requestId": id })).await.unwrap();
+    assert_eq!(got["value"], "hunter2");
+    assert!(call(&daemon, &thread, "request_secret", json!({ "requestId": id })).await.is_err(), "given out once");
+
+    // Nobody answers this one.
+    let id = sessions.request_secret(&thread, "PIN", None, false, moment);
+    wait_for("the prompt to close", || !asks()).await;
+    answer(&daemon, &thread, 2).await;
+    assert!(call(&daemon, &thread, "request_secret", json!({ "requestId": id })).await.is_err());
+    daemon.close().await;
+}
+
+#[tokio::test]
+async fn agents_see_and_take_back_what_was_not_sent() {
+    let dir = TempDir::new().unwrap();
+    let daemon = start(&dir, 0).await;
+    let agent = add_mock_agent(&daemon).await;
+    let parent = add_thread(&daemon, &dir, &agent, "parent", "auto").await;
+    let other = add_thread(&daemon, &dir, &agent, "other", "auto").await;
+    let made = call(&daemon, &parent, "delegate_task", json!({ "instance": "mock-acp", "task": "hello" })).await.unwrap();
+    let child = made["childThreadId"].as_str().unwrap().to_owned();
+    answer(&daemon, &child, 1).await;
+
+    let sessions = &daemon.state.sessions;
+    let hold = |id: &str, text: &str| {
+        sessions.queue_auto_resume(id, text, None, Some("limit_reached"), None, None).unwrap();
+    };
+    for id in [&child, &other] {
+        hold(id, "first");
+        hold(id, "second");
+    }
+    let seen = call(&daemon, &parent, "delegate_status", json!({ "threadId": child })).await.unwrap();
+    assert_eq!(seen["held"]["sendsItself"], true);
+    assert_eq!(seen["held"]["messages"][1]["content"], "second");
+    let read = call(&daemon, &parent, "thread_read", json!({ "threadId": child, "mode": "status" })).await.unwrap();
+    assert_eq!(read["held"], seen["held"]);
+
+    let change = async |args: Value| call(&daemon, &parent, "thread_pending", args).await;
+    let one = &seen["held"]["messages"][0]["messageId"];
+    let taken = change(json!({ "threadId": child, "action": "withdraw", "messageId": one })).await.unwrap();
+    assert_eq!(taken["withdrawn"][0]["content"], "first");
+    assert!(change(json!({ "threadId": child, "action": "withdraw", "messageId": one })).await.is_err());
+    let paused = change(json!({ "threadId": child, "action": "pause" })).await.unwrap();
+    assert_eq!(paused["pending"]["held"]["sendsItself"], false);
+    assert!(change(json!({ "threadId": child, "action": "resume" })).await.is_err(), "only the user can");
+
+    // Somebody else's conversation needs the user's word.
+    let mut foreign = json!({ "threadId": other, "action": "withdraw" });
+    assert!(change(foreign.clone()).await.unwrap_err().contains("userNamedIt"));
+    foreign["userNamedIt"] = json!(true);
+    assert_eq!(change(foreign).await.unwrap()["withdrawn"].as_array().unwrap().len(), 2);
+    assert!(daemon.state.store.get_thread(&other).unwrap().auto_resume.is_none());
+
+    let cancelled = call(&daemon, &parent, "delegate_cancel", json!({ "threadId": child })).await.unwrap();
+    assert_eq!(cancelled["droppedMessages"], 1);
+    daemon.close().await;
+}
+
+#[tokio::test]
+async fn a_stop_by_the_user_pauses_what_is_held() {
+    let dir = TempDir::new().unwrap();
+    let daemon = start(&dir, 0).await;
+    let agent = add_mock_agent(&daemon).await;
+    let sessions = &daemon.state.sessions;
+    let past = "2020-01-01T00:00:00Z";
+    for reason in ["limit_reached", "manual"] {
+        let thread = add_thread(&daemon, &dir, &agent, reason, "auto").await;
+        sessions.queue_auto_resume(&thread, "go on", None, Some(reason), Some(past), None).unwrap();
+        post(&daemon, &format!("/api/threads/{thread}/stop"), json!({})).await;
+        sessions.run_due_auto_resumes().await;
+
+        let held = daemon.state.store.get_thread(&thread).unwrap().auto_resume.expect("the message is kept");
+        assert_eq!((held.items[0].content.as_str(), held.automatic), ("go on", Some(false)));
+        assert!(events(&daemon, &thread, "user_message").is_empty(), "{reason} was sent");
+
+        sessions.change_recovery(&thread, "resume", &held.updated_at).unwrap();
+        sessions.run_due_auto_resumes().await;
+        answer(&daemon, &thread, 1).await;
+    }
+    daemon.close().await;
+}

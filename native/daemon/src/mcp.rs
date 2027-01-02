@@ -4,6 +4,7 @@ mod threads;
 mod delegates;
 mod html;
 mod devices;
+mod pending;
 mod processes;
 mod remote;
 mod schedules;
@@ -17,7 +18,7 @@ use events::*;
 use definitions::*;
 
 use access::Caller;
-use crate::acp::sessions::SessionManager;
+use crate::acp::sessions::{SecretAnswer, SecretWait, SessionManager};
 use crate::auth::accepts_token;
 use crate::bash_script::prepare_bash;
 use crate::db::{DaemonStore, ThreadListFilter};
@@ -238,6 +239,7 @@ impl McpServer {
             "thread_read" => self.thread_read(args, caller).await,
             "thread_search" => self.thread_search(args, caller),
             "thread_send" => self.thread_send(args, caller).await,
+            "thread_pending" => self.thread_pending(args, caller).await,
             "thread_create" => self.thread_create(args, caller).await,
             "thread_organize" => self.thread_organize(args, caller),
             "delegate_task" => self.delegate_task(args, caller).await,

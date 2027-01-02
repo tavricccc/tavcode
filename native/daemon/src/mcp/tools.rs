@@ -1,5 +1,9 @@
 //! Tools that find and call other tools, and the small ones without a file of their own.
 use super::*;
+use std::time::Duration;
+
+/// Agents give up on a tool call after about a minute.
+const SECRET_CALL: Duration = Duration::from_secs(45);
 
 impl McpServer {
     pub(super) fn tool_search(&self, args: &Value) -> Result<Value, String> {
@@ -209,87 +213,41 @@ impl McpServer {
     }
 
     pub(super) async fn request_secret(&self, args: &Value, caller: &Caller) -> Result<Value, String> {
-        let caller_thread_id = caller.thread_id.as_deref();
-        let tid = caller_thread_id.ok_or_else(|| {
-            "request_secret must be called from an active thread session".to_string()
-        })?;
-        let label = args
-            .get("label")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| "label is required".to_string())?;
-        let reason = args.get("reason").and_then(|v| v.as_str());
-        let delivery = if args.get("delivery").and_then(|v| v.as_str()) == Some("file") {
-            "file"
-        } else {
-            "value"
-        };
-        let timeout_secs = args
-            .get("timeoutSeconds")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(300)
-            .clamp(15, 900);
-        let (req_id, rx) = self.sessions.request_secret(tid, label, reason);
-        let _open = OpenSecret { sessions: &self.sessions, thread_id: tid, request_id: &req_id };
-        let timed =
-            tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), rx).await;
-        let (val, timed_out) = match timed {
-            Ok(Ok(v)) => (v, false),
-            Ok(Err(_)) => (None, false),
-            Err(_) => {
-                self.sessions.cancel_secret(tid, &req_id, "timeout");
-                (None, true)
+        let tid = caller.thread_id.as_deref()
+            .ok_or("request_secret must be called from an active thread session")?;
+        let request_id = match str_arg(args, "requestId") {
+            Some(open) => open.to_owned(),
+            None => {
+                let label = str_arg(args, "label").ok_or("label is required")?;
+                let seconds = args.get("timeoutSeconds").and_then(|v| v.as_u64()).unwrap_or(900).clamp(15, 3600);
+                let to_file = str_arg(args, "delivery") == Some("file");
+                let time = Duration::from_secs(seconds);
+                self.sessions.request_secret(tid, label, str_arg(args, "reason"), to_file, time)
             }
         };
-        match val {
-            Some(secret) if delivery == "file" => {
-                let file = std::env::temp_dir()
-                    .join(format!("tavcode-secret-{}.txt", Uuid::new_v4().simple()));
+        let result = match self.sessions.hear_secret(tid, &request_id, SECRET_CALL).await? {
+            SecretWait::Over(SecretAnswer::Given(secret), true) => {
+                let file = std::env::temp_dir().join(format!("tavcode-secret-{}.txt", Uuid::new_v4().simple()));
                 std::fs::write(&file, &secret).map_err(|e| e.to_string())?;
-                Ok(tool_result(
-                    json!({
-                        "ok": true,
-                        "requestId": req_id,
-                        "delivery": "file",
-                        "path": file.to_string_lossy(),
-                    }),
-                    false,
-                ))
+                json!({ "ok": true, "requestId": request_id, "delivery": "file", "path": file.to_string_lossy() })
             }
-            Some(secret) => Ok(tool_result(
-                json!({
-                    "ok": true,
-                    "requestId": req_id,
-                    "delivery": "value",
-                    "value": secret,
-                }),
-                false,
-            )),
-            None if timed_out => Ok(tool_result(
-                json!({ "ok": false, "requestId": req_id, "status": "timeout" }),
-                false,
-            )),
-            None => Ok(tool_result(
-                json!({ "ok": false, "requestId": req_id, "cancelled": true }),
-                false,
-            )),
-        }
-    }
-}
-
-/// Closes the question when the agent stops waiting. An agent gives up on a slow tool call by
-/// dropping the connection, which drops the call, and its conversation would otherwise say
-/// forever that the user has something to answer.
-struct OpenSecret<'a> {
-    sessions: &'a SessionManager,
-    thread_id: &'a str,
-    request_id: &'a str,
-}
-
-impl Drop for OpenSecret<'_> {
-    fn drop(&mut self) {
-        // Does nothing once the question was answered.
-        self.sessions.cancel_secret(self.thread_id, self.request_id, "cancelled");
+            SecretWait::Over(SecretAnswer::Given(secret), false) => {
+                json!({ "ok": true, "requestId": request_id, "delivery": "value", "value": secret })
+            }
+            SecretWait::Over(SecretAnswer::TimedOut, _) => json!({ "ok": false, "requestId": request_id, "status": "timeout" }),
+            SecretWait::Over(SecretAnswer::Cancelled, _) => json!({ "ok": false, "requestId": request_id, "cancelled": true }),
+            SecretWait::StillOpen => {
+                // The end of a subagent's turn is reported as its result.
+                let reports = self.store.get_thread(tid).is_some_and(|t| t.parent_thread_id.is_some())
+                    || self.store.get_report_target(tid).is_some();
+                let next = if reports {
+                    "The prompt stays open. Call request_secret again with only this requestId to keep waiting."
+                } else {
+                    "The prompt stays open. End your turn now; tavcode wakes you when the user answered. Do not ask again."
+                };
+                json!({ "ok": false, "requestId": request_id, "status": "waiting", "next": next })
+            }
+        };
+        Ok(tool_result(result, false))
     }
 }

@@ -25,7 +25,7 @@ impl McpServer {
             .into_iter()
             .filter(|t| caller.allowed_drivers.contains(t.provider_driver))
             .map(|t| {
-                json!({
+                let mut row = json!({
                     "id": t.id,
                     "title": t.title,
                     "status": t.status,
@@ -42,7 +42,17 @@ impl McpServer {
                     "activeSubagents": t.active_subagents,
                     "totalSubagents": t.total_subagents,
                     "updatedAt": t.updated_at,
-                })
+                });
+                let pending = self.sessions.pending(&t);
+                if let Some(waits) = pending.get("waitsForUser") {
+                    row["waitsForUser"] = waits.clone();
+                }
+                let unsent = [pending.get("queued"), pending.get("held").map(|held| &held["messages"])];
+                let unsent: usize = unsent.into_iter().flatten().filter_map(Value::as_array).map(Vec::len).sum();
+                if unsent > 0 {
+                    row["unsentMessages"] = json!(unsent);
+                }
+                row
             })
             .collect();
         Ok(tool_result(json!({ "threads": threads }), false))
@@ -116,8 +126,7 @@ impl McpServer {
                 }
                 None => Value::Null,
             };
-            return Ok(tool_result(
-                json!({
+            let mut status = json!({
                     "mode": "status",
                     "threadId": thread.id,
                     "title": thread.title,
@@ -132,9 +141,9 @@ impl McpServer {
                     "diffRemoved": thread.diff_removed,
                     "activeSubagents": thread.active_subagents,
                     "lastMessage": last_message,
-                }),
-                false,
-            ));
+                });
+            status.as_object_mut().unwrap().extend(self.sessions.pending(&thread));
+            return Ok(tool_result(status, false));
         }
 
         if mode == "range" {

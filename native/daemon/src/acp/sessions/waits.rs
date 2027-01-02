@@ -44,8 +44,8 @@ impl Ending {
 pub(super) struct Looks {
     /// Since when a conversation looks finished, and its last event then.
     ended: HashMap<String, (Instant, i64)>,
-    /// Commits whose runs had all passed at the last look.
-    passed: HashSet<String>,
+    /// Waits whose runs were all over at the last look, without a failure.
+    settled: HashSet<String>,
 }
 
 /// What GitHub said about a wait.
@@ -67,7 +67,7 @@ pub fn short_commit(commit: &str) -> &str {
     commit.get(..7).unwrap_or(commit)
 }
 
-fn shorten(text: &str, max: usize) -> String {
+pub(super) fn shorten(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text.to_owned(),
@@ -167,10 +167,14 @@ impl SessionManager {
 
     /// How the conversation ended. `None` while anything in it can still go on by itself.
     pub fn ending(&self, thread: &Thread) -> Option<Ending> {
-        let resumes = thread.auto_resume.as_ref().is_some_and(|r| r.provider_instance_id == thread.provider_instance_id);
+        // What the user stopped stays paused until they want it back.
+        let given_up = |r: &ThreadAutoResume| thread.status == ThreadStatus::Stopped && r.automatic == Some(false);
+        let resumes = thread.auto_resume.as_ref()
+            .is_some_and(|r| r.provider_instance_id == thread.provider_instance_id && !given_up(r));
         let queued = self.queued_messages.lock().get(&thread.id).is_some_and(|q| !q.is_empty());
         if resumes
             || queued
+            || self.has_open_secret(&thread.id)
             || thread.active_subagents > 0
             || self.active_turns.lock().contains(&thread.id)
             || self.store.agent_tasks(&thread.id).iter().any(|task| task.wakes)
@@ -299,7 +303,7 @@ impl SessionManager {
     }
 
     /// The agent gets the message. The user sees it too, in place of the notice.
-    async fn tell(self: &Arc<Self>, thread_id: &str, notice: &str, message: &str) {
+    pub(super) async fn tell(self: &Arc<Self>, thread_id: &str, notice: &str, message: &str) {
         self.emit_custom_event(thread_id, "system_notice", json!({ "content": notice, "reason": "wait", "message": message }));
         let input = SendMessageInput {
             content: message.to_owned(),
@@ -398,14 +402,20 @@ impl SessionManager {
                 continue;
             }
             let short = short_commit(commit);
-            let passed = verdict == Some(ci::Verdict::Passed);
-            // A workflow that starts after another one shows only at a later look.
-            let passed_before = if passed { !looks.passed.insert(wait.id.clone()) } else { looks.passed.remove(&wait.id) };
+            let settled = matches!(verdict, Some(ci::Verdict::Passed | ci::Verdict::Cancelled));
+            // A workflow that starts after another one, or again, shows only at a later look.
+            let settled_before = if settled { !looks.settled.insert(wait.id.clone()) } else { looks.settled.remove(&wait.id) };
             match verdict {
-                Some(ci::Verdict::Passed) if passed_before => {
-                    looks.passed.remove(&wait.id);
+                Some(ci::Verdict::Passed) if settled_before => {
+                    looks.settled.remove(&wait.id);
                     self.wake(&wait, "completed", &format!("GitHub CI {short} 全部通過"), &format!(
                         "All GitHub Actions runs of {commit} passed.\n{text}",
+                    )).await;
+                }
+                Some(ci::Verdict::Cancelled) if settled_before => {
+                    looks.settled.remove(&wait.id);
+                    self.wake(&wait, "cancelled", &format!("GitHub CI {short} 有流程被取消"), &format!(
+                        "No GitHub Actions run of {commit} failed, but at least one was cancelled, so not everything was checked.\n{text}",
                     )).await;
                 }
                 Some(ci::Verdict::Failed) => {
