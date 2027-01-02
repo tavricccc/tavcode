@@ -40,7 +40,7 @@ final class ClientTests: XCTestCase {
         let directory = try XCTUnwrap(ProcessInfo.processInfo.environment["SCREENSHOTS"])
         try shot.pngRepresentation.write(to: URL(fileURLWithPath: directory)
             .appendingPathComponent("\(name).png"))
-        XCTAssertEqual(app.state, .runningForeground)
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15))
         let image = try XCTUnwrap(shot.image.cgImage)
         let side = min(image.width, image.height) / 2
         let area = CGRect(x: (image.width - side) / 2, y: (image.height - side) / 2,

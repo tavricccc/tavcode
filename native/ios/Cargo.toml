@@ -25,7 +25,6 @@ tavcode-client-core = { path = "../client-core" }
 tavcode-client-ui = { path = "../client-ui" }
 tavcode-ios-system = { path = "system" }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"] }
-unicode-segmentation = "1.14"
 
 [profile.dev]
 debug = false

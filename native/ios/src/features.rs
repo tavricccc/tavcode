@@ -17,7 +17,6 @@ use tavcode_ios_system::{
     haptics::{self, Haptic},
     keychain,
     notifications::{self, Notification},
-    pasteboard,
     permissions::{self, Permission},
     picker::{self, FileOptions, PhotoOptions},
     qr::{self, ScannerText},
@@ -42,13 +41,12 @@ pub enum Feature {
     Scan,
     DecodeQr,
     Audio,
-    Images,
     Notify,
     Haptics,
 }
 
 impl Feature {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 12] = [
         Self::Keychain,
         Self::Files,
         Self::Photos,
@@ -59,7 +57,6 @@ impl Feature {
         Self::Scan,
         Self::DecodeQr,
         Self::Audio,
-        Self::Images,
         Self::Notify,
         Self::Haptics,
     ];
@@ -77,7 +74,6 @@ impl Feature {
             Self::Scan => "scan",
             Self::DecodeQr => "decode_qr",
             Self::Audio => "audio",
-            Self::Images => "images",
             Self::Notify => "notify",
             Self::Haptics => "haptics",
         }
@@ -95,7 +91,6 @@ impl Feature {
             Self::Scan => "掃描 QR Code",
             Self::DecodeQr => "讀取圖片中的 QR Code",
             Self::Audio => "錄音並播放",
-            Self::Images => "圖片剪貼簿",
             Self::Notify => "通知",
             Self::Haptics => "觸覺回饋",
         }
@@ -137,7 +132,6 @@ impl Feature {
                 Ok(codes.join("、"))
             }
             Self::Audio => check_audio(cx).await,
-            Self::Images => check_images(),
             Self::Notify => check_notification().await,
             Self::Haptics => {
                 haptics::play(Haptic::Success)?;
@@ -182,15 +176,6 @@ async fn check_audio(cx: &AsyncApp) -> Result<String> {
         level * 100.,
         player.duration().as_secs_f32(),
     ))
-}
-
-fn check_images() -> Result<String> {
-    pasteboard::write_image(&sample_image()?)?;
-    expect(pasteboard::has_image(), "剪貼簿沒有圖片")?;
-    let image =
-        pasteboard::read_image()?.ok_or_else(|| Error::System("讀不到剪貼簿的圖片".into()))?;
-    expect(std::fs::read(&image.path)? == QR_IMAGE, "圖片內容改變了")?;
-    describe(vec![image])
 }
 
 async fn check_notification() -> Result<String> {

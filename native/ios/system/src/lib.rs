@@ -17,24 +17,18 @@ mod error;
 pub mod files;
 pub mod frame_rate;
 pub mod haptics;
-pub mod keyboard;
 pub mod keychain;
-pub mod lifecycle;
 pub mod network;
 pub mod notifications;
-mod observer;
-pub mod pasteboard;
 pub mod permissions;
 pub mod picker;
 mod presentation;
 pub mod qr;
 pub mod share;
-pub mod text_view;
 pub mod url;
 pub mod viewer;
 
 pub use error::{Error, Result};
-pub use observer::Observation;
 
 /// Read on the main thread, including after the app returns from Settings.
 pub fn reduce_motion() -> bool {

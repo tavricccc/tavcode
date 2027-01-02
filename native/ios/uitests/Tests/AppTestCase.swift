@@ -17,7 +17,7 @@ class AppTestCase: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         app.launchEnvironment["TAVCODE_PROBE"] = "1"
         app.launch()
-        wait("the first screen") { self.probe("frame.input") != nil }
+        wait("the first screen") { self.probe("frame.keychain") != nil }
     }
 
     override func tearDown() {
@@ -37,8 +37,6 @@ class AppTestCase: XCTestCase {
     }
 
     func text(_ key: String) -> String { probe(key) as? String ?? "" }
-    func number(_ key: String) -> Double { (probe(key) as? NSNumber)?.doubleValue ?? -1 }
-    func flag(_ key: String) -> Bool { probe(key) as? Bool ?? false }
     func numbers(_ key: String) -> [Double] {
         (probe(key) as? [NSNumber])?.map(\.doubleValue) ?? []
     }
@@ -66,12 +64,6 @@ class AppTestCase: XCTestCase {
         let frame = numbers("frame.\(name)")
         return app.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: frame[0] + frame[2] * x, dy: frame[1] + frame[3] * y))
-    }
-
-    func open(_ page: String) {
-        point(page).tap()
-        wait("page \(page)") { self.text("page") == page }
-        pause(0.5)
     }
 
     /// Runs a feature and returns its final state and message.

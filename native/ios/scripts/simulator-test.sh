@@ -27,9 +27,6 @@ xcrun simctl bootstatus "$id" -b >/dev/null
 set_global() { xcrun simctl spawn "$id" defaults write .GlobalPreferences "$@"; }
 set_global AppleLanguages -array zh-Hant-TW en-TW
 set_global AppleLocale zh_TW
-set_global AppleKeyboards -array 'en_US@sw=QWERTY;hw=Automatic' 'zh_Hant-Zhuyin@sw=Zhuyin;hw=Automatic' 'zh_Hant-Pinyin@sw=Pinyin-Traditional;hw=Automatic'
-set_global AppleKeyboardsExpanded -int 1
-xcrun simctl spawn "$id" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool true
 xcrun simctl shutdown "$id"
 xcrun simctl bootstatus "$id" -b >/dev/null
 xcrun simctl status_bar "$id" override --time 9:41 --batteryState charged --batteryLevel 100 --wifiBars 3

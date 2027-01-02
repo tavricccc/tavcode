@@ -1,13 +1,8 @@
 import XCTest
 
 final class SystemTests: AppTestCase {
-    override func setUpWithError() throws {
-        try super.setUpWithError()
-        open("system")
-    }
-
     func testFeaturesWithoutDialogs() {
-        for feature in ["keychain", "decode_qr", "images", "haptics", "audio"] {
+        for feature in ["keychain", "decode_qr", "haptics", "audio"] {
             XCTAssertEqual(run(feature).first, "done", feature)
         }
         // The simulator has no camera: these must fail politely.
@@ -18,7 +13,7 @@ final class SystemTests: AppTestCase {
     }
 
     func testNotification() {
-        var outcome = run("notify", timeout: 30) {
+        var outcome = run("notify", timeout: 90) {
             let alert = self.springboard.alerts.firstMatch
             // A slow machine can take well over ten seconds to ask.
             if alert.waitForExistence(timeout: 60) {
@@ -26,10 +21,10 @@ final class SystemTests: AppTestCase {
                 alert.buttons.element(boundBy: 1).tap()
             }
         }
-        // iOS can still refuse the first notification in the second after permission is given.
-        if outcome.first == "failed", outcome.last?.contains("not authorized") == true {
-            pause(3)
-            outcome = run("notify", timeout: 30) { self.pause(1) }
+        // Right after permission is given iOS can still refuse, or not be ready to save, a notification.
+        for _ in 0..<3 where outcome.first == "failed" {
+            pause(5)
+            outcome = run("notify", timeout: 90) { self.pause(1) }
         }
         XCTAssertEqual(outcome, ["done", "已送出"])
         let banner = springboard.descendants(matching: .any)

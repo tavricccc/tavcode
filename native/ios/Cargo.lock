@@ -5091,7 +5091,6 @@ dependencies = [
  "tavcode-client-ui",
  "tavcode-ios-system",
  "tokio",
- "unicode-segmentation",
 ]
 
 [[package]]

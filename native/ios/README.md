@@ -2,15 +2,15 @@
 
 The device build opens the same GPUI `TavcodeApp` as Windows. First launch offers QR scanning and manual pairing. Subsequent launches show the group cache while the phone verifies saved computers in parallel using credentials from Keychain. The phone never starts a local daemon. Phones and upright iPads show it as pages and bottom sheets, after the PWA (`client-ui/src/ui/phone`). From 900 points of width it shows the desktop layout.
 
-The simulator also contains a system test shell. Only the system and input tests launch it with `TAVCODE_PROBE`. `ClientTests` opens the normal app, checks the guide and back button, rotates the display and brings the app back to the foreground. Look for `client-*.png` in the iPhone and iPad screenshot artifacts.
+The simulator also contains a system test shell. Only the system tests launch it with `TAVCODE_PROBE`. `ClientTests` opens the normal app, checks the guide and back button, rotates the display and brings the app back to the foreground. Look for `client-*.png` in the iPhone and iPad screenshot artifacts.
 
 | Path | Contents |
 | --- | --- |
-| `src/` | App entry point, test screens, and `composer.rs`, which places the UIKit text editor inside a GPUI layout |
+| `src/` | App entry point, platform code and the system test shell |
 | `system/` | iOS features as plain Rust, without GPUI or other tavcode crates |
 | `app/` | `Info.plist`, icon and launch screen descriptions, simulator entitlements |
 | `scripts/` | Packaging and simulator tests |
-| `uitests/` | XCUITest suite that drives the app through the real keyboard and system dialogs |
+| `uitests/` | XCUITest suite that drives the app through system dialogs |
 
 ## Building
 
@@ -41,8 +41,5 @@ The version number and icon come from `native/desktop`, like the Windows install
 
 ## Rules for new code
 
-- Use `composer::NativeInput` for anything the user types into. GPUI 0.3 draws text but offers no selection handles, loupe or edit menu on iOS, and drops Delete at the start of a field.
-- The UIKit editor covers whatever GPUI draws in the same place. Hide it while a dialog or menu overlaps it.
 - Run `tavcode-ios-system` futures with `cx.spawn`. Running UIKit calls while GPUI is borrowed can call back into GPUI and panic.
-- Save state on `LifecycleEvent::Background`. iOS usually ends a suspended app without warning.
 - GPUI elements are invisible to UI tests. Use `probe::frame` only in the simulator test shell. Check the normal client through screenshots and gestures.
