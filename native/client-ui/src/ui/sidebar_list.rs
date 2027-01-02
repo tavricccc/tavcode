@@ -19,6 +19,15 @@ pub(super) enum Line {
     Below { row: usize, at: usize },
 }
 
+/// What decides how much room a conversation takes.
+pub(super) struct RowSize {
+    /// The day it is listed under, `None` for no heading.
+    pub day: Option<&'static str>,
+    pub height: f32,
+    /// The number of lines below it.
+    pub below: usize,
+}
+
 pub(super) struct Lines {
     lines: Vec<Line>,
     /// Where each line starts, and then where the last one ends.
@@ -26,19 +35,18 @@ pub(super) struct Lines {
 }
 
 impl Lines {
-    /// Each conversation has the name of its day, `None` for no heading, and the number of lines below it,
-    /// each `below_height` tall.
-    pub fn new(rows: impl IntoIterator<Item = (Option<&'static str>, usize)>, row_height: f32, below_height: f32) -> Self {
+    /// Each line below a conversation is `below_height` tall.
+    pub fn new(rows: impl IntoIterator<Item = RowSize>, below_height: f32) -> Self {
         let mut list = Self { lines: Vec::new(), tops: vec![0.0] };
         let mut current = None;
-        for (ix, (day, below)) in rows.into_iter().enumerate() {
+        for (ix, RowSize { day, height, below }) in rows.into_iter().enumerate() {
             if day != current
                 && let Some(day) = day
             {
                 list.push(Line::Heading(day), HEADING_HEIGHT);
             }
             current = day;
-            list.push(Line::Row(ix), row_height);
+            list.push(Line::Row(ix), height);
             for at in 0..below {
                 let gap = if at + 1 == below { BELOW_GAP } else { 0.0 };
                 list.push(Line::Below { row: ix, at }, below_height + gap);
@@ -52,6 +60,7 @@ impl Lines {
         self.tops.push(self.height() + height);
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.lines.len()
     }
@@ -110,9 +119,13 @@ fn day_name(day: Option<NaiveDate>, today: NaiveDate) -> &'static str {
 mod tests {
     use super::*;
 
+    fn rows<const N: usize>(rows: [(Option<&'static str>, usize); N]) -> [RowSize; N] {
+        rows.map(|(day, below)| RowSize { day, height: 50.0, below })
+    }
+
     #[test]
     fn each_day_is_named_once_below_what_needs_attention() {
-        let lines = Lines::new([(None, 0), (Some("今天"), 0), (Some("今天"), 0), (Some("更早"), 0)], 50.0, 30.0);
+        let lines = Lines::new(rows([(None, 0), (Some("今天"), 0), (Some("今天"), 0), (Some("更早"), 0)]), 30.0);
         let all = lines.get(0..lines.len());
         assert_eq!(
             all,
@@ -126,7 +139,7 @@ mod tests {
 
     #[test]
     fn lines_below_belong_to_their_conversation() {
-        let lines = Lines::new([(Some("今天"), 2), (Some("今天"), 0)], 50.0, 30.0);
+        let lines = Lines::new(rows([(Some("今天"), 2), (Some("今天"), 0)]), 30.0);
         assert_eq!(
             lines.get(0..lines.len()),
             [Line::Heading("今天"), Line::Row(0), Line::Below { row: 0, at: 0 }, Line::Below { row: 0, at: 1 }, Line::Row(1)]
@@ -137,14 +150,20 @@ mod tests {
     }
 
     #[test]
+    fn a_row_with_found_text_moves_those_below_it() {
+        let lines = Lines::new([70.0, 50.0].map(|height| RowSize { day: None, height, below: 0 }), 30.0);
+        assert_eq!((lines.top(1), lines.height()), (70.0, 120.0));
+    }
+
+    #[test]
     fn only_lines_near_the_visible_part_are_drawn() {
-        let lines = Lines::new((0..1000).map(|_| (None, 0)), 50.0, 30.0);
+        let lines = Lines::new(rows([(None, 0); 1000]), 30.0);
         let shown = lines.visible(20_000.0, 600.0);
         assert!(lines.top(shown.start) <= 20_000.0 && lines.top(shown.end) >= 20_600.0);
         assert!(shown.len() < 30);
         // Scrolled further than a list that became shorter.
         assert_eq!(lines.visible(90_000.0, 600.0).end, 1000);
-        assert_eq!(Lines::new([], 50.0, 30.0).visible(0.0, 600.0), 0..0);
+        assert_eq!(Lines::new([], 30.0).visible(0.0, 600.0), 0..0);
     }
 
     #[test]

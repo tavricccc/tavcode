@@ -42,7 +42,7 @@ model! {
     pub struct SidebarText {
         pub collapse: Arc<str>,
         pub search_placeholder: Arc<str>,
-        pub search_clear: Arc<str>,
+        pub search_close: Arc<str>,
         pub filter: Arc<str>,
         pub new_thread: Arc<str>,
         pub settings: Arc<str>,

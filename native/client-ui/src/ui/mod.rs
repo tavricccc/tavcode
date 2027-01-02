@@ -29,6 +29,8 @@ pub(crate) mod responsive;
 pub(crate) mod sidebar;
 mod sidebar_list;
 mod disclosure;
+mod find;
+mod lazy;
 mod scroll;
 mod shapes;
 mod slide;
@@ -103,13 +105,7 @@ actions!(
     ]
 );
 
-#[derive(Debug, Clone)]
-pub struct FindState {
-    pub thread_id: String,
-    pub query: String,
-    pub match_index: usize,
-}
-
+use find::FindState;
 use attachments::{attachment_marker, restore_draft};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -435,10 +431,7 @@ impl TavcodeApp {
         cx.subscribe(&find_input, |this, _, ev: &TextInputEvent, cx| {
             match ev {
                 TextInputEvent::Changed(q) => {
-                    if let Some(f) = &mut this.find {
-                        f.query = q.clone();
-                        f.match_index = 0;
-                    }
+                    this.change_find_query(q);
                     cx.notify();
                 }
                 TextInputEvent::Submitted(_) => {

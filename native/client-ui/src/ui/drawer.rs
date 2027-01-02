@@ -10,6 +10,7 @@ mod tasks;
 
 use files::*;
 use diff::*;
+pub(super) use diff::DiffText;
 use tasks::*;
 
 use crate::ui::shapes::group_corners;
@@ -24,16 +25,19 @@ use crate::timeline::{
     background_tasks, clean_single_line, format_elapsed_ms, format_relative_time_compact,
 };
 use crate::ui::messages::{render_compact_timeline, rgba_alpha};
-use crate::ui::parts::{TooltipExt, caption_space, content_card, full_width_of_content, icon, icon_button, title_bar};
+use crate::ui::parts::{TooltipExt, caption_space, content_card, icon, icon_button, title_bar};
 use crate::ui::phone::sheet::SheetHandle;
-use crate::ui::quick_look::render_quick_look_in_drawer;
+use crate::ui::lazy::{RowList, lazy_rows};
+use crate::ui::quick_look::{PageView, SourceView, render_quick_look_in_drawer};
 use crate::ui::{QuickLookState, SurfaceTab, TavcodeApp};
 use gpui::{
     AnyElement, ClipboardItem, Context, FontWeight, MouseButton, SharedString, Window, div,
     prelude::*, px, rgba, svg,
 };
 use crate::ui::parts::CARD_GAP;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 pub const PREVIEW_TAB: &str = "preview";
 
@@ -93,7 +97,8 @@ pub struct DrawerState {
     pub diff_files: HashMap<String, Vec<DiffFileSummary>>,
     pub diff_loading: HashSet<String>,
     pub diff_expanded: HashMap<String, HashSet<String>>,
-    pub diff_contents: HashMap<(String, String), String>,
+    pub(in crate::ui) diff_contents: HashMap<(String, String), Rc<DiffText>>,
+    pub(super) diff_list: RefCell<Option<DiffList>>,
     pub diff_file_loading: HashSet<(String, String)>,
 
     // Files tree state (per thread)
@@ -118,6 +123,9 @@ pub struct DrawerState {
     pub ql_find_query: String,
     pub ql_find_match_idx: usize,
     pub ql_selected_lines: Option<(usize, usize)>,
+    /// The text file or table on screen, ready to draw.
+    pub(super) ql_source: RefCell<Option<Rc<SourceView>>>,
+    pub(super) ql_page: RefCell<Option<Rc<PageView>>>,
     /// The menu with the less common actions of the preview.
     pub ql_menu_open: bool,
     pub hovered_tab_id: Option<String>,

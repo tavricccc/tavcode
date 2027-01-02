@@ -30,29 +30,32 @@ pub(in crate::ui) struct PaintedChip {
 pub(in crate::ui) type ClickCallback = Rc<dyn Fn(&ClickTarget, &mut Window, &mut App)>;
 
 /// How the parts of source code look in this theme.
-pub(crate) fn code_colors(source: &str, lang: &str, t: &ThemeTokens) -> Vec<(Range<usize>, HighlightStyle)> {
-    use crate::highlight::Token;
-    crate::highlight::highlight(source, lang)
-        .into_iter()
-        .map(|(range, token)| {
-            let color = match token {
-                Token::Comment => t.text_muted,
-                Token::String | Token::Added => t.success,
-                Token::Number => t.warning,
-                Token::Keyword => t.accent,
-                Token::Removed => t.error,
-            };
-            (range, HighlightStyle { color: Some(color.into()), ..HighlightStyle::default() })
-        })
-        .collect()
+fn code_colors(source: &str, lang: &str, t: &ThemeTokens) -> Vec<(Range<usize>, HighlightStyle)> {
+    crate::highlight::highlight(source, lang).into_iter().map(|(range, token)| (range, token_style(token, t))).collect()
 }
 
+pub(in crate::ui) fn token_style(token: crate::highlight::Token, t: &ThemeTokens) -> HighlightStyle {
+    use crate::highlight::Token;
+    let color = match token {
+        Token::Comment => t.text_muted,
+        Token::String | Token::Added => t.success,
+        Token::Number => t.warning,
+        Token::Keyword => t.accent,
+        Token::Removed => t.error,
+    };
+    HighlightStyle { color: Some(color.into()), ..HighlightStyle::default() }
+}
+
+#[derive(Default)]
 pub(in crate::ui) struct ParagraphLocation {
     pub(super) scope: String,
     pub(super) order: usize,
     pub(super) hits: Vec<Range<usize>>,
     pub(super) active: Option<usize>,
-    pub(super) jump: Option<ScrollHandle>,
+    /// Scrolls the areas around it to the match.
+    pub(super) jump: bool,
+    /// Tells the conversation where the match is drawn.
+    pub(super) found_at: Rc<Cell<Option<Pixels>>>,
 }
 
 pub(in crate::ui) struct RichParagraph {
@@ -68,6 +71,7 @@ pub(in crate::ui) struct RichParagraph {
     pub(super) dot: Option<TypingDot>,
     pub(super) accent: Hsla,
     chip_radius: f32,
+    inside: Vec<ScrollHandle>,
 }
 
 impl RichParagraph {
@@ -262,7 +266,14 @@ impl RichParagraph {
             dot: None,
             accent: t.accent.into(),
             chip_radius: t.small_radius(),
+            inside: Vec::new(),
         }
+    }
+
+    /// The areas with their own scrolling that it is in, from the inside out.
+    pub(super) fn inside(mut self, areas: impl IntoIterator<Item = ScrollHandle>) -> Self {
+        self.inside = areas.into_iter().collect();
+        self
     }
 
     pub(super) fn plain_selectable(
@@ -284,6 +295,7 @@ impl RichParagraph {
             dot: None,
             accent: t.accent.into(),
             chip_radius: t.small_radius(),
+            inside: Vec::new(),
         }
     }
 }
@@ -352,6 +364,18 @@ fn paint_range_rects(
     }
 }
 
+/// Scrolls `area` so that the line at `y` of the window is in it. Returns how far that moves the line.
+fn show_in_area(area: &ScrollHandle, y: Pixels) -> Pixels {
+    let view = area.bounds();
+    if y >= view.top() && y + px(20.0) <= view.bottom() {
+        return px(0.0);
+    }
+    let old = area.offset();
+    let scrolled = (y - view.top() - old.y - view.size.height * 0.35).max(px(0.0)).min(area.max_offset().y);
+    area.set_offset(point(old.x, -scrolled));
+    -scrolled - old.y
+}
+
 impl Element for RichParagraph {
     type RequestLayoutState = ();
     type PrepaintState = Hitbox;
@@ -385,16 +409,16 @@ impl Element for RichParagraph {
     ) -> Self::PrepaintState {
         self.styled
             .prepaint(None, inspector_id, bounds, state, window, cx);
-        if let (Some(sh), Some(i)) = (self.location.jump.take(), self.location.active) {
-            let y = self.styled.layout().position_for_index(self.location.hits[i].start)
+        if let Some(i) = self.location.active {
+            let mut y = self.styled.layout().position_for_index(self.location.hits[i].start)
                 .map_or(bounds.top(), |p| p.y);
-            let view = window.current_view();
-            window.on_next_frame(move |_, cx| {
-                let vp = sh.bounds();
-                let top = (y - vp.top() - sh.offset().y - vp.size.height * 0.35).max(px(0.)).min(sh.max_offset().y);
-                sh.set_offset(point(px(0.), -top));
-                cx.notify(view);
-            });
+            if std::mem::take(&mut self.location.jump) {
+                for area in &self.inside {
+                    y += show_in_area(area, y);
+                }
+                window.request_animation_frame();
+            }
+            self.location.found_at.set(Some(y));
         }
         window.insert_hitbox(bounds, HitboxBehavior::Normal)
     }

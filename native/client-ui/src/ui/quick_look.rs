@@ -18,16 +18,20 @@ mod picture;
 mod source;
 
 use table::*;
+pub(super) use table::PageView;
 use picture::*;
-pub(super) use source::*;
+pub(super) use source::SourceView;
+use source::*;
 
 use crate::ui::parts::Tactile;
+use crate::protocol::ThreadEntryItem;
 use crate::theme::{ThemeTokens, font_mono};
 use crate::ui::phone::sheet::SheetHandle;
 use crate::ui::drawer::{DrawerTabKind, PreviewTarget};
-use crate::ui::messages::{code_colors, render_markdown_document, rgba_alpha};
+use crate::ui::lazy::lazy_rows;
+use crate::ui::messages::{render_markdown_document, rgba_alpha};
 use crate::ui::modals::settings::render_segments;
-use crate::ui::parts::{TooltipExt, alpha, caption_space, dropdown, full_width_of_content, icon, icon_button, loader, mix, popup_row};
+use crate::ui::parts::{TooltipExt, alpha, caption_space, dropdown, icon, icon_button, loader, mix, popup_row};
 use crate::media;
 use crate::platform::{Feature, MediaPlayer, supports};
 use crate::video::Video;
@@ -56,6 +60,41 @@ fn format_file_size(bytes: u64) -> String {
 fn is_markdown_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.ends_with(".md") || lower.ends_with(".mdx") || lower.ends_with(".markdown")
+}
+
+/// What is in a folder.
+fn folder_rows(entries: Vec<ThreadEntryItem>, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
+    const GAP: f32 = 2.0;
+    let height = (f32::from(t.font(13.0)) * 1.6 + 14.0).round();
+    let (count, t) = (entries.len(), t.clone());
+    let row = cx.processor(move |_, i: usize, _, cx| {
+        let entry = &entries[i];
+        let (subpath, name, is_dir) = (entry.subpath.clone(), entry.name.clone(), entry.is_directory);
+        let (icon_name, icon_color) =
+            if is_dir { ("folder", t.accent) } else { (crate::file_icons::file_icon(&name), t.text_muted) };
+        div()
+            .id(("ql-dir", i))
+            .w_full()
+            .h(px(height))
+            .px(px(10.0))
+            .rounded(px(t.control_radius()))
+            .flex()
+            .items_center()
+            .gap(px(9.0))
+            .text_size(t.font(13.0))
+            .hover(|s| s.bg(t.muted))
+            .child(icon(icon_name, 16.0, icon_color))
+            .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+            .children(entry.size.filter(|_| !is_dir).map(|size| {
+                div().flex_none().text_size(t.font(12.0)).text_color(t.text_muted).child(format_file_size(size))
+            }))
+            .when(is_dir, |el| el.child(icon("chevron-right", 14.0, rgba_alpha(t.text_muted, 0.5))))
+            .on_tap(cx.listener(move |this, _, _, cx| {
+                this.navigate_quick_look_subpath(subpath.clone(), name.clone(), is_dir, cx);
+            }))
+            .into_any_element()
+    });
+    lazy_rows(count, height + GAP, row).into_any_element()
 }
 
 /// Full-window Image Lightbox with continuous wheel zoom, click-drag pan, and gallery navigation.
@@ -755,45 +794,9 @@ pub(crate) fn render_quick_look_in_drawer(
                 .into_any_element(),
             // Already turned into an image above.
             QuickLookBody::Pdf { .. } => div().into_any_element(),
-            QuickLookBody::Document(sections) => crate::ui::bounce::bouncy("ql-doc-scroll-bounce", crate::ui::bounce::Scrolled::Area(app.ql_scroll.clone()), div()
-                .id("ql-doc-scroll")
-                .track_scroll(&app.ql_scroll)
-                .flex_1()
-                .min_h_0()
-                .overflow_scroll()
-                .p(px(14.0))
-                .flex()
-                .flex_col()
-                .gap(px(18.0))
-                .children(sections.iter().map(|section| {
-                    // Text wraps to the page; only a table may be wider.
-                    let table = matches!(section.content, SectionContent::Rows(_));
-                    div()
-                        .when(table, full_width_of_content)
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .when(!section.title.is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .text_size(t.font(13.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(t.text_muted)
-                                    .child(SharedString::from(section.title.clone())),
-                            )
-                        })
-                        .child(match &section.content {
-                            SectionContent::Rows(rows) => render_table(rows, &t),
-                            SectionContent::Text(text) => div()
-                                .text_size(t.font(14.0))
-                                .line_height(px(22.0))
-                                .children(text.lines().map(|line| {
-                                    div().min_h(px(22.0)).child(SharedString::from(line.to_owned()))
-                                }))
-                                .into_any_element(),
-                        })
-                })))
-                .into_any_element(),
+            QuickLookBody::Document(sections) => {
+                render_page(app, (ql.request_id, sections.len()), || sections.iter().cloned(), &t)
+            }
             QuickLookBody::Audio(player) => notice("file-audio", t.text_muted, String::new(), &t)
                 .child(div().w_full().max_w(px(420.0)).child(player_controls(player, |p| p, &t, cx)))
                 .into_any_element(),
@@ -907,66 +910,7 @@ pub(crate) fn render_quick_look_in_drawer(
                                     .child("沒有檔案")
                                     .into_any_element()
                             } else {
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .children(entries.into_iter().enumerate().map(|(i, entry)| {
-                                        let next_sub = entry.subpath.clone();
-                                        let next_name = entry.name.clone();
-                                        let is_dir = entry.is_directory;
-                                        let (icon_name, icon_color) = if is_dir {
-                                            ("folder", t.accent)
-                                        } else {
-                                            (crate::file_icons::file_icon(&entry.name), t.text_muted)
-                                        };
-                                        div()
-                                            .id(SharedString::from(format!("ql-dir-{i}")))
-                                            .w_full()
-                                            .px(px(10.0))
-                                            .py(px(7.0))
-                                            .rounded(px(t.control_radius()))
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(9.0))
-                                            .text_size(t.font(13.0))
-                                            .hover(|s| s.bg(t.muted))
-                                            .on_tap(cx.listener(move |this, _, _, cx| {
-                                                this.navigate_quick_look_subpath(
-                                                    next_sub.clone(),
-                                                    next_name.clone(),
-                                                    is_dir,
-                                                    cx,
-                                                );
-                                            }))
-                                            .child(icon(icon_name, 16.0, icon_color))
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .child(SharedString::from(entry.name)),
-                                            )
-                                            .when(!is_dir && entry.size.is_some(), |el| {
-                                                el.child(
-                                                    div()
-                                                        .flex_none()
-                                                        .text_size(t.font(12.0))
-                                                        .text_color(t.text_muted)
-                                                        .child(SharedString::from(
-                                                            format_file_size(entry.size.unwrap()),
-                                                        )),
-                                                )
-                                            })
-                                            .when(is_dir, |el| {
-                                                el.child(icon(
-                                                    "chevron-right",
-                                                    14.0,
-                                                    rgba_alpha(t.text_muted, 0.5),
-                                                ))
-                                            })
-                                    }))
-                                    .into_any_element()
+                                folder_rows(entries, &t, cx)
                             })),
                     )
                     .into_any_element()
@@ -1088,21 +1032,12 @@ pub(crate) fn render_quick_look_in_drawer(
                     (!source_mode).then(|| is_csv_or_tsv(&ql.display_name)).flatten()
                 {
                     // Rich CSV/TSV table preview when `!source_mode`
-                    let rows = parse_delimited(&content, sep);
-                    crate::ui::bounce::bouncy("ql-csv-scroll-bounce", crate::ui::bounce::Scrolled::Area(app.ql_scroll.clone()), div()
-                        .id("ql-csv-scroll")
-                        .track_scroll(&app.ql_scroll)
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_scroll()
-                        .p(px(14.0))
-                        .flex()
-                        .flex_col()
-                        .child(render_table(&rows, &t)))
-                        .into_any_element()
+                    let table = || [Section { title: String::new(), content: SectionContent::Rows(parse_delimited(&content, sep)) }];
+                    render_page(app, (ql.request_id, content.len()), table, &t)
                 } else {
                     render_source_preview(
                         app,
+                        ql.request_id,
                         &content,
                         crate::highlight::language_of(&ql.display_name),
                         truncated,

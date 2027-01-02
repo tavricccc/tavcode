@@ -56,6 +56,11 @@ pub struct ThreadSearchMatch {
     pub snippet: String,
     #[serde(default)]
     pub match_count: usize,
+    /// The event the snippet is from. Empty from a device with an older version.
+    #[serde(default)]
+    pub event_id: String,
+    #[serde(default)]
+    pub seq: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

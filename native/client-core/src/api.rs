@@ -325,11 +325,16 @@ impl ApiClient {
         &self,
         thread_id: &str,
         before: Option<i64>,
+        // Makes an older page long enough to have this event.
+        reach: Option<i64>,
         base: Option<&str>,
     ) -> Result<HistoryPageResponse> {
         let mut path = format!("/api/threads/{}/history", encode_segment(thread_id));
         if let Some(b) = before {
             path.push_str(&format!("?before={b}"));
+            if let Some(seq) = reach {
+                path.push_str(&format!("&reach={seq}"));
+            }
         }
         self.get_json(&path, base).await
     }

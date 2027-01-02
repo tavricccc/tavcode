@@ -248,37 +248,6 @@ impl TavcodeApp {
         self.focus_pane(next, cx);
     }
 
-    pub(crate) fn toggle_find(&mut self, thread_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.find.as_ref().is_some_and(|f| f.thread_id == thread_id) {
-            self.find = None;
-        } else {
-            self.find = Some(FindState {
-                thread_id: thread_id.to_string(),
-                query: String::new(),
-                match_index: 0,
-            });
-            self.find_input.update(cx, |i, cx| i.clear(cx));
-            let handle = self.find_input.read(cx).focus_handle(cx);
-            window.focus(&handle, cx);
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn find_match_count(&self, thread_id: &str, query: &str) -> usize {
-        self.timeline_state.find_match_count(thread_id, query).unwrap_or(0)
-    }
-
-    pub(crate) fn step_find_match(&mut self, delta: isize) {
-        let Some(f) = &self.find else { return };
-        let count = self.find_match_count(&f.thread_id, &f.query);
-        if count == 0 {
-            return;
-        }
-        if let Some(f) = &mut self.find {
-            f.match_index = (f.match_index as isize + delta).rem_euclid(count as isize) as usize;
-        }
-    }
-
     pub(super) fn fetch_thread_history(&mut self, thread_id: String) {
         self.request_history(thread_id, None);
     }
@@ -313,8 +282,9 @@ impl TavcodeApp {
         if before.is_none() && (base.is_some() || self.remote.connected) && !self.events_by_thread.contains_key(&thread_id) {
             self.read_saved_history(thread_id.clone());
         }
+        let reach = self.find_reach(&thread_id);
         self.rt.spawn(async move {
-            let result = match api.history_page(&thread_id, before, base.as_deref()).await {
+            let result = match api.history_page(&thread_id, before, reach, base.as_deref()).await {
                 Ok(page) => Ok(page),
                 Err(error) if before.is_none() && !crate::api::is_unreachable(&error) => api.get_thread_events(&thread_id, None, base.as_deref())
                     .await.map(|events| HistoryPageResponse {

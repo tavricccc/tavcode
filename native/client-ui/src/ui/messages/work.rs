@@ -1,9 +1,9 @@
 use super::*;
 
 /// Whether the steps of a batch are shown. Batches that run tools open by themselves.
-fn batch_open(app: &TavcodeApp, events: &[ThreadEvent], active: bool) -> bool {
+fn batch_open(state: &TimelineState, events: &[ThreadEvent], active: bool) -> bool {
     let runs = active && events.iter().any(|ev| matches!(ev.kind.as_str(), "tool_call" | "tool_update"));
-    runs ^ events.first().is_some_and(|first| app.timeline_state.expanded_batches.contains(&first.id))
+    runs ^ events.first().is_some_and(|first| state.expanded_batches.contains(&first.id))
 }
 
 fn batch_body(events: &[ThreadEvent]) -> String {
@@ -11,7 +11,7 @@ fn batch_body(events: &[ThreadEvent]) -> String {
 }
 
 fn batch_shown(app: &TavcodeApp, events: &[ThreadEvent], active: bool) -> bool {
-    app.timeline_state.disclosures.shown(&batch_body(events), batch_open(app, events, active))
+    app.timeline_state.disclosures.shown(&batch_body(events), batch_open(&app.timeline_state, events, active))
 }
 
 fn step_shown(app: &TavcodeApp, step: &str) -> bool {
@@ -29,6 +29,32 @@ fn tool_body(meta: &crate::timeline::ToolMeta, ev: &ThreadEvent) -> SharedString
     selectable(body.to_owned())
 }
 
+/// Opens what hides an event of a work group. True when the group has it.
+pub(super) fn open_work_at(state: &mut TimelineState, id: &str, turn_id: &str, items: &[WorkItem], active: bool, event_id: &str) -> bool {
+    let has = |events: &[ThreadEvent]| events.iter().any(|ev| ev.id == event_id);
+    let Some(item) = items.iter().find(|item| match item {
+        WorkItem::Event(ev) => ev.id == event_id,
+        WorkItem::Batch(events) => has(events),
+    }) else {
+        return false;
+    };
+    // It opens at once, so that the place to scroll to does not move.
+    state.work_toggles.insert(turn_id.to_owned(), true);
+    state.disclosures.forget(&format!("work-{id}"));
+    if let WorkItem::Batch(events) = item {
+        if let Some(first) = events.first().filter(|_| !batch_open(state, events, active))
+            && !state.expanded_batches.remove(&first.id)
+        {
+            state.expanded_batches.insert(first.id.clone());
+        }
+        state.disclosures.forget(&batch_body(events));
+        let step = format!("step-{event_id}");
+        state.disclosures.forget(&step);
+        state.expanded_steps.insert(step);
+    }
+    true
+}
+
 /// The selectable texts of an open work group, in the order `render_work_block` draws them.
 pub(super) fn work_texts(
     app: &TavcodeApp,
@@ -37,16 +63,22 @@ pub(super) fn work_texts(
     live_id: Option<&str>,
     reduce_motion: bool,
     now: Instant,
+    // Stops before the texts of this event.
+    until: Option<&str>,
 ) -> Vec<SharedString> {
     let mut texts = Vec::new();
     for item in items {
         match item {
             WorkItem::Batch(events) if batch_shown(app, events, active) => {
                 for ev in events {
+                    if until == Some(ev.id.as_str()) {
+                        return texts;
+                    }
                     step_texts(app, ev, &mut texts);
                 }
             }
             WorkItem::Batch(_) => {}
+            WorkItem::Event(ev) if until == Some(ev.id.as_str()) => return texts,
             WorkItem::Event(ev) => match ev.kind.as_str() {
                 "assistant_message" | "assistant_delta" => {
                     let mut replies = app.timeline_state.replies.borrow_mut();
@@ -243,7 +275,7 @@ fn render_work_batch(
         .first()
         .map(|e| e.id.clone())
         .unwrap_or_else(|| format!("batch-{uid}"));
-    let open = batch_open(app, events, active);
+    let open = batch_open(&app.timeline_state, events, active);
     let summary = summarize_work_group(events);
     let first_non_think = events.iter().find(|e| e.kind != "thinking_delta");
     let icon_path = match first_non_think {
@@ -327,7 +359,7 @@ fn render_work_steps(
     let room = (app.usable_height * 0.4).min(step_height(t) * 8.0);
     let scroll = app.timeline_state.step_scroll(batch_id);
     let steps = events.iter().enumerate().filter_map(|(si, ev)| {
-        render_work_step(app, ev, uid * 50 + si, selection, click_cb, t, cx)
+        render_work_step(app, ev, uid * 50 + si, &scroll, selection, click_cb, t, cx)
             // The first step comes in with its group.
             .map(|step| if si == 0 { step } else { arrive(app, &ev.id, step) })
     });
@@ -353,6 +385,8 @@ fn render_work_step(
     app: &TavcodeApp,
     ev: &ThreadEvent,
     uid: usize,
+    // The list of steps it is in.
+    steps: &ScrollHandle,
     selection: &Rc<RefCell<TextSelectionState>>,
     click_cb: &ClickCallback,
     t: &ThemeTokens,
@@ -619,7 +653,7 @@ fn render_work_step(
                         body_text,
                         t,
                         selection.clone(),
-                    )),
+                    ).inside([scroll.clone(), steps.clone()])),
             ))
             .into_any_element()
     });

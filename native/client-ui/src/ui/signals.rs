@@ -319,6 +319,7 @@ impl TavcodeApp {
                         return;
                     }
                     Err(error) => {
+                        self.give_up_find_target(&thread_id);
                         self.toast(format!("載入對話失敗：{error}"), true);
                         return;
                     }
@@ -371,7 +372,7 @@ impl TavcodeApp {
                     .remove(&(thread_id.clone(), path.clone()));
                 self.drawer_state
                     .diff_contents
-                    .insert((thread_id, path), diff);
+                    .insert((thread_id, path), Rc::new(drawer::DiffText::new(&diff)));
             }
             UiSignal::DrawerFilesLoaded {
                 thread_id,
@@ -448,26 +449,7 @@ impl TavcodeApp {
                                 self.local_environment.as_ref().map(|e| e.id.as_str()),
                                 is_folder,
                             );
-                            if let QuickLookBody::TextFile {
-                                ref content,
-                                target_line: Some(line),
-                                ..
-                            } = body
-                            {
-                                let total = content.lines().count();
-                                let target = line as usize;
-                                const MAX_WINDOW: usize = 1500;
-                                let win_start = if total > MAX_WINDOW {
-                                    target.saturating_sub(400).max(1)
-                                } else {
-                                    1
-                                };
-                                let rel_row = target.saturating_sub(win_start).saturating_sub(4);
-                                let scroll_y = (rel_row as f32) * quick_look::SOURCE_LINE_HEIGHT;
-                                self.ql_scroll.set_offset(point(px(0.0), px(-scroll_y)));
-                            } else {
-                                self.ql_scroll.set_offset(point(px(0.0), px(0.0)));
-                            }
+                            self.ql_scroll.set_offset(point(px(0.0), px(0.0)));
                         } else {
                             ql.resolved_path.clear();
                             ql.capabilities = PreviewCapabilities::disabled(is_local);

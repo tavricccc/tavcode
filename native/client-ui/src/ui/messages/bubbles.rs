@@ -27,7 +27,7 @@ pub(in crate::ui) fn first_message(
     let selection = app.timeline_state.selection.clone();
     let scope = TimelineState::scope_key(&event.id, false);
     let texts: Vec<SharedString> = UserText::new(event_text_ref(event)).text.into_iter().collect();
-    selection.borrow_mut().begin_virtual_scope_render(&scope, &texts, GlobalFindIndex::default(), 0);
+    selection.borrow_mut().begin_virtual_scope_render(&scope, &texts, GlobalFindIndex::default(), 0, Rc::default());
     selection.borrow_mut().set_virtual_cursor(&scope, Some(0));
     let click_cb = make_rich_click_cb(cx);
     let bubble = render_user_bubble(app, event, 0, &selection, &click_cb, t, cx);

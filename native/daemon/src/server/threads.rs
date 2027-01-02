@@ -227,7 +227,8 @@ pub(super) async fn handle_thread_history(
     } else {
         Vec::new()
     };
-    let Some(json_bytes) = state.store.get_thread_page_json(&id, before, &live) else {
+    let reach = q.get("reach").and_then(|raw| raw.parse::<i64>().ok());
+    let Some(json_bytes) = state.store.get_thread_page_json(&id, before, reach, &live) else {
         return StatusCode::NOT_FOUND.into_response();
     };
 

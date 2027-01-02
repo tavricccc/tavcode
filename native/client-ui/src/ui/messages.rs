@@ -21,7 +21,7 @@ mod typography_tests;
 
 pub(crate) use selection::*;
 use replies::*;
-pub(crate) use rich_text::*;
+pub(in crate::ui) use rich_text::*;
 pub(crate) use markdown::*;
 pub(crate) use images::*;
 pub(in crate::ui) use work::*;
@@ -73,7 +73,7 @@ use gpui::{
     img, list, point, prelude::*, px, relative, svg,
 };
 use serde_json::Value;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;

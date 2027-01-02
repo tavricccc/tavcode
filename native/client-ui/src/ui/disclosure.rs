@@ -19,6 +19,11 @@ struct Entry {
 pub struct Disclosures(RefCell<HashMap<String, Entry>>);
 
 impl Disclosures {
+    /// Draws it at once as it is when it is seen next, without opening or closing it slowly.
+    pub fn forget(&self, id: &str) {
+        self.0.borrow_mut().remove(id);
+    }
+
     /// Whether the body is on screen: it is open, or still closing.
     pub fn shown(&self, id: &str, open: bool) -> bool {
         open || self.0.borrow().get(id).is_some_and(|e| e.slide.running() || e.slide.target() > 0.0)

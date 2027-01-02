@@ -7,19 +7,20 @@ use crate::icons::brand_logo_image;
 use crate::protocol::{DriverKind, Thread, ThreadStatus};
 use crate::ui::standing::{Concern, Standing};
 use crate::theme::ThemeTokens;
-use crate::ui::bounce::{Scrolled, bouncy, bouncy_area};
+use crate::timeline::find_text_matches;
+use crate::ui::bounce::{Scrolled, bouncy};
 use crate::ui::panes::ThreadDrag;
 use crate::ui::parts::{
     BAR_HEIGHT, FACE_GROUP, TooltipExt, alpha, chevron_icon, badge_pill, drag_area, driver_mark, dropdown, face, fade_in, icon, icon_button, long_press_area, popup,
     popup_row, project_mark, shortcut_hint, title_bar,
 };
 use crate::ui::phone::sheet::SheetHandle;
-use crate::ui::sidebar_list::{BELOW_GAP, HEADING_HEIGHT, Line, Lines, day_of};
+use crate::ui::sidebar_list::{BELOW_GAP, HEADING_HEIGHT, Line, Lines, RowSize, day_of};
 use crate::ui::swipe::{SwipeAction, SwipeRow};
 use crate::ui::{ActiveModal, SettingsSection, TavcodeApp};
 use gpui::{
-    AnyElement, ClickEvent, ClipboardItem, Context, Div, Focusable, FontWeight, MouseButton, MouseDownEvent,
-    SharedString, Stateful, Window, deferred, div, img, linear_color_stop, linear_gradient, prelude::*, px,
+    AnyElement, ClickEvent, ClipboardItem, Context, Div, Focusable, FontWeight, HighlightStyle, MouseButton, MouseDownEvent,
+    SharedString, Stateful, StyledText, Window, deferred, div, img, linear_color_stop, linear_gradient, prelude::*, px,
 };
 use std::rc::Rc;
 use tavcode_design::{SidebarItem, ThreadMenuItem, ThreadRowItem};
@@ -105,12 +106,12 @@ pub fn render_sidebar(app: &mut TavcodeApp, window: &mut Window, cx: &mut Contex
         .iter()
         .map(|item| match item {
             SidebarItem::SearchField => search_button(style.filter_button_size, searching, &t, cx),
-            _ => render_part(app, *item, has_query, &t, cx),
+            _ => render_part(app, *item, &t, cx),
         })
         .collect();
     header.insert(header_start, div().flex_1().into_any_element());
     let mut parts = |items: &[SidebarItem]| -> Vec<AnyElement> {
-        items.iter().map(|item| render_part(app, *item, has_query, &t, cx)).collect()
+        items.iter().map(|item| render_part(app, *item, &t, cx)).collect()
     };
     let footer = parts(&layout.footer);
     let toolbar: Vec<AnyElement> = layout
@@ -118,10 +119,10 @@ pub fn render_sidebar(app: &mut TavcodeApp, window: &mut Window, cx: &mut Contex
         .iter()
         .map(|item| match button_of(app, *item) {
             Some(button) => nav_row(app, button, &t, cx),
-            None => render_part(app, *item, has_query, &t, cx),
+            None => render_part(app, *item, &t, cx),
         })
         .collect();
-    let search = search_below.then(|| render_part(app, SidebarItem::SearchField, has_query, &t, cx));
+    let search = search_below.then(|| render_part(app, SidebarItem::SearchField, &t, cx));
     let filter = |top: f32, right: f32, cx: &mut Context<TavcodeApp>| {
         app.filter_open.then(|| deferred(render_filter(app, top, right, &t, cx)).with_priority(2))
     };
@@ -187,8 +188,8 @@ pub fn render_sidebar(app: &mut TavcodeApp, window: &mut Window, cx: &mut Contex
 pub(super) fn search_button(size: f32, searching: bool, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
     let snap = tavcode_design::design();
     let labels = &snap.text.sidebar;
-    let (name, tip) = if searching { ("x", &labels.search_clear) } else { ("search", &labels.search_placeholder) };
-    icon_button("toggle-search", name, tip.to_string(), size, searching, t, cx.listener(|this, _, window, cx| this.toggle_search(window, cx)))
+    let tip = if searching { &labels.search_close } else { &labels.search_placeholder };
+    icon_button("toggle-search", "search", tip.to_string(), size, searching, t, cx.listener(|this, _, window, cx| this.toggle_search(window, cx)))
         .into_any_element()
 }
 
@@ -248,7 +249,7 @@ fn nav_row(app: &TavcodeApp, button: NavButton, t: &ThemeTokens, cx: &mut Contex
 }
 
 /// One part of the header, the toolbar or the footer. The bundle decides where each one goes.
-pub(super) fn render_part(app: &TavcodeApp, item: SidebarItem, has_query: bool, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
+pub(super) fn render_part(app: &TavcodeApp, item: SidebarItem, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
     let snap = tavcode_design::design();
     let style = snap.components.sidebar.get(app.size_class);
     let labels = &snap.text.sidebar;
@@ -285,11 +286,7 @@ pub(super) fn render_part(app: &TavcodeApp, item: SidebarItem, has_query: bool, 
                 .text_size(px(style.search_font_size))
                 .child(icon("search", 16.0, t.text_muted))
                 .child(app.search_input.clone())
-                .when(has_query, |el| {
-                    el.child(rounded_icon_button("search-clear", "x", labels.search_clear.to_string(), 28.0, t.nested_radius(t.control_radius(), (style.search_height - 28.0) / 2.0), false, t, cx.listener(|this, _, _, cx| {
-                        this.search_input.update(cx, |i, cx| i.clear(cx));
-                    })))
-                })
+                .child(rounded_icon_button("search-close", "x", labels.search_close.to_string(), 28.0, t.nested_radius(t.control_radius(), (style.search_height - 28.0) / 2.0), false, t, cx.listener(|this, _, window, cx| this.toggle_search(window, cx))))
             .into_any_element()
         }
         SidebarItem::FilterButton => icon_button(
@@ -408,10 +405,12 @@ pub(super) fn render_list(
     let today = chrono::Local::now().date_naive();
     // Results of a search are single conversations.
     let below: Vec<Vec<Below>> = threads.iter().map(|thread| if has_query { Vec::new() } else { app.lines_below(thread) }).collect();
-    let rows = threads.iter().zip(&below).map(|(thread, below)| {
-        ((!thread.bot && app.listed_concern(thread) == Concern::Nobody).then(|| day_of(&thread.last_message_at, today)), below.len())
+    let rows = threads.iter().zip(&below).map(|(thread, below)| RowSize {
+        day: (!thread.bot && app.listed_concern(thread) == Concern::Nobody).then(|| day_of(&thread.last_message_at, today)),
+        height: style.row_height + if snippet_of(app, thread).is_some() { style.row_detail_line_height + SNIPPET_GAPS } else { 0.0 },
+        below: below.len(),
     });
-    let lines = Rc::new(Lines::new(rows, style.row_height, below_height(app)));
+    let lines = Rc::new(Lines::new(rows, below_height(app)));
     let threads = Rc::new(threads);
     let grip = render_grip(app, &threads, &lines, end, t, cx);
     let heading = |name: &'static str| {
@@ -438,18 +437,7 @@ pub(super) fn render_list(
             })
             .collect()
     };
-    // Matched text makes a row taller, so the lines are not where `Lines` expects them.
-    let snippets = has_query && threads.iter().any(|t| app.search_matches.contains_key(&t.id));
-    let list = if snippets {
-        let rows = div()
-            .id("thread-results")
-            .size_full()
-            .overflow_y_scroll()
-            .pt(px(2.0))
-            .pb(end)
-            .children(draw(0..lines.len()));
-        bouncy_area("thread-results-bounce", rows).into_any_element()
-    } else {
+    let list = {
         // The list is never taller than the window, whose height is known before the first frame.
         let shown = lines.visible(f32::from(-app.sidebar_scroll.offset().y), f32::from(window.viewport_size().height));
         let top = lines.top(shown.start);
@@ -475,7 +463,7 @@ pub(super) fn render_list(
     let clear = gpui::Rgba { a: 0.0, ..background };
     frame
         .child(list)
-        .children(grip.filter(|_| !snippets))
+        .children(grip)
         .child(div().absolute().bottom_0().left_0().w_full().h(px(style.list_fade_height)).bg(linear_gradient(
             180.0,
             linear_color_stop(clear, 0.0),
@@ -687,9 +675,11 @@ fn opens_thread(row: Stateful<Div>, thread: &Thread, t: &ThemeTokens, cx: &mut C
             cx.notify();
         } else if ev.modifiers().shift {
             this.open_beside(Some(click_id.clone()), window, cx);
+            this.find_search_result(&click_id, cx);
         } else {
             window.blur(cx);
             this.select_thread(click_id.clone(), cx);
+            this.find_search_result(&click_id, cx);
         }
     }))
     .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -797,6 +787,44 @@ fn logo_stack(drivers: &[DriverKind], group: &SharedString, behind: gpui::Rgba, 
     }))
 }
 
+/// What the gaps around the found text add to the height of a row.
+const SNIPPET_GAPS: f32 = 3.0;
+/// Room for what comes before a match, in half-width characters. More could push it out of a narrow list.
+const SNIPPET_LEAD: usize = 14;
+
+/// The text of a conversation that the search found.
+fn snippet_of<'a>(app: &'a TavcodeApp, thread: &Thread) -> Option<&'a str> {
+    if app.filter_query.trim().is_empty() {
+        return None;
+    }
+    app.search_matches.get(&thread.id).map(|found| found.snippet.trim()).filter(|text| !text.is_empty())
+}
+
+/// Starts shortly before the match, so that a narrow list shows it.
+fn around_match(text: &str, query: &str) -> String {
+    let text = text.replace('\n', " ");
+    let Some(found) = find_text_matches(&text, query).into_iter().next() else { return text };
+    let mut room = SNIPPET_LEAD;
+    let mut start = found.start;
+    for (at, c) in text[..found.start].char_indices().rev() {
+        let width = if c.is_ascii() { 1 } else { 2 };
+        if width > room {
+            break;
+        }
+        room -= width;
+        start = at;
+    }
+    if start == 0 { text } else { format!("…{}", text[start..].trim_start_matches(['…', ' '])) }
+}
+
+/// The text with every match of the search standing out.
+fn marked(text: impl Into<SharedString>, query: &str, t: &ThemeTokens) -> StyledText {
+    let text = text.into();
+    let style = HighlightStyle { color: Some(t.accent.into()), font_weight: Some(FontWeight::BOLD), ..HighlightStyle::default() };
+    let found: Vec<_> = find_text_matches(&text, query).into_iter().map(|range| (range, style)).collect();
+    StyledText::new(text).with_highlights(found)
+}
+
 fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
     let snap = tavcode_design::design();
     let style = snap.components.sidebar.get(app.size_class);
@@ -820,12 +848,10 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
     let can_dismiss = standing.can_dismiss();
     let dismiss_on_hover = can_dismiss && one_line && !app.phone.active();
     let has_query = !app.filter_query.trim().is_empty();
-    let snippet = has_query
-        .then(|| app.search_matches.get(&thread.id))
-        .flatten()
-        .map(|m| m.snippet.clone())
-        .filter(|s| !s.trim().is_empty());
-    let card_height = style.row_height - style.row_gap;
+    let query = app.filter_query.trim();
+    let snippet = snippet_of(app, thread);
+    let row_height = style.row_height + if snippet.is_some() { style.row_detail_line_height + SNIPPET_GAPS } else { 0.0 };
+    let card_height = row_height - style.row_gap;
     let can_unfold = !app.filter_include_subagents && !has_query && app.subagents_in_list(thread).next().is_some();
     let unfolded = can_unfold && app.shows_subagents(thread);
     let toggle_id = thread.id.clone();
@@ -852,7 +878,7 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
             })
             .opacity(app.title_opacity(&thread.id))
             .truncate()
-            .child(crate::format::single_line_title(&thread.title))
+            .child(marked(crate::format::single_line_title(&thread.title), query, t))
     };
     let part = |item: ThreadRowItem| -> Option<AnyElement> {
         if thread.bot && matches!(item, ThreadRowItem::RelativeTime | ThreadRowItem::SubagentCount | ThreadRowItem::DiffStats) {
@@ -869,7 +895,7 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                     (true, None) => el,
                 })
                 .truncate()
-                .child(project.clone())
+                .child(marked(project.clone(), query, t))
                 .into_any_element(),
             ThreadRowItem::ThreadTitle => title().flex_1().into_any_element(),
             ThreadRowItem::DeviceName => {
@@ -997,7 +1023,7 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
 
     let row = div()
         .w_full()
-        .map(|row| if snippet.is_some() { row.min_h(px(style.row_height)) } else { row.h(px(style.row_height)) })
+        .h(px(row_height))
         .px(px(style.row_margin_x))
         .pb(px(style.row_gap))
         .child(
@@ -1006,7 +1032,7 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                 .relative()
                 .overflow_hidden()
                 .w_full()
-                .map(|card| if snippet.is_some() { card.min_h(px(card_height)) } else { card.h(px(card_height)) })
+                .h(px(card_height))
                 .px(px(style.row_padding_x))
                 .py(px(style.row_padding_y))
                 .rounded(px(t.radius(style.row_radius)))
@@ -1032,12 +1058,14 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                 .when_some(snippet, |el, snippet| {
                     el.child(
                         div()
+                            .flex_none()
                             .mt(px(1.0))
+                            // In line with the title, past the logo.
+                            .when(one_line, |el| el.pl(px(MARK_SIZE + LOGO_GAP)))
                             .text_size(px(style.row_detail_font_size))
                             .line_height(px(style.row_detail_line_height))
                             .text_color(t.text_muted)
-                            .truncate()
-                            .child(snippet.replace('\n', " ")),
+                            .child(div().w_full().truncate().child(marked(around_match(snippet, query), query, t))),
                     )
                 })
                 .child(
@@ -1236,4 +1264,11 @@ pub fn render_row_menu(app: &TavcodeApp, window: &Window, cx: &mut Context<Tavco
 
 fn close_row_menu(app: &mut TavcodeApp) {
     app.row_menu = None;
+}
+
+#[test]
+fn a_snippet_starts_near_its_match() {
+    assert_eq!(around_match("短 搜尋 結果", "搜尋"), "短 搜尋 結果");
+    assert_eq!(around_match("…這是一段很長很長的文字，後面才有搜尋這個詞", "搜尋"), "…文字，後面才有搜尋這個詞");
+    assert_eq!(around_match("沒有", "搜尋"), "沒有");
 }

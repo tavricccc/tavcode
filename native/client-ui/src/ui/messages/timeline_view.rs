@@ -24,6 +24,23 @@ pub(crate) fn render_compact_timeline(
     render_timeline_inner(app, thread, true, true, 0.0, t, cx)
 }
 
+/// Where the event of a search result is: its row, and its texts.
+struct TargetPlace {
+    row: usize,
+    start: usize,
+    end: Option<usize>,
+}
+
+impl TargetPlace {
+    /// The match to show. Also the row when the event has none that is drawn, as in the name of a tool.
+    fn find(&self, index: &GlobalFindIndex) -> (usize, Option<usize>) {
+        let hits_before = |order: usize| index.hit_offsets.get(order).copied().unwrap_or(index.total_hits);
+        let first = hits_before(self.start);
+        let has_one = first < self.end.map_or(index.total_hits, hits_before);
+        (first.min(index.total_hits.saturating_sub(1)), (!has_one).then_some(self.row))
+    }
+}
+
 fn render_timeline_inner(
     app: &mut TavcodeApp,
     thread: &Thread,
@@ -42,11 +59,20 @@ fn render_timeline_inner(
             .as_ref()
             .is_some_and(|f| f.thread_id == tid && !f.query.trim().is_empty());
 
+    let awaits_target = !compact && app.await_find_target(&tid);
     let events = app
         .events_by_thread
         .get(&tid)
         .cloned()
         .unwrap_or_default();
+    // The event of a search result to go to. `None` in it when the conversation does not have it.
+    let target = app
+        .find
+        .as_ref()
+        .filter(|f| !compact && !awaits_target && f.thread_id == tid)
+        .and_then(|f| f.target.as_ref())
+        .map(|target| target.locate(&events).map(|event| event.id.clone()));
+    let target_event = target.as_ref().and_then(|event| event.as_deref());
     let bubbles = thread.bot || app.modal_state.assistant_bubbles;
     if !bubbles && !cx.reduce_motion() {
         app.timeline_state.note_arrivals(&scope, &events);
@@ -193,11 +219,18 @@ fn render_timeline_inner(
 
     // 3. Timeline blocks (splitting assistant replies into individual Markdown blocks and
     //    chunking long code blocks so scrolling only builds visible rows)
+    let mut target_place: Option<TargetPlace> = None;
     for (bi, block) in blocks.iter().enumerate() {
+        if let Some(place) = target_place.as_mut().filter(|place| place.end.is_none()) {
+            place.end = Some(doc_texts.len());
+        }
         match block {
             TimelineBlock::Event { event, is_final } => {
                 if super::super::queue::waiting(event) {
                     continue;
+                }
+                if target_event == Some(event.id.as_str()) {
+                    target_place = Some(TargetPlace { row: rows.len(), start: doc_texts.len(), end: None });
                 }
                 if let Some(imgs) = galleries.get(&event.id) {
                     push_row(
@@ -434,6 +467,7 @@ fn render_timeline_inner(
                         }
                     }
                 }
+                let has_target = target_event.is_some_and(|event| open_work_at(&mut app.timeline_state, id, turn_id, items, *active, event));
                 let open = app.timeline_state.work_toggles.get(turn_id).copied().unwrap_or(*active);
                 let live = timing.as_ref().is_some_and(|turn| turn.live);
                 if live && reduce_motion {
@@ -441,10 +475,14 @@ fn render_timeline_inner(
                 }
                 // A closing group keeps its texts until it is gone from the screen.
                 let texts = if app.timeline_state.disclosures.shown(&format!("work-{id}"), open) {
-                    work_texts(app, items, *active, live_id.as_deref(), reduce_motion, now)
+                    work_texts(app, items, *active, live_id.as_deref(), reduce_motion, now, None)
                 } else {
                     Vec::new()
                 };
+                if has_target {
+                    let before = work_texts(app, items, *active, live_id.as_deref(), reduce_motion, now, target_event).len();
+                    target_place = Some(TargetPlace { row: rows.len(), start: doc_texts.len() + before, end: None });
+                }
                 let mut open_steps_hash = 0usize;
                 if open {
                     for item in items {
@@ -573,7 +611,7 @@ fn render_timeline_inner(
     );
 
     // 4. Global search indexing & off-screen jump target
-    let find = app
+    let mut find = app
         .find
         .as_ref()
         .filter(|f| !compact && f.thread_id == tid && !f.query.trim().is_empty())
@@ -585,13 +623,25 @@ fn render_timeline_inner(
     };
 
     let mut pending_find_jump_row: Option<usize> = None;
+    let arrived = target.is_some();
+    if arrived && let (Some(shown), Some(f)) = (&mut find, &mut app.find) {
+        // Without the event, the newest match is the best guess.
+        let (index, row) = match &target_place {
+            Some(place) => place.find(&find_index),
+            None => (find_index.total_hits.saturating_sub(1), None),
+        };
+        (f.match_index, f.target) = (index, None);
+        shown.match_index = index;
+        pending_find_jump_row = row;
+    }
     if let Some(f) = &find {
-        let needs_jump = !app.timeline_state.find_results.get(&scope).is_some_and(|prev| {
+        let needs_jump = !awaits_target && (arrived || !app.timeline_state.find_results.get(&scope).is_some_and(|prev| {
             prev.query == f.query && prev.index == f.match_index && prev.count > 0
-        });
+        }));
         if needs_jump {
             app.timeline_state.cancel_follow_and_glide(&scope);
-            pending_find_jump_row = find_index.row_for_match(f.match_index);
+            pending_find_jump_row = pending_find_jump_row.or_else(|| find_index.row_for_match(f.match_index));
+            app.timeline_state.selection.borrow_mut().jump_to_match(&scope);
         }
         app.timeline_state.find_results.insert(
             scope.clone(),
@@ -613,6 +663,7 @@ fn render_timeline_inner(
         &doc_texts,
         find_index,
         find.as_ref().map_or(0, |f| f.match_index),
+        app.timeline_state.follow_states.entry(scope.clone()).or_default().borrow().found_at.clone(),
     );
 
     // 5. Synchronize GPUI ListState with minimal diffing
@@ -775,4 +826,15 @@ fn render_timeline_inner(
                 cx,
             ))
         })
+}
+
+#[test]
+fn a_search_result_shows_the_match_in_its_own_message() {
+    let texts = ["find", "nothing", "find find", "find"].map(SharedString::from);
+    let index = GlobalFindIndex::build(&texts, vec![0, 1, 2, 3], "find");
+    let place = |start, end| TargetPlace { row: start, start, end }.find(&index);
+    assert_eq!(place(2, Some(3)), (1, None));
+    assert_eq!(place(3, None), (3, None));
+    // No match is drawn in it, so its row has to do.
+    assert_eq!(place(1, Some(2)), (1, Some(1)));
 }

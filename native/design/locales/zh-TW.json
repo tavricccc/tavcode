@@ -35,7 +35,7 @@
   "sidebar": {
     "collapse": "收合側邊欄",
     "searchPlaceholder": "搜尋標題或內容",
-    "searchClear": "清除",
+    "searchClose": "關閉搜尋",
     "filter": "篩選",
     "newThread": "新對話 (Ctrl+N)",
     "settings": "設定",

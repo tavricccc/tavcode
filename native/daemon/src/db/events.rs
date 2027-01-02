@@ -156,6 +156,8 @@ impl DaemonStore {
         &self,
         thread_id: &str,
         before: i64,
+        // Makes the page long enough to have this event.
+        reach: Option<i64>,
         live_events: &[ThreadEvent],
     ) -> Option<Vec<u8>> {
         let initial = before == i64::MAX;
@@ -287,6 +289,7 @@ impl DaemonStore {
         } else {
             0
         };
+        let cutoff = reach.map_or(cutoff, |seq| cutoff.min(seq));
         let start = if turns.len() > size {
             boundaries
                 .into_iter()

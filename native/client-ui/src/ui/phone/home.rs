@@ -55,7 +55,7 @@ impl TavcodeApp {
         let layout = &snap.layouts.sidebar.compact;
         let has_query = !self.filter_query.trim().is_empty();
         let searching = self.search_open || has_query;
-        let title: Vec<_> = layout.header.iter().map(|item| sidebar::render_part(self, *item, has_query, t, cx)).collect();
+        let title: Vec<_> = layout.header.iter().map(|item| sidebar::render_part(self, *item, t, cx)).collect();
         let buttons: Vec<_> = layout.toolbar.iter().filter_map(|item| self.render_top_button(*item, searching, t, cx)).collect();
         let threads = self.filtered_threads();
         page_frame()
@@ -67,7 +67,7 @@ impl TavcodeApp {
                     .flex()
                     .mx(px(snap.components.phone.page_padding_x))
                     .mb(px(8.0))
-                    .child(sidebar::render_part(self, SidebarItem::SearchField, has_query, t, cx));
+                    .child(sidebar::render_part(self, SidebarItem::SearchField, t, cx));
                 el.child(fade_in(field, "home-search-in"))
             })
             .child(self.render_thread_filters(t, cx))

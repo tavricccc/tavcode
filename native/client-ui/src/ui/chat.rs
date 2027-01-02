@@ -293,7 +293,7 @@ fn lifted(lift: f32, composer: impl IntoElement) -> impl IntoElement {
 
 fn render_find_bar(
     app: &TavcodeApp,
-    find: &crate::ui::FindState,
+    find: &crate::ui::find::FindState,
     pane_width: f32,
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,

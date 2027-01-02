@@ -98,12 +98,11 @@ pub(super) fn render_files_surface(
             .into_any_element(),
         Some(_) => {
             let mut rows = Vec::new();
-            collect_file_tree_rows(app, tid, "", 0, &mut rows, t, cx);
-            div()
-                .flex()
-                .flex_col()
-                .children(rows)
-                .into_any_element()
+            collect_tree_rows(app, tid, "", 0, &mut rows);
+            let height = (f32::from(t.font(13.0)) * 1.6 + 12.0).round();
+            let (count, tid, t) = (rows.len(), tid.clone(), t.clone());
+            let row = cx.processor(move |app, at: usize, _, cx| render_tree_row(app, &tid, &rows[at], at, height, &t, cx));
+            lazy_rows(count, height, row).into_any_element()
         }
     };
 
@@ -117,84 +116,76 @@ pub(super) fn render_files_surface(
         .into_any_element()
 }
 
-fn collect_file_tree_rows(
-    app: &TavcodeApp,
-    thread_id: &str,
-    dir: &str,
+/// A file or folder in the tree: entry `at` of the folder `dir`.
+struct TreeRow {
+    dir: Rc<str>,
+    at: usize,
     depth: usize,
-    out: &mut Vec<AnyElement>,
-    t: &ThemeTokens,
-    cx: &mut Context<TavcodeApp>,
-) {
-    let Some(entries) = app
-        .drawer_state
-        .files_tree
-        .get(&(thread_id.to_string(), dir.to_string()))
-    else {
-        return;
-    };
-    let expanded_set = app.drawer_state.files_expanded.get(thread_id);
+}
 
-    for entry in entries {
-        let is_dir = entry.is_directory;
-        let is_open = is_dir && expanded_set.is_some_and(|s| s.contains(&entry.path));
-        let path = entry.path.clone();
-        let name = entry.name.clone();
-        let tid = thread_id.to_string();
-        let row_idx = out.len();
+fn is_dir_open(app: &TavcodeApp, thread_id: &str, entry: &FileEntry) -> bool {
+    entry.is_directory && app.drawer_state.files_expanded.get(thread_id).is_some_and(|open| open.contains(&entry.path))
+}
 
-        let icon = if is_dir {
-            if is_open {
-                "folder-open"
-            } else {
-                "folder"
-            }
-        } else {
-            crate::file_icons::file_icon(&entry.name)
-        };
-        let icon_color = if is_dir {
-            rgba_alpha(t.text, 0.70)
-        } else {
-            rgba_alpha(t.text, 0.55)
-        };
-
-        out.push(
-            div()
-                .id(SharedString::from(format!("ftree-{row_idx}")))
-                .w_full()
-                .pl(px((depth as f32) * 16.0 + 10.0))
-                .pr(px(10.0))
-                .py(px(6.0))
-                .rounded(px(t.control_radius()))
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .text_size(t.font(13.0))
-                .text_color(t.text)
-                .hover(|s| s.bg(t.hover_overlay()))
-                .active(|s| s.bg(t.press_overlay()))
-                .on_tap(cx.listener(move |this, _, _, cx| {
-                    if is_dir {
-                        this.toggle_files_dir(tid.clone(), path.clone(), cx);
-                    } else {
-                        let fr = parse_file_ref(&path, "").unwrap_or(ParsedFileRef {
-                            path: path.clone(),
-                            name: name.clone(),
-                            ext: String::new(),
-                            kind: RefKind::File,
-                            line: None,
-                            end_line: None,
-                        });
-                        this.open_quick_look(fr, None, cx);
-                    }
-                }))
-                .child(crate::ui::parts::icon(icon, 14.0, icon_color))
-                .child(div().flex_1().min_w_0().truncate().child(SharedString::from(entry.name.clone())))
-                .into_any_element(),
-        );
-
-        if is_dir && is_open {
-            collect_file_tree_rows(app, thread_id, &entry.path, depth + 1, out, t, cx);
+/// Everything that is listed, with what is in the open folders.
+fn collect_tree_rows(app: &TavcodeApp, thread_id: &str, dir: &str, depth: usize, out: &mut Vec<TreeRow>) {
+    let Some(entries) = app.drawer_state.files_tree.get(&(thread_id.to_owned(), dir.to_owned())) else { return };
+    let dir: Rc<str> = dir.into();
+    for (at, entry) in entries.iter().enumerate() {
+        out.push(TreeRow { dir: dir.clone(), at, depth });
+        if is_dir_open(app, thread_id, entry) {
+            collect_tree_rows(app, thread_id, &entry.path, depth + 1, out);
         }
     }
+}
+
+fn render_tree_row(
+    app: &TavcodeApp,
+    thread_id: &str,
+    row: &TreeRow,
+    ix: usize,
+    height: f32,
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+) -> AnyElement {
+    let entries = app.drawer_state.files_tree.get(&(thread_id.to_owned(), row.dir.to_string()));
+    let Some(entry) = entries.and_then(|entries| entries.get(row.at)) else { return div().into_any_element() };
+    let (path, name, is_dir, tid) = (entry.path.clone(), entry.name.clone(), entry.is_directory, thread_id.to_owned());
+    let (symbol, color) = match (is_dir, is_dir_open(app, thread_id, entry)) {
+        (true, true) => ("folder-open", 0.70),
+        (true, false) => ("folder", 0.70),
+        _ => (crate::file_icons::file_icon(&name), 0.55),
+    };
+    div()
+        .id(("ftree", ix))
+        .w_full()
+        .h(px(height))
+        .pl(px(row.depth as f32 * 16.0 + 10.0))
+        .pr(px(10.0))
+        .rounded(px(t.control_radius()))
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .text_size(t.font(13.0))
+        .text_color(t.text)
+        .hover(|s| s.bg(t.hover_overlay()))
+        .active(|s| s.bg(t.press_overlay()))
+        .child(icon(symbol, 14.0, rgba_alpha(t.text, color)))
+        .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+        .on_tap(cx.listener(move |this, _, _, cx| {
+            if is_dir {
+                this.toggle_files_dir(tid.clone(), path.clone(), cx);
+            } else {
+                let fr = parse_file_ref(&path, "").unwrap_or(ParsedFileRef {
+                    path: path.clone(),
+                    name: name.clone(),
+                    ext: String::new(),
+                    kind: RefKind::File,
+                    line: None,
+                    end_line: None,
+                });
+                this.open_quick_look(fr, None, cx);
+            }
+        }))
+        .into_any_element()
 }

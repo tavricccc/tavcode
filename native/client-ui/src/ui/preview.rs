@@ -747,9 +747,9 @@ impl TavcodeApp {
             return;
         }
         let line = matches[self.drawer_state.ql_find_match_idx % matches.len()];
-        let row = line.saturating_sub(5);
-        self.ql_scroll
-            .set_offset(point(px(0.0), px(-(row as f32) * quick_look::SOURCE_LINE_HEIGHT)));
+        if let Some(source) = &*self.drawer_state.ql_source.borrow() {
+            source.go_to(line);
+        }
     }
 
     pub(crate) fn step_ql_find_match(&mut self, delta: isize) {

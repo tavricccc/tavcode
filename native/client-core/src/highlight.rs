@@ -106,10 +106,12 @@ pub fn language_of(name: &str) -> &str {
 
 /// Coloured parts in order, without overlaps. Unknown languages have none.
 pub fn highlight(source: &str, lang: &str) -> Vec<(Range<usize>, Token)> {
+    if source.len() > MAX_BYTES { Vec::new() } else { highlight_file(source, lang) }
+}
+
+/// The same whatever the size. Keep the result.
+pub fn highlight_file(source: &str, lang: &str) -> Vec<(Range<usize>, Token)> {
     let lang = lang.to_ascii_lowercase();
-    if source.len() > MAX_BYTES {
-        return Vec::new();
-    }
     if matches!(lang.as_str(), "diff" | "patch") {
         return changed_lines(source);
     }

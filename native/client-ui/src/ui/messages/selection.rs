@@ -27,6 +27,12 @@ pub struct PaintedTextNode {
 pub struct ScopeTextStore {
     pub doc_nodes: Vec<DocTextNode>,
     pub painted_nodes: Vec<PaintedTextNode>,
+    find: GlobalFindIndex,
+    active_match: usize,
+    /// Where the active match is drawn.
+    found_at: Rc<Cell<Option<Pixels>>>,
+    /// The next paragraph that has the active match scrolls the areas around it there.
+    jump: bool,
 }
 
 pub struct TextSelectionState {
@@ -43,12 +49,7 @@ pub struct TextSelectionState {
     pub(in crate::ui) touch: super::super::touch_selection::TouchSelection,
     pub(super) focus_handle: Option<gpui::FocusHandle>,
     building: String,
-    pub(super) query: String,
-    active_match: usize,
-    hit_count: usize,
-    pub(super) jump: Option<ScrollHandle>,
     virtual_cursor: Option<usize>,
-    global_find: GlobalFindIndex,
     pub scopes: HashMap<String, ScopeTextStore>,
 }
 
@@ -66,9 +67,8 @@ impl Default for TextSelectionState {
             quote_at: None,
             touch: Default::default(),
             focus_handle: None,
-            building: String::new(), query: String::new(), active_match: 0, hit_count: 0, jump: None,
+            building: String::new(),
             virtual_cursor: None,
-            global_find: GlobalFindIndex::default(),
             scopes: HashMap::new(),
         }
     }
@@ -77,11 +77,7 @@ impl Default for TextSelectionState {
 impl TextSelectionState {
     pub fn begin_scope_render(&mut self, scope: &str) {
         self.building = scope.to_owned();
-        self.query.clear();
-        self.hit_count = 0;
-        self.jump = None;
         self.virtual_cursor = None;
-        self.global_find = GlobalFindIndex::default();
         let store = self.scopes.entry(scope.to_string()).or_default();
         store.doc_nodes.clear();
         store.painted_nodes.clear();
@@ -95,15 +91,15 @@ impl TextSelectionState {
         doc_texts: &[SharedString],
         find_index: GlobalFindIndex,
         active_match: usize,
+        found_at: Rc<Cell<Option<Pixels>>>,
     ) {
         self.building = scope.to_owned();
-        self.query = find_index.query.clone();
-        self.active_match = active_match;
-        self.hit_count = find_index.total_hits;
-        self.jump = None;
         self.virtual_cursor = None;
-        self.global_find = find_index;
+        found_at.set(None);
         let store = self.scopes.entry(scope.to_string()).or_default();
+        store.find = find_index;
+        store.active_match = active_match;
+        store.found_at = found_at;
         store.doc_nodes.clear();
         store.doc_nodes.reserve(doc_texts.len());
         for (order, text) in doc_texts.iter().enumerate() {
@@ -116,6 +112,11 @@ impl TextSelectionState {
         store.painted_nodes.clear();
     }
 
+    /// Areas that scroll inside the conversation show its match as well, once.
+    pub fn jump_to_match(&mut self, scope: &str) {
+        self.scopes.entry(scope.to_owned()).or_default().jump = true;
+    }
+
     pub fn set_virtual_cursor(&mut self, scope: &str, cursor: Option<usize>) {
         if cursor.is_some() {
             self.building = scope.to_owned();
@@ -125,24 +126,17 @@ impl TextSelectionState {
 
     pub(super) fn register(&mut self, text: SharedString) -> ParagraphLocation {
         let scope = self.building.clone();
-        if let Some(order) = self.virtual_cursor {
-            self.virtual_cursor = Some(order + 1);
-            let hits = find_text_matches(&text, &self.query);
-            let active = self.global_find.local_active(order, hits.len(), self.active_match);
-            return ParagraphLocation {
-                scope,
-                order,
-                hits,
-                active,
-                jump: None,
-            };
-        }
-        let order = self.scopes.entry(scope.clone()).or_default().doc_nodes.len();
-        let hits = find_text_matches(&text, &self.query);
-        let active = self.active_match.checked_sub(self.hit_count).filter(|i| *i < hits.len());
-        self.hit_count += hits.len();
-        self.push_doc_node(&scope, order, text, "\n");
-        ParagraphLocation { scope, order, hits, active, jump: active.and_then(|_| self.jump.take()) }
+        let Some(order) = self.virtual_cursor else {
+            let order = self.scopes.entry(scope.clone()).or_default().doc_nodes.len();
+            self.push_doc_node(&scope, order, text, "\n");
+            return ParagraphLocation { scope, order, ..Default::default() };
+        };
+        self.virtual_cursor = Some(order + 1);
+        let store = self.scopes.entry(scope.clone()).or_default();
+        let hits = find_text_matches(&text, &store.find.query);
+        let active = store.find.local_active(order, hits.len(), store.active_match);
+        let jump = active.is_some() && std::mem::take(&mut store.jump);
+        ParagraphLocation { scope, order, hits, active, jump, found_at: store.found_at.clone() }
     }
 
     pub fn push_doc_node(

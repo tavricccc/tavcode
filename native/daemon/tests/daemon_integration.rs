@@ -1057,7 +1057,7 @@ fn test_store_compaction_and_history_paging() {
         store.append_event(&t.id, "assistant_message", json!({ "content": "part1 part2" }), None);
     }
 
-    let page: Value = serde_json::from_slice(&store.get_thread_page_json(&t.id, i64::MAX, &[]).unwrap()).unwrap();
+    let page: Value = serde_json::from_slice(&store.get_thread_page_json(&t.id, i64::MAX, None, &[]).unwrap()).unwrap();
     assert!(page["before"].as_i64().unwrap() > 0);
     assert_eq!(page["turns"].as_array().unwrap().len(), 2); // 6 turns total, initial page returns last 4 -> 2 earlier turns
 
@@ -1473,6 +1473,13 @@ fn test_search_index_coherence_and_oversized_fallback() {
     let beta_hits = store.search_threads_by_content("betatoken", 20);
     assert_eq!(beta_hits.len(), 1);
     assert_eq!(beta_hits[0].thread_id, t2.id);
+
+    // A message is a better place to go to than the newer output of a tool.
+    let said = store.append_event(&t1.id, "assistant_message", json!({ "content": "DeltaToken said" }), None);
+    store.append_event(&t1.id, "tool_call", json!({ "title": "run", "output": "DeltaToken printed" }), None);
+    let delta_hits = store.search_threads_by_content("deltatoken", 20);
+    assert_eq!((delta_hits[0].event_id.as_str(), delta_hits[0].seq, delta_hits[0].match_count), (said.id.as_str(), said.seq, 2));
+    assert!(delta_hits[0].snippet.contains("said"));
 
     // 3. Update event payload -> old token gone, new token found
     assert!(store.update_event_payload(&ev1.id, &json!({ "content": "GammaToken replaced payload" })));

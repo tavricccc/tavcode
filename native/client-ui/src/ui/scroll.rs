@@ -1,7 +1,9 @@
 //! Scroll in pixels between layouts. The list measures only the visible rows, so neither
 //! the height of the conversation nor the location of a search result is fixed.
 
-use gpui::{FollowMode, ListOffset, ListState, px};
+use gpui::{FollowMode, ListOffset, ListState, Pixels, px};
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// Distance to move in one frame, independent of the display refresh rate.
@@ -59,20 +61,26 @@ pub(super) struct TimelineMotion {
     target: Target,
     last: Option<Instant>,
     wheel: Wheel,
+    /// Where the match is drawn in the window. Its row may be much taller than the window.
+    pub(super) found_at: Rc<Cell<Option<Pixels>>>,
 }
 
 impl TimelineMotion {
+    fn aim(&mut self, target: Target) {
+        *self = Self { target, found_at: self.found_at.clone(), ..Self::default() };
+    }
+
     pub fn following(&self) -> bool {
         matches!(self.target, Target::Initial | Target::Latest(_) | Target::Tail)
     }
 
     pub fn follow(&mut self, follow: bool, instant: bool) {
         let target = if !follow { Target::Paused } else if instant { Target::Initial } else { Target::Latest(Instant::now()) };
-        *self = Self { target, ..Self::default() };
+        self.aim(target);
     }
 
     pub fn manual(&mut self) {
-        *self = Self { target: Target::Manual, ..Self::default() };
+        self.aim(Target::Manual);
     }
 
     pub fn wheel(&mut self, delta: f32, now: Instant) {
@@ -88,8 +96,7 @@ impl TimelineMotion {
     /// Pause GPUI's automatic snap *before* layout, even when it re-engaged at the last row.
     pub fn prepare(&mut self, list: &ListState, found: Option<usize>, searching: bool, still: bool, now: Instant) {
         if let Some(row) = found {
-            self.follow(false, false);
-            self.target = Target::Match(row, now);
+            self.aim(Target::Match(row, now));
         } else if (!searching && matches!(self.target, Target::Match(..)))
             || (searching && matches!(self.target, Target::Tail))
         {
@@ -107,7 +114,6 @@ impl TimelineMotion {
             list.pause_following_tail();
             if still && let Target::Match(row, _) = self.target {
                 reveal(list, row);
-                self.follow(false, false);
             }
         }
     }
@@ -140,11 +146,26 @@ impl TimelineMotion {
                 true
             }
             Target::Match(row, start) => {
+                let time = now.duration_since(start);
+                let found = self.found_at.get().map(|y| f32::from(y - list.viewport_bounds().top()));
                 let from = list.logical_scroll_top();
-                reveal(list, row);
-                let distance = -f32::from(list.scroll_px_offset_for_scrollbar().y) - top;
-                if still || distance.abs() < 1.0 || now.duration_since(start) >= Duration::from_millis(300) {
-                    self.follow(false, false);
+                let distance = match found {
+                    Some(at) if (height * 0.1..height * 0.8).contains(&at) => 0.0,
+                    Some(at) => (top + at - height * 0.35).clamp(0.0, max) - top,
+                    None => {
+                        reveal(list, row);
+                        -f32::from(list.scroll_px_offset_for_scrollbar().y) - top
+                    }
+                };
+                if still || distance.abs() < 1.0 || time >= Duration::from_millis(300) {
+                    if found.is_none() && time < Duration::from_millis(600) {
+                        // The row is there. The match in it is drawn with the next frame.
+                        return true;
+                    }
+                    if found.is_some() {
+                        list.scroll_by(px(distance));
+                    }
+                    self.aim(Target::Paused);
                     return list.logical_scroll_top() != from;
                 }
                 list.scroll_to(from);
