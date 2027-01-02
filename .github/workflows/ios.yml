@@ -11,6 +11,10 @@ on:
         description: Build the IPA without running any test
         type: boolean
         default: false
+      testflight:
+        description: Sign the IPA and upload it to TestFlight
+        type: boolean
+        default: false
   push:
     # A tag marks a commit that was already built.
     branches: ["**"]
@@ -138,6 +142,33 @@ jobs:
           name: tavcode-ios-simulator
           path: native/ios/build/tavcode-simulator.tar.gz
           if-no-files-found: error
+
+  # Apart from the build, so no dependency's build script runs next to the signing key.
+  testflight:
+    needs: build
+    if: ${{ inputs.testflight }}
+    runs-on: xcode-27
+    timeout-minutes: 30
+    environment: testflight
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: tavcode-ios-unsigned-ipa
+          path: native/ios/build/device
+
+      # The signed IPA stays out of the artifacts: anyone can download those.
+      - name: Sign and upload
+        run: native/ios/scripts/testflight.sh native/ios/build/device/tavcode-unsigned.ipa
+        env:
+          CERTIFICATE: ${{ secrets.IOS_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          PROFILE: ${{ secrets.IOS_PROFILE }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
 
   test:
     needs: build

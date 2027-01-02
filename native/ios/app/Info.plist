@@ -29,6 +29,9 @@
 	<!-- Lets an iPhone with a 120 Hz screen go above 60 Hz. -->
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
+	<!-- Only the encryption built into iOS (HTTPS), so App Store Connect asks nothing per build. -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UIDeviceFamily</key>

@@ -14,7 +14,7 @@ The simulator also contains a system test shell. Only the system tests launch it
 
 ## Building
 
-Every build runs in the `iOS` GitHub Actions workflow, which needs no Apple account.
+Every build runs in the `iOS` GitHub Actions workflow. Only the TestFlight upload needs an Apple account.
 
 - `tavcode-ios-unsigned-ipa`: the device build. Sign it with your own Apple ID using a sideloading tool.
 - `tavcode-ios-simulator` contains the app for x86sim. Pushes to `tavcode/pure-hill` only build the two artifacts. Run the workflow manually for XCTest and `tavcode-ios-screenshots-*`.
@@ -28,6 +28,12 @@ resumes subscriptions from the last received sequence number.
 Leaving clears local pairing credentials and the conversation cache. If the phone
 is offline, remove its entry on a computer to revoke its server-side credentials.
 Older installations with a shared token need a new invitation for individual revocation.
+
+### TestFlight
+
+Run the `iOS` workflow by hand with `testflight` on (add `ipa_only` to skip the tests). `scripts/testflight.sh` signs the device build and uploads it. The run number is the build number.
+
+The secrets live in the `testflight` environment: `IOS_CERTIFICATE` (base64 `.p12`), `IOS_CERTIFICATE_PASSWORD`, `IOS_PROFILE` (base64 `.mobileprovision`), `APPLE_ID` and `APPLE_APP_PASSWORD` (an app-specific password of an account in the team). The certificate and profile expire on 2 January 2028.
 
 On a Mac with Xcode:
 
