@@ -189,7 +189,7 @@ pub(super) fn scheduled_turns(
 
 #[test]
 fn recovery_keeps_requests_separate() {
-    let items = ["first", "second", "third"].map(|s| resume_item(s.into(), None, "now"));
+    let items = ["first", "second", "third"].map(|s| schedules::resume_item(s.into(), None, "now"));
     let (first, rest) = scheduled_turns(items.into(), true).unwrap();
     assert_eq!(first.content, "first");
     assert_eq!(
