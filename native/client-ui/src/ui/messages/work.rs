@@ -747,11 +747,7 @@ pub(in crate::ui) fn render_subagent_row(
             p.get("providerDriver")
                 .or_else(|| p.get("driver"))
                 .and_then(|v| v.as_str())
-                .map(|s| match s {
-                    "claude" => DriverKind::Claude,
-                    "antigravity" => DriverKind::Antigravity,
-                    _ => DriverKind::Codex,
-                })
+                .map(|s| DriverKind::from_str_opt(s).unwrap_or(DriverKind::Codex))
         });
     let title = child
         .map(|c| c.title.clone())

@@ -57,7 +57,7 @@ impl SessionManager {
                     input.thinking_level,
                     input.runtime_mode,
                 )
-                .await
+                .await?
             {
                 thread = updated;
             }

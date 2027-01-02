@@ -64,7 +64,7 @@ const SETTINGS_PAGES: &[NavPage] = &[
         label: "服務供應商",
         icon: "icons/bot.svg",
         group: "代理程式",
-        terms: "帳號 別名 模型 登入 隔離 Claude Codex Antigravity ACP 執行環境 更新 Node PowerShell 儲存位置",
+        terms: "帳號 別名 模型 登入 隔離 Claude Codex Antigravity OpenCode Pi Grok ACP 執行環境 更新 Node PowerShell 儲存位置",
     },
     NavPage {
         id: "environments",

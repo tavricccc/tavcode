@@ -20,6 +20,7 @@ impl SessionManager {
             .instances
             .get(&input.provider_instance_id)
             .ok_or_else(|| format!("Provider instance \"{}\" not found", input.provider_instance_id))?;
+        let runtime_mode = instance.driver.resolve_runtime_mode(input.runtime_mode)?;
 
         let env_id = self.store.get_environment_id();
         let env_name = self.store.get_app_settings().environment_name;
@@ -95,7 +96,7 @@ impl SessionManager {
             provider_badge: instance.badge.clone(),
             model,
             thinking_level: input.thinking_level.unwrap_or(ThinkingLevel::Medium),
-            runtime_mode: input.runtime_mode.unwrap_or(RuntimeMode::Auto),
+            runtime_mode,
             acp_session_id: None,
             status: Some(ThreadStatus::Idle),
         });
@@ -138,8 +139,15 @@ impl SessionManager {
         model: Option<String>,
         thinking_level: Option<ThinkingLevel>,
         runtime_mode: Option<RuntimeMode>,
-    ) -> Option<Thread> {
-        let existing = self.store.get_thread(id)?;
+    ) -> Result<Option<Thread>, String> {
+        let Some(existing) = self.store.get_thread(id) else { return Ok(None) };
+        let driver = provider_instance_id
+            .as_ref()
+            .and_then(|next| self.instances.get(next))
+            .map_or(existing.provider_driver, |inst| inst.driver);
+        if runtime_mode.is_some() || driver != existing.provider_driver {
+            driver.resolve_runtime_mode(Some(runtime_mode.unwrap_or(existing.runtime_mode)))?;
+        }
         let mut patch = ThreadPatch {
             title,
             unread,
@@ -175,9 +183,9 @@ impl SessionManager {
             }
         }
 
-        let updated = self.store.update_thread(id, patch)?;
+        let Some(updated) = self.store.update_thread(id, patch) else { return Ok(None) };
         self.emit_thread_upsert(updated.clone());
-        Some(updated)
+        Ok(Some(updated))
     }
 
     pub fn set_bot(&self, id: &str, enabled: bool) -> Result<Option<Thread>, String> {
@@ -274,7 +282,10 @@ impl SessionManager {
         }
         let deleted = self.store.delete_thread(thread_id);
         if deleted {
-            self.emit_thread_deleted(thread_id.to_string());
+            self.emit_thread_deleted(
+                thread_id.to_string(),
+                existing.as_ref().map(|t| t.provider_driver),
+            );
             if let Some(ref pid) = existing.as_ref().and_then(|t| t.parent_thread_id.clone()) {
                 self.refresh_parent_after_child_change(pid).await;
             }

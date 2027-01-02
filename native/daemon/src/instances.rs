@@ -1,5 +1,5 @@
 use crate::db::DaemonStore;
-use crate::paths::{get_instance_dir, DaemonPaths};
+use crate::paths::{get_instance_dir, get_runtime_dir, DaemonPaths};
 use crate::protocol::CreateInstanceInput;
 use crate::toolchain::{find_program, get_env, same_path, set_env, ToolManager};
 use crate::types::{ConfigMode, DriverKind, ProviderInstance, ProviderModelInfo, StorageLocation};
@@ -66,6 +66,8 @@ impl InstanceManager {
     }
 
     pub fn create(&self, input: CreateInstanceInput) -> Result<ProviderInstance, String> {
+        let show_in_usage =
+            input.driver.supports_usage() && input.show_in_usage.unwrap_or(true);
         let inst = self.store.create_provider_instance_full(
             None,
             &input.name,
@@ -75,7 +77,7 @@ impl InstanceManager {
             input.config_mode,
             input.share_host_config.unwrap_or(true),
             true,
-            input.show_in_usage.unwrap_or(true),
+            show_in_usage,
             input.config_dir,
             input.account_dir,
             input.command,
@@ -161,8 +163,19 @@ impl InstanceManager {
     pub fn ensure_isolated_dirs(&self, inst: &ProviderInstance) -> std::io::Result<()> {
         let base_dir = self.isolated_base_dir(inst);
         fs::create_dir_all(&base_dir)?;
-        if inst.driver == DriverKind::Antigravity {
-            fs::create_dir_all(self.isolated_home(inst).join(".gemini"))?;
+        match inst.driver {
+            DriverKind::Antigravity => {
+                fs::create_dir_all(self.isolated_home(inst).join(".gemini"))?;
+            }
+            DriverKind::Opencode => {
+                let cfg = custom_dir(&inst.config_dir)
+                    .unwrap_or_else(|| base_dir.join("config").join("opencode"));
+                fs::create_dir_all(&cfg)?;
+                for sub in ["data", "state", "cache"] {
+                    fs::create_dir_all(base_dir.join(sub).join("opencode"))?;
+                }
+            }
+            _ => {}
         }
         self.sync_host_config_links(inst, &base_dir);
         Ok(())
@@ -209,6 +222,28 @@ impl InstanceManager {
                 );
                 link(home.clone(), isolated, &[], &[".ssh"]);
             }
+            DriverKind::Opencode => {
+                let dst = custom_dir(&inst.config_dir)
+                    .unwrap_or_else(|| base_dir.join("config").join("opencode"));
+                link(
+                    home.join(".config").join("opencode"),
+                    dst,
+                    &["opencode.json", "opencode.jsonc", "AGENTS.md"],
+                    &["agents", "commands", "plugins", "skills"],
+                );
+            }
+            DriverKind::Pi => link(
+                home.join(".pi").join("agent"),
+                config_dir,
+                &["settings.json", "models.json", "AGENTS.md"],
+                &["extensions", "prompts", "skills"],
+            ),
+            DriverKind::Grok => link(
+                home.join(".grok"),
+                config_dir,
+                &["config.toml", "AGENTS.md"],
+                &["agents", "hooks", "plugins", "rules", "skills"],
+            ),
         }
     }
 
@@ -226,9 +261,20 @@ impl InstanceManager {
         for (k, v) in extra_env.into_iter().flatten() {
             set_env(&mut env, k, v.clone());
         }
-        // Node.js and PowerShell 7 stay reachable even when an account sets its own PATH.
+        // Node.js, PowerShell 7 and this driver's managed runtime binaries stay reachable even when
+        // an account sets its own PATH.
         let own_path = get_env(inst.env.as_ref().unwrap_or(&HashMap::new()), "PATH").map(String::from);
-        let path = self.tools.agent_path(own_path.as_deref());
+        let mut path = self.tools.agent_path(own_path.as_deref());
+        let managed_bin = get_runtime_dir(&self.paths, inst.driver)
+            .join("node_modules")
+            .join(".bin");
+        if managed_bin.is_dir() {
+            let mut entries = vec![managed_bin];
+            entries.extend(std::env::split_paths(&path));
+            if let Ok(joined) = std::env::join_paths(entries) {
+                path = joined;
+            }
+        }
         set_env(&mut env, "PATH", path.to_string_lossy().into_owned());
         env
     }
@@ -241,11 +287,12 @@ impl InstanceManager {
     ) -> HashMap<String, String> {
         let config_dir = custom_dir(&inst.config_dir);
         if inst.config_mode == ConfigMode::Isolated {
-            let dir = config_dir.clone().unwrap_or_else(|| self.isolated_base_dir(inst));
-            let dir = dir.to_string_lossy().into_owned();
+            let base = self.isolated_base_dir(inst);
+            let dir = config_dir.clone().unwrap_or_else(|| base.clone());
+            let dir_str = dir.to_string_lossy().into_owned();
             match inst.driver {
-                DriverKind::Claude => set_env(&mut env, "CLAUDE_CONFIG_DIR", dir),
-                DriverKind::Codex => set_env(&mut env, "CODEX_HOME", dir),
+                DriverKind::Claude => set_env(&mut env, "CLAUDE_CONFIG_DIR", dir_str),
+                DriverKind::Codex => set_env(&mut env, "CODEX_HOME", dir_str),
                 DriverKind::Antigravity => {
                     let home = self.isolated_home(inst).to_string_lossy().into_owned();
                     set_env(&mut env, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1".to_string());
@@ -261,12 +308,25 @@ impl InstanceManager {
                         set_env(&mut env, "XDG_CONFIG_HOME", cfg.to_string_lossy().into_owned());
                     }
                 }
+                DriverKind::Opencode => {
+                    let cfg = config_dir.unwrap_or_else(|| base.join("config").join("opencode"));
+                    set_env(&mut env, "OPENCODE_CONFIG_DIR", cfg.to_string_lossy().into_owned());
+                    set_env(&mut env, "XDG_CONFIG_HOME", base.join("config").to_string_lossy().into_owned());
+                    set_env(&mut env, "XDG_DATA_HOME", base.join("data").to_string_lossy().into_owned());
+                    set_env(&mut env, "XDG_STATE_HOME", base.join("state").to_string_lossy().into_owned());
+                    set_env(&mut env, "XDG_CACHE_HOME", base.join("cache").to_string_lossy().into_owned());
+                }
+                DriverKind::Pi => set_env(&mut env, "PI_CODING_AGENT_DIR", dir_str),
+                DriverKind::Grok => set_env(&mut env, "GROK_HOME", dir_str),
             }
         } else if let Some(cfg) = config_dir {
             let key = match inst.driver {
                 DriverKind::Claude => "CLAUDE_CONFIG_DIR",
                 DriverKind::Codex => "CODEX_HOME",
                 DriverKind::Antigravity => "XDG_CONFIG_HOME",
+                DriverKind::Opencode => "OPENCODE_CONFIG_DIR",
+                DriverKind::Pi => "PI_CODING_AGENT_DIR",
+                DriverKind::Grok => "GROK_HOME",
             };
             set_env(&mut env, key, cfg.to_string_lossy().into_owned());
         }
@@ -303,6 +363,26 @@ impl InstanceManager {
                 let account = home.join(".gemini");
                 (var("XDG_CONFIG_HOME").unwrap_or_else(|| account.clone()), account)
             }
+            DriverKind::Opencode => {
+                let config = var("OPENCODE_CONFIG_DIR").unwrap_or_else(|| {
+                    var("XDG_CONFIG_HOME")
+                        .unwrap_or_else(|| home.join(".config"))
+                        .join("opencode")
+                });
+                let account = var("XDG_DATA_HOME")
+                    .unwrap_or_else(|| home.join(".local").join("share"))
+                    .join("opencode");
+                (config, account)
+            }
+            DriverKind::Pi => {
+                let dir = var("PI_CODING_AGENT_DIR")
+                    .unwrap_or_else(|| home.join(".pi").join("agent"));
+                (dir.clone(), dir)
+            }
+            DriverKind::Grok => {
+                let dir = var("GROK_HOME").unwrap_or_else(|| home.join(".grok"));
+                (dir.clone(), dir)
+            }
         };
         let location = |kind: &str, path: &Path| StorageLocation {
             kind: kind.into(),
@@ -322,33 +402,51 @@ impl InstanceManager {
         names.iter().find_map(|name| find_program(name, path.as_ref()))
     }
 
+    fn resolve_login_command(
+        &self,
+        driver: DriverKind,
+        env: &HashMap<String, String>,
+    ) -> Option<(PathBuf, Vec<&'static str>)> {
+        for &(candidates, args) in login_commands(driver) {
+            if let Some(bin) = self.find_cli(env, candidates) {
+                return Some((bin, args.to_vec()));
+            }
+        }
+        None
+    }
+
     pub async fn launch_login(&self, id_or_name: &str) -> Result<LoginLaunchResult, String> {
         let inst = self
             .get(id_or_name)
             .ok_or_else(|| format!("Provider instance \"{id_or_name}\" not found"))?;
         let env = self.build_env(&inst, None);
-        let candidates: &[&str] = match inst.driver {
-            DriverKind::Claude => &["claude"],
-            DriverKind::Codex => &["codex"],
-            DriverKind::Antigravity => &["agy", "antigravity"],
-        };
-        let Some(binary) = self.find_cli(&env, candidates) else {
+        let default_args: Vec<String> = login_commands(inst.driver)
+            .first()
+            .map(|(_, args)| args.iter().map(|s| (*s).to_string()).collect())
+            .unwrap_or_default();
+        let Some((binary, login_args)) = self.resolve_login_command(inst.driver, &env) else {
             return Ok(LoginLaunchResult {
                 ok: false,
                 command: inst.driver.as_str().to_string(),
-                args: vec!["login".to_string()],
+                args: default_args,
                 pid: None,
                 message: format!("CLI for \"{}\" not found on PATH", inst.driver.as_str()),
             });
         };
 
         let bin_str = binary.to_string_lossy().into_owned();
+        let args_owned: Vec<String> = login_args.iter().map(|s| (*s).to_string()).collect();
         #[cfg(windows)]
         let child = {
             let quoted = if bin_str.contains(' ') {
                 format!("\"{bin_str}\"")
             } else {
                 bin_str.clone()
+            };
+            let invocation = if login_args.is_empty() {
+                format!("call {quoted} || pause")
+            } else {
+                format!("call {quoted} {} || pause", login_args.join(" "))
             };
             let mut cmd = Command::new("cmd.exe");
             cmd.args([
@@ -360,7 +458,7 @@ impl InstanceManager {
                 "cmd.exe",
                 "/d",
                 "/c",
-                &format!("call {quoted} login || pause"),
+                &invocation,
             ])
             .envs(&env)
             .stdin(Stdio::null())
@@ -373,7 +471,7 @@ impl InstanceManager {
 
         #[cfg(not(windows))]
         let child = Command::new(&binary)
-            .arg("login")
+            .args(&login_args)
             .envs(&env)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -384,7 +482,7 @@ impl InstanceManager {
             Ok(c) => Ok(LoginLaunchResult {
                 ok: true,
                 command: bin_str,
-                args: vec!["login".to_string()],
+                args: args_owned,
                 pid: c.id(),
                 message: format!(
                     "Launched {} login for instance \"{}\" ({})",
@@ -396,11 +494,22 @@ impl InstanceManager {
             Err(e) => Ok(LoginLaunchResult {
                 ok: false,
                 command: bin_str,
-                args: vec!["login".to_string()],
+                args: args_owned,
                 pid: None,
                 message: e.to_string(),
             }),
         }
+    }
+}
+
+fn login_commands(driver: DriverKind) -> &'static [(&'static [&'static str], &'static [&'static str])] {
+    match driver {
+        DriverKind::Claude => &[(&["claude"], &["login"])],
+        DriverKind::Codex => &[(&["codex"], &["login"])],
+        DriverKind::Antigravity => &[(&["agy", "antigravity"], &["login"])],
+        DriverKind::Opencode => &[(&["opencode", "opencode2"], &["auth", "login"])],
+        DriverKind::Pi => &[(&["pi-acp"], &["--terminal-login"]), (&["pi"], &[])],
+        DriverKind::Grok => &[(&["grok"], &["login"])],
     }
 }
 
@@ -570,5 +679,46 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.join("keybindings.json")).unwrap(), "own");
         assert_eq!(fs::read_to_string(host.join("skills").join("a.md")).unwrap(), "skill");
         assert_eq!(fs::read_to_string(host.join("CLAUDE.md")).unwrap(), "rules");
+    }
+
+    #[test]
+    fn opencode_pi_and_grok_storage_and_isolation() {
+        let f = fixture();
+        let home = f.tmp.path().join("home");
+        let instances = f.tmp.path().join("data").join("instances");
+
+        let oc_shared = create(&f, "opencode", "shared", json!({}));
+        assert!(!oc_shared.show_in_usage);
+        assert_eq!(
+            at(&f, &oc_shared, &[]),
+            [
+                ("config", home.join(".config").join("opencode"), false),
+                ("account", home.join(".local").join("share").join("opencode"), false),
+            ]
+        );
+        let oc_iso = create(&f, "opencode", "isolated", json!({ "name": "oc-iso" }));
+        assert_eq!(
+            at(&f, &oc_iso, &[]),
+            [
+                ("config", instances.join(&oc_iso.id).join("config").join("opencode"), true),
+                ("account", instances.join(&oc_iso.id).join("data").join("opencode"), true),
+            ]
+        );
+
+        let pi_shared = create(&f, "pi", "shared", json!({}));
+        assert!(!pi_shared.show_in_usage);
+        assert_eq!(at(&f, &pi_shared, &[]), [("all", home.join(".pi").join("agent"), false)]);
+        let pi_iso = create(&f, "pi", "isolated", json!({ "name": "pi-iso" }));
+        assert_eq!(at(&f, &pi_iso, &[]), [("all", instances.join(&pi_iso.id), true)]);
+
+        let grok_shared = create(&f, "grok", "shared", json!({}));
+        assert!(!grok_shared.show_in_usage);
+        assert_eq!(at(&f, &grok_shared, &[]), [("all", home.join(".grok"), false)]);
+        let grok_iso = create(&f, "grok", "isolated", json!({ "name": "grok-iso" }));
+        assert_eq!(at(&f, &grok_iso, &[]), [("all", instances.join(&grok_iso.id), true)]);
+
+        assert_eq!(login_commands(DriverKind::Opencode)[0].1, &["auth", "login"]);
+        assert_eq!(login_commands(DriverKind::Pi)[0].1, &["--terminal-login"]);
+        assert_eq!(login_commands(DriverKind::Grok)[0].1, &["login"]);
     }
 }

@@ -21,6 +21,7 @@ const LAST_HOST: &str = "last-host";
 pub struct CachedThreads {
     /// Seconds since 1970.
     pub saved_at: u64,
+    #[serde(default, deserialize_with = "crate::protocol::deserialize_skip_unknown")]
     pub threads: Vec<Thread>,
     #[serde(default)]
     pub projects: Vec<Project>,

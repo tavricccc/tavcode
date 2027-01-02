@@ -2,7 +2,7 @@
 use super::*;
 
 impl McpServer {
-    pub(super) fn thread_list(&self, args: &Value) -> Result<Value, String> {
+    pub(super) fn thread_list(&self, args: &Value, caller: &Caller) -> Result<Value, String> {
         let threads: Vec<Value> = self
             .store
             .list_threads(&ThreadListFilter {
@@ -23,6 +23,7 @@ impl McpServer {
                 ),
             })
             .into_iter()
+            .filter(|t| caller.allowed_drivers.contains(t.provider_driver))
             .map(|t| {
                 json!({
                     "id": t.id,
@@ -47,7 +48,7 @@ impl McpServer {
         Ok(tool_result(json!({ "threads": threads }), false))
     }
 
-    pub(super) async fn thread_read(&self, args: &Value) -> Result<Value, String> {
+    pub(super) async fn thread_read(&self, args: &Value, caller: &Caller) -> Result<Value, String> {
         let tid = args
             .get("threadId")
             .and_then(|v| v.as_str())
@@ -55,7 +56,11 @@ impl McpServer {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| "threadId is required".to_string())?;
 
-        let Some(thread) = self.store.get_thread(tid) else {
+        let Some(thread) = self
+            .store
+            .get_thread(tid)
+            .filter(|t| caller.allowed_drivers.contains(t.provider_driver))
+        else {
             return Ok(tool_result(
                 json!({ "error": format!("Thread \"{tid}\" not found") }),
                 true,
@@ -339,18 +344,39 @@ impl McpServer {
         let q = str_arg(args, "query").ok_or("query is required")?;
         let limit = args.get("limit").and_then(Value::as_u64).map(|n| n as usize);
         let Some(tid) = str_arg(args, "threadId") else {
-            let threads = search::search_all_threads(
+            let mut threads = search::search_all_threads(
                 &self.store,
                 q,
                 str_arg(args, "projectId"),
                 caller_thread_id,
                 limit.unwrap_or(10).clamp(1, 50),
             );
+            if !caller.allowed_drivers.is_all() {
+                threads.retain(|entry| {
+                    entry
+                        .get("threadId")
+                        .or_else(|| entry.get("id"))
+                        .and_then(Value::as_str)
+                        .and_then(|id| self.store.get_thread(id))
+                        .is_some_and(|t| caller.allowed_drivers.contains(t.provider_driver))
+                });
+            }
             return Ok(tool_result(
                 json!({ "query": q, "count": threads.len(), "threads": threads }),
                 false,
             ));
         };
+        if !caller.allowed_drivers.is_all()
+            && !self
+                .store
+                .get_thread(tid)
+                .is_some_and(|t| caller.allowed_drivers.contains(t.provider_driver))
+        {
+            return Ok(tool_result(
+                json!({ "threadId": tid, "query": q, "count": 0, "matches": [] }),
+                false,
+            ));
+        }
         let matches = self.store.search_thread_events(tid, q, limit.unwrap_or(25));
         Ok(tool_result(
             json!({
@@ -425,10 +451,26 @@ impl McpServer {
             None => caller_thread
                 .as_ref()
                 .and_then(|c| self.instances.get(&c.provider_instance_id))
-                .or_else(|| self.instances.list().into_iter().find(|i| i.enabled))
-                .or_else(|| self.instances.list().into_iter().next())
+                .or_else(|| {
+                    self.instances
+                        .list()
+                        .into_iter()
+                        .find(|i| i.enabled && caller.allowed_drivers.contains(i.driver))
+                })
+                .or_else(|| {
+                    self.instances
+                        .list()
+                        .into_iter()
+                        .find(|i| caller.allowed_drivers.contains(i.driver))
+                })
                 .ok_or_else(|| "No provider instance available".to_string())?,
         };
+        if !caller.allowed_drivers.contains(inst.driver) {
+            return Err(format!(
+                "Calling device does not support driver \"{}\"",
+                inst.driver.as_str()
+            ));
+        }
         let prompt = args
             .get("prompt")
             .and_then(|v| v.as_str())

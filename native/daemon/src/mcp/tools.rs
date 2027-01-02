@@ -124,7 +124,7 @@ impl McpServer {
         ))
     }
 
-    pub(super) fn list_instances(&self) -> Result<Value, String> {
+    pub(super) fn list_instances(&self, caller: &Caller) -> Result<Value, String> {
         let usage_by_id: HashMap<String, _> = self
             .usage
             .list_cached()
@@ -135,6 +135,7 @@ impl McpServer {
             .instances
             .list()
             .into_iter()
+            .filter(|inst| caller.allowed_drivers.contains(inst.driver))
             .map(|inst| {
                 let compact_usage = match usage_by_id.get(&inst.id) {
                     Some(cached) => {
