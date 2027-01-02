@@ -409,7 +409,8 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         })
         .children(narrow_find)
         .child(timeline_stack)
-        .child(dock);
+        .child(dock)
+        .children(crate::pet::layer(s, page_key));
     if *s.diag.debug {
         col()
             .key("session-debug-wrap")

@@ -24,6 +24,10 @@ Standalone license files also ship alongside the font assets in `apps/desktop/as
   - `Copyright (c) 2015-2026, Renzhi Li (aka. Belleve Invis, belleve@typeof.net)`
   - `Copyright (c) 2025, Ahmed Hatem (https://github.com/ahatem).`
   - `Copyright (c) 2026, Anomaly.`
+- **clawd-pet** (`https://github.com/rullerzhou-afk/clawd-pet`) — MIT License
+  - Clawd companion pet pixel scenes (`features/pet/assets/pet.json`), converted from SVGs in `clawd-pet`.
+  - `features/pet/assets/LICENSE` and `features/pet/assets/NOTICE.md`
+  - `Copyright (c) 2026 rullerzhou-afk`
 - **Nerd Fonts** (`https://github.com/ryanoasis/nerd-fonts`) — MIT, CC BY 4.0, Apache License 2.0, SIL Open Font License 1.1, The Unlicense
   - The terminal icons in OpenMono.
   - Icons added by the Nerd Fonts Font Patcher v3.5.1 (https://github.com/ryanoasis/nerd-fonts), each one cell wide.

@@ -27,6 +27,7 @@ members = [
     "features/office",
     "features/open-in",
     "features/panels",
+    "features/pet",
     "features/plugin-boot",
     "features/plugin-dormancy",
     "features/projects",

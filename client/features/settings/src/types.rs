@@ -60,6 +60,15 @@ named_enum! {
 }
 
 named_enum! {
+    /// Settings › Appearance › Clawd pet (`rune.settings`'s `"petMode"`).
+    PetMode {
+        Off => "off", "rune.settings.appearance.row.pet.off",
+        InApp => "inApp", "rune.settings.appearance.row.pet.inApp",
+        Desktop => "desktop", "rune.settings.appearance.row.pet.desktop",
+    } default InApp
+}
+
+named_enum! {
     /// Settings › Appearance › Screen reader (`rune.settings`'s `"screenReader"`).
     ScreenReaderMode {
         Auto => "auto", "rune.rename.auto",

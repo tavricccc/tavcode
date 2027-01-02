@@ -16,7 +16,7 @@ use super::{BODY, header, page_with, select, select_some, text_field, text_field
 use crate::host::SettingsHost;
 use crate::preferences::{self, ChoiceCurrent, ChoiceWrite, PreferenceKey, PreferencePage, PreferenceRow, RowDescription, map_options};
 use crate::types::{
-    CODE_FONTS, Font, ReduceMotion, Renderer, RendererOverride, Scheme, ScreenReaderMode, TERMINAL_FONTS, TextRenderer, UI_FONTS, ZOOM_LEVELS, custom_name, font_index, matches_font_name,
+    CODE_FONTS, Font, PetMode, ReduceMotion, Renderer, RendererOverride, Scheme, ScreenReaderMode, TERMINAL_FONTS, TextRenderer, UI_FONTS, ZOOM_LEVELS, custom_name, font_index, matches_font_name,
 };
 use crate::{Settings, TitlebarPosition, list, setting, setting_with};
 
@@ -259,11 +259,36 @@ const MOBILE_TITLEBAR_BOTTOM: PreferenceRow = PreferenceRow::switch(
 .visible(|_, s| s.narrow())
 .unindexed();
 
+const PET_MODE: PreferenceRow = PreferenceRow::select(
+    PreferencePage::Appearance,
+    PreferenceKey::new("settings-pet-mode", "settings-pet-mode-select"),
+    key!("rune.settings.appearance.row.pet.title"),
+    RowDescription::Static(key!("rune.settings.appearance.row.pet.description")),
+    |_| {
+        let choices: &[PetMode] = if cfg!(any(target_os = "windows", target_os = "macos")) {
+            &PetMode::ALL
+        } else {
+            &[PetMode::Off, PetMode::InApp]
+        };
+        map_options(choices, PetMode::name, PetMode::label)
+    },
+    ChoiceCurrent::Static(|s| {
+        if s.pet_mode == PetMode::Desktop && !cfg!(any(target_os = "windows", target_os = "macos")) {
+            PetMode::InApp.name()
+        } else {
+            s.pet_mode.name()
+        }
+    }),
+    ChoiceWrite::Setting(|s, id| s.pet_mode = PetMode::parse(Some(id))),
+)
+.keywords("clawd pet companion mascot desktop");
+
 pub(crate) const PREFERENCES: &[PreferenceRow] = &[
     COLOR_SCHEME,
     SHARED_SIDE_PANEL,
     MOBILE_TITLEBAR_BOTTOM,
     PINCH_ZOOM,
+    PET_MODE,
     REDUCE_MOTION,
     SCREEN_READER,
 ];
@@ -489,6 +514,7 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn AppearanceOps, p: &Pal) -> El {
             ),
         ),
         ops.pref_row(p, &PINCH_ZOOM),
+        ops.pref_row(p, &PET_MODE),
     ]);
     let a11y_rows = vec![
         ops.pref_row(p, &REDUCE_MOTION),
