@@ -225,21 +225,29 @@ mod tests {
         bytes[middle..middle + 4].try_into().unwrap()
     }
 
+    /// A busy computer may take a moment to hand over the picture.
+    fn shows(player: &VideoPlayer, expected: fn([u8; 4]) -> bool) -> bool {
+        let until = Instant::now() + Duration::from_secs(5);
+        while !expected(colour(player)) {
+            if Instant::now() > until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        true
+    }
+
     fn shows_red_then_blue(file: VideoFile) {
         let player = VideoPlayer::open(file, "video/mp4").unwrap();
         assert!((player.sound.state().duration - 2.0).abs() < 0.2, "{:?}", player.sound.state());
-        let [b, _, r, a] = colour(&player);
-        assert!(r > 200 && b < 60 && a == 255, "opens on the first picture: r {r} b {b} a {a}");
+        let red = shows(&player, |[b, _, r, a]| r > 200 && b < 60 && a == 255);
+        assert!(red, "opens on the first picture: {:?}", colour(&player));
         assert!(!player.sound.state().playing);
 
         player.sound.seek(0.75);
         assert!(player.sound.moving());
-        let until = Instant::now() + Duration::from_secs(5);
-        while colour(&player)[0] < 200 && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let [b, _, r, _] = colour(&player);
-        assert!(b > 200 && r < 60, "a jump while paused shows the new picture: r {r} b {b}");
+        let blue = shows(&player, |[b, _, r, _]| b > 200 && r < 60);
+        assert!(blue, "a jump while paused shows the new picture: {:?}", colour(&player));
     }
 
     #[test]

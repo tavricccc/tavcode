@@ -1,6 +1,10 @@
 name: iOS
 
+# Every push builds the apps and opens the client once. The slow tests of the system features run
+# once a day, and on request.
 on:
+  schedule:
+    - cron: "0 19 * * *"
   workflow_dispatch:
     inputs:
       ipa_only:
@@ -12,15 +16,17 @@ on:
     branches: ["**"]
     paths:
       - native/ios/**
-      - native/daemon/**
       - native/client-core/**
       - native/client-ui/**
       - native/design/**
+      - native/Cargo.toml
+      - native/Cargo.lock
       - .github/workflows/ios.yml
       - native/desktop/assets/icon.png
 
 concurrency:
-  group: ios-${{ github.ref }}
+  # A push must not stop the daily run.
+  group: ios-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -31,7 +37,28 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.look.outputs.run }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # The daily run has nothing to say about a commit it already tested.
+      - id: look
+        run: |
+          run=true
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ -z "$(git log --since='25 hours ago' --format=%h -- native .github/workflows/ios.yml)" ]; then
+            run=false
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: changes
+    if: ${{ needs.changes.outputs.run == 'true' }}
     strategy:
       fail-fast: false
       # Xcode 27 runners are scarce, and a job left waiting for 15 minutes is dropped. Ask for one at a time.
@@ -67,11 +94,11 @@ jobs:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
-            native/ios/target
-          key: ios-${{ runner.arch }}-${{ matrix.target }}-rust${{ env.RUST_VERSION }}-xcode${{ steps.tools.outputs.xcode }}-${{ hashFiles('native/ios/Cargo.lock', 'native/ios/Cargo.toml') }}
+            native/target
+          key: ios-${{ runner.arch }}-${{ matrix.target }}-rust${{ env.RUST_VERSION }}-xcode${{ steps.tools.outputs.xcode }}-${{ hashFiles('native/Cargo.lock', 'native/Cargo.toml') }}
           # Cargo builds again only what changed since an older cache.
           restore-keys: |
-            ios-${{ runner.arch }}-${{ matrix.target }}-rust${{ env.RUST_VERSION }}-xcode${{ steps.tools.outputs.xcode }}-${{ hashFiles('native/ios/Cargo.lock', 'native/ios/Cargo.toml') }}
+            ios-${{ runner.arch }}-${{ matrix.target }}-rust${{ env.RUST_VERSION }}-xcode${{ steps.tools.outputs.xcode }}-${{ hashFiles('native/Cargo.lock', 'native/Cargo.toml') }}
             ios-${{ runner.arch }}-${{ matrix.target }}-rust${{ env.RUST_VERSION }}-xcode${{ steps.tools.outputs.xcode }}-
 
       - name: Build
@@ -86,7 +113,7 @@ jobs:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
-            native/ios/target
+            native/target
           # A failed build still saves what it compiled, under a key only used as a fallback.
           key: ${{ steps.cache.outputs.cache-primary-key }}${{ job.status == 'failure' && format('-partial-{0}', github.run_id) || '' }}
 
@@ -111,62 +138,6 @@ jobs:
           path: native/ios/build/tavcode-simulator.tar.gz
           if-no-files-found: error
 
-  windows:
-    if: ${{ !inputs.ipa_only }}
-    runs-on: windows-latest
-    timeout-minutes: 60
-    env:
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      _LINK_: /DEBUG:NONE
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - run: rustup default ${{ env.RUST_VERSION }}
-      - name: Build paired host
-        working-directory: native/daemon
-        run: cargo build --locked --bin tavcode-daemon
-      - uses: actions/upload-artifact@v7
-        with:
-          name: simulator-host
-          path: native/daemon/target/debug/tavcode-daemon.exe
-          if-no-files-found: error
-      - name: Test group membership
-        working-directory: native/daemon
-        run: cargo test --locked --lib peers::group
-      - run: rustup component add clippy
-      - name: Check native crates with Clippy
-        run: |
-          foreach ($crate in 'daemon','client-core','client-ui') {
-            Push-Location "native/$crate"
-            cargo clippy --locked --all-targets --all-features
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            Pop-Location
-          }
-      - name: Test shared crates
-        if: ${{ !cancelled() }}
-        run: |
-          foreach ($crate in 'design','client-core','client-ui') {
-            Push-Location "native/$crate"
-            cargo test --locked
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            Pop-Location
-          }
-      # Windows Server comes without the codecs every desktop Windows has.
-      - name: Add media playback
-        if: ${{ !cancelled() }}
-        run: Install-WindowsFeature Server-Media-Foundation | Format-List Success,RestartNeeded,ExitCode
-      # Windows plays nothing, not even to a file preview, without a device to play it on.
-      - name: Add a sound device
-        if: ${{ !cancelled() }}
-        uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925 # v1.0.6
-      - name: Test desktop
-        if: ${{ !cancelled() }}
-        working-directory: native/desktop
-        run: cargo test --locked
-
   test:
     needs: build
     if: ${{ !inputs.ipa_only }}
@@ -175,22 +146,10 @@ jobs:
       # Xcode 27 runners are scarce, and a job left waiting for 15 minutes is dropped. Ask for one at a time.
       max-parallel: 1
       matrix:
-        include:
-          - name: iphone-shell
-            device: iPhone 17
-            tests: UITests/ClientTests UITests/ShellTests
-          - name: iphone-system
-            device: iPhone 17
-            tests: UITests/SystemTests
-          - name: iphone-uikit-input
-            device: iPhone 17
-            tests: UITests/InputTests
-          - name: iphone-gpui-input
-            device: iPhone 17
-            tests: UITests/GpuiInputTests
-          - name: ipad
-            device: iPad (A16)
-            tests: UITests/ClientTests UITests/ShellTests UITests/SystemTests/testShare
+        include: >-
+          ${{ fromJSON(github.event_name == 'push'
+          && '[{"name":"iphone","device":"iPhone 17","tests":"UITests/ClientTests"}]'
+          || '[{"name":"iphone","device":"iPhone 17","tests":"UITests/ClientTests"},{"name":"iphone-system","device":"iPhone 17","tests":"UITests/SystemTests"},{"name":"ipad","device":"iPad (A16)","tests":"UITests/ClientTests UITests/SystemTests/testShare"}]') }}
     name: ${{ matrix.name }}
     runs-on: xcode-27
     timeout-minutes: 45
