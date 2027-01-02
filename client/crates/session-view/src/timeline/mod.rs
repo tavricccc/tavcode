@@ -11,6 +11,9 @@ use crate::palette::Pal;
 use crate::turns::Entry;
 
 pub mod attachments;
+pub mod bubbles;
+mod bubbles_span;
+pub(crate) mod bubbles_ui;
 mod chrome;
 mod delivery;
 mod dividers;
@@ -348,7 +351,7 @@ mod timeline_ops {
         fn has_running_subagent(&self, session: &str) -> bool;
         fn drawn_running_subagent(&self, session: &str, wake: bool) -> Option<bool>;
         fn is_primary_session(&self, id: &str) -> bool;
-        fn layout(&self, p: &Pal, sk: &str, primary: bool) -> LayoutInfo;
+        fn layout(&self, p: &Pal, id: &str, sk: &str, primary: bool) -> LayoutInfo;
         fn row_ctx(&self, p: &Pal, id: &str, t: Option<&Transcript>, a: (f32, u64, f32, Option<usize>)) -> TimelineRowCtx;
         fn settling_row(&self, id: &str) -> Option<Box<str>>;
         fn has_transcript_version(&self, id: &str) -> bool;
@@ -397,7 +400,7 @@ mod timeline_ops {
         fn has_running_subagent(&self, session: &str) -> bool { <S as TimelineHost>::has_running_subagent(self, session) }
         fn drawn_running_subagent(&self, session: &str, wake: bool) -> Option<bool> { <S as TimelineHost>::drawn_running_subagent(self, session, wake) }
         fn is_primary_session(&self, id: &str) -> bool { crate::genui::is_primary_session(self, Some(id)) }
-        fn layout(&self, p: &Pal, sk: &str, primary: bool) -> LayoutInfo { row_height::layout(self, p, sk, primary) }
+        fn layout(&self, p: &Pal, id: &str, sk: &str, primary: bool) -> LayoutInfo { row_height::layout(self, p, id, sk, primary) }
         fn row_ctx(&self, p: &Pal, id: &str, t: Option<&Transcript>, (sticky, layout, fade, latest): (f32, u64, f32, Option<usize>)) -> TimelineRowCtx {
             TimelineRowCtx::new(self, p, id, t, sticky, layout, fade, latest)
         }
@@ -572,7 +575,7 @@ fn timeline_inner_ops(
         let vp = chrome::prepare_virtual_env(
             p, &prep,
             &chrome::VirtualEnvHooks {
-                layout: &|sk| s.layout(p, sk, primary),
+                layout: &|sk| s.layout(p, id, sk, primary),
                 row_ctx: &|layout| s.row_ctx(p, id, t, (prep.sticky, layout, prep.word_fade, latest_copy)),
                 settling_row: &|| s.settling_row(id),
                 has_transcript_version: &|| s.has_transcript_version(id),
@@ -658,7 +661,7 @@ pub fn has_row<S: TimelineHost>(s: &S, t: &Transcript, key: &str) -> bool {
     let revert = s.session_revert(&t.session);
     let inbox = revert.is_none().then(|| s.inbox_for(&t.session)).flatten();
     let detail = s.timeline_detail();
-    match chrome::has_row_fast(t, revert, inbox, &detail, key) {
+    match chrome::has_row_fast(t, revert, inbox, &detail, s.bubbles_mode(&t.session), key) {
         chrome::HasRowFast::Exact(v) => v,
         chrome::HasRowFast::CheckSpan(mi) => has_row_in_span(s, t, mi, key),
         chrome::HasRowFast::Fallback => rows(s, t).iter().any(|r| r.key == key),

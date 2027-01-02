@@ -261,8 +261,19 @@ const MOBILE_TITLEBAR_BOTTOM: PreferenceRow = PreferenceRow::switch(
 .visible(|_, s| s.narrow())
 .unindexed();
 
+const CHAT_BUBBLES: PreferenceRow = PreferenceRow::switch(
+    PreferencePage::Appearance,
+    PreferenceKey::new("settings-chat-bubbles", "chat-bubbles-switch"),
+    key!("rune.settings.appearance.row.chatBubbles.title"),
+    key!("rune.settings.appearance.row.chatBubbles.description"),
+    |s| s.chat_bubbles,
+    |x, on| x.chat_bubbles = on,
+)
+.keywords("chat bubbles mode assistant reply hide thinking tools");
+
 pub(crate) const PREFERENCES: &[PreferenceRow] = &[
     COLOR_SCHEME,
+    CHAT_BUBBLES,
     SHARED_SIDE_PANEL,
     MOBILE_TITLEBAR_BOTTOM,
     PINCH_ZOOM,
@@ -469,6 +480,7 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn AppearanceOps, p: &Pal) -> El {
         ),
     ];
     let mut window_rows = ops.nav_mode_rows(p);
+    window_rows.push(ops.pref_row(p, &CHAT_BUBBLES));
     window_rows.push(ops.pref_row(p, &SHARED_SIDE_PANEL));
     if MOBILE_TITLEBAR_BOTTOM.is_visible(s) {
         window_rows.push(ops.pref_row(p, &MOBILE_TITLEBAR_BOTTOM));

@@ -59,42 +59,57 @@ impl RowSpec {
         scan: Option<TextScan>,
     ) -> El {
         let (message, full_len) = (t.messages[mi].id(), body.len());
-        let (paced, reveal) = s.line_hold().presentation(&t.session, message, part, fade);
+        let bubbles = s.bubbles_mode(&t.session);
+        let (paced, reveal) = if bubbles {
+            (None, 0.0)
+        } else {
+            s.line_hold().presentation(&t.session, message, part, fade)
+        };
         let shown_body = paced.filter(|&n| body.is_char_boundary(n)).map_or(body, |n| &body[..n]);
-        let streaming = live || paced.is_some() || s.working_state().settling_row(&t.session, &self.key, message, part);
+        let streaming = !bubbles
+            && (live || paced.is_some() || s.working_state().settling_row(&t.session, &self.key, message, part));
         let proof = streaming.then(|| t.text_append_proof(mi, part)).flatten();
         let body_scan = text_scan_prefix(scan, (shown_body.len() < full_len).then_some(proof).flatten(), shown_body, full_len);
         let room = if streaming { self.stream_room(proj) } else { 0.0 };
         self.text_row_shown(s, p, t, TextRowShownArgs {
-            mi, part, shown_body, full_len, reveal, live, streaming, pt,
+            mi, part, shown_body, full_len, reveal, live: live && !bubbles, streaming, bubbles, pt,
             footer: footer_text(t, mi, part), room, body_scan, proof, resolved_chips: None,
         })
     }
 
     #[inline(never)]
     fn text_row_shown(&self, s: &dyn ops::TurnTextOps, p: &Pal, t: &Transcript, a: TextRowShownArgs<'_>) -> El {
-        let TextRowShownArgs { mi, part, shown_body, full_len, reveal, live, streaming, pt, footer, room, body_scan, proof, resolved_chips } = a;
+        let TextRowShownArgs { mi, part, shown_body, full_len, reveal, live, streaming, bubbles, pt, footer, room, body_scan, proof, resolved_chips } = a;
         let (message, prompt) = (t.messages[mi].id(), prompt_dir(t, mi));
         let stream_key = s.for_text_part(StreamKeyArgs {
             session: &t.session, message, part, row_key: &self.key,
             displayed_len: shown_body.len(), full_len, streaming, proof,
         });
         let facts = reply_facts(shown_body, stream_key.map(|k| k.epoch));
-        let media_skip = if !streaming && s.transcript_media() && ((body_scan.is_none_or(|sc| sc.has(FLAG_TICK)) && opencode_kit::path::mentions_inline_media(shown_body)) || s.reply_index_contains(&t.session, message))
+        let media_skip = if !streaming && !bubbles && s.transcript_media() && ((body_scan.is_none_or(|sc| sc.has(FLAG_TICK)) && opencode_kit::path::mentions_inline_media(shown_body)) || s.reply_index_contains(&t.session, message))
             && crate::media::Config::read(true, s.knobs()).dedupe == crate::media::Dedupe::Tools {
             crate::media::turn::turn_tool_media(&t.messages[crate::media::turn::turn_range(t, mi)], s.timeline_detail())
         } else { Vec::new() };
         let (md_el, max_w, pl) = s.markdown_view_top(p, MarkdownTopArgs {
             session: &t.session, row_key: &self.key, src: shown_body, reveal, streaming,
             part: (message, part), prompt, scan: body_scan, media_skip: &media_skip,
-            stream_key, resolved_chips,
+            stream_key, resolved_chips, in_bubble: bubbles,
         });
         let md_el = opencode_ui::virtual_key::with_prefixed_key(&self.key, "-markdown", |k| md_el.key(k))
             .child_exit(rune::Transition::none());
-        let md_el = if facts.trim > 0.0 { md_el.mb(-facts.trim) } else { md_el };
-        let landing = s.working_state().settling_owner_for(&t.session, &self.key, message, part)
-            .or_else(|| streaming.then(|| s.row_owner(&t.session, &self.key, message, part)).flatten());
-        let body_el = col().w_full().pt(if shown_body.trim().is_empty() { 0.0 } else { pt }).child(md_el);
+        let md_el = if !bubbles && facts.trim > 0.0 { md_el.mb(-facts.trim) } else { md_el };
+        let landing = if bubbles {
+            None
+        } else {
+            s.working_state().settling_owner_for(&t.session, &self.key, message, part)
+                .or_else(|| streaming.then(|| s.row_owner(&t.session, &self.key, message, part)).flatten())
+        };
+        let top = if shown_body.trim().is_empty() { 0.0 } else { pt };
+        let body_el = if bubbles {
+            super::super::bubbles_ui::wrap_assistant_bubble(p, md_el, top)
+        } else {
+            col().w_full().pt(top).child(md_el)
+        };
         let row = s
             .wrap_text(self, WrapTextArgs { max_w, pl, streaming, landing, el: body_el })
             .frame_motion(crate::style::INSTANT);
@@ -127,8 +142,14 @@ impl RowSpec {
         let Message::Assistant(a) = &t.messages[message] else { return None };
         let Some(Part::Text { text: body }) = a.parts.get(part) else { return None };
         let fade = ctx.fade;
-        let (paced, reveal) = s.line_hold().presentation(&t.session, &a.id, part, fade);
-        let claiming = s.working_state().settling_row(&t.session, &self.key, &a.id, part);
+        let bubbles = ctx.bubbles;
+        let (paced, reveal) = if bubbles {
+            (None, 0.0)
+        } else {
+            s.line_hold().presentation(&t.session, &a.id, part, fade)
+        };
+        let claiming = !bubbles && s.working_state().settling_row(&t.session, &self.key, &a.id, part);
+        let live = live && !bubbles;
         let streaming = live || paced.is_some() || claiming;
         let proof = t.text_append_proof(message, part);
         let (shown_len, body_scan, paced_slice, cached_full) = if let Some(n) = paced {
@@ -179,7 +200,7 @@ impl RowSpec {
         let ver = (
             cx.base,
             (body_scan.hash, shown_len),
-            [live, ui_on, claiming, footer, ctx.screen_reader && cfg!(not(target_arch = "wasm32"))],
+            [live, bubbles, ui_on, claiming, footer, ctx.screen_reader && cfg!(not(target_arch = "wasm32"))],
             [pt.to_bits(), reveal.to_bits(), room.to_bits()],
             dw,
             has_fence.then(|| {
@@ -201,7 +222,7 @@ impl RowSpec {
             let full = cached_full.unwrap_or_else(|| body.as_cow());
             let shown_body = paced_slice.map_or(full.as_ref(), |n| &full[..n]);
             let shown_args = TextRowShownArgs {
-                mi: message, part, shown_body, full_len: body.len(), reveal, live, streaming, pt,
+                mi: message, part, shown_body, full_len: body.len(), reveal, live, streaming, bubbles, pt,
                 footer, room, body_scan: Some(body_scan), proof, resolved_chips,
             };
             if has_math {
@@ -236,7 +257,7 @@ impl RowSpec {
 
 struct TextRowShownArgs<'a> {
     mi: usize, part: usize, shown_body: &'a str, full_len: usize, reveal: f32, live: bool,
-    streaming: bool, pt: f32, footer: bool, room: f32, body_scan: Option<TextScan>,
+    streaming: bool, bubbles: bool, pt: f32, footer: bool, room: f32, body_scan: Option<TextScan>,
     proof: Option<model::TextAppendProof>, resolved_chips: Option<Vec<crate::session_chips::ResolvedChip>>,
 }
 
@@ -256,6 +277,7 @@ struct MarkdownTopArgs<'a> {
     part: (&'a str, usize), prompt: Option<rune::Direction>, scan: Option<TextScan>,
     media_skip: &'a [String], stream_key: Option<rune_kit::markdown::StreamSourceKey>,
     resolved_chips: Option<Vec<crate::session_chips::ResolvedChip>>,
+    in_bubble: bool,
 }
 
 struct WrapTextArgs {
@@ -323,7 +345,7 @@ mod ops {
         fn knobs(&self) -> &rune_knobs::Knobs { <S as TimelineHost>::knobs(self) }
         fn timeline_detail(&self) -> Detail { <S as TimelineHost>::timeline_detail(self) }
         fn markdown_view_top(&self, p: &Pal, a: MarkdownTopArgs<'_>) -> (El, f32, f32) {
-            markdown_view_top(self, p, a.session, a.row_key, a.src, a.reveal, a.streaming, a.part, a.prompt, a.scan, a.media_skip, a.stream_key, a.resolved_chips)
+            markdown_view_top(self, p, a.session, a.row_key, a.src, a.reveal, a.streaming, a.part, a.prompt, a.scan, a.media_skip, a.stream_key, a.resolved_chips, a.in_bubble)
         }
         fn working_state(&self) -> &Working { <S as TimelineHost>::working_state(self) }
         fn row_owner(&self, session: &str, row_key: &str, message: &str, part: usize) -> Option<LandingOwner> {

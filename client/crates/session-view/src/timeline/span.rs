@@ -6,6 +6,7 @@
 
 #[path = "span_project.rs"]
 mod project_impl;
+pub(super) use project_impl::{ProjectHost, assistant_step_live, seal};
 
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
@@ -79,11 +80,16 @@ pub(super) struct SpanBuilder {
     shell_gaps: Vec<(usize, usize, f32)>,
     turns: Vec<TurnMeta>,
     tiles: bool,
+    bubbles: bool,
     older: bool,
 }
 
 impl SpanBuilder {
     fn new(tiles: bool, older: bool) -> Self {
+        Self::new_with_bubbles(tiles, older, false)
+    }
+
+    pub(super) fn new_with_bubbles(tiles: bool, older: bool, bubbles: bool) -> Self {
         Self {
             chunks: Vec::new(),
             chunks_rows: 0,
@@ -91,11 +97,12 @@ impl SpanBuilder {
             shell_gaps: Vec::new(),
             turns: Vec::new(),
             tiles,
+            bubbles,
             older,
         }
     }
 
-    fn len(&self) -> usize {
+    pub(super) fn len(&self) -> usize {
         self.chunks_rows + self.pending.len()
     }
 
@@ -103,11 +110,11 @@ impl SpanBuilder {
         self.chunks_rows == 0 && self.pending.is_empty()
     }
 
-    fn has_prior(&self) -> bool {
+    pub(super) fn has_prior(&self) -> bool {
         self.chunks_rows > 0
     }
 
-    fn push(&mut self, row: RowSpec) {
+    pub(super) fn push(&mut self, row: RowSpec) {
         self.pending.push(row);
     }
 
@@ -132,7 +139,7 @@ impl SpanBuilder {
         dividers::pair_switches(t, &mut self.pending);
         rhythm::insert_gaps(t, has_above, &mut self.pending, next);
         dividers::stack(t, &mut self.pending);
-        rhythm::space(t, self.tiles, &mut self.pending);
+        rhythm::space_with_bubbles(t, self.tiles, self.bubbles, &mut self.pending);
         if !self.pending.is_empty() {
             let chunk: Rc<[RowSpec]> = std::mem::take(&mut self.pending).into();
             self.chunks_rows += chunk.len();
@@ -143,7 +150,7 @@ impl SpanBuilder {
     /// Where a turn's tail goes: above the dividers, diffs and compactions that close the turn.
     /// A turn nothing has answered yet (`unanswered`) keeps its switches and compactions above the
     /// tail, and a running turn (`busy`) keeps compactions above `Working`.
-    fn tail_at(&self, t: &Transcript, first: usize, unanswered: bool, busy: bool) -> usize {
+    pub(super) fn tail_at(&self, t: &Transcript, first: usize, unanswered: bool, busy: bool) -> usize {
         let spacer = |r: &RowSpec| match &r.content {
             RowContent::TurnDiff { .. } => true,
             RowContent::Compaction { .. } => !unanswered && !busy,
@@ -167,15 +174,15 @@ impl SpanBuilder {
         }
     }
 
-    fn tail_extra(&self, t: &Transcript, at_in_pending: usize) -> f32 {
+    pub(super) fn tail_extra(&self, t: &Transcript, at_in_pending: usize) -> f32 {
         let rev = self.pending[..at_in_pending]
             .iter()
             .rev()
             .chain(self.chunks.iter().rev().flat_map(|c| c.iter().rev()));
-        rhythm::tail_extra_iter(t, self.tiles, rev)
+        rhythm::tail_extra_iter(t, self.tiles, self.bubbles, rev)
     }
 
-    fn finish(mut self, t: &Transcript) -> SpanOut {
+    pub(super) fn finish(mut self, t: &Transcript) -> SpanOut {
         self.flush_pending(t, None);
         SpanOut {
             chunks: self.chunks,
@@ -415,6 +422,7 @@ impl InputFlags {
     const TURN_DIFFS: u16 = 1 << 6;
     const FLATTEN_CODE_MODE: u16 = 1 << 7;
     const TIMELINE_TILES: u16 = 1 << 8;
+    const BUBBLES: u16 = 1 << 9;
 
     #[inline]
     const fn has(self, bit: u16) -> bool {
@@ -453,6 +461,7 @@ struct ReadRaw<'a> {
     turn_diffs: bool,
     flatten_code_mode: bool,
     timeline_tiles: bool,
+    bubbles: bool,
     hint_turn: Option<&'a str>,
 }
 
@@ -513,7 +522,8 @@ fn build_inputs<'a>(t: &Transcript, raw: ReadRaw<'a>) -> Inputs<'a> {
         | (u16::from(raw.more_above) << 5)
         | (u16::from(raw.turn_diffs) << 6)
         | (u16::from(raw.flatten_code_mode) << 7)
-        | (u16::from(raw.timeline_tiles) << 8);
+        | (u16::from(raw.timeline_tiles) << 8)
+        | (u16::from(raw.bubbles) << 9);
     let hint_footer = raw
         .hint_turn
         .and_then(|turn| t.hot_index_of(turn))
@@ -585,6 +595,10 @@ impl<'a> Inputs<'a> {
     pub(super) const fn timeline_tiles(&self) -> bool {
         self.flags.has(InputFlags::TIMELINE_TILES)
     }
+    #[inline]
+    pub(super) const fn bubbles(&self) -> bool {
+        self.flags.has(InputFlags::BUBBLES)
+    }
 
     #[inline]
     pub fn read<S: TimelineHost>(s: &'a S, t: &Transcript) -> Inputs<'a> { read_inputs(s, t) }
@@ -604,7 +618,7 @@ mod ops {
         fn executing(&self, sid: &str) -> bool;
         fn fork(&self, sid: &str) -> Option<(i64, Option<usize>)>;
         fn detail(&self) -> Detail;
-        fn flags(&self, sid: &str) -> [bool; 4];
+        fn flags(&self, sid: &str) -> [bool; 5];
     }
     const _: Option<&dyn ReadOps> = None;
     impl<S: TimelineHost> ReadOps for S {
@@ -618,7 +632,7 @@ mod ops {
         fn executing(&self, sid: &str) -> bool { <S as TimelineHost>::is_session_executing(self, sid) }
         fn fork(&self, sid: &str) -> Option<(i64, Option<usize>)> { <S as TimelineHost>::session_fork(self, sid) }
         fn detail(&self) -> Detail { <S as TimelineHost>::timeline_detail(self) }
-        fn flags(&self, sid: &str) -> [bool; 4] { [<S as TimelineHost>::more_above(self, sid), <S as TimelineHost>::turn_diffs(self), <S as TimelineHost>::flatten_code_mode(self), <S as TimelineHost>::timeline_tiles(self)] }
+        fn flags(&self, sid: &str) -> [bool; 5] { [<S as TimelineHost>::more_above(self, sid), <S as TimelineHost>::turn_diffs(self), <S as TimelineHost>::flatten_code_mode(self), <S as TimelineHost>::timeline_tiles(self), <S as TimelineHost>::bubbles_mode(self, sid)] }
     }
 }
 
@@ -630,8 +644,8 @@ fn read_inputs<'a>(s: &'a dyn ops::ReadOps, t: &Transcript) -> Inputs<'a> {
     let working_idle = run.is_running() && revert.is_none() && s.working_label(sid).is_none();
     let hint_turn = s.turn_tail_extra(sid).filter(|(turn, _)| s.needs_hint_footer(sid, turn)).map(|(turn, _)| turn);
     let (executing, fork, detail) = (s.executing(sid), s.fork(sid), s.detail());
-    let [more_above, turn_diffs, flatten_code_mode, timeline_tiles] = s.flags(sid);
-    build_inputs(t, ReadRaw { run, executing, revert, fork, inbox, queued, detail, working_idle, more_above, turn_diffs, flatten_code_mode, timeline_tiles, hint_turn })
+    let [more_above, turn_diffs, flatten_code_mode, timeline_tiles, bubbles] = s.flags(sid);
+    build_inputs(t, ReadRaw { run, executing, revert, fork, inbox, queued, detail, working_idle, more_above, turn_diffs, flatten_code_mode, timeline_tiles, bubbles, hint_turn })
 }
 
 /// How far back from the transcript's end a waiting steer is looked for among its prompts.
@@ -693,7 +707,7 @@ fn run_start(t: &Transcript, c: usize, fork_at: Option<usize>) -> Option<usize> 
 /// What keys the run's tail's fades (`RowContent::TurnTail`): the first prompt of the run turn
 /// `turn` belongs to, so a steer delivered mid-run (a new turn, the same run) keeps Working
 /// fading on its tracks, while a new run lands at once. A shell command's turn is its own.
-fn run_key(t: &Transcript, shown: usize, turn: &str, fork_at: Option<usize>) -> String {
+pub(super) fn run_key(t: &Transcript, shown: usize, turn: &str, fork_at: Option<usize>) -> String {
     let at = t
         .hot_index_of(turn)
         .filter(|&i| i < shown && matches!(t.messages.get(i), Some(Message::User { .. })));
@@ -709,14 +723,14 @@ fn run_key(t: &Transcript, shown: usize, turn: &str, fork_at: Option<usize>) -> 
 /// A turn whose tail isn't placed yet: its key (its last prompt, else its first message), its
 /// first row, its last reply with words, its last assistant step, and whether its last step was
 /// interrupted.
-struct Open {
-    turn: Box<str>,
-    first: u32,
-    reply: Option<MsgIx>,
-    last_step: Option<MsgIx>,
-    aborted: bool,
-    reply_emitted: bool,
-    can_reply: bool,
+pub(super) struct Open {
+    pub(super) turn: Box<str>,
+    pub(super) first: u32,
+    pub(super) reply: Option<MsgIx>,
+    pub(super) last_step: Option<MsgIx>,
+    pub(super) aborted: bool,
+    pub(super) reply_emitted: bool,
+    pub(super) can_reply: bool,
 }
 
 #[cfg(target_pointer_width = "64")]

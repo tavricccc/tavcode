@@ -376,11 +376,19 @@ impl RowSpec {
                 _ => unreachable!(),
             },
             RowContent::PendingNotice(id, subagent, pt) => s.pending_notice_el(p, &t.session, &self.key, id, (*subagent, *pt)),
-            RowContent::Error { message, pt, .. } => match &t.messages[*message] {
-                Message::Assistant(a) => s.turn_error(p, a).pt(*pt),
-                Message::Notice(n) => s.step_error(p, n.idle_error(), "", n.idle_created_ms()).pt(*pt),
-                _ => unreachable!(),
-            },
+            RowContent::Error { message, pt, .. } => {
+                if s.bubbles_mode(&t.session)
+                    && !super::bubbles::is_message_usage_limit(&t.messages[*message])
+                {
+                    super::bubbles_ui::reply_failed_bubble(p, *pt)
+                } else {
+                    match &t.messages[*message] {
+                        Message::Assistant(a) => s.turn_error(p, a).pt(*pt),
+                        Message::Notice(n) => s.step_error(p, n.idle_error(), "", n.idle_created_ms()).pt(*pt),
+                        _ => unreachable!(),
+                    }
+                }
+            }
             RowContent::Compaction { message, piece, run } => match &t.messages[*message as usize] {
                 Message::Compaction(c) => s.compaction_view(p, c, *piece, *run),
                 _ => unreachable!(),
@@ -500,6 +508,7 @@ mod ops {
         fn build_pending_unmemoized(&self, spec: &RowSpec, p: &Pal, t: &Transcript, id: &str, lp: (PromptPosition, pending::PromptLayout)) -> El;
         fn pending_notice_el(&self, p: &Pal, session: &str, key: &str, id: &str, opts: (bool, f32)) -> El;
         fn turn_error(&self, p: &Pal, a: &Assistant) -> El;
+        fn bubbles_mode(&self, session: &str) -> bool;
         fn step_error(&self, p: &Pal, err: Option<&StepError>, fallback: &str, ms: i64) -> El;
         fn pending_footer_row(&self, p: &Pal, id: Option<&str>) -> El;
         fn attachments_view(&self, p: &Pal, id: &str) -> Option<El>;
@@ -575,6 +584,7 @@ mod ops {
             }
         }
         fn turn_error(&self, p: &Pal, a: &Assistant) -> El { crate::turn_errors::error(self, p, a) }
+        fn bubbles_mode(&self, session: &str) -> bool { <S as TimelineHost>::bubbles_mode(self, session) }
         fn step_error(&self, p: &Pal, err: Option<&StepError>, fallback: &str, ms: i64) -> El { crate::turn_errors::step_error(self, p, err, fallback, ms) }
         fn pending_footer_row(&self, p: &Pal, id: Option<&str>) -> El { parts::pending_footer_row(self, p, id) }
         fn attachments_view(&self, p: &Pal, id: &str) -> Option<El> { attachments::view(self, p, id) }
