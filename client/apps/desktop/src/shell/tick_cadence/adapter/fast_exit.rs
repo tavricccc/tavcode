@@ -106,7 +106,6 @@ fn fast_channels_clean(s: &App) -> bool {
             .is_some_and(crate::servers::runtime::InboxRx::has_pending)
         || crate::windows::peer::has_pending_events(Tracked::untracked(&s.store).as_ref())
         || s.has_pending_page_results()
-        || crate::surfaces::mcp_apps::has_pending_work(s)
     {
         return false;
     }

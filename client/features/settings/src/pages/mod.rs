@@ -89,8 +89,6 @@ pub struct State {
     pub timeline: timeline::State,
     /// A project's own pages.
     pub project: project::State,
-    /// Explicit save state machine for the server-backed Settings › Experimental › MCP Apps toggle.
-    pub mcp_apps: experimental::ServerFlagState,
     /// Explicit save state machine for the server-backed Settings › Extensions › Allow remote plugins toggle.
     pub remote_gui_plugins: experimental::ServerFlagState,
 }
@@ -101,7 +99,6 @@ impl State {
     pub fn has_background_work(&self) -> bool {
         self.worktrees.has_pending_work()
             || matches!(self.server.wait, servers::unavailable::Wait::Armed { .. })
-            || matches!(self.mcp_apps, experimental::ServerFlagState::Saving { .. })
             || matches!(self.remote_gui_plugins, experimental::ServerFlagState::Saving { .. })
     }
 

@@ -8,7 +8,7 @@
 pub(crate) use crate::shell::{
     appearance,
     appearance::{background, knobs, language, text_rendering},
-    chrome::{compositor, forms, glyph_masks, icons, scrollbar, status_toast, wheel, widgets},
+    chrome::{forms, glyph_masks, icons, scrollbar, status_toast, wheel, widgets},
     commands,
     commands::type_to_compose,
     diag::{capture as diag_capture, motion_log},
@@ -51,7 +51,7 @@ pub(crate) use crate::session::{
 pub(crate) use crate::workspace::{
     lifecycle::{
         background_notice, idle, jobs, keep_awake, launch, new_session, new_worktree, page_sign_in, reconnect, restore, rune_mcp, start_location,
-        served, storage, tips,
+        served, storage,
     },
     projects,
     search::{fulltext, home_search, project_switcher, recent_page, switcher, transcript_index},
@@ -68,7 +68,7 @@ pub(crate) use crate::workspace::system::install;
 pub(crate) use crate::workspace::system::bundle;
 
 #[allow(unused_imports)]
-pub(crate) use crate::surfaces::{browser, egg, files, glitch, review, terminal, updater};
+pub(crate) use crate::surfaces::{browser, files, glitch, review, terminal, updater};
 
 #[allow(unused_imports)]
 pub(crate) use crate::dialogs::{connect, mcp, model_picker, model_prefs, settings};

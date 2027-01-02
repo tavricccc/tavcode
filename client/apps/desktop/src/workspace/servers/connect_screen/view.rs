@@ -11,7 +11,7 @@ use super::super::machine::{self, Error, Event, Field, Method};
 use super::{CONNECT_SCREEN, Mode, ScreenEvent, dispatch_form, dispatch_screen, submit_form};
 use crate::App;
 use crate::palette::{Pal, kit};
-use crate::surfaces::egg::{WORDMARK_RECTS, wordmark_rect};
+use crate::view::wordmark::{WORDMARK_RECTS, wordmark_rect};
 
 fn error_words(e: &Error) -> String {
     match e {

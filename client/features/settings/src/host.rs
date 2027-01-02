@@ -55,13 +55,6 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn can_write(&self) -> bool {
         false
     }
-    /// State of the `mcp_apps` server flag for `server`: `None` while loading or unavailable,
-    /// `Some(true)` when enabled, `Some(false)` when disabled.
-    fn mcp_apps_flag(&self, _server: &ServerKey) -> Option<bool> {
-        None
-    }
-    /// Invoked after updating the global `experimental.mcp_apps` flag and reloading locations.
-    fn on_mcp_apps_changed(&mut self, _server: &ServerKey, _enabled: Option<bool>, _tx: &mut Tx) {}
     /// Whether `server` loads GUI plugins over `/gui/bundle` (remote servers and `wasm32` web).
     fn server_uses_remote_gui_plugins(&self, _server: &ServerKey) -> bool {
         false

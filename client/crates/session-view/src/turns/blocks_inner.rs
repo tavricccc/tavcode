@@ -79,26 +79,6 @@ pub(in super::super) fn prepare_work_group(key: &str, steps: &[Step]) -> WorkGro
     }
 }
 
-#[inline(never)]
-pub(in super::super) fn with_apps_in(
-    row: El,
-    steps: &[Step],
-    render: &dyn Fn(&[Call<'_>]) -> Option<El>,
-) -> El {
-    let calls: Vec<Call<'_>> = steps
-        .iter()
-        .filter_map(call)
-        .filter(|c| c.summary().has_mcp_app())
-        .collect();
-    if calls.is_empty() {
-        return row;
-    }
-    match render(&calls) {
-        Some(app) => row.child(app).pb(TRIGGER_INSET),
-        None => row,
-    }
-}
-
 /// Whether disclosure `key` is open (matching [`crate::disclosure::is_open`]) without touching `<S>`.
 #[inline]
 pub(in super::super) fn is_open_in(expanded: &Disclosures, key: &str, default_open: bool) -> bool {
@@ -371,7 +351,6 @@ pub(super) fn calls_foot_in(
     steps: &[Step],
     has_output: bool,
     contains_output: &dyn Fn(&str) -> bool,
-    mcp_apps_enabled: &dyn Fn() -> bool,
     shows_body: &dyn Fn(&Call<'_>) -> bool,
 ) -> f32 {
     match kind {
@@ -390,11 +369,7 @@ pub(super) fn calls_foot_in(
             let has_images = first
                 .tool_ref()
                 .is_some_and(|t| crate::images::shows_tool(t.name, t.payload, t.files));
-            if has_images
-                || first
-                    .tool_ref()
-                    .is_some_and(|t| t.summary().has_mcp_app() && mcp_apps_enabled())
-            {
+            if has_images {
                 return 0.0;
             }
             if call(first).is_some_and(|c| shows_body(&c)) {
@@ -502,7 +477,6 @@ pub(super) struct CallsHooks<'a> {
     pub(super) reads: &'a dyn Fn(&[Call<'_>]) -> El,
     pub(super) gallery: &'a dyn Fn(&str, &str, &[Attachment]) -> Option<El>,
     pub(super) one_body: &'a dyn Fn(&Call<'_>) -> El,
-    pub(super) one_app: &'a dyn Fn(&Call<'_>) -> Option<El>,
 }
 
 #[inline(never)]
@@ -531,18 +505,12 @@ pub(super) fn calls_in(kind: Calls, steps: &[Step], hooks: &CallsHooks<'_>) -> E
                     })
                 };
                 let body = (hooks.one_body)(first);
-                let app = first
-                    .summary()
-                    .has_mcp_app()
-                    .then(|| (hooks.one_app)(first))
-                    .flatten();
                 with_key(format_args!("step-{}", first.id), |k| {
                     col()
                         .key(k)
                         .w_full()
                         .child(body)
                         .children(gal.map(|g| g.pt(SCRIPT_CHANGE_GAP)))
-                        .children(app)
                 })
             }
         }

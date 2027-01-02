@@ -10,7 +10,6 @@ use rune::{El, col};
 
 use super::{header, page_with};
 use crate::host::SettingsHost;
-use crate::jobs::{SettingsJob, SettingsRequest};
 use crate::preferences::{self, PreferenceKey, PreferencePage, PreferenceRow};
 use crate::{Settings, list};
 
@@ -45,44 +44,6 @@ pub fn step_server_flag(state: &mut ServerFlagState, event: ServerFlagEvent) {
             }
         }
     }
-}
-
-/// MCP Apps run on native desktop only, when the active server can be configured.
-pub fn mcp_apps_visible(s: &dyn SettingsHost) -> bool {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = s;
-        false
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        s.can_write() && s.mcp_apps_flag(&s.active_server_key()).is_some()
-    }
-}
-
-fn mcp_apps_checked(s: &dyn SettingsHost, server: &ServerKey) -> bool {
-    if let ServerFlagState::Saving { server: saving, optimistic } = &s.settings_pages().mcp_apps
-        && *saving == *server
-    {
-        return *optimistic;
-    }
-    s.mcp_apps_flag(server) == Some(true)
-}
-
-fn toggle_mcp_apps(host: &mut dyn SettingsHost) {
-    if !host.can_write() {
-        return;
-    }
-    let server = host.active_server_key();
-    let next = !mcp_apps_checked(host, &server);
-    step_server_flag(
-        &mut host.settings_pages_mut().mcp_apps,
-        ServerFlagEvent::Toggle { server: server.clone(), value: next },
-    );
-    host.spawn_job(SettingsJob::ForServer {
-        server: server.clone(),
-        request: SettingsRequest::SetMcpApps { key: server, value: next },
-    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -136,21 +97,7 @@ fn rows_for<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, sec: opencode
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let chat = rows_for(s, p, SEC_CHAT);
     let nav = rows_for(s, p, SEC_NAV);
-    let mut tools = rows_for(s, p, SEC_TOOLS);
-    if mcp_apps_visible(s) {
-        let server = s.active_server_key();
-        let checked = mcp_apps_checked(s, &server);
-        let control = crate::switch(p, "mcp-apps-switch", checked)
-            .on_press(|host: &mut H| toggle_mcp_apps(host));
-        let row = crate::setting(
-            p,
-            "settings-mcp-apps",
-            t!("rune.settings.experimental.row.mcpApps.title"),
-            t!("rune.settings.experimental.row.mcpApps.description"),
-            control,
-        );
-        tools.push(("settings-mcp-apps", row));
-    }
+    let tools = rows_for(s, p, SEC_TOOLS);
     let developer = s.developer_section(p).map(|section| super::revealable(s, p, "record-glitches", 0.0, section));
     let body = col()
         .w_full()

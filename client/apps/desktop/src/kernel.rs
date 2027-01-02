@@ -226,7 +226,6 @@ pub fn build() -> Kernel<App> {
     #[cfg(not(target_arch = "wasm32"))]
     b.with_feature(&crate::diag_viewer::CaptureViewerFeature);
     b.with_feature(&crate::surfaces::automations::AutomationsFeature);
-    b.with_feature(&crate::surfaces::egg::EggFeature);
     b.with_feature(&crate::surfaces::updater::UpdaterFeature);
     #[cfg(not(target_arch = "wasm32"))]
     b.with_feature(&crate::surfaces::browser::BrowserFeature);
@@ -245,7 +244,6 @@ pub fn build() -> Kernel<App> {
     b.with_feature(&crate::message_nav::HistoryFeature);
     b.with_feature(&crate::queue::InboxFeature);
     b.with_feature(&crate::mcp::McpFeature);
-    b.with_feature(&crate::surfaces::mcp_apps::McpAppsFeature);
     b.with_feature(&crate::mentions::MentionsFeature);
     b.with_feature(&crate::narrow::NarrowFeature);
     b.with_feature(&crate::view::tab_preview::TabPreviewFeature);
@@ -263,7 +261,6 @@ pub fn build() -> Kernel<App> {
     b.with_feature(&crate::switcher::SwitcherFeature);
     b.with_feature(&crate::surfaces::terminal::TerminalSurfaceFeature);
     b.with_feature(&crate::todos::TimelineExtrasFeature);
-    b.with_feature(&crate::tips::TipsFeature);
     b.with_feature(&crate::new_worktree::WorkspaceToolsFeature);
     b.with_feature(&crate::tabs::navigation::NavigationFeature);
     b.with_feature(&crate::tabs::sections::SidebarSectionsFeature);
@@ -442,12 +439,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     });
     b.schedule(stage::INGEST_LOCAL, "knobs.sync", |s, _, tx| crate::knobs::sync(s, tx));
     crate::glitch::register(b);
-    // Precaution: `egg.poll` reads `reduced_motion`, which `appearance.poll` updates.
-    let appearance_poll = b.schedule(stage::INGEST_LOCAL, "appearance.poll", |s, _, tx| crate::appearance::poll(s, tx));
-    #[cfg(not(target_arch = "wasm32"))]
-    appearance_poll.after("egg.poll");
-    #[cfg(target_arch = "wasm32")]
-    let _ = appearance_poll;
+    b.schedule(stage::INGEST_LOCAL, "appearance.poll", |s, _, tx| crate::appearance::poll(s, tx));
     b.schedule(stage::INGEST_LOCAL, "text_rendering.poll", |s, _, tx| crate::text_rendering::poll(s, tx));
     // Precaution: `updater.poll` reads `I18N` via `t!("common.requestFailed")` before locale changes.
     let language_poll = b.schedule(stage::INGEST_LOCAL, "language.poll", |s, _, tx| crate::language::poll(s, tx));
@@ -576,7 +568,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     // Precaution: `browser.poll` fires `Browser.Picked` into plugins; run after review/files/terminal.
     #[cfg(not(target_arch = "wasm32"))]
     b.schedule(stage::REACT_PANELS, "browser.poll", |s, _, tx| crate::plugin_host::native::browser::poll(s, tx))
-        .after_all(&["review.poll", "files.poll", "mcp_apps.poll", "terminal.poll"]);
+        .after_all(&["review.poll", "files.poll", "terminal.poll"]);
     // Known: `plugin_watched_stamp` hashes `review::REVIEW` and `workspace_panes.browser` and `browser.poll`
     // completes CDP promises / fires `Browser.Picked` before plugin VMs poll.
     #[cfg(not(target_arch = "wasm32"))]
@@ -598,7 +590,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     // `undo::toast_closed` -> `send_delete` before `REACT_SHELL`; precaution: `session_state.poll`
     // reads `sessions` before an undo-delete toast commits.
     b.schedule(stage::REACT_STATUS, "status_toast.poll", |s, now, tx| crate::status_toast::poll(s, now, tx))
-        .after_all(&["session_state.poll", "tips.poll"]);
+        .after("session_state.poll");
 
     b.schedule(stage::REACT_SHELL, "layout_state.poll", |s, now, tx| crate::layout_state::poll(s, now, tx));
     b.schedule(stage::REACT_SHELL, "session.landing", |s, _, tx| s.resolve_landing(tx));

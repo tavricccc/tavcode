@@ -71,11 +71,12 @@ fn on_embed_ime(app: &mut App, ime: &rune::Ime) -> bool {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        embeds::on_ime(app, ime) || crate::surfaces::mcp_apps::on_ime(app, ime)
+        embeds::on_ime(app, ime)
     }
     #[cfg(target_arch = "wasm32")]
     {
-        crate::surfaces::mcp_apps::on_ime(app, ime)
+        let _ = (app, ime);
+        false
     }
 }
 

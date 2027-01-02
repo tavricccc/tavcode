@@ -178,22 +178,8 @@ pub(crate) fn flag(s: &App, session: &str, name: &str) -> bool {
     session_flag_map(s, session, true).and_then(|m| m.get(name).copied()).unwrap_or(false)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn mcp_apps(s: &App, session: &str) -> bool { flag(s, session, "mcp_apps") }
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn mcp_apps_disabled(s: &App, session: &str) -> bool {
-    session_flag_map(s, session, false).is_some_and(|m| m.get("mcp_apps").copied() != Some(true))
-}
-
 pub(crate) fn set_cached_server_flag(s: &mut App, server: &ServerKey, name: &str, enabled: bool) {
     s.kernel.slots.get_mut(&FLAGS).set_cached_default(server, name, enabled);
-}
-
-/// State of boolean flag `name` at `server`'s default location: `None` while loading,
-/// `Some(enabled)` once loaded (`flags.list() !== undefined`).
-pub(crate) fn server_flag_state(s: &App, server: &ServerKey, name: &str) -> Option<bool> {
-    Some(s.kernel.slots.get(&FLAGS).flags_for(server, None)?.get(name).copied().unwrap_or(false))
 }
 
 /// State of boolean flag `name` at `server`'s default location, or `None` while loading or when

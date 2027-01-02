@@ -56,7 +56,7 @@ struct PaletteCommandStamp {
     checkout: u64, plugins_hash: u64, keymap: u64,
     sessions: (u64, u64), projects: (u64, u64), source: (u64, u64),
     active_transcript: (u64, u64), reduced_motion: (u64, u64), pickers_catalog: (u64, u64),
-    slots: [u64; 10],
+    slots: [u64; 9],
     locale: &'static str,
     flags: u8,
 }
@@ -172,7 +172,7 @@ fn palette_command_stamp(app: &App) -> PaletteCommandStamp {
         slots: [
             slot_ver(app, &crate::add_menu::ADD_MENU), slot_ver(app, &crate::new_worktree::NEW_WORKTREE),
             slot_ver(app, &crate::panels::SIDE), slot_ver(app, &crate::settings::SETTINGS_SCREEN),
-            slot_ver(app, &crate::session::meta::flags::FLAGS), slot_ver(app, &crate::egg::EGG),
+            slot_ver(app, &crate::session::meta::flags::FLAGS),
             slot_ver(app, &crate::files::FILES), slot_ver(app, &crate::rewind::REWIND),
             slot_ver(app, &crate::terminal::TERMINAL), slot_ver(app, &crate::review::REVIEW),
         ],

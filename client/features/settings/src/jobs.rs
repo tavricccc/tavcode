@@ -105,7 +105,6 @@ pub enum SettingsRequest {
         value: String,
         previous: String,
     },
-    SetMcpApps { key: ServerKey, value: bool },
     SetRemoteGuiPlugins { key: ServerKey, value: bool },
     LoadGoUsage {
         key: ServerKey,
@@ -239,7 +238,6 @@ pub enum SettingsReply {
         previous: String,
         failed: Option<WireError>,
     },
-    McpAppsSaved { key: ServerKey, value: bool, outcome: Result<(), FlagSaveError> },
     RemoteGuiPluginsSaved { key: ServerKey, value: bool, outcome: Result<(), FlagSaveError> },
     GoUsageLoaded {
         key: ServerKey,
@@ -459,9 +457,6 @@ pub async fn execute_request(srv: &Server, request: SettingsRequest) -> Settings
             let body = json!({ "shell": if value.is_empty() { Value::Null } else { Value::String(value) } });
             let failed = srv.write("PATCH", "/api/experimental/config", Some(body)).await.err();
             SettingsReply::ServerShellSaved { key, previous, failed }
-        }
-        SettingsRequest::SetMcpApps { key, value } => {
-            SettingsReply::McpAppsSaved { key, value, outcome: save_experimental_flag(srv, "mcp_apps", value, true).await }
         }
         SettingsRequest::SetRemoteGuiPlugins { key, value } => {
             // Config.update reloads the location and emits config.updated; skip location/reload so pending prompts stay intact.
@@ -695,15 +690,6 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
             } else {
                 host.on_server_shell_changed(&key);
             }
-        }
-        SettingsReply::McpAppsSaved { key, value, outcome } => {
-            tx.instant();
-            crate::pages::experimental::step_server_flag(
-                &mut host.settings_pages_mut().mcp_apps,
-                crate::pages::experimental::ServerFlagEvent::Saved { server: key.clone() },
-            );
-            let applied = finish_flag_save(host, outcome, value, t!("rune.settings.experimental.row.mcpApps.overridden"));
-            host.on_mcp_apps_changed(&key, applied, tx);
         }
         SettingsReply::RemoteGuiPluginsSaved { key, value, outcome } => {
             tx.instant();

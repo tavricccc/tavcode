@@ -1044,14 +1044,12 @@ dependencies = [
  "opencode-feature-connect",
  "opencode-feature-diag",
  "opencode-feature-dictation",
- "opencode-feature-egg",
  "opencode-feature-export-logs",
  "opencode-feature-files",
  "opencode-feature-find",
  "opencode-feature-history",
  "opencode-feature-inbox",
  "opencode-feature-mcp",
- "opencode-feature-mcp-apps",
  "opencode-feature-mentions",
  "opencode-feature-narrow",
  "opencode-feature-notifications",
@@ -1070,7 +1068,6 @@ dependencies = [
  "opencode-feature-terminal-surface",
  "opencode-feature-tick-cadence",
  "opencode-feature-timeline-extras",
- "opencode-feature-tips",
  "opencode-feature-updater",
  "opencode-feature-windows",
  "opencode-feature-workspace-tools",
@@ -1277,21 +1274,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "opencode-feature-egg"
-version = "0.0.1"
-dependencies = [
- "js-sys",
- "opencode-i18n",
- "opencode-kernel",
- "opencode-ui",
- "procwatch",
- "rune",
- "wasm-bindgen",
- "web-sys",
- "windows",
-]
-
-[[package]]
 name = "opencode-feature-export-logs"
 version = "0.0.1"
 dependencies = [
@@ -1390,26 +1372,6 @@ dependencies = [
  "rune",
  "rune-kit-core",
  "rune-theme-opencode",
-]
-
-[[package]]
-name = "opencode-feature-mcp-apps"
-version = "0.0.1"
-dependencies = [
- "base64",
- "browser-pane",
- "getrandom 0.4.3",
- "opencode-i18n",
- "opencode-kernel",
- "opencode-kit",
- "opencode-ui",
- "rune",
- "rune-kit-core",
- "rune-theme-opencode",
- "rustc-hash",
- "serde_json",
- "session-view",
- "url",
 ]
 
 [[package]]
@@ -1671,20 +1633,6 @@ dependencies = [
  "rune-knobs",
  "serde_json",
  "session-view",
-]
-
-[[package]]
-name = "opencode-feature-tips"
-version = "0.0.1"
-dependencies = [
- "harness-log",
- "hex-client",
- "opencode-i18n",
- "opencode-kernel",
- "opencode-platform",
- "rune",
- "serde",
- "serde_json",
 ]
 
 [[package]]
