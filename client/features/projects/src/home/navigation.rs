@@ -78,7 +78,7 @@ fn selected_in_dir<'a>(host: &'a dyn ProjectsHost, raw_dir: &str) -> Option<&'a 
         return exact;
     }
     let trimmed = opencode_kit::path::trim(raw_dir.trim());
-    let used_ids: &[String] = &host.project_state().used;
+    let closed_ids: &[String] = &host.project_state().closed;
     let mut best_used: Option<&'a Project> = None;
     let mut best_any: Option<&'a Project> = None;
     for (i, p) in projects.iter().enumerate() {
@@ -88,7 +88,7 @@ fn selected_in_dir<'a>(host: &'a dyn ProjectsHost, raw_dir: &str) -> Option<&'a 
         if !host.has_worktree_at(p, trimmed) || !is_directory_winner(projects, i, p) {
             continue;
         }
-        if is_used_directory(projects, used_ids, &p.directory) {
+        if !is_closed_directory(projects, closed_ids, &p.directory) {
             best_used = Some(p);
         } else if best_used.is_none() && best_any.is_none_or(|b| cmp_projects(p, b).is_lt()) {
             best_any = Some(p);
@@ -106,10 +106,10 @@ fn is_directory_winner(projects: &[Project], index: usize, candidate: &Project) 
     })
 }
 
-/// Whether `directory` belongs to [`used_projects`]'s directory set (matching each used ID to the
-/// first project with that ID, matching [`used_projects`]).
-fn is_used_directory(projects: &[Project], used_ids: &[String], directory: &str) -> bool {
-    used_ids.iter().any(|id| {
+/// Whether [`used_projects`] leaves `directory` out (matching each closed ID to the first project
+/// with that ID, as it does).
+fn is_closed_directory(projects: &[Project], closed_ids: &[String], directory: &str) -> bool {
+    closed_ids.iter().any(|id| {
         projects
             .iter()
             .find(|p| p.id == *id)

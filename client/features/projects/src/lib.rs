@@ -371,21 +371,21 @@ pub fn unique_projects(host: &dyn ProjectsHost) -> Vec<&Project> {
         .collect()
 }
 
-/// Projects this client has used, in the server's order (most recently active first), one per
-/// directory: using any project of a folder lists that folder's current one
-/// (`projects.used()` in `runtime/server/runtime.tsx`).
+/// The projects to list, in the server's order (most recently active first), one per directory:
+/// every project of the daemon except those this client closed. The daemon's list is the user's
+/// own, shared by all their devices, so a project needs no opening here first.
 pub fn used_projects(host: &dyn ProjectsHost) -> Vec<&Project> {
     let projects = host.projects();
-    let used_dirs: HashSet<String> = host
+    let closed_dirs: HashSet<String> = host
         .project_state()
-        .used
+        .closed
         .iter()
         .filter_map(|id| projects.iter().find(|p| &p.id == id))
         .map(|p| opencode_servers::home::same_directory_key(&p.directory))
         .collect();
     unique_projects(host)
         .into_iter()
-        .filter(|p| used_dirs.contains(&opencode_servers::home::same_directory_key(&p.directory)))
+        .filter(|p| !closed_dirs.contains(&opencode_servers::home::same_directory_key(&p.directory)))
         .collect()
 }
 
@@ -396,7 +396,7 @@ pub fn last_used_project(host: &dyn ProjectsHost) -> Option<&Project> {
     host.project_state().used.iter().find_map(|id| projects.iter().find(|p| &p.id == id))
 }
 
-/// Server projects this client hasn't added or has hidden from its used list.
+/// Server projects this client has closed.
 pub fn other_projects(host: &dyn ProjectsHost) -> Vec<&Project> {
     let used_dirs: HashSet<String> = used_projects(host).into_iter().map(|p| opencode_servers::home::same_directory_key(&p.directory)).collect();
     let mut seen = HashSet::new();
