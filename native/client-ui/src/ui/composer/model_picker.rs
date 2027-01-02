@@ -61,10 +61,6 @@ pub(super) fn render_model_picker_popover(
         .collect();
 
     let selected_inst = providers.iter().find(|i| i.id == cur_inst_id);
-    let selected_driver = selected_inst
-        .map(|i| i.driver)
-        .or_else(|| thread.map(|thr| thr.provider_driver))
-        .unwrap_or(DriverKind::Claude);
     let selected_info = selected_inst
         .and_then(|i| i.models.as_ref())
         .and_then(|ms| ms.iter().find(|m| m.id == cur_model))
@@ -73,7 +69,6 @@ pub(super) fn render_model_picker_popover(
         .as_ref()
         .and_then(|m| m.thinking_levels.clone())
         .unwrap_or_default();
-    let show_runtime_mode = selected_driver.supports_runtime_mode();
 
     let manage_env = env_id.clone();
     let style = t.ui.components.model_picker.get(app.size_class);
@@ -121,7 +116,7 @@ pub(super) fn render_model_picker_popover(
     let level_target = target_tid.clone();
     let mode_target = target_tid.clone();
     let level_choices = thinking_levels.clone();
-    let options = (!thinking_levels.is_empty() || show_runtime_mode).then(|| {
+    let options = {
         div()
             .flex_none()
             .mt(px(6.0))
@@ -144,7 +139,7 @@ pub(super) fn render_model_picker_popover(
                 );
                 el.child(option_row("思考程度", select.into_any_element()))
             })
-            .when(show_runtime_mode, |el| {
+            .map(|el| {
                 let select = render_select(
                     app,
                     ACCESS_SELECT,
@@ -161,7 +156,7 @@ pub(super) fn render_model_picker_popover(
                 );
                 el.child(option_row("存取權限", select.into_any_element()))
             })
-    });
+    };
 
     let content = div()
         .size_full()
@@ -382,7 +377,7 @@ pub(super) fn render_model_picker_popover(
                                         )
                                 })),
                         ))
-                        .children(options),
+                        .child(options),
                 ),
         )
         .child(

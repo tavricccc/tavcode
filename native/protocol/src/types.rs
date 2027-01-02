@@ -2,6 +2,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 
+/// HTTP / WebSocket header declaring the comma-separated list of `DriverKind`s a client understands.
+/// Clients that omit this header (0.7.1 and older, and the archived web app) only receive legacy drivers.
+pub const DRIVERS_HEADER: &str = "x-tavcode-drivers";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DriverKind {
@@ -49,6 +53,13 @@ impl DriverKind {
         }
     }
 
+    /// Drivers known to 0.7.1 and older clients (and the archived web app).
+    pub const LEGACY: [DriverKind; 3] = [
+        DriverKind::Claude,
+        DriverKind::Codex,
+        DriverKind::Antigravity,
+    ];
+
     pub const ALL: [DriverKind; 6] = [
         DriverKind::Claude,
         DriverKind::Codex,
@@ -57,6 +68,20 @@ impl DriverKind {
         DriverKind::Pi,
         DriverKind::Grok,
     ];
+
+    /// Value sent in [`DRIVERS_HEADER`] by clients and daemons built from this protocol.
+    pub const ALL_HEADER_VALUE: &'static str = "claude,codex,antigravity,opencode,pi,grok";
+
+    const fn bit(self) -> u8 {
+        match self {
+            DriverKind::Claude => 1 << 0,
+            DriverKind::Codex => 1 << 1,
+            DriverKind::Antigravity => 1 << 2,
+            DriverKind::Opencode => 1 << 3,
+            DriverKind::Pi => 1 << 4,
+            DriverKind::Grok => 1 << 5,
+        }
+    }
 
     /// Whether tavcode can install and update this driver's ACP package via npm.
     pub fn installable_via_npm(&self) -> bool {
@@ -76,6 +101,16 @@ impl DriverKind {
         !matches!(self, DriverKind::Pi)
     }
 
+    /// The mode a conversation of this driver runs in. An agent that never asks for approval
+    /// has full access whatever is recorded, so a lower mode is refused instead of promised.
+    pub fn resolve_runtime_mode(&self, wanted: Option<RuntimeMode>) -> Result<RuntimeMode, String> {
+        match wanted {
+            _ if self.supports_runtime_mode() => Ok(wanted.unwrap_or(RuntimeMode::Auto)),
+            None | Some(RuntimeMode::FullAccess) => Ok(RuntimeMode::FullAccess),
+            Some(_) => Err("Pi 不會在執行前詢問，只能以「完整存取」使用。請先把存取權限改成「完整存取」。".into()),
+        }
+    }
+
     pub fn default_badge(&self) -> &'static str {
         match self {
             DriverKind::Claude => "CL",
@@ -85,6 +120,64 @@ impl DriverKind {
             DriverKind::Pi => "PI",
             DriverKind::Grok => "GK",
         }
+    }
+}
+
+/// Bitset of drivers a client or paired daemon understands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DriverSet(u8);
+
+impl DriverSet {
+    pub const EMPTY: Self = Self(0);
+    pub const LEGACY: Self = Self(
+        DriverKind::Claude.bit() | DriverKind::Codex.bit() | DriverKind::Antigravity.bit(),
+    );
+    pub const ALL: Self = Self(
+        DriverKind::Claude.bit()
+            | DriverKind::Codex.bit()
+            | DriverKind::Antigravity.bit()
+            | DriverKind::Opencode.bit()
+            | DriverKind::Pi.bit()
+            | DriverKind::Grok.bit(),
+    );
+
+    pub const fn contains(self, driver: DriverKind) -> bool {
+        (self.0 & driver.bit()) != 0
+    }
+
+    pub fn contains_str(self, name: &str) -> bool {
+        DriverKind::from_str_opt(name).is_some_and(|d| self.contains(d))
+    }
+
+    pub const fn is_all(self) -> bool {
+        self.0 == Self::ALL.0
+    }
+
+    /// Parses a comma-separated driver list (ignoring unknown future driver names).
+    /// Returns `None` if `raw` is blank.
+    pub fn parse_list(raw: &str) -> Option<Self> {
+        if raw.trim().is_empty() {
+            return None;
+        }
+        let mut bits = 0u8;
+        for part in raw.split(',') {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(driver) = DriverKind::from_str_opt(&trimmed.to_ascii_lowercase()) {
+                bits |= driver.bit();
+            }
+        }
+        Some(Self(bits))
+    }
+
+    /// Resolves supported drivers from header first, then query parameter, defaulting to [`Self::LEGACY`].
+    pub fn from_header_or_query(header: Option<&str>, query: Option<&str>) -> Self {
+        header
+            .and_then(Self::parse_list)
+            .or_else(|| query.and_then(Self::parse_list))
+            .unwrap_or(Self::LEGACY)
     }
 }
 
@@ -1185,6 +1278,13 @@ mod tests {
         assert!(DriverKind::Pi.installable_via_npm());
         assert!(DriverKind::Grok.installable_via_npm());
         assert!(!DriverKind::Pi.supports_runtime_mode());
+        assert_eq!(DriverKind::Pi.resolve_runtime_mode(None), Ok(RuntimeMode::FullAccess));
+        assert_eq!(DriverKind::Pi.resolve_runtime_mode(Some(RuntimeMode::FullAccess)), Ok(RuntimeMode::FullAccess));
+        for mode in [RuntimeMode::ApprovalRequired, RuntimeMode::AutoAcceptEdits, RuntimeMode::Auto] {
+            assert!(DriverKind::Pi.resolve_runtime_mode(Some(mode)).is_err());
+            assert_eq!(DriverKind::Opencode.resolve_runtime_mode(Some(mode)), Ok(mode));
+        }
+        assert_eq!(DriverKind::Claude.resolve_runtime_mode(None), Ok(RuntimeMode::Auto));
         assert!(DriverKind::Opencode.supports_runtime_mode());
         assert!(DriverKind::Grok.supports_runtime_mode());
     }

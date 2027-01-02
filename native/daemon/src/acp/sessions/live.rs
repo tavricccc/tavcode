@@ -19,8 +19,7 @@ impl SessionManager {
             match map.get(&thread.id) {
                 Some(s)
                     if s.provider_instance_id != instance.id
-                        || session_meta_for(s.driver, s.configured_mode)
-                            != session_meta_for(instance.driver, thread.runtime_mode) =>
+                        || mode_needs_restart(instance.driver, s.configured_mode, thread.runtime_mode) =>
                 {
                     map.remove(&thread.id)
                 }
@@ -248,10 +247,17 @@ impl SessionManager {
             .resolve_executable(instance.driver, instance.command.as_deref())
             .ok_or_else(|| format!("ACP runtime for \"{}\" is not installed", instance.driver.as_str()))?;
         args.extend(instance.launch_args.iter().flatten().cloned());
-        let env = self.instances.build_env(instance, None);
+        let mut env = self.instances.build_env(instance, None);
+        if instance.driver == DriverKind::Opencode {
+            const KEY: &str = "OPENCODE_CONFIG_CONTENT";
+            if let Some(content) = opencode_config_content(get_env(&env, KEY), mode)? {
+                set_env(&mut env, KEY, content);
+            }
+        }
         let session_meta = session_meta_for(instance.driver, mode);
         let (client, events) = AcpClient::spawn(&command, &args, work_dir, &env, session_meta)?;
-        match client.initialize(instance.driver).await {
+        let greeted = client.initialize(instance.driver).await;
+        match greeted.and_then(|init| check_agent_version(instance.driver, &init).map(|()| init)) {
             Ok(init) => Ok((client, events, init)),
             Err(e) => {
                 client.dispose().await;

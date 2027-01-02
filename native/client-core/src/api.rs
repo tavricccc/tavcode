@@ -33,7 +33,13 @@ struct LossyVec<T>(#[serde(deserialize_with = "deserialize_skip_unknown")] Vec<T
 
 impl ApiClient {
     pub fn new(base_url: impl Into<String>, auth_token: Option<String>) -> Self {
+        let mut default_headers = reqwest::header::HeaderMap::new();
+        default_headers.insert(
+            reqwest::header::HeaderName::from_static(DRIVERS_HEADER),
+            reqwest::header::HeaderValue::from_static(DriverKind::ALL_HEADER_VALUE),
+        );
         let http = Client::builder()
+            .default_headers(default_headers)
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(20))
             .redirect(reqwest::redirect::Policy::none())

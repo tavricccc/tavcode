@@ -1,3 +1,4 @@
+mod compat;
 mod routes;
 mod timers;
 mod websocket;
@@ -192,11 +193,29 @@ impl AppState {
         if let WsServerMessage::ThreadDeleted { thread_id } = msg {
             self.notifications.removed(thread_id);
         }
-        let Ok(payload) = serde_json::to_string(msg) else {
+        let mut encoded: HashMap<DriverSet, Option<String>> = HashMap::new();
+        let clients = self.ws_clients.lock();
+        for entry in clients.values() {
+            let payload = encoded
+                .entry(entry.allowed_drivers)
+                .or_insert_with(|| compat::encode_ws_message(msg, entry.allowed_drivers, &self.store));
+            if let Some(text) = payload {
+                let _ = entry.tx.send(text.clone());
+            }
+        }
+    }
+
+    pub fn broadcast_thread_deleted(&self, thread_id: String, driver: Option<DriverKind>) {
+        self.notifications.removed(&thread_id);
+        let msg = WsServerMessage::<Value>::ThreadDeleted { thread_id };
+        let Ok(payload) = serde_json::to_string(&msg) else {
             return;
         };
         let clients = self.ws_clients.lock();
         for entry in clients.values() {
+            if driver.is_some_and(|d| !entry.allowed_drivers.contains(d)) {
+                continue;
+            }
             let _ = entry.tx.send(payload.clone());
         }
     }
@@ -246,6 +265,10 @@ impl AppState {
             self.notifications
                 .notify_form_request(&event.thread_id, req_id);
         }
+        let thread_driver = self
+            .store
+            .get_thread(&event.thread_id)
+            .map(|t| t.provider_driver);
         let question = (event.kind == "form_request")
             .then(|| {
                 let request_id = event.payload.get("requestId").and_then(|v| v.as_str());
@@ -259,6 +282,11 @@ impl AppState {
         let mut payload: Option<String> = None;
         let clients = self.ws_clients.lock();
         for entry in clients.values() {
+            if !entry.allowed_drivers.is_all()
+                && !thread_driver.is_some_and(|d| entry.allowed_drivers.contains(d))
+            {
+                continue;
+            }
             let wants = (!entry.explicit_subscriptions && entry.subscribed_threads.is_empty())
                 || entry.subscribed_threads.contains(&event.thread_id);
             if wants {
@@ -444,8 +472,8 @@ pub async fn start_daemon(options: DaemonServerOptions) -> Result<RunningDaemon,
                 let reply = st1.notifications.changed(&thread);
                 st1.broadcast(&WsServerMessage::ThreadUpsert { thread, reply });
             }),
-            on_thread_deleted: Arc::new(move |thread_id| {
-                st2.broadcast(&WsServerMessage::ThreadDeleted { thread_id });
+            on_thread_deleted: Arc::new(move |thread_id, driver| {
+                st2.broadcast_thread_deleted(thread_id, driver);
             }),
             on_thread_event: Arc::new(move |event| {
                 st3.broadcast_thread_event(&event);
@@ -535,6 +563,7 @@ fn err_json(status: StatusCode, msg: impl Into<String>) -> Response {
 async fn handle_mcp(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    uri: Uri,
     Json(body): Json<Value>,
 ) -> Response {
     let auth_hdr = headers
@@ -555,7 +584,15 @@ async fn handle_mcp(
     if body.get("id").is_none() && method.starts_with("notifications/") {
         return StatusCode::NO_CONTENT.into_response();
     }
-    let resp = state.mcp.handle_rpc(&body, caller_tid.as_deref()).await;
+    let allowed = if caller_tid.is_some() {
+        DriverSet::ALL
+    } else {
+        compat::client_drivers(&headers, &uri)
+    };
+    let resp = state
+        .mcp
+        .handle_rpc(&body, caller_tid.as_deref(), allowed)
+        .await;
     Json(resp).into_response()
 }
 

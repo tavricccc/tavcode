@@ -1936,3 +1936,305 @@ async fn token_usage_reads_new_logs_and_outlives_them() {
     std::fs::remove_file(logs.join("a.jsonl")).unwrap();
     assert_eq!(refresh().await["rows"], first["rows"]);
 }
+
+#[tokio::test]
+async fn old_clients_never_receive_unknown_drivers_on_rest_ws_or_mcp() {
+    use tokio_tungstenite::tungstenite::{
+        client::IntoClientRequest,
+        http::header::{HeaderName, HeaderValue},
+    };
+
+    let dir = TempDir::new().unwrap();
+    let daemon = start_daemon(isolated_options(&dir)).await.unwrap();
+
+    // Create instances for all three new drivers.
+    let create = |driver: &str| {
+        let input = json!({ "name": driver, "driver": driver, "configMode": "isolated" });
+        daemon.state.instances.create(serde_json::from_value(input).unwrap()).unwrap()
+    };
+    let (oc, pi, _grok) = (create("opencode"), create("pi"), create("grok"));
+
+    let claude_inst = daemon
+        .state
+        .instances
+        .list()
+        .into_iter()
+        .find(|i| i.driver == DriverKind::Claude)
+        .unwrap();
+    let claude_thread = daemon.state.store.create_thread(CreateThreadRecordInput {
+        id: Some("thr_legacy_claude".into()),
+        environment_id: daemon.state.store.get_environment_id(),
+        environment_name: "local".into(),
+        project_id: None,
+        project_name: None,
+        project_monogram: None,
+        parent_thread_id: None,
+        title: "legacy-search-needle".into(),
+        cwd: dir.path().to_string_lossy().into_owned(),
+        worktree_path: None,
+        branch: None,
+        base_commit: None,
+        provider_instance_id: claude_inst.id.clone(),
+        provider_instance_name: claude_inst.name.clone(),
+        provider_driver: DriverKind::Claude,
+        provider_badge: "CL".into(),
+        model: "default".into(),
+        thinking_level: ThinkingLevel::Medium,
+        runtime_mode: RuntimeMode::Auto,
+        acp_session_id: None,
+        status: None,
+    });
+    let pi_thread = daemon.state.store.create_thread(CreateThreadRecordInput {
+        id: Some("thr_new_pi".into()),
+        environment_id: daemon.state.store.get_environment_id(),
+        environment_name: "local".into(),
+        project_id: None,
+        project_name: None,
+        project_monogram: None,
+        parent_thread_id: None,
+        title: "legacy-search-needle".into(),
+        cwd: dir.path().to_string_lossy().into_owned(),
+        worktree_path: None,
+        branch: None,
+        base_commit: None,
+        provider_instance_id: pi.id.clone(),
+        provider_instance_name: pi.name.clone(),
+        provider_driver: DriverKind::Pi,
+        provider_badge: "PI".into(),
+        model: "default".into(),
+        thinking_level: ThinkingLevel::Medium,
+        runtime_mode: RuntimeMode::FullAccess,
+        acp_session_id: None,
+        status: None,
+    });
+    let pi_event = daemon.state.store.append_event(
+        &pi_thread.id,
+        "user_message",
+        json!({ "content": "legacy-search-needle pi secret" }),
+        None,
+    );
+    let claude_event = daemon.state.store.append_event(
+        &claude_thread.id,
+        "user_message",
+        json!({ "content": "legacy-search-needle claude ok" }),
+        None,
+    );
+
+    let is_legacy = |d: &str| matches!(d, "claude" | "codex" | "antigravity");
+    let http = reqwest::Client::new();
+
+    // An agent that never asks cannot take over a conversation that expects questions.
+    let switch = |body: Value| http.patch(format!("{}/api/threads/{}", daemon.url, claude_thread.id)).json(&body).send();
+    assert_eq!(switch(json!({ "providerInstanceId": pi.id })).await.unwrap().status(), 400);
+    assert_eq!(daemon.state.store.get_thread(&claude_thread.id).unwrap().provider_driver, DriverKind::Claude);
+    let lower = http
+        .patch(format!("{}/api/threads/{}", daemon.url, pi_thread.id))
+        .json(&json!({ "runtimeMode": "auto" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(lower.status(), 400);
+    let refused = http
+        .post(format!("{}/api/threads", daemon.url))
+        .json(&json!({ "cwd": dir.path(), "providerInstanceId": pi.id, "runtimeMode": "approval-required" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), 400);
+
+    // 1. Old client (no drivers header) sees ONLY legacy drivers on REST endpoints.
+    let old_boot: Value = http
+        .get(format!("{}/api/bootstrap", daemon.url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(old_boot["runtimes"].as_array().unwrap().len(), 3);
+    assert!(old_boot["runtimes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| is_legacy(r["driver"].as_str().unwrap())));
+    assert!(old_boot["instances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|i| is_legacy(i["driver"].as_str().unwrap())));
+    let old_threads = old_boot["threads"].as_array().unwrap();
+    assert_eq!(old_threads.len(), 1);
+    assert_eq!(old_threads[0]["id"], claude_thread.id);
+
+    let old_search: Value = http
+        .get(format!("{}/api/threads/search?q=legacy-search-needle", daemon.url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(old_search.as_array().unwrap().len(), 1);
+    assert_eq!(old_search[0]["threadId"], claude_thread.id);
+
+    // 2. Old peer calling /mcp without header cannot see or delegate to new drivers.
+    let token = daemon.state.store.get_remote_auth_token();
+    let old_mcp_insts: Value = http
+        .post(format!("{}/mcp", daemon.url))
+        .bearer_auth(&token)
+        .json(&json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "list_instances", "arguments": {} }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let inst_payload: Value =
+        serde_json::from_str(old_mcp_insts["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap();
+    assert!(inst_payload["instances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|i| is_legacy(i["driver"].as_str().unwrap())));
+
+    let old_mcp_del: Value = http
+        .post(format!("{}/mcp", daemon.url))
+        .bearer_auth(&token)
+        .json(&json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {
+                "name": "delegate_task",
+                "arguments": { "instance": oc.id, "task": "hello", "cwd": dir.path() }
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(old_mcp_del["result"]["isError"], true);
+
+    // 3. New client (with x-tavcode-drivers header) sees ALL 6 runtimes, all instances, and threads.
+    let new_boot: Value = http
+        .get(format!("{}/api/bootstrap", daemon.url))
+        .header(DRIVERS_HEADER, DriverKind::ALL_HEADER_VALUE)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(new_boot["runtimes"].as_array().unwrap().len(), 6);
+    assert!(new_boot["instances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["driver"] == "opencode"));
+    assert_eq!(new_boot["threads"].as_array().unwrap().len(), 2);
+
+    // 4. WebSocket: old socket never receives new drivers or hidden thread events; new socket gets all.
+    let ws_base = daemon.url.replacen("http://", "ws://", 1);
+    let (mut old_ws, _) = tokio_tungstenite::connect_async(format!("{ws_base}/ws"))
+        .await
+        .unwrap();
+    let mut new_req = format!("{ws_base}/ws").into_client_request().unwrap();
+    new_req.headers_mut().insert(
+        HeaderName::from_static(DRIVERS_HEADER),
+        HeaderValue::from_static(DriverKind::ALL_HEADER_VALUE),
+    );
+    let (mut new_ws, _) = tokio_tungstenite::connect_async(new_req).await.unwrap();
+
+    // Drain initial Hello on both sockets.
+    let _ = old_ws.next().await.unwrap().unwrap();
+    let _ = new_ws.next().await.unwrap().unwrap();
+
+    // Broadcast mixed updates + hidden Pi thread events + visible Claude sentinel.
+    daemon.state.broadcast(&WsServerMessage::RuntimesUpdated {
+        runtimes: daemon.state.runtimes.list(),
+    });
+    daemon.state.broadcast(&WsServerMessage::InstancesUpdated {
+        instances: daemon.state.instances.list(),
+    });
+    daemon.state.broadcast(&WsServerMessage::ThreadUpsert {
+        thread: pi_thread.clone(),
+        reply: None,
+    });
+    daemon.state.broadcast_thread_event(&pi_event);
+    daemon.state.broadcast(&WsServerMessage::ThreadUpsert {
+        thread: claude_thread.clone(),
+        reply: None,
+    });
+    daemon.state.broadcast_thread_event(&claude_event);
+
+    let mut old_msgs = Vec::new();
+    while let Ok(Some(Ok(Message::Text(txt)))) =
+        tokio::time::timeout(std::time::Duration::from_secs(2), old_ws.next()).await
+    {
+        let val: Value = serde_json::from_str(&txt).unwrap();
+        let done = val["type"] == "thread_event"
+            && val["event"]["threadId"] == claude_thread.id;
+        old_msgs.push(val);
+        if done {
+            break;
+        }
+    }
+    let old_rt = old_msgs
+        .iter()
+        .find(|m| m["type"] == "runtimes_updated")
+        .unwrap();
+    assert_eq!(old_rt["runtimes"].as_array().unwrap().len(), 3);
+    assert!(old_rt["runtimes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| is_legacy(r["driver"].as_str().unwrap())));
+    let old_inst = old_msgs
+        .iter()
+        .find(|m| m["type"] == "instances_updated")
+        .unwrap();
+    assert!(old_inst["instances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|i| is_legacy(i["driver"].as_str().unwrap())));
+    assert!(!old_msgs
+        .iter()
+        .any(|m| m["type"] == "thread_upsert" && m["thread"]["id"] == pi_thread.id));
+    assert!(!old_msgs
+        .iter()
+        .any(|m| m["type"] == "thread_event" && m["event"]["threadId"] == pi_thread.id));
+    assert!(old_msgs
+        .iter()
+        .any(|m| m["type"] == "thread_event" && m["event"]["threadId"] == claude_thread.id));
+
+    let mut new_msgs = Vec::new();
+    while let Ok(Some(Ok(Message::Text(txt)))) =
+        tokio::time::timeout(std::time::Duration::from_secs(2), new_ws.next()).await
+    {
+        let val: Value = serde_json::from_str(&txt).unwrap();
+        let done = val["type"] == "thread_event"
+            && val["event"]["threadId"] == claude_thread.id;
+        new_msgs.push(val);
+        if done {
+            break;
+        }
+    }
+    let new_rt = new_msgs
+        .iter()
+        .find(|m| m["type"] == "runtimes_updated")
+        .unwrap();
+    assert_eq!(new_rt["runtimes"].as_array().unwrap().len(), 6);
+    assert!(new_msgs
+        .iter()
+        .any(|m| m["type"] == "thread_upsert" && m["thread"]["id"] == pi_thread.id));
+    assert!(new_msgs
+        .iter()
+        .any(|m| m["type"] == "thread_event" && m["event"]["threadId"] == pi_thread.id));
+
+    daemon.close().await;
+}

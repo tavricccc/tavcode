@@ -256,6 +256,114 @@ pub fn session_meta_for(driver: DriverKind, mode: RuntimeMode) -> Option<Value> 
     }
 }
 
+/// OpenCode reads its permission rules when it starts and its modes do not change them, so the
+/// rules of a mode go in as inline settings. Full access needs none: requests are allowed as they come.
+pub fn opencode_permissions(mode: RuntimeMode) -> Option<Value> {
+    // `*_*` covers MCP tools, which are named `<server>_<tool>`.
+    let asks: &[&str] = match mode {
+        RuntimeMode::ApprovalRequired => {
+            &["*_*", "edit", "shell", "webfetch", "websearch", "subagent", "external_directory"]
+        }
+        RuntimeMode::AutoAcceptEdits => &["*_*", "shell", "webfetch", "external_directory"],
+        RuntimeMode::Auto => &["external_directory"],
+        RuntimeMode::FullAccess => return None,
+    };
+    let rule = |action: &str, effect: &str| json!({ "action": action, "resource": "*", "effect": effect });
+    let rules: Vec<Value> = asks.iter().map(|action| rule(action, "ask")).collect();
+    // The last matching rule wins and an agent's own come last. `build` repeats them so that
+    // the user's settings for it cannot skip a question, and the limited agents keep their limits.
+    Some(json!({
+        "permissions": rules,
+        "agents": {
+            "build": { "permissions": rules },
+            "explore": { "permissions": [rule("edit", "deny"), rule("subagent", "deny"), rule("generate_image", "deny")] },
+            "title": { "permissions": [rule("*", "deny")] },
+            "summary": { "permissions": [rule("*", "deny")] },
+        },
+    }))
+}
+
+/// Adds the rules of `mode` to the inline settings OpenCode already gets from its environment.
+pub fn opencode_config_content(existing: Option<&str>, mode: RuntimeMode) -> Result<Option<String>, String> {
+    let Some(ours) = opencode_permissions(mode) else { return Ok(None) };
+    let mut config = match existing.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(text) => serde_json::from_str::<Value>(text)
+            .ok()
+            .filter(Value::is_object)
+            .ok_or("OPENCODE_CONFIG_CONTENT 不是有效的 JSON，無法套用存取權限")?,
+        None => json!({}),
+    };
+    append_rules(&mut config, &ours["permissions"])?;
+    for (name, agent) in ours["agents"].as_object().into_iter().flatten() {
+        let agents = config.as_object_mut().unwrap().entry("agents").or_insert_with(|| json!({}));
+        let slot = agents.as_object_mut().ok_or(INVALID_RULES)?.entry(name).or_insert_with(|| json!({}));
+        append_rules(slot, &agent["permissions"])?;
+    }
+    Ok(Some(config.to_string()))
+}
+
+const INVALID_RULES: &str = "OPENCODE_CONFIG_CONTENT 的格式不正確，無法套用存取權限";
+
+fn append_rules(target: &mut Value, rules: &Value) -> Result<(), String> {
+    target
+        .as_object_mut()
+        .and_then(|o| o.entry("permissions").or_insert_with(|| json!([])).as_array_mut())
+        .ok_or(INVALID_RULES)?
+        .extend(rules.as_array().into_iter().flatten().cloned());
+    Ok(())
+}
+
+/// Whether a running agent must start again for its mode to take effect.
+pub fn mode_needs_restart(driver: DriverKind, from: RuntimeMode, to: RuntimeMode) -> bool {
+    session_meta_for(driver, from) != session_meta_for(driver, to)
+        || (driver == DriverKind::Opencode && opencode_permissions(from) != opencode_permissions(to))
+}
+
+/// Permission rules exist since OpenCode 2. An older one would ignore or reject them.
+pub fn check_agent_version(driver: DriverKind, init: &Value) -> Result<(), String> {
+    let version = init.pointer("/agentInfo/version").and_then(Value::as_str).unwrap_or("");
+    let major = version.trim_start_matches('v').split('.').next().and_then(|n| n.parse::<u32>().ok());
+    if driver == DriverKind::Opencode && major.is_some_and(|n| n < 2) {
+        return Err(format!("需要 OpenCode 2 以上的版本，目前是 {version}。請到設定更新。"));
+    }
+    Ok(())
+}
+
+#[test]
+fn opencode_asks_before_acting_below_full_access() {
+    let effect = |rules: &Value, action: &str| {
+        rules.as_array().unwrap().iter().rev().find(|r| r["action"] == action).map(|r| r["effect"].clone())
+    };
+    let content = |existing, mode| -> Value {
+        serde_json::from_str(&opencode_config_content(existing, mode).unwrap().unwrap()).unwrap()
+    };
+    let strict = content(None, RuntimeMode::ApprovalRequired);
+    for action in ["edit", "shell", "*_*", "subagent", "external_directory"] {
+        assert_eq!(effect(&strict["permissions"], action), Some(json!("ask")), "{action}");
+        assert_eq!(effect(&strict["agents"]["build"]["permissions"], action), Some(json!("ask")), "{action}");
+    }
+    let edits = content(None, RuntimeMode::AutoAcceptEdits);
+    assert_eq!(effect(&edits["permissions"], "edit"), None);
+    assert_eq!(effect(&edits["permissions"], "shell"), Some(json!("ask")));
+    assert_eq!(opencode_config_content(Some("{}"), RuntimeMode::FullAccess), Ok(None));
+
+    // What the user set stays, and our rules come after it.
+    let mine = r#"{"model":"a/b","permissions":[{"action":"shell","resource":"*","effect":"allow"}],
+        "agents":{"build":{"permissions":[{"action":"edit","resource":"*","effect":"allow"}]}}}"#;
+    let merged = content(Some(mine), RuntimeMode::ApprovalRequired);
+    assert_eq!(merged["model"], "a/b");
+    assert_eq!(effect(&merged["permissions"], "shell"), Some(json!("ask")));
+    assert_eq!(effect(&merged["agents"]["build"]["permissions"], "edit"), Some(json!("ask")));
+    assert!(opencode_config_content(Some("not json"), RuntimeMode::Auto).is_err());
+
+    assert!(mode_needs_restart(DriverKind::Opencode, RuntimeMode::Auto, RuntimeMode::ApprovalRequired));
+    assert!(!mode_needs_restart(DriverKind::Codex, RuntimeMode::Auto, RuntimeMode::ApprovalRequired));
+    let init = |v: &str| json!({ "agentInfo": { "version": v } });
+    assert!(check_agent_version(DriverKind::Opencode, &init("1.4.2")).is_err());
+    assert!(check_agent_version(DriverKind::Opencode, &init("2.7.0")).is_ok());
+    assert!(check_agent_version(DriverKind::Claude, &init("0.9.0")).is_ok());
+}
+
 pub fn is_rate_limit_error(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     lower.contains("rate limit")

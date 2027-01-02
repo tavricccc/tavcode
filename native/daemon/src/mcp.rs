@@ -27,7 +27,7 @@ use crate::instances::InstanceManager;
 use crate::peers::PeerManager;
 use crate::processes::ProcessTracker;
 use crate::protocol::{CreateThreadInput, SendMessageInput, APP_VERSION};
-use crate::types::{ThinkingLevel, ThreadEvent, ThreadStatus};
+use crate::types::{DriverSet, ThinkingLevel, ThreadEvent, ThreadStatus};
 use crate::usage::UsageProbeService;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -159,7 +159,12 @@ impl McpServer {
         None
     }
 
-    pub async fn handle_rpc(&self, body: &Value, caller_thread_id: Option<&str>) -> Value {
+    pub async fn handle_rpc(
+        &self,
+        body: &Value,
+        caller_thread_id: Option<&str>,
+        allowed_drivers: DriverSet,
+    ) -> Value {
         let id = body.get("id").cloned().unwrap_or(Value::Null);
         let method = body.get("method").and_then(|v| v.as_str()).unwrap_or("");
         let params = body.get("params").cloned().unwrap_or_else(|| json!({}));
@@ -187,7 +192,7 @@ impl McpServer {
             "tools/call" => {
                 let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
                 let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                let caller = Caller::from_request(caller_thread_id, &params);
+                let caller = Caller::from_request(caller_thread_id, &params, allowed_drivers);
                 let res = self.call_tool(name, &args, &caller).await;
                 json!({
                     "jsonrpc": "2.0",
@@ -228,9 +233,9 @@ impl McpServer {
             "tool_search" => self.tool_search(args),
             "tool_call" => self.tool_call(args, caller).await,
             "prepare_bash" => self.prepare_bash(args),
-            "list_instances" => self.list_instances(),
-            "thread_list" => self.thread_list(args),
-            "thread_read" => self.thread_read(args).await,
+            "list_instances" => self.list_instances(caller),
+            "thread_list" => self.thread_list(args, caller),
+            "thread_read" => self.thread_read(args, caller).await,
             "thread_search" => self.thread_search(args, caller),
             "thread_send" => self.thread_send(args, caller).await,
             "thread_create" => self.thread_create(args, caller).await,

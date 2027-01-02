@@ -16,8 +16,8 @@ pub use live::*;
 use answers::*;
 
 use crate::acp::options::{
-    build_custom_mcp_server, build_mcp_http_server, extract_context_usage, is_rate_limit_error,
-    parse_session_options, quota_reset_at, runtime_mode_candidates, session_meta_for,
+    build_custom_mcp_server, build_mcp_http_server, check_agent_version, extract_context_usage,
+    is_rate_limit_error, mode_needs_restart, opencode_config_content, parse_session_options, quota_reset_at, runtime_mode_candidates, session_meta_for,
     trailing_quota_notice, ParsedSessionOptions,
 };
 use crate::acp::{AcpClient, AcpEvent};
@@ -32,6 +32,7 @@ use crate::shared::{
     exhausted_reset_at, has_recovered_quota, is_quota_exhausted, measured_after, strip_agent_notices,
 };
 use crate::subagent_report::{ReportReceipt, ReportTarget, SubagentReport};
+use crate::toolchain::{get_env, set_env};
 use crate::types::*;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -92,7 +93,7 @@ struct LiveSession {
 
 pub struct SessionCallbacks {
     pub on_thread_upsert: Arc<dyn Fn(Thread) + Send + Sync>,
-    pub on_thread_deleted: Arc<dyn Fn(String) + Send + Sync>,
+    pub on_thread_deleted: Arc<dyn Fn(String, Option<DriverKind>) + Send + Sync>,
     pub on_thread_event: Arc<dyn Fn(ThreadEvent) + Send + Sync>,
 }
 
@@ -204,9 +205,9 @@ impl SessionManager {
         }
     }
 
-    fn emit_thread_deleted(&self, thread_id: String) {
+    fn emit_thread_deleted(&self, thread_id: String, driver: Option<DriverKind>) {
         if let Some(ref cb) = *self.callbacks.lock() {
-            (cb.on_thread_deleted)(thread_id);
+            (cb.on_thread_deleted)(thread_id, driver);
         }
     }
 
