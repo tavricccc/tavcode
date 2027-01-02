@@ -23,4 +23,4 @@ data/
 *.db-wal
 !archived/apps/desktop/build/installer.nsh
 !archived/apps/desktop/build/close-app.ps1
-native/*/target/
+native/target/

@@ -23,11 +23,11 @@ app="$output/tavcode.app"
 assets="$output/Assets.xcassets"
 
 cd "$root"
-cargo build --locked --profile "$profile" --target "$target" --bin tavcode-ios
+cargo build --locked --profile "$profile" --target "$target" -p tavcode-ios
 
 rm -rf "$output"
 mkdir -p "$app" "$assets/AppIcon.appiconset" "$assets/LaunchLogo.imageset" "$assets/LaunchBackground.colorset"
-cp "target/$target/$profile/tavcode-ios" "$app/tavcode-ios"
+cp "../target/$target/$profile/tavcode-ios" "$app/tavcode-ios"
 cp app/Info.plist "$app/Info.plist"
 
 # Icons and launch screen
@@ -42,8 +42,8 @@ xcrun actool "$assets" --compile "$app" --platform "$sdk" \
     --output-partial-info-plist "$output/icons.plist" --output-format human-readable-text
 
 plist() { /usr/libexec/PlistBuddy -c "$1" "$app/Info.plist"; }
-version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$desktop/Cargo.toml" | head -n 1)"
-[[ -n "$version" ]] || { echo "No version in $desktop/Cargo.toml" >&2; exit 1; }
+version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/../Cargo.toml" | head -n 1)"
+[[ -n "$version" ]] || { echo "No version in native/Cargo.toml" >&2; exit 1; }
 plist "Merge $output/icons.plist"
 plist "Set :CFBundleShortVersionString $version"
 plist "Set :CFBundleVersion ${BUILD_NUMBER:-1}"

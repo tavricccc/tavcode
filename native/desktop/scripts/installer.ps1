@@ -3,14 +3,14 @@
 param([switch]$UseExistingBundle, [string]$OutputDir = "")
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..\..").Path
-$bundle = "$root\native\desktop\target\bundle"
+$bundle = "$root\native\target\bundle"
 if (!$UseExistingBundle) { & "$PSScriptRoot\package.ps1" }
 foreach ($file in '.tavcode-bundle','tavcode.exe','tavcode-daemon.exe','web-dist\index.html','web-dist\sw.js','icon.ico') {
     if (!(Test-Path -LiteralPath "$bundle\$file" -PathType Leaf)) { throw "Missing $file" }
 }
 $version = & "$PSScriptRoot\version.ps1"
 $env:_LINK_ = '/DEBUG:NONE'
-& cargo build --locked --release --bin tavcode-setup --manifest-path "$root\native\desktop\Cargo.toml"
+& cargo build --locked --release -p tavcode --bin tavcode-setup --manifest-path "$root\native\Cargo.toml"
 if ($LASTEXITCODE) { throw 'Installer build failed' }
 if (!$OutputDir) { $OutputDir = "$root\release\native" }
 $output = (New-Item -ItemType Directory -Force -Path $OutputDir).FullName
@@ -22,7 +22,7 @@ function Invoke-Setup([string]$File, [string[]]$Arguments) {
     $run = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru -Wait
     if ($run.ExitCode) { throw "$(Split-Path $File -Leaf) $($Arguments[0]) failed" }
 }
-Invoke-Setup "$root\native\desktop\target\release\tavcode-setup.exe" '--pack', "`"$bundle`"", "`"$setup`""
+Invoke-Setup "$root\native\target\release\tavcode-setup.exe" '--pack', "`"$bundle`"", "`"$setup`""
 Invoke-Setup $setup '--verify'
 
 # The old Electron version updates itself from this file.

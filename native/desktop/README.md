@@ -33,8 +33,8 @@
 
 ## 目錄結構
 
-- `Cargo.toml` / `Cargo.lock` — 獨立 Cargo 專案，產出執行檔 `tavcode` (`tavcode.exe`)，授權 `AGPL-3.0-or-later`。
-- `.cargo/config.toml` — 精簡建置設定（`debug = false`、`incremental = false`、`strip = "symbols"`、`_LINK_=/DEBUG:NONE`）。
+- `../Cargo.toml` / `../Cargo.lock` — 所有原生套件共用的工作區：版本號、套件版本與建置設定。
+- `../.cargo/config.toml` — 精簡建置設定（`debug = false`、`incremental = false`、`strip = "symbols"`、`_LINK_=/DEBUG:NONE`）。
 - `../client-core/` — 不依賴 GPUI 的共用邏輯
   - `protocol.rs`, `api.rs`, `ws.rs`, `connection.rs` — REST 與 WebSocket 客戶端（依 origin 隔離 Bearer Token，絕不把本機 token 送到遠端裝置）、連線設定與 loopback 驗證。
   - `timeline.rs`, `markdown.rs`, `file_ref.rs`, `format.rs`, `document.rs` — 時間軸分組、Markdown、檔案路徑解析與權限、顯示格式、Office 文件讀取。
@@ -59,9 +59,7 @@
 
 ```powershell
 # 1. 單元與協定整合測試（含跨來源 token 隔離、/entry subpath 下鑽、合成 WAV 重試轉寫、搜尋／續跑／維護／Tunnel 協定）
-cargo test --manifest-path native/client-core/Cargo.toml
-cargo test --manifest-path native/client-ui/Cargo.toml
-cargo test --manifest-path native/desktop/Cargo.toml
+cargo test --manifest-path native/Cargo.toml --workspace
 
 # 2. 建置精簡 Release 執行檔
 ./native/desktop/scripts/build.ps1

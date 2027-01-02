@@ -37,7 +37,7 @@ pub fn sections(bytes: &[u8], ext: &str) -> Result<Vec<Section>, String> {
     if archive.len() > MAX_ENTRIES {
         return Err("壓縮檔項目過多".into());
     }
-    let mut names: Vec<String> = archive.file_names().map(str::to_owned).collect();
+    let mut names: Vec<String> = archive.file_names().filter_map(|name| Some(name.ok()?.into_owned())).collect();
     names.sort_by_key(|name| natural_key(name));
     if ext == "zip" {
         return Ok(vec![Section {

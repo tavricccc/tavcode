@@ -1,11 +1,8 @@
-param(
-    [string]$OutDir = "",
-    [switch]$RebuildDaemon
-)
+param([string]$OutDir = "")
 $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
 if (-not $OutDir) {
-    $OutDir = Join-Path $RepoRoot "native\desktop\target\bundle"
+    $OutDir = Join-Path $RepoRoot "native\target\bundle"
 }
 $OutDir = [System.IO.Path]::GetFullPath($OutDir).TrimEnd('\', '/')
 $RepoRootNorm = [System.IO.Path]::GetFullPath($RepoRoot).TrimEnd('\', '/')
@@ -41,23 +38,6 @@ function Assert-NotReparsePoint([string]$PathToCheck) {
     }
 }
 
-function Test-OutputStale([string]$OutputFile, [string[]]$SourcePaths) {
-    if (-not (Test-Path -LiteralPath $OutputFile)) { return $true }
-    $outTime = (Get-Item -LiteralPath $OutputFile).LastWriteTimeUtc
-    foreach ($sp in $SourcePaths) {
-        if (-not (Test-Path -LiteralPath $sp)) { continue }
-        $it = Get-Item -LiteralPath $sp
-        if ($it.PSIsContainer) {
-            $newest = Get-ChildItem -LiteralPath $sp -Recurse -File -ErrorAction SilentlyContinue |
-                Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
-            if ($newest -and $newest.LastWriteTimeUtc -gt $outTime) { return $true }
-        } else {
-            if ($it.LastWriteTimeUtc -gt $outTime) { return $true }
-        }
-    }
-    return $false
-}
-
 Assert-NotReparsePoint $OutDir
 $MarkerFile = Join-Path $OutDir ".tavcode-bundle"
 if (Test-Path -LiteralPath $OutDir) {
@@ -69,49 +49,14 @@ if (Test-Path -LiteralPath $OutDir) {
 
 $env:_LINK_ = "/DEBUG:NONE"
 
-# 1. Ensure fresh native Rust daemon release binary (auto-build if missing, stale, or -RebuildDaemon)
-$DaemonManifest = Join-Path $RepoRootNorm "native\daemon\Cargo.toml"
-$DaemonExe = Join-Path $RepoRootNorm "native\daemon\target\release\tavcode-daemon.exe"
-$DaemonStale = Test-OutputStale $DaemonExe @(
-    (Join-Path $RepoRootNorm "native\daemon\src"),
-    (Join-Path $RepoRootNorm "native\daemon\Cargo.toml"),
-    (Join-Path $RepoRootNorm "native\daemon\Cargo.lock")
-)
-# It shares nothing with the rest, so it builds while the next steps run.
-$DaemonBuild = $null
-if ($RebuildDaemon -or $DaemonStale) {
-    Write-Host "Building fresh native Rust daemon release binary..."
-    $DaemonBuild = Start-Process cargo -NoNewWindow -PassThru -ArgumentList @(
-        "build", "--locked", "--release", "--manifest-path", "`"$DaemonManifest`"")
-    # Without the handle the exit code is lost.
-    $null = $DaemonBuild.Handle
-}
-
-try {
-
-# 2. Build native desktop release binary (fail fast on any error)
+# 1. Build the program, the installer and the background service
 & (Join-Path $PSScriptRoot "build.ps1")
 
-$DesktopExe = Join-Path $RepoRootNorm "native\desktop\target\release\tavcode.exe"
-if (-not (Test-Path -LiteralPath $DesktopExe)) {
-    throw "Desktop binary missing after build: $DesktopExe"
-}
+$ReleaseDir = Join-Path $RepoRootNorm "native\target\release"
+$DesktopExe = Join-Path $ReleaseDir "tavcode.exe"
+$DaemonExe = Join-Path $ReleaseDir "tavcode-daemon.exe"
 
-if ($DaemonBuild) {
-    $DaemonBuild.WaitForExit()
-    if ($DaemonBuild.ExitCode -ne 0) {
-        throw "cargo build --release failed for native/daemon (exit code $($DaemonBuild.ExitCode))"
-    }
-}
-
-} finally {
-    if ($DaemonBuild -and -not $DaemonBuild.HasExited) { $DaemonBuild.Kill($true) }
-}
-if (-not (Test-Path -LiteralPath $DaemonExe)) {
-    throw "Native Rust daemon binary not found at $DaemonExe"
-}
-
-# 3. Assemble clean portable bundle directory with marker guard
+# 2. Assemble clean portable bundle directory with marker guard
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 Set-Content -LiteralPath $MarkerFile -Value "tavcode-native-bundle-v1" -Encoding ASCII
 
@@ -135,7 +80,7 @@ if (Test-Path -LiteralPath $IconIco) {
     Copy-Item -LiteralPath $IconIco -Destination (Join-Path $OutDir "icon.ico") -Force
 }
 
-# 4. Final completeness check
+# 3. Final completeness check
 foreach ($required in @(
     (Join-Path $OutDir "tavcode.exe"),
     (Join-Path $OutDir "tavcode-daemon.exe"),

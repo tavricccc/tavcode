@@ -1,29 +1,25 @@
 [package]
 name = "tavcode-client-core"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 description = "Protocol, networking and conversation logic shared by the tavcode clients"
-license = "AGPL-3.0-or-later"
+license.workspace = true
 publish = false
 
 [dependencies]
-anyhow = "1"
-chrono = { version = "0.4", features = ["serde"] }
-dirs = "6"
-futures-util = "0.3"
+anyhow.workspace = true
+chrono = { workspace = true, features = ["serde"] }
+dirs.workspace = true
+futures-util.workspace = true
 pulldown-cmark = { version = "0.13", default-features = false }
-reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls", "stream"] }
+reqwest = { workspace = true, features = ["json", "native-tls", "stream"] }
 roxmltree = "0.21"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-tokio = { version = "1", features = ["rt", "time", "sync", "macros", "fs", "io-util"] }
-tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
-url = "2"
-zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "time", "sync", "macros", "fs", "io-util"] }
+tokio-tungstenite = { workspace = true, features = ["native-tls"] }
+url.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util"] }
-
-[profile.dev]
-debug = false
-incremental = false
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util"] }

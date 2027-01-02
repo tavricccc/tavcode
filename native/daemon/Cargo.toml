@@ -1,9 +1,10 @@
 [package]
 name = "tavcode-daemon"
-version = "0.7.0"
+version.workspace = true
 edition = "2021"
-license = "AGPL-3.0-or-later"
+license.workspace = true
 description = "Native Rust daemon and shared protocol core for tavcode"
+publish = false
 
 [lib]
 name = "tavcode_daemon"
@@ -14,32 +15,32 @@ name = "tavcode-daemon"
 path = "src/main.rs"
 
 [dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "net", "process", "io-util", "time", "sync", "signal", "macros", "fs"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "process", "io-util", "time", "sync", "signal", "macros", "fs"] }
 axum = { version = "0.8", features = ["ws", "json", "query"] }
 tower-http = { version = "0.6", features = ["cors", "fs"] }
-futures-util = "0.3"
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
+futures-util.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 rusqlite = { version = "0.34", features = ["bundled"] }
 parking_lot = "0.12"
-chrono = { version = "0.4", features = ["serde"] }
+chrono = { workspace = true, features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }
 rand = "0.8"
-hex = "0.4"
+hex.workspace = true
 base64 = "0.22"
 hmac = "0.12"
-sha2 = "0.10"
+sha2.workspace = true
 subtle = "2"
 regex = "1"
 flate2 = "1"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+reqwest = { workspace = true, features = ["json", "native-tls"] }
 p256 = { version = "0.13", features = ["ecdsa", "ecdh", "pkcs8"] }
 aes-gcm = "0.10"
 hkdf = "0.12"
 sysinfo = "0.33"
-url = "2"
+url.workspace = true
 hostname = "0.4"
-dirs = "6"
+dirs.workspace = true
 which = "7"
 percent-encoding = "2"
 mime_guess = "2"
@@ -47,29 +48,13 @@ same-file = "1"
 
 [target.'cfg(windows)'.dependencies]
 junction = "1"
-winreg = "0.56"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects"] }
-zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+winreg.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects"] }
+zip.workspace = true
 
 [target.'cfg(not(windows))'.dependencies]
 tar = "0.4"
 
 [dev-dependencies]
-tempfile = "3"
-tokio-tungstenite = "0.26"
-
-[profile.dev]
-debug = false
-incremental = false
-
-[profile.release]
-debug = false
-incremental = false
-strip = "symbols"
-opt-level = 3
-lto = "thin"
-codegen-units = 1
-
-# Only these change from build to build. Their parts compile side by side, and LTO joins them again.
-[profile.release.package.tavcode-daemon]
-codegen-units = 16
+tempfile.workspace = true
+tokio-tungstenite.workspace = true

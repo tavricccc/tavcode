@@ -44,14 +44,14 @@ Both `archived/apps/daemon` and `native/daemon` serialize MCP JSON payloads comp
 
 ## Build & Test
 
-Lean build settings are configured in `Cargo.toml` and `.cargo/config.toml` (`debug = false`, `incremental = false`, `strip = "symbols"`, `/DEBUG:NONE`).
+The workspace in `native/` holds the lean build settings in `Cargo.toml` and `.cargo/config.toml` (`debug = false`, `incremental = false`, `strip = "symbols"`, `/DEBUG:NONE`).
 
 ```powershell
 # Run integration & unit tests (uses isolated temp dirs & ephemeral ports)
-cargo test --offline --manifest-path native/daemon/Cargo.toml
+cargo test --offline --manifest-path native/Cargo.toml -p tavcode-daemon
 
 # Build optimized release binary
-cargo build --release --offline --manifest-path native/daemon/Cargo.toml
+cargo build --release --offline --manifest-path native/Cargo.toml -p tavcode-daemon
 ```
 
 ## Native device groups

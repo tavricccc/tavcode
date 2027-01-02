@@ -8,8 +8,8 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..\..")
-$BundleExe = Join-Path $RepoRoot "native\desktop\target\bundle\tavcode.exe"
-$ReleaseExe = Join-Path $RepoRoot "native\desktop\target\release\tavcode.exe"
+$BundleExe = Join-Path $RepoRoot "native\target\bundle\tavcode.exe"
+$ReleaseExe = Join-Path $RepoRoot "native\target\release\tavcode.exe"
 $Exe = if (Test-Path -LiteralPath $BundleExe) { $BundleExe } else { $ReleaseExe }
 
 if (-not (Test-Path -LiteralPath $Exe)) {

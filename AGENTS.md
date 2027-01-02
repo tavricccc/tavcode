@@ -22,7 +22,7 @@
 
 ## 本機只做檢查
 
-本機只跑不產生執行檔的檢查。`native/` 底下每個資料夾是獨立的 Cargo 專案，進到有改動的那個再執行：
+本機只跑不產生執行檔的檢查。`native/` 是一個 Cargo 工作區，在裡面執行：
 
 ```powershell
 mbx check --workspace --all-targets --all-features --locked
@@ -37,7 +37,7 @@ mbx check --workspace --all-targets --all-features --locked
 
 只發布 Rust 原生版。安裝檔由 GitHub Actions 建置，不要在本機打包：
 
-1. 改好 `native/desktop/Cargo.toml` 和 `native/daemon/Cargo.toml` 的版本號（安裝檔和 iOS 版讀取前者）並提交。
+1. 改好 `native/Cargo.toml` 的版本號並提交，安裝檔、背景服務和 iOS 版都讀取這裡。
 2. 推送到 main。`Windows` 流程產生 `tavcode-windows`（安裝檔和 `latest.yml`），`iOS` 流程產生 `tavcode-ios-unsigned-ipa`。
 3. 兩個流程都成功後，才用同一個 commit 的檔案建立發布頁。
 
