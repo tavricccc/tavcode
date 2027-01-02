@@ -1,0 +1,6 @@
+[env]
+_LINK_ = { value = "/DEBUG:NONE" }
+CARGO_INCREMENTAL = { value = "0" }
+
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/DEBUG:NONE"]

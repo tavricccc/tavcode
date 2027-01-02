@@ -24,3 +24,6 @@ data/
 !archived/apps/desktop/build/installer.nsh
 !archived/apps/desktop/build/close-app.ps1
 native/target/
+
+/client/target
+!/client/crates/opencode-code-view/src/data/
