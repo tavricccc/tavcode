@@ -35,6 +35,47 @@ pub(super) fn schemas() -> Vec<(Value, &'static str)> {
 }
 
 impl McpServer {
+    pub(super) fn register_background_process(&self, args: &Value, caller: &Caller) -> Result<Value, String> {
+        let caller_thread_id = caller.thread_id.as_deref();
+        let pid = args
+            .get("pid")
+            .and_then(|v| v.as_u64())
+            .filter(|&p| p > 0)
+            .ok_or_else(|| "Valid integer pid and non-empty label are required".to_string())?
+            as u32;
+        let label = args
+            .get("label")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Valid integer pid and non-empty label are required".to_string())?;
+        let mut ports = Vec::new();
+        if let Some(p) = args.get("port").and_then(|v| v.as_u64()) {
+            ports.push(p as u16);
+        }
+        if let Some(arr) = args.get("ports").and_then(|v| v.as_array()) {
+            for item in arr {
+                if let Some(p) = item.as_u64() {
+                    ports.push(p as u16);
+                }
+            }
+        }
+        let caller = caller_thread_id.and_then(|id| self.store.get_thread(id));
+        let cwd = args
+            .get("cwd")
+            .and_then(|v| v.as_str())
+            .or_else(|| caller.as_ref().map(|c| c.cwd.as_str()));
+        let proc = self.tracker.register_background_process(
+            pid,
+            label,
+            caller_thread_id,
+            ports,
+            None,
+            cwd,
+        );
+        Ok(tool_result(json!({ "ok": true, "process": proc }), false))
+    }
+
     pub(super) async fn process_list(&self, args: &Value, caller: &Caller) -> Result<Value, String> {
         // Leaves out what has ended since the last look.
         self.tracker.scan().await;
