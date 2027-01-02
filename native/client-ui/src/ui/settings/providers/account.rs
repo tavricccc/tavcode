@@ -265,21 +265,18 @@ pub(super) fn render_account_detail(
                 render_md_select(
                     app,
                     "prov-new-driver",
-                    vec![
-                        SelectOption::new("claude", "Claude"),
-                        SelectOption::new("codex", "Codex"),
-                        SelectOption::new("antigravity", "Antigravity"),
-                    ],
+                    DriverKind::ALL
+                        .iter()
+                        .map(|d| SelectOption::new(d.as_str(), d.label()))
+                        .collect(),
                     driver_str,
                     true,
                     t,
                     cx,
                     |this, v, cx| {
-                        this.modal_state.provider_draft.driver = match v.as_str() {
-                            "codex" => DriverKind::Codex,
-                            "antigravity" => DriverKind::Antigravity,
-                            _ => DriverKind::Claude,
-                        };
+                        let next = DriverKind::from_str_opt(&v).unwrap_or(DriverKind::Claude);
+                        this.modal_state.provider_draft.driver = next;
+                        this.modal_state.provider_draft.show_in_usage = next.supports_usage();
                         cx.notify();
                     },
                 )
@@ -378,24 +375,26 @@ pub(super) fn render_account_detail(
                         t,
                     ))
                 })
-                .child(provider_toggle_row(
-                    "在用量中顯示",
-                    None,
-                    render_switch(
-                        "prov-edit-show-usage",
-                        draft.show_in_usage,
-                        saving,
+                .when(draft.driver.supports_usage(), |el| {
+                    el.child(provider_toggle_row(
+                        "在用量中顯示",
+                        None,
+                        render_switch(
+                            "prov-edit-show-usage",
+                            draft.show_in_usage,
+                            saving,
+                            t,
+                            cx.listener(|this, _, _, cx| {
+                                this.modal_state.provider_draft.show_in_usage =
+                                    !this.modal_state.provider_draft.show_in_usage;
+                                cx.notify();
+                            }),
+                        )
+                        .into_any_element(),
+                        true,
                         t,
-                        cx.listener(|this, _, _, cx| {
-                            this.modal_state.provider_draft.show_in_usage =
-                                !this.modal_state.provider_draft.show_in_usage;
-                            cx.notify();
-                        }),
-                    )
-                    .into_any_element(),
-                    true,
-                    t,
-                )),
+                    ))
+                }),
         )
         // === Issue #3: Actual Storage Locations (visible directly without expanding Advanced!) ===
         .when(selected_inst.is_some(), |el| {
@@ -967,7 +966,7 @@ fn save_provider_draft(
             launch_args: (!launch_args.is_empty()).then_some(launch_args),
             env: (!env_map.is_empty()).then_some(env_map),
             default_model: (!default_model.is_empty()).then_some(default_model),
-            show_in_usage: Some(draft.show_in_usage),
+            show_in_usage: Some(draft.driver.supports_usage() && draft.show_in_usage),
         };
         app.rt.spawn(async move {
             match api.create_instance(&input, base.as_deref()).await {
@@ -996,7 +995,7 @@ fn save_provider_draft(
             display_name: Some(display_name),
             badge: Some(badge),
             enabled: Some(draft.enabled),
-            show_in_usage: Some(draft.show_in_usage),
+            show_in_usage: Some(draft.driver.supports_usage() && draft.show_in_usage),
             config_mode: Some(draft.config_mode),
             share_host_config: Some(draft.share_host_config),
             command: Some(command),

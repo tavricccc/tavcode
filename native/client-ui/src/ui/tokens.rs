@@ -49,14 +49,7 @@ impl Group {
                 let name = if row.model == "unknown" { "未知模型" } else { &row.model };
                 (format!("{driver}\n{}", row.model), name.to_owned())
             }
-            Self::Driver => {
-                let name = match row.driver {
-                    DriverKind::Claude => "Claude",
-                    DriverKind::Codex => "Codex",
-                    DriverKind::Antigravity => "Antigravity",
-                };
-                (driver.to_owned(), name.to_owned())
-            }
+            Self::Driver => (driver.to_owned(), row.driver.label().to_owned()),
             Self::Account => {
                 (format!("{}\n{driver}\n{}", report.environment_id, row.source), row.account.clone())
             }

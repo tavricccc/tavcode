@@ -1,7 +1,6 @@
 //! Guided quick setup shown on first launch and when upgrading from versions older than 0.7.0.
 //! Strictly reuses the existing MD3 Expressive primitives from `settings` and `usage`.
 
-use crate::protocol::DriverKind;
 use crate::theme::ThemeTokens;
 use crate::ui::modals::settings::leave::{Leave, leave_now};
 use crate::ui::modals::settings::{
@@ -699,7 +698,7 @@ fn render_ai_tools_step(
                         .children(app.runtimes.iter().enumerate().map(|(idx, rt)| {
                             let drv = rt.driver;
                             let dev_id = device_id.clone();
-                            let is_npm = drv != DriverKind::Antigravity;
+                            let is_npm = drv.installable_via_npm();
                             let busy = app.modal_state.runtime_busy.contains(&drv)
                                 || rt.status == "updating";
                             let installed = rt.installed_version.as_deref();

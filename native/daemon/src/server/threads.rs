@@ -75,8 +75,9 @@ pub(super) async fn handle_patch_thread(
         )
         .await;
     match updated {
-        Some(t) => Json(t).into_response(),
-        None => err_json(StatusCode::NOT_FOUND, "Thread not found"),
+        Ok(Some(t)) => Json(t).into_response(),
+        Ok(None) => err_json(StatusCode::NOT_FOUND, "Thread not found"),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }
 }
 

@@ -60,23 +60,15 @@ pub(super) fn render_model_picker_popover(
         })
         .collect();
 
-    let selected_info = providers
-        .iter()
-        .find(|i| i.id == cur_inst_id)
+    let selected_inst = providers.iter().find(|i| i.id == cur_inst_id);
+    let selected_info = selected_inst
         .and_then(|i| i.models.as_ref())
         .and_then(|ms| ms.iter().find(|m| m.id == cur_model))
         .cloned();
     let thinking_levels = selected_info
         .as_ref()
         .and_then(|m| m.thinking_levels.clone())
-        .unwrap_or_else(|| {
-            vec![
-                ThinkingLevel::Low,
-                ThinkingLevel::Medium,
-                ThinkingLevel::High,
-                ThinkingLevel::Xhigh,
-            ]
-        });
+        .unwrap_or_default();
 
     let manage_env = env_id.clone();
     let style = t.ui.components.model_picker.get(app.size_class);
@@ -124,45 +116,47 @@ pub(super) fn render_model_picker_popover(
     let level_target = target_tid.clone();
     let mode_target = target_tid.clone();
     let level_choices = thinking_levels.clone();
-    let options = div()
-        .flex_none()
-        .mt(px(6.0))
-        .rounded(px(t.radius(style.row_radius)))
-        .bg(if phone { t.muted } else { t.canvas })
-        .when(!thinking_levels.is_empty(), |el| {
-            let select = render_select(
-                app,
-                THINKING_SELECT,
-                thinking_levels.iter().map(|level| SelectOption::new(level.label(), level.label())).collect(),
-                cur_thinking.label(),
-                SelectLook::Row,
-                t,
-                cx,
-                move |this, picked, cx| {
-                    if let Some(level) = level_choices.iter().find(|level| level.label() == picked) {
-                        this.update_thread_model(level_target.as_deref(), None, None, Some(*level), None, cx);
-                    }
-                },
-            );
-            el.child(option_row("思考程度", select.into_any_element()))
-        })
-        .child({
-            let select = render_select(
-                app,
-                ACCESS_SELECT,
-                RUNTIME_MODES.iter().map(|mode| SelectOption::new(mode.label(), mode.label())).collect(),
-                cur_mode.label(),
-                SelectLook::Row,
-                t,
-                cx,
-                move |this, picked, cx| {
-                    if let Some(mode) = RUNTIME_MODES.iter().find(|mode| mode.label() == picked) {
-                        this.update_thread_model(mode_target.as_deref(), None, None, None, Some(*mode), cx);
-                    }
-                },
-            );
-            option_row("存取權限", select.into_any_element())
-        });
+    let options = {
+        div()
+            .flex_none()
+            .mt(px(6.0))
+            .rounded(px(t.radius(style.row_radius)))
+            .bg(if phone { t.muted } else { t.canvas })
+            .when(!thinking_levels.is_empty(), |el| {
+                let select = render_select(
+                    app,
+                    THINKING_SELECT,
+                    thinking_levels.iter().map(|level| SelectOption::new(level.label(), level.label())).collect(),
+                    cur_thinking.label(),
+                    SelectLook::Row,
+                    t,
+                    cx,
+                    move |this, picked, cx| {
+                        if let Some(level) = level_choices.iter().find(|level| level.label() == picked) {
+                            this.update_thread_model(level_target.as_deref(), None, None, Some(*level), None, cx);
+                        }
+                    },
+                );
+                el.child(option_row("思考程度", select.into_any_element()))
+            })
+            .map(|el| {
+                let select = render_select(
+                    app,
+                    ACCESS_SELECT,
+                    RUNTIME_MODES.iter().map(|mode| SelectOption::new(mode.label(), mode.label())).collect(),
+                    cur_mode.label(),
+                    SelectLook::Row,
+                    t,
+                    cx,
+                    move |this, picked, cx| {
+                        if let Some(mode) = RUNTIME_MODES.iter().find(|mode| mode.label() == picked) {
+                            this.update_thread_model(mode_target.as_deref(), None, None, None, Some(*mode), cx);
+                        }
+                    },
+                );
+                el.child(option_row("存取權限", select.into_any_element()))
+            })
+    };
 
     let content = div()
         .size_full()

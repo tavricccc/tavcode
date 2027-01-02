@@ -77,10 +77,17 @@ pub fn spawn_socket(
                         return Ok::<_, anyhow::Error>(None);
                     }
                 }
-                use tokio_tungstenite::tungstenite::{client::IntoClientRequest, http::header::AUTHORIZATION};
+                use tokio_tungstenite::tungstenite::{
+                    client::IntoClientRequest,
+                    http::header::{HeaderName, HeaderValue, AUTHORIZATION},
+                };
                 let mut request = ws_url.into_client_request()?;
+                request.headers_mut().insert(
+                    HeaderName::from_static(crate::protocol::DRIVERS_HEADER),
+                    HeaderValue::from_static(crate::protocol::DriverKind::ALL_HEADER_VALUE),
+                );
                 if let Some(token) = &auth_token {
-                    let mut value = format!("Bearer {token}").parse::<tokio_tungstenite::tungstenite::http::HeaderValue>()?;
+                    let mut value = format!("Bearer {token}").parse::<HeaderValue>()?;
                     value.set_sensitive(true);
                     request.headers_mut().insert(AUTHORIZATION, value);
                 }

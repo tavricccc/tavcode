@@ -16,7 +16,7 @@ use crate::ui::shapes::Smooth;
 use crate::ui::parts::{Tactile, FACE_GROUP, face};
 use crate::platform::{Haptic, feel};
 use crate::platform::{Feature, supports};
-use crate::protocol::{DriverKind, ProviderInstance, ProviderModelInfo, RuntimeMode, ThinkingLevel, Thread, ThreadStatus};
+use crate::protocol::{DriverKind, ProviderInstance, ProviderModelInfo, RuntimeMode, Thread, ThreadStatus};
 use crate::text_input::MenuKey;
 use crate::protocol::ThreadEvent;
 use serde_json::Value;

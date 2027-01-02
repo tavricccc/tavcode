@@ -1,7 +1,7 @@
 //! Who is calling a tool, and what that caller may hand to another thread.
 use super::{str_arg, McpServer};
 use crate::subagent_report::ReportTarget;
-use crate::types::RuntimeMode;
+use crate::types::{DriverSet, RuntimeMode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -17,15 +17,31 @@ pub struct RemoteCaller {
 }
 
 /// Neither field is set for a client that uses the device's own access token.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Caller {
     pub thread_id: Option<String>,
     pub remote: Option<RemoteCaller>,
+    /// Drivers the calling daemon or client understands (defaults to all for local threads).
+    pub allowed_drivers: DriverSet,
+}
+
+impl Default for Caller {
+    fn default() -> Self {
+        Self {
+            thread_id: None,
+            remote: None,
+            allowed_drivers: DriverSet::ALL,
+        }
+    }
 }
 
 impl Caller {
     /// A local thread is known by its token, so what it says about itself is ignored.
-    pub fn from_request(thread_id: Option<&str>, params: &Value) -> Self {
+    pub fn from_request(
+        thread_id: Option<&str>,
+        params: &Value,
+        allowed_drivers: DriverSet,
+    ) -> Self {
         let remote = match thread_id {
             Some(_) => None,
             None => params
@@ -33,7 +49,11 @@ impl Caller {
                 .and_then(|m| m.get(CALLER_META))
                 .and_then(|v| serde_json::from_value(v.clone()).ok()),
         };
-        Self { thread_id: thread_id.map(String::from), remote }
+        Self {
+            thread_id: thread_id.map(String::from),
+            remote,
+            allowed_drivers,
+        }
     }
 }
 
