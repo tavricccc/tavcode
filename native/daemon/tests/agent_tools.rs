@@ -331,3 +331,36 @@ async fn reports_are_picked_up_when_the_other_device_has_no_address() {
     a.close().await;
     b.close().await;
 }
+
+#[tokio::test]
+async fn cancelling_a_delegate_drops_what_waits_for_its_quota() {
+    let dir = TempDir::new().unwrap();
+    let daemon = start(&dir, 0).await;
+    let agent = add_mock_agent(&daemon).await;
+    let parent = add_thread(&daemon, &dir, &agent, "parent", "auto").await;
+    let worker = add_thread(&daemon, &dir, &agent, "worker", "auto").await;
+    let sessions = &daemon.state.sessions;
+    sessions.queue_auto_resume(&worker, "go on", None, Some("limit_reached"), None, None).unwrap();
+    assert!(daemon.state.store.get_thread(&worker).unwrap().auto_resume.is_some());
+
+    call(&daemon, &parent, "delegate_cancel", json!({ "threadId": worker })).await.unwrap();
+    assert!(daemon.state.store.get_thread(&worker).unwrap().auto_resume.is_none());
+    assert_eq!(status(&daemon, &worker), "stopped");
+}
+
+#[tokio::test]
+async fn a_question_closes_when_the_agent_stops_waiting() {
+    let dir = TempDir::new().unwrap();
+    let daemon = start(&dir, 0).await;
+    let agent = add_mock_agent(&daemon).await;
+    let thread = add_thread(&daemon, &dir, &agent, "asker", "auto").await;
+    let asks = || daemon.state.store.get_thread(&thread).unwrap().asks;
+
+    let question = call(&daemon, &thread, "request_secret", json!({ "label": "PIN" }));
+    let gave_up = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        tokio::join!(question, wait_for("the question", asks)).0
+    });
+    assert!(gave_up.await.is_err());
+    wait_for("the question to close", || !asks()).await;
+    assert_eq!(events(&daemon, &thread, "secret_resolved")[0]["status"], "cancelled");
+}

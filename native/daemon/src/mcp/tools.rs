@@ -231,6 +231,7 @@ impl McpServer {
             .unwrap_or(300)
             .clamp(15, 900);
         let (req_id, rx) = self.sessions.request_secret(tid, label, reason);
+        let _open = OpenSecret { sessions: &self.sessions, thread_id: tid, request_id: &req_id };
         let timed =
             tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), rx).await;
         let (val, timed_out) = match timed {
@@ -274,5 +275,21 @@ impl McpServer {
                 false,
             )),
         }
+    }
+}
+
+/// Closes the question when the agent stops waiting. An agent gives up on a slow tool call by
+/// dropping the connection, which drops the call, and its conversation would otherwise say
+/// forever that the user has something to answer.
+struct OpenSecret<'a> {
+    sessions: &'a SessionManager,
+    thread_id: &'a str,
+    request_id: &'a str,
+}
+
+impl Drop for OpenSecret<'_> {
+    fn drop(&mut self) {
+        // Does nothing once the question was answered.
+        self.sessions.cancel_secret(self.thread_id, self.request_id, "cancelled");
     }
 }

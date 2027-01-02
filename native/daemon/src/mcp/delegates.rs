@@ -211,7 +211,10 @@ impl McpServer {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| "threadId is required".to_string())?;
-        match self.sessions.stop_session(tid, "由父對話取消").await {
+        let stopped = self.sessions.stop_session(tid, "由父對話取消").await;
+        // Messages held until a quota is reset would start the delegate again.
+        self.sessions.cancel_auto_resume(tid);
+        match stopped {
             Some(t) => Ok(tool_result(
                 json!({ "ok": true, "threadId": t.id, "status": t.status }),
                 false,

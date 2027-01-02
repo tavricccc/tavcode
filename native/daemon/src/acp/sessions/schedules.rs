@@ -116,6 +116,7 @@ impl SessionManager {
     pub fn cancel_auto_resume(&self, thread_id: &str) -> Option<Thread> {
         let busy = self.resuming.lock();
         if busy.contains(thread_id) { return None; }
+        self.early_resumes.lock().remove(thread_id);
         let updated = self.store.update_thread(
             thread_id,
             ThreadPatch {
