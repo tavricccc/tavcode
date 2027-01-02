@@ -29,6 +29,7 @@ rm -rf "$output"
 mkdir -p "$app" "$assets/AppIcon.appiconset" "$assets/LaunchLogo.imageset" "$assets/LaunchBackground.colorset"
 cp "../target/$target/$profile/tavcode-ios" "$app/tavcode-ios"
 cp app/Info.plist "$app/Info.plist"
+cp app/PrivacyInfo.xcprivacy "$app/PrivacyInfo.xcprivacy"
 
 # Icons and launch screen
 swift scripts/icon.swift "$desktop/assets/icon.png" "$assets/AppIcon.appiconset/icon.png"
@@ -51,7 +52,19 @@ plist "Add :MinimumOSVersion string $IPHONEOS_DEPLOYMENT_TARGET"
 plist "Add :CFBundleSupportedPlatforms array"
 plist "Add :CFBundleSupportedPlatforms:0 string $platform"
 plist "Add :DTPlatformName string $sdk"
-plist "Add :DTSDKName string $sdk$(xcrun --sdk "$sdk" --show-sdk-version)"
+# App Store Connect reads the toolchain from these, which Xcode would have written.
+sdk_version="$(xcrun --sdk "$sdk" --show-sdk-version)"
+sdk_build="$(xcrun --sdk "$sdk" --show-sdk-build-version)"
+xcode="$(xcodebuild -version | awk 'NR == 1 { split($2, v, "."); printf "%02d%d%d", v[1], v[2], v[3] }')"
+xcode_build="$(xcodebuild -version | awk 'NR == 2 { print $3 }')"
+plist "Add :DTSDKName string $sdk$sdk_version"
+plist "Add :DTSDKBuild string $sdk_build"
+plist "Add :DTPlatformVersion string $sdk_version"
+plist "Add :DTPlatformBuild string $sdk_build"
+plist "Add :DTXcode string $xcode"
+plist "Add :DTXcodeBuild string $xcode_build"
+plist "Add :DTCompiler string com.apple.compilers.llvm.clang.1_0"
+plist "Add :BuildMachineOSBuild string $(sw_vers -buildVersion)"
 plutil -convert binary1 "$app/Info.plist"
 
 if [[ "$kind" == simulator ]]; then
