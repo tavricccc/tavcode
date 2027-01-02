@@ -411,5 +411,8 @@
   "rune.settings.appearance.row.pet.description": "跟著代理狀態活動的小夥伴。",
   "rune.settings.appearance.row.pet.off": "關閉",
   "rune.settings.appearance.row.pet.inApp": "對話中",
-  "rune.settings.appearance.row.pet.desktop": "桌面"
+  "rune.settings.appearance.row.pet.desktop": "桌面",
+  "rune.timeline.bubbles.subagents.count": "{{count}} 個子代理",
+  "rune.timeline.bubbles.subagents.waitingCount": "{{count}} 個子代理等待核准",
+  "rune.timeline.bubbles.subagents.waitingTitle": "等待核准 · {{title}}"
 }

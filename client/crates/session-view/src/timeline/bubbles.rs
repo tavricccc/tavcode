@@ -20,6 +20,11 @@ use opencode_kit::model::{
     self, Assistant, Message, NoticeKind, Part, Pending, StepError, ToolPayload, ToolStatus,
 };
 
+pub use super::bubbles_status::{
+    BubbleEntranceTracker, BubbleSubagent, EntranceObserve, SubagentLabel, SubagentSummary,
+    clean_single_line, working_subagents_summary,
+};
+
 /// One visible item in chat bubble mode, referencing indices into the source `messages` or
 /// `pending` slice without cloning message text or depending on UI types.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

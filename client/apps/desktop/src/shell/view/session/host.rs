@@ -108,6 +108,12 @@ impl session_view::TimelineHost for App {
     fn session_forces_bubbles(&self, _session: &str) -> bool {
         false
     }
+    fn bubble_working_subagents(
+        &self,
+        session: &str,
+    ) -> Vec<session_view::timeline::bubbles::BubbleSubagent> {
+        state::bubble_working_subagents(self, session)
+    }
     fn timeline_highlighted_row(&self, session: &str) -> Option<&str> {
         // `session_body` already tracks and stamps `highlighted_row(s, shown)` into `shown_extras`
         // outside `session-content-*` and `timeline-fade-*`; pause tracking here so `&*app.route`

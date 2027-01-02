@@ -86,6 +86,11 @@ pub trait TimelineHost: Sized + 'static {
     fn bubbles_mode(&self, session: &str) -> bool {
         self.chat_bubbles() || self.session_forces_bubbles(session)
     }
+    /// Unfinished child subagent sessions already known for `session` (no extra fetches), shown
+    /// inside the bubble-mode typing indicator.
+    fn bubble_working_subagents(&self, _session: &str) -> Vec<timeline::bubbles::BubbleSubagent> {
+        Vec::new()
+    }
 
     fn active_session_id(&self) -> Option<&str>;
     /// The outgoing timeline can stay on screen while the active session loads.

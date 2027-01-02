@@ -287,6 +287,7 @@ mod ops {
     pub(super) trait TailOps: 'static {
         fn run_state(&self, session: &str) -> SessionRunState;
         fn bubbles_mode(&self, session: &str) -> bool;
+        fn bubble_working_subagents(&self, session: &str) -> Vec<crate::timeline::bubbles::BubbleSubagent>;
         fn line_hold(&self) -> &crate::line_reveal::Hold;
         fn working_state(&self) -> &crate::working::Working;
         fn tail_state(&self, session: &str, run: SessionRunState, flags: (bool, bool), anchor: &Message) -> TurnTailState;
@@ -312,6 +313,9 @@ mod ops {
     impl<S: TimelineHost> TailOps for S {
         fn run_state(&self, session: &str) -> SessionRunState { <S as TimelineHost>::run_state(self, session) }
         fn bubbles_mode(&self, session: &str) -> bool { <S as TimelineHost>::bubbles_mode(self, session) }
+        fn bubble_working_subagents(&self, session: &str) -> Vec<crate::timeline::bubbles::BubbleSubagent> {
+            <S as TimelineHost>::bubble_working_subagents(self, session)
+        }
         fn line_hold(&self) -> &crate::line_reveal::Hold { <S as TimelineHost>::line_hold(self) }
         fn working_state(&self) -> &crate::working::Working { <S as TimelineHost>::working_state(self) }
         fn tail_state(
@@ -374,11 +378,13 @@ fn lane_state_inner(
     let thought_row = !bubbles && s.thought_row(t, detail.busy, state.status());
     let compacting = state.status() == Some(LiveActivity::Working) && live_compaction(t, s.session_revert(session));
     let working = if bubbles {
-        super::bubbles::show_typing_bubble(
-            state.status().is_some(),
-            matches!(state.status(), Some(LiveActivity::WaitingUser(_))),
-            compacting,
-        )
+        let waiting_subagent = matches!(state.status(), Some(LiveActivity::WaitingUser(_)))
+            && s.bubble_working_subagents(session)
+                .iter()
+                .any(|sub| sub.waiting_approval);
+        let waiting_own_user =
+            matches!(state.status(), Some(LiveActivity::WaitingUser(_))) && !waiting_subagent;
+        super::bubbles::show_typing_bubble(state.status().is_some(), waiting_own_user, compacting)
     } else {
         state.status().is_some() && !thought_row && !compacting
     };
@@ -637,8 +643,14 @@ fn status_row<S: TimelineHost>(
             Activity::Label { words, .. } => *words,
             Activity::Empty => "",
         };
-        let pill = (working || drawn).then(|| super::bubbles_ui::typing_bubble(p, status_label));
-        let mut slot = row().key("status-pair").h(28.0).center_y().children(pill);
+        let subagents = working.then(|| s.bubble_working_subagents(session));
+        let summary = subagents
+            .as_deref()
+            .and_then(super::bubbles::working_subagents_summary);
+        let animate = working && !quiet;
+        let pill = (working || drawn)
+            .then(|| super::bubbles_ui::typing_bubble(p, status_label, summary.as_ref(), animate));
+        let mut slot = row().key("status-pair").h(28.0).max_w_full().center_y().children(pill);
         if !working {
             slot = slot.inert().a11y_hidden();
         }

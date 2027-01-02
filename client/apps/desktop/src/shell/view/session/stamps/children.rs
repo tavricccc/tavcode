@@ -369,6 +369,7 @@ pub(in crate::shell::view::session) fn subagent_children_stamp(
         }
         // Keep `s.settings` tracked read on cache hits.
         let tiles = s.settings.timeline_tiles();
+        let need_model = tiles || s.settings.chat_bubbles;
         let (clock, key, scope, active) = activity_key(s, shown, tiles, true);
         let cur_t_ver = if entry.model_less.is_empty() {
             (0, 0)
@@ -398,7 +399,7 @@ pub(in crate::shell::view::session) fn subagent_children_stamp(
         for &i in &entry.indices {
             if let Some(info) = sessions.get(i) {
                 let act = act_ctx.activity(&info.id);
-                if tiles {
+                if need_model {
                     // A child can acquire its model after its row first appears.
                     if let Some(m) = info.model.as_deref().filter(|m| !m.id.is_empty()) {
                         (&m.provider, &m.id).hash(&mut h);

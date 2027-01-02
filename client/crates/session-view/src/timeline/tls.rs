@@ -39,6 +39,7 @@ pub(crate) fn rest_trim(keep_sessions: Option<&[&str]>, full_rest: bool) {
     super::turn_cache::rest_trim(&kept, full_rest);
     super::row_height::rest_trim(!kept.is_empty(), full_rest);
     super::rest_turn_of(&kept);
+    super::bubbles_status::retain_sessions(&kept);
     super::parts::rest_trim();
     crate::table_fmt::rest_trim();
     turns::rest_trim_fit_cache();
@@ -52,6 +53,7 @@ pub(crate) fn retain_sessions(keep_sessions: &[&str]) {
     super::stamp_cache::rest_trim(&kept, false);
     super::turn_cache::retain_kept(&kept);
     super::rest_turn_of(&kept);
+    super::bubbles_status::retain_sessions(&kept);
 }
 
 /// Immediately evicts closed or hibernated `session_ids` from all per-session timeline TLS caches.
@@ -64,6 +66,7 @@ pub(crate) fn forget_sessions(session_ids: &[String]) {
     super::group_hash::forget_sessions(session_ids);
     super::stamp_cache::forget_sessions(session_ids);
     super::forget_turn_of(session_ids);
+    super::bubbles_status::forget_sessions(session_ids);
 }
 
 pub(super) fn rc_rows_bytes(chunk: &Rc<[RowSpec]>, seen_rc: &mut HashSet<usize>) -> usize {
