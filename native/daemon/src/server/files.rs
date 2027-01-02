@@ -451,6 +451,57 @@ async fn create_only_one_new_child() {
     assert_eq!(handle_create_folder(request("新專案")).await.status(), StatusCode::CONFLICT);
 }
 
+#[derive(Deserialize)]
+pub(super) struct CreateProjectRequest {
+    path: String,
+}
+
+fn register_project(store: &DaemonStore, raw_path: &str) -> Result<Project, (StatusCode, &'static str)> {
+    let raw = raw_path.trim().trim_matches('"');
+    if raw.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "path is required"));
+    }
+    let expanded = crate::project_paths::expand_shell_path(raw);
+    if !Path::new(&expanded).is_dir() {
+        return Err((StatusCode::NOT_FOUND, "找不到這個資料夾"));
+    }
+    let env_id = store.get_environment_id();
+    Ok(store.ensure_project_for_cwd(&env_id, &expanded))
+}
+
+pub(super) async fn handle_create_project(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<CreateProjectRequest>,
+) -> Response {
+    let mut project = match register_project(&state.store, &body.path) {
+        Ok(project) => project,
+        Err((status, msg)) => return err_json(status, msg),
+    };
+    if let Some(ident) = state.git.identify_project(&project.path).await {
+        project.name = ident.name;
+        project.repo_key = Some(ident.repo_key);
+    }
+    Json(project).into_response()
+}
+
+#[test]
+fn register_project_requires_an_existing_folder() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = DaemonStore::open(&temp.path().join("daemon.db")).unwrap();
+    assert_eq!(register_project(&store, "   ").unwrap_err().0, StatusCode::BAD_REQUEST);
+    let missing = temp.path().join("does-not-exist");
+    assert_eq!(
+        register_project(&store, &missing.to_string_lossy()).unwrap_err().0,
+        StatusCode::NOT_FOUND,
+    );
+    let project_dir = temp.path().join("repo");
+    std::fs::create_dir(&project_dir).unwrap();
+    let first = register_project(&store, &project_dir.to_string_lossy()).unwrap();
+    let second = register_project(&store, &project_dir.to_string_lossy()).unwrap();
+    assert_eq!(first.id, second.id);
+    assert_eq!(first.name, "repo");
+}
+
 pub(super) async fn handle_fs_browse(Query(q): Query<HashMap<String, String>>) -> Response {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
     // Paths copied from the file explorer come in quotes.

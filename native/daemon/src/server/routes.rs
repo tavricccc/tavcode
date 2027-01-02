@@ -15,6 +15,7 @@ pub(super) fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/push/relay", post(handle_push_relay))
         .route("/api/health", get(handle_health))
         .route("/api/bootstrap", get(handle_bootstrap))
+        .route("/api/projects", post(handle_create_project))
         .route(
             "/api/instances",
             get(handle_list_instances).post(handle_create_instance),
