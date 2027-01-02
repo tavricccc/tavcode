@@ -1830,7 +1830,7 @@ fn render_subagent_live_view(
         )
         // Compact TimelineView for the subagent thread
         .child(if app.opening(&child.id) {
-            crate::ui::chat::opening_mark(&child.id, t)
+            crate::ui::chat::opening_mark(app, child, t)
         } else {
             render_compact_timeline(app, child, t, cx).into_any_element()
         })

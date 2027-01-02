@@ -7,7 +7,9 @@ use crate::protocol::ThreadEvent;
 use gpui::{Context, FontWeight, Stateful, div, prelude::*, px};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const RETRY_AFTER: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 pub(super) struct Offline {
@@ -127,7 +129,12 @@ impl TavcodeApp {
         self.loading_history.clear();
         self.blocks_cache.clear();
         self.offline.changed.clear();
-        self.offline.loading.clear();
+        // Also those in the side panel or on a page of their own.
+        for id in std::mem::take(&mut self.offline.loading) {
+            if !open.contains(&id) {
+                self.fetch_thread_history(id);
+            }
+        }
         for id in open {
             if self.threads.iter().any(|thread| thread.id == id) {
                 self.fetch_thread_history(id);
@@ -139,11 +146,10 @@ impl TavcodeApp {
 
     /// Reads the saved messages of a conversation whose device does not answer, or not yet.
     pub(super) fn load_offline_history(&mut self, thread_id: String) {
-        if self.offline_cache().is_none() {
-            return;
+        self.wait_for_history(thread_id.clone());
+        if !self.events_by_thread.contains_key(&thread_id) {
+            self.read_saved_history(thread_id);
         }
-        self.offline.loading.insert(thread_id.clone());
-        self.read_saved_history(thread_id);
     }
 
     /// Reads the saved messages in the background, to show them until newer ones arrive.
@@ -157,6 +163,7 @@ impl TavcodeApp {
     }
 
     pub(super) fn show_saved_history(&mut self, thread_id: String, events: Option<Vec<ThreadEvent>>) {
+        // Without saved messages the conversation goes on waiting for its device.
         if let Some(events) = events {
             self.offline.loading.remove(&thread_id);
             if !self.events_by_thread.contains_key(&thread_id) && self.threads.iter().any(|t| t.id == thread_id) {
@@ -165,24 +172,64 @@ impl TavcodeApp {
                 self.timeline_state.set_following(&thread_id, true);
                 self.offline.saved.insert(thread_id);
             }
-        } else if !self.may_still_answer(&thread_id) && self.offline.loading.remove(&thread_id) {
-            self.toast("這個對話沒有存在這台裝置上", true);
         }
     }
 
-    /// Whether the device of a conversation is still being connected.
-    fn may_still_answer(&self, thread_id: &str) -> bool {
+    /// Marks a conversation to be read again when its device answers.
+    fn wait_for_history(&mut self, thread_id: String) {
+        if self.events_by_thread.contains_key(&thread_id) {
+            self.offline.saved.insert(thread_id);
+        } else {
+            self.offline.loading.insert(thread_id);
+        }
+    }
+
+    /// Tries again after a request got lost. A connection that is down for longer is
+    /// noticed elsewhere, and its return reads the conversation again.
+    pub(super) fn retry_history_soon(&mut self, thread_id: String) {
+        self.wait_for_history(thread_id.clone());
+        let tx = self.ui_tx.clone();
+        self.rt.spawn(async move {
+            tokio::time::sleep(RETRY_AFTER).await;
+            let _ = tx.send(UiSignal::RetryHistory(thread_id));
+        });
+    }
+
+    /// Reads a conversation again if it still waits for its messages.
+    pub(super) fn retry_history(&mut self, thread_id: String) {
+        if self.waits_for_history(&thread_id) {
+            self.fetch_thread_history(thread_id);
+        }
+    }
+
+    /// Reads the waiting conversations of a device that answers again.
+    pub(super) fn retry_histories_of(&mut self, env_id: &str) {
+        let waiting: Vec<String> = self
+            .threads
+            .iter()
+            .filter(|t| t.environment_id == env_id && self.waits_for_history(&t.id))
+            .map(|t| t.id.clone())
+            .collect();
+        for id in waiting {
+            self.fetch_thread_history(id);
+        }
+    }
+
+    fn waits_for_history(&self, thread_id: &str) -> bool {
+        self.offline.loading.contains(thread_id) || self.offline.saved.contains(thread_id)
+    }
+
+    /// Whether the device of a conversation is out of reach, and not just being connected.
+    pub(super) fn out_of_reach(&self, env_id: &str) -> bool {
         if self.offline.active() {
-            return self.remote.busy;
+            return !self.first_connection();
         }
-        self.threads.iter().any(|t| t.id == thread_id && self.offline.connecting.contains(&t.environment_id))
+        !self.offline.connecting.contains(env_id) && self.base_url_for_env(env_id).is_err()
     }
 
-    /// Tells about conversations that waited for a device which did not answer.
-    pub(super) fn stop_waiting_for_devices(&mut self) {
-        for id in self.offline.loading.clone() {
-            self.read_saved_history(id);
-        }
+    /// The first try after the start, before anything went wrong.
+    fn first_connection(&self) -> bool {
+        self.remote.busy && self.remote.error.is_none()
     }
 
     /// Whether a conversation has nothing to show yet, but will.
@@ -202,8 +249,7 @@ impl TavcodeApp {
                 format!("最後同步 {}", at.format(format))
             });
         let retry = self.remote.retry && !self.remote.busy;
-        // The first try after the start, before anything went wrong.
-        let starting = self.remote.busy && self.remote.error.is_none();
+        let starting = self.first_connection();
         let padding = t.ui.components.phone.page_padding_x;
         Some(
             div()

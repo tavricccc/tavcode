@@ -162,7 +162,7 @@ pub fn render_chat_pane(
                                     .flex_col()
                                     .child(match first {
                                         Some((started, event)) => first_message(app, narrow, started, &event, &t, cx),
-                                        None if app.opening(&thr.id) => opening_mark(&thr.id, &t),
+                                        None if app.opening(&thr.id) => opening_mark(app, &thr, &t),
                                         None => {
                                             let arrived = app.history_arrived.as_ref().filter(|(id, _)| *id == thr.id).map(|(_, at)| *at).filter(|_| !cx.reduce_motion());
                                             let timeline = render_thread_timeline(app, &thr, narrow, rail_inset, &t, cx);
@@ -233,16 +233,29 @@ pub fn render_chat_pane(
 }
 
 /// Shown in place of the messages until they arrive, unless that is almost at once.
-pub(super) fn opening_mark(thread_id: &str, t: &ThemeTokens) -> AnyElement {
+pub(super) fn opening_mark(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens) -> AnyElement {
     const DELAY: f32 = 0.4;
-    let id = SharedString::from(format!("opening-{thread_id}"));
-    div()
+    let id = SharedString::from(format!("opening-{}", thread.id));
+    let area = div()
         .flex_1()
         .min_h_0()
         .w_full()
         .flex()
         .items_center()
-        .justify_center()
+        .justify_center();
+    if app.out_of_reach(&thread.environment_id) {
+        let device = if thread.environment_name.is_empty() { "電腦" } else { &thread.environment_name };
+        return area
+            .flex_col()
+            .gap(px(8.0))
+            .px(px(24.0))
+            .text_size(t.font(13.0))
+            .text_color(t.text_muted)
+            .child(icon("wifi-off", 20.0, t.text_muted))
+            .child(div().max_w_full().text_center().child(format!("等待 {device} 連線")))
+            .into_any_element();
+    }
+    area
         .child(
             div()
                 .child(loader(SharedString::from(format!("{id}-loader")), 28.0, t.accent, t))

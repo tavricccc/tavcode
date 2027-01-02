@@ -217,7 +217,10 @@ impl ApiClient {
                 let snippet: String = text.chars().take(200).collect();
                 return Err(anyhow!("{status}: {snippet}"));
             }
-            return Err(anyhow!("{status}"));
+            return Err(match status.as_u16() {
+                502..=504 | 520..=530 => GatewayError(status).into(),
+                _ => anyhow!("{status}"),
+            });
         }
         let bytes = resp.bytes().await?;
         serde_json::from_slice(&bytes).with_context(|| "Invalid JSON response from daemon")
@@ -1176,6 +1179,32 @@ fn in_steps(
         }
         Ok(bytes[start..(start + STEP).min(bytes.len())].to_vec())
     }))
+}
+
+/// The tunnel in front of a device answered, but the device behind it did not.
+#[derive(Debug)]
+struct GatewayError(reqwest::StatusCode);
+
+impl std::fmt::Display for GatewayError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for GatewayError {}
+
+/// Whether a request failed on its way, so the same request can work a moment later.
+pub fn is_unreachable(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.is::<reqwest::Error>() || cause.is::<GatewayError>())
+}
+
+#[test]
+fn only_failures_on_the_way_are_unreachable() {
+    let gateway = anyhow::Error::from(GatewayError(reqwest::StatusCode::BAD_GATEWAY));
+    assert!(is_unreachable(&gateway.context("GET /api/threads")));
+    let request = Client::new().get("not a url").build().unwrap_err();
+    assert!(is_unreachable(&anyhow::Error::from(request).context("GET /api/threads")));
+    assert!(!is_unreachable(&anyhow!("Thread not found")));
 }
 
 pub fn encode_segment(s: &str) -> String {

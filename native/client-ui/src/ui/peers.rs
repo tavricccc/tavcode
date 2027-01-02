@@ -413,6 +413,7 @@ impl TavcodeApp {
             self.remove_thread_local(&id, cx);
         }
         self.sync_draft_selection();
+        self.retry_histories_of(&env_id);
         self.handle_peers_updated(snap.peers, cx);
     }
 
@@ -522,9 +523,7 @@ impl TavcodeApp {
             peer.active_url = None;
             peer.status = "offline".to_string();
         }
-        if self.offline.connecting.remove(id) {
-            self.stop_waiting_for_devices();
-        }
+        self.offline.connecting.remove(id);
     }
 
     pub fn handle_peer_connection(&mut self, peer_id: String, link_id: u64, connected: bool) {
@@ -661,6 +660,7 @@ impl TavcodeApp {
             }).cloned().collect();
             for id in open { self.fetch_thread_history(id); }
         }
+        self.retry_histories_of(&peer_id);
         self.save_offline(true);
         let token = self.api.token_for_url(&active_url);
         let reusable = self.peer_links.get(&peer_id).is_some_and(|l| l.url == active_url && l.token == token);

@@ -336,10 +336,12 @@ pub enum UiSignal {
         thread_id: String,
         events: Option<Vec<ThreadEvent>>,
     },
+    /// A conversation whose messages got lost on the way.
+    RetryHistory(String),
     HistoryLoaded {
         thread_id: String,
         requested_before: Option<i64>,
-        result: Result<HistoryPageResponse, String>,
+        result: anyhow::Result<HistoryPageResponse>,
     },
     DiffLoaded {
         thread_id: String,
@@ -1985,6 +1987,7 @@ impl TavcodeApp {
                 }
                 WsEvent::Message(msg) => self.handle_ws_message(msg, cx),
             },
+            UiSignal::RetryHistory(thread_id) => self.retry_history(thread_id),
             UiSignal::SavedHistory { thread_id, events } => self.show_saved_history(thread_id, events),
             UiSignal::HistoryLoaded { thread_id, requested_before, result } => {
                 // A resync or thread deletion supersedes an outstanding older page.
@@ -1992,6 +1995,10 @@ impl TavcodeApp {
                 self.loading_history.remove(&thread_id);
                 let page = match result {
                     Ok(page) => page,
+                    Err(error) if requested_before.is_none() && crate::api::is_unreachable(&error) => {
+                        self.retry_history_soon(thread_id);
+                        return;
+                    }
                     Err(error) => {
                         self.toast(format!("載入對話失敗：{error}"), true);
                         return;
@@ -3002,12 +3009,12 @@ impl TavcodeApp {
         self.rt.spawn(async move {
             let result = match api.history_page(&thread_id, before, base.as_deref()).await {
                 Ok(page) => Ok(page),
-                Err(_) if before.is_none() => api.get_thread_events(&thread_id, None, base.as_deref())
+                Err(error) if before.is_none() && !crate::api::is_unreachable(&error) => api.get_thread_events(&thread_id, None, base.as_deref())
                     .await.map(|events| HistoryPageResponse {
                         events, commands: None, turns: Vec::new(), before: 0,
                     }),
                 Err(error) => Err(error),
-            }.map_err(|e| e.to_string());
+            };
             let _ = ui_tx.send(UiSignal::HistoryLoaded { thread_id, requested_before: before, result });
         });
     }
