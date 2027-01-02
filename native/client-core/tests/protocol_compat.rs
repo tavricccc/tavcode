@@ -130,6 +130,7 @@ async fn rest_api_bootstrap_threads_and_files_roundtrip() {
         .send_message(
             "thr_1",
             &SendMessageInput {
+                id: None,
                 content: "hello".to_string(),
                 expected_selection: None,
                 attachments: None,
@@ -692,4 +693,94 @@ async fn search_auto_resume_maintenance_and_tunnel_api_roundtrip() {
     let tun = api.restart_tunnel().await.unwrap();
     assert!(tun.ok);
     assert_eq!(tun.running, Some(true));
+}
+
+#[tokio::test]
+async fn list_endpoints_skip_unrecognized_drivers() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server = tokio::spawn(async move {
+        for _ in 0..5 {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 8192];
+            let n = sock.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let first = req.lines().next().unwrap_or("");
+            let body = if first.starts_with("GET /api/instances") {
+                json!([
+                    { "id": "i1", "name": "opencode", "displayName": "OpenCode", "badge": "OC", "driver": "opencode", "configMode": "shared" },
+                    { "id": "i2", "name": "future", "displayName": "Future", "badge": "FU", "driver": "future_agent", "configMode": "shared" }
+                ])
+                .to_string()
+            } else if first.starts_with("GET /api/runtimes") {
+                json!([
+                    { "driver": "pi", "label": "Pi ACP", "packageName": "pi-acp", "installedVersion": null, "latestVersion": null, "binaryPath": null, "customBinaryPath": null, "status": "missing", "lastCheckedAt": null },
+                    { "driver": "grok", "label": "Grok Build ACP", "packageName": "@xai-official/grok", "installedVersion": null, "latestVersion": null, "binaryPath": null, "customBinaryPath": null, "status": "missing", "lastCheckedAt": null },
+                    { "driver": "future_agent", "label": "Future ACP", "packageName": "future", "installedVersion": null, "latestVersion": null, "binaryPath": null, "customBinaryPath": null, "status": "missing", "lastCheckedAt": null }
+                ])
+                .to_string()
+            } else if first.starts_with("GET /api/threads") {
+                json!([
+                    { "id": "t1", "environmentId": "env_1", "projectId": null, "projectName": null, "projectMonogram": null, "parentThreadId": null, "title": "Grok chat", "providerInstanceId": "i1", "providerDriver": "grok", "acpSessionId": null, "autoResume": null, "worktreePath": null, "branch": null },
+                    { "id": "t2", "environmentId": "env_1", "projectId": null, "projectName": null, "projectMonogram": null, "parentThreadId": null, "title": "Future chat", "providerInstanceId": "i2", "providerDriver": "future_agent", "acpSessionId": null, "autoResume": null, "worktreePath": null, "branch": null }
+                ])
+                .to_string()
+            } else if first.starts_with("POST /api/usage/refresh") {
+                json!([
+                    { "environmentId": "env_1", "environmentName": "Host", "providerInstanceId": "i1", "providerInstanceName": "claude", "driver": "claude", "displayName": "Claude" },
+                    { "environmentId": "env_1", "environmentName": "Host", "providerInstanceId": "i2", "providerInstanceName": "future", "driver": "future_agent", "displayName": "Future" }
+                ])
+                .to_string()
+            } else if first.starts_with("GET /api/bootstrap") {
+                json!({
+                    "environment": { "id": "env_1", "name": "Host", "isLocal": false, "urls": [], "status": "online", "tunnelRunning": false },
+                    "instances": [
+                        { "id": "i1", "name": "pi", "displayName": "Pi", "badge": "PI", "driver": "pi", "configMode": "shared" },
+                        { "id": "i2", "name": "future", "displayName": "Future", "badge": "FU", "driver": "future_agent", "configMode": "shared" }
+                    ],
+                    "runtimes": [
+                        { "driver": "opencode", "label": "OpenCode ACP", "packageName": "@opencode/cli", "installedVersion": null, "latestVersion": null, "binaryPath": null, "customBinaryPath": null, "status": "missing", "lastCheckedAt": null },
+                        { "driver": "future_agent", "label": "Future ACP", "packageName": "future", "installedVersion": null, "latestVersion": null, "binaryPath": null, "customBinaryPath": null, "status": "missing", "lastCheckedAt": null }
+                    ],
+                    "threads": [],
+                    "usage": []
+                })
+                .to_string()
+            } else {
+                "{}".to_string()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let api = ApiClient::new(format!("http://{addr}"), None);
+    let insts = api.list_instances(None).await.unwrap();
+    assert_eq!(insts.len(), 1);
+    assert_eq!(insts[0].driver, DriverKind::Opencode);
+
+    let rts = api.list_runtimes(None).await.unwrap();
+    assert_eq!(rts.len(), 2);
+    assert_eq!(rts[0].driver, DriverKind::Pi);
+    assert_eq!(rts[1].driver, DriverKind::Grok);
+
+    let threads = api.list_threads(None).await.unwrap();
+    assert_eq!(threads.len(), 1);
+    assert_eq!(threads[0].provider_driver, DriverKind::Grok);
+
+    let usage = api.refresh_usage(None).await.unwrap();
+    assert_eq!(usage.len(), 1);
+    assert_eq!(usage[0].driver, DriverKind::Claude);
+
+    let snap = api.bootstrap(None).await.unwrap();
+    assert_eq!(snap.instances.len(), 1);
+    assert_eq!(snap.instances[0].driver, DriverKind::Pi);
+    assert_eq!(snap.runtimes.len(), 1);
+    assert_eq!(snap.runtimes[0].driver, DriverKind::Opencode);
+
+    server.await.unwrap();
 }

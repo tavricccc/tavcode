@@ -4,6 +4,7 @@ pub(crate) struct WsClientEntry {
     pub(super) tx: mpsc::UnboundedSender<String>,
     pub(super) subscribed_threads: HashSet<String>,
     pub(super) explicit_subscriptions: bool,
+    pub(super) allowed_drivers: DriverSet,
     /// The key the client came in with. None on this computer itself.
     pub(super) token: Option<String>,
     pub(super) revoked: Arc<tokio::sync::Notify>,
@@ -26,13 +27,14 @@ pub(super) async fn handle_ws(
     }
     let explicit_subs = q.get("subscriptions").map(|s| s.as_str()) == Some("explicit");
     let last_event_seq = q.get("lastEventSeq").and_then(|s| s.parse::<i64>().ok());
+    let allowed_drivers = compat::client_drivers(&headers, &uri);
     let token = extract_auth_token(&headers, &uri).filter(|token| {
         token.starts_with("mobile_")
             || (!is_direct_local_request(&headers, remote_addr) && state.store.get_app_settings().remote_auth_enabled)
     });
     let lan = !is_loopback_ip(remote_addr.ip());
     ws.on_upgrade(move |socket| {
-        ws_connection_loop(socket, state, explicit_subs, last_event_seq, token, lan)
+        ws_connection_loop(socket, state, explicit_subs, last_event_seq, allowed_drivers, token, lan)
     })
 }
 
@@ -41,6 +43,7 @@ async fn ws_connection_loop(
     state: Arc<AppState>,
     explicit_subscriptions: bool,
     last_event_seq: Option<i64>,
+    allowed_drivers: DriverSet,
     token: Option<String>,
     lan: bool,
 ) {
@@ -54,6 +57,7 @@ async fn ws_connection_loop(
                 tx: tx.clone(),
                 subscribed_threads: HashSet::new(),
                 explicit_subscriptions,
+                allowed_drivers,
                 token,
                 revoked: revoked.clone(),
                 lan,
@@ -74,7 +78,11 @@ async fn ws_connection_loop(
 
     if let Some(after_seq) = last_event_seq.filter(|&n| n >= 0) {
         for ev in state.store.get_events_since(after_seq) {
-            if let Ok(s) = serde_json::to_string(&WsServerMessage::ThreadEvent { event: ev }) {
+            if let Some(s) = compat::encode_ws_message(
+                &WsServerMessage::ThreadEvent { event: ev },
+                allowed_drivers,
+                &state.store,
+            ) {
                 let _ = tx.send(s);
             }
         }
@@ -112,7 +120,9 @@ async fn ws_connection_loop(
                         thread_id,
                         after_seq,
                     } => {
-                        if thread_id.is_empty() {
+                        if thread_id.is_empty()
+                            || !compat::thread_visible(&state.store, &thread_id, allowed_drivers)
+                        {
                             continue;
                         }
                         {

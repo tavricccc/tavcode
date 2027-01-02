@@ -5,6 +5,8 @@ pub mod files;
 pub mod glitch;
 #[cfg(feature = "office")]
 pub mod office;
+pub mod pdf;
+pub mod pet;
 pub mod review;
 pub(crate) mod split;
 pub mod terminal;

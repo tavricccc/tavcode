@@ -100,6 +100,9 @@ mod ops {
             crate::media::turn::turn_media_stamp(self, t, idx, media_cfg, detail)
         }
         fn knobs(&self) -> &Knobs { <S as TimelineHost>::knobs(self) }
+        fn bubble_working_subagents(&self, session: &str) -> Vec<super::super::super::bubbles::BubbleSubagent> {
+            <S as TimelineHost>::bubble_working_subagents(self, session)
+        }
     }
 }
 

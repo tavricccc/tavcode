@@ -38,7 +38,7 @@ pub use jobs::{SettingsJob, SettingsReply, SettingsRequest, apply_reply, execute
 pub use preferences::{PreferenceKey, PreferenceRow};
 pub use prefs::{BackgroundActivity, Choice, FileLinks, FollowUp, SOUNDS, Sounds, StartIn, TimelineWidth, TitlebarPosition, Worktree};
 pub use types::{
-    CODE_FONTS, DockPlacement, Font, HardwareGpu, NotifyKind, NotifyKinds, ReduceMotion, Renderer, RendererOverride, Scheme, ScreenReaderMode, TERMINAL_FONTS, TabLayout,
+    CODE_FONTS, DockPlacement, Font, HardwareGpu, NotifyKind, NotifyKinds, PetMode, ReduceMotion, Renderer, RendererOverride, Scheme, ScreenReaderMode, TERMINAL_FONTS, TabLayout,
     TerminalMarkShell, TextRenderer, UI_FONTS, ZOOM_LEVELS, ZOOM_MAX, ZOOM_MIN, css_family, custom_name, font_index, matches_font_name, step_zoom,
 };
 use types::{PLATFORM_FONT_FAMILY, sanitize_font_name};
@@ -76,6 +76,7 @@ pub struct Settings {
     /// Desktop's colour theme id (`opencode_ui::themes`); `oc-2` is OpenCode's own.
     pub theme: String,
     pub reduce_motion: ReduceMotion,
+    pub pet_mode: PetMode,
     pub screen_reader: ScreenReaderMode,
     /// Appearance › Text rendering: how Rune rasterises text ([`TextRenderer`]).
     pub text_renderer: TextRenderer,
@@ -187,6 +188,8 @@ pub struct Settings {
     pub background_activity: BackgroundActivity,
     pub turn_diffs: bool,
     pub wrap_code_blocks: bool,
+    /// Appearance › Chat bubbles (`chatBubbles`, per-device local preference, default false).
+    pub chat_bubbles: bool,
     /// Preferences › Timeline › Scroll to bottom on submit (Rune's own `scrollToBottomOnSubmit`).
     pub scroll_to_bottom_on_submit: bool,
     /// Preferences › Timeline › Open file links in (Rune's own `fileLinks`).
@@ -209,10 +212,11 @@ impl Default for Settings {
             project_auto_accept: BTreeMap::new(),
             theme: opencode_ui::themes::DEFAULT.into(),
             reduce_motion: ReduceMotion::default(),
+            pet_mode: PetMode::default(),
             screen_reader: ScreenReaderMode::default(),
             text_renderer: TextRenderer::default(),
             renderer: Renderer::default(),
-            terminal_font: 3,
+            terminal_font: 0,
             ui_font: 0,
             code_font: 0,
             ui_font_name: String::new(),
@@ -261,6 +265,7 @@ impl Default for Settings {
             background_activity: BackgroundActivity::default(),
             turn_diffs: false,
             wrap_code_blocks: false,
+            chat_bubbles: false,
             scroll_to_bottom_on_submit: true,
             file_links: FileLinks::default(),
             new_navigation: new_navigation::NavigationSettings::default(),
@@ -315,6 +320,7 @@ impl Settings {
         m.insert("permissions".into(), json!({ "autoApprove": self.auto_accept, "projects": self.project_auto_accept }));
         m.insert("theme".into(), json!(self.theme));
         m.insert("reduceMotion".into(), json!(self.reduce_motion.name()));
+        m.insert("petMode".into(), json!(self.pet_mode.name()));
         m.insert("screenReader".into(), json!(self.screen_reader.name()));
         m.insert("textRenderer".into(), json!(self.text_renderer.name()));
         m.insert("renderer".into(), json!(self.renderer.name()));
@@ -342,6 +348,7 @@ impl Settings {
         m.insert("backgroundActivity".into(), json!(self.background_activity.name()));
         m.insert("showTurnDiffs".into(), json!(self.turn_diffs));
         m.insert("wrapCodeBlocks".into(), json!(self.wrap_code_blocks));
+        m.insert("chatBubbles".into(), json!(self.chat_bubbles));
         m.insert("scrollToBottomOnSubmit".into(), json!(self.scroll_to_bottom_on_submit));
         m.insert("fileLinks".into(), json!(self.file_links.name()));
         m.insert("newNavigation".into(), self.new_navigation.to_json());
@@ -350,10 +357,10 @@ impl Settings {
 
     pub fn from_json(v: &Value) -> Settings {
         let d = Settings::default();
-        let ui_font = v["uiFont"].as_str();
-        // Previous versions wrote the old default names into `settings.json` even when
-        // untouched; migrate them to the new default OpenMono (`opencode#64797`).
-        let code_font = v["codeFont"].as_str().filter(|&s| s != "IBM Plex Mono");
+        // Migrate legacy bundled font defaults to SweiInter and JetBrains Mono.
+        let legacy_mono = |s: &str| matches_font_name(s, "OpenMono") || matches_font_name(s, "Commit Mono");
+        let ui_font = v["uiFont"].as_str().filter(|s| !matches_font_name(s, "Inter") && !legacy_mono(s));
+        let code_font = v["codeFont"].as_str().filter(|s| !matches_font_name(s, "IBM Plex Mono") && !legacy_mono(s));
         let strings = |val: &Value| -> Vec<String> { val.as_array().map(|a| a.iter().filter_map(|m| m.as_str().map(str::to_owned)).collect()).unwrap_or_default() };
         Settings {
             show_agent: v["showAgentPicker"].as_bool().unwrap_or(true),
@@ -365,15 +372,16 @@ impl Settings {
             project_auto_accept: v["permissions"]["projects"].as_object().map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_bool()?))).collect()).unwrap_or_default(),
             theme: theme_id(v["theme"].as_str().unwrap_or_default()),
             reduce_motion: ReduceMotion::parse(v["reduceMotion"].as_str()),
+            pet_mode: PetMode::parse(v["petMode"].as_str()),
             screen_reader: ScreenReaderMode::parse(v["screenReader"].as_str()),
             text_renderer: TextRenderer::parse(v["textRenderer"].as_str()),
             renderer: Renderer::parse(v["renderer"].as_str()),
-            terminal_font: v["terminalFont"].as_u64().map_or(3, |i| (i as usize).min(TERMINAL_FONTS.len() - 1)),
+            terminal_font: v["terminalFont"].as_u64().map_or(0, |i| if (i as usize) < TERMINAL_FONTS.len() { i as usize } else { 0 }),
             ui_font: font_index(&UI_FONTS, ui_font),
             code_font: font_index(&CODE_FONTS, code_font),
             ui_font_name: custom_name(&UI_FONTS, ui_font),
             code_font_name: custom_name(&CODE_FONTS, code_font),
-            terminal_font_name: v["terminalFontName"].as_str().map(str::trim).filter(|&s| s != "JetBrainsMono Nerd Font Mono").unwrap_or("").to_owned(),
+            terminal_font_name: v["terminalFontName"].as_str().map(str::trim).filter(|s| *s != "JetBrainsMono Nerd Font Mono" && !legacy_mono(s)).unwrap_or("").to_owned(),
             record_glitches: v["developer"]["rewind"].as_bool().unwrap_or(d.record_glitches),
             shared_side_panel: v["sharedSidePanel"].as_bool().unwrap_or(false),
             smooth_timeline: v["smoothTimelineV2"].as_bool(),
@@ -432,6 +440,7 @@ impl Settings {
             background_activity: BackgroundActivity::parse(v["backgroundActivity"].as_str()),
             turn_diffs: v["showTurnDiffs"].as_bool().unwrap_or(false),
             wrap_code_blocks: v["wrapCodeBlocks"].as_bool().unwrap_or(false),
+            chat_bubbles: v["chatBubbles"].as_bool().unwrap_or(false),
             scroll_to_bottom_on_submit: v["scrollToBottomOnSubmit"].as_bool().unwrap_or(d.scroll_to_bottom_on_submit),
             file_links: FileLinks::parse(v["fileLinks"].as_str()),
             new_navigation: new_navigation::NavigationSettings::from_json(&v["newNavigation"]),

@@ -282,6 +282,18 @@
     "antigravity": {
       "light": "#3186FF",
       "dark": "#3186FF"
+    },
+    "opencode": {
+      "light": "#222126",
+      "dark": "#ECECEF"
+    },
+    "pi": {
+      "light": "#222126",
+      "dark": "#ECECEF"
+    },
+    "grok": {
+      "light": "#222126",
+      "dark": "#ECECEF"
     }
   },
   "interaction": {

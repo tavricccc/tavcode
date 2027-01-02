@@ -16,9 +16,12 @@ struct DriverRuntimeSpec {
     driver: DriverKind,
     label: &'static str,
     package_name: &'static str,
+    /// Companion npm packages installed alongside `package_name` in the same managed runtime dir.
+    extra_packages: &'static [&'static str],
     bin_names: &'static [&'static str],
     path_fallback_names: &'static [&'static str],
-    installable_via_npm: bool,
+    /// Subcommand arguments passed to the resolved binary to speak ACP over stdio.
+    acp_args: &'static [&'static str],
 }
 
 fn driver_spec(driver: DriverKind) -> DriverRuntimeSpec {
@@ -27,27 +30,77 @@ fn driver_spec(driver: DriverKind) -> DriverRuntimeSpec {
             driver,
             label: "Claude Agent ACP",
             package_name: "@agentclientprotocol/claude-agent-acp",
+            extra_packages: &[],
             bin_names: &["claude-agent-acp", "claude-code-acp"],
             path_fallback_names: &["claude-agent-acp", "claude-code-acp"],
-            installable_via_npm: true,
+            acp_args: &[],
         },
         DriverKind::Codex => DriverRuntimeSpec {
             driver,
             label: "Codex ACP",
             package_name: "@agentclientprotocol/codex-acp",
+            extra_packages: &[],
             bin_names: &["codex-acp"],
             path_fallback_names: &["codex-acp"],
-            installable_via_npm: true,
+            acp_args: &[],
         },
         DriverKind::Antigravity => DriverRuntimeSpec {
             driver,
             label: "Antigravity ACP",
             package_name: "antigravity-acp",
+            extra_packages: &[],
             bin_names: &["antigravity-acp", "agy"],
             path_fallback_names: &["antigravity-acp", "agy"],
-            installable_via_npm: false,
+            acp_args: &[],
+        },
+        DriverKind::Opencode => DriverRuntimeSpec {
+            driver,
+            label: "OpenCode ACP",
+            package_name: "@opencode/cli",
+            extra_packages: &[],
+            bin_names: &["opencode", "opencode2"],
+            path_fallback_names: &["opencode", "opencode2"],
+            acp_args: &["acp"],
+        },
+        DriverKind::Pi => DriverRuntimeSpec {
+            driver,
+            label: "Pi ACP",
+            package_name: "pi-acp",
+            extra_packages: &["@earendil-works/pi-coding-agent"],
+            bin_names: &["pi-acp"],
+            path_fallback_names: &["pi-acp"],
+            acp_args: &[],
+        },
+        DriverKind::Grok => DriverRuntimeSpec {
+            driver,
+            label: "Grok Build ACP",
+            package_name: "@xai-official/grok",
+            extra_packages: &[],
+            bin_names: &["grok"],
+            path_fallback_names: &["grok"],
+            acp_args: &["agent", "stdio"],
         },
     }
+}
+
+pub(crate) fn acp_args_for_binary(driver: DriverKind, binary_path: &str) -> Vec<String> {
+    if driver == DriverKind::Antigravity {
+        let lower = binary_path.to_ascii_lowercase();
+        let file = std::path::Path::new(&lower)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&lower);
+        return if matches!(file, "agy" | "agy.exe" | "agy.cmd") {
+            vec!["acp".to_string()]
+        } else {
+            vec![]
+        };
+    }
+    driver_spec(driver)
+        .acp_args
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
 }
 
 pub struct RuntimeManager {
@@ -150,50 +203,33 @@ impl RuntimeManager {
         driver: DriverKind,
         instance_command: Option<&str>,
     ) -> Option<(String, Vec<String>)> {
-        let is_agy_bin = |s: &str| {
-            driver == DriverKind::Antigravity
-                && (s.to_ascii_lowercase().ends_with("agy")
-                    || s.to_ascii_lowercase().ends_with("agy.exe"))
-        };
-
         if let Some(cmd) = instance_command.map(str::trim).filter(|s| !s.is_empty()) {
             let resolved = self
                 .tools
                 .which(cmd)
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_else(|| cmd.to_string());
-            let args = if is_agy_bin(&resolved) {
-                vec!["acp".to_string()]
-            } else {
-                vec![]
-            };
+            let args = acp_args_for_binary(driver, &resolved);
             return Some((resolved, args));
         }
 
         if let Some(custom) = self.store.get_custom_runtime_paths().get(&driver) {
             if PathBuf::from(custom).exists() {
-                let args = if is_agy_bin(custom) {
-                    vec!["acp".to_string()]
-                } else {
-                    vec![]
-                };
+                let args = acp_args_for_binary(driver, custom);
                 return Some((custom.clone(), args));
             }
         }
 
         if let Some(managed) = self.find_managed_binary(driver) {
-            return Some((managed, vec![]));
+            let args = acp_args_for_binary(driver, &managed);
+            return Some((managed, args));
         }
 
         let spec = driver_spec(driver);
         for name in spec.path_fallback_names {
             if let Some(found) = self.tools.which(name) {
                 let s = found.to_string_lossy().into_owned();
-                let args = if is_agy_bin(&s) {
-                    vec!["acp".to_string()]
-                } else {
-                    vec![]
-                };
+                let args = acp_args_for_binary(driver, &s);
                 return Some((s, args));
             }
         }
@@ -202,12 +238,7 @@ impl RuntimeManager {
     }
 
     pub async fn check_all(&self) -> Vec<AcpRuntimeInfo> {
-        let (a, b, c) = tokio::join!(
-            self.check(DriverKind::Claude),
-            self.check(DriverKind::Codex),
-            self.check(DriverKind::Antigravity),
-        );
-        vec![a, b, c]
+        futures_util::future::join_all(DriverKind::ALL.into_iter().map(|d| self.check(d))).await
     }
 
     pub async fn check(&self, driver: DriverKind) -> AcpRuntimeInfo {
@@ -249,7 +280,7 @@ impl RuntimeManager {
             }
         }
 
-        let latest_version = if spec.installable_via_npm {
+        let latest_version = if driver.installable_via_npm() {
             self.fetch_latest_npm_version(spec.package_name)
                 .await
                 .or(prev.latest_version)
@@ -304,7 +335,7 @@ impl RuntimeManager {
     ) -> Option<tokio::task::JoinHandle<AcpRuntimeInfo>> {
         let spec = driver_spec(driver);
         let this = self.clone();
-        if !spec.installable_via_npm {
+        if !driver.installable_via_npm() {
             return Some(tokio::spawn(async move { this.check(driver).await }));
         }
         if !self.updating.lock().insert(driver) {
@@ -316,7 +347,9 @@ impl RuntimeManager {
         self.cache.lock().insert(driver, cur);
         self.notify();
         Some(tokio::spawn(async move {
-            let result = this.npm_install(driver, spec.package_name, install_node).await;
+            let result = this
+                .npm_install(driver, spec.package_name, spec.extra_packages, install_node)
+                .await;
             this.finish_update(driver, result).await
         }))
     }
@@ -339,6 +372,7 @@ impl RuntimeManager {
         &self,
         driver: DriverKind,
         package: &str,
+        extra_packages: &[&str],
         install_node: bool,
     ) -> Result<(), String> {
         let node = match self.tools.find_async(Tool::Node).await {
@@ -361,8 +395,15 @@ impl RuntimeManager {
 
         // The npm that ships with this Node.js, so both always match.
         let npm = node.path.with_file_name(if cfg!(windows) { "npm.cmd" } else { "npm" });
+        let mut args = vec![
+            "install".to_string(),
+            "--no-audit".to_string(),
+            "--no-fund".to_string(),
+            format!("{package}@latest"),
+        ];
+        args.extend(extra_packages.iter().map(|p| format!("{p}@latest")));
         let mut cmd = Command::new(npm);
-        cmd.args(["install", "--no-audit", "--no-fund", &format!("{package}@latest")])
+        cmd.args(&args)
             .env("PATH", self.tools.agent_path(None))
             .current_dir(&runtime_dir)
             .stdin(Stdio::null())
@@ -462,4 +503,53 @@ async fn probe_binary_version(binary_path: &str, path: std::ffi::OsString) -> Op
     re.captures(&txt)
         .and_then(|c| c.get(1))
         .map(|m| m.as_str().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::paths::{ensure_daemon_dirs, resolve_daemon_paths};
+
+    #[test]
+    fn acp_args_match_each_driver_and_binary() {
+        assert_eq!(acp_args_for_binary(DriverKind::Claude, "claude-agent-acp"), Vec::<String>::new());
+        assert_eq!(acp_args_for_binary(DriverKind::Codex, "codex-acp"), Vec::<String>::new());
+        assert_eq!(acp_args_for_binary(DriverKind::Antigravity, "/usr/bin/antigravity-acp"), Vec::<String>::new());
+        assert_eq!(acp_args_for_binary(DriverKind::Antigravity, "C:\\bin\\agy.exe"), vec!["acp"]);
+        assert_eq!(acp_args_for_binary(DriverKind::Opencode, "C:\\bin\\opencode.exe"), vec!["acp"]);
+        assert_eq!(acp_args_for_binary(DriverKind::Pi, "C:\\bin\\pi-acp.cmd"), Vec::<String>::new());
+        assert_eq!(acp_args_for_binary(DriverKind::Grok, "C:\\bin\\grok.cmd"), vec!["agent", "stdio"]);
+    }
+
+    #[test]
+    fn managed_and_custom_executables_attach_acp_subcommands() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = resolve_daemon_paths(Some(&tmp.path().join("data")));
+        ensure_daemon_dirs(&paths).unwrap();
+        let store = Arc::new(DaemonStore::open(&paths.db_path).unwrap());
+        let tools = Arc::new(ToolManager::new(&paths));
+        let mgr = RuntimeManager::new(store, paths.clone(), tools);
+
+        for (driver, bin, expected_args) in [
+            (DriverKind::Opencode, "opencode", vec!["acp"]),
+            (DriverKind::Pi, "pi-acp", vec![]),
+            (DriverKind::Grok, "grok", vec!["agent", "stdio"]),
+        ] {
+            let bin_dir = get_runtime_dir(&paths, driver).join("node_modules").join(".bin");
+            fs::create_dir_all(&bin_dir).unwrap();
+            let file_name = if cfg!(windows) { format!("{bin}.cmd") } else { bin.to_string() };
+            let bin_path = bin_dir.join(file_name);
+            fs::write(&bin_path, "").unwrap();
+
+            let (resolved, args) = mgr.resolve_executable(driver, None).unwrap();
+            assert_eq!(PathBuf::from(&resolved), bin_path);
+            assert_eq!(args, expected_args);
+        }
+
+        // Instance command override keeps driver ACP subcommand args.
+        let (cmd, args) = mgr.resolve_executable(DriverKind::Grok, Some("/custom/grok")).unwrap();
+        assert_eq!(cmd, "/custom/grok");
+        assert_eq!(args, vec!["agent", "stdio"]);
+        assert_eq!(driver_spec(DriverKind::Pi).extra_packages, &["@earendil-works/pi-coding-agent"]);
+    }
 }

@@ -1,18 +1,15 @@
-//! Explicit state machine and process-global manager for the lazy-downloaded `opencode-office-engine`.
+//! Explicit state machine and process-global manager for the bundled `opencode-office-engine`
+//! sidecar process.
 //!
-//! Zero I/O, zero network, and zero threads run at desktop startup: nothing happens until a user
-//! opens their first `.docx`, `.xlsx`, or `.pptx` file (or runs `--office-check`).
+//! Zero I/O and zero threads run at desktop startup: nothing happens until a user opens their
+//! first `.docx`, `.xlsx`, or `.pptx` file (or runs `--office-check`).
 
-#[cfg(not(target_arch = "wasm32"))]
-pub mod download;
 pub mod installer;
 #[cfg(not(target_arch = "wasm32"))]
 mod process;
 pub mod source;
 #[cfg(not(target_arch = "wasm32"))]
 mod trust;
-#[cfg(not(target_arch = "wasm32"))]
-mod unpack;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -24,17 +21,16 @@ use std::time::Duration;
 
 use office_protocol::{GpuLaneCapabilities, Request, Response};
 
-pub use installer::{Distrust, Fault, Net, OFFICE_ENGINE_REVISION, Version};
+pub use installer::{Distrust, Fault, OFFICE_ENGINE_REVISION};
 #[cfg(not(target_arch = "wasm32"))]
 pub use installer::{Installed, installed, set_home};
 
-/// Availability state of the lazy-downloaded office engine.
+/// Availability state of the bundled office engine sidecar.
 ///
-/// Idle -> Downloading -> Verifying -> Starting -> Ready -> Failed(fault) -> retry()
+/// Idle -> Verifying -> Starting -> Ready -> Failed(fault) -> retry()
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EngineStatus {
     Idle,
-    Downloading { downloaded_bytes: u64, total_bytes: Option<u64> },
     Verifying,
     Starting,
     Ready,
@@ -162,8 +158,7 @@ pub fn status() -> EngineStatus {
     }
 }
 
-/// Whether the engine is already installed on disk (or configured via dev override) without
-/// starting any download.
+/// Whether the bundled office engine binary is present on disk (or configured via dev override).
 pub fn is_installed() -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -175,7 +170,7 @@ pub fn is_installed() -> bool {
     }
 }
 
-/// Ensures the office engine is downloaded (if needed) and running. Safe to call repeatedly.
+/// Ensures the bundled office engine is verified and running. Safe to call repeatedly.
 pub fn ensure_started() {
     let mut guard = manager().state.lock().unwrap_or_else(|e| e.into_inner());
     if !matches!(&*guard, State::Idle) {
@@ -184,7 +179,7 @@ pub fn ensure_started() {
     start_transition(&mut guard);
 }
 
-/// Retries downloading or starting the engine after a failure.
+/// Retries verifying or starting the engine after a failure.
 pub fn retry() {
     let mut guard = manager().state.lock().unwrap_or_else(|e| e.into_inner());
     if !matches!(&*guard, State::Idle | State::Failed { .. }) {
@@ -194,7 +189,7 @@ pub fn retry() {
 }
 
 /// Recycles a running sidecar process (for example, once the optional CJK font pack finishes
-/// downloading) so subsequent opens run in a fresh engine process with clean font state.
+/// installing) so subsequent opens run in a fresh engine process with clean font state.
 /// Returns `true` when a restart was initiated.
 pub(crate) fn restart() -> bool {
     #[cfg(target_arch = "wasm32")]
@@ -253,17 +248,13 @@ fn start_transition(guard: &mut State) {
 
     #[cfg(target_arch = "wasm32")]
     {
-        *guard = State::Failed { fault: Fault::NotPublished, generation: next_gen };
-        emit(next_gen, EngineEvent::StatusChanged(EngineStatus::Failed(Fault::NotPublished)));
+        *guard = State::Failed { fault: Fault::NotBundled, generation: next_gen };
+        emit(next_gen, EngineEvent::StatusChanged(EngineStatus::Failed(Fault::NotBundled)));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let initial = if installer::installed().is_some() {
-            EngineStatus::Starting
-        } else {
-            EngineStatus::Downloading { downloaded_bytes: 0, total_bytes: None }
-        };
+        let initial = EngineStatus::Verifying;
         match std::thread::Builder::new()
             .name("office-engine-boot".into())
             .spawn(move || boot_worker(next_gen, None))
@@ -290,25 +281,9 @@ fn boot_worker(generation: u64, previous: Option<process::Sidecar>) {
         return;
     }
 
-    let installed = match installer::installed() {
-        Some(found) => found,
-        None => {
-            let release = match source::latest() {
-                Ok(rel) => rel,
-                Err(fault) => return fail_boot(generation, fault),
-            };
-            let result = unpack::install(
-                &release,
-                |downloaded_bytes, total_bytes| {
-                    set_working(generation, EngineStatus::Downloading { downloaded_bytes, total_bytes });
-                },
-                || set_working(generation, EngineStatus::Verifying),
-            );
-            match result {
-                Ok(found) => found,
-                Err(fault) => return fail_boot(generation, fault),
-            }
-        }
+    let installed = match source::resolve_and_verify() {
+        Ok(found) => found,
+        Err(fault) => return fail_boot(generation, fault),
     };
 
     set_working(generation, EngineStatus::Starting);
@@ -442,8 +417,8 @@ pub fn quit() {
     let _ = previous;
 }
 
-/// Blocking check for opencode-desktop --office-check: if an engine is already installed, spawns
-/// it and verifies the protocol handshake; otherwise reports whether lazy download is configured.
+/// Blocking check for `opencode-desktop --office-check`: resolves and verifies the bundled office
+/// engine, spawns it, and confirms the protocol handshake.
 pub fn check_ready() -> Result<String, String> {
     #[cfg(target_arch = "wasm32")]
     {
@@ -451,15 +426,10 @@ pub fn check_ready() -> Result<String, String> {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if let Some(found) = installer::installed() {
-            let (tx, _rx) = mpsc::channel();
-            let sidecar = process::Sidecar::spawn(&found.bin, tx).map_err(|f| f.to_string())?;
-            sidecar.shutdown();
-            Ok(format!("installed sidecar verified ({})", found.bin.display()))
-        } else if source::configured() {
-            Ok(format!("lazy engine configured ({})", source::source_url()))
-        } else {
-            Ok("lazy engine not installed (no published source pinned in this build)".to_owned())
-        }
+        let found = source::resolve_and_verify().map_err(|f| f.to_string())?;
+        let (tx, _rx) = mpsc::channel();
+        let sidecar = process::Sidecar::spawn(&found.bin, tx).map_err(|f| f.to_string())?;
+        sidecar.shutdown();
+        Ok(format!("bundled sidecar verified ({})", found.bin.display()))
     }
 }

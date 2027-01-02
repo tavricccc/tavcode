@@ -195,4 +195,5 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
         .child(col().key("draft-column").w_full().px(24.0).center().child(content))
         .child(el().key("below").grow(0.7))
         .children(super::home::tip::new_session(s, p))
+        .children(crate::pet::layer(s, "draft"))
 }

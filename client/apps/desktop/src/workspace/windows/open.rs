@@ -235,6 +235,12 @@ pub fn opened() -> usize {
 #[cfg(not(target_arch = "wasm32"))]
 static DISPLAYS: std::sync::Mutex<Vec<Display>> = std::sync::Mutex::new(Vec::new());
 
+/// Snapshot of the connected displays recorded at launch.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn displays() -> Vec<Display> {
+    DISPLAYS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// Where a window saved at `f` opens now: [`super::placement::fit`] on the launch's displays,
 /// or `f` as it is without them.
 #[cfg(not(target_arch = "wasm32"))]
@@ -698,6 +704,8 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
             crate::plugin_host::dispose_window(s, opencode_plugin_spec::DisposeReason::Quit);
             crate::plugin_host::aux_windows::close_all(s);
             crate::plugin_host::native::embeds::close_all(s);
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::pet::on_quit();
             s.plugins.restarts.cancel_all();
             let scheduler = s.kernel.scheduler.clone();
             scheduler.run_close(s);

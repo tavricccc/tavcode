@@ -7,8 +7,8 @@ use crate::{App, Route};
 
 pub const EAGER_FONT_URLS: &[&str] = crate::EAGER_FONT_URLS;
 pub const LATE_FONTS: &[&str] = crate::LATE_FONTS;
-pub fn is_commit_mono_font(url: &str) -> bool {
-    crate::appearance::fonts::is_commit_mono_url(url)
+pub fn is_commit_mono_font(_url: &str) -> bool {
+    false
 }
 #[cfg(feature = "web-preview")]
 pub const PREVIEW_STORY: &str = crate::stories::COMPOSER_STORY_PATH;

@@ -2,7 +2,7 @@
 //! `rune::Family::Named(&'static str)`.
 //!
 //! `rune::Family::Named` requires `&'static str` at the pinned Rune revision, so resolved custom
-//! CSS family lists (`"<name>, OpenMono, OpenMono Icons"`) must live for the process lifetime.
+//! CSS family lists (`"<name>, JetBrains Mono, OpenMono Icons"`) must live for the process lifetime.
 //! To eliminate per-keystroke leaks while preserving every valid installed or saved selection
 //! without an arbitrary entry cap that would drop user fonts:
 //!
@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 /// Default fallback family list appended after a custom terminal font name.
-pub const TERMINAL_FALLBACK: &str = "OpenMono, OpenMono Icons";
+pub const TERMINAL_FALLBACK: &str = "JetBrains Mono, OpenMono Icons";
 
 /// Maximum byte length of a trimmed non-catalog alias or localized family name probed through
 /// `rune::text::family_coverage`.
@@ -157,19 +157,18 @@ fn built_in_list(name: &str) -> Option<&'static str> {
         *dst = src.to_ascii_lowercase();
     }
     match std::str::from_utf8(&buf[..name.len()]).ok()? {
-        "openmono" => Some(TERMINAL_FALLBACK),
-        "commitmono" | "commit mono" => Some("CommitMono, OpenMono, OpenMono Icons"),
-        "ibm plex mono" => Some("IBM Plex Mono, OpenMono, OpenMono Icons"),
-        "inter" => Some("Inter, OpenMono, OpenMono Icons"),
-        "system font" => Some("System Font, OpenMono, OpenMono Icons"),
-        "ui-monospace" => Some("ui-monospace, OpenMono, OpenMono Icons"),
-        "monospace" => Some("monospace, OpenMono, OpenMono Icons"),
-        "sans-serif" => Some("sans-serif, OpenMono, OpenMono Icons"),
-        "serif" => Some("serif, OpenMono, OpenMono Icons"),
-        "system-ui" => Some("system-ui, OpenMono, OpenMono Icons"),
-        "ui-sans-serif" => Some("ui-sans-serif, OpenMono, OpenMono Icons"),
-        "ui-serif" => Some("ui-serif, OpenMono, OpenMono Icons"),
-        "ui-rounded" => Some("ui-rounded, OpenMono, OpenMono Icons"),
+        "jetbrains mono" | "jetbrainsmono" => Some(TERMINAL_FALLBACK),
+        "ibm plex mono" => Some("IBM Plex Mono, JetBrains Mono, OpenMono Icons"),
+        "sweiinter" => Some("SweiInter, JetBrains Mono, OpenMono Icons"),
+        "system font" => Some("System Font, JetBrains Mono, OpenMono Icons"),
+        "ui-monospace" => Some("ui-monospace, JetBrains Mono, OpenMono Icons"),
+        "monospace" => Some("monospace, JetBrains Mono, OpenMono Icons"),
+        "sans-serif" => Some("sans-serif, JetBrains Mono, OpenMono Icons"),
+        "serif" => Some("serif, JetBrains Mono, OpenMono Icons"),
+        "system-ui" => Some("system-ui, JetBrains Mono, OpenMono Icons"),
+        "ui-sans-serif" => Some("ui-sans-serif, JetBrains Mono, OpenMono Icons"),
+        "ui-serif" => Some("ui-serif, JetBrains Mono, OpenMono Icons"),
+        "ui-rounded" => Some("ui-rounded, JetBrains Mono, OpenMono Icons"),
         _ => None,
     }
 }

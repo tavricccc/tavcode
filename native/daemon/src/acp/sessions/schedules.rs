@@ -366,6 +366,7 @@ impl SessionManager {
         self.send_message(
             &task.thread_id,
             SendMessageInput {
+                id: None,
                 content: task.prompt.clone(),
                 expected_selection: None,
                 attachments: None,

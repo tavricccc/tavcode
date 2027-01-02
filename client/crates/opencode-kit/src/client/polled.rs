@@ -20,121 +20,6 @@ pub(crate) fn tcp_ref(ws: &WebSocket<MaybeTlsStream<TcpStream>>) -> &TcpStream {
     }
 }
 
-/// Plain TCP or rustls-wrapped stream for native SSE connections registered in the shared
-/// `opencode-events-rune` poller.
-pub(crate) enum TcpSseTransport {
-    Plain(TcpStream),
-    Tls(Box<net_trust::TlsTcpStream>),
-}
-
-impl TcpSseTransport {
-    pub(crate) fn tcp(&self) -> &TcpStream {
-        match self {
-            Self::Plain(s) => s,
-            Self::Tls(s) => s.tcp(),
-        }
-    }
-
-    pub(crate) fn is_tls(&self) -> bool {
-        matches!(self, Self::Tls(_))
-    }
-
-    pub(crate) fn tls_wants_write(&self) -> bool {
-        match self {
-            Self::Plain(_) => false,
-            Self::Tls(s) => s.wants_write(),
-        }
-    }
-}
-
-impl io::Read for TcpSseTransport {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match self {
-            Self::Plain(s) => s.read(buf),
-            Self::Tls(s) => s.read(buf),
-        }
-    }
-}
-
-impl io::Write for TcpSseTransport {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self {
-            Self::Plain(s) => s.write(buf),
-            Self::Tls(s) => s.write(buf),
-        }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        match self {
-            Self::Plain(s) => s.flush(),
-            Self::Tls(s) => s.flush(),
-        }
-    }
-}
-
-/// Native SSE stream transport before reactor attachment: TCP/TLS or direct `blood-p2p`.
-pub(crate) enum SseTransport {
-    Tcp(TcpSseTransport),
-    P2p(opencode_p2p::P2pStream),
-}
-
-impl SseTransport {
-    pub(crate) fn set_read_timeout(&self, timeout: Option<std::time::Duration>) -> io::Result<()> {
-        match self {
-            Self::Tcp(s) => s.tcp().set_read_timeout(timeout),
-            Self::P2p(s) => {
-                s.set_read_timeout(timeout);
-                Ok(())
-            }
-        }
-    }
-
-    pub(crate) fn set_write_timeout(&self, timeout: Option<std::time::Duration>) -> io::Result<()> {
-        match self {
-            Self::Tcp(s) => s.tcp().set_write_timeout(timeout),
-            Self::P2p(s) => {
-                s.set_write_timeout(timeout);
-                Ok(())
-            }
-        }
-    }
-
-    pub(crate) fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
-        match self {
-            Self::Tcp(s) => s.tcp().set_nonblocking(nonblocking),
-            Self::P2p(s) => {
-                s.set_nonblocking(nonblocking);
-                Ok(())
-            }
-        }
-    }
-}
-
-impl io::Read for SseTransport {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match self {
-            Self::Tcp(s) => s.read(buf),
-            Self::P2p(s) => s.read(buf),
-        }
-    }
-}
-
-impl io::Write for SseTransport {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self {
-            Self::Tcp(s) => s.write(buf),
-            Self::P2p(s) => s.write(buf),
-        }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        match self {
-            Self::Tcp(s) => s.flush(),
-            Self::P2p(s) => s.flush(),
-        }
-    }
-}
-
 mod sealed {
     pub(crate) trait Sealed {}
 }
@@ -159,16 +44,6 @@ impl PollSource for WebSocket<MaybeTlsStream<TcpStream>> {
     }
 }
 
-impl sealed::Sealed for TcpSseTransport {}
-
-impl PollSource for TcpSseTransport {
-    type Source = TcpStream;
-
-    fn poll_source(&self) -> &Self::Source {
-        self.tcp()
-    }
-}
-
 impl sealed::Sealed for Arc<TcpStream> {}
 
 impl PollSource for Arc<TcpStream> {
@@ -181,73 +56,6 @@ impl PollSource for Arc<TcpStream> {
 
 /// A WebSocket registered in a shared [`Poller`].
 pub(crate) type PolledWebSocket = PolledSocket<WebSocket<MaybeTlsStream<TcpStream>>, Arc<Poller>>;
-
-/// An SSE TCP/TLS transport registered in the shared `opencode-events-rune` [`Poller`].
-pub(crate) type PolledSseStream = PolledSocket<TcpSseTransport, Arc<Poller>>;
-
-/// Live SSE stream owned by the shared `opencode-events-rune` reactor.
-pub(crate) enum SseReactorStream {
-    Polled(PolledSseStream),
-    P2p(opencode_p2p::P2pStream),
-}
-
-impl SseReactorStream {
-    pub(crate) fn is_p2p(&self) -> bool {
-        matches!(self, Self::P2p(_))
-    }
-
-    pub(crate) fn p2p_has_readable(&self) -> bool {
-        match self {
-            Self::P2p(s) => s.has_readable(),
-            Self::Polled(_) => false,
-        }
-    }
-
-    pub(crate) fn tls_wants_write(&self) -> bool {
-        match self {
-            Self::Polled(s) => s.tls_wants_write(),
-            Self::P2p(_) => false,
-        }
-    }
-
-    pub(crate) fn is_tls(&self) -> bool {
-        match self {
-            Self::Polled(s) => s.is_tls(),
-            Self::P2p(_) => false,
-        }
-    }
-
-    pub(crate) fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match self {
-            Self::Polled(s) => s.read(buf),
-            Self::P2p(s) => io::Read::read(s, buf),
-        }
-    }
-
-    pub(crate) fn flush(&mut self) -> io::Result<()> {
-        match self {
-            Self::Polled(s) => s.flush(),
-            Self::P2p(_) => Ok(()),
-        }
-    }
-
-    pub(crate) fn modify(&self, interest: Event) -> io::Result<()> {
-        match self {
-            Self::Polled(s) => s.modify(interest),
-            Self::P2p(_) => Ok(()),
-        }
-    }
-
-    pub(crate) fn delete(&mut self) {
-        match self {
-            Self::Polled(s) => s.delete(),
-            Self::P2p(s) => {
-                s.set_readiness_waker(None);
-                s.cancel();
-            }
-        }
-    }
-}
 
 /// Owns a socket/stream together with the [`Poller`] handle it is registered in, guaranteeing
 /// `poller.delete(...)` runs before the underlying OS handle is closed on both normal return and
@@ -355,26 +163,6 @@ impl<P: Borrow<Poller>> PolledSocket<WebSocket<MaybeTlsStream<TcpStream>>, P> {
 
     pub(crate) fn close(&mut self, code: Option<CloseFrame>) -> tungstenite::Result<()> {
         self.inner.close(code)
-    }
-}
-
-impl<P: Borrow<Poller>> PolledSocket<TcpSseTransport, P> {
-    /// True when the underlying TLS stream has encrypted records waiting to flush to the socket.
-    pub(crate) fn tls_wants_write(&self) -> bool {
-        self.inner.tls_wants_write()
-    }
-
-    /// True when the underlying transport is TLS-wrapped.
-    pub(crate) fn is_tls(&self) -> bool {
-        self.inner.is_tls()
-    }
-
-    pub(crate) fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        io::Read::read(&mut self.inner, buf)
-    }
-
-    pub(crate) fn flush(&mut self) -> io::Result<()> {
-        io::Write::flush(&mut self.inner)
     }
 }
 

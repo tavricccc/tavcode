@@ -33,6 +33,7 @@ pub(super) trait Host {
     fn wrap_code_blocks(&self) -> bool;
     fn code_blocks_version(&self) -> u64;
     fn timeline_tiles(&self) -> bool;
+    fn bubbles_mode(&self, session: &str) -> bool;
     fn content_width(&self) -> f32;
     fn media_store(&self) -> &MediaStore;
     fn fold_user_messages(&self) -> bool;
@@ -76,6 +77,9 @@ impl<S: TimelineHost> Host for S {
     }
     fn timeline_tiles(&self) -> bool {
         <S as TimelineHost>::timeline_tiles(self)
+    }
+    fn bubbles_mode(&self, session: &str) -> bool {
+        <S as TimelineHost>::bubbles_mode(self, session)
     }
     fn content_width(&self) -> f32 {
         <S as TimelineHost>::content_width(self)
@@ -201,7 +205,7 @@ fn col_width_from_bucket(bucket: Option<u32>, max_w: f32) -> Option<f32> {
 }
 
 #[inline(never)]
-pub(super) fn layout(s: &dyn Host, p: &Pal, scroll_key: &str, primary: bool) -> LayoutInfo {
+pub(super) fn layout(s: &dyn Host, p: &Pal, session: &str, scroll_key: &str, primary: bool) -> LayoutInfo {
     let (max_w, sides) = (crate::style::content_w(), crate::style::sides());
     // Both horizontal dividers publish the same fixed estimate width during a drag.
     // Keep the live rect available for release/cancel without tracking its changes.
@@ -224,7 +228,7 @@ pub(super) fn layout(s: &dyn Host, p: &Pal, scroll_key: &str, primary: bool) -> 
         opencode_ui::readability::stamp(),
         opencode_i18n::locale().id(),
         s.timeline_detail(),
-        [s.wrap_code_blocks(), s.timeline_tiles()],
+        [s.wrap_code_blocks(), s.timeline_tiles(), s.bubbles_mode(session)],
     )
         .hash(&mut h);
     let widthless = h.finish();
@@ -630,6 +634,7 @@ pub(super) fn estimate(
             message,
             part,
             live: false,
+            pt,
             ..
         } => {
             if r.streaming || settling_row == Some(r.key.as_str()) {
@@ -644,13 +649,21 @@ pub(super) fn estimate(
             if body.is_empty() || is_shutting(s.expanded(), &r.key) {
                 return None;
             }
-            let hold = s.line_hold();
-            if !hold.is_empty() && hold.paced(&t.session, &a.id, *part).is_some() {
-                return None;
+            let bubbles = s.bubbles_mode(&t.session);
+            if !bubbles {
+                let hold = s.line_hold();
+                if !hold.is_empty() && hold.paced(&t.session, &a.id, *part).is_some() {
+                    return None;
+                }
             }
             let effective_wrap = wrap_code && !s.code_wrap_row_info(&r.key).1;
-            let col_w_tenths = (col_w * 10.0).ceil() as usize;
-            (col_w_tenths > 0)
+            let text_w = if bubbles {
+                super::super::bubbles_ui::assistant_bubble_inner_w(col_w)
+            } else {
+                col_w
+            };
+            let col_w_tenths = (text_w * 10.0).ceil() as usize;
+            let est = (col_w_tenths > 0)
                 .then(|| {
                     summary::cached_markdown_estimate(
                         a.part_gen(*part),
@@ -659,7 +672,20 @@ pub(super) fn estimate(
                         effective_wrap,
                     )
                 })
-                .flatten()
+                .flatten()?;
+            if bubbles {
+                finalize_estimate(est + super::super::bubbles_ui::BUBBLE_PAD_Y * 2.0 + *pt)
+            } else {
+                Some(est)
+            }
+        }
+        RowContent::Error { message, pt, .. }
+            if s.bubbles_mode(&t.session)
+                && t.messages
+                    .get(*message)
+                    .is_some_and(|m| !super::super::bubbles::is_message_usage_limit(m)) =>
+        {
+            finalize_estimate(*pt + super::super::bubbles_ui::BUBBLE_PAD_Y * 2.0 + 18.0)
         }
         RowContent::Turn { start, detail, .. } if !r.streaming && !detail.live => {
             let TurnRowKind::Calls {

@@ -286,6 +286,43 @@ impl Transcript {
 
     pub fn merge(&mut self, fresh: Vec<Message>) { self.merge_from(fresh); }
 
+    /// Takes rows as the live conversation has them now and drops the `removed` ones. Unlike a
+    /// page, which can lag behind the stream, a live row also wins when it has less in it.
+    /// Returns the first message that may have changed.
+    pub fn apply_rows(&mut self, rows: Vec<Message>, removed: &[String]) -> usize {
+        let shrinks = |old: &Assistant, new: &Assistant| {
+            old.parts.len() > new.parts.len()
+                || old.parts.iter().zip(new.parts.iter()).any(|(old, new)| match (old, new) {
+                    (Part::Text { text: old }, Part::Text { text: new }) => !new.starts_with_prose(old),
+                    (Part::Reasoning { text: old, .. }, Part::Reasoning { text: new, .. }) => !new.starts_with_reasoning(old),
+                    (Part::Tool(_), Part::Tool(_)) => false,
+                    _ => true,
+                })
+        };
+        let mut gone: Vec<usize> = removed.iter().filter_map(|id| self.hot_index_of(id)).collect();
+        for row in &rows {
+            if let Message::Assistant(new) = row
+                && let Some(at) = self.hot_index_of(&new.id)
+                && matches!(&self.messages[at], Message::Assistant(old) if shrinks(old, new))
+            {
+                gone.push(at);
+            }
+        }
+        gone.sort_unstable();
+        gone.dedup();
+        let first = gone.first().copied().unwrap_or(usize::MAX);
+        if first != usize::MAX {
+            self.append_proofs.step(AppendEvent::ClearAll);
+            for at in gone.into_iter().rev() {
+                let message = self.messages.remove(at);
+                clear_streaming_transcript(std::slice::from_ref(&message));
+            }
+            self.advance_structural_rev();
+            self.index.get_mut().rebuild(&self.messages, self.structural_rev);
+        }
+        self.merge_from(rows).min(first)
+    }
+
     /// Merge a page and return the first message it may have changed. Readers can retain
     /// the prefix, including when a newest-page refresh replaces only recent messages.
     /// `usize::MAX` means every fetched copy was already superseded or the page was empty.

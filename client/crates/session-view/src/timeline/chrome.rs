@@ -320,9 +320,37 @@ pub(super) fn has_row_fast(
     revert: Option<&str>,
     inbox: Option<&Inbox>,
     detail: &crate::detail::Detail,
+    bubbles: bool,
     key: &str,
 ) -> HasRowFast {
     let shown = t.visible_len(revert);
+    if bubbles {
+        if key.starts_with("d-")
+            || key.starts_with("td-")
+            || key.starts_with("th-")
+            || key.starts_with("c-")
+            || key.starts_with("p-")
+        {
+            return HasRowFast::Exact(false);
+        }
+        if let Some(rest) = key.strip_prefix("t-")
+            && let Some((id, _)) = rest.rsplit_once('-')
+        {
+            return match t.hot_index_of(id) {
+                Some(mi) if mi < shown => HasRowFast::CheckSpan(mi),
+                _ => HasRowFast::Exact(false),
+            };
+        }
+        if let Some(id) = key.strip_prefix("n-") {
+            return match t.hot_index_of(id) {
+                Some(mi) if mi < shown => HasRowFast::Exact(matches!(
+                    t.messages.get(mi),
+                    Some(Message::Notice(n)) if matches!(&n.kind, model::NoticeKind::Text(body) if !body.trim().is_empty())
+                )),
+                _ => HasRowFast::Exact(false),
+            };
+        }
+    }
     let is_digits = |v: &str| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit());
     if let Some(id) = key.strip_prefix("u-") {
         if let Some(i) = t.hot_index_of(id) {

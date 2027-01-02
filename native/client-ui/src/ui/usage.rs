@@ -18,7 +18,15 @@ use gpui::{
 /// Below this width the name of an account stands above its quotas.
 const NARROW: f32 = 560.0;
 
-const USAGE_DRIVERS: [DriverKind; 3] = [DriverKind::Codex, DriverKind::Claude, DriverKind::Antigravity];
+fn usage_drivers() -> impl Iterator<Item = DriverKind> {
+    [
+        DriverKind::Codex,
+        DriverKind::Claude,
+        DriverKind::Antigravity,
+    ]
+    .into_iter()
+    .filter(|d| d.supports_usage())
+}
 
 pub(crate) fn exhausted_reset_at(
     usage: &[ProviderUsageSnapshot],
@@ -125,7 +133,7 @@ pub fn render_usage_filters(app: &TavcodeApp, look: SelectLook, t: &ThemeTokens,
         }));
     }
     let mut options = vec![SelectOption::new("all", "所有供應商")];
-    options.extend(USAGE_DRIVERS.iter().map(|driver| SelectOption::new(driver.as_str(), driver.label())));
+    options.extend(usage_drivers().map(|driver| SelectOption::new(driver.as_str(), driver.label())));
     filters.push(render_select(app, "usage-driver-select", options, &app.usage_driver_filter, look, t, cx, |this, val, cx| {
         this.usage_driver_filter = val;
         cx.notify();
@@ -143,8 +151,7 @@ pub fn render_usage_body(app: &TavcodeApp, width: f32, t: &ThemeTokens, cx: &mut
     let driver_filter = app.usage_driver_filter.as_str();
     let filtered = env_filter != "all" || driver_filter != "all";
     let show_env_name = env_filter == "all" && usage_devices(app).len() > 1;
-    let groups: Vec<_> = USAGE_DRIVERS
-        .into_iter()
+    let groups: Vec<_> = usage_drivers()
         .filter(|driver| driver_filter == "all" || driver_filter == driver.as_str())
         .filter_map(|driver| {
             let accounts: Vec<ProviderUsageSnapshot> = app

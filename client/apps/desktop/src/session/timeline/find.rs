@@ -128,6 +128,10 @@ impl FindHost for App {
         self.settings.find_previews()
     }
 
+    fn bubbles_mode(&self, session: &str) -> bool {
+        session_view::TimelineHost::bubbles_mode(self, session)
+    }
+
     fn composer_focused_mut(&mut self) -> &mut bool {
         crate::panels::blur_side_focus(self);
         &mut self.composer.focused

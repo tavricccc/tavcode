@@ -91,7 +91,11 @@ pub(in crate::timeline) fn sealed_row<S: TimelineHost>(
     } else {
         Vec::new()
     };
-    let turn_media = if !interrupted { reply.and_then(|i| render_turn_media(s, p, t, i)) } else { None };
+    let turn_media = if !interrupted && !s.bubbles_mode(&t.session) {
+        reply.and_then(|i| render_turn_media(s, p, t, i))
+    } else {
+        None
+    };
     super::wrap_tail(lane, turn_media, plugin_footer)
 }
 

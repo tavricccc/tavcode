@@ -286,6 +286,8 @@ mod ops {
 
     pub(super) trait TailOps: 'static {
         fn run_state(&self, session: &str) -> SessionRunState;
+        fn bubbles_mode(&self, session: &str) -> bool;
+        fn bubble_working_subagents(&self, session: &str) -> Vec<crate::timeline::bubbles::BubbleSubagent>;
         fn line_hold(&self) -> &crate::line_reveal::Hold;
         fn working_state(&self) -> &crate::working::Working;
         fn tail_state(&self, session: &str, run: SessionRunState, flags: (bool, bool), anchor: &Message) -> TurnTailState;
@@ -310,6 +312,10 @@ mod ops {
 
     impl<S: TimelineHost> TailOps for S {
         fn run_state(&self, session: &str) -> SessionRunState { <S as TimelineHost>::run_state(self, session) }
+        fn bubbles_mode(&self, session: &str) -> bool { <S as TimelineHost>::bubbles_mode(self, session) }
+        fn bubble_working_subagents(&self, session: &str) -> Vec<crate::timeline::bubbles::BubbleSubagent> {
+            <S as TimelineHost>::bubble_working_subagents(self, session)
+        }
         fn line_hold(&self) -> &crate::line_reveal::Hold { <S as TimelineHost>::line_hold(self) }
         fn working_state(&self) -> &crate::working::Working { <S as TimelineHost>::working_state(self) }
         fn tail_state(
@@ -361,20 +367,31 @@ fn lane_state_inner(
     s: &dyn ops::TailOps, t: &Transcript, tk: &str, reply: Option<usize>, anchor: usize, detail: &super::TurnTailDetail,
 ) -> Lane {
     let session = t.session.as_str();
+    let bubbles = s.bubbles_mode(session);
     let run = s.run_state(session);
-    let draining = reply.is_some_and(|i| s.line_hold().is_draining(session, t.messages[i].id()));
-    let settling = s.working_state().is_settling(session, &detail.run);
+    let draining = !bubbles && reply.is_some_and(|i| s.line_hold().is_draining(session, t.messages[i].id()));
+    let settling = !bubbles && s.working_state().is_settling(session, &detail.run);
     let state = s.tail_state(session, run, (detail.busy || draining, settling), &t.messages[anchor]);
     let interrupted = state == TurnTailState::Interrupted;
     let copy = reply.is_some() && state.status().is_none() && !draining && !settling
         && run != crate::run_state::SessionRunState::Stopping;
-    let thought_row = s.thought_row(t, detail.busy, state.status());
+    let thought_row = !bubbles && s.thought_row(t, detail.busy, state.status());
     let compacting = state.status() == Some(LiveActivity::Working) && live_compaction(t, s.session_revert(session));
-    let working = state.status().is_some() && !thought_row && !compacting;
-    let heading = (working && state.status() == Some(LiveActivity::Thinking))
+    let working = if bubbles {
+        let waiting_subagent = matches!(state.status(), Some(LiveActivity::WaitingUser(_)))
+            && s.bubble_working_subagents(session)
+                .iter()
+                .any(|sub| sub.waiting_approval);
+        let waiting_own_user =
+            matches!(state.status(), Some(LiveActivity::WaitingUser(_))) && !waiting_subagent;
+        super::bubbles::show_typing_bubble(state.status().is_some(), waiting_own_user, compacting)
+    } else {
+        state.status().is_some() && !thought_row && !compacting
+    };
+    let heading = (!bubbles && working && state.status() == Some(LiveActivity::Thinking))
         .then(|| s.working_state().steady.borrow().heading(session, LiveActivity::Thinking).map(str::to_owned))
         .flatten();
-    let retry = (state.status() == Some(LiveActivity::Retrying))
+    let retry = (!bubbles && state.status() == Some(LiveActivity::Retrying))
         .then(|| s.open_retry_copy(t, s.session_revert(session)))
         .flatten();
     let words = s.working_status(run);
@@ -428,6 +445,7 @@ fn turn_tail_inner(
     (reply, anchor): (Option<usize>, usize),
 ) -> (El, TailFold) {
     let session = t.session.as_str();
+    let bubbles = s.bubbles_mode(session);
     let run: &str = &detail.run;
     let state = with_stack_key_parts(&[session, "\0", run], |tk| lane_state_inner(s, t, tk, reply, anchor, detail));
     let live = state.state.status().is_some();
@@ -443,7 +461,7 @@ fn turn_tail_inner(
     let drawn = state.mask.map_or(state.working, |m| m[0]);
     let delay = state.mask.is_some_and(|m| m[1] || m[2]);
     let mut activity = Activity::Label { words: state.words, heading: state.heading, retry: state.retry };
-    let hint = fades.and_then(|f| {
+    let hint = (!bubbles).then(|| fades.and_then(|f| {
         if state.working {
             *f.activity.borrow_mut() = std::mem::take(&mut activity);
         }
@@ -460,7 +478,7 @@ fn turn_tail_inner(
             *f.activity.borrow_mut() = Activity::Empty;
         }
         hint
-    });
+    })).flatten();
     let hint_absent = hint.is_none();
     let frozen = fades.map(|f| f.activity.borrow());
     let status = s.status_row(p, StatusRowArgs {
@@ -493,7 +511,9 @@ fn turn_tail_inner(
     let plugin_footer = if s.message_footer_version() != 0 {
         turn_footer_info(t, reply.unwrap_or(anchor), !live).map_or_else(Vec::new, |info| s.message_footer(p, &info))
     } else { Vec::new() };
-    let media = reply.filter(|_| state.copy && !interrupted).and_then(|i| s.render_turn_media(p, t, i));
+    let media = (!bubbles)
+        .then(|| reply.filter(|_| state.copy && !interrupted).and_then(|i| s.render_turn_media(p, t, i)))
+        .flatten();
     (wrap_tail(lane, media, plugin_footer), tail_fold)
 }
 
@@ -617,6 +637,36 @@ fn status_row<S: TimelineHost>(
     delay_in: bool, hint: Option<El>, landing: bool, fades: Option<&Fades>,
 ) -> El {
     let quiet = s.reduced_motion() || s.software_decorative_reduced();
+    let bubbles = s.bubbles_mode(session);
+    if bubbles {
+        let status_label = match activity {
+            Activity::Label { words, .. } => *words,
+            Activity::Empty => "",
+        };
+        let subagents = working.then(|| s.bubble_working_subagents(session));
+        let summary = subagents
+            .as_deref()
+            .and_then(super::bubbles::working_subagents_summary);
+        let animate = working && !quiet;
+        let pill = (working || drawn)
+            .then(|| super::bubbles_ui::typing_bubble(p, status_label, summary.as_ref(), animate));
+        let mut slot = row().key("status-pair").h(28.0).max_w_full().center_y().children(pill);
+        if !working {
+            slot = slot.inert().a11y_hidden();
+        }
+        let tracks = fades.is_some_and(|f| live_tracks(s, session, f, working || drawn, landing));
+        let slot = match fades {
+            Some(f) if tracks => slot.live_opacity(f.working.binding_working(delay_in)),
+            _ => slot.opacity(if working { 1.0 } else { 0.0 }).opacity_motion(INSTANT),
+        };
+        return row()
+            .key("status")
+            .w_full()
+            .h(28.0)
+            .center_y()
+            .child(slot)
+            .pin(Some(0.0), None, Some(0.0), Some(4.0));
+    }
     let launch = fades.filter(|_| landing && !quiet);
     let wipe = launch.filter(|_| s.smooth_timeline() && opencode_i18n::direction() != opencode_i18n::Direction::Rtl);
     let pair = (working || drawn || hint.is_some()).then(|| {

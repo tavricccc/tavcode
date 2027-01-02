@@ -99,6 +99,7 @@ impl SessionManager {
                 .send_message_with_source(
                     &parent_id,
                     SendMessageInput {
+                        id: None,
                         content: note,
                         expected_selection: None,
                         attachments: None,

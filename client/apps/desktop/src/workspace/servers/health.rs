@@ -646,43 +646,13 @@ pub(super) fn probe_http(server: &opencode_kit::client::Server, conn: &ServerCon
         let p = opencode_kit::servers::probe::probe_with(http, HEALTH_PROBE_TIMEOUT, opencode_kit::servers::probe::PROBE_RETRIES, opencode_kit::servers::probe::PROBE_RETRY_DELAY);
         return (opencode_kit::async_task::block_on_fast(p), None);
     }
-    // Sidecar carries its resolved Basic auth header on `server`, so probe with the same
-    // 2-retry / 100 ms linear backoff policy on transport errors as `checkServerHealth`.
-    let deadline = rune::time::Instant::now() + HEALTH_PROBE_TIMEOUT;
-    let mut count = 0u32;
-    loop {
-        let remaining = deadline.saturating_duration_since(rune::time::Instant::now());
-        if remaining.is_zero() {
-            return (ProbeResult::Unreachable, None);
-        }
-        match opencode_kit::async_task::block_on_fast(server.get_within("/api/info", remaining)) {
-            Ok(v) => match opencode_kit::servers::probe::ServerInfo::from_json(&v) {
-                Some(info) => {
-                    let pid = info.pid.and_then(|p| u32::try_from(p).ok());
-                    return (
-                        ProbeResult::Healthy {
-                            version: Some(info.version),
-                            hostname: info.hostname.filter(|h| !h.is_empty()),
-                        },
-                        pid,
-                    );
-                }
-                None => return (ProbeResult::Unreachable, None),
-            },
-            Err(e) if matches!(e.status(), Some(401 | 403)) => return (ProbeResult::Unauthorized, None),
-            Err(e) if count < opencode_kit::servers::probe::PROBE_RETRIES
-                && matches!(e.kind, opencode_kit::wire_error::WireKind::Unreachable(_) | opencode_kit::wire_error::WireKind::Dropped(_) | opencode_kit::wire_error::WireKind::Tls(_)) =>
-            {
-                count += 1;
-                let wait = opencode_kit::servers::probe::PROBE_RETRY_DELAY * count;
-                if rune::time::Instant::now() + wait >= deadline {
-                    return (ProbeResult::Unreachable, None);
-                }
-                rune::task::sleep(wait);
-            }
-            Err(_) => return (ProbeResult::Unreachable, None),
-        }
-    }
+    let p = opencode_kit::servers::probe::probe_server_conn(
+        server,
+        HEALTH_PROBE_TIMEOUT,
+        opencode_kit::servers::probe::PROBE_RETRIES,
+        opencode_kit::servers::probe::PROBE_RETRY_DELAY,
+    );
+    (opencode_kit::async_task::block_on_fast(p), None)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -781,16 +751,13 @@ fn probe(host: &dyn ServerRuntimeHost, key: &ServerKey, attempt: Attempt) -> Opt
             return;
         }
         let home = if local_sidecar && outcome.server.is_local() {
-            // The managed local sidecar runs on this machine with `current_dir(home)`. Use the
-            // local home directly instead of `GET /api/location`, which resolves and unarchives it.
             crate::dirs::home()
         } else {
-            let Ok((dir, project_dir)) = opencode_kit::async_task::block_on_fast(
-                outcome.server.get_json_with("/api/location", opencode_kit::project::parse_location_dirs_bytes),
-            ) else {
+            let dir = opencode_kit::async_task::block_on_fast(outcome.server.default_directory());
+            if dir.is_empty() {
                 return;
-            };
-            infer_home_dir(dir.as_deref(), project_dir.as_deref())
+            }
+            infer_home_dir(Some(&dir), None)
         };
         deliver(&send, &has_answers, wake.as_ref(), Answer::Home { key, home });
     });

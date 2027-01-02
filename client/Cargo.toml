@@ -23,6 +23,8 @@ members = [
     "features/office",
     "features/open-in",
     "features/panels",
+    "features/pdf",
+    "features/pet",
     "features/plugin-boot",
     "features/plugin-dormancy",
     "features/projects",
@@ -72,7 +74,7 @@ members = [
     "crates/ureq-web",
     "crates/win-install",
 ]
-exclude = []
+exclude = ["apps/office-engine", "crates/office-preview"]
 
 [workspace.package]
 edition = "2024"

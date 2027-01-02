@@ -226,6 +226,7 @@ pub fn build() -> Kernel<App> {
     b.with_feature(&crate::surfaces::automations::AutomationsFeature);
     #[cfg(feature = "office")]
     b.with_feature(&crate::surfaces::office::OfficeFeature);
+    b.with_feature(&crate::surfaces::pdf::PdfFeature);
     b.with_feature(&crate::surfaces::updater::UpdaterFeature);
     #[cfg(not(target_arch = "wasm32"))]
     b.with_feature(&crate::surfaces::browser::BrowserFeature);
@@ -251,6 +252,7 @@ pub fn build() -> Kernel<App> {
     #[cfg(not(target_arch = "wasm32"))]
     b.with_feature(&crate::open_in::OpenInFeature);
     b.with_feature(&crate::panels::PanelsFeature);
+    b.with_feature(&crate::pet::PetFeature);
     b.with_feature(&crate::projects::ProjectsFeature);
     b.with_feature(&crate::restore::RestoreFeature);
     b.with_feature(&crate::review::ReviewFeature);

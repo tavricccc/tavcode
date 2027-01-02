@@ -413,7 +413,7 @@ fn render_providers_list(
                     let custom_bin = rt.custom_binary_path.clone().unwrap_or_default();
                     let is_busy =
                         app.modal_state.runtime_busy.contains(&drv) || rt.status == "updating";
-                    let needs_node = drv != DriverKind::Antigravity
+                    let needs_node = drv.installable_via_npm()
                         && rt.installed_version.is_none()
                         && node_missing;
                     let warn = rt.status == "error" || needs_node;

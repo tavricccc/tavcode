@@ -72,6 +72,25 @@ pub trait TimelineHost: Sized + 'static {
     fn timeline_tiles(&self) -> bool {
         false
     }
+    /// Settings › Appearance › Chat bubbles: render each completed AI reply segment in its own
+    /// left-aligned bubble and hide thinking and tool activity.
+    fn chat_bubbles(&self) -> bool {
+        false
+    }
+    /// Per-session override forcing chat bubble mode on regardless of [`Self::chat_bubbles`]
+    /// (reserved for host-supplied Bot sessions; defaults to `false`).
+    fn session_forces_bubbles(&self, _session: &str) -> bool {
+        false
+    }
+    /// Effective chat bubble mode for `session`.
+    fn bubbles_mode(&self, session: &str) -> bool {
+        self.chat_bubbles() || self.session_forces_bubbles(session)
+    }
+    /// Unfinished child subagent sessions already known for `session` (no extra fetches), shown
+    /// inside the bubble-mode typing indicator.
+    fn bubble_working_subagents(&self, _session: &str) -> Vec<timeline::bubbles::BubbleSubagent> {
+        Vec::new()
+    }
 
     fn active_session_id(&self) -> Option<&str>;
     /// The outgoing timeline can stay on screen while the active session loads.

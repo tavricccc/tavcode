@@ -262,19 +262,15 @@ fn mark_answered(q: &Shared, epoch: u64) {
     }
 }
 
-/// Drops a trailing pagination cursor when a multi-message page returned fewer raw items than
-/// requested (`raw_stubs_len < asked`), since the server already reached the start of the session.
+/// Preserves the daemon-supplied pagination cursor (`before > 0` on tavcode history pages,
+/// whose turn-grouped row count does not match `asked`).
 pub(crate) fn effective_next_cursor(
     next_cursor: Option<String>,
-    raw_stubs_len: usize,
-    asked: usize,
-    single_one: bool,
+    _raw_stubs_len: usize,
+    _asked: usize,
+    _single_one: bool,
 ) -> Option<String> {
-    if !single_one && asked > 0 && raw_stubs_len < asked {
-        None
-    } else {
-        next_cursor
-    }
+    next_cursor
 }
 
 /// Reads `job` from the server and hands each page to `out`; false when the pool stopped.
@@ -369,20 +365,20 @@ pub(super) async fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>,
     };
     let answer = loop {
         if stopped(q) { return false; }
-        let path = match &job.cursor {
-            Some(message) if job.one => format!("/api/session/{}/message/{message}", job.key.id),
-            Some(cursor) => format!("/api/session/{}/message?limit={effective_limit}&cursor={}", job.key.id, crate::switcher::encode(cursor)),
-            None => format!("/api/session/{}/message?limit={effective_limit}&order=desc", job.key.id),
+        let req = match &job.cursor {
+            Some(message) if job.one => opencode_kit::client::MessagePageRequest::message(&job.key.id, message),
+            Some(cursor) => opencode_kit::client::MessagePageRequest::before(&job.key.id, cursor),
+            None => opencode_kit::client::MessagePageRequest::newest(&job.key.id),
         };
         super::early::take_read_bytes();
         #[cfg(target_arch = "wasm32")]
         let (fetched, tag_aborted) = {
             let lane_tag = if foreground && job.cursor.is_none() { "fg" } else { "bg" };
             let tag = format!("session-pages:{pool_id}:{}:{lane_tag}:{}", job.epoch, job.key.id);
-            ureq_web::with_abort_tag_async(&tag, fetch(&path, FetchOpts { explicit_open, single_message: single_large })).await
+            ureq_web::with_abort_tag_async(&tag, fetch(&req, FetchOpts { explicit_open, single_message: single_large })).await
         };
         #[cfg(not(target_arch = "wasm32"))]
-        let fetched = fetch(&path, FetchOpts { explicit_open, single_message: single_large }).await;
+        let fetched = fetch(&req, FetchOpts { explicit_open, single_message: single_large }).await;
         match fetched {
             Ok(value) => break Ok(value),
             Err(error) => {

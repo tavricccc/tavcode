@@ -23,8 +23,6 @@ use self::coalesce::{ProgressPrep, is_coalesce_barrier, try_coalesce_stream_even
 use self::fanout::{deliver_batch, deliver_one};
 #[cfg(target_arch = "wasm32")]
 use super::web::{WebStreamHandle, start_events as start_web_events};
-#[cfg(not(target_arch = "wasm32"))]
-use super::worker::start_events;
 use super::worker::spawn_workers;
 use super::{Incoming, Request, Server, Write};
 
@@ -49,7 +47,9 @@ pub struct EventHub {
     base: String,
     fan: Arc<Mutex<Fan>>,
     #[cfg(not(target_arch = "wasm32"))]
-    stream: Option<Arc<super::streams::Stream>>,
+    attachment: Option<crate::tavcode::link::LinkAttachment>,
+    #[cfg(not(target_arch = "wasm32"))]
+    filter: Arc<SseStreamFilter>,
     #[cfg(target_arch = "wasm32")]
     stream: Option<WebStreamHandle>,
 }
@@ -578,27 +578,18 @@ impl EventHub {
         let to = fan.clone();
         let wake: Waker = Arc::new(move || drain_fan(&to));
         #[cfg(target_arch = "wasm32")]
-        let stream = Some(start_web_events(&server, idle, &events, &wake));
+        {
+            let stream = Some(start_web_events(&server, idle, &events, &wake));
+            EventHub { base, fan, stream }
+        }
         #[cfg(not(target_arch = "wasm32"))]
-        let stream = match start_events(&server, idle, &events, &wake) {
-            Ok(stream) => {
-                {
-                    let mut guard = fan.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Fan::Open { prep, .. } = &mut *guard {
-                        prep.attach_filter(&stream.filter);
-                    }
-                }
-                stream.filter.enable_deferred_tool_progress_prep();
-                Some(stream)
-            }
-            Err(e) => {
-                use std::io::Write as _;
-                writeln!(std::io::stderr(), "opencode-kit: couldn't start opencode-events task: {e}").ok();
-                close_fan(&fan);
-                None
-            }
-        };
-        EventHub { base, fan, stream }
+        {
+            let _ = idle;
+            let link = crate::tavcode::Link::for_server(&server);
+            let attachment = Some(link.attach(events, wake));
+            let filter = Arc::new(SseStreamFilter::permissive());
+            EventHub { base, fan, attachment, filter }
+        }
     }
 
     /// The server whose stream this is.
@@ -606,11 +597,10 @@ impl EventHub {
         &self.base
     }
 
-    /// Shared SSE payload-preparation filter controlling raw JSON retention and watched sessions
-    /// on the native stream worker (`None` if the stream failed to start).
+    /// Inert permissive filter kept for callers that inspect or update watched-session hints.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn stream_filter(&self) -> Option<&Arc<SseStreamFilter>> {
-        self.stream.as_ref().map(|s| &s.filter)
+        Some(&self.filter)
     }
 
     /// Everything the stream says from now on, with `wake` called once per batch.
@@ -664,10 +654,13 @@ impl EventHub {
 impl Drop for EventHub {
     fn drop(&mut self) {
         close_fan(&self.fan);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(attachment) = self.attachment.take() {
+            attachment.close();
+        }
+        #[cfg(target_arch = "wasm32")]
         if let Some(stream) = self.stream.take() {
             stream.close();
-            #[cfg(not(target_arch = "wasm32"))]
-            super::sse_reactor::on_stream_closed();
         }
     }
 }

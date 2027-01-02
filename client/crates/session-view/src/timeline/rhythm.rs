@@ -431,7 +431,7 @@ fn is_divider(t: &Transcript, row: &RowContent) -> bool {
     }
 }
 
-fn edges_of(t: &Transcript, tiles: bool, row: &RowContent) -> Option<Edges> {
+fn edges_of(t: &Transcript, tiles: bool, bubbles: bool, row: &RowContent) -> Option<Edges> {
     let part = edges(Who::Agent, Item::Line, LINE_INSET).with_flag(FLAG_ASSISTANT_PART);
     Some(match row {
         RowContent::User { .. } | RowContent::Pending { .. } | RowContent::UserImages { .. } => edges(Who::User, Item::Line, 0.0),
@@ -460,6 +460,7 @@ fn edges_of(t: &Transcript, tiles: bool, row: &RowContent) -> Option<Edges> {
         }
         // Changed files owns its top padding, but the next turn still needs its full gap.
         RowContent::Error { .. } | RowContent::TurnDiff { .. } => edges(Who::Agent, Item::Line, 0.0),
+        RowContent::TurnText { .. } if bubbles => edges(Who::Agent, Item::Prose, 0.0),
         RowContent::TurnText { message, part, .. } => match &t.messages[*message] {
             Message::Assistant(a) => match a.parts.get(*part) {
                 Some(Part::Text { text }) => prose_edges(text),
@@ -579,30 +580,32 @@ pub(super) fn insert_gaps(t: &Transcript, has_above: bool, out: &mut Vec<RowSpec
 /// Sets the room between each row in `out` and the row above it (see the table above), either on
 /// the row's own top padding or in its preceding [`RowContent::Gap`] row.
 pub(super) fn space(t: &Transcript, tiles: bool, out: &mut [RowSpec]) {
-    space_at(t, tiles, out, 0..out.len());
+    space_with_bubbles(t, tiles, false, out);
 }
 
-/// [`space`] for rows `at` alone, from the row above them: where two spans of a projection meet
-/// (`projection`).
-///
-/// Intra-turn rows bring their own top room (`pt`), so a row arriving under a settled one never
-/// changes the settled row above. Prompts and dividers sit below a dedicated [`RowContent::Gap`]
-/// row (`timeline-next/projection.ts` `TurnGap`), so older history prepending above row 0 shifts
-/// visible rows by `0 pt` and collapsible rows above a prompt or divider clip cleanly at their
-/// own bottom edge.
-pub(super) fn space_at(t: &Transcript, tiles: bool, out: &mut [RowSpec], at: std::ops::Range<usize>) {
+pub(super) fn space_with_bubbles(t: &Transcript, tiles: bool, bubbles: bool, out: &mut [RowSpec]) {
+    space_at_with_bubbles(t, tiles, bubbles, out, 0..out.len());
+}
+
+pub(super) fn space_at_with_bubbles(
+    t: &Transcript,
+    tiles: bool,
+    bubbles: bool,
+    out: &mut [RowSpec],
+    at: std::ops::Range<usize>,
+) {
     let start = at.start.min(out.len());
     let mut above: Option<(usize, Option<Edges>)> = out[..start]
         .iter()
         .enumerate()
         .rfind(|(_, r)| !matches!(r.content, RowContent::Gap { .. }))
-        .map(|(i, r)| (i, edges_of(t, tiles, &r.content)));
+        .map(|(i, r)| (i, edges_of(t, tiles, bubbles, &r.content)));
     let end = at.end.min(out.len());
     for i in start..end {
         if matches!(out[i].content, RowContent::Gap { .. }) {
             continue;
         }
-        let here = edges_of(t, tiles, &out[i].content);
+        let here = edges_of(t, tiles, bubbles, &out[i].content);
         let Some((up, prev)) = above.replace((i, here)) else { continue };
         let gap_slot = i.checked_sub(1).filter(|&g| matches!(out[g].content, RowContent::Gap { .. }));
         let here_divider = is_divider(t, &out[i].content);
@@ -695,8 +698,8 @@ pub(super) fn top_of(row: &mut RowContent) -> Option<&mut f32> {
 /// Extra top room inside the active `TurnTail` lane so `Working` / `Thinking` / `Waiting`
 /// follows the same vertical rhythm as every other assistant activity row (`L` 32 pt below a
 /// user prompt, `M` 20 pt below prose or activity) instead of crowding at `LANE_TEXT_TOP` (11 pt).
-pub(super) fn tail_extra_iter<'a>(t: &Transcript, tiles: bool, rows_rev: impl IntoIterator<Item = &'a RowSpec>) -> f32 {
-    let Some(prev) = rows_rev.into_iter().find_map(|r| edges_of(t, tiles, &r.content)) else { return 0.0 };
+pub(super) fn tail_extra_iter<'a>(t: &Transcript, tiles: bool, bubbles: bool, rows_rev: impl IntoIterator<Item = &'a RowSpec>) -> f32 {
+    let Some(prev) = rows_rev.into_iter().find_map(|r| edges_of(t, tiles, bubbles, &r.content)) else { return 0.0 };
     let tail = edges(Who::Agent, Item::Line, crate::working::LANE_TEXT_TOP).with_flag(FLAG_ASSISTANT_PART);
     (gap(prev, tail) - prev.bottom - tail.top).max(0.0).round()
 }

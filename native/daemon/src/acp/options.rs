@@ -1,4 +1,4 @@
-use crate::types::{ProviderModelInfo, RuntimeMode, ThinkingLevel};
+use crate::types::{DriverKind, ProviderModelInfo, RuntimeMode, ThinkingLevel};
 use chrono::{DateTime, Datelike, Duration, Month, NaiveDate, NaiveTime, TimeZone, Utc};
 use regex::Regex;
 use serde_json::{json, Value};
@@ -227,13 +227,141 @@ pub fn parse_session_options(raw: &Value) -> ParsedSessionOptions {
     }
 }
 
-pub fn runtime_mode_candidates(mode: RuntimeMode) -> &'static [&'static str] {
-    match mode {
-        RuntimeMode::ApprovalRequired => &["read-only", "default"],
-        RuntimeMode::AutoAcceptEdits => &["acceptEdits", "accept-edits", "workspace-write", "auto"],
-        RuntimeMode::Auto => &["auto", "agent", "default"],
-        RuntimeMode::FullAccess => &["full-access", "agent-full-access", "bypassPermissions", "auto"],
+pub fn runtime_mode_candidates(driver: DriverKind, mode: RuntimeMode) -> &'static [&'static str] {
+    if !driver.supports_runtime_mode() {
+        return &[];
     }
+    match mode {
+        RuntimeMode::ApprovalRequired => &["read-only", "default", "build"],
+        RuntimeMode::AutoAcceptEdits => {
+            &["acceptEdits", "accept-edits", "workspace-write", "auto", "build"]
+        }
+        RuntimeMode::Auto => &["auto", "agent", "default", "build"],
+        RuntimeMode::FullAccess => {
+            &["full-access", "agent-full-access", "bypassPermissions", "auto", "build"]
+        }
+    }
+}
+
+/// Per-driver `_meta` attached to ACP `session/new` and `session/load`.
+pub fn session_meta_for(driver: DriverKind, mode: RuntimeMode) -> Option<Value> {
+    match driver {
+        DriverKind::Claude if cfg!(windows) => Some(crate::bash_script::claude_session_meta()),
+        DriverKind::Grok => match mode {
+            RuntimeMode::FullAccess => Some(json!({ "yoloMode": true })),
+            RuntimeMode::Auto => Some(json!({ "autoMode": true })),
+            RuntimeMode::ApprovalRequired | RuntimeMode::AutoAcceptEdits => None,
+        },
+        _ => None,
+    }
+}
+
+/// OpenCode reads its permission rules when it starts and its modes do not change them, so the
+/// rules of a mode go in as inline settings. Full access needs none: requests are allowed as they come.
+pub fn opencode_permissions(mode: RuntimeMode) -> Option<Value> {
+    // `*_*` covers MCP tools, which are named `<server>_<tool>`.
+    let asks: &[&str] = match mode {
+        RuntimeMode::ApprovalRequired => {
+            &["*_*", "edit", "shell", "webfetch", "websearch", "subagent", "external_directory"]
+        }
+        RuntimeMode::AutoAcceptEdits => &["*_*", "shell", "webfetch", "external_directory"],
+        RuntimeMode::Auto => &["external_directory"],
+        RuntimeMode::FullAccess => return None,
+    };
+    let rule = |action: &str, effect: &str| json!({ "action": action, "resource": "*", "effect": effect });
+    let rules: Vec<Value> = asks.iter().map(|action| rule(action, "ask")).collect();
+    // The last matching rule wins and an agent's own come last. `build` repeats them so that
+    // the user's settings for it cannot skip a question, and the limited agents keep their limits.
+    Some(json!({
+        "permissions": rules,
+        "agents": {
+            "build": { "permissions": rules },
+            "explore": { "permissions": [rule("edit", "deny"), rule("subagent", "deny"), rule("generate_image", "deny")] },
+            "title": { "permissions": [rule("*", "deny")] },
+            "summary": { "permissions": [rule("*", "deny")] },
+        },
+    }))
+}
+
+/// Adds the rules of `mode` to the inline settings OpenCode already gets from its environment.
+pub fn opencode_config_content(existing: Option<&str>, mode: RuntimeMode) -> Result<Option<String>, String> {
+    let Some(ours) = opencode_permissions(mode) else { return Ok(None) };
+    let mut config = match existing.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(text) => serde_json::from_str::<Value>(text)
+            .ok()
+            .filter(Value::is_object)
+            .ok_or("OPENCODE_CONFIG_CONTENT 不是有效的 JSON，無法套用存取權限")?,
+        None => json!({}),
+    };
+    append_rules(&mut config, &ours["permissions"])?;
+    for (name, agent) in ours["agents"].as_object().into_iter().flatten() {
+        let agents = config.as_object_mut().unwrap().entry("agents").or_insert_with(|| json!({}));
+        let slot = agents.as_object_mut().ok_or(INVALID_RULES)?.entry(name).or_insert_with(|| json!({}));
+        append_rules(slot, &agent["permissions"])?;
+    }
+    Ok(Some(config.to_string()))
+}
+
+const INVALID_RULES: &str = "OPENCODE_CONFIG_CONTENT 的格式不正確，無法套用存取權限";
+
+fn append_rules(target: &mut Value, rules: &Value) -> Result<(), String> {
+    target
+        .as_object_mut()
+        .and_then(|o| o.entry("permissions").or_insert_with(|| json!([])).as_array_mut())
+        .ok_or(INVALID_RULES)?
+        .extend(rules.as_array().into_iter().flatten().cloned());
+    Ok(())
+}
+
+/// Whether a running agent must start again for its mode to take effect.
+pub fn mode_needs_restart(driver: DriverKind, from: RuntimeMode, to: RuntimeMode) -> bool {
+    session_meta_for(driver, from) != session_meta_for(driver, to)
+        || (driver == DriverKind::Opencode && opencode_permissions(from) != opencode_permissions(to))
+}
+
+/// Permission rules exist since OpenCode 2. An older one would ignore or reject them.
+pub fn check_agent_version(driver: DriverKind, init: &Value) -> Result<(), String> {
+    let version = init.pointer("/agentInfo/version").and_then(Value::as_str).unwrap_or("");
+    let major = version.trim_start_matches('v').split('.').next().and_then(|n| n.parse::<u32>().ok());
+    if driver == DriverKind::Opencode && major.is_some_and(|n| n < 2) {
+        return Err(format!("需要 OpenCode 2 以上的版本，目前是 {version}。請到設定更新。"));
+    }
+    Ok(())
+}
+
+#[test]
+fn opencode_asks_before_acting_below_full_access() {
+    let effect = |rules: &Value, action: &str| {
+        rules.as_array().unwrap().iter().rev().find(|r| r["action"] == action).map(|r| r["effect"].clone())
+    };
+    let content = |existing, mode| -> Value {
+        serde_json::from_str(&opencode_config_content(existing, mode).unwrap().unwrap()).unwrap()
+    };
+    let strict = content(None, RuntimeMode::ApprovalRequired);
+    for action in ["edit", "shell", "*_*", "subagent", "external_directory"] {
+        assert_eq!(effect(&strict["permissions"], action), Some(json!("ask")), "{action}");
+        assert_eq!(effect(&strict["agents"]["build"]["permissions"], action), Some(json!("ask")), "{action}");
+    }
+    let edits = content(None, RuntimeMode::AutoAcceptEdits);
+    assert_eq!(effect(&edits["permissions"], "edit"), None);
+    assert_eq!(effect(&edits["permissions"], "shell"), Some(json!("ask")));
+    assert_eq!(opencode_config_content(Some("{}"), RuntimeMode::FullAccess), Ok(None));
+
+    // What the user set stays, and our rules come after it.
+    let mine = r#"{"model":"a/b","permissions":[{"action":"shell","resource":"*","effect":"allow"}],
+        "agents":{"build":{"permissions":[{"action":"edit","resource":"*","effect":"allow"}]}}}"#;
+    let merged = content(Some(mine), RuntimeMode::ApprovalRequired);
+    assert_eq!(merged["model"], "a/b");
+    assert_eq!(effect(&merged["permissions"], "shell"), Some(json!("ask")));
+    assert_eq!(effect(&merged["agents"]["build"]["permissions"], "edit"), Some(json!("ask")));
+    assert!(opencode_config_content(Some("not json"), RuntimeMode::Auto).is_err());
+
+    assert!(mode_needs_restart(DriverKind::Opencode, RuntimeMode::Auto, RuntimeMode::ApprovalRequired));
+    assert!(!mode_needs_restart(DriverKind::Codex, RuntimeMode::Auto, RuntimeMode::ApprovalRequired));
+    let init = |v: &str| json!({ "agentInfo": { "version": v } });
+    assert!(check_agent_version(DriverKind::Opencode, &init("1.4.2")).is_err());
+    assert!(check_agent_version(DriverKind::Opencode, &init("2.7.0")).is_ok());
+    assert!(check_agent_version(DriverKind::Claude, &init("0.9.0")).is_ok());
 }
 
 pub fn is_rate_limit_error(message: &str) -> bool {
@@ -434,4 +562,145 @@ fn custom_mcp_servers_always_carry_the_required_lists() {
         build(json!({ "name": "web", "type": "http", "url": "http://localhost/mcp" })),
         json!({ "name": "web", "type": "http", "url": "http://localhost/mcp", "headers": [] })
     );
+}
+
+#[test]
+fn parses_opencode_pi_and_grok_session_options_and_modes() {
+    let oc = parse_session_options(&json!({
+        "configOptions": [
+            {
+                "id": "model",
+                "category": "model",
+                "currentValue": "anthropic/claude-sonnet-4-5",
+                "options": [
+                    { "value": "anthropic/claude-sonnet-4-5", "name": "Anthropic / Claude Sonnet 4.5" }
+                ]
+            },
+            {
+                "id": "effort",
+                "category": "thought_level",
+                "currentValue": "default",
+                "options": [
+                    { "value": "low", "name": "Low" },
+                    { "value": "high", "name": "High" },
+                    { "value": "default", "name": "Default" }
+                ]
+            },
+            {
+                "id": "mode",
+                "category": "mode",
+                "currentValue": "build",
+                "options": [
+                    { "value": "build", "name": "Build" },
+                    { "value": "plan", "name": "Plan" }
+                ]
+            }
+        ]
+    }));
+    assert_eq!(oc.current.as_deref(), Some("anthropic/claude-sonnet-4-5"));
+    assert_eq!(oc.models.len(), 1);
+    assert_eq!(
+        oc.models[0].thinking_levels,
+        Some(vec![ThinkingLevel::Low, ThinkingLevel::High])
+    );
+    assert!(runtime_mode_candidates(DriverKind::Opencode, RuntimeMode::FullAccess).contains(&"build"));
+    assert!(!runtime_mode_candidates(DriverKind::Opencode, RuntimeMode::ApprovalRequired).contains(&"plan"));
+
+    let pi = parse_session_options(&json!({
+        "configOptions": [
+            {
+                "id": "model",
+                "category": "model",
+                "currentValue": "anthropic/claude-sonnet-4-5",
+                "options": [
+                    { "value": "anthropic/claude-sonnet-4-5", "name": "Claude Sonnet 4.5" }
+                ]
+            },
+            {
+                "id": "thought_level",
+                "category": "thought_level",
+                "currentValue": "medium",
+                "options": [
+                    { "value": "off", "name": "Thinking: off" },
+                    { "value": "minimal", "name": "Thinking: minimal" },
+                    { "value": "low", "name": "Thinking: low" },
+                    { "value": "medium", "name": "Thinking: medium" },
+                    { "value": "high", "name": "Thinking: high" },
+                    { "value": "xhigh", "name": "Thinking: xhigh" },
+                    { "value": "max", "name": "Thinking: max" }
+                ]
+            }
+        ],
+        "modes": {
+            "currentModeId": "medium",
+            "availableModes": [{ "id": "off", "name": "Thinking: off" }, { "id": "medium", "name": "Thinking: medium" }]
+        }
+    }));
+    assert_eq!(
+        pi.models[0].thinking_levels,
+        Some(vec![
+            ThinkingLevel::Low,
+            ThinkingLevel::Medium,
+            ThinkingLevel::High,
+            ThinkingLevel::Xhigh,
+            ThinkingLevel::Max,
+        ])
+    );
+    assert_eq!(pi.models[0].default_thinking_level, Some(ThinkingLevel::Medium));
+    assert!(runtime_mode_candidates(DriverKind::Pi, RuntimeMode::FullAccess).is_empty());
+
+    let grok = parse_session_options(&json!({
+        "configOptions": [
+            {
+                "id": "model",
+                "category": "model",
+                "currentValue": "grok-build",
+                "options": [{ "value": "grok-build", "name": "Grok Build" }]
+            },
+            {
+                "id": "reasoning_effort",
+                "category": "thought_level",
+                "currentValue": "high",
+                "options": [
+                    { "value": "minimal", "name": "Minimal" },
+                    { "value": "low", "name": "Low" },
+                    { "value": "medium", "name": "Medium" },
+                    { "value": "high", "name": "High" },
+                    { "value": "xhigh", "name": "XHigh" }
+                ]
+            }
+        ]
+    }));
+    assert_eq!(grok.current.as_deref(), Some("grok-build"));
+    assert_eq!(
+        grok.models[0].thinking_levels,
+        Some(vec![
+            ThinkingLevel::Low,
+            ThinkingLevel::Medium,
+            ThinkingLevel::High,
+            ThinkingLevel::Xhigh,
+        ])
+    );
+    assert_eq!(grok.models[0].default_thinking_level, Some(ThinkingLevel::High));
+
+    let grok_no_effort = parse_session_options(&json!({
+        "configOptions": [
+            {
+                "id": "model",
+                "category": "model",
+                "currentValue": "grok-fast",
+                "options": [{ "value": "grok-fast", "name": "Grok Fast" }]
+            }
+        ]
+    }));
+    assert_eq!(grok_no_effort.models[0].thinking_levels, None);
+    assert_eq!(
+        session_meta_for(DriverKind::Grok, RuntimeMode::FullAccess),
+        Some(json!({ "yoloMode": true }))
+    );
+    assert_eq!(
+        session_meta_for(DriverKind::Grok, RuntimeMode::Auto),
+        Some(json!({ "autoMode": true }))
+    );
+    assert_eq!(session_meta_for(DriverKind::Grok, RuntimeMode::ApprovalRequired), None);
 }

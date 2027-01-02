@@ -336,6 +336,51 @@ pub(super) fn subagent_waiting(app: &App, child: &str) -> bool {
         .any(|p| app.descends(p.session(), child))
 }
 
+pub(super) fn bubble_working_subagents(
+    app: &App,
+    session: &str,
+) -> Vec<session_view::timeline::bubbles::BubbleSubagent> {
+    let _paused = rune::tracked::Paused::new();
+    let sessions = rune::Tracked::untracked(&app.sessions);
+    let running = rune::Tracked::untracked(&app.running);
+    let pending = rune::Tracked::untracked(&app.pending);
+    let rows = app.kernel.slots.untracked(&crate::agent_rows::AGENT_ROWS);
+    let scope = crate::agent_rows::AgentRowsHost::server_scope(app);
+    let mut out = Vec::new();
+    for info in sessions.iter() {
+        if info.parent.as_deref() != Some(session)
+            || info.cold.as_ref().is_some_and(|c| c.archived.is_some())
+        {
+            continue;
+        }
+        let cid = info.id.as_str();
+        let waiting_approval = pending.iter().any(|p| app.descends(p.session(), cid));
+        let is_running = running.contains(cid)
+            || rows.is_child_running_in(scope, cid)
+            || app.running_jobs_untracked().any(|j| {
+                matches!(
+                    &j.kind,
+                    opencode_kit::model::JobKind::Subagent { child_session_id, .. }
+                        if child_session_id == cid
+                )
+            });
+        if !is_running && !waiting_approval {
+            continue;
+        }
+        let (provider, model_id) = match session_view::TimelineHost::subagent_model_ref(app, cid) {
+            Some(m) => (m.provider.clone(), m.id.clone()),
+            None => (String::new(), String::new()),
+        };
+        out.push(session_view::timeline::bubbles::BubbleSubagent {
+            title: info.title.to_string(),
+            provider,
+            model_id,
+            waiting_approval,
+        });
+    }
+    out
+}
+
 pub(super) fn shell_running(app: &App, shell: &str) -> bool {
     use opencode_feature_subagents::SubagentsHost;
     let _paused = rune::tracked::Paused::new();

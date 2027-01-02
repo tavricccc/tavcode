@@ -149,13 +149,16 @@ pub struct Done {
 /// step's words and tools, a run's start and end, a retry, a compaction, the inbox, a prompt, and
 /// the notices a turn records (`session.synthetic` among them). Nothing global — another
 /// project, a picker's list — opts a tail in.
+/// The name `Incoming::Rows` goes by where reactions are told apart by their event.
+const ROWS: &str = "session.rows";
+
 fn tail_event(ty: &str) -> bool {
     const PREFIXES: [&str; 8] = [
         "session.text.", "session.reasoning.", "session.tool.", "session.shell.",
         "session.step.", "session.execution.", "session.compaction.", "session.inbox.",
     ];
     PREFIXES.iter().any(|p| ty.starts_with(p))
-        || matches!(ty, "session.retry.scheduled" | "session.user.message" | "session.prompted")
+        || matches!(ty, ROWS | "session.retry.scheduled" | "session.user.message" | "session.prompted")
         || opencode_kit::model::is_notice_event(ty)
 }
 
@@ -164,7 +167,7 @@ fn animates_transcript(ty: &str) -> bool {
         || ty.starts_with("session.compaction.")
         || matches!(
             ty,
-            "session.text.started" | "session.text.delta" | "session.text.ended"
+            ROWS | "session.text.started" | "session.text.delta" | "session.text.ended"
                 | "session.reasoning.started" | "session.reasoning.delta" | "session.reasoning.ended"
                 | "session.tool.input.started" | "session.tool.called" | "session.tool.progress" | "session.tool.success" | "session.tool.failed"
                 | "session.shell.started" | "session.shell.ended" | "session.step.failed"
@@ -231,6 +234,28 @@ impl App {
                     ty: Cow::Owned(ty),
                     session_id,
                     data: Arc::new(data),
+                    raw_progress: None,
+                    prepared_tool: None,
+                    raw_delta: None,
+                    raw_step: None,
+                    raw_part_lifecycle: None,
+                    raw_usage: None,
+                    done,
+                    notice: Cell::default(),
+                    sound: Cell::default(),
+                })
+            }
+            Incoming::Rows { session, messages, removed } => {
+                let changed = self.transcript_edits.edit(&mut self.transcripts, &session, |t| {
+                    let first = t.apply_rows(messages, &removed);
+                    ((first != usize::MAX).then_some(first), first != usize::MAX)
+                });
+                let changed = changed.unwrap_or(false);
+                let done = Done { transcript: changed, child_summary: changed, ..Done::default() };
+                Heard::Event(StreamEvent {
+                    ty: Cow::Borrowed(ROWS),
+                    session_id: Box::from(session.as_str()),
+                    data: Arc::new(serde_json::json!({ "sessionID": session })),
                     raw_progress: None,
                     prepared_tool: None,
                     raw_delta: None,

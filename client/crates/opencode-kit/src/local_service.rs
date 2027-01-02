@@ -16,8 +16,6 @@ use std::path::{Path, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
 use serde_json::Value;
 
-#[cfg(not(target_arch = "wasm32"))]
-use crate::client::DEFAULT_SERVER;
 use crate::client::Server;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -166,88 +164,41 @@ fn page_password(base: &str) -> Option<String> {
     PAGE_PASSWORDS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(b, _)| b == base).map(|(_, p)| p.clone())
 }
 
-/// Whether `server`, which accepts connections, answers as OpenCode's server
-/// (`packages/client/src/service-probe.ts:39-90`).
+/// Whether `server` answers `/api/health` as a tavcode daemon.
 #[cfg(not(target_arch = "wasm32"))]
 fn answers(server: &Server) -> bool {
-    crate::async_task::block_on_fast(server.get_json("/api/info", None, std::time::Duration::from_millis(500)))
-        .ok()
-        .is_some_and(|(v, _)| crate::servers::probe::ServerInfo::from_json(&v).is_some())
+    crate::async_task::block_on_fast(crate::tavcode::Link::for_server(server).health())
+        .is_ok_and(|h| h.ok)
 }
 
+/// Builds the local tavcode daemon [`Server`] from `DaemonConfig::from_env()`.
 #[cfg(not(target_arch = "wasm32"))]
-fn candidate_for_service(svc: &LocalService, media_refs: bool) -> Server {
-    let mut candidate = Server::anonymous(&svc.base);
-    if let Some(pw) = &svc.password {
-        candidate = candidate.with_password(pw);
+fn daemon_server(media_refs: bool) -> Server {
+    let cfg = tavcode_client_core::connection::DaemonConfig::from_env();
+    let mut server = Server::anonymous(&cfg.base_url);
+    if !cfg.is_local_loopback()
+        && let Some(token) = cfg.auth_token.as_deref()
+    {
+        server = server.with_password(token);
     }
     if media_refs {
-        candidate = candidate.with_media_refs();
+        server = server.with_media_refs();
     }
-    candidate
+    server
 }
 
-/// The server and whether it accepts connections (none when it wasn't tried). `registered_up`:
-/// what a caller that has just tried the registered service's address found, so it isn't tried again.
-#[cfg(not(target_arch = "wasm32"))]
-fn discover_with_service(default: &Server, explicit_env_url: bool, svc: Option<LocalService>, registered_up: Option<bool>) -> (Server, Option<bool>) {
-    if explicit_env_url {
-        return (default.clone(), None);
-    }
-    // Official Desktop resolves its own server from `<state>/opencode/service.json`
-    // (`packages/desktop/src/main/service/background-service.ts:48-86,130-153`,
-    // `packages/client/src/service-probe.ts:39-90`), never preferring an unauthenticated or 401
-    // server on `:4096` ahead of a registered service that answers with its credentials.
-    let reg = svc.as_ref().map(|s| candidate_for_service(s, default.media_refs));
-    // Each address is tried once. Where nothing listens a try costs its whole 250 ms on Windows
-    // (`Server::reachable`), and each address was tried twice here and once more by the caller:
-    // a launch with no server running learned so after three of them (790 ms).
-    let reg_up = reg.as_ref().is_some_and(|candidate| registered_up.unwrap_or_else(|| candidate.reachable()));
-    if let Some(candidate) = &reg
-        && reg_up
-        && answers(candidate)
-    {
-        return (candidate.clone(), Some(true));
-    }
-    let mut fallback = Server::new(DEFAULT_SERVER);
-    if default.media_refs {
-        fallback = fallback.with_media_refs();
-    }
-    let fallback_up = fallback.reachable();
-    if fallback_up && answers(&fallback) {
-        return (fallback, Some(true));
-    }
-    match reg {
-        Some(candidate) if reg_up => (candidate, Some(true)),
-        _ if fallback_up => (fallback, Some(true)),
-        Some(candidate) => (candidate, Some(false)),
-        None => (fallback, Some(false)),
-    }
-}
-
-/// The background service `service.json` registers, as a server to talk to, with nothing asked
-/// of it: none when `OPENCODE_SERVER_URL` names the server, or no registration is there. A
-/// launch reads from it at once; whether it is OpenCode's is what its answers say, and one
-/// that fails them is looked for again the long way ([`discover_local_server`]).
+/// The local tavcode daemon from `DaemonConfig::from_env()`, without probing it.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn registered(default: &Server) -> Option<Server> {
-    if explicit_env_url() {
-        return None;
-    }
-    read_local_service().map(|svc| candidate_for_service(&svc, default.media_refs))
+    Some(daemon_server(default.media_refs))
 }
 
-/// Resolves the app's own local OpenCode server when `--server` was not passed: prefers a
-/// registered background service in `service.json` when it answers `/api/info`, falls back to
-/// `http://127.0.0.1:4096` (with `OPENCODE_SERVER_PASSWORD` if set) only when no registration
-/// answers, and re-reads `service.json` even if an earlier probe moved to another port.
+/// Resolves the app's local tavcode daemon when `--server` was not passed.
 pub fn discover_local_server(default: &Server) -> Server {
     discover_local_reach(default, None).0
 }
 
-/// [`discover_local_server`], with whether the server it names accepts connections when finding
-/// it tried that (the caller needn't try again). `registered_up`: what a caller that has just
-/// tried the registered service's address found ([`registered`]).
+/// [`discover_local_server`], reporting whether the daemon answered `/api/health`.
 pub fn discover_local_reach(default: &Server, registered_up: Option<bool>) -> (Server, Option<bool>) {
     #[cfg(target_arch = "wasm32")]
     {
@@ -256,23 +207,16 @@ pub fn discover_local_reach(default: &Server, registered_up: Option<bool>) -> (S
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        discover_with_service(
-            default,
-            explicit_env_url(),
-            read_local_service(),
-            registered_up,
-        )
+        let candidate = daemon_server(default.media_refs);
+        let up = registered_up.unwrap_or_else(|| candidate.reachable() && answers(&candidate));
+        (candidate, Some(up))
     }
 }
 
-/// Whether a non-empty `OPENCODE_SERVER_URL` names the server, read once at launch: every launch
-/// and health discovery pass asks. A value that isn't Unicode names none (as `env::var` read it).
+/// Whether `TAVCODE_DAEMON_URL` names an explicit daemon URL.
 #[cfg(not(target_arch = "wasm32"))]
-fn explicit_env_url() -> bool {
-    static EXPLICIT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *EXPLICIT.get_or_init(|| {
-        std::env::var_os("OPENCODE_SERVER_URL")
-            .is_some_and(|v| v.to_str().is_some_and(|v| !v.trim().is_empty()))
-    })
+pub fn has_explicit_env_url() -> bool {
+    std::env::var_os("TAVCODE_DAEMON_URL")
+        .is_some_and(|v| v.to_str().is_some_and(|v| !v.trim().is_empty()))
 }
 

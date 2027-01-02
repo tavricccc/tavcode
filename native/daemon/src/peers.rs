@@ -3,7 +3,7 @@ use crate::mcp::access::RemoteCaller;
 use crate::protocol::{PairingBundle, APP_VERSION};
 use crate::subagent_report::PendingReport;
 use crate::tunnel::TunnelManager;
-use crate::types::{EnvironmentPeer, RedeemedPairing};
+use crate::types::{deserialize_skip_unknown, DriverKind, EnvironmentPeer, RedeemedPairing, DRIVERS_HEADER};
 use crate::web_notifications::WebPushPayload;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -39,7 +39,13 @@ pub struct PeerManager {
 
 impl PeerManager {
     pub fn new(store: Arc<DaemonStore>, tunnel: Arc<TunnelManager>) -> Self {
+        let mut default_headers = reqwest::header::HeaderMap::new();
+        default_headers.insert(
+            reqwest::header::HeaderName::from_static(DRIVERS_HEADER),
+            reqwest::header::HeaderValue::from_static(DriverKind::ALL_HEADER_VALUE),
+        );
         let http = reqwest::Client::builder()
+            .default_headers(default_headers)
             .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(8))
             .build()
@@ -629,9 +635,13 @@ impl PeerManager {
             .post(format!("{url}/api/peers/{}/reports", self.store.get_environment_id()))
             .bearer_auth(token)
             .json(&json!({ "done": done }));
+        #[derive(serde::Deserialize)]
+        struct LossyReports(#[serde(deserialize_with = "deserialize_skip_unknown")] Vec<PendingReport>);
         // A device with an older version has no such address. That is fine.
         match request.send().await {
-            Ok(r) if r.status().is_success() => r.json().await.unwrap_or_default(),
+            Ok(r) if r.status().is_success() => {
+                r.json::<LossyReports>().await.map(|v| v.0).unwrap_or_default()
+            }
             _ => vec![],
         }
     }

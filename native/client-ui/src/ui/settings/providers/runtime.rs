@@ -11,7 +11,7 @@ pub(super) fn render_runtime_detail(
     cx: &mut Context<TavcodeApp>,
 ) -> impl IntoElement {
     let drv = rt.driver;
-    let is_npm_runtime = drv != DriverKind::Antigravity;
+    let is_npm_runtime = drv.installable_via_npm();
     let busy = app.modal_state.runtime_busy.contains(&drv) || rt.status == "updating";
     let saving = app.modal_state.provider_saving;
 

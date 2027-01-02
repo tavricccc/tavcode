@@ -302,6 +302,7 @@ impl SessionManager {
     async fn tell(self: &Arc<Self>, thread_id: &str, notice: &str, message: &str) {
         self.emit_custom_event(thread_id, "system_notice", json!({ "content": notice, "reason": "wait", "message": message }));
         let input = SendMessageInput {
+            id: None,
             content: message.to_owned(),
             expected_selection: None,
             attachments: None,
@@ -332,6 +333,7 @@ impl SessionManager {
         );
         let title = next.title.clone().unwrap_or_else(|| shorten(request.trim(), 48));
         let created = self.create_thread(CreateThreadInput {
+            id: None,
             environment_id: None,
             project_id: owner.project_id.clone(),
             parent_thread_id: None,

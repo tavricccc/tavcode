@@ -335,7 +335,9 @@ impl SessionManager {
 
     async fn write_notes(&self, thread: &Thread, instance: &ProviderInstance, writer: &AgentSession) -> Result<String, String> {
         let dir = thread.worktree_path.as_deref().unwrap_or(&thread.cwd);
-        let (client, mut events, init) = self.launch_agent(instance, dir).await?;
+        let (client, mut events, init) = self
+            .launch_agent(instance, dir, RuntimeMode::ApprovalRequired)
+            .await?;
         // The process must also go when this future is dropped.
         let _closer = CloseOnDrop(client.clone());
         if !can_load_session(&init) {
@@ -346,7 +348,7 @@ impl SessionManager {
         while events.try_recv().is_ok() {}
         let mut options = parse_session_options(&raw);
         configure_acp_session(
-            &client, &writer.session_id, &mut options, &writer.model, writer.thinking_level, RuntimeMode::ApprovalRequired,
+            &client, &writer.session_id, instance.driver, &mut options, &writer.model, writer.thinking_level, RuntimeMode::ApprovalRequired,
         )
         .await?;
 

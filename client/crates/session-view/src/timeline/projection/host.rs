@@ -206,6 +206,7 @@ fn pack_detail_flags(detail: crate::detail::Detail, inp: &Inputs<'_>, fold_user:
         | (u32::from(inp.timeline_tiles()) << 23)
         | (u32::from(fold_user) << 24)
         | (u32::from(sources) << 25)
+        | (u32::from(inp.bubbles()) << 26)
 }
 
 #[inline(never)]

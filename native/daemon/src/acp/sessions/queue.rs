@@ -162,6 +162,7 @@ pub(super) fn scheduled_turns(
             !item.content.trim().is_empty() || item.attachments.as_ref().is_some_and(|files| !files.is_empty())
         })
         .map(|item| SendMessageInput {
+            id: None,
             content: item.content,
             attachments: item.attachments,
             expected_selection: None,
@@ -173,6 +174,7 @@ pub(super) fn scheduled_turns(
         });
     let mut first = turns.next().or_else(|| {
         interrupted.then(|| SendMessageInput {
+            id: None,
             content: "請繼續未完成的工作".to_owned(),
             attachments: None,
             expected_selection: None,

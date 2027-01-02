@@ -612,6 +612,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             return s.live_event(ty, data, tx);
         }
         m @ (Incoming::Delta(_)
+        | Incoming::Rows { .. }
         | Incoming::StepStreamed(_)
         | Incoming::PartLifecycle(_)
         | Incoming::UsageUpdated(_)

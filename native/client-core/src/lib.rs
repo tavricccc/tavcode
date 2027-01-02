@@ -2,6 +2,8 @@
 
 pub mod api;
 pub mod connection;
+#[cfg(not(any(target_os = "ios", target_arch = "wasm32")))]
+pub mod daemon;
 pub mod document;
 pub mod file_icons;
 pub mod file_ref;

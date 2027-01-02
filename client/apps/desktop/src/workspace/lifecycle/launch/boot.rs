@@ -11,8 +11,8 @@ pub(super) mod prewarm;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
-use opencode_kit::client::{Request, Server};
-use opencode_kit::project::{WireProject, commit_projects, parse_active_session_ids_bytes, parse_projects_wire_bytes};
+use opencode_kit::client::{MessagePageRequest, Request, Server, SessionQuery};
+use opencode_kit::project::{WireProject, commit_projects};
 use rune::Tx;
 use rune::time::Instant;
 use rustc_hash::FxHashSet;
@@ -295,14 +295,19 @@ impl First {
     pub async fn fetch(server: &Server) -> Result<First, String> { Self::fetch_with_tier1(server, !deferred()).await }
 
     async fn fetch_with_tier1(server: &Server, include_tier1: bool) -> Result<First, String> {
-        let get_projects = |path: &'static str| async move {
-            server.get_json_with(path, parse_projects_wire_bytes).await
+        let get_projects = |_path: &'static str| async move {
+            server.fetch_wire_projects().await
         };
-        let get_sessions = |path: &'static str| async move {
-            server.fetch_sessions(path).await
+        let get_sessions = |_path: &'static str| async move {
+            let query = SessionQuery {
+                archived: Some(false),
+                limit: Some(opencode_kit::client::SESSION_INDEX_LIMIT),
+                ..Default::default()
+            };
+            server.fetch_sessions(&query).await
         };
-        let get_active = |path: &'static str| async move {
-            server.get_json_with(path, parse_active_session_ids_bytes).await.map(|ids| ids.into_iter().collect::<HashSet<String>>())
+        let get_active = |_path: &'static str| async move {
+            server.active_sessions().await.map(|ids| ids.into_iter().collect::<HashSet<String>>())
         };
         let [projects_path, sessions_path, active_path] = TIER0_READS;
         #[cfg(target_arch = "wasm32")]
@@ -360,16 +365,14 @@ pub struct Ready {
     pub page: Option<session_pages::Early>,
 }
 
-/// The path of session `id`'s newest page, as its reader asks for it.
+/// The request for session `id`'s newest page, as its reader asks for it.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn newest_page(id: &str) -> String { format!("/api/session/{id}/message?limit={}&order=desc", session_pages::LATEST) }
+pub(super) fn newest_page(id: &str) -> MessagePageRequest { MessagePageRequest::newest(id) }
 
-/// Asks `server` for the restored session's newest page (`page`, its path) without waiting for
-/// it. On `wasm32`, `Pages::live` reads with `X-OpenCode-Capabilities: experimental-media-uri`
-/// (or adopts `boot.js`'s `?session=` prefetch), so headerless `start_gets` is never used here.
+/// Asks `server` for the restored session's newest page without waiting for it.
 #[cfg(not(target_arch = "wasm32"))]
-fn ask_page(server: &Server, page: Option<String>) -> Option<session_pages::Early> {
-    page.and_then(|path| session_pages::Early::ask(server, path))
+fn ask_page(server: &Server, page: Option<MessagePageRequest>) -> Option<session_pages::Early> {
+    page.and_then(|req| session_pages::Early::ask(server, req))
 }
 
 /// What the head start finds, as it finds it.

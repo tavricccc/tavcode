@@ -398,7 +398,7 @@ use shared::SharedQueue;
 type Shared = Arc<SharedQueue>;
 type DeliveredPage = ((u64, DeliveredOutcome), Option<shared::PageFlight>);
 type WorkerIo = (Fetch, Sender<DeliveredPage>, Waker, Arc<rune::ImageCache>);
-pub(crate) type Fetch = Arc<dyn Fn(&str, FetchOpts) -> opencode_kit::async_task::BoxFuture<'static, Result<WireMessagePage, opencode_kit::wire_error::WireError>> + Send + Sync>;
+pub(crate) type Fetch = Arc<dyn Fn(&opencode_kit::client::MessagePageRequest, FetchOpts) -> opencode_kit::async_task::BoxFuture<'static, Result<WireMessagePage, opencode_kit::wire_error::WireError>> + Send + Sync>;
 pub(crate) type PageOutcome = Result<Arc<Page>, (Key, bridge::ReadOf, bool, opencode_kit::wire_error::WireError)>;
 pub(crate) type PageResult = (u64, PageOutcome);
 
@@ -549,10 +549,10 @@ impl Pages {
             && !job.one
             && let (Some(early), Some((fetch, out, wake, images))) = (&self.early, &self.io)
         {
-            let path = format!("/api/session/{}/message?limit={}&order=desc", job.key.id, job.limit.max(1));
+            let req = opencode_kit::client::MessagePageRequest::newest(&job.key.id);
             let (shared, fetch, out, wake, images) = (self.shared.clone(), fetch.clone(), out.clone(), wake.clone(), images.clone());
             let cb_spec = (job.epoch, job.key.clone(), job.limit, job.had_resident);
-            match early.claim(&path, move |asked| {
+            match early.claim(&req, move |asked| {
                 let mut cb_job = Job::new(cb_spec.1, Lane::Foreground, cb_spec.3, None, cb_spec.2);
                 cb_job.epoch = cb_spec.0;
                 cb_job.flight = Some(shared.begin_flight());
@@ -790,6 +790,6 @@ impl crate::App {
             self.context_window_landed(&id);
         }
         if rune::Tracked::untracked(&self.timeline_fx.ends).due(id) { tx.wake_after(Duration::ZERO); }
-        self.window_read(&page.key.id, &page.stubs, page.history, page.cursor.is_none() || page.stubs.len() < page.asked);
+        self.window_read(&page.key.id, &page.stubs, page.history, page.cursor.is_none());
     }
 }

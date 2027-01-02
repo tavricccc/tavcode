@@ -21,6 +21,12 @@ impl McpServer {
             .instances
             .get(inst_ref)
             .ok_or_else(|| format!("Provider instance \"{inst_ref}\" not found"))?;
+        if !caller.allowed_drivers.contains(inst.driver) {
+            return Err(format!(
+                "Calling device does not support driver \"{}\"",
+                inst.driver.as_str()
+            ));
+        }
         let runtime_mode = self.new_thread_mode(caller, args)?;
         let caller_thread = caller_thread_id.and_then(|id| self.store.get_thread(id));
         // Preserve the caller's workspace, but attach siblings to the root,
@@ -63,6 +69,7 @@ impl McpServer {
         let child = self
             .sessions
             .create_thread(CreateThreadInput {
+                id: None,
                 environment_id: None,
                 project_id: caller_thread.as_ref().and_then(|c| c.project_id.clone()),
                 parent_thread_id: root_id,

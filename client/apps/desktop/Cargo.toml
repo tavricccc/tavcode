@@ -65,6 +65,8 @@ opencode-feature-narrow = { path = "../../features/narrow" }
 opencode-feature-notifications = { path = "../../features/notifications" }
 opencode-feature-office = { path = "../../features/office", optional = true }
 opencode-feature-panels = { path = "../../features/panels" }
+opencode-feature-pdf = { path = "../../features/pdf" }
+opencode-feature-pet = { path = "../../features/pet" }
 opencode-feature-plugin-boot = { path = "../../features/plugin-boot" }
 opencode-feature-plugin-dormancy = { path = "../../features/plugin-dormancy" }
 opencode-feature-projects = { path = "../../features/projects" }

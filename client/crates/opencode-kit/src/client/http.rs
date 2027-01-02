@@ -382,35 +382,37 @@ impl Server {
         Ok(Answer { status, content_type, location, body: AnswerBody::Owned(body), first_byte })
     }
 
-    /// Reads a session message page with optional `media:` ref negotiation (`explicit_open`) and
-    /// optional elevated single-message body budget (`single_message`) for messages packed with
-    /// inline screenshot results. Speculative background prefetches pass `explicit_open = false`
-    /// so unvisited server locations are never initialized as a side effect of a read.
+    /// Reads a session message page (newest or older before cursor) through the tavcode daemon link.
     pub async fn read_message_page(
         &self,
-        path: &str,
+        req: &crate::client::MessagePageRequest,
         explicit_open: bool,
         single_message: bool,
     ) -> Result<(crate::model::WireMessagePage, crate::client::ReadTiming), WireError> {
-        let timeout = if single_message { Duration::from_secs(60) } else { Duration::from_secs(30) };
-        self.read_message_page_within(path, explicit_open, single_message, timeout).await
+        let _ = (explicit_open, single_message);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let started = Instant::now();
+            let page = crate::tavcode::Link::for_server(self).read_message_page(req).await?;
+            let now = Instant::now();
+            let timing = crate::client::ReadTiming { first_byte: started, bytes: 0, parsing: now };
+            Ok((page, timing))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let path = format!("/api/session/{}/message", req.session);
+            let timeout = if single_message { Duration::from_secs(60) } else { Duration::from_secs(30) };
+            self.read_message_page_boxed(&path, explicit_open, single_message, timeout).await
+        }
     }
 
-    pub async fn read_early_message_page(&self, path: &str) -> Result<crate::model::WireMessagePage, WireError> {
-        self.read_message_page_within(path, true, false, Duration::from_secs(15)).await.map(|(page, _)| page)
+    pub async fn read_early_message_page(
+        &self,
+        req: &crate::client::MessagePageRequest,
+    ) -> Result<crate::model::WireMessagePage, WireError> {
+        self.read_message_page(req, true, false).await.map(|(page, _)| page)
     }
 
-    async fn read_message_page_within(&self, path: &str, explicit_open: bool, single_message: bool, timeout: Duration) -> MessagePageResult {
-        #[cfg(not(target_arch = "wasm32"))] { self.read_message_page_sync(path, explicit_open, single_message, timeout) }
-        #[cfg(target_arch = "wasm32")] { self.read_message_page_boxed(path, explicit_open, single_message, timeout).await }
-    }
-    #[cfg(not(target_arch = "wasm32"))] #[inline(never)]
-    fn read_message_page_sync(&self, path: &str, explicit_open: bool, single_message: bool, timeout: Duration) -> MessagePageResult {
-        let caps;
-        let headers: &[(&str, &str)] = if self.media_refs || explicit_open { caps = [("X-OpenCode-Capabilities", crate::client::MEDIA_CAPABILITY)]; &caps } else { &[] };
-        let limit = if single_message { SINGLE_MESSAGE_INLINE_LIMIT } else { MESSAGE_INLINE_LIMIT };
-        decode_message_page(path, self.exchange_with_limit_sync("GET", path, None, Some(timeout), headers, limit)?)
-    }
     #[cfg(target_arch = "wasm32")] #[inline(never)]
     fn read_message_page_boxed<'a>(&'a self, path: &'a str, explicit_open: bool, single_message: bool, timeout: Duration) -> BoxFuture<'a, MessagePageResult> {
         Box::pin(async move {

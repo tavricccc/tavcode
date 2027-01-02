@@ -341,17 +341,15 @@ impl RemoteSearch {
 }
 
 async fn fetch_search_page(server: &Server, query: &str, dir: Option<&str>, archived: bool) -> Option<Vec<SessionInfo>> {
-    let mut path = format!(
-        "/api/session?parentID=null&search={}&archived={}&limit={HOME_SESSION_SEARCH_LIMIT}",
-        percent_encode(query),
-        if archived { "true" } else { "false" },
-    );
-    if let Some(d) = dir {
-        path.push_str("&directory=");
-        path.push_str(&percent_encode(d));
-    }
+    let q = opencode_kit::client::SessionQuery {
+        archived: Some(archived),
+        directory: dir.map(str::to_owned),
+        search: Some(query.to_owned()),
+        limit: Some(HOME_SESSION_SEARCH_LIMIT),
+        ..Default::default()
+    };
     server
-        .fetch_sessions(&path)
+        .fetch_sessions(&q)
         .await
         .ok()
         .map(|sessions| sessions.into_iter().filter(|s| s.parent.is_none()).collect())

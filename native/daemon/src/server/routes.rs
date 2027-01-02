@@ -15,6 +15,7 @@ pub(super) fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/push/relay", post(handle_push_relay))
         .route("/api/health", get(handle_health))
         .route("/api/bootstrap", get(handle_bootstrap))
+        .route("/api/projects", post(handle_create_project))
         .route(
             "/api/instances",
             get(handle_list_instances).post(handle_create_instance),
@@ -129,6 +130,7 @@ pub(super) fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/themes/import", post(handle_import_theme))
         .route("/api/themes/{id}", delete(handle_delete_theme))
         .fallback(handle_static_fallback)
+        .layer(middleware::from_fn_with_state(state.clone(), compat::filter_drivers_middleware))
         .layer(middleware::from_fn_with_state(state.clone(), auth_and_guard_middleware))
         .layer(DefaultBodyLimit::max(105 * 1024 * 1024))
         .layer(cors)

@@ -65,7 +65,7 @@ impl UsageProbeService {
             .instances
             .list()
             .into_iter()
-            .filter(|i| i.enabled && i.show_in_usage)
+            .filter(|i| i.enabled && i.show_in_usage && i.driver.supports_usage())
             .map(|i| i.id)
             .collect();
         self.store
@@ -76,7 +76,11 @@ impl UsageProbeService {
     }
 
     fn shown(&self) -> Vec<ProviderInstance> {
-        self.instances.list().into_iter().filter(|i| i.enabled && i.show_in_usage).collect()
+        self.instances
+            .list()
+            .into_iter()
+            .filter(|i| i.enabled && i.show_in_usage && i.driver.supports_usage())
+            .collect()
     }
 
     /// Reads every account now.
@@ -92,12 +96,20 @@ impl UsageProbeService {
 
     /// Reads these accounts again before a conversation goes on with them.
     pub async fn refresh_accounts(&self, ids: &HashSet<String>) {
-        let list = self.instances.list().into_iter().filter(|i| i.enabled && ids.contains(&i.id));
+        let list = self
+            .instances
+            .list()
+            .into_iter()
+            .filter(|i| i.enabled && i.driver.supports_usage() && ids.contains(&i.id));
         self.refresh(list.map(|inst| (inst, SHORTEST_AGE)).collect()).await;
     }
 
     pub async fn refresh_instance(&self, id: &str) -> Option<ProviderUsageSnapshot> {
         let inst = self.instances.get(id)?;
+        if !inst.driver.supports_usage() {
+            self.probe_login_status(&inst).await;
+            return None;
+        }
         self.refresh(vec![(inst, std::time::Duration::ZERO)]).await;
         self.store.list_usage_snapshots().into_iter().find(|s| s.provider_instance_id == id)
     }
@@ -131,7 +143,10 @@ impl UsageProbeService {
             .instances
             .list()
             .into_iter()
-            .filter(|inst| shown.contains(&inst.id) || (inst.enabled && waiting.contains(&inst.id)))
+            .filter(|inst| {
+                inst.driver.supports_usage()
+                    && (shown.contains(&inst.id) || (inst.enabled && waiting.contains(&inst.id)))
+            })
             .filter_map(|inst| {
                 let used = self.used.lock().contains(&inst.id);
                 let wanted = watched || waiting.contains(&inst.id);
@@ -195,6 +210,78 @@ impl UsageProbeService {
                 self.probe_codex(inst, &env_id, &env_name, &checked_at)
                     .await
             }
+            DriverKind::Opencode | DriverKind::Pi | DriverKind::Grok => unavailable_snapshot(
+                inst,
+                &env_id,
+                &env_name,
+                &checked_at,
+                "unsupported",
+                "此供應商不支援額度查詢",
+            ),
+        }
+    }
+
+    /// Updates `signedIn` for drivers that do not expose subscription quota windows.
+    async fn probe_login_status(&self, inst: &ProviderInstance) {
+        let env = self.instances.build_env(inst, None);
+        let storage_dir = self
+            .instances
+            .storage(inst)
+            .pop()
+            .map(|l| std::path::PathBuf::from(l.path));
+        let (signed_in, email): (Option<bool>, Option<String>) = match inst.driver {
+            DriverKind::Opencode => {
+                let cli_auth = if let Some(bin) = self.instances.find_cli(&env, &["opencode", "opencode2"]) {
+                    probe_opencode_auth(&bin, &env).await
+                } else {
+                    None
+                };
+                let signed = match cli_auth {
+                    Some(true) => Some(true),
+                    other => {
+                        let has_file = storage_dir
+                            .as_deref()
+                            .is_some_and(|d| has_nonempty_json_file(&d.join("auth.json")));
+                        if has_file || has_any_provider_api_key(&env) {
+                            Some(true)
+                        } else {
+                            other
+                        }
+                    }
+                };
+                (signed, None)
+            }
+            DriverKind::Pi => {
+                let has_file = storage_dir
+                    .as_deref()
+                    .is_some_and(|d| has_nonempty_json_file(&d.join("auth.json")));
+                (Some(has_file || has_any_provider_api_key(&env)), None)
+            }
+            DriverKind::Grok => {
+                let auth_val = storage_dir
+                    .as_deref()
+                    .and_then(|d| read_nonempty_json_file(&d.join("auth.json")));
+                let email = auth_val.as_ref().and_then(|v| {
+                    v.get("email")
+                        .or_else(|| v.get("userEmail"))
+                        .or_else(|| v.get("user_email"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                });
+                let has_key = crate::toolchain::get_env(&env, "XAI_API_KEY")
+                    .is_some_and(|v| !v.trim().is_empty());
+                (Some(auth_val.is_some() || has_key), email)
+            }
+            _ => (None, None),
+        };
+        if let Some(signed_in) = signed_in {
+            let mut patch = json!({ "signedIn": signed_in });
+            if let Some(email) = email {
+                patch["accountEmail"] = json!(email);
+            }
+            let _ = self.instances.update(&inst.id, &patch);
         }
     }
 
@@ -884,4 +971,66 @@ fn reads_quotas_when_they_can_have_changed() {
     assert!(may_read(ago(SHORTEST_AGE, true), asked, now));
     // Finished while this request waited for it.
     assert!(!may_read(Attempt { finished: asked, failed: false }, asked, now));
+}
+
+async fn probe_opencode_auth(
+    binary: &std::path::Path,
+    env: &HashMap<String, String>,
+) -> Option<bool> {
+    let mut cmd = Command::new(binary);
+    cmd.kill_on_drop(true)
+        .args(["auth", "list", "--format", "json"])
+        .envs(env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = tokio::time::timeout(std::time::Duration::from_secs(8), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let val: Value = serde_json::from_slice(&out.stdout).ok()?;
+    Some(match &val {
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+        _ => false,
+    })
+}
+
+fn read_nonempty_json_file(path: &std::path::Path) -> Option<Value> {
+    let raw = std::fs::read(path).ok()?;
+    let val: Value = serde_json::from_slice(&raw).ok()?;
+    let nonempty = match &val {
+        Value::Object(map) => !map.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        _ => false,
+    };
+    nonempty.then_some(val)
+}
+
+fn has_nonempty_json_file(path: &std::path::Path) -> bool {
+    read_nonempty_json_file(path).is_some()
+}
+
+fn has_any_provider_api_key(env: &HashMap<String, String>) -> bool {
+    const KEYS: &[&str] = &[
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "OPENROUTER_API_KEY",
+        "XAI_API_KEY",
+        "GROQ_API_KEY",
+        "MISTRAL_API_KEY",
+        "DEEPSEEK_API_KEY",
+    ];
+    KEYS.iter()
+        .any(|key| crate::toolchain::get_env(env, key).is_some_and(|v| !v.trim().is_empty()))
 }

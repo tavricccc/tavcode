@@ -67,7 +67,10 @@ impl DaemonStore {
     }
 
     pub fn get_custom_runtime_paths(&self) -> HashMap<DriverKind, String> {
-        self.get_kv("customRuntimePaths", HashMap::new())
+        let raw: HashMap<String, String> = self.get_kv("customRuntimePaths", HashMap::new());
+        raw.into_iter()
+            .filter_map(|(k, v)| DriverKind::from_str_opt(&k).map(|d| (d, v)))
+            .collect()
     }
 
     pub fn set_custom_runtime_path(&self, driver: DriverKind, binary_path: Option<&str>) {

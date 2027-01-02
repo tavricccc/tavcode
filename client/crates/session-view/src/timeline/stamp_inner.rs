@@ -22,6 +22,7 @@ pub(super) struct RowCtxInputs<'a> {
     pub(super) reduced_motion: bool,
     pub(super) smooth_timeline: bool,
     pub(super) tiles: bool,
+    pub(super) bubbles: bool,
     pub(super) source_id: u64,
     pub(super) detail: crate::detail::Detail,
     pub(super) flatten_cm: bool,
@@ -115,13 +116,7 @@ pub(super) fn build_row_ctx(
         inp.detail,
         fold,
         fold_bounce_bits,
-        [
-            inp.flatten_cm,
-            inp.wrap_code,
-            inp.reduced_motion,
-            inp.smooth_timeline,
-            inp.tiles,
-        ],
+        [inp.flatten_cm, inp.wrap_code, inp.reduced_motion, inp.smooth_timeline, inp.tiles, inp.bubbles],
         (tile_knobs, working_shimmer_knobs),
         experiments_ver,
         [
@@ -152,6 +147,7 @@ pub(super) fn build_row_ctx(
         experiments_ver,
         table_knobs,
         fold_user: inp.fold_user,
+        bubbles: inp.bubbles,
         smooth_timeline: inp.smooth_timeline,
         reduced_motion: inp.reduced_motion,
         software_decorative_reduced,
@@ -605,6 +601,7 @@ pub(super) struct TurnTailHashInputs<'a> {
     pub(super) turn_media_ver: Option<u64>,
     pub(super) working: &'a crate::working::Working,
     pub(super) knobs: &'a rune_knobs::Knobs,
+    pub(super) bubble_subs: Vec<super::super::bubbles::BubbleSubagent>,
 }
 
 #[inline(never)]
@@ -657,12 +654,13 @@ pub(super) fn hash_turn_tail_ver(t: &Transcript, inp: TurnTailHashInputs<'_>) ->
                 inp.reply.is_some(),
                 inp.is_active,
                 inp.copied,
+                inp.ctx.bubbles,
             ],
         ),
         (inp.lane, working_ver, inp.fade_ver, frozen.as_deref()),
         tail_geom,
         (inp.sources, inp.favicons, inp.meta),
-        (inp.hint, inp.footer_ver, footer_info, inp.turn_media_ver),
+        (inp.hint, inp.footer_ver, footer_info, inp.turn_media_ver, inp.bubble_subs),
     );
     hash_content_ver(TAG_TURN_TAIL, ver)
 }
@@ -696,6 +694,7 @@ pub(super) trait SigHashOps: 'static {
     fn transcript_media(&self) -> bool;
     fn turn_media_stamp(&self, t: &Transcript, idx: usize, media_cfg: u64, detail: crate::detail::Detail) -> u64;
     fn knobs(&self) -> &rune_knobs::Knobs;
+    fn bubble_working_subagents(&self, session: &str) -> Vec<super::super::bubbles::BubbleSubagent>;
 }
 
 const _: Option<&dyn SigHashOps> = None;
@@ -781,11 +780,12 @@ pub(super) fn turn_tail_ver_hash(s: &dyn SigHashOps, c: &TailHashCall<'_>) -> u6
     let footer_ver = s.message_footer_version();
     let turn_media_ver = (shown && !interrupted && s.transcript_media())
         .then(|| s.turn_media_stamp(t, reply.unwrap_or(anchor), ctx.media_cfg, ctx.detail));
+    let bubble_subs = if ctx.bubbles { s.bubble_working_subagents(session) } else { Vec::new() };
     hash_turn_tail_ver(
         t,
         TurnTailHashInputs {
             ctx, base, run, copy_id, tail_detail, reply, anchor, is_active, copied, lane, fade_ver,
-            sources, favicons, meta, hint, footer_ver, turn_media_ver, working: w, knobs: s.knobs(),
+            sources, favicons, meta, hint, footer_ver, turn_media_ver, working: w, knobs: s.knobs(), bubble_subs,
         },
     )
 }

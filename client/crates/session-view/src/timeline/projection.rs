@@ -279,7 +279,7 @@ pub fn rows<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> { rows_ops
 fn project_unversioned_cold(host: &ProjectHost<'_>, t: &Transcript, inp: &Inputs<'_>) -> Rc<Projection> {
     let out = span::project_with(host, t, inp, 0..inp.shown(), true);
     Rc::new(Projection::new(
-        out.chunks, out.turns, None, t, inp.timeline_tiles(), None, inp.older(),
+        out.chunks, out.turns, None, t, inp.timeline_tiles(), inp.bubbles(), None, inp.older(),
         HeightsMeta { generation: next_heights_generation(), stable_rows: usize::MAX, stamp_settled_rows: usize::MAX },
     ))
 }
@@ -591,7 +591,7 @@ fn shape(t: &Transcript, shown: usize, mi: usize, detail: &crate::detail::Detail
     let execute_block = !flatten_cm;
     let mut h = hasher();
     let step = |h: &mut _, a: &model::Assistant| {
-        (&a.id, a.completed.is_some(), a.has_error(), a.retry().is_some(), a.failure().map(|f| super::interrupted(&f.kind)), a.changed(), a.parts.len()).hash(h);
+        (&a.id, a.completed.is_some(), a.streamed.is_some(), a.has_error(), a.retry().is_some(), a.failure().map(|f| super::interrupted(&f.kind)), a.changed(), a.parts.len()).hash(h);
         a.text_phases().hash(h);
         crate::sources_chip::hash_assistant_sources(a, h);
         for (pi, p) in a.parts.iter().enumerate() {
