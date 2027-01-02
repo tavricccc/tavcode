@@ -117,6 +117,10 @@ pub trait FindHost: opencode_kernel::AppEnv {
     fn find_previews_enabled(&self) -> bool {
         false
     }
+    /// Whether `session` is rendered in chat bubble mode (hiding incomplete streaming segments).
+    fn bubbles_mode(&self, _session: &str) -> bool {
+        false
+    }
 
     /// Mutable access to the composer's focused flag (cleared when Find opens and focuses its input).
     fn composer_focused_mut(&mut self) -> &mut bool;

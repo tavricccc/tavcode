@@ -514,6 +514,7 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
         .filter(|(sid, _)| sid.is_empty() || sid == shown)
         .map(|(_, call)| call.as_str());
     let bg_hint = session_view::TimelineHost::turn_tail_extra_version(s, shown);
+    let bubbles = session_view::TimelineHost::bubbles_mode(s, shown);
     let unsent = {
         let log = rune::Tracked::untracked(&s.unsent);
         if log.has_unresolved_for_session(shown) || log.latest_for_session(shown).is_some() {
@@ -533,7 +534,7 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
         (media_id, media_content, at_end, due, clamped_sticky),
         (stopped, stop_pending, start_label, live, executing, waiting, pending_stamp),
         (inbox_stamp, turn_diffs, partial_len, code_wrap, find_ver),
-        (tool_open_stamp, rewind_menu, quote_more, agent_hover, bg_hint, unsent, agent_rows_live),
+        (tool_open_stamp, rewind_menu, quote_more, agent_hover, bg_hint, bubbles, unsent, agent_rows_live),
     )
         .hash(&mut h);
     h.finish()

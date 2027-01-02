@@ -463,10 +463,11 @@ fn find_shape(s: &mut dyn FindHost, current: &str) -> (Option<u64>, bool) {
         let outlines = s.code_block_lang("ui");
         let user_md = s.user_markdown_enabled();
         let live = t.busy() && !s.is_session_stopped(current) && revert.is_none();
+        let bubbles = s.bubbles_mode(current);
         let source_id = s.transcript_source_id();
         let version = s.transcript_version(current);
-        let flags = u64::from(live) << 2 | u64::from(outlines) << 1 | u64::from(user_md);
-        (source_id, current.to_owned(), version << 3 | flags, shown)
+        let flags = u64::from(bubbles) << 3 | u64::from(live) << 2 | u64::from(outlines) << 1 | u64::from(user_md);
+        (source_id, current.to_owned(), version << 4 | flags, shown)
     };
     if let Some((shape, stale_copy)) = s.find().open().and_then(|o| {
         let (k, shape) = o.checked.as_ref()?;
@@ -516,8 +517,8 @@ fn copy_rows(s: &dyn FindHost, key: &CopyKey, copying: Copying, prev: Option<&So
     let current = key.1.as_str();
     let Some(t) = s.transcript(current) else { return Copying::Idle };
     let shown = key.3.min(t.messages.len());
-    let cur_flags = (key.2 & 0b111) as u8;
-    let (live, outlines, user_md) = ((cur_flags & 4) != 0, (cur_flags & 2) != 0, (cur_flags & 1) != 0);
+    let cur_flags = (key.2 & 0b1111) as u8;
+    let (bubbles, live, outlines, user_md) = ((cur_flags & 8) != 0, (cur_flags & 4) != 0, (cur_flags & 2) != 0, (cur_flags & 1) != 0);
     let cur_rev = t.structural_rev();
     let cur_extras = opencode_kit::model::prompt_extras_generation();
     let cur_first = t.messages.first().map(Message::id);
@@ -540,7 +541,7 @@ fn copy_rows(s: &dyn FindHost, key: &CopyKey, copying: Copying, prev: Option<&So
                 (next, done, hash, last_prompt, None, Some(meta))
             } else {
                 let mut hash = DefaultHasher::new();
-                (live, outlines, user_md).hash(&mut hash);
+                (bubbles, live, outlines, user_md).hash(&mut hash);
                 let next = if shown == 0 { Source::new(0) } else { Source::with_capacity_from(prev) };
                 (next, 0, hash, None, Some(DefaultHasher::new()), None)
             }
@@ -575,6 +576,16 @@ fn copy_rows(s: &dyn FindHost, key: &CopyKey, copying: Copying, prev: Option<&So
                     let Part::Text { text } = part else { continue };
                     let n = texts;
                     texts += 1;
+                    if bubbles
+                        && (text.is_blank()
+                            || session_view::timeline::bubbles::is_text_part_streaming(
+                                &t.messages[..shown],
+                                done,
+                                pi,
+                            ))
+                    {
+                        continue;
+                    }
                     if text.is_blank() && !(last_reply == Some(done) && pi + 1 == a.parts.len()) {
                         continue;
                     }
