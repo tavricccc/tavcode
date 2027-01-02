@@ -16,15 +16,14 @@ use super::{BODY, header, page_with, select, select_some, text_field, text_field
 use crate::host::SettingsHost;
 use crate::preferences::{self, ChoiceCurrent, ChoiceWrite, PreferenceKey, PreferencePage, PreferenceRow, RowDescription, map_options};
 use crate::types::{
-    CODE_FONTS, Font, ReduceMotion, Renderer, RendererOverride, Scheme, ScreenReaderMode, TERMINAL_FONTS, TextRenderer, UI_FONTS, ZOOM_LEVELS, custom_name, font_index, matches_font_name,
+    CODE_FONTS, Font, PetMode, ReduceMotion, Renderer, RendererOverride, Scheme, ScreenReaderMode, TERMINAL_FONTS, TextRenderer, UI_FONTS, ZOOM_LEVELS, custom_name, font_index, matches_font_name,
 };
 use crate::{Settings, TitlebarPosition, list, setting, setting_with};
 
-/// Desktop's defaults, shown as each field's placeholder (`sansDefault`, `monoDefault`,
-/// `terminalDefault`, `packages/app/src/settings/model.tsx:41-45`, `opencode#64797`).
-const UI_DEFAULT: &str = "Inter";
-const CODE_DEFAULT: &str = "OpenMono";
-const TERMINAL_DEFAULT: &str = "OpenMono";
+/// Bundled defaults, shown as each field's placeholder.
+const UI_DEFAULT: &str = "SweiInter";
+const CODE_DEFAULT: &str = "JetBrains Mono";
+const TERMINAL_DEFAULT: &str = "JetBrains Mono";
 
 fn terminal_preview_family(st: &Settings) -> Family {
     let custom = st.terminal_font_name.trim();
@@ -34,8 +33,7 @@ fn terminal_preview_family(st: &Settings) -> Family {
         );
     }
     match st.terminal_font {
-        0 => Family::Named("CommitMono, OpenMono, OpenMono Icons"),
-        1 => Family::Named("IBM Plex Mono, OpenMono, OpenMono Icons"),
+        1 => Family::Named("IBM Plex Mono, JetBrains Mono, OpenMono Icons"),
         2 => Family::SystemMono,
         _ => Family::Named(TERMINAL_FALLBACK),
     }
@@ -103,7 +101,7 @@ impl Fields {
         Fields {
             ui: named(&s.ui_font_name, UI_FONTS[s.ui_font.min(UI_FONTS.len() - 1)].name, s.ui_font == 0),
             code: named(&s.code_font_name, CODE_FONTS[s.code_font.min(CODE_FONTS.len() - 1)].name, s.code_font == 0),
-            terminal: named(&s.terminal_font_name, TERMINAL_FONTS[s.terminal_font.min(TERMINAL_FONTS.len() - 1)], s.terminal_font == 3),
+            terminal: named(&s.terminal_font_name, TERMINAL_FONTS[s.terminal_font.min(TERMINAL_FONTS.len() - 1)], s.terminal_font == 0),
             terminal_edit: TerminalFontEdit::Synced,
         }
     }
@@ -136,14 +134,14 @@ fn code_changed(s: &mut dyn SettingsHost, tx: &mut Tx) {
 
 fn terminal_target(typed: &str) -> (usize, &str) {
     let found = if typed.is_empty() {
-        Some(3)
+        Some(0)
     } else {
         find(&TERMINAL_FONTS, typed)
-            .or_else(|| find(&[TERMINAL_DEFAULT, "CommitMono"], typed).map(|i| [3, 0][i]))
+            .or_else(|| find(&[TERMINAL_DEFAULT, "JetBrainsMono"], typed).map(|_| 0))
     };
     match found {
         Some(i) => (i, ""),
-        None => (3, typed),
+        None => (0, typed),
     }
 }
 
@@ -271,12 +269,37 @@ const CHAT_BUBBLES: PreferenceRow = PreferenceRow::switch(
 )
 .keywords("chat bubbles mode assistant reply hide thinking tools");
 
+const PET_MODE: PreferenceRow = PreferenceRow::select(
+    PreferencePage::Appearance,
+    PreferenceKey::new("settings-pet-mode", "settings-pet-mode-select"),
+    key!("rune.settings.appearance.row.pet.title"),
+    RowDescription::Static(key!("rune.settings.appearance.row.pet.description")),
+    |_| {
+        let choices: &[PetMode] = if cfg!(any(target_os = "windows", target_os = "macos")) {
+            &PetMode::ALL
+        } else {
+            &[PetMode::Off, PetMode::InApp]
+        };
+        map_options(choices, PetMode::name, PetMode::label)
+    },
+    ChoiceCurrent::Static(|s| {
+        if s.pet_mode == PetMode::Desktop && !cfg!(any(target_os = "windows", target_os = "macos")) {
+            PetMode::InApp.name()
+        } else {
+            s.pet_mode.name()
+        }
+    }),
+    ChoiceWrite::Setting(|s, id| s.pet_mode = PetMode::parse(Some(id))),
+)
+.keywords("clawd pet companion mascot desktop");
+
 pub(crate) const PREFERENCES: &[PreferenceRow] = &[
     COLOR_SCHEME,
     CHAT_BUBBLES,
     SHARED_SIDE_PANEL,
     MOBILE_TITLEBAR_BOTTOM,
     PINCH_ZOOM,
+    PET_MODE,
     REDUCE_MOTION,
     SCREEN_READER,
 ];
@@ -503,6 +526,7 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn AppearanceOps, p: &Pal) -> El {
             ),
         ),
         ops.pref_row(p, &PINCH_ZOOM),
+        ops.pref_row(p, &PET_MODE),
     ]);
     let a11y_rows = vec![
         ops.pref_row(p, &REDUCE_MOTION),

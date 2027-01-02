@@ -255,6 +255,7 @@ pub fn build() -> Kernel<App> {
     #[cfg(not(target_arch = "wasm32"))]
     b.with_feature(&crate::open_in::OpenInFeature);
     b.with_feature(&crate::panels::PanelsFeature);
+    b.with_feature(&crate::pet::PetFeature);
     b.with_feature(&crate::projects::ProjectsFeature);
     b.with_feature(&crate::restore::RestoreFeature);
     b.with_feature(&crate::review::ReviewFeature);

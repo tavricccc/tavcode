@@ -171,10 +171,11 @@ pub(crate) fn mac_warm_config() -> rune_update::macos::WarmConfig {
     rune_update::macos::WarmConfig {
         mac_dylib_prefix: Some("libopencode_layer_".to_owned()),
         mac_bundle_fonts: vec![
-            "InterVariable.ttf".to_owned(),
-            "OpenMono-Regular.ttf".to_owned(),
-            "OpenMono-Bold.ttf".to_owned(),
-            "OpenMono-Italic.ttf".to_owned(),
+            "SweiInter-400.ttf".to_owned(),
+            "SweiInter-500.ttf".to_owned(),
+            "SweiInter-600.ttf".to_owned(),
+            "JetBrainsMono-400.ttf".to_owned(),
+            "JetBrainsMono-700.ttf".to_owned(),
         ],
         data_files: PREWARM_DATA_FILES.iter().map(|s| (*s).to_owned()).collect(),
         disable_env_vars: vec!["OPENCODE_RUNE_IMAGE_PAGES".to_owned()],

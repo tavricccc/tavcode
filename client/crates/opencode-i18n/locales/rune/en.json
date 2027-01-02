@@ -1072,5 +1072,10 @@
   "rune.settings.devices.removeConfirm.currentBody": "You're using this device. Unlinking it disconnects this session now.",
   "rune.settings.devices.removeConfirm.legacyBody": "This older client disconnects now and must be linked again.",
   "rune.settings.devices.removeConfirm.processOne": "1 running process will stop immediately.",
-  "rune.settings.devices.removeConfirm.processMany": "{{count}} running processes will stop immediately."
+  "rune.settings.devices.removeConfirm.processMany": "{{count}} running processes will stop immediately.",
+  "rune.settings.appearance.row.pet.title": "Clawd pet",
+  "rune.settings.appearance.row.pet.description": "A small companion that follows what the agents are doing.",
+  "rune.settings.appearance.row.pet.off": "Off",
+  "rune.settings.appearance.row.pet.inApp": "In app",
+  "rune.settings.appearance.row.pet.desktop": "Desktop"
 }

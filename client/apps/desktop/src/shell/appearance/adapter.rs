@@ -30,7 +30,6 @@ use super::Motion;
 use super::background::Background;
 #[cfg(not(target_arch = "wasm32"))]
 use super::custom_themes::{CUSTOM_THEMES, ObservedDir};
-use super::fonts::CommitMonoSource;
 #[cfg(not(target_arch = "wasm32"))]
 use super::host::PreviousExitKind;
 use super::host::{AppearanceHost, BackgroundFocusOrigin, LaunchEnv};
@@ -110,28 +109,6 @@ fn read_previous_exit() -> Option<(PreviousExitKind, std::time::SystemTime)> {
         Previous::Ended { .. } => PreviousExitKind::OtherFatal,
     };
     Some((kind, modified))
-}
-
-fn commit_mono_source() -> CommitMonoSource {
-    CommitMonoSource {
-        #[cfg(not(target_arch = "wasm32"))]
-        faces: crate::commit_mono_fonts,
-        #[cfg(target_arch = "wasm32")]
-        late_urls: crate::LATE_FONTS,
-    }
-}
-
-pub(crate) fn ensure_fonts_for_settings(settings: &Settings, tx: Option<&mut Tx>) {
-    super::fonts::ensure_for_settings_with(settings, commit_mono_source(), tx);
-}
-
-pub(crate) fn ensure_fonts_for_knobs(knobs: &Knobs, tx: Option<&mut Tx>) {
-    super::fonts::ensure_for_knobs_with(
-        knobs,
-        &crate::terminal::TERM_FONT,
-        commit_mono_source(),
-        tx,
-    );
 }
 
 impl AppearanceHost for App {

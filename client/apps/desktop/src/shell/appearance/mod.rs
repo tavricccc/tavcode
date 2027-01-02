@@ -7,7 +7,6 @@
 mod adapter;
 pub mod background;
 pub mod custom_themes;
-pub mod fonts;
 pub(crate) mod host;
 pub mod knobs;
 pub mod language;
@@ -93,16 +92,19 @@ impl Motion {
     }
 }
 
-/// The weights the bundled mono faces answer, as Desktop's `@font-face` rules declare them
-/// (`packages/app/src/index.css`, `opencode#64797`): OpenMono Regular answers every weight below
-/// 600 and OpenMono Bold answers 600 and up. Without them inline code, which Desktop sets at the
-/// medium weight 530 (`session-ui/src/components/markdown.css:431-441`), matched the Bold cut.
-/// Commit Mono, which Desktop doesn't bundle, splits its Regular and Bold cuts the same way.
+/// The weights each static bundled face answers:
+/// - `SweiInter` ships static 400 / 500 / 600 cuts without a variable `wght` axis. Registering
+///   400 up to 499, 500 up to 599, and 600 up to 900 maps UI body weights (400..=499, including
+///   440) to the 400 face, medium weights (500..=599, including 530/540) to the 500 face, and
+///   semibold/bold weights (600..=900) to the 600 face without synthetic faux-bold (`weight > face + 200`).
+/// - `JetBrains Mono` ships static 400 / 700 cuts: Regular answers weights below 600 (including
+///   inline code at 530) and Bold answers 600 and up without synthetic faux-bold.
 pub const FACE_WEIGHTS: &[rune::text::FaceWeights] = &[
-    rune::text::FaceWeights { family: "OpenMono", weight: 400.0, range: (100.0, 599.0) },
-    rune::text::FaceWeights { family: "OpenMono", weight: 700.0, range: (600.0, 900.0) },
-    rune::text::FaceWeights { family: "CommitMono", weight: 400.0, range: (100.0, 599.0) },
-    rune::text::FaceWeights { family: "CommitMono", weight: 700.0, range: (600.0, 900.0) },
+    rune::text::FaceWeights { family: "SweiInter", weight: 400.0, range: (100.0, 499.0) },
+    rune::text::FaceWeights { family: "SweiInter", weight: 500.0, range: (500.0, 599.0) },
+    rune::text::FaceWeights { family: "SweiInter", weight: 600.0, range: (600.0, 900.0) },
+    rune::text::FaceWeights { family: "JetBrains Mono", weight: 400.0, range: (100.0, 599.0) },
+    rune::text::FaceWeights { family: "JetBrains Mono", weight: 700.0, range: (600.0, 900.0) },
 ];
 
 /// Maximum distinct custom font-family lists interned for `AppSpec::families` over a process's
@@ -252,11 +254,10 @@ fn spawn_warm(name: &str, f: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new().name(name.into()).spawn(f).ok();
 }
 
-/// Prewarms the shared custom font store (`Inter` + `OpenMono`, 2.43 MiB), registers deferred lazy
+/// Prewarms the shared custom font store (`SweiInter` + `JetBrains Mono`), registers deferred lazy
 /// PUA icon fonts (`OpenMono-Icons.ttf`; full registration stays deferred until the first PUA
 /// glyph, though Rune's `lazy_pua` lookup may still read its SFNT header and `name` table during
-/// system-family resolution), installs `rune-text`'s platform segmenter hooks, and pre-registers
-/// optional `CommitMono` (1.05 MiB) when selected by `saved` or `--ui-font`/`--code-font`.
+/// system-family resolution), and installs `rune-text`'s platform segmenter hooks.
 ///
 /// Uses `rune::text::face_weights::warm_fonts` rather than `TextSystem::for_window` so
 /// `SharedDefaultFonts::for_custom` (keyed by `(ptr, len)` plus `FACE_WEIGHTS`) hits in `O(1)`
@@ -265,7 +266,7 @@ fn spawn_warm(name: &str, f: impl FnOnce() + Send + 'static) {
 /// `TextSystem`; `warm_fonts` itself leaves `font_epoch` unchanged, while
 /// `register_lazy_pua_fonts` advances it on first registration.
 #[cfg(not(target_arch = "wasm32"))]
-fn prewarm_launch_text_system(saved: Option<&Settings>) {
+fn prewarm_launch_text_system(_saved: Option<&Settings>) {
     static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if STARTED.swap(true, std::sync::atomic::Ordering::AcqRel) {
         return;
@@ -286,13 +287,6 @@ fn prewarm_launch_text_system(saved: Option<&Settings>) {
     let eager = (env.eager_fonts)();
     if !eager.is_empty() {
         rune::text::face_weights::warm_fonts(eager);
-    }
-    if cli_arg("--ui-font").is_some() || cli_arg("--code-font").is_some() {
-        let mut settings = saved.cloned().unwrap_or_default();
-        apply_font_args(&mut settings);
-        fonts::ensure_for_settings(&settings, None);
-    } else if let Some(settings) = saved {
-        fonts::ensure_for_settings(settings, None);
     }
 }
 
@@ -422,9 +416,8 @@ pub fn launch_families() -> (&'static str, &'static str) {
     intern_families(&settings)
 }
 
-/// Interned `(sans, mono)` family lists for `settings`, ensuring optional bundled faces are loaded.
+/// Interned `(sans, mono)` family lists for `settings`.
 pub(crate) fn intern_families(settings: &Settings) -> (&'static str, &'static str) {
-    fonts::ensure_for_settings(settings, None);
     let (sans, mono) = families(settings);
     (intern_family(sans, &UI_FONTS), intern_family(mono, &CODE_FONTS))
 }
@@ -482,9 +475,8 @@ pub(super) fn apply_args_host(host: &mut dyn AppearanceHost) {
     apply_font_args(host.settings_mut());
 }
 
-/// Picks up a change in macOS's Reduce motion, finalizes any pending GPU-recovery settings reset
-/// once storage is ready, and registers on-demand bundled fonts when the `Terminal font` knob
-/// selects Commit Mono (redraw is triggered via `Tx::add_static_font`).
+/// Picks up a change in macOS's Reduce motion and finalizes any pending GPU-recovery settings
+/// reset once storage is ready.
 pub(super) fn poll_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
     renderer::poll_renderer_recovery();
     #[cfg(not(target_arch = "wasm32"))]
@@ -497,7 +489,6 @@ pub(super) fn poll_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
     }
     #[cfg(target_arch = "wasm32")]
     let recovery_announced = false;
-    fonts::ensure_for_knobs(host.knobs_untracked(), Some(tx));
     let changed = custom_themes::poll(host, tx) || recovery_announced;
     let system = host.motion().system.get();
     if system == host.motion().applied {
@@ -517,31 +508,29 @@ pub(super) fn apply_appearance_host(host: &mut dyn AppearanceHost) {
     themes::set_active(&host.settings().theme);
     opencode_ui::keymap::overrides::apply(&host.settings().keybinds);
     apply_reduce_motion_host(host);
-    fonts::ensure_for_settings(host.settings(), None);
     let terminal_font = host.settings().terminal_font;
     host.set_terminal_font_knob(terminal_font);
     host.set_terminal_custom_font(&host.settings().terminal_font_name);
     language::apply_spellcheck_languages(&host.settings().spellcheck_languages);
 }
 
-fn apply_terminal_font_with(host: &mut dyn AppearanceHost, i: usize, name: &str, tx: Option<&mut Tx>) {
+fn apply_terminal_font_with(host: &mut dyn AppearanceHost, i: usize, name: &str) {
     let name = name.to_owned();
     host.set_terminal_custom_font(&name);
     host::change_settings(host, |s| {
         s.terminal_font = i;
         s.terminal_font_name = name;
     });
-    fonts::ensure_for_settings(host.settings(), tx);
     host.set_terminal_font_knob(i);
 }
 
 pub(super) fn apply_terminal_font_host(host: &mut dyn AppearanceHost, i: usize, name: &str) {
-    apply_terminal_font_with(host, i, name, None);
+    apply_terminal_font_with(host, i, name);
 }
 
 pub(super) fn set_terminal_font_host(host: &mut dyn AppearanceHost, i: usize, name: &str, tx: &mut Tx) {
     tx.instant();
-    apply_terminal_font_with(host, i, name, Some(tx));
+    apply_terminal_font_with(host, i, name);
 }
 
 pub(super) fn set_ui_font_host(host: &mut dyn AppearanceHost, i: usize, tx: &mut Tx) {
@@ -555,7 +544,6 @@ pub(super) fn set_ui_font_named_host(host: &mut dyn AppearanceHost, i: usize, na
         s.ui_font = i.min(UI_FONTS.len() - 1);
         s.ui_font_name = name;
     });
-    fonts::ensure_for_settings(host.settings(), Some(tx));
     let (sans, mono) = families(host.settings());
     tx.set_font_families(sans, mono);
 }
@@ -571,7 +559,6 @@ pub(super) fn set_code_font_named_host(host: &mut dyn AppearanceHost, i: usize, 
         s.code_font = i.min(CODE_FONTS.len() - 1);
         s.code_font_name = name;
     });
-    fonts::ensure_for_settings(host.settings(), Some(tx));
     let (sans, mono) = families(host.settings());
     tx.set_font_families(sans, mono);
 }

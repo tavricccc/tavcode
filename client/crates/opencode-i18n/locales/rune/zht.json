@@ -406,5 +406,10 @@
   "rune.settings.appearance.row.chatBubbles.description": "每段 AI 回覆各用一個氣泡，隱藏思考和工具紀錄",
   "rune.settings.appearance.row.screenReader.title": "螢幕閱讀器",
   "rune.settings.appearance.row.screenReader.description": "播報聊天狀態並啟用螢幕閱讀器支援，或自動偵測",
-  "rune.timeline.bubbles.replyFailed": "回覆失敗"
+  "rune.timeline.bubbles.replyFailed": "回覆失敗",
+  "rune.settings.appearance.row.pet.title": "Clawd 桌寵",
+  "rune.settings.appearance.row.pet.description": "跟著代理狀態活動的小夥伴。",
+  "rune.settings.appearance.row.pet.off": "關閉",
+  "rune.settings.appearance.row.pet.inApp": "對話中",
+  "rune.settings.appearance.row.pet.desktop": "桌面"
 }

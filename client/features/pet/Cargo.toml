@@ -1,0 +1,16 @@
+[package]
+name = "opencode-feature-pet"
+version = "0.0.1"
+description = "Clawd companion pet (in-app composer companion and floating desktop window) for OpenCode (Rune)"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[dependencies]
+opencode-kernel = { path = "../../crates/opencode-kernel" }
+rune.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+
+[lints]
+workspace = true

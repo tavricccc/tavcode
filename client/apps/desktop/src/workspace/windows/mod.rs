@@ -123,6 +123,8 @@ pub use adapter::{sync_shown, view_scale, visit_other_windows_cached_user_messag
 pub use close::handle;
 #[cfg(not(target_arch = "wasm32"))]
 pub use open::{launch, open_rest, opened};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use open::displays;
 pub use open::{new_window, open_settings_window};
 pub(crate) use registry::fnv1a_64;
 #[cfg(not(target_arch = "wasm32"))]
