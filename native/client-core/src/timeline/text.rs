@@ -188,3 +188,8 @@ pub fn join_selected_segments<'a>(segments: &[(&'a str, &'a str)]) -> String {
     }
     out
 }
+
+/// Milliseconds since 1970 of an ISO-8601 time.
+pub fn parse_ms(iso: &str) -> Option<i64> {
+    DateTime::parse_from_rfc3339(iso).ok().map(|at| at.timestamp_millis())
+}

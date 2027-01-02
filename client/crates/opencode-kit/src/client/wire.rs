@@ -47,6 +47,10 @@ pub enum Incoming {
     /// Every direct subagent session of `parent` (the reply to `Request::Children`).
     Children { parent: String, sessions: Vec<SessionInfo> },
     Messages { session: String, messages: Vec<Message> },
+    /// Rows of a loaded conversation that are new or changed, complete as they are now, and the
+    /// ids of those that are gone. Rows that stayed the same may be among them, to say where the
+    /// new ones belong.
+    Rows { session: String, messages: Vec<Message>, removed: Vec<String> },
     Event { ty: String, data: Value },
     /// Zero-DOM `session.text.delta` / `session.reasoning.delta` SSE fast path.
     Delta(StreamDelta),
