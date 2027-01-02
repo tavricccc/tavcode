@@ -323,7 +323,11 @@ pub struct Thread {
     pub runtime_mode: RuntimeMode,
     pub acp_session_id: Option<String>,
     pub status: ThreadStatus,
+    /// Put away in the web app. Nothing else acts on it.
     pub settled: bool,
+    /// The user needs no more reminding of how it ended. Whatever happens next undoes this.
+    #[serde(default)]
+    pub dismissed: bool,
     #[serde(default)]
     pub bot: bool,
     pub unread: bool,
@@ -338,6 +342,9 @@ pub struct Thread {
     /// Only known while the agent's process lives, and never saved.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub background_tasks: Vec<ThreadBackgroundTask>,
+    /// The agent has put a question to the user that is still open. Never saved either.
+    #[serde(default)]
+    pub asks: bool,
     pub created_at: String,
     pub updated_at: String,
     pub last_message_at: String,

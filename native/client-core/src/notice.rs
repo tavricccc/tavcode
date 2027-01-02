@@ -11,7 +11,7 @@ pub fn notice(
 ) -> Option<String> {
     let previous = previous.filter(|p| settings.notifications_enabled && *p != thread.status)?;
     match thread.status {
-        ThreadStatus::NeedsApproval => Some("等待核准".to_owned()),
+        ThreadStatus::NeedsApproval => Some(if thread.asks { "有問題等你回答" } else { "等待核准" }.to_owned()),
         ThreadStatus::Error if let Some(schedule) = &thread.auto_resume => {
             let goes_on = schedule.reason == "manual"
                 || !schedule.resume_at.is_empty() && schedule.automatic.unwrap_or(settings.auto_resume_enabled);

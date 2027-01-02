@@ -425,7 +425,7 @@ impl SessionManager {
         }
     }
 
-    fn publish_thread(&self, thread_id: &str) {
+    pub(super) fn publish_thread(&self, thread_id: &str) {
         if let Some(thread) = self.store.get_thread(thread_id) {
             self.emit_thread_upsert(thread);
         }

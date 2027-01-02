@@ -1,11 +1,11 @@
 //! Small building blocks shared by every screen: icons, buttons, marks, chips and the window buttons.
 
 use crate::ui::bounce::bouncy_box;
-use crate::format::format_short_countdown;
 use crate::platform::{Feature, Haptic, feel, supports};
 use crate::theme::monogram_tone;
 use crate::icons::driver_mark_image;
-use crate::protocol::{DriverKind, Thread, ThreadAutoResume, ThreadStatus};
+use crate::protocol::{DriverKind, Thread};
+use crate::ui::standing::Standing;
 use crate::theme::ThemeTokens;
 use crate::ui::TavcodeApp;
 use crate::ui::loader_shapes::SHAPES;
@@ -372,29 +372,16 @@ impl TavcodeApp {
             .when_some(badge, |s, b| s.child(badge_pill(b, t).absolute().left(px(size * 0.68)).bottom(px(-4.0))))
     }
 
-    /// Whether a conversation that waits for its quota will not go on by itself.
-    fn resume_paused(&self, thread: &Thread, resume: &ThreadAutoResume) -> bool {
-        resume.provider_instance_id != thread.provider_instance_id
-            || (resume.reason != "manual" && !resume.automatic.unwrap_or_else(|| self.auto_resume_for(Some(&thread.environment_id))))
+    /// Status chip of a subagent.
+    pub fn subagent_state(&self, thread: &Thread) -> Div {
+        let (symbol, label, tone) =
+            self.standing(thread).look().unwrap_or_else(|| (Some("circle-check"), "已完成".into(), Tone::Success));
+        tone.chip(&self.theme, |size, fg| Some(status_symbol(symbol, thread, size, fg, &self.theme))).child(label)
     }
 
-    /// Whether a conversation is at work, waits for an answer or has one that was not read yet.
-    pub fn needs_attention(&self, thread: &Thread) -> bool {
-        (thread.unread && !thread.settled)
-            || matches!(thread.status, ThreadStatus::Running | ThreadStatus::WaitingSubagent | ThreadStatus::NeedsApproval)
-            || thread.awaits_background()
-            || thread.auto_resume.as_ref().is_some_and(|resume| !self.resume_paused(thread, resume))
-    }
-
-    /// Status chip of a thread; `None` for a finished chat that was already read.
-    pub fn thread_state(&self, thread: &Thread, show_idle: bool) -> Option<Div> {
-        let (symbol, label, tone) = self.thread_status(thread, show_idle)?;
-        Some(tone.chip(&self.theme, |size, fg| Some(status_symbol(symbol, thread, size, fg, &self.theme))).child(label))
-    }
-
-    /// The same without a background, for a list.
-    pub fn thread_state_text(&self, thread: &Thread, show_idle: bool) -> Option<Div> {
-        let (symbol, label, tone) = self.thread_status(thread, show_idle)?;
+    /// The status without a background, for a list.
+    pub fn thread_state_text(&self, thread: &Thread, standing: &Standing) -> Option<Div> {
+        let (symbol, label, tone) = standing.look()?;
         let color = tone.on_page(&self.theme);
         Some(
             div()
@@ -407,31 +394,6 @@ impl TavcodeApp {
                 .child(status_symbol(symbol, thread, 12.0, color, &self.theme))
                 .child(label),
         )
-    }
-
-    /// Symbol, words and tone of the status; without a symbol it is at work.
-    fn thread_status(&self, thread: &Thread, show_idle: bool) -> Option<(Option<&'static str>, String, Tone)> {
-        if let Some(ar) = &thread.auto_resume {
-            if self.resume_paused(thread, ar) {
-                return Some((Some("clock-3"), "已暫停".into(), Tone::Muted));
-            }
-            if ar.resume_at.is_empty() {
-                return Some((Some("clock-3"), "等待重試".into(), Tone::Muted));
-            }
-            let label = format_short_countdown(&ar.resume_at, ar.reason != "limit_reached");
-            return Some((Some("clock-3"), label, Tone::Accent));
-        }
-        let (symbol, label, tone) = match thread.status {
-            ThreadStatus::Running => (None, "執行中", Tone::Accent),
-            ThreadStatus::WaitingSubagent => (Some("clock-3"), "等待中", Tone::Muted),
-            ThreadStatus::NeedsApproval => (Some("shield-question"), "待核准", Tone::Warning),
-            ThreadStatus::Error => (Some("circle-alert"), "錯誤", Tone::Error),
-            ThreadStatus::Idle if thread.awaits_background() => (Some("clock-3"), "等待中", Tone::Muted),
-            ThreadStatus::Idle if !show_idle => return None,
-            ThreadStatus::Idle => (Some("circle-check"), "已完成", Tone::Success),
-            ThreadStatus::Stopped => (Some("circle-stop"), "已停止", Tone::Muted),
-        };
-        Some((symbol, label.into(), tone))
     }
 }
 

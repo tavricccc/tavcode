@@ -100,6 +100,7 @@ pub struct ThreadPatch {
     pub acp_session_id: Option<Option<String>>,
     pub status: Option<ThreadStatus>,
     pub settled: Option<bool>,
+    pub dismissed: Option<bool>,
     pub unread: Option<bool>,
     pub auto_resume: Option<Option<ThreadAutoResume>>,
     pub diff_added: Option<i64>,
@@ -251,6 +252,8 @@ pub struct DaemonStore {
     background_tasks: RwLock<HashMap<String, Vec<ThreadBackgroundTask>>>,
     /// What tavcode itself does or waits for in a conversation.
     own_tasks: RwLock<HashMap<String, Vec<ThreadBackgroundTask>>>,
+    /// The questions to the user that are open, by conversation.
+    questions: RwLock<HashMap<String, HashSet<String>>>,
 }
 
 impl DaemonStore {
@@ -264,14 +267,29 @@ impl DaemonStore {
         }
     }
 
-    fn with_background_tasks(&self, mut thread: Thread) -> Thread {
+    fn with_live_state(&self, mut thread: Thread) -> Thread {
         if let Some(tasks) = self.background_tasks.read().get(&thread.id) {
             thread.background_tasks = tasks.clone();
         }
         if let Some(tasks) = self.own_tasks.read().get(&thread.id) {
             thread.background_tasks.extend(tasks.iter().cloned());
         }
+        thread.asks = self.questions.read().contains_key(&thread.id);
         thread
+    }
+
+    /// Whether this changed anything.
+    pub fn set_question(&self, thread_id: &str, request_id: &str, open: bool) -> bool {
+        let mut all = self.questions.write();
+        if open {
+            return all.entry(thread_id.to_owned()).or_default().insert(request_id.to_owned());
+        }
+        let Some(asked) = all.get_mut(thread_id) else { return false };
+        let removed = asked.remove(request_id);
+        if asked.is_empty() {
+            all.remove(thread_id);
+        }
+        removed
     }
 
     pub fn add_own_task(&self, thread_id: &str, task: ThreadBackgroundTask) {
@@ -316,6 +334,7 @@ impl DaemonStore {
             search_index: RwLock::new(SearchIndexState::Empty),
             background_tasks: RwLock::default(),
             own_tasks: RwLock::default(),
+            questions: RwLock::default(),
         };
         store.ensure_defaults();
         Ok(store)
@@ -481,7 +500,7 @@ impl DaemonStore {
             .prepare_cached(&format!("SELECT {THREAD_COLS} FROM threads ORDER BY last_message_at DESC, updated_at DESC"))
             .ok()
             .and_then(|mut s| s.query_map([], map_thread).ok()
-                .map(|it| it.filter_map(Result::ok).map(|thread| self.with_background_tasks(thread)).collect()))
+                .map(|it| it.filter_map(Result::ok).map(|thread| self.with_live_state(thread)).collect()))
             .unwrap_or_default();
 
         let usage: Vec<ProviderUsageSnapshot> = conn
@@ -1463,7 +1482,7 @@ impl DaemonStore {
             .optional()
             .ok()
             .flatten()
-            .map(|thread| self.with_background_tasks(thread));
+            .map(|thread| self.with_live_state(thread));
         res
     }
 
@@ -1512,7 +1531,7 @@ impl DaemonStore {
             values.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
         stmt.query_map(param_refs.as_slice(), map_thread)
             .ok()
-            .map(|it| it.filter_map(Result::ok).map(|thread| self.with_background_tasks(thread)).collect())
+            .map(|it| it.filter_map(Result::ok).map(|thread| self.with_live_state(thread)).collect())
             .unwrap_or_default()
     }
 
@@ -1540,7 +1559,7 @@ impl DaemonStore {
         };
         stmt.query_map(params![parent_thread_id], map_thread)
             .ok()
-            .map(|it| it.filter_map(Result::ok).map(|thread| self.with_background_tasks(thread)).collect())
+            .map(|it| it.filter_map(Result::ok).map(|thread| self.with_live_state(thread)).collect())
             .unwrap_or_default()
     }
 
@@ -1573,6 +1592,8 @@ impl DaemonStore {
         let existing = self.get_thread(id)?;
         let ts = now_iso();
         let status_changed = patch.status.is_some();
+        let news = status_changed || patch.unread == Some(true) || patch.auto_resume.is_some();
+        let dismissed = patch.dismissed.unwrap_or(existing.dismissed && !news);
 
         let auto_resume_json = match patch.auto_resume {
             None => existing
@@ -1594,8 +1615,9 @@ impl DaemonStore {
                     acp_session_id = ?12, status = ?13, settled = ?14, unread = ?15,
                     auto_resume_json = ?16, diff_added = ?17, diff_removed = ?18,
                     active_subagents = ?19, total_subagents = ?20,
-                    context_used = ?21, context_max = ?22, updated_at = ?23, last_message_at = ?24
-                 WHERE id = ?25",
+                    context_used = ?21, context_max = ?22, updated_at = ?23, last_message_at = ?24,
+                    dismissed = ?25
+                 WHERE id = ?26",
                 params![
                     patch.title,
                     patch.branch.unwrap_or(existing.branch),
@@ -1621,6 +1643,7 @@ impl DaemonStore {
                     patch.context_max.unwrap_or(existing.context_max),
                     ts,
                     patch.last_message_at.unwrap_or(existing.last_message_at),
+                    dismissed,
                     id
                 ],
             );
@@ -3181,7 +3204,7 @@ const THREAD_COLS: &str = "id, environment_id, environment_name, project_id, pro
     model, thinking_level, runtime_mode, acp_session_id, status, settled, unread,
     auto_resume_json, diff_added, diff_removed, active_subagents, total_subagents,
     context_used, context_max, created_at, updated_at, last_message_at,
-    EXISTS(SELECT 1 FROM bot_threads WHERE thread_id = threads.id)";
+    EXISTS(SELECT 1 FROM bot_threads WHERE thread_id = threads.id), dismissed";
 
 fn write_json_str(buf: &mut Vec<u8>, s: &str) {
     let bytes = s.as_bytes();
@@ -3329,6 +3352,7 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             acp_session_id TEXT,
             status TEXT NOT NULL DEFAULT 'idle',
             settled INTEGER NOT NULL DEFAULT 0,
+            dismissed INTEGER NOT NULL DEFAULT 0,
             unread INTEGER NOT NULL DEFAULT 0,
             auto_resume_json TEXT,
             diff_added INTEGER NOT NULL DEFAULT 0,
@@ -3505,6 +3529,10 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
 
     // Safe migrations for older DBs
     let _ = conn.execute("ALTER TABLE threads ADD COLUMN settled INTEGER NOT NULL DEFAULT 0;", []);
+    if conn.execute("ALTER TABLE threads ADD COLUMN dismissed INTEGER NOT NULL DEFAULT 0;", []).is_ok() {
+        // Failures of the past that the user has seen would otherwise all come back as news.
+        conn.execute("UPDATE threads SET dismissed = 1 WHERE unread = 0 OR settled = 1", [])?;
+    }
     let _ = conn.execute(
         "ALTER TABLE provider_instances ADD COLUMN share_host_config INTEGER NOT NULL DEFAULT 1;",
         [],
@@ -3635,6 +3663,8 @@ fn map_thread(r: &Row) -> rusqlite::Result<Thread> {
         updated_at: r.get(31)?,
         last_message_at: r.get(32)?,
         bot: r.get(33)?,
+        dismissed: r.get(34)?,
+        asks: false,
     })
 }
 

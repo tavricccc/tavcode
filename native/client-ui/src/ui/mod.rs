@@ -34,6 +34,7 @@ mod disclosure;
 mod scroll;
 mod shapes;
 mod slide;
+mod standing;
 mod touch_selection;
 pub(crate) mod timeline_virtual;
 pub mod tokens;
@@ -585,13 +586,13 @@ pub struct TavcodeApp {
     pub search_seq: u64,
     pub search_loading: bool,
     pub search_matches: HashMap<String, ThreadSearchMatch>,
-    pub filter_status: String,
     pub filter_include_subagents: bool,
     /// Conversations whose subagents the user showed or hid in the list.
     subagents_shown: HashMap<String, bool>,
     /// Conversations that also list their finished subagents.
     ended_subagents_shown: HashSet<String>,
-    pub filter_show_settled: bool,
+    /// The open conversation, when it was read just now.
+    just_read: Option<String>,
 
     // Drawer data
     pub diff_files: Vec<DiffFileSummary>,
@@ -1067,11 +1068,10 @@ impl TavcodeApp {
             search_seq: 0,
             search_loading: false,
             search_matches: HashMap::new(),
-            filter_status: "all".to_string(),
             filter_include_subagents: false,
             subagents_shown: HashMap::new(),
             ended_subagents_shown: HashSet::new(),
-            filter_show_settled: false,
+            just_read: None,
             diff_files: Vec::new(),
             selected_diff_path: None,
             selected_diff_content: String::new(),
@@ -1926,7 +1926,7 @@ impl TavcodeApp {
                     if let Some(first) = self
                         .threads
                         .iter()
-                        .find(|t| t.parent_thread_id.is_none() && !t.settled)
+                        .find(|t| t.parent_thread_id.is_none())
                         .or_else(|| self.threads.first())
                     {
                         let id = first.id.clone();
@@ -2621,6 +2621,9 @@ impl TavcodeApp {
 
     /// Tells the thread's device that its reply was seen, so every other device shows it read too.
     fn mark_viewed_read(&mut self, window: &Window) {
+        if self.just_read.is_some() && self.just_read != self.active_thread_id {
+            self.just_read = None;
+        }
         if !window.is_window_active() || !matches!(self.active_modal, ActiveModal::None) || !self.thread_in_sight() {
             return;
         }
@@ -2631,6 +2634,7 @@ impl TavcodeApp {
         if let Some(thread) = self.threads.iter_mut().find(|t| t.id == id) {
             thread.unread = false;
         }
+        self.just_read = Some(id.clone());
         let (api, tx) = (self.api.clone(), self.ui_tx.clone());
         self.rt.spawn(async move {
             let patch = serde_json::json!({ "unread": false });
@@ -2691,22 +2695,6 @@ impl TavcodeApp {
                 if !self.filter_include_subagents && t.parent_thread_id.is_some() {
                     return false;
                 }
-                if !self.filter_show_settled && t.settled {
-                    return false;
-                }
-                match self.filter_status.as_str() {
-                    "active" if t.status != ThreadStatus::Running => return false,
-                    "waiting"
-                        if !matches!(
-                            t.status,
-                            ThreadStatus::WaitingSubagent | ThreadStatus::NeedsApproval
-                        ) =>
-                    {
-                        return false;
-                    }
-                    "error" if t.status != ThreadStatus::Error => return false,
-                    _ => {}
-                }
                 if !q.is_empty() {
                     let in_title = t.title.to_lowercase().contains(&q);
                     let in_proj = t
@@ -2725,13 +2713,14 @@ impl TavcodeApp {
             })
             .cloned()
             .collect();
+        let concerns: HashMap<String, standing::Concern> =
+            out.iter().map(|thread| (thread.id.clone(), self.listed_concern(thread))).collect();
         // Bots stay in place when a background turn finishes.
         out.sort_by(|a, b| match (a.bot, b.bot) {
             (true, true) => a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)),
-            (false, false) => self
-                .needs_attention(b)
-                .cmp(&self.needs_attention(a))
-                .then_with(|| b.last_message_at.cmp(&a.last_message_at)),
+            (false, false) => {
+                concerns[&a.id].cmp(&concerns[&b.id]).then_with(|| b.last_message_at.cmp(&a.last_message_at))
+            }
             _ => b.bot.cmp(&a.bot),
         });
         out
@@ -2836,8 +2825,10 @@ impl TavcodeApp {
         self.show_chat();
     }
 
-    pub fn set_settled(&mut self, thread_id: &str, settled: bool) {
-        self.organize_conversation(thread_id, if settled { "settle" } else { "unsettle" });
+    /// The user has seen how it ended and wants no more reminding.
+    pub fn put_aside(&mut self, thread_id: &str) {
+        self.just_read = None;
+        self.organize_conversation(thread_id, "dismiss");
     }
 
     fn organize_conversation(&mut self, thread_id: &str, action: &'static str) {

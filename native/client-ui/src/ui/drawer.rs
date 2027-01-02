@@ -1826,7 +1826,7 @@ fn render_subagent_live_view(
                         }))
                         .child(SharedString::from(child.title.clone())),
                 )
-                .children(app.thread_state(child, true)),
+                .child(app.subagent_state(child)),
         )
         // Compact TimelineView for the subagent thread
         .child(if app.opening(&child.id) {

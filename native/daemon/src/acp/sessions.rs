@@ -147,7 +147,7 @@ Rules:\n\
 - prepare_bash (deferred): before running long (>6000 bytes) or double-backslash Git Bash scripts on Windows, pass the original script as command and run the returned command in Bash through normal approvals. Never include secrets.\n\
 - Delegate only when explicitly requested, exclusively through tavcode delegate_task. Never use provider-native subagents, agent CLIs or thread_create as a substitute. If already delegated, any authorized additional work must be a sibling reporting to the root.\n\
 - Wait for automatic reports. After a direct report NEVER proactively read that delegate again. No polling, status checks or progress reads by any tool unless explicitly requested by the user. Never bulk-read agent histories without necessity. For essential missing context start with the latest 3 text messages only, then narrow by keyword. No tools, thinking or raw history unless specifically needed.\n\
-- thread_create: only when user asks to open/hand off to a new independent thread; after handing off the whole task, you may settle this thread via thread_organize(settle).\n\
+- thread_create: only when user asks to open/hand off to a new independent thread.\n\
 - thread_read: Even an explicit user-supplied thr_ ID is NOT permission to read bulk history. Only read when needed, start with overview limit=3. For specifically requested diagnostics use mode=\"status\", includeDiff=true or targeted afterSeq/nextSeq pagination, never full=true without necessity. A delegate notification is not a request to read.\n\
 - thread_search: to find an earlier conversation the user mentions, omit threadId. Then read only what is needed.\n\
 - To wait for another conversation: wait_for_thread. For GitHub CI of a pushed commit: wait_for_ci, never `gh run watch` or polling. Then end your turn; tavcode wakes you with the result.\n\
@@ -1657,6 +1657,7 @@ impl SessionManager {
                         );
                     }
                 }
+                self.set_question(thread_id, &request_id, true);
                 let ev = self.store.append_event(
                     thread_id,
                     "form_request",
@@ -1703,6 +1704,7 @@ impl SessionManager {
                     }
                 }
                 if let Some(rid) = cancelled_id {
+                    self.set_question(thread_id, &rid, false);
                     let ev = self.store.append_event(
                         thread_id,
                         "form_resolved",
@@ -1783,6 +1785,7 @@ impl SessionManager {
         if let Some(map) = self.pending_secrets.lock().remove(thread_id) {
             for (req_id, sec) in map {
                 let _ = sec.tx.send(None);
+                self.set_question(thread_id, &req_id, false);
                 let ev = self.store.append_event(
                     thread_id,
                     "secret_resolved",
@@ -1889,6 +1892,7 @@ impl SessionManager {
                 || live.pending_forms.values().any(|f| !f.is_async)
         };
 
+        self.set_question(thread_id, &reply.request_id, false);
         let status = match reply.action.as_str() {
             "accept" => "submitted",
             "decline" => "declined",
@@ -1928,6 +1932,7 @@ impl SessionManager {
             .entry(thread_id.to_string())
             .or_default()
             .insert(request_id.clone(), PendingSecret { tx });
+        self.set_question(thread_id, &request_id, true);
         let ev = self.store.append_event(
             thread_id,
             "secret_request",
@@ -1963,6 +1968,7 @@ impl SessionManager {
             "cancelled"
         };
         let _ = sec.tx.send(value);
+        self.set_question(thread_id, &input.request_id, false);
         let ev = self.store.append_event(
             thread_id,
             "secret_resolved",
@@ -1982,6 +1988,7 @@ impl SessionManager {
                 .is_some()
         };
         if removed {
+            self.set_question(thread_id, request_id, false);
             let ev = self.store.append_event(
                 thread_id,
                 "secret_resolved",
@@ -1989,6 +1996,13 @@ impl SessionManager {
                 None,
             );
             self.emit_thread_event(ev);
+        }
+    }
+
+    /// Tells every device whether the user has something to answer.
+    fn set_question(&self, thread_id: &str, request_id: &str, open: bool) {
+        if self.store.set_question(thread_id, request_id, open) {
+            self.publish_thread(thread_id);
         }
     }
 
@@ -2017,6 +2031,11 @@ impl SessionManager {
             },
             "unsettle" => ThreadPatch {
                 settled: Some(false),
+                ..Default::default()
+            },
+            "dismiss" => ThreadPatch {
+                dismissed: Some(true),
+                unread: Some(false),
                 ..Default::default()
             },
             "rename" => {
@@ -2659,7 +2678,7 @@ impl SessionManager {
             .refresh_parent_after_child_change(parent_id)
             .await
             .unwrap_or(parent);
-        if refreshed.status == ThreadStatus::Stopped || refreshed.settled {
+        if refreshed.status == ThreadStatus::Stopped {
             return;
         }
         let note = report.note();

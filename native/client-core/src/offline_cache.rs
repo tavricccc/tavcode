@@ -104,6 +104,8 @@ impl OfflineCache {
                 thread.status = ThreadStatus::Idle;
             }
             thread.background_tasks.clear();
+            thread.active_subagents = 0;
+            thread.asks = false;
         }
         (!list.threads.is_empty()).then_some(list)
     }

@@ -642,37 +642,35 @@ fn conversations_slide_over_each_other_and_back() {
 fn thread_filters_fit_a_phone_and_take_taps_above_the_label(cx: &mut gpui::TestAppContext) {
     struct Filters {
         scroll: ScrollHandle,
-        settled: bool,
+        with_agents: bool,
     }
     impl gpui::Render for Filters {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let ui = tavcode_ui_bundle::UiSnapshot::builtin();
             let t = &ThemeTokens::from_bundle(ui.clone(), tavcode_ui_bundle::SizeClass::Compact, "default", false);
             let labels = &ui.text.sidebar;
-            let device = if self.settled { "DESKTOP-LONG-DEVICE-NAME" } else { &labels.all_devices };
+            let device = if self.with_agents { "DESKTOP-LONG-DEVICE-NAME" } else { &labels.all_devices };
             div().w(px(375.0)).child(
                 chip_line("filters", t)
                     .track_scroll(&self.scroll)
-                    .child(filter_chip("device", device.to_string(), self.settled, true, t))
-                    .child(filter_chip("status", ui.text.phone.all_status.to_string(), false, true, t))
-                    .child(filter_chip("agents", labels.include_subagents.to_string(), false, false, t))
-                    .child(filter_chip("settled", labels.include_settled.to_string(), self.settled, false, t)
-                        .debug_selector(|| "settled".into())
+                    .child(filter_chip("device", device.to_string(), self.with_agents, true, t))
+                    .child(filter_chip("agents", labels.include_subagents.to_string(), self.with_agents, false, t)
+                        .debug_selector(|| "agents".into())
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.settled = true;
+                            this.with_agents = true;
                             cx.notify();
                         }))),
             )
         }
     }
     let scroll = ScrollHandle::new();
-    let (view, cx) = cx.add_window_view(|_, _| Filters { scroll: scroll.clone(), settled: false });
+    let (view, cx) = cx.add_window_view(|_, _| Filters { scroll: scroll.clone(), with_agents: false });
     cx.run_until_parked();
     assert_eq!(scroll.max_offset().x, px(0.0));
-    let target = cx.debug_bounds("settled").unwrap();
+    let target = cx.debug_bounds("agents").unwrap();
     assert!(target.size.height >= px(42.0));
     cx.simulate_click(gpui::point(target.center().x, target.top() + px(2.0)), Default::default());
     cx.run_until_parked();
-    assert!(cx.read_entity(&view, |view, _| view.settled));
+    assert!(cx.read_entity(&view, |view, _| view.with_agents));
     assert_eq!(scroll.max_offset().x, px(0.0));
 }

@@ -6,6 +6,7 @@ use crate::protocol::Thread;
 use crate::theme::ThemeTokens;
 use crate::ui::TavcodeApp;
 use crate::ui::chat::PaneInfo;
+use crate::ui::sidebar::DISMISS;
 use crate::ui::parts::{TooltipExt, alpha, caption_space, icon, icon_button, tap_while_gliding, title_bar};
 use crate::platform::{Feature, supports};
 use crate::ws::WsConnectionState;
@@ -179,11 +180,10 @@ pub(super) fn render_chat_header(
                 .into_any_element()
             }
             HeaderItem::SettleButton => {
-                let thread = thread?;
-                let (id, settled) = (thread.id.clone(), thread.settled);
-                let (name, tip) = if settled { ("archive-restore", &labels.unsettle) } else { ("archive", &labels.settle) };
-                icon_button("settle", name, tip.to_string(), size, settled, t,
-                    cx.listener(move |this, _, _, _| this.set_settled(&id, !settled)))
+                let thread = thread.filter(|thread| app.standing(thread).can_dismiss_open())?;
+                let id = thread.id.clone();
+                icon_button("dismiss", "check", DISMISS, size, false, t,
+                    cx.listener(move |this, _, _, _| this.put_aside(&id)))
                 .into_any_element()
             }
             HeaderItem::DetailsButton => {

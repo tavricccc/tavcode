@@ -658,10 +658,6 @@ impl McpServer {
                 Ok(tool_result(json!({ "instances": data }), false))
             }
             "thread_list" => {
-                let include_settled = args
-                    .get("includeSettled")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
                 let threads: Vec<Value> = self
                     .store
                     .list_threads(&ThreadListFilter {
@@ -682,13 +678,11 @@ impl McpServer {
                         ),
                     })
                     .into_iter()
-                    .filter(|t| include_settled || !t.settled)
                     .map(|t| {
                         json!({
                             "id": t.id,
                             "title": t.title,
                             "status": t.status,
-                            "settled": t.settled,
                             "environmentId": t.environment_id,
                             "environmentName": t.environment_name,
                             "projectId": t.project_id,
@@ -1168,6 +1162,10 @@ impl McpServer {
                     .filter(|s| !s.is_empty())
                     .or(caller_thread_id)
                     .ok_or_else(|| "threadId is required".to_string())?;
+                // What the user has seen and put aside is not for an agent to decide.
+                if action != "rename" {
+                    return Err(format!("Unknown organize action: {action}"));
+                }
                 let title = args.get("title").and_then(|v| v.as_str());
                 match self.sessions.organize_thread(tid, action, title)? {
                     Some(u) => Ok(tool_result(
@@ -1175,7 +1173,6 @@ impl McpServer {
                             "ok": true,
                             "threadId": u.id,
                             "title": u.title,
-                            "settled": u.settled,
                         }),
                         false,
                     )),
@@ -1705,20 +1702,19 @@ fn deferred_tool_defs() -> Vec<(Value, &'static str)> {
         (
             json!({
                 "name": "thread_list",
-                "description": "List threads filtered by project, environment, status, or settled state.",
+                "description": "List threads filtered by project, environment, or status.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "projectId": { "type": "string" },
                         "environmentId": { "type": "string" },
                         "status": { "type": "string" },
-                        "includeSettled": { "type": "boolean" },
                         "limit": { "type": "number" }
                     },
                     "additionalProperties": false
                 }
             }),
-            "thread list settle archive",
+            "thread list",
         ),
         (
             json!({
@@ -1785,19 +1781,19 @@ fn deferred_tool_defs() -> Vec<(Value, &'static str)> {
         (
             json!({
                 "name": "thread_organize",
-                "description": "Organize a thread: settle, unsettle, or rename.",
+                "description": "Rename a thread.",
                 "inputSchema": {
                     "type": "object",
                     "required": ["action"],
                     "properties": {
                         "threadId": { "type": "string" },
-                        "action": { "type": "string", "enum": ["settle", "unsettle", "rename"] },
+                        "action": { "type": "string", "enum": ["rename"] },
                         "title": { "type": "string" }
                     },
                     "additionalProperties": false
                 }
             }),
-            "thread organize settle unsettle archive rename 結案",
+            "thread organize rename 改名",
         ),
         (
             json!({

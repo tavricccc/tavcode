@@ -5,6 +5,7 @@ use crate::platform::{Haptic, feel};
 use crate::format::{format_compact_count, format_relative_time};
 use crate::icons::brand_logo_image;
 use crate::protocol::{DriverKind, Thread, ThreadStatus};
+use crate::ui::standing::{Concern, Standing};
 use crate::theme::ThemeTokens;
 use crate::ui::bounce::{Scrolled, bouncy, bouncy_area};
 use crate::ui::panes::ThreadDrag;
@@ -22,6 +23,9 @@ use gpui::{
 };
 use std::rc::Rc;
 use tavcode_ui_bundle::{SidebarItem, ThreadMenuItem, ThreadRowItem};
+
+/// Takes a conversation out of those that need the user.
+pub(super) const DISMISS: &str = "不用處理";
 
 impl TavcodeApp {
     /// Sidebar width after the limits the web app sets for the window size.
@@ -54,17 +58,12 @@ impl TavcodeApp {
     }
 
     fn has_filter(&self) -> bool {
-        self.filter_env.is_some()
-            || self.filter_status != "all"
-            || self.filter_include_subagents
-            || self.filter_show_settled
+        self.filter_env.is_some() || self.filter_include_subagents
     }
 
     fn reset_filters(&mut self) {
         self.filter_env = None;
-        self.filter_status = "all".to_string();
         self.filter_include_subagents = false;
-        self.filter_show_settled = false;
     }
 
     pub fn start_new_chat(&mut self, cx: &mut Context<Self>) {
@@ -410,7 +409,7 @@ pub(super) fn render_list(
     // Results of a search are single conversations.
     let below: Vec<Vec<Below>> = threads.iter().map(|thread| if has_query { Vec::new() } else { app.lines_below(thread) }).collect();
     let rows = threads.iter().zip(&below).map(|(thread, below)| {
-        ((!thread.bot && !app.needs_attention(thread)).then(|| day_of(&thread.last_message_at, today)), below.len())
+        ((!thread.bot && app.listed_concern(thread) == Concern::Nobody).then(|| day_of(&thread.last_message_at, today)), below.len())
     });
     let lines = Rc::new(Lines::new(rows, style.row_height, below_height(app)));
     let threads = Rc::new(threads);
@@ -749,11 +748,11 @@ fn render_below(app: &TavcodeApp, parent: &Thread, lines: &[Below], at: usize, t
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_color(t.text)
+                    .text_color(if active || app.standing(child).concern() == Concern::User { t.text } else { t.sidebar_muted_foreground })
                     .when(active, |el| el.font_weight(FontWeight::SEMIBOLD))
                     .child(crate::format::single_line_title(&child.title)),
             )
-            .children(app.thread_state_text(child, false).map(|state| state.text_size(px(style.row_detail_font_size))))
+            .children(app.thread_state_text(child, &app.standing(child)).map(|state| state.text_size(px(style.row_detail_font_size))))
             .child(press_for_menu(child, cx)),
         Below::Ended(count) => {
             let id = parent.id.clone();
@@ -811,12 +810,15 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
     // Nearly every conversation is on the main branch, so only another one says something.
     let branch = thread.branch.clone().filter(|b| !matches!(b.as_str(), "" | "main" | "master"));
     let group = SharedString::from(format!("thread-row-{}", thread.id));
-    let works = matches!(thread.status, ThreadStatus::Running | ThreadStatus::WaitingSubagent | ThreadStatus::NeedsApproval);
+    let standing = app.standing(thread);
+    // What needs nothing from the user steps back.
+    let calls = standing.concern() == Concern::User;
     // A bot is always there, so that it works is nothing new.
-    let has_status = !(thread.bot && thread.auto_resume.is_none() && matches!(thread.status, ThreadStatus::Running | ThreadStatus::WaitingSubagent));
-    let status = || has_status.then(|| app.thread_state_text(thread, thread.unread)).flatten();
+    let has_status = !(thread.bot && matches!(standing, Standing::Running | Standing::AwaitsSubagents));
+    let status = || has_status.then(|| app.thread_state_text(thread, &standing)).flatten();
     // The pointer finds a button where the time is. A finger swipes the row instead.
-    let can_settle = !app.phone.active() && !thread.bot && !works && thread.auto_resume.is_none();
+    let can_dismiss = standing.can_dismiss();
+    let dismiss_on_hover = can_dismiss && one_line && !app.phone.active();
     let has_query = !app.filter_query.trim().is_empty();
     let snippet = has_query
         .then(|| app.search_matches.get(&thread.id))
@@ -842,7 +844,8 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
             .min_w_0()
             .text_size(px(style.row_title_font_size))
             .line_height(px(style.row_title_line_height))
-            .font_weight(match (active || thread.unread, one_line) {
+            .text_color(if active || calls { t.text } else { color })
+            .font_weight(match (active || calls, one_line) {
                 (true, _) => FontWeight::SEMIBOLD,
                 (false, true) => FontWeight::MEDIUM,
                 (false, false) => FontWeight::NORMAL,
@@ -868,7 +871,7 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                 .truncate()
                 .child(project.clone())
                 .into_any_element(),
-            ThreadRowItem::ThreadTitle => title().flex_1().text_color(t.text).into_any_element(),
+            ThreadRowItem::ThreadTitle => title().flex_1().into_any_element(),
             ThreadRowItem::DeviceName => {
                 if !show_device {
                     return None;
@@ -876,17 +879,17 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                 div().flex_none().max_w(gpui::relative(0.4)).truncate().child(thread.environment_name.clone()).into_any_element()
             }
             ThreadRowItem::StatusChip => status()?
-                .when(can_settle && one_line, |el| el.group_hover(group.clone(), |s| s.invisible()))
+                .when(dismiss_on_hover, |el| el.group_hover(group.clone(), |s| s.invisible()))
                 .into_any_element(),
             ThreadRowItem::RelativeTime => {
                 // The status takes its place.
-                if thread.auto_resume.is_some() || (one_line && status().is_some()) {
+                if one_line && status().is_some() {
                     return None;
                 }
                 div()
                     .flex_none()
                     .text_color(t.text_muted)
-                    .when(can_settle && one_line, |el| el.group_hover(group.clone(), |s| s.invisible()))
+                    .when(dismiss_on_hover, |el| el.group_hover(group.clone(), |s| s.invisible()))
                     .child(format_relative_time(&thread.last_message_at))
                     .into_any_element()
             }
@@ -967,12 +970,11 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
         })
     };
 
-    let settle = (can_settle && one_line).then(|| {
-        let (id, settled) = (thread.id.clone(), thread.settled);
-        let labels = &snap.text.thread_menu;
+    let dismiss = dismiss_on_hover.then(|| {
+        let id = thread.id.clone();
         // Without `occlude`, which would end the hover of the row that shows the button.
         div()
-            .id(SharedString::from(format!("settle-{}", thread.id)))
+            .id(SharedString::from(format!("dismiss-{}", thread.id)))
             .group(FACE_GROUP)
             .absolute()
             .top(px((style.row_title_line_height - 28.0) / 2.0))
@@ -985,12 +987,12 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
             .group_hover(group.clone(), |s| s.visible())
             .on_tap(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
-                this.set_settled(&id, !settled);
+                this.put_aside(&id);
                 cx.notify();
             }))
-            .tip(if settled { labels.unsettle.to_string() } else { labels.settle.to_string() }, t)
+            .tip(DISMISS, t)
             .child(face(28.0, Some(28.0), t.control_radius(), None, t))
-            .child(icon(if settled { "archive-restore" } else { "archive" }, 16.0, t.text))
+            .child(icon("check", 16.0, t.text))
     });
 
     let row = div()
@@ -1024,7 +1026,7 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
                         .when(one_line, |el| el.h(px(style.row_title_line_height)).gap(px(8.0)))
                         .when(thread.bot && !one_line, |el| el.child(icon("bot", 14.0, color)))
                         .children(layout.row_top.iter().filter_map(|item| part(*item)))
-                        .children(settle),
+                        .children(dismiss),
                 )
                 .when(!one_line, |el| el.child(title()))
                 .when_some(snippet, |el, snippet| {
@@ -1051,14 +1053,13 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
     if !app.phone.active() {
         return row;
     }
-    let labels = &snap.text.thread_menu;
-    let (settled, id) = (thread.settled, thread.id.clone());
+    let id = thread.id.clone();
     let view = cx.entity().downgrade();
-    let action = |act: fn(&mut TavcodeApp, &str, bool)| {
+    let action = |act: fn(&mut TavcodeApp, &str)| {
         let (view, id) = (view.clone(), id.clone());
         Box::new(move |_: &mut Window, cx: &mut gpui::App| {
             let _ = view.update(cx, |app, cx| {
-                act(app, &id, settled);
+                act(app, &id);
                 cx.notify();
             });
         })
@@ -1067,20 +1068,21 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
         id: SharedString::from(format!("swipe-{}", thread.id)),
         state: app.row_swipe.clone(),
         row,
-        actions: vec![
-            SwipeAction {
-                icon: if settled { "archive-restore" } else { "archive" },
-                label: if settled { labels.unsettle.to_string() } else { labels.settle.to_string() }.into(),
+        actions: can_dismiss
+            .then(|| SwipeAction {
+                icon: "check",
+                label: DISMISS.into(),
                 danger: false,
-                act: action(|app, id, settled| app.set_settled(id, !settled)),
-            },
-            SwipeAction {
+                act: action(|app, id| app.put_aside(id)),
+            })
+            .into_iter()
+            .chain([SwipeAction {
                 icon: "trash-2",
                 label: "刪除".into(),
                 danger: true,
-                act: action(|app, id, _| app.ask_to_delete_thread(id)),
-            },
-        ],
+                act: action(|app, id| app.ask_to_delete_thread(id)),
+            }])
+            .collect(),
         background: t.color(style.background),
         theme: t.clone(),
     }
@@ -1126,18 +1128,6 @@ fn render_filter(app: &TavcodeApp, top: f32, right: f32, t: &ThemeTokens, cx: &m
             }))
             .child(div().h(px(8.0)))
         })
-        .children([
-            ("all", &labels.filter_all),
-            ("active", &labels.filter_running),
-            ("waiting", &labels.filter_waiting),
-            ("error", &labels.filter_error),
-        ].map(|(key, label)| {
-            popup_row(key, app.filter_status == key, t, cx.listener(move |this, _, _, cx| {
-                this.filter_status = key.to_string();
-                cx.notify();
-            }))
-            .child(label.to_string())
-        }))
         .child(
             popup_row("filter-subagents", false, t, cx.listener(|this, _, _, cx| {
                 this.filter_include_subagents = !this.filter_include_subagents;
@@ -1145,14 +1135,6 @@ fn render_filter(app: &TavcodeApp, top: f32, right: f32, t: &ThemeTokens, cx: &m
             }))
             .child(check(app.filter_include_subagents))
             .child(labels.include_subagents.to_string()),
-        )
-        .child(
-            popup_row("filter-settled", false, t, cx.listener(|this, _, _, cx| {
-                this.filter_show_settled = !this.filter_show_settled;
-                cx.notify();
-            }))
-            .child(check(app.filter_show_settled))
-            .child(labels.include_settled.to_string()),
         )
         .when(app.has_filter(), |el| {
             el.child(
@@ -1176,7 +1158,7 @@ pub fn render_row_menu(app: &TavcodeApp, window: &Window, cx: &mut Context<Tavco
     let menu = snap.components.menu.get(app.size_class);
     // A phone shows one conversation at a time.
     let can_split = app.pane_capacity(window) > 1 && !app.layout.panes.contains(&Some(id.clone()));
-    let settled = thread.settled;
+    let can_dismiss = app.standing(&thread).can_dismiss();
     let mark = |name: &str| icon(name, menu.icon_size, t.text);
     let sheet = SheetHandle::default();
     let mut rows: Vec<AnyElement> = snap.layouts.menus.thread.iter().filter_map(|item| {
@@ -1195,14 +1177,19 @@ pub fn render_row_menu(app: &TavcodeApp, window: &Window, cx: &mut Context<Tavco
                 .child(labels.open_beside.to_string())
                 .into_any_element()
             }
-            ThreadMenuItem::ToggleSettled => popup_row("menu-settle", false, t, cx.listener(move |this, _, window, cx| {
-                this.dismiss(&sheet, close_row_menu, window);
-                this.set_settled(&id, !settled);
-                cx.notify();
-            }))
-            .child(mark(if settled { "archive-restore" } else { "archive" }))
-            .child(if settled { labels.unsettle.to_string() } else { labels.settle.to_string() })
-            .into_any_element(),
+            ThreadMenuItem::ToggleSettled => {
+                if !can_dismiss {
+                    return None;
+                }
+                popup_row("menu-dismiss", false, t, cx.listener(move |this, _, window, cx| {
+                    this.dismiss(&sheet, close_row_menu, window);
+                    this.put_aside(&id);
+                    cx.notify();
+                }))
+                .child(mark("check"))
+                .child(DISMISS)
+                .into_any_element()
+            }
             ThreadMenuItem::CopyThreadId => popup_row("menu-copy", false, t, cx.listener(move |this, _, window, cx| {
                 this.dismiss(&sheet, close_row_menu, window);
                 cx.write_to_clipboard(ClipboardItem::new_string(id.clone()));

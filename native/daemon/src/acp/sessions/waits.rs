@@ -97,7 +97,7 @@ impl SessionManager {
         ThreadBackgroundTask {
             id: wait.id.clone(),
             name,
-            kind: "wait".into(),
+            kind: if matches!(wait.what, WaitFor::Ci { .. }) { "wait_ci" } else { "wait" }.into(),
             started_at: wait.created_at.clone(),
             wakes: !matches!(wait.what, WaitFor::OwnEnd(_)),
             can_stop: true,
@@ -272,12 +272,8 @@ impl SessionManager {
         }
     }
 
-    /// An archived conversation stays quiet. One that waits for its quota gets the news after that.
+    /// A conversation that waits for its quota gets the news after that.
     fn can_be_woken(&self, owner: &Thread) -> bool {
-        if owner.settled {
-            self.cancel_waits(&owner.id);
-            return false;
-        }
         owner.auto_resume.is_none()
     }
 

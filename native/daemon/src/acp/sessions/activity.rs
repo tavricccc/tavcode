@@ -375,6 +375,9 @@ impl SessionManager {
     /// Call for a session that is about to go: its process takes all of this with it.
     pub(super) fn end_activity(&self, thread_id: &str, s: &mut LiveSession) {
         self.settle_unread(thread_id, s, "cancelled");
+        for request_id in s.pending_forms.keys() {
+            self.set_question(thread_id, request_id, false);
+        }
         s.activity.next_turn = None;
         if s.activity.own_turn.take().is_some_and(|turn| turn.announced) {
             self.emit_custom_event(thread_id, "status_change", json!({ "status": "turn_ended" }));

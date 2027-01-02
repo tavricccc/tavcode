@@ -1450,7 +1450,7 @@ fn task_status(raw: &str) -> &'static str {
 fn stop_label(kind: &str) -> &'static str {
     match kind {
         "handoff" => "略過",
-        "wait" => "取消",
+        "wait" | "wait_ci" => "取消",
         _ => "停止",
     }
 }

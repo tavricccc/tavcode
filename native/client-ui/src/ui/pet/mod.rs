@@ -271,6 +271,9 @@ impl TavcodeApp {
     }
 
     fn mood_of(&self, thread: &Thread) -> Mood {
+        if thread.asks {
+            return Mood::Waiting;
+        }
         Mood::of(thread.status, self.events_by_thread.get(&thread.id).map_or(&[], |events| &events[..]))
     }
 
@@ -284,7 +287,9 @@ impl TavcodeApp {
             let wanted = self.threads.iter().filter(|thread| wanted.is_empty() || wanted.contains(&thread.status));
             wanted.max_by(|a, b| a.updated_at.cmp(&b.updated_at))
         };
-        let thread = newest(&[ThreadStatus::NeedsApproval])
+        let asking = self.threads.iter().filter(|thread| thread.asks).max_by(|a, b| a.updated_at.cmp(&b.updated_at));
+        let thread = asking
+            .or_else(|| newest(&[ThreadStatus::NeedsApproval]))
             .or_else(|| newest(&[ThreadStatus::Running, ThreadStatus::WaitingSubagent]))
             .or_else(|| newest(&[]));
         self.or_offline(thread.map_or(Mood::Calm, |thread| self.mood_of(thread)))

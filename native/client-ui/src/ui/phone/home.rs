@@ -118,28 +118,8 @@ impl TavcodeApp {
                         cx.notify();
                     }))
             })
-            .child(render_select(
-                self,
-                "home-status",
-                vec![
-                    SelectOption::new("all", snap.text.phone.all_status.to_string()),
-                    SelectOption::new("active", labels.filter_running.to_string()),
-                    SelectOption::new("waiting", labels.filter_waiting.to_string()),
-                    SelectOption::new("error", labels.filter_error.to_string()),
-                ],
-                &self.filter_status,
-                SelectLook::Chip,
-                t,
-                cx,
-                |this, status, cx| {
-                    this.filter_status = status;
-                    cx.notify();
-                },
-            ))
             .child(toggle("home-subagents", &labels.include_subagents, self.filter_include_subagents,
                 |this| this.filter_include_subagents = !this.filter_include_subagents, cx))
-            .child(toggle("home-settled", &labels.include_settled, self.filter_show_settled,
-                |this| this.filter_show_settled = !this.filter_show_settled, cx))
     }
 
     fn render_settings_list(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

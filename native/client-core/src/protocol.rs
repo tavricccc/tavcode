@@ -321,8 +321,12 @@ pub struct Thread {
     pub acp_session_id: Option<String>,
     #[serde(default = "default_thread_status")]
     pub status: ThreadStatus,
+    /// The user needs no more reminding of how it ended.
     #[serde(default)]
-    pub settled: bool,
+    pub dismissed: bool,
+    /// The agent has put a question to the user that is still open.
+    #[serde(default)]
+    pub asks: bool,
     #[serde(default)]
     pub bot: bool,
     #[serde(default)]

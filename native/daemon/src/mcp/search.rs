@@ -75,7 +75,6 @@ pub(super) fn search_all_threads(
                 "projectName": t.project_name,
                 "parentThreadId": t.parent_thread_id,
                 "status": t.status,
-                "settled": t.settled,
                 "lastMessageAt": t.last_message_at,
                 "matchCount": hit.count,
                 "snippet": hit.snippet,

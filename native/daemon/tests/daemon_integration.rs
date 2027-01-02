@@ -300,6 +300,7 @@ async fn test_web_notifications_full_parity() {
         acp_session_id: None,
         status,
         settled: false,
+        dismissed: false,
         bot: false,
         unread: false,
         auto_resume: None,
@@ -310,6 +311,7 @@ async fn test_web_notifications_full_parity() {
         context_used: -1,
         context_max: 0,
         background_tasks: vec![],
+        asks: false,
         created_at: String::new(),
         updated_at: String::new(),
         last_message_at: String::new(),
@@ -1386,6 +1388,33 @@ fn test_thread_input(env_id: &str, title: &str) -> CreateThreadRecordInput {
         acp_session_id: None,
         status: Some(ThreadStatus::Idle),
     }
+}
+
+#[test]
+fn old_failures_that_were_read_are_no_news_after_an_update() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("dismissed.db");
+    let store = DaemonStore::open(&path).unwrap();
+    let env = store.get_environment_id();
+    let failed = |title: &str, unread: bool| {
+        let thread = store.create_thread(test_thread_input(&env, title));
+        let patch = ThreadPatch { status: Some(ThreadStatus::Error), unread: Some(unread), ..Default::default() };
+        store.update_thread(&thread.id, patch).unwrap();
+        thread.id
+    };
+    let (read, unread) = (failed("read", false), failed("unread", true));
+    drop(store);
+    // As an older version left it.
+    rusqlite::Connection::open(&path).unwrap().execute("ALTER TABLE threads DROP COLUMN dismissed", []).unwrap();
+    let store = DaemonStore::open(&path).unwrap();
+    let dismissed = |id: &str| store.get_thread(id).unwrap().dismissed;
+    assert!(dismissed(&read) && !dismissed(&unread));
+
+    // Reading changes nothing, and the next turn is news again.
+    store.update_thread(&read, ThreadPatch { unread: Some(false), ..Default::default() });
+    assert!(dismissed(&read));
+    store.update_thread(&read, ThreadPatch { status: Some(ThreadStatus::Running), ..Default::default() });
+    assert!(!dismissed(&read));
 }
 
 #[test]

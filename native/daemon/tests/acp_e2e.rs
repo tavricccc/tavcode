@@ -221,6 +221,8 @@ async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate()
         }
         tokio::time::sleep(std::time::Duration::from_millis(30)).await;
     };
+    let asking = wait_thread_status(&client, &daemon.url, &thread_id, &["needs_approval"]).await;
+    assert_eq!(asking["asks"], true);
     let form_res = client
         .post(format!("{}/api/threads/{thread_id}/form", daemon.url))
         .json(&json!({
@@ -232,7 +234,19 @@ async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate()
         .await
         .unwrap();
     assert_eq!(form_res.status().as_u16(), 200);
-    wait_thread_status(&client, &daemon.url, &thread_id, &["idle"]).await;
+    let answered = wait_thread_status(&client, &daemon.url, &thread_id, &["idle"]).await;
+    assert_eq!((&answered["asks"], &answered["unread"]), (&json!(false), &json!(true)));
+    // Put aside by the user, until something happens again.
+    let aside: Value = client
+        .post(format!("{}/api/threads/{thread_id}/organize", daemon.url))
+        .json(&json!({ "action": "dismiss" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!((&aside["dismissed"], &aside["unread"]), (&json!(true), &json!(false)));
     let evs_form: Vec<Value> = client
         .get(format!("{}/api/threads/{thread_id}/events", daemon.url))
         .send()
@@ -284,6 +298,7 @@ async fn test_acp_full_e2e_streaming_approval_form_stop_error_and_mcp_delegate()
             .await
             .unwrap();
         if has_sub_done && has_wakeup_reply && parent_now["status"] == "idle" {
+            assert_eq!(parent_now["dismissed"], false, "new work is news again");
             break evs;
         }
         assert!(
