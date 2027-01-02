@@ -58,13 +58,7 @@ pub mod registry {
     }
 }
 
-impl opencode_feature_office::OfficeHost for App {
-    fn check_for_updates(&mut self) {
-        if crate::updater::shared_enabled() {
-            crate::updater::check_with_dialog(self);
-        }
-    }
-}
+impl opencode_feature_office::OfficeHost for App {}
 
 /// Whether any Office document currently retains document bytes or decoded RGBA bitmaps.
 pub fn is_open() -> bool {
@@ -129,7 +123,7 @@ pub fn check_if_asked() {
     };
     match (answer.document, answer.error) {
         (Some(document), _) => {
-            // If engine was downloading, wait until the document actually finishes opening.
+            // Wait until the bundled sidecar finishes starting and opening the document.
             loop {
                 let epoch = engine::activity_epoch();
                 opencode_feature_office::registry::poll();

@@ -1,0 +1,27 @@
+[package]
+name = "opencode-feature-pdf"
+version = "0.0.1"
+description = "Native Windows PDF preview for Rune apps using windows::Data::Pdf with viewport-driven background rendering and bounded cache"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+opencode-i18n = { path = "../../crates/opencode-i18n" }
+opencode-kernel = { path = "../../crates/opencode-kernel" }
+opencode-kit = { path = "../../crates/opencode-kit" }
+opencode-ui = { path = "../../crates/opencode-ui" }
+rune.workspace = true
+rune-kit.workspace = true
+rune-theme-opencode.workspace = true
+rustc-hash.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Data_Pdf",
+    "Foundation",
+    "Storage_Streams",
+] }
+
+[lints]
+workspace = true
