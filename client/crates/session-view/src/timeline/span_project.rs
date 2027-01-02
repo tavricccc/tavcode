@@ -13,11 +13,11 @@ use crate::compaction::Run;
 use crate::detail::{Placement, notice_placement};
 use crate::turns::{self, Entry};
 
-pub(super) struct ProjectHost<'a> {
-    pub(super) cache: turn_cache::TurnCacheHost<'a>,
-    pub(super) sources_enabled: bool,
-    pub(super) has_host_waiting: bool,
-    pub(super) inbox: Option<&'a Inbox>,
+pub(in crate::timeline) struct ProjectHost<'a> {
+    pub(in crate::timeline) cache: turn_cache::TurnCacheHost<'a>,
+    pub(in crate::timeline) sources_enabled: bool,
+    pub(in crate::timeline) has_host_waiting: bool,
+    pub(in crate::timeline) inbox: Option<&'a Inbox>,
 }
 
 fn has_sources(sources_enabled: bool, t: &Transcript, index: usize) -> bool {
@@ -44,6 +44,9 @@ pub(super) fn project_inner(
     range: Range<usize>,
     last: bool,
 ) -> SpanOut {
+    if inp.bubbles() {
+        return super::super::bubbles_span::project_bubbles_span(host, t, inp, range, last);
+    }
     // Rows stand above a span that doesn't start the transcript.
     let base = range.start > 0;
     let older = inp.older() || base;
@@ -592,7 +595,7 @@ pub(super) fn project_inner(
     out.finish(t)
 }
 
-pub(super) fn assistant_step_live(a: &model::Assistant, executing: bool) -> bool {
+pub(in crate::timeline) fn assistant_step_live(a: &model::Assistant, executing: bool) -> bool {
     (!a.has_error() || a.retry().is_some())
         && !a
             .failure()
@@ -601,7 +604,7 @@ pub(super) fn assistant_step_live(a: &model::Assistant, executing: bool) -> bool
 }
 
 /// Keep the tail key and position through the reply, interruption or final hint fade.
-fn seal(
+pub(in crate::timeline) fn seal(
     sources_enabled: bool,
     t: &Transcript,
     out: &mut SpanBuilder,

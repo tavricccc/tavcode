@@ -33,6 +33,7 @@ struct MarkdownViewArgs<'a> {
     media_skip: &'a [String],
     stream_key: Option<rune_kit::markdown::StreamSourceKey>,
     resolved_chips: Option<Vec<crate::session_chips::ResolvedChip>>,
+    in_bubble: bool,
 }
 
 struct CodeSourceReq<'a> {
@@ -222,12 +223,18 @@ fn table_bleed_style_inner(
     session: &str,
     body: &str,
     allow_bleed: bool,
+    in_bubble: bool,
     scan: Option<row_height::TextScan>,
     exact_scan: bool,
 ) -> (rune_kit::MarkdownStyle, bool, f32, f32) {
     use opencode_ui::readability::table_width;
     use row_height::{FLAG_DISPLAY_MATH, FLAG_FENCE, FLAG_INDENT_FENCE, FLAG_MERMAID, FLAG_TABLE};
     let col_w = crate::style::content_w().max(0.0);
+    if in_bubble {
+        let bubble_w = super::super::bubbles_ui::assistant_bubble_inner_w(col_w);
+        let has_fence = scan.is_none_or(|sc| sc.has(FLAG_FENCE));
+        return (markdown_style(p, p.text, bubble_w), has_fence, col_w, 0.0);
+    }
     let tw = table_width();
     let mut checked_table = match scan {
         Some(sc) if !sc.has(FLAG_TABLE) => Some(false),
@@ -296,6 +303,7 @@ pub(crate) fn markdown_view_find_in<S: TimelineHost>(
             media_skip: &[],
             stream_key: None,
             resolved_chips: None,
+            in_bubble: false,
         },
     )
     .0
@@ -317,6 +325,7 @@ pub(in super::super) fn markdown_view_top<S: TimelineHost>(
     media_skip: &[String],
     stream_key: Option<rune_kit::markdown::StreamSourceKey>,
     resolved_chips: Option<Vec<crate::session_chips::ResolvedChip>>,
+    in_bubble: bool,
 ) -> (El, f32, f32) {
     markdown_view_outlined(
         s,
@@ -334,6 +343,7 @@ pub(in super::super) fn markdown_view_top<S: TimelineHost>(
             media_skip,
             stream_key,
             resolved_chips,
+            in_bubble,
         },
     )
 }
@@ -475,6 +485,7 @@ fn markdown_view_outlined(
         media_skip,
         stream_key,
         resolved_chips,
+        in_bubble,
     } = a;
     // Session ids read as chips, except while Find marks the text as written.
     let hits = s.find_row_hits(row_key);
@@ -540,6 +551,7 @@ fn markdown_view_outlined(
         None
     };
     let col_w = crate::style::content_w().max(0.0);
+    let media_col_w = if in_bubble { super::super::bubbles_ui::assistant_bubble_inner_w(col_w) } else { col_w };
     let msg_rc_cell: OnceCell<Option<Rc<str>>> = OnceCell::new();
     let get_msg_rc = || msg_rc_cell.get_or_init(|| message.map(Rc::from)).clone();
     let make_media = || {
@@ -642,7 +654,11 @@ fn markdown_view_outlined(
             return view;
         }
         let highlights = segment_highlights(p, row_key, &prep.marks);
-        let (width, bool_code_ov) = s.md_width(session, &prep.segment);
+        let (width, bool_code_ov) = if in_bubble {
+            (media_col_w, true)
+        } else {
+            s.md_width(session, &prep.segment)
+        };
         styled_wrap(
             &prep.seg_scope,
             &prep.segment,
@@ -653,7 +669,7 @@ fn markdown_view_outlined(
             false,
         )
     };
-    let seg_reply = SegReplyArgs { session, row_key, src, streaming, media_skip, message, col_w };
+    let seg_reply = SegReplyArgs { session, row_key, src, streaming, media_skip, message, col_w: media_col_w };
     let video_el = if !streaming && scan.is_none_or(|sc| sc.has(FLAG_VIDEO)) {
         s.video_reply(p, &seg_reply, &|range, suffix| render_seg('v', range, suffix))
     } else {
@@ -703,7 +719,8 @@ fn markdown_view_outlined(
                 p,
                 session,
                 src,
-                text_part.is_some(),
+                text_part.is_some() && !in_bubble,
+                in_bubble,
                 scan,
                 !chip_rewritten,
             );

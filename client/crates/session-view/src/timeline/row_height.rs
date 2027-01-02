@@ -84,8 +84,8 @@ pub(super) fn files_col_bucket<S: TimelineHost>(s: &S, session: &str) -> Option<
 }
 
 #[inline]
-pub(super) fn layout<S: TimelineHost>(s: &S, p: &Pal, scroll_key: &str, primary: bool) -> LayoutInfo {
-    inner::layout(s, p, scroll_key, primary)
+pub(super) fn layout<S: TimelineHost>(s: &S, p: &Pal, session: &str, scroll_key: &str, primary: bool) -> LayoutInfo {
+    inner::layout(s, p, session, scroll_key, primary)
 }
 
 thread_local! {
