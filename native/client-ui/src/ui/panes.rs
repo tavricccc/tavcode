@@ -127,7 +127,7 @@ impl Render for ThreadDrag {
 }
 
 impl TavcodeApp {
-    pub fn workspace_width(&self, window: &Window) -> f32 {
+    pub(crate) fn workspace_width(&self, window: &Window) -> f32 {
         let spec = self.responsive_spec(window);
         let mut width = super::parts::usable_width(window);
         if self.sidebar_open && !spec.overlay {
@@ -142,7 +142,7 @@ impl TavcodeApp {
     }
 
     /// How many conversations fit side by side.
-    pub fn pane_capacity(&self, window: &Window) -> usize {
+    pub(crate) fn pane_capacity(&self, window: &Window) -> usize {
         if self.responsive_spec(window).overlay {
             return 1;
         }
@@ -151,12 +151,12 @@ impl TavcodeApp {
         ((self.workspace_width(window) / style.min_pane_width) as usize).clamp(1, style.max_panes.into())
     }
 
-    pub fn open_beside(&mut self, id: PaneId, window: &Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_beside(&mut self, id: PaneId, window: &Window, cx: &mut Context<Self>) {
         let target = self.active_thread_id.clone();
         self.drop_into_pane(id, target, true, window, cx);
     }
 
-    pub fn drop_into_pane(&mut self, id: PaneId, target: PaneId, after: bool, window: &Window, cx: &mut Context<Self>) {
+    pub(crate) fn drop_into_pane(&mut self, id: PaneId, target: PaneId, after: bool, window: &Window, cx: &mut Context<Self>) {
         let limit = self.pane_capacity(window);
         if self.layout.insert(&id, &target, after, limit) {
             self.focus_pane(id, cx);
@@ -166,13 +166,13 @@ impl TavcodeApp {
         cx.notify();
     }
 
-    pub fn close_pane(&mut self, id: &PaneId, cx: &mut Context<Self>) {
+    pub(crate) fn close_pane(&mut self, id: &PaneId, cx: &mut Context<Self>) {
         let focus = self.active_thread_id.clone();
         let next = self.layout.retain(&focus, |p| p != id);
         self.focus_pane(next, cx);
     }
 
-    pub fn focus_neighbour(&mut self, forward: bool, cx: &mut Context<Self>) {
+    pub(crate) fn focus_neighbour(&mut self, forward: bool, cx: &mut Context<Self>) {
         let at = self.layout.index(&self.active_thread_id).unwrap_or(0);
         let next = if forward { at + 1 } else { at.wrapping_sub(1) };
         if let Some(id) = self.layout.panes.get(next).cloned() {

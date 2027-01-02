@@ -4,7 +4,7 @@ use base64::Engine;
 use parking_lot::Mutex;
 use rand::Rng;
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -1148,6 +1148,3 @@ pub fn normalize_local_file_path(raw: &str) -> Option<String> {
     let s = crate::project_paths::expand_shell_path(&s);
     Path::new(&s).is_absolute().then_some(s)
 }
-
-#[allow(dead_code)]
-fn _unused_hashset_marker(_: &HashSet<String>) {}

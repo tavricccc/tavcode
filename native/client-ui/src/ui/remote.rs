@@ -188,7 +188,7 @@ impl TavcodeApp {
         }
     }
 
-    pub fn resume_pairing(&mut self) {
+    pub(crate) fn resume_pairing(&mut self) {
         if self.daemon_cfg.is_unpaired() && !self.paired_hosts.is_empty() {
             self.begin_pairing(None);
         }

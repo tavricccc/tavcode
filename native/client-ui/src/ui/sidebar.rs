@@ -29,7 +29,7 @@ pub(super) const DISMISS: &str = "不用處理";
 
 impl TavcodeApp {
     /// Sidebar width after the limits the web app sets for the window size.
-    pub fn sidebar_width_in(&self, window: &Window) -> f32 {
+    pub(crate) fn sidebar_width_in(&self, window: &Window) -> f32 {
         self.clamp_sidebar_width(self.sidebar_width, window)
     }
 
@@ -41,7 +41,7 @@ impl TavcodeApp {
     }
 
     /// Every device seen so far, local one first.
-    pub fn environments(&self) -> Vec<(String, String)> {
+    pub(crate) fn environments(&self) -> Vec<(String, String)> {
         let mut out: Vec<(String, String)> = Vec::new();
         let known = self
             .primary_environment
@@ -66,7 +66,7 @@ impl TavcodeApp {
         self.filter_include_subagents = false;
     }
 
-    pub fn start_new_chat(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn start_new_chat(&mut self, cx: &mut Context<Self>) {
         self.active_modal = ActiveModal::None;
         self.quick_look = None;
         self.show_in_focused_pane(None, cx);

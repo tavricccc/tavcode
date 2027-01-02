@@ -663,24 +663,6 @@ pub struct ThreadEntryResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct FileContentResponse {
-    pub path: String,
-    #[serde(default)]
-    pub content: String,
-    #[serde(default)]
-    pub binary: Option<bool>,
-    #[serde(default)]
-    pub truncated: Option<bool>,
-    #[serde(default)]
-    pub mime_type: Option<String>,
-    #[serde(default)]
-    pub encoding: Option<String>,
-    #[serde(default)]
-    pub data_url: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct FileDiffResponse {
     pub path: String,
     pub diff: String,

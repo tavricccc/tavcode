@@ -28,8 +28,7 @@ pub enum AcpEvent {
         params: Value,
     },
     FormCancel(Value),
-    Stderr(String),
-    Exit(Option<i32>),
+    Exit,
 }
 
 pub struct AcpClient {
@@ -99,14 +98,11 @@ impl AcpClient {
             }
         });
 
-        // Stderr reader task
+        // An agent stops when nothing empties its stderr.
         if let Some(stderr) = stderr {
-            let ev_tx = event_tx.clone();
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = reader.next_line().await {
-                    let _ = ev_tx.send(AcpEvent::Stderr(format!("{line}\n")));
-                }
+                while let Ok(Some(_)) = reader.next_line().await {}
             });
         }
 
@@ -126,7 +122,6 @@ impl AcpClient {
                     continue;
                 }
                 let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
-                    let _ = ev_tx_r.send(AcpEvent::Stderr(format!("{trimmed}\n")));
                     continue;
                 };
                 let Some(obj) = msg.as_object() else { continue };
@@ -235,7 +230,7 @@ impl AcpClient {
             for (_, tx) in map.drain() {
                 let _ = tx.send(Err("ACP process exited".to_string()));
             }
-            let _ = ev_tx_r.send(AcpEvent::Exit(None));
+            let _ = ev_tx_r.send(AcpEvent::Exit);
         });
 
         let client = Arc::new(Self {
@@ -260,10 +255,6 @@ impl AcpClient {
                 tokio::select! { _ = done.notified() => {}, _ = tx.closed() => {} }
             }
         }
-    }
-
-    pub fn pid(&self) -> Option<u32> {
-        self.pid
     }
 
     pub fn is_running(&self) -> bool {

@@ -243,7 +243,7 @@ impl DrawerState {
 impl TavcodeApp {
     /// Effective drawer width matching `workspace.css` `.drawer` and `.drawer.wide`,
     /// clamped to the active responsive viewport on mobile/compact screens.
-    pub fn drawer_width_in(&self, window: &Window) -> f32 {
+    pub(crate) fn drawer_width_in(&self, window: &Window) -> f32 {
         let spec = self.responsive_spec(window);
         let vp_w = super::parts::usable_width(window);
         if spec.overlay {
@@ -264,7 +264,7 @@ impl TavcodeApp {
         }
     }
 
-    pub fn launcher_visible(&self) -> bool {
+    pub(crate) fn launcher_visible(&self) -> bool {
         self.drawer_open
             && matches!(self.active_modal, super::ActiveModal::None)
             && self.drawer_state.active_tab().is_none()
@@ -272,7 +272,7 @@ impl TavcodeApp {
     }
 
     /// Opens the panel where it was left.
-    pub fn show_drawer(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn show_drawer(&mut self, cx: &mut Context<Self>) {
         if self.phone.active() && self.drawer_state.active_tab().is_none() {
             let changed = self.active_thread().is_some_and(|t| t.diff_added > 0 || t.diff_removed > 0);
             self.open_surface_kind(if changed { SurfaceTab::Diff } else { SurfaceTab::Files }, cx);
@@ -299,7 +299,7 @@ impl TavcodeApp {
         !self.drawer_state.close_tab(PREVIEW_TAB)
     }
 
-    pub fn open_surface_kind(&mut self, kind: SurfaceTab, cx: &mut Context<Self>) {
+    pub(crate) fn open_surface_kind(&mut self, kind: SurfaceTab, cx: &mut Context<Self>) {
         let (id, tab_kind, title) = match kind {
             SurfaceTab::Files => ("files", DrawerTabKind::Files, "檔案"),
             SurfaceTab::Diff => ("diff", DrawerTabKind::Diff, "變更"),
@@ -307,7 +307,6 @@ impl TavcodeApp {
             SurfaceTab::Subagents => ("subagents", DrawerTabKind::Subagents, "子代理"),
         };
         self.drawer_open = true;
-        self.drawer_tab = kind;
         self.drawer_state.ensure_tab(DrawerTab {
             id: id.to_string(),
             kind: tab_kind,
@@ -318,7 +317,7 @@ impl TavcodeApp {
     }
 
     /// Opens a child conversation: a tab of the panel, or a page of its own on a phone.
-    pub fn open_subagent_tab(&mut self, child_id: String, cx: &mut Context<Self>) {
+    pub(crate) fn open_subagent_tab(&mut self, child_id: String, cx: &mut Context<Self>) {
         if !self.events_by_thread.contains_key(&child_id) {
             self.fetch_thread_history(child_id.clone());
         }
@@ -351,7 +350,7 @@ impl TavcodeApp {
         cx.notify();
     }
 
-    pub fn open_preview_gallery(
+    pub(crate) fn open_preview_gallery(
         &mut self,
         gallery: Vec<PreviewTarget>,
         index: usize,
@@ -391,7 +390,7 @@ impl TavcodeApp {
         }
     }
 
-    pub fn set_preview_gallery_index(&mut self, next_idx: isize, cx: &mut Context<Self>) {
+    pub(crate) fn set_preview_gallery_index(&mut self, next_idx: isize, cx: &mut Context<Self>) {
         let existing = self.drawer_state.tabs.iter().find_map(|tab| match &tab.kind {
             DrawerTabKind::Preview { gallery, .. } if gallery.len() > 1 => Some(gallery.clone()),
             _ => None,
@@ -402,7 +401,7 @@ impl TavcodeApp {
         self.open_preview_gallery(gallery, wrapped, cx);
     }
 
-    pub fn toggle_diff_file(&mut self, thread_id: String, path: String, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_diff_file(&mut self, thread_id: String, path: String, cx: &mut Context<Self>) {
         let expanded = self
             .drawer_state
             .diff_expanded
@@ -429,7 +428,7 @@ impl TavcodeApp {
         cx.notify();
     }
 
-    pub fn toggle_files_dir(&mut self, thread_id: String, dir: String, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_files_dir(&mut self, thread_id: String, dir: String, cx: &mut Context<Self>) {
         let expanded = self
             .drawer_state
             .files_expanded
@@ -453,7 +452,7 @@ impl TavcodeApp {
         cx.notify();
     }
 
-    pub fn load_drawer_files_dir(&self, thread_id: String, dir: String) {
+    pub(crate) fn load_drawer_files_dir(&self, thread_id: String, dir: String) {
         let Some(thread) = self.threads.iter().find(|t| t.id == thread_id) else {
             return;
         };

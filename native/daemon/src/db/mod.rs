@@ -19,7 +19,6 @@ use rand::RngCore;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
-use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -110,37 +109,6 @@ pub struct ThreadPatch {
     pub context_used: Option<i64>,
     pub context_max: Option<i64>,
     pub last_message_at: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ThreadPage {
-    pub events: Vec<ThreadEvent>,
-    pub before: i64,
-    pub turns: Vec<ThreadEvent>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub commands: Option<ThreadEvent>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RawThreadEvent {
-    pub seq: i64,
-    pub id: String,
-    pub thread_id: String,
-    pub kind: String,
-    pub payload: Box<RawValue>,
-    pub created_at: String,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RawThreadPage {
-    pub events: Vec<RawThreadEvent>,
-    pub before: i64,
-    pub turns: Vec<RawThreadEvent>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub commands: Option<RawThreadEvent>,
 }
 
 pub struct BootstrapCoreData {
@@ -1464,16 +1432,6 @@ impl DaemonStore {
         self.get_thread(&id).unwrap()
     }
 
-    pub fn thread_exists(&self, id: &str) -> bool {
-        let conn = self.read_conn();
-        let res = conn
-            .prepare_cached("SELECT 1 FROM threads WHERE id = ?1")
-            .ok()
-            .and_then(|mut s| s.query_row(params![id], |r| r.get::<_, i64>(0)).optional().ok().flatten())
-            .is_some();
-        res
-    }
-
     pub fn get_thread(&self, id: &str) -> Option<Thread> {
         let conn = self.read_conn();
         let res = conn.prepare_cached(&format!("SELECT {THREAD_COLS} FROM threads WHERE id = ?1"))
@@ -1808,11 +1766,6 @@ impl DaemonStore {
         (db_bytes, wal_bytes)
     }
 
-    pub fn get_freelist_bytes(&self) -> u64 {
-        let conn = self.read_conn();
-        get_database_freelist_bytes(&conn)
-    }
-
     pub fn get_latest_event_seq(&self, thread_id: &str) -> i64 {
         let conn = self.read_conn();
         conn.query_row(
@@ -1890,128 +1843,6 @@ impl DaemonStore {
         }
         conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;")
             .is_ok()
-    }
-
-    pub fn get_thread_page(&self, thread_id: &str, before: i64) -> ThreadPage {
-        let initial = before == i64::MAX;
-        let size: usize = if initial { 4 } else { 8 };
-        let conn = self.read_conn();
-
-        let index_events: Vec<ThreadEvent> = {
-            let mut stmt = conn
-                .prepare_cached(
-                    "SELECT seq, id, thread_id, kind,
-                        CASE WHEN kind='user_message' THEN json_object(
-                          'content', substr(json_extract(payload_json,'$.content'),1,90),
-                          'pending', json_extract(payload_json,'$.pending'))
-                        ELSE payload_json END AS payload_json,
-                        created_at
-                     FROM events WHERE thread_id=?1 AND seq<?2 AND (
-                        (kind='user_message' AND coalesce(json_extract(payload_json,'$.source'),'') != 'subagent')
-                        OR (kind='status_change' AND (json_extract(payload_json,'$.messageId') IS NOT NULL
-                          OR json_extract(payload_json,'$.status')='commands'))
-                        OR kind IN ('form_request','form_resolved','approval_request','approval_resolved','secret_request','secret_resolved')
-                     ) ORDER BY seq",
-                )
-                .unwrap();
-            stmt.query_map(params![thread_id, before], map_event)
-                .ok()
-                .map(|it| it.filter_map(Result::ok).collect())
-                .unwrap_or_default()
-        };
-
-        let mut turns: Vec<ThreadEvent> = Vec::new();
-        let mut pending: HashSet<String> = HashSet::new();
-        let mut boundaries: Vec<i64> = Vec::new();
-        let mut commands: Option<ThreadEvent> = None;
-
-        for ev in index_events {
-            match ev.kind.as_str() {
-                "user_message" => {
-                    if pending.is_empty() {
-                        boundaries.push(ev.seq);
-                    }
-                    let is_pending = ev
-                        .payload
-                        .get("pending")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
-                    if is_pending {
-                        pending.insert(ev.id.clone());
-                    }
-                    turns.push(ev);
-                }
-                "status_change" => {
-                    let status = ev.payload.get("status").and_then(|v| v.as_str());
-                    if status == Some("commands") {
-                        commands = Some(ev.clone());
-                    }
-                    // A message that was sent still waits to be read.
-                    if let Some(mid) = ev.payload.get("messageId").and_then(|v| v.as_str()).filter(|_| status != Some("sent")) {
-                        pending.remove(mid);
-                        if status == Some("withdrawn") {
-                            if let Some(pos) = turns.iter().position(|t| t.id == mid) {
-                                turns.remove(pos);
-                            }
-                        }
-                    }
-                }
-                k if k.ends_with("_request") => {
-                    if let Some(rid) = ev.payload.get("requestId").and_then(|v| v.as_str()) {
-                        pending.insert(rid.to_string());
-                    }
-                }
-                _ => {
-                    if let Some(rid) = ev.payload.get("requestId").and_then(|v| v.as_str()) {
-                        pending.remove(rid);
-                    }
-                }
-            }
-        }
-
-        let cutoff = if turns.len() >= size {
-            turns[turns.len() - size].seq
-        } else {
-            0
-        };
-        let start = if turns.len() > size {
-            boundaries
-                .into_iter()
-                .rev()
-                .find(|&seq| seq <= cutoff)
-                .unwrap_or(0)
-        } else {
-            0
-        };
-
-        let mut events: Vec<ThreadEvent> = {
-            let mut stmt = conn
-                .prepare_cached(
-                    "SELECT seq, id, thread_id, kind, payload_json, created_at
-                     FROM events WHERE thread_id=?1 AND seq>=?2 AND seq<?3 ORDER BY seq",
-                )
-                .unwrap();
-            stmt.query_map(params![thread_id, start, before], map_event)
-                .ok()
-                .map(|it| it.filter_map(Result::ok).collect())
-                .unwrap_or_default()
-        };
-        normalize_history_events(&mut events);
-
-        ThreadPage {
-            events,
-            before: start,
-            turns: if initial {
-                turns.into_iter().filter(|t| t.seq < start).collect()
-            } else {
-                vec![]
-            },
-            commands: if initial {
-                commands.filter(|c| c.seq < start)
-            } else {
-                None
-            },
-        }
     }
 
     pub fn get_thread_page_json(
@@ -2299,160 +2130,6 @@ impl DaemonStore {
         Some(buf)
     }
 
-    pub fn get_thread_page_raw(&self, thread_id: &str, before: i64) -> RawThreadPage {
-        let initial = before == i64::MAX;
-        let size: usize = if initial { 4 } else { 8 };
-        let conn = self.read_conn();
-
-        let index_rows: Vec<(i64, String, String, String, String, String)> = {
-            let mut stmt = conn
-                .prepare_cached(
-                    "SELECT seq, id, thread_id, kind,
-                        CASE WHEN kind='user_message' THEN json_object(
-                          'content', substr(json_extract(payload_json,'$.content'),1,90),
-                          'pending', json_extract(payload_json,'$.pending'))
-                        ELSE payload_json END AS payload_json,
-                        created_at
-                     FROM events WHERE thread_id=?1 AND seq<?2 AND (
-                        (kind='user_message' AND coalesce(json_extract(payload_json,'$.source'),'') != 'subagent')
-                        OR (kind='status_change' AND (json_extract(payload_json,'$.messageId') IS NOT NULL
-                          OR json_extract(payload_json,'$.status')='commands'))
-                        OR kind IN ('form_request','form_resolved','approval_request','approval_resolved','secret_request','secret_resolved')
-                     ) ORDER BY seq",
-                )
-                .unwrap();
-            stmt.query_map(params![thread_id, before], |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                ))
-            })
-            .ok()
-            .map(|it| it.filter_map(Result::ok).collect())
-            .unwrap_or_default()
-        };
-
-        let mut turns: Vec<RawThreadEvent> = Vec::new();
-        let mut pending: HashSet<String> = HashSet::new();
-        let mut boundaries: Vec<i64> = Vec::new();
-        let mut commands: Option<RawThreadEvent> = None;
-
-        for (seq, id, tid, kind, payload_json, created_at) in index_rows {
-            match kind.as_str() {
-                "user_message" => {
-                    if pending.is_empty() {
-                        boundaries.push(seq);
-                    }
-                    if payload_json.contains("\"pending\":true") || payload_json.contains("\"pending\":1") {
-                        pending.insert(id.clone());
-                    }
-                    turns.push(make_raw_event(seq, id, tid, kind, payload_json, created_at));
-                }
-                "status_change" => {
-                    if let Ok(v) = serde_json::from_str::<Value>(&payload_json) {
-                        let status = v.get("status").and_then(|x| x.as_str());
-                        if status == Some("commands") {
-                            commands = Some(make_raw_event(seq, id, tid, kind, payload_json, created_at));
-                            continue;
-                        }
-                        if let Some(mid) = v.get("messageId").and_then(|x| x.as_str()) {
-                            pending.remove(mid);
-                            if status == Some("withdrawn") {
-                                if let Some(pos) = turns.iter().position(|t| t.id == mid) {
-                                    turns.remove(pos);
-                                }
-                            }
-                        }
-                    }
-                }
-                k if k.ends_with("_request") => {
-                    if let Ok(v) = serde_json::from_str::<Value>(&payload_json) {
-                        if let Some(rid) = v.get("requestId").and_then(|x| x.as_str()) {
-                            pending.insert(rid.to_string());
-                        }
-                    }
-                }
-                _ => {
-                    if let Ok(v) = serde_json::from_str::<Value>(&payload_json) {
-                        if let Some(rid) = v.get("requestId").and_then(|x| x.as_str()) {
-                            pending.remove(rid);
-                        }
-                    }
-                }
-            }
-        }
-
-        let cutoff = if turns.len() >= size {
-            turns[turns.len() - size].seq
-        } else {
-            0
-        };
-        let start = if turns.len() > size {
-            boundaries
-                .into_iter()
-                .rev()
-                .find(|&seq| seq <= cutoff)
-                .unwrap_or(0)
-        } else {
-            0
-        };
-
-        let events: Vec<RawThreadEvent> = {
-            let mut stmt = conn
-                .prepare_cached(
-                    "SELECT seq, id, thread_id, kind, payload_json, created_at
-                     FROM events WHERE thread_id=?1 AND seq>=?2 AND seq<?3 ORDER BY seq",
-                )
-                .unwrap();
-            stmt.query_map(params![thread_id, start, before], map_raw_event)
-                .ok()
-                .map(|it| it.filter_map(Result::ok).collect())
-                .unwrap_or_default()
-        };
-
-        RawThreadPage {
-            events,
-            before: start,
-            turns: if initial {
-                turns.into_iter().filter(|t| t.seq < start).collect()
-            } else {
-                vec![]
-            },
-            commands: if initial {
-                commands.filter(|c| c.seq < start)
-            } else {
-                None
-            },
-        }
-    }
-
-    pub fn get_thread_events_raw(
-        &self,
-        thread_id: &str,
-        after_seq: i64,
-        limit: usize,
-        offset: usize,
-    ) -> Vec<RawThreadEvent> {
-        let safe_limit = limit.clamp(1, 2000) as i64;
-        let conn = self.read_conn();
-        let mut stmt = match conn.prepare_cached(
-            "SELECT seq, id, thread_id, kind, payload_json, created_at
-             FROM events WHERE thread_id = ?1 AND seq > ?2
-             ORDER BY seq ASC LIMIT ?3 OFFSET ?4",
-        ) {
-            Ok(s) => s,
-            Err(_) => return vec![],
-        };
-        stmt.query_map(params![thread_id, after_seq, safe_limit, offset as i64], map_raw_event)
-            .ok()
-            .map(|it| it.filter_map(Result::ok).collect())
-            .unwrap_or_default()
-    }
-
     pub fn get_thread_events(
         &self,
         thread_id: &str,
@@ -2476,25 +2153,6 @@ impl DaemonStore {
             .map(|it| it.filter_map(Result::ok).collect())
             .unwrap_or_default();
         normalize_history_events(&mut events);
-        events
-    }
-
-    pub fn get_recent_thread_events(&self, thread_id: &str, limit: usize) -> Vec<ThreadEvent> {
-        let safe_limit = limit.clamp(1, 500) as i64;
-        let conn = self.read_conn();
-        let mut stmt = match conn.prepare_cached(
-            "SELECT seq, id, thread_id, kind, payload_json, created_at
-             FROM events WHERE thread_id = ?1 ORDER BY seq DESC LIMIT ?2",
-        ) {
-            Ok(s) => s,
-            Err(_) => return vec![],
-        };
-        let mut events: Vec<ThreadEvent> = stmt
-            .query_map(params![thread_id, safe_limit], map_event)
-            .ok()
-            .map(|it| it.filter_map(Result::ok).collect())
-            .unwrap_or_default();
-        events.reverse();
         events
     }
 
@@ -3247,37 +2905,6 @@ fn write_raw_event_json(
     buf.extend_from_slice(b",\"createdAt\":");
     write_json_str(buf, created_at);
     buf.push(b'}');
-}
-
-fn make_raw_event(
-    seq: i64,
-    id: String,
-    thread_id: String,
-    kind: String,
-    payload_json: String,
-    created_at: String,
-) -> RawThreadEvent {
-    let payload = RawValue::from_string(payload_json)
-        .unwrap_or_else(|_| RawValue::from_string("{}".to_string()).unwrap());
-    RawThreadEvent {
-        seq,
-        id,
-        thread_id,
-        kind,
-        payload,
-        created_at,
-    }
-}
-
-fn map_raw_event(r: &Row) -> rusqlite::Result<RawThreadEvent> {
-    Ok(make_raw_event(
-        r.get(0)?,
-        r.get(1)?,
-        r.get(2)?,
-        r.get(3)?,
-        r.get(4)?,
-        r.get(5)?,
-    ))
 }
 
 fn configure_connection(conn: &Connection) -> rusqlite::Result<()> {

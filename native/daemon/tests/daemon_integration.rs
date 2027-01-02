@@ -1057,9 +1057,9 @@ fn test_store_compaction_and_history_paging() {
         store.append_event(&t.id, "assistant_message", json!({ "content": "part1 part2" }), None);
     }
 
-    let page = store.get_thread_page(&t.id, i64::MAX);
-    assert!(page.before > 0);
-    assert_eq!(page.turns.len(), 2); // 6 turns total, initial page returns last 4 -> 2 earlier turns
+    let page: Value = serde_json::from_slice(&store.get_thread_page_json(&t.id, i64::MAX, &[]).unwrap()).unwrap();
+    assert!(page["before"].as_i64().unwrap() > 0);
+    assert_eq!(page["turns"].as_array().unwrap().len(), 2); // 6 turns total, initial page returns last 4 -> 2 earlier turns
 
     let counts = store.compact_thread_turn(&t.id, 0, true);
     assert_eq!(counts.events_removed, 6); // 6 duplicate assistant_delta merged

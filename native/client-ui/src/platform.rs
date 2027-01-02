@@ -5,7 +5,7 @@
 //! what it supports. [`Platform::supports`] has to agree with it: the interface hides the rest.
 
 use anyhow::{Result, anyhow};
-use gpui::{App, Bounds, ClipboardItem, Pixels, Point, RenderImage, Window};
+use gpui::{Bounds, Pixels, Point, RenderImage, Window};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
@@ -246,13 +246,6 @@ pub trait Platform: Send + Sync + 'static {
     /// Also `None` when the system says itself where the file went.
     fn save_file(&self, _suggested_name: &str, _bytes: Vec<u8>) -> LocalReply<Result<Option<PathBuf>>> {
         Box::pin(async { unsupported() })
-    }
-
-    // --- Clipboard ---
-
-    /// What a paste inserts, including pictures and files. Text is copied through GPUI.
-    fn read_clipboard(&self, cx: &App) -> Option<ClipboardItem> {
-        cx.read_from_clipboard()
     }
 
     // --- Selected text ---

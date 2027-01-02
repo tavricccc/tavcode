@@ -263,10 +263,6 @@ impl ThemeTokens {
         }
     }
 
-    pub fn from_theme_json(id: &str, json: &ThemeJsonV1, dark: bool) -> Self {
-        Self::from_theme_json_with_base(id, json, Self::builtin("default", dark))
-    }
-
     pub fn from_theme_json_with_base(id: &str, json: &ThemeJsonV1, mut base: Self) -> Self {
         let dark = base.dark;
         base.id = id.to_string();

@@ -181,14 +181,6 @@ const IMAGE_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "bmp", "webp", "svg", "ico", "avif",
 ];
 
-pub fn is_web_url(raw: &str) -> bool {
-    let lower = raw.trim().to_ascii_lowercase();
-    lower.starts_with("http://")
-        || lower.starts_with("https://")
-        || lower.starts_with("mailto:")
-        || lower.starts_with("tel:")
-}
-
 /// Percent-decode UTF-8 sequences safely (handling spaces, CJK, etc.) while preserving literal `%`.
 pub fn percent_decode_utf8(input: &str) -> Option<String> {
     let bytes = input.as_bytes();

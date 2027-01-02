@@ -59,7 +59,7 @@ pub(super) fn restore_draft(
 }
 
 impl TavcodeApp {
-    pub fn upload_local_paths_for_target(
+    pub(crate) fn upload_local_paths_for_target(
         &mut self,
         target_thread_id: Option<String>,
         paths: Vec<PathBuf>,
@@ -95,7 +95,7 @@ impl TavcodeApp {
         }
     }
 
-    pub fn upload_pasted_image_for_target(
+    pub(crate) fn upload_pasted_image_for_target(
         &mut self, target: Option<String>, image: gpui::Image, cx: &mut Context<Self>,
     ) {
         if image.bytes().is_empty() {

@@ -142,7 +142,7 @@ impl TavcodeApp {
     }
 
     /// What a subagent needs from the user shows on the conversation above it, which the list always has.
-    pub fn standing(&self, thread: &Thread) -> Standing {
+    pub(crate) fn standing(&self, thread: &Thread) -> Standing {
         let own = self.own_standing(thread);
         if own.blocks() || thread.total_subagents == 0 {
             return own;
@@ -157,7 +157,7 @@ impl TavcodeApp {
 
     /// The part of the list a conversation is in. One that was just read stays where it is until
     /// another one is opened, so that the list does not move under the pointer.
-    pub fn listed_concern(&self, thread: &Thread) -> Concern {
+    pub(crate) fn listed_concern(&self, thread: &Thread) -> Concern {
         let concern = self.standing(thread).concern();
         let held = !self.phone.active() && self.just_read.as_ref() == Some(&thread.id);
         if held && concern == Concern::Nobody { Concern::User } else { concern }

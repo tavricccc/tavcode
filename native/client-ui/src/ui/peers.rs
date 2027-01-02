@@ -115,12 +115,12 @@ fn project_on(projects: &[Project], from: (&str, &str), env_id: &str) -> Option<
 }
 
 impl TavcodeApp {
-    pub fn is_primary_env(&self, env_id: &str) -> bool {
+    pub(crate) fn is_primary_env(&self, env_id: &str) -> bool {
         self.primary_environment.as_ref().is_some_and(|e| !e.id.is_empty() && e.id == env_id)
     }
 
     /// Accounts of one device. Empty while they are unknown, never those of another device.
-    pub fn instances_for(&self, env_id: Option<&str>) -> &[ProviderInstance] {
+    pub(crate) fn instances_for(&self, env_id: Option<&str>) -> &[ProviderInstance] {
         match env_id {
             Some(id) if !self.is_primary_env(id) => {
                 self.peer_instances.get(id).map(Vec::as_slice).unwrap_or_default()
@@ -130,7 +130,7 @@ impl TavcodeApp {
     }
 
     /// The account's display name. A thread stores only its internal name, such as `claude`.
-    pub fn account_name(&self, thread: &Thread) -> String {
+    pub(crate) fn account_name(&self, thread: &Thread) -> String {
         self.instances_for(Some(&thread.environment_id))
             .iter()
             .find(|i| i.id == thread.provider_instance_id)
@@ -142,7 +142,7 @@ impl TavcodeApp {
             .unwrap_or_else(|| thread.provider_driver.label().to_string())
     }
 
-    pub fn auto_resume_for(&self, env_id: Option<&str>) -> bool {
+    pub(crate) fn auto_resume_for(&self, env_id: Option<&str>) -> bool {
         match env_id {
             Some(id) if !self.is_primary_env(id) => self.peer_auto_resume.get(id).copied().unwrap_or(true),
             _ => self.settings.auto_resume_enabled,
@@ -157,24 +157,24 @@ impl TavcodeApp {
     }
 
     /// The device a new chat runs on.
-    pub fn draft_env(&self) -> Option<&str> {
+    pub(crate) fn draft_env(&self) -> Option<&str> {
         self.draft_env_id
             .as_deref()
             .or_else(|| self.primary_environment.as_ref().map(|e| e.id.as_str()))
     }
 
-    pub fn has_open_draft(&self) -> bool {
+    pub(crate) fn has_open_draft(&self) -> bool {
         self.layout.index(&None).is_some()
     }
 
     /// Sets device and folder together. A path only has a meaning on its own device.
-    pub fn set_draft_target(&mut self, env_id: String, cwd: String, cx: &mut Context<Self>) {
+    pub(crate) fn set_draft_target(&mut self, env_id: String, cwd: String, cx: &mut Context<Self>) {
         self.apply_draft_target(env_id, cwd, cx);
         self.folder_browse = None;
     }
 
     /// Like [`Self::set_draft_target`], but leaves the folder picker open.
-    pub fn apply_draft_target(&mut self, env_id: String, cwd: String, cx: &mut Context<Self>) {
+    pub(crate) fn apply_draft_target(&mut self, env_id: String, cwd: String, cx: &mut Context<Self>) {
         if self.draft_env() != Some(env_id.as_str()) {
             let uploads: Vec<u64> = self.attachments_for("new").iter().map(|(id, _)| *id).collect();
             for id in &uploads {
@@ -192,7 +192,7 @@ impl TavcodeApp {
     }
 
     /// Moves the new chat to the next online device, to the same project when it is there too.
-    pub fn switch_draft_device(&mut self, next: &str, cx: &mut Context<Self>) {
+    pub(crate) fn switch_draft_device(&mut self, next: &str, cx: &mut Context<Self>) {
         let current = self.draft_env().unwrap_or_default().to_string();
         if next != current {
             let cwd = project_on(&self.projects, (&current, &self.new_thread_cwd), next).unwrap_or_default();
@@ -202,7 +202,7 @@ impl TavcodeApp {
     }
 
     /// The directly connected device and the paired ones, by id and name.
-    pub fn devices(&self) -> Vec<(String, String)> {
+    pub(crate) fn devices(&self) -> Vec<(String, String)> {
         self.primary_environment
             .iter()
             .chain(self.peers.iter().filter(|p| !p.is_local))
@@ -221,7 +221,7 @@ impl TavcodeApp {
         Ok(api)
     }
 
-    pub fn online_devices(&self) -> Vec<String> {
+    pub(crate) fn online_devices(&self) -> Vec<String> {
         self.primary_environment
             .iter()
             .filter(|_| !self.remote.connected || self.ws_state == WsConnectionState::Connected)
@@ -243,7 +243,7 @@ impl TavcodeApp {
     }
 
     /// Keeps the new chat's account and model on its own device.
-    pub fn sync_draft_selection(&mut self) {
+    pub(crate) fn sync_draft_selection(&mut self) {
         let current = DraftModel {
             instance_id: self.selected_provider_instance_id.clone(),
             model: self.selected_model.clone(),
@@ -258,12 +258,12 @@ impl TavcodeApp {
 
     // -------------------- Folders of another device --------------------
 
-    pub fn pick_new_thread_folder(&mut self, projects: bool, cx: &mut Context<Self>) {
+    pub(crate) fn pick_new_thread_folder(&mut self, projects: bool, cx: &mut Context<Self>) {
         let env_id = self.draft_env().unwrap_or_default().to_owned();
         self.select_folder_device(env_id, projects, cx);
     }
 
-    pub fn select_folder_device(&mut self, env_id: String, projects: bool, cx: &mut Context<Self>) {
+    pub(crate) fn select_folder_device(&mut self, env_id: String, projects: bool, cx: &mut Context<Self>) {
         let start = if self.draft_env() == Some(&env_id) { self.new_thread_cwd.clone() } else { String::new() };
         self.folder_browse = Some(FolderBrowse {
             env_id, projects, seq: 0, listing: None, error: None, creating: false, loading: false,
@@ -275,7 +275,7 @@ impl TavcodeApp {
         cx.notify();
     }
 
-    pub fn pick_system_folder(&mut self, env_id: String, cx: &mut Context<Self>) {
+    pub(crate) fn pick_system_folder(&mut self, env_id: String, cx: &mut Context<Self>) {
         self.folder_browse = None;
         cx.notify();
         let picked = crate::platform::platform().pick_folder();
@@ -286,15 +286,15 @@ impl TavcodeApp {
         }).detach();
     }
 
-    pub fn browse_folder(&mut self, dir: String, cx: &mut Context<Self>) {
+    pub(crate) fn browse_folder(&mut self, dir: String, cx: &mut Context<Self>) {
         self.open_folder(dir, false, None, cx);
     }
 
-    pub fn browse_typed_folder(&mut self, dir: String, cx: &mut Context<Self>) {
+    pub(crate) fn browse_typed_folder(&mut self, dir: String, cx: &mut Context<Self>) {
         self.open_folder(dir, true, None, cx);
     }
 
-    pub fn create_folder(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn create_folder(&mut self, cx: &mut Context<Self>) {
         let Some(b) = self.folder_browse.as_ref().filter(|b| b.creating && !b.loading) else { return };
         let Some(parent) = b.listing.as_ref().map(|l| l.dir.clone()) else { return };
         if self.folder_path_input.read(cx).text() != parent {
@@ -331,7 +331,7 @@ impl TavcodeApp {
         });
     }
 
-    pub fn handle_folder_browsed(&mut self, seq: u64, result: Result<DirListing, String>, cx: &mut Context<Self>) {
+    pub(crate) fn handle_folder_browsed(&mut self, seq: u64, result: Result<DirListing, String>, cx: &mut Context<Self>) {
         let Some(browse) = self.folder_browse.as_mut().filter(|b| b.seq == seq) else { return };
         browse.loading = false;
         match result {
@@ -355,7 +355,7 @@ impl TavcodeApp {
 
     /// Catches up with whatever the directly connected device did while disconnected.
     /// Reads the conversations of every device again, after somebody pulled the list down.
-    pub fn refresh_threads(&mut self) {
+    pub(crate) fn refresh_threads(&mut self) {
         if self.phone.refreshing {
             return;
         }
@@ -376,7 +376,7 @@ impl TavcodeApp {
         });
     }
 
-    pub fn refresh_primary(&mut self) {
+    pub(crate) fn refresh_primary(&mut self) {
         let before = self.thread_versions();
         let (api, tx) = (self.api.clone(), self.ui_tx.clone());
         let socket_id = self.remote.socket_id;
@@ -387,7 +387,7 @@ impl TavcodeApp {
         });
     }
 
-    pub fn handle_primary_refreshed(
+    pub(crate) fn handle_primary_refreshed(
         &mut self, snap: BootstrapSnapshot, before: &ThreadVersions, cx: &mut Context<Self>,
     ) {
         // A different device behind the same address needs a full start, not a merge.
@@ -431,7 +431,7 @@ impl TavcodeApp {
 
     /// The background service reports its own view every 30 seconds. A connection that works
     /// from here outranks it, and must survive it.
-    pub fn handle_peers_updated(&mut self, mut peers: Vec<EnvironmentPeer>, cx: &mut Context<Self>) {
+    pub(crate) fn handle_peers_updated(&mut self, mut peers: Vec<EnvironmentPeer>, cx: &mut Context<Self>) {
         if self.remote.connected {
             for old in &self.peers {
                 if self.paired_hosts.host(&old.id).is_some() && !peers.iter().any(|p| p.id == old.id) {
@@ -458,7 +458,7 @@ impl TavcodeApp {
         self.sync_peer_connections();
     }
 
-    pub fn handle_peer_linked(&mut self, peer: EnvironmentPeer) {
+    pub(crate) fn handle_peer_linked(&mut self, peer: EnvironmentPeer) {
         self.peers_to_refresh.insert(peer.id.clone());
         self.peers.retain(|p| p.id != peer.id);
         self.peers.push(peer);
@@ -466,7 +466,7 @@ impl TavcodeApp {
     }
 
     /// Drops everything that belongs to a device that is no longer paired.
-    pub fn forget_peer(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(crate) fn forget_peer(&mut self, id: &str, cx: &mut Context<Self>) {
         self.peer_sync_gen = self.peer_sync_gen.wrapping_add(1);
         self.close_link(id);
         if let Some(removed) = self.peers.iter().find(|p| p.id == id) {
@@ -513,7 +513,7 @@ impl TavcodeApp {
         }
     }
 
-    pub fn handle_peer_offline(&mut self, sync_gen: u64, id: &str) {
+    pub(crate) fn handle_peer_offline(&mut self, sync_gen: u64, id: &str) {
         if sync_gen != self.peer_sync_gen {
             return;
         }
@@ -526,7 +526,7 @@ impl TavcodeApp {
         self.offline.connecting.remove(id);
     }
 
-    pub fn handle_peer_connection(&mut self, peer_id: String, link_id: u64, connected: bool) {
+    pub(crate) fn handle_peer_connection(&mut self, peer_id: String, link_id: u64, connected: bool) {
         let Some(link) = self.peer_links.get_mut(&peer_id).filter(|l| l.id == link_id) else { return };
         link.connected = connected;
         if let Some(peer) = self.peers.iter_mut().find(|p| p.id == peer_id) {
@@ -544,7 +544,7 @@ impl TavcodeApp {
 
     /// Checks all paired devices at once. A connected device is left alone unless a refresh was
     /// asked for. Identity is verified through `/api/health` BEFORE any Bearer token is attached.
-    pub fn sync_peer_connections(&mut self) {
+    pub(crate) fn sync_peer_connections(&mut self) {
         self.peer_sync_gen = self.peer_sync_gen.wrapping_add(1);
         let sync_gen = self.peer_sync_gen;
         if self.remote.connected && self.primary_environment.is_none() { return; }
@@ -624,7 +624,7 @@ impl TavcodeApp {
     }
 
     /// Only the newest check may drop tokens. An older one does not know the newer addresses.
-    pub fn handle_peer_sync_done(&mut self, sync_gen: u64, origins: &HashSet<String>) {
+    pub(crate) fn handle_peer_sync_done(&mut self, sync_gen: u64, origins: &HashSet<String>) {
         if sync_gen == self.peer_sync_gen {
             let mut keep = origins.clone();
             keep.extend(self.peer_links.values().filter_map(|link| crate::api::origin_of(&link.url)));
@@ -632,7 +632,7 @@ impl TavcodeApp {
         }
     }
 
-    pub fn handle_peer_snapshot(
+    pub(crate) fn handle_peer_snapshot(
         &mut self, sync_gen: u64, peer_id: String, active_url: String,
         snapshot: BootstrapSnapshot, before: &ThreadVersions, cx: &mut Context<Self>,
     ) {

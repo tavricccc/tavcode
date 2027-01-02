@@ -341,13 +341,6 @@ impl TextSelectionState {
         self.pending_click = None;
         self.selected_text.clear();
     }
-
-    pub fn forget_scope(&mut self, scope: &str) {
-        self.scopes.remove(scope);
-        if self.scope.as_deref() == Some(scope) {
-            self.clear();
-        }
-    }
 }
 
 fn clamp_char_boundary(s: &str, idx: usize) -> usize {
@@ -596,7 +589,6 @@ pub struct TimelineState {
     pub virtual_lists: HashMap<String, VirtualListEntry>,
     follow_states: HashMap<String, Rc<RefCell<TimelineMotion>>>,
     pub find_results: HashMap<String, FindResultSnapshot>,
-    pub last_find_jump_nonce: HashMap<String, u64>,
     pub(super) disclosures: Disclosures,
     /// Counts seconds where nothing else redraws the time of a running turn.
     clock: Option<gpui::Task<()>>,
@@ -631,7 +623,6 @@ impl Default for TimelineState {
             virtual_lists: HashMap::new(),
             follow_states: HashMap::new(),
             find_results: HashMap::new(),
-            last_find_jump_nonce: HashMap::new(),
             disclosures: Disclosures::default(),
             clock: None,
             step_scrolls: RefCell::default(),
@@ -708,17 +699,6 @@ impl TimelineState {
         }
     }
 
-    pub fn is_following_scope(&self, scope: &str) -> bool {
-        self.follow_states
-            .get(scope)
-            .map(|s| s.borrow().following())
-            .unwrap_or(true)
-    }
-
-    pub fn is_following(&self, thread_id: &str) -> bool {
-        self.is_following_scope(&Self::scope_key(thread_id, false))
-    }
-
     pub fn set_following_scope(&mut self, scope: &str, follow: bool, instant: bool) {
         self.follow_states.entry(scope.to_string()).or_default().borrow_mut().follow(follow, instant);
     }
@@ -773,22 +753,6 @@ impl TimelineState {
             .get(&scope)
             .filter(|snap| snap.query == query)
             .map(|snap| snap.count)
-    }
-
-    pub fn forget_thread(&mut self, thread_id: &str) {
-        let main_scope = Self::scope_key(thread_id, false);
-        let sub_scope = Self::scope_key(thread_id, true);
-        self.virtual_lists.remove(&main_scope);
-        self.virtual_lists.remove(&sub_scope);
-        self.follow_states.remove(&main_scope);
-        self.follow_states.remove(&sub_scope);
-        self.find_results.remove(&main_scope);
-        self.find_results.remove(&sub_scope);
-        self.last_find_jump_nonce.remove(&main_scope);
-        self.last_find_jump_nonce.remove(&sub_scope);
-        let mut sel = self.selection.borrow_mut();
-        sel.forget_scope(&main_scope);
-        sel.forget_scope(&sub_scope);
     }
 
     pub fn is_copied(&self, key: &str) -> bool {

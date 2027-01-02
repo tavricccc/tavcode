@@ -810,26 +810,6 @@ impl ApiClient {
         self.get_json(&endpoint, base).await
     }
 
-    pub async fn get_file(
-        &self,
-        thread_id: &str,
-        file_path: &str,
-        subpath: Option<&str>,
-        base: Option<&str>,
-    ) -> Result<FileContentResponse> {
-        let mut path = format!(
-            "/api/threads/{}/file?path={}",
-            encode_segment(thread_id),
-            encode_query(file_path)
-        );
-        if let Some(sub) = subpath {
-            if !sub.is_empty() {
-                path.push_str(&format!("&subpath={}", encode_query(sub)));
-            }
-        }
-        self.get_json(&path, base).await
-    }
-
     /// Fetch raw file bytes from either the message-verified endpoint (when `event_id` is known)
     /// or the workspace raw endpoint, supporting `path` + `subpath` for anchored folder drill-down.
     pub async fn get_file_bytes(
@@ -967,15 +947,6 @@ impl ApiClient {
     ) -> Result<AcpRuntimeInfo> {
         let path = format!("/api/runtimes/{}/check", driver.as_str());
         self.post_empty(&path, base).await
-    }
-
-    pub async fn update_runtime(
-        &self,
-        driver: DriverKind,
-        base: Option<&str>,
-    ) -> Result<AcpRuntimeInfo> {
-        self.update_runtime_with_options(driver, false, false, base)
-            .await
     }
 
     pub async fn update_runtime_with_options(

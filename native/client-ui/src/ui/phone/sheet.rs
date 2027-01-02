@@ -96,12 +96,6 @@ impl Sheet {
         self
     }
 
-    /// Buttons in front of the close button. Only shown with a title.
-    pub fn action(mut self, action: impl IntoElement) -> Self {
-        self.actions.push(action.into_any_element());
-        self
-    }
-
     pub fn height(mut self, height: SheetHeight) -> Self {
         self.height = height;
         self

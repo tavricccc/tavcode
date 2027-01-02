@@ -186,7 +186,7 @@ fn detect_autocomplete(
 }
 
 impl TavcodeApp {
-    pub fn handle_composer_menu_key(
+    pub(crate) fn handle_composer_menu_key(
         &mut self,
         target_thread_id: Option<&str>,
         key: MenuKey,

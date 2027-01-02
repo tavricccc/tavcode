@@ -90,11 +90,6 @@ impl Recorder {
         Ok(this)
     }
 
-    /// `false` while paused or interrupted, for example by a phone call.
-    pub fn is_recording(&self) -> bool {
-        unsafe { self.recorder.isRecording() }
-    }
-
     pub fn pause(&self) {
         unsafe { self.recorder.pause() }
     }

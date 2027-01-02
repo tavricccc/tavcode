@@ -2,11 +2,11 @@
 //! `UsageModal.tsx`, and `archived/apps/web/src/dialogs.css`.
 
 #[path = "settings/mod.rs"]
-pub mod settings;
+pub(crate) mod settings;
 #[path = "usage.rs"]
-pub mod usage;
+pub(crate) mod usage;
 #[path = "quick_setup.rs"]
-pub mod quick_setup;
+pub(crate) mod quick_setup;
 
 use crate::ui::shapes::Smooth;
 use crate::ui::parts::Tactile;

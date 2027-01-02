@@ -1,13 +1,13 @@
 //! Settings sub-modules, shared MD3 Expressive UI primitives, and encapsulated modal state.
 
-pub mod appearance;
-pub mod devices;
-pub mod general;
-pub mod leave;
-pub mod processes;
-pub mod providers;
-pub mod qr;
-pub mod voice;
+pub(crate) mod appearance;
+pub(crate) mod devices;
+pub(crate) mod general;
+pub(crate) mod leave;
+pub(crate) mod processes;
+pub(crate) mod providers;
+pub(crate) mod qr;
+pub(crate) mod voice;
 
 use crate::ui::shapes::Smooth;
 use crate::ui::parts::{Tactile, FACE_GROUP, face};

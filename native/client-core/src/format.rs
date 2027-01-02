@@ -89,28 +89,6 @@ pub fn editor_display_name(editor: &str) -> &'static str {
     }
 }
 
-pub fn format_reset_countdown(resets_at: Option<&str>) -> Option<String> {
-    let iso = resets_at?;
-    let dt = DateTime::parse_from_rfc3339(iso).ok()?;
-    let secs = dt
-        .with_timezone(&Utc)
-        .signed_duration_since(Utc::now())
-        .num_seconds();
-    if secs <= 0 {
-        return Some("即將重設".to_string());
-    }
-    let mins = secs / 60;
-    let hours = mins / 60;
-    let days = hours / 24;
-    if days > 0 {
-        Some(format!("{days}d {}h", hours % 24))
-    } else if hours > 0 {
-        Some(format!("{hours}h {}m", mins % 60))
-    } else {
-        Some(format!("{mins}m"))
-    }
-}
-
 pub fn remaining_percent(used_percent: f64) -> f64 {
     (100.0 - used_percent).clamp(0.0, 100.0)
 }

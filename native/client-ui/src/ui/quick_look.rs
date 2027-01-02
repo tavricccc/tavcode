@@ -143,15 +143,6 @@ fn parse_delimited(text: &str, sep: char) -> Vec<Vec<String>> {
     rows
 }
 
-/// Kept for compatibility; Quick Look renders inside `SurfaceDrawer` and optional Lightbox overlay.
-pub fn render_quick_look(
-    _app: &TavcodeApp,
-    _window: &mut Window,
-    _cx: &mut Context<TavcodeApp>,
-) -> impl IntoElement {
-    div()
-}
-
 /// Full-window Image Lightbox with continuous wheel zoom, click-drag pan, and gallery navigation.
 pub fn render_quick_look_lightbox(
     app: &TavcodeApp,

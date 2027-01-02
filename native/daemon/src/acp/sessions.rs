@@ -13,7 +13,6 @@ use crate::db::{now_iso, CreateThreadRecordInput, DaemonStore, ThreadPatch};
 use crate::git::GitService;
 use crate::instances::InstanceManager;
 use crate::paths::DaemonPaths;
-use crate::processes::ProcessTracker;
 use crate::protocol::{ApprovalDecisionInput, CreateThreadInput, SendMessageInput};
 use crate::runtimes::RuntimeManager;
 use crate::scheduler::compute_next_cron_run;
@@ -221,7 +220,6 @@ pub struct SessionManager {
     instances: Arc<InstanceManager>,
     runtimes: Arc<RuntimeManager>,
     git: Arc<GitService>,
-    tracker: Arc<ProcessTracker>,
     callbacks: Mutex<Option<SessionCallbacks>>,
     mcp_endpoint_url: Mutex<String>,
     sessions: Arc<tokio::sync::Mutex<HashMap<String, LiveSession>>>,
@@ -261,15 +259,13 @@ impl SessionManager {
         instances: Arc<InstanceManager>,
         runtimes: Arc<RuntimeManager>,
         git: Arc<GitService>,
-        tracker: Arc<ProcessTracker>,
-    ) -> Self {
+        ) -> Self {
         let manager = Self {
             store,
             paths,
             instances,
             runtimes,
             git,
-            tracker,
             callbacks: Mutex::new(None),
             mcp_endpoint_url: Mutex::new("http://127.0.0.1:4380/mcp".to_string()),
             sessions: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
@@ -566,9 +562,6 @@ impl SessionManager {
     async fn close_session(&self, thread_id: &str, mut live: LiveSession) {
         self.flush_stream(thread_id, &mut live, Some("error"));
         self.end_activity(thread_id, &mut live);
-        if let Some(pid) = live.client.pid() {
-            self.tracker.unregister_session_root(pid);
-        }
         live.client.dispose().await;
     }
 
@@ -1138,10 +1131,6 @@ impl SessionManager {
         }
 
         let (client, mut event_rx, init_res) = self.launch_agent(instance, work_dir).await?;
-        if let Some(pid) = client.pid() {
-            self.tracker
-                .register_session_root(&thread.id, &thread.title, pid);
-        }
         let supports_load = can_load_session(&init_res);
         let prompt_caps_val = init_res
             .get("agentCapabilities")
@@ -1726,16 +1715,12 @@ impl SessionManager {
                 }
             }
             AcpEvent::Barrier(done) => done.notify_one(),
-            AcpEvent::Stderr(_) => {}
-            AcpEvent::Exit(_) => {
+            AcpEvent::Exit => {
                 if let Some(mut live) = self.sessions.lock().await.remove(thread_id) {
                     let worked = live.used_tool || !live.assistant_buffer.trim().is_empty();
                     self.flush_stream(thread_id, &mut live, Some("error"));
                     self.end_activity(thread_id, &mut live);
                     self.keep_up(thread_id, &mut live, worked);
-                    if let Some(pid) = live.client.pid() {
-                        self.tracker.unregister_session_root(pid);
-                    }
                 }
             }
         }
@@ -1775,9 +1760,6 @@ impl SessionManager {
                     None,
                 );
                 self.emit_thread_event(ev);
-            }
-            if let Some(pid) = live.client.pid() {
-                self.tracker.unregister_session_root(pid);
             }
             live.client.dispose().await;
         }
@@ -2570,9 +2552,6 @@ impl SessionManager {
         };
         let count = expired.len() as u64;
         for session in expired {
-            if let Some(pid) = session.client.pid() {
-                self.tracker.unregister_session_root(pid);
-            }
             session.client.dispose().await;
         }
         (count, next)
@@ -2584,9 +2563,6 @@ impl SessionManager {
             // What was already on screen must still be there after a restart.
             self.flush_stream(&thread_id, &mut s, Some("error"));
             self.end_activity(&thread_id, &mut s);
-            if let Some(pid) = s.client.pid() {
-                self.tracker.unregister_session_root(pid);
-            }
             s.client.dispose().await;
         }
     }

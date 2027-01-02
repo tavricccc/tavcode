@@ -353,13 +353,13 @@ pub fn driver_mark(driver: DriverKind, size: f32, t: &ThemeTokens) -> impl IntoE
 
 impl TavcodeApp {
     /// What tells the account apart from others of its provider; a single account has nothing.
-    pub fn account_badge(&self, env_id: Option<&str>, driver: DriverKind, badge: &str) -> Option<String> {
+    pub(crate) fn account_badge(&self, env_id: Option<&str>, driver: DriverKind, badge: &str) -> Option<String> {
         let many = self.instances_for(env_id).iter().filter(|i| i.driver == driver).nth(1).is_some();
         (many && !badge.is_empty()).then(|| badge.chars().take(3).collect())
     }
 
     /// Provider logo with the badge of its account.
-    pub fn provider_mark(&self, env_id: Option<&str>, driver: DriverKind, badge: &str, size: f32) -> Div {
+    pub(crate) fn provider_mark(&self, env_id: Option<&str>, driver: DriverKind, badge: &str, size: f32) -> Div {
         let t = &self.theme;
         let badge = self.account_badge(env_id, driver, badge);
         div()
@@ -373,14 +373,14 @@ impl TavcodeApp {
     }
 
     /// Status chip of a subagent.
-    pub fn subagent_state(&self, thread: &Thread) -> Div {
+    pub(crate) fn subagent_state(&self, thread: &Thread) -> Div {
         let (symbol, label, tone) =
             self.standing(thread).look().unwrap_or_else(|| (Some("circle-check"), "已完成".into(), Tone::Success));
         tone.chip(&self.theme, |size, fg| Some(status_symbol(symbol, thread, size, fg, &self.theme))).child(label)
     }
 
     /// The status without a background, for a list.
-    pub fn thread_state_text(&self, thread: &Thread, standing: &Standing) -> Option<Div> {
+    pub(crate) fn thread_state_text(&self, thread: &Thread, standing: &Standing) -> Option<Div> {
         let (symbol, label, tone) = standing.look()?;
         let color = tone.on_page(&self.theme);
         Some(
@@ -533,12 +533,6 @@ fn paint_morph(bounds: Bounds<Pixels>, delta: f32, color: Hsla, window: &mut Win
     if let Ok(path) = path.build() {
         window.paint_path(path, color);
     }
-}
-
-/// Ease-out cubic curve matching MD3 Expressive spatial deceleration.
-pub fn ease_out_cubic(t: f32) -> f32 {
-    let inv = 1.0 - t.clamp(0.0, 1.0);
-    1.0 - inv * inv * inv
 }
 
 /// Fades an element in while it moves down (or up) into place.
@@ -878,7 +872,7 @@ impl TavcodeApp {
     }
 
     /// Closes a [`dropdown`] from one of its rows.
-    pub fn dismiss(&mut self, sheet: &SheetHandle, close: fn(&mut Self), window: &mut Window) {
+    pub(crate) fn dismiss(&mut self, sheet: &SheetHandle, close: fn(&mut Self), window: &mut Window) {
         if self.phone.active() {
             sheet.close(window);
         } else {

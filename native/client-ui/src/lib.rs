@@ -7,7 +7,7 @@ mod selection_handle;
 pub mod text_input;
 pub mod theme;
 pub mod ui;
-pub mod video;
+mod video;
 
 use tavcode_client_core::{
     api, connection, document, file_icons, file_ref, format, highlight, markdown, media, notice,

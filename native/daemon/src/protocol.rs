@@ -68,24 +68,6 @@ pub struct CreateInstanceInput {
     pub show_in_usage: Option<bool>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UpdateInstanceInput {
-    pub name: Option<String>,
-    pub display_name: Option<String>,
-    pub badge: Option<String>,
-    pub enabled: Option<bool>,
-    pub show_in_usage: Option<bool>,
-    pub config_mode: Option<ConfigMode>,
-    pub share_host_config: Option<bool>,
-    pub config_dir: Option<String>,
-    pub account_dir: Option<String>,
-    pub command: Option<String>,
-    pub launch_args: Option<Vec<String>>,
-    pub env: Option<HashMap<String, String>>,
-    pub default_model: Option<String>,
-}
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalDecisionInput {

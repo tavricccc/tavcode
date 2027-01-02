@@ -15,11 +15,11 @@ pub enum Leave {
 
 impl TavcodeApp {
     /// Opens a settings page with fresh data, unless it would lose edits.
-    pub fn open_settings(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
+    pub(crate) fn open_settings(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
         self.leave_settings(Leave::Section(section), cx);
     }
 
-    pub fn leave_settings(&mut self, to: Leave, cx: &mut Context<Self>) {
+    pub(crate) fn leave_settings(&mut self, to: Leave, cx: &mut Context<Self>) {
         if unsaved(self, cx) {
             self.modal_state.confirm = Some(PendingConfirm {
                 message: "要放棄尚未儲存的變更嗎？".to_string(),

@@ -2,7 +2,7 @@
 //! desktop puts beside the conversation become pages that slide in or sheets that come up.
 
 mod home;
-pub mod sheet;
+pub(crate) mod sheet;
 
 use crate::theme::ThemeTokens;
 use crate::ui::bounce::bouncy_area;

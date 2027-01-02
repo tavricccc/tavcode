@@ -7,16 +7,8 @@ use std::sync::Arc;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use tokio::process::Command;
 
-#[derive(Debug, Clone)]
-pub struct SessionRootRegistration {
-    pub thread_id: String,
-    pub thread_title: String,
-    pub root_pid: u32,
-}
-
 pub struct ProcessTracker {
     store: Arc<DaemonStore>,
-    roots: Mutex<HashMap<u32, SessionRootRegistration>>,
     sys: Mutex<System>,
     on_updated: Mutex<Option<Arc<dyn Fn(Vec<TrackedProcess>) + Send + Sync>>>,
 }
@@ -25,7 +17,6 @@ impl ProcessTracker {
     pub fn new(store: Arc<DaemonStore>) -> Self {
         Self {
             store,
-            roots: Mutex::new(HashMap::new()),
             sys: Mutex::new(System::new()),
             on_updated: Mutex::new(None),
         }
@@ -39,21 +30,6 @@ impl ProcessTracker {
         if let Some(cb) = self.on_updated.lock().clone() {
             cb(self.list());
         }
-    }
-
-    pub fn register_session_root(&self, thread_id: &str, thread_title: &str, root_pid: u32) {
-        self.roots.lock().insert(
-            root_pid,
-            SessionRootRegistration {
-                thread_id: thread_id.to_string(),
-                thread_title: thread_title.to_string(),
-                root_pid,
-            },
-        );
-    }
-
-    pub fn unregister_session_root(&self, root_pid: u32) {
-        self.roots.lock().remove(&root_pid);
     }
 
     pub fn register_background_process(
@@ -115,8 +91,7 @@ impl ProcessTracker {
 
     pub async fn scan(&self) {
         let existing = self.store.list_tracked_processes();
-        let roots: HashMap<u32, SessionRootRegistration> = self.roots.lock().clone();
-        if existing.is_empty() && roots.is_empty() {
+        if existing.is_empty() {
             return;
         }
 

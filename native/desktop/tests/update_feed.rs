@@ -6,7 +6,7 @@ use tokio::net::TcpListener;
 async fn native_update_checker_rejects_electron_assets_and_verifies_local_mock_feed() {
     use tavcode_desktop::system::{
         ReleaseAssetInfo, ReleaseMetadata, check_native_release_feed,
-        download_update_asset_to_file, evaluate_native_release,
+        evaluate_native_release,
     };
 
     // 1. Release with ONLY Electron installer must be rejected (never misinstalled)
@@ -67,14 +67,6 @@ async fn native_update_checker_rejects_electron_assets_and_verifies_local_mock_f
                     body.len()
                 );
                 let _ = stream.write_all(resp.as_bytes()).await;
-            } else if first.starts_with("GET /download/tavcode-native-win-x64.zip") {
-                let payload = b"MOCK_NATIVE_ZIP!";
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    payload.len()
-                );
-                let _ = stream.write_all(resp.as_bytes()).await;
-                let _ = stream.write_all(payload).await;
             }
         }
     });
@@ -82,11 +74,8 @@ async fn native_update_checker_rejects_electron_assets_and_verifies_local_mock_f
     let feed_res = check_native_release_feed(&format!("{base}/releases/latest"), "0.2.0").await;
     assert_eq!(feed_res.stage, "available");
     assert_eq!(feed_res.next_version.as_deref(), Some("0.3.0"));
-    let dl_url = feed_res.download_url.expect("native asset download url");
-
-    let tmp_file = std::env::temp_dir().join(format!("tavcode_mock_upd_{}.zip", std::process::id()));
-    let nbytes = download_update_asset_to_file(&dl_url, &tmp_file).await.unwrap();
-    assert_eq!(nbytes, 16);
-    assert_eq!(std::fs::read(&tmp_file).unwrap(), b"MOCK_NATIVE_ZIP!");
-    let _ = std::fs::remove_file(&tmp_file);
+    assert_eq!(
+        feed_res.download_url,
+        Some(format!("{base}/download/tavcode-native-win-x64.zip"))
+    );
 }

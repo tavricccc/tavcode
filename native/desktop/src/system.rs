@@ -695,21 +695,6 @@ pub async fn check_native_release_feed(
     )
 }
 
-/// Download a verified native update asset into a staging file without executing it.
-pub async fn download_update_asset_to_file(url: &str, dest: &Path) -> Result<usize> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
-    let resp = client.get(url).send().await?;
-    if !resp.status().is_success() {
-        return Err(anyhow!("下載更新檔失敗 ({})", resp.status()));
-    }
-    let bytes = resp.bytes().await?;
-    std::fs::write(dest, &bytes)?;
-    Ok(bytes.len())
-}
-
 // --- System Tray ---
 
 pub struct TrayController {

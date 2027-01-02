@@ -1,12 +1,12 @@
-pub mod chat;
+pub(crate) mod chat;
 mod folder_picker;
-pub mod composer;
-pub mod context_card;
-pub mod drawer;
+pub(crate) mod composer;
+pub(crate) mod context_card;
+pub(crate) mod drawer;
 mod attachments;
 mod bounce;
 pub mod controls;
-pub mod swipe;
+pub(crate) mod swipe;
 mod forms;
 mod offline;
 mod projects;
@@ -14,19 +14,19 @@ mod welcome;
 mod remote;
 mod resume;
 mod queue;
-pub mod header;
-pub mod loader_shapes;
-pub mod messages;
-pub mod modals;
-pub mod panes;
+pub(crate) mod header;
+pub(crate) mod loader_shapes;
+pub(crate) mod messages;
+pub(crate) mod modals;
+pub(crate) mod panes;
 pub mod parts;
-pub mod peers;
+pub(crate) mod peers;
 mod pet;
-pub mod html_card;
-pub mod quick_look;
-pub mod phone;
-pub mod responsive;
-pub mod sidebar;
+pub(crate) mod html_card;
+pub(crate) mod quick_look;
+pub(crate) mod phone;
+pub(crate) mod responsive;
+pub(crate) mod sidebar;
 mod sidebar_list;
 mod disclosure;
 mod scroll;
@@ -35,7 +35,7 @@ mod slide;
 mod standing;
 mod touch_selection;
 pub(crate) mod timeline_virtual;
-pub mod tokens;
+pub(crate) mod tokens;
 
 use slide::Slide;
 use crate::api::ApiClient;
@@ -475,111 +475,109 @@ pub enum UiSignal {
 const TOAST_PRIORITY: usize = 90;
 
 pub struct TavcodeApp {
-    pub rt: Arc<tokio::runtime::Runtime>,
-    pub daemon_cfg: DaemonConfig,
-    pub api: ApiClient,
-    pub ws_tx: Option<mpsc::UnboundedSender<WsCommand>>,
-    pub peer_links: HashMap<String, peers::PeerLink>,
-    pub peers_to_refresh: HashSet<String>,
-    pub next_link_id: u64,
-    pub peer_instances: HashMap<String, Vec<ProviderInstance>>,
-    pub peer_auto_resume: HashMap<String, bool>,
-    pub folder_browse: Option<peers::FolderBrowse>,
-    pub folder_browse_seq: u64,
+    pub(crate) rt: Arc<tokio::runtime::Runtime>,
+    pub(crate) daemon_cfg: DaemonConfig,
+    pub(crate) api: ApiClient,
+    pub(crate) ws_tx: Option<mpsc::UnboundedSender<WsCommand>>,
+    pub(crate) peer_links: HashMap<String, peers::PeerLink>,
+    pub(crate) peers_to_refresh: HashSet<String>,
+    pub(crate) next_link_id: u64,
+    pub(crate) peer_instances: HashMap<String, Vec<ProviderInstance>>,
+    pub(crate) peer_auto_resume: HashMap<String, bool>,
+    pub(crate) folder_browse: Option<peers::FolderBrowse>,
+    pub(crate) folder_browse_seq: u64,
     /// The direct connection dropped, so updates may have been missed.
-    pub primary_was_lost: bool,
+    pub(crate) primary_was_lost: bool,
     pub ui_tx: mpsc::UnboundedSender<UiSignal>,
-    pub tray: Option<Box<dyn Tray>>,
-    pub window: gpui::AnyWindowHandle,
+    pub(crate) tray: Option<Box<dyn Tray>>,
+    pub(crate) window: gpui::AnyWindowHandle,
 
-    pub focus_handle: FocusHandle,
-    pub theme: ThemeTokens,
-    pub dark_mode: bool,
+    pub(crate) focus_handle: FocusHandle,
+    pub(crate) theme: ThemeTokens,
+    pub(crate) dark_mode: bool,
     /// What Windows itself uses, for the "system" choice.
     system_dark: bool,
-    pub theme_id: String,
+    pub(crate) theme_id: String,
 
     // Domain state
     /// The daemon environment we are directly connected to (local OR directly connected remote).
-    pub primary_environment: Option<EnvironmentPeer>,
+    pub(crate) primary_environment: Option<EnvironmentPeer>,
     /// Questions already announced, by request, with their conversation and when they came in.
     asked: HashMap<String, (String, Instant)>,
     /// Populated ONLY when `primary_environment` is a verified local loopback daemon (`is_local == true`).
     /// Used strictly for deciding local OS file/folder capabilities.
-    pub local_environment: Option<EnvironmentPeer>,
-    pub peers: Vec<EnvironmentPeer>,
-    pub settings: AppSettings,
-    pub instances: Vec<ProviderInstance>,
-    pub runtimes: Vec<AcpRuntimeInfo>,
-    pub projects: Vec<Project>,
-    pub threads: Vec<Thread>,
+    pub(crate) local_environment: Option<EnvironmentPeer>,
+    pub(crate) peers: Vec<EnvironmentPeer>,
+    pub(crate) settings: AppSettings,
+    pub(crate) instances: Vec<ProviderInstance>,
+    pub(crate) runtimes: Vec<AcpRuntimeInfo>,
+    pub(crate) projects: Vec<Project>,
+    pub(crate) threads: Vec<Thread>,
     title_changes: HashMap<String, Instant>,
-    pub usage: Vec<ProviderUsageSnapshot>,
-    pub processes: Vec<TrackedProcess>,
+    pub(crate) usage: Vec<ProviderUsageSnapshot>,
+    pub(crate) processes: Vec<TrackedProcess>,
 
     // Events & cached timeline blocks
-    pub events_by_thread: HashMap<String, Arc<Vec<ThreadEvent>>>,
+    pub(crate) events_by_thread: HashMap<String, Arc<Vec<ThreadEvent>>>,
     blocks_cache: HashMap<String, Arc<messages::TimelineContent>>,
     history_before: HashMap<String, i64>,
     loading_history: HashMap<String, Option<i64>>,
     /// The conversation whose messages arrived last while it was open and empty.
     history_arrived: Option<(String, Instant)>,
-    pub expanded_work_ids: HashSet<String>,
-    pub timeline_state: messages::TimelineState,
-    pub drawer_state: drawer::DrawerState,
+    pub(crate) timeline_state: messages::TimelineState,
+    pub(crate) drawer_state: drawer::DrawerState,
 
     // Navigation & layout state
-    pub active_thread_id: Option<String>,
-    pub layout: panes::PaneLayout,
-    pub first_pane: usize,
-    pub pane_drop: Option<(panes::PaneId, bool)>,
-    pub resizing_pane: Option<usize>,
+    pub(crate) active_thread_id: Option<String>,
+    pub(crate) layout: panes::PaneLayout,
+    pub(crate) first_pane: usize,
+    pub(crate) pane_drop: Option<(panes::PaneId, bool)>,
+    pub(crate) resizing_pane: Option<usize>,
     phone: phone::PhoneState,
     side_slide: Slide,
     drawer_slide: Slide,
-    pub sidebar_open: bool,
-    pub sidebar_width: f32,
-    pub context_card_open: bool,
-    pub floating_card: Option<String>,
-    pub subagents_expanded: bool,
-    pub context_limits_open: bool,
-    pub drawer_open: bool,
-    pub drawer_tab: SurfaceTab,
-    pub drawer_width: f32,
-    pub active_modal: ActiveModal,
-    pub model_picker_open: bool,
-    pub model_picker_target: Option<String>,
+    pub(crate) sidebar_open: bool,
+    pub(crate) sidebar_width: f32,
+    pub(crate) context_card_open: bool,
+    pub(crate) floating_card: Option<String>,
+    pub(crate) subagents_expanded: bool,
+    pub(crate) context_limits_open: bool,
+    pub(crate) drawer_open: bool,
+    pub(crate) drawer_width: f32,
+    pub(crate) active_modal: ActiveModal,
+    pub(crate) model_picker_open: bool,
+    pub(crate) model_picker_target: Option<String>,
     /// The composer whose attachment menu is open.
     attach_menu: Option<String>,
     /// The conversation list while its scroll grip is held.
     list_grip: Option<sidebar::ListGrip>,
     row_swipe: swipe::SwipeState,
-    pub model_picker_rail: Option<String>,
-    pub favorite_models: HashSet<String>,
+    pub(crate) model_picker_rail: Option<String>,
+    pub(crate) favorite_models: HashSet<String>,
     /// Unsent text from the last run, until its input box is opened again.
     unopened_drafts: BTreeMap<String, String>,
     unopened_attachments: BTreeMap<String, DraftAttachments>,
     ui_state_change: u64,
     /// The account whose models are being read.
-    pub discovering_models: Option<String>,
-    pub filter_open: bool,
+    pub(crate) discovering_models: Option<String>,
+    pub(crate) filter_open: bool,
     /// The search field above the conversations is open.
     search_open: bool,
-    pub device_menu_open: bool,
+    pub(crate) device_menu_open: bool,
     /// When a press outside last closed a menu. The button that opened it gets that press too.
     dropdown_closed_at: Option<Instant>,
-    pub row_menu: Option<(Point<Pixels>, String)>,
-    pub find: Option<FindState>,
-    pub quick_look: Option<QuickLookState>,
-    pub next_quick_look_req_id: u64,
+    pub(crate) row_menu: Option<(Point<Pixels>, String)>,
+    pub(crate) find: Option<FindState>,
+    pub(crate) quick_look: Option<QuickLookState>,
+    pub(crate) next_quick_look_req_id: u64,
 
     // Filter state
-    pub filter_query: String,
-    pub filter_env: Option<String>,
-    pub search_seq: u64,
-    pub search_loading: bool,
-    pub search_matches: HashMap<String, ThreadSearchMatch>,
-    pub filter_include_subagents: bool,
+    pub(crate) filter_query: String,
+    pub(crate) filter_env: Option<String>,
+    pub(crate) search_seq: u64,
+    pub(crate) search_loading: bool,
+    pub(crate) search_matches: HashMap<String, ThreadSearchMatch>,
+    pub(crate) filter_include_subagents: bool,
     /// Conversations whose subagents the user showed or hid in the list.
     subagents_shown: HashMap<String, bool>,
     /// Conversations that also list their finished subagents.
@@ -588,41 +586,36 @@ pub struct TavcodeApp {
     just_read: Option<String>,
 
     // Drawer data
-    pub diff_files: Vec<DiffFileSummary>,
-    pub selected_diff_path: Option<String>,
-    pub selected_diff_content: String,
-    pub drawer_files_dir: String,
-    pub drawer_files: Vec<FileEntry>,
+    pub(crate) diff_files: Vec<DiffFileSummary>,
 
     // Settings editor state
-    pub selected_provider_id: Option<String>,
-    pub selected_runtime_driver: DriverKind,
-    pub modal_state: modals::ModalState,
-    pub custom_themes: Vec<(String, ThemeJsonV1)>,
-    pub peer_sync_gen: u64,
-    pub resizing_sidebar: bool,
-    pub resizing_drawer: bool,
-    pub usage_env_filter: String,
-    pub usage_driver_filter: String,
-    pub usage_tokens_open: bool,
-    pub token_view: tokens::TokenView,
-    pub token_reports: HashMap<String, TokenUsageReport>,
-    pub auto_start_enabled: bool,
-    pub update_state: UpdateState,
+    pub(crate) selected_provider_id: Option<String>,
+    pub(crate) selected_runtime_driver: DriverKind,
+    pub(crate) modal_state: modals::ModalState,
+    pub(crate) custom_themes: Vec<(String, ThemeJsonV1)>,
+    pub(crate) peer_sync_gen: u64,
+    pub(crate) resizing_sidebar: bool,
+    pub(crate) resizing_drawer: bool,
+    pub(crate) usage_env_filter: String,
+    pub(crate) usage_driver_filter: String,
+    pub(crate) usage_tokens_open: bool,
+    pub(crate) token_view: tokens::TokenView,
+    pub(crate) token_reports: HashMap<String, TokenUsageReport>,
+    pub(crate) auto_start_enabled: bool,
+    pub(crate) update_state: UpdateState,
     /// Set while an update is downloaded.
     update_download: Option<tokio::task::AbortHandle>,
 
     // New thread / composer state
-    pub draft_env_id: Option<String>,
-    pub new_thread_cwd: String,
-    pub new_thread_worktree: bool,
-    pub selected_provider_instance_id: Option<String>,
-    pub selected_model: String,
-    pub selected_thinking: ThinkingLevel,
-    pub selected_runtime_mode: RuntimeMode,
+    pub(crate) draft_env_id: Option<String>,
+    pub(crate) new_thread_cwd: String,
+    pub(crate) new_thread_worktree: bool,
+    pub(crate) selected_provider_instance_id: Option<String>,
+    pub(crate) selected_model: String,
+    pub(crate) selected_thinking: ThinkingLevel,
+    pub(crate) selected_runtime_mode: RuntimeMode,
     /// `"steer"` (即時引導) or `"queue"` (排隊) when sending while a thread is running.
-    pub send_mode: String,
-    pub send_mode_by_key: HashMap<String, String>,
+    pub(crate) send_mode_by_key: HashMap<String, String>,
     sending: HashMap<String, OutgoingMessage>,
     pet: pet::Pet,
     /// What opened the newest conversation, and its id once there is one. It is on screen from the
@@ -634,57 +627,56 @@ pub struct TavcodeApp {
     queue: queue::QueueState,
     /// Requests for a permission or a secret that were answered and wait to be confirmed.
     answering: HashSet<String>,
-    pub next_attachment_id: u64,
-    pub pending_attachments_by_key: HashMap<String, Vec<(u64, AttachmentInput)>>,
-    pub autocomplete_scroll: ScrollHandle,
-    pub autocomplete_index: usize,
-    pub autocomplete_dismissed: bool,
-    pub maintenance_stats: Option<MaintenanceStats>,
-    pub active_pair_bundle: Option<PairingBundle>,
+    pub(crate) next_attachment_id: u64,
+    pub(crate) pending_attachments_by_key: HashMap<String, Vec<(u64, AttachmentInput)>>,
+    pub(crate) autocomplete_scroll: ScrollHandle,
+    pub(crate) autocomplete_index: usize,
+    pub(crate) autocomplete_dismissed: bool,
+    pub(crate) maintenance_stats: Option<MaintenanceStats>,
+    pub(crate) active_pair_bundle: Option<PairingBundle>,
     voice_timer: Option<gpui::Task<()>>,
     voice_queue: std::collections::VecDeque<Arc<Vec<u8>>>,
     voice_chunked: bool,
     voice_generation: u64,
-    pub voice_state: VoiceState,
+    pub(crate) voice_state: VoiceState,
     /// When the recording began, over all its segments.
     voice_started: Option<Instant>,
-    pub voice_target_key: Option<String>,
-    pub voice_recorder: Option<Box<dyn Recorder>>,
-    pub last_voice_wav: Option<Arc<Vec<u8>>>,
-    pub quitting: bool,
+    pub(crate) voice_target_key: Option<String>,
+    pub(crate) voice_recorder: Option<Box<dyn Recorder>>,
+    pub(crate) last_voice_wav: Option<Arc<Vec<u8>>>,
+    pub(crate) quitting: bool,
 
     // Connection & diagnostics
-    pub ws_state: WsConnectionState,
-    pub daemon_error: Option<String>,
-    pub toasts: Vec<ToastMessage>,
+    pub(crate) ws_state: WsConnectionState,
+    pub(crate) daemon_error: Option<String>,
+    pub(crate) toasts: Vec<ToastMessage>,
     /// How much of the file being opened is here, by its request.
-    pub preview_progress: Option<(u64, u8)>,
+    pub(crate) preview_progress: Option<(u64, u8)>,
 
     // Inputs & scroll handles
-    pub search_input: Entity<TextInput>,
-    pub find_input: Entity<TextInput>,
-    pub ql_find_input: Entity<TextInput>,
-    pub model_search_input: Entity<TextInput>,
+    pub(crate) search_input: Entity<TextInput>,
+    pub(crate) find_input: Entity<TextInput>,
+    pub(crate) ql_find_input: Entity<TextInput>,
+    pub(crate) model_search_input: Entity<TextInput>,
     /// Physical pixels per logical pixel of the window.
-    pub display_scale: f32,
-    pub composer_input: Entity<TextInput>,
-    pub composer_inputs: HashMap<String, Entity<TextInput>>,
-    pub peer_url_input: Entity<TextInput>,
-    pub peer_code_input: Entity<TextInput>,
-    pub folder_name_input: Entity<TextInput>,
-    pub folder_path_input: Entity<TextInput>,
-    pub secret_input: Entity<TextInput>,
-    pub prov_display_name_input: Entity<TextInput>,
-    pub prov_name_input: Entity<TextInput>,
-    pub prov_badge_input: Entity<TextInput>,
-    pub prov_default_model_input: Entity<TextInput>,
-    pub runtime_custom_bin_input: Entity<TextInput>,
-    pub theme_json_input: Entity<TextInput>,
-    pub tunnel_hostname_input: Entity<TextInput>,
-    pub tunnel_token_input: Entity<TextInput>,
-    pub sidebar_scroll: ScrollHandle,
-    pub ql_scroll: ScrollHandle,
-    pub paired_hosts: crate::pairing::DeviceGroup,
+    pub(crate) display_scale: f32,
+    pub(crate) composer_input: Entity<TextInput>,
+    pub(crate) composer_inputs: HashMap<String, Entity<TextInput>>,
+    pub(crate) peer_url_input: Entity<TextInput>,
+    pub(crate) peer_code_input: Entity<TextInput>,
+    pub(crate) folder_name_input: Entity<TextInput>,
+    pub(crate) folder_path_input: Entity<TextInput>,
+    pub(crate) secret_input: Entity<TextInput>,
+    pub(crate) prov_display_name_input: Entity<TextInput>,
+    pub(crate) prov_name_input: Entity<TextInput>,
+    pub(crate) prov_badge_input: Entity<TextInput>,
+    pub(crate) prov_default_model_input: Entity<TextInput>,
+    pub(crate) runtime_custom_bin_input: Entity<TextInput>,
+    pub(crate) tunnel_hostname_input: Entity<TextInput>,
+    pub(crate) tunnel_token_input: Entity<TextInput>,
+    pub(crate) sidebar_scroll: ScrollHandle,
+    pub(crate) ql_scroll: ScrollHandle,
+    pub(crate) paired_hosts: crate::pairing::DeviceGroup,
     _network: Option<Box<dyn std::any::Any>>,
     remote: remote::RemoteSession,
     offline: offline::Offline,
@@ -749,7 +741,6 @@ impl TavcodeApp {
         let prov_badge_input = cx.new(|cx| TextInput::new(cx, "例如 CW", false));
         let prov_default_model_input = cx.new(|cx| TextInput::new(cx, "使用預設值", false));
         let runtime_custom_bin_input = cx.new(|cx| TextInput::new(cx, "留空使用預設路徑", false));
-        let theme_json_input = cx.new(|cx| TextInput::new(cx, "貼上 T3 Theme JSON v1…", false));
         let tunnel_hostname_input = cx.new(|cx| TextInput::new(cx, "例如 tavcode.example.com", false));
         let tunnel_token_input = cx.new(|cx| TextInput::new(cx, "貼上 cloudflared token", false));
         let modal_state = modals::ModalState::new(cx);
@@ -986,7 +977,6 @@ impl TavcodeApp {
             history_before: HashMap::new(),
             loading_history: HashMap::new(),
             history_arrived: None,
-            expanded_work_ids: HashSet::new(),
             timeline_state: messages::TimelineState::default(),
             drawer_state: drawer::DrawerState::default(),
             active_thread_id: None,
@@ -1004,7 +994,6 @@ impl TavcodeApp {
             subagents_expanded: true,
             context_limits_open: true,
             drawer_open: false,
-            drawer_tab: SurfaceTab::Diff,
             drawer_width: tavcode_design::design().components.workspace.regular.drawer_width,
             active_modal: initial_modal,
             model_picker_open: false,
@@ -1036,10 +1025,6 @@ impl TavcodeApp {
             ended_subagents_shown: HashSet::new(),
             just_read: None,
             diff_files: Vec::new(),
-            selected_diff_path: None,
-            selected_diff_content: String::new(),
-            drawer_files_dir: String::new(),
-            drawer_files: Vec::new(),
             selected_provider_id: None,
             selected_runtime_driver: DriverKind::Claude,
             modal_state,
@@ -1069,7 +1054,6 @@ impl TavcodeApp {
             selected_model: "claude-sonnet-4-5".to_string(),
             selected_thinking: ThinkingLevel::Medium,
             selected_runtime_mode: RuntimeMode::AutoAcceptEdits,
-            send_mode: "steer".to_string(),
             send_mode_by_key: HashMap::new(),
             sending: HashMap::new(),
             pet: Default::default(),
@@ -1116,7 +1100,6 @@ impl TavcodeApp {
             prov_badge_input,
             prov_default_model_input,
             runtime_custom_bin_input,
-            theme_json_input,
             tunnel_hostname_input,
             tunnel_token_input,
             sidebar_scroll: ScrollHandle::new(),
@@ -1187,7 +1170,7 @@ impl TavcodeApp {
         app
     }
 
-    pub fn wire_composer_input(
+    pub(crate) fn wire_composer_input(
         input: &Entity<TextInput>,
         target_thread_id: Option<String>,
         cx: &mut Context<Self>,
@@ -1231,7 +1214,7 @@ impl TavcodeApp {
         .detach();
     }
 
-    pub fn composer_input_for(
+    pub(crate) fn composer_input_for(
         &mut self,
         target_thread_id: Option<&str>,
         cx: &mut Context<Self>,
@@ -1257,7 +1240,7 @@ impl TavcodeApp {
     }
 
     /// Keeps favourites and unsent text for the next start, once typing pauses.
-    pub fn save_ui_state_soon(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn save_ui_state_soon(&mut self, cx: &mut Context<Self>) {
         self.ui_state_change += 1;
         let change = self.ui_state_change;
         cx.spawn(async move |this, cx| {
@@ -1271,7 +1254,7 @@ impl TavcodeApp {
         .detach();
     }
 
-    pub fn save_ui_state(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn save_ui_state(&mut self, cx: &mut Context<Self>) {
         let mut drafts = self.unopened_drafts.clone();
         let mut attachments = self.unopened_attachments.clone();
         let open = self.composer_inputs.iter().map(|(id, input)| (id.as_str(), input));
@@ -1300,7 +1283,7 @@ impl TavcodeApp {
         }
     }
 
-    pub fn refresh_models(&mut self, instance: String, env_id: Option<&str>, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_models(&mut self, instance: String, env_id: Option<&str>, cx: &mut Context<Self>) {
         if self.discovering_models.is_some() {
             return;
         }
@@ -1322,7 +1305,7 @@ impl TavcodeApp {
         cx.notify();
     }
 
-    pub fn remove_custom_theme(&mut self, id: String, cx: &mut Context<Self>) {
+    pub(crate) fn remove_custom_theme(&mut self, id: String, cx: &mut Context<Self>) {
         self.custom_themes.retain(|(known, _)| *known != id);
         if self.theme_id == id {
             self.persist_theme("default", cx);
@@ -1380,33 +1363,33 @@ impl TavcodeApp {
         }
     }
 
-    pub fn composer_input_existing(&self, target_thread_id: Option<&str>) -> Option<&Entity<TextInput>> {
+    pub(crate) fn composer_input_existing(&self, target_thread_id: Option<&str>) -> Option<&Entity<TextInput>> {
         match target_thread_id {
             None => Some(&self.composer_input),
             Some(tid) => self.composer_inputs.get(tid),
         }
     }
 
-    pub fn attachments_for(&self, key: &str) -> &[(u64, AttachmentInput)] {
+    pub(crate) fn attachments_for(&self, key: &str) -> &[(u64, AttachmentInput)] {
         self.pending_attachments_by_key
             .get(key)
             .map(|v| v.as_slice())
             .unwrap_or(&[])
     }
 
-    pub fn send_mode_for(&self, key: &str) -> &str {
+    pub(crate) fn send_mode_for(&self, key: &str) -> &str {
         self.send_mode_by_key
             .get(key)
             .map(String::as_str)
-            .unwrap_or(self.send_mode.as_str())
+            .unwrap_or("steer")
     }
 
-    pub fn set_send_mode_for(&mut self, key: &str, mode: &str) {
+    pub(crate) fn set_send_mode_for(&mut self, key: &str, mode: &str) {
         self.send_mode_by_key
             .insert(key.to_string(), mode.to_string());
     }
 
-    pub fn sync_input_colors(&self, cx: &mut Context<Self>) {
+    pub(crate) fn sync_input_colors(&self, cx: &mut Context<Self>) {
         let mut sel: gpui::Hsla = self.theme.accent.into();
         sel.a = 0.25;
         let t = self.theme.text;
@@ -1443,13 +1426,12 @@ impl TavcodeApp {
         self.prov_badge_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         self.prov_default_model_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         self.runtime_custom_bin_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
-        self.theme_json_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         self.tunnel_hostname_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         self.tunnel_token_input.update(cx, |inp, _| inp.set_colors(t, p, a, sel));
         self.modal_state.sync_colors(t, p, a, sel, cx);
     }
 
-    pub fn apply_theme(&mut self, theme_id: &str, dark: bool, cx: &mut Context<Self>) {
+    pub(crate) fn apply_theme(&mut self, theme_id: &str, dark: bool, cx: &mut Context<Self>) {
         self.theme_id = theme_id.to_string();
         self.dark_mode = dark;
         let base = ThemeTokens::named(self.size_class, theme_id, dark);
@@ -1477,7 +1459,7 @@ impl TavcodeApp {
         self.apply_saved_theme(cx);
     }
 
-    pub fn sync_provider_editor_inputs(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn sync_provider_editor_inputs(&mut self, cx: &mut Context<Self>) {
         let sel = self
             .selected_provider_id
             .as_deref()
@@ -1507,60 +1489,7 @@ impl TavcodeApp {
         }
     }
 
-    pub fn save_selected_provider_fields(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.selected_provider_id.clone() else {
-            return;
-        };
-        let display_name = self.prov_display_name_input.read(cx).text().trim().to_string();
-        let name = self.prov_name_input.read(cx).text().trim().to_string();
-        let badge = self.prov_badge_input.read(cx).text().trim().to_string();
-        let default_model = self.prov_default_model_input.read(cx).text().trim().to_string();
-        let patch = UpdateInstanceInput {
-            name: if name.is_empty() { None } else { Some(name) },
-            display_name: if display_name.is_empty() { None } else { Some(display_name) },
-            badge: if badge.is_empty() { None } else { Some(badge) },
-            default_model: if default_model.is_empty() { None } else { Some(default_model) },
-            ..Default::default()
-        };
-        let api = self.api.clone();
-        let tx = self.ui_tx.clone();
-        self.rt.spawn(async move {
-            match api.update_instance(&id, &patch, None).await {
-                Ok(updated) => {
-                    let _ = tx.send(UiSignal::InstanceUpdated(Box::new(updated)));
-                }
-                Err(e) => {
-                    let _ = tx.send(UiSignal::Toast {
-                        text: format!("儲存供應商失敗：{e}"),
-                        is_error: true,
-                    });
-                }
-            }
-        });
-    }
-
-    pub fn save_runtime_custom_binary(&mut self, cx: &mut Context<Self>) {
-        let driver = self.selected_runtime_driver;
-        let raw = self.runtime_custom_bin_input.read(cx).text().trim().to_string();
-        let custom = if raw.is_empty() { None } else { Some(raw) };
-        let api = self.api.clone();
-        let tx = self.ui_tx.clone();
-        self.rt.spawn(async move {
-            match api.patch_runtime(driver, custom, None).await {
-                Ok(info) => {
-                    let _ = tx.send(UiSignal::RuntimeUpdated(info));
-                }
-                Err(e) => {
-                    let _ = tx.send(UiSignal::Toast {
-                        text: format!("儲存自訂執行檔路徑失敗：{e}"),
-                        is_error: true,
-                    });
-                }
-            }
-        });
-    }
-
-    pub fn fetch_custom_themes(&self) {
+    pub(crate) fn fetch_custom_themes(&self) {
         let api = self.api.clone();
         let tx = self.ui_tx.clone();
         self.rt.spawn(async move {
@@ -1583,49 +1512,9 @@ impl TavcodeApp {
         });
     }
 
-    pub fn import_custom_theme_from_input(&mut self, cx: &mut Context<Self>) {
-        let raw = self.theme_json_input.read(cx).text().trim().to_string();
-        if raw.is_empty() {
-            self.toast("請先貼上 T3 Theme JSON v1 內容", true);
-            cx.notify();
-            return;
-        }
-        match serde_json::from_str::<ThemeJsonV1>(&raw) {
-            Ok(theme_json) => {
-                // The daemon files themes under this kind of name, so use the same one here.
-                let name = format!("custom-{}", theme_json.name.to_lowercase());
-                let words = name.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
-                let id = words.filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-");
-                self.custom_themes.retain(|(k, _)| k != &id);
-                self.custom_themes.push((id.clone(), theme_json.clone()));
-                self.theme_json_input.update(cx, |i, cx| i.clear(cx));
-                self.persist_theme(&id, cx);
-                let api = self.api.clone();
-                let tx = self.ui_tx.clone();
-                self.rt.spawn(async move {
-                    if let Err(e) = api.import_theme(&id, &theme_json).await {
-                        let _ = tx.send(UiSignal::Toast {
-                            text: format!("已於本機套用主題（同步至背景服務失敗：{e}）"),
-                            is_error: false,
-                        });
-                    } else {
-                        let _ = tx.send(UiSignal::Toast {
-                            text: "已匯入並套用 T3 主題".to_string(),
-                            is_error: false,
-                        });
-                    }
-                });
-            }
-            Err(e) => {
-                self.toast(format!("T3 主題 JSON 格式錯誤：{e}"), true);
-                cx.notify();
-            }
-        }
-    }
-
     /// Check native desktop release feed (never claims "current" from `/api/health` alone,
     /// rejects Electron installers, and never auto-executes any installer).
-    pub fn check_for_updates_now(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn check_for_updates_now(&mut self, cx: &mut Context<Self>) {
         self.update_state.stage = "checking".to_string();
         self.update_state.message = Some("正在檢查原生桌面發布資訊…".to_string());
         cx.notify();
@@ -1658,7 +1547,7 @@ impl TavcodeApp {
         });
     }
 
-    pub fn install_update(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn install_update(&mut self, cx: &mut Context<Self>) {
         let Some(version) = self.update_state.next.clone() else { return };
         self.update_state.stage = "downloading".into();
         self.update_state.message = Some(format!("正在下載並驗證 v{version}…"));
@@ -1681,7 +1570,7 @@ impl TavcodeApp {
         self.update_download = Some(task.abort_handle());
     }
 
-    pub fn cancel_update(&mut self) {
+    pub(crate) fn cancel_update(&mut self) {
         if let Some(task) = self.update_download.take() {
             task.abort();
             self.update_state.stage = "available".into();
@@ -1689,7 +1578,7 @@ impl TavcodeApp {
         }
     }
 
-    pub fn toast(&mut self, text: impl Into<String>, is_error: bool) {
+    pub(crate) fn toast(&mut self, text: impl Into<String>, is_error: bool) {
         if is_error {
             crate::platform::feel(crate::platform::Haptic::Error);
         }
@@ -1984,9 +1873,7 @@ impl TavcodeApp {
                     .remove(&(thread_id.clone(), path.clone()));
                 self.drawer_state
                     .diff_contents
-                    .insert((thread_id, path.clone()), diff.clone());
-                self.selected_diff_path = Some(path);
-                self.selected_diff_content = diff;
+                    .insert((thread_id, path), diff);
             }
             UiSignal::DrawerFilesLoaded {
                 thread_id,
@@ -1995,9 +1882,7 @@ impl TavcodeApp {
             } => {
                 self.drawer_state
                     .files_tree
-                    .insert((thread_id, dir.clone()), entries.clone());
-                self.drawer_files_dir = dir;
-                self.drawer_files = entries;
+                    .insert((thread_id, dir), entries);
             }
             UiSignal::HtmlShotLoaded { key, shot } => {
                 // A closed file preview has already dropped its entry.
@@ -2583,7 +2468,7 @@ impl TavcodeApp {
         });
     }
 
-    pub fn active_thread(&self) -> Option<&Thread> {
+    pub(crate) fn active_thread(&self) -> Option<&Thread> {
         let id = self.active_thread_id.as_deref()?;
         self.threads.iter().find(|t| t.id == id)
     }
@@ -2594,7 +2479,7 @@ impl TavcodeApp {
     /// - Returns `Ok(Some(url))` when `env_id` matches an online paired peer with an active URL.
     /// - Returns `Err(reason)` when the peer is missing, removed, or offline — NEVER silently
     ///   falls back to the local daemon!
-    pub fn base_url_for_env(&self, env_id: &str) -> Result<Option<String>, String> {
+    pub(crate) fn base_url_for_env(&self, env_id: &str) -> Result<Option<String>, String> {
         if self.offline.active() {
             return Err("目前離線，只能查看對話".into());
         }
@@ -2620,7 +2505,7 @@ impl TavcodeApp {
         Err("無法辨認來源裝置或該裝置已被移除，已中止請求以避免誤觸本機".to_string())
     }
 
-    pub fn filtered_threads(&self) -> Vec<Thread> {
+    pub(crate) fn filtered_threads(&self) -> Vec<Thread> {
         let q = self.filter_query.trim().to_lowercase();
         let mut out: Vec<Thread> = self
             .threads
@@ -2677,7 +2562,7 @@ impl TavcodeApp {
         }
     }
 
-    pub fn ws_tx_for_env(&self, env_id: &str) -> Option<&mpsc::UnboundedSender<WsCommand>> {
+    pub(crate) fn ws_tx_for_env(&self, env_id: &str) -> Option<&mpsc::UnboundedSender<WsCommand>> {
         if self
             .primary_environment
             .as_ref()
@@ -2689,7 +2574,7 @@ impl TavcodeApp {
         self.peer_links.get(env_id).map(|link| &link.tx)
     }
 
-    pub fn focus_pane(&mut self, id: panes::PaneId, cx: &mut Context<Self>) {
+    pub(crate) fn focus_pane(&mut self, id: panes::PaneId, cx: &mut Context<Self>) {
         if self.active_thread_id == id {
             return;
         }
@@ -2753,19 +2638,19 @@ impl TavcodeApp {
         cx.notify();
     }
 
-    pub fn show_in_focused_pane(&mut self, id: panes::PaneId, cx: &mut Context<Self>) {
+    pub(crate) fn show_in_focused_pane(&mut self, id: panes::PaneId, cx: &mut Context<Self>) {
         let focused = self.active_thread_id.clone();
         self.layout.select(&focused, &id);
         self.focus_pane(id, cx);
     }
 
-    pub fn select_thread(&mut self, thread_id: String, cx: &mut Context<Self>) {
+    pub(crate) fn select_thread(&mut self, thread_id: String, cx: &mut Context<Self>) {
         self.show_in_focused_pane(Some(thread_id), cx);
         self.show_chat();
     }
 
     /// The user has seen how it ended and wants no more reminding.
-    pub fn put_aside(&mut self, thread_id: &str) {
+    pub(crate) fn put_aside(&mut self, thread_id: &str) {
         self.just_read = None;
         self.organize_conversation(thread_id, "dismiss");
     }
@@ -2799,7 +2684,7 @@ impl TavcodeApp {
         });
     }
 
-    pub fn ask_to_delete_thread(&mut self, thread_id: &str) {
+    pub(crate) fn ask_to_delete_thread(&mut self, thread_id: &str) {
         let Some(thread) = self.threads.iter().find(|t| t.id == thread_id) else { return };
         let mut title: String = crate::format::single_line_title(&thread.title).chars().take(41).collect();
         if title.chars().count() > 40 {
@@ -2813,7 +2698,7 @@ impl TavcodeApp {
         });
     }
 
-    pub fn delete_thread_now(&mut self, thread_id: String) {
+    pub(crate) fn delete_thread_now(&mut self, thread_id: String) {
         let Some(thread) = self.threads.iter().find(|t| t.id == thread_id).cloned() else {
             return;
         };
@@ -2861,7 +2746,7 @@ impl TavcodeApp {
         self.focus_pane(next, cx);
     }
 
-    pub fn toggle_find(&mut self, thread_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_find(&mut self, thread_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.find.as_ref().is_some_and(|f| f.thread_id == thread_id) {
             self.find = None;
         } else {
@@ -2877,11 +2762,11 @@ impl TavcodeApp {
         cx.notify();
     }
 
-    pub fn find_match_count(&self, thread_id: &str, query: &str) -> usize {
+    pub(crate) fn find_match_count(&self, thread_id: &str, query: &str) -> usize {
         self.timeline_state.find_match_count(thread_id, query).unwrap_or(0)
     }
 
-    pub fn step_find_match(&mut self, delta: isize) {
+    pub(crate) fn step_find_match(&mut self, delta: isize) {
         let Some(f) = &self.find else { return };
         let count = self.find_match_count(&f.thread_id, &f.query);
         if count == 0 {
@@ -2892,13 +2777,13 @@ impl TavcodeApp {
         }
     }
 
-    pub fn open_folder_in_os(&mut self, path: &str) {
+    pub(crate) fn open_folder_in_os(&mut self, path: &str) {
         if let Err(e) = platform().open_folder(path) {
             self.toast(e.to_string(), true);
         }
     }
 
-    pub fn open_in_editor(&mut self, path: &str) {
+    pub(crate) fn open_in_editor(&mut self, path: &str) {
         let editor = self.settings.default_editor.clone();
         if let Err(e) = platform().open_in_editor(path, &editor) {
             self.toast(e.to_string(), true);
@@ -2951,7 +2836,7 @@ impl TavcodeApp {
         });
     }
 
-    pub fn trigger_full_text_search(&mut self, query: String) {
+    pub(crate) fn trigger_full_text_search(&mut self, query: String) {
         self.search_seq = self.search_seq.wrapping_add(1);
         let seq = self.search_seq;
         let q = query.trim().to_string();
@@ -2991,7 +2876,7 @@ impl TavcodeApp {
         });
     }
 
-    pub fn refresh_maintenance_stats(&self) {
+    pub(crate) fn refresh_maintenance_stats(&self) {
         let api = self.api.clone();
         let tx = self.ui_tx.clone();
         self.rt.spawn(async move {
@@ -2999,82 +2884,6 @@ impl TavcodeApp {
                 let _ = tx.send(UiSignal::MaintenanceStatsLoaded(stats));
             }
         });
-    }
-
-    pub fn run_maintenance_cleanup_now(&self, close_idle_agents: bool, clean_temp_uploads: bool) {
-        let api = self.api.clone();
-        let tx = self.ui_tx.clone();
-        self.rt.spawn(async move {
-            match api
-                .run_maintenance_cleanup(close_idle_agents, clean_temp_uploads, None)
-                .await
-            {
-                Ok(res) => {
-                    let _ = tx.send(UiSignal::Toast {
-                        text: format!(
-                            "已清理：關閉 {} 個閒置代理、移除 {} 個暫存檔",
-                            res.idle_sessions_closed, res.temp_files_removed
-                        ),
-                        is_error: false,
-                    });
-                    if let Ok(stats) = api.get_maintenance_stats(None).await {
-                        let _ = tx.send(UiSignal::MaintenanceStatsLoaded(stats));
-                    }
-                }
-                Err(e) => {
-                    let _ = tx.send(UiSignal::Toast {
-                        text: format!("清理失敗：{e}"),
-                        is_error: true,
-                    });
-                }
-            }
-        });
-    }
-
-    pub fn save_and_restart_tunnel(&mut self, cx: &mut Context<Self>) {
-        let hostname = self.tunnel_hostname_input.read(cx).text().trim().to_string();
-        let token = self.tunnel_token_input.read(cx).text().trim().to_string();
-        let mut patch = json!({
-            "tunnelEnabled": true,
-            "tunnelHostname": hostname,
-        });
-        if !token.is_empty() {
-            patch["tunnelToken"] = json!(token);
-        }
-        self.settings.tunnel_enabled = true;
-        self.settings.tunnel_hostname = hostname;
-        self.tunnel_token_input.update(cx, |i, cx| i.clear(cx));
-
-        let api = self.api.clone();
-        let tx = self.ui_tx.clone();
-        self.rt.spawn(async move {
-            if let Err(e) = api.patch_settings(&patch, None).await {
-                let _ = tx.send(UiSignal::Toast {
-                    text: format!("儲存 Tunnel 設定失敗：{e}"),
-                    is_error: true,
-                });
-                return;
-            }
-            match api.restart_tunnel().await {
-                Ok(r) => {
-                    let _ = tx.send(UiSignal::Toast {
-                        text: if r.running.unwrap_or(r.ok) {
-                            "已儲存並重啟 Cloudflare Tunnel".to_string()
-                        } else {
-                            "已儲存 Tunnel 設定".to_string()
-                        },
-                        is_error: false,
-                    });
-                }
-                Err(e) => {
-                    let _ = tx.send(UiSignal::Toast {
-                        text: format!("啟動 Tunnel 失敗：{e}"),
-                        is_error: true,
-                    });
-                }
-            }
-        });
-        cx.notify();
     }
 
     /// The API and address of the device a conversation runs on.
@@ -3113,7 +2922,7 @@ impl TavcodeApp {
         }
     }
 
-    pub fn update_thread_model(
+    pub(crate) fn update_thread_model(
         &mut self,
         target_thread_id: Option<&str>,
         provider_instance_id: Option<String>,
@@ -3202,7 +3011,7 @@ impl TavcodeApp {
         cx.notify();
     }
 
-    pub fn quota_exhausted_reset_at(
+    pub(crate) fn quota_exhausted_reset_at(
         &self,
         provider_instance_id: Option<&str>,
         environment_id: Option<&str>,
@@ -3212,7 +3021,7 @@ impl TavcodeApp {
         modals::usage::exhausted_reset_at(&self.usage, env, provider_instance_id?, chrono::Utc::now())
     }
 
-    pub fn will_schedule_send(
+    pub(crate) fn will_schedule_send(
         &self,
         thread: Option<&Thread>,
         provider_instance_id: Option<&str>,
@@ -3225,11 +3034,6 @@ impl TavcodeApp {
             && self
                 .quota_exhausted_reset_at(provider_instance_id, environment_id)
                 .is_some()
-    }
-
-    pub fn send_composer_message(&mut self, content: String, cx: &mut Context<Self>) {
-        let target = self.active_thread_id.clone();
-        self.send_message_for_thread(target, content, cx);
     }
 
     /// The message that opens a conversation which has nothing else to show yet.
@@ -3289,7 +3093,7 @@ impl TavcodeApp {
 
     /// Sends a message strictly to `target_thread_id` (or creates a new thread when `None`),
     /// so split panes and subagent composers never misroute into another thread.
-    pub fn send_message_for_thread(
+    pub(crate) fn send_message_for_thread(
         &mut self,
         target_thread_id: Option<String>,
         content: String,
@@ -3586,7 +3390,7 @@ impl TavcodeApp {
         }
     }
 
-    pub fn attach_files_for_target(&mut self, target_thread_id: Option<String>, cx: &mut Context<Self>) {
+    pub(crate) fn attach_files_for_target(&mut self, target_thread_id: Option<String>, cx: &mut Context<Self>) {
         self.pick_attachments(target_thread_id, false, cx);
     }
 
@@ -3605,19 +3409,9 @@ impl TavcodeApp {
         .detach();
     }
 
-    pub fn attach_files_from_dialog(&mut self, cx: &mut Context<Self>) {
-        let target = self.active_thread_id.clone();
-        self.attach_files_for_target(target, cx);
-    }
-
-    pub fn upload_local_paths_as_attachments(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
-        let target = self.active_thread_id.clone();
-        self.upload_local_paths_for_target(target, paths, cx);
-    }
-
     /// Native one-click start / stop microphone recording with retryable transcription.
     /// Never opens a file picker and never starts recording automatically.
-    pub fn handle_mic_click_for_target(&mut self, target_thread_id: Option<String>, cx: &mut Context<Self>) {
+    pub(crate) fn handle_mic_click_for_target(&mut self, target_thread_id: Option<String>, cx: &mut Context<Self>) {
         if matches!(self.voice_state, VoiceState::Transcribing) {
             return;
         }
@@ -3717,12 +3511,7 @@ impl TavcodeApp {
         }
     }
 
-    pub fn handle_mic_click(&mut self, cx: &mut Context<Self>) {
-        let target = self.active_thread_id.clone();
-        self.handle_mic_click_for_target(target, cx);
-    }
-
-    pub fn retry_voice_transcription(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn retry_voice_transcription(&mut self, cx: &mut Context<Self>) {
         if let Some(wav) = self.last_voice_wav.clone() {
             let tk = self
                 .voice_target_key
@@ -3742,7 +3531,7 @@ impl TavcodeApp {
         self.clear_voice_error(cx);
     }
 
-    pub fn clear_voice_error(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn clear_voice_error(&mut self, cx: &mut Context<Self>) {
         self.voice_queue.clear();
         self.voice_state = VoiceState::Idle;
         self.voice_target_key = None;
@@ -3783,7 +3572,7 @@ impl TavcodeApp {
         cx.notify();
     }
 
-    pub fn generate_pair_code_now(&self) {
+    pub(crate) fn generate_pair_code_now(&self) {
         let api = self.api.clone();
         let ui_tx = self.ui_tx.clone();
         self.rt.spawn(async move {
@@ -3801,7 +3590,7 @@ impl TavcodeApp {
         });
     }
 
-    pub fn remove_peer_now(&mut self, peer_id: String) {
+    pub(crate) fn remove_peer_now(&mut self, peer_id: String) {
         let api = if self.remote.connected && self.is_primary_env(&peer_id) {
             let Some(other) = self.online_devices().into_iter().find(|id| id != &peer_id) else {
                 self.toast("請先連上另一台群組電腦", true);
@@ -3830,7 +3619,7 @@ impl TavcodeApp {
         });
     }
 
-    pub fn stop_background_task(&self, thread_id: &str, task_id: &str) {
+    pub(crate) fn stop_background_task(&self, thread_id: &str, task_id: &str) {
         let Some(thread) = self.threads.iter().find(|t| t.id == thread_id).cloned() else {
             return;
         };
@@ -3851,7 +3640,7 @@ impl TavcodeApp {
         });
     }
 
-    pub fn stop_thread(&self, thread_id: &str) {
+    pub(crate) fn stop_thread(&self, thread_id: &str) {
         let Some(thread) = self.threads.iter().find(|t| t.id == thread_id).cloned() else {
             return;
         };
@@ -3877,17 +3666,11 @@ impl TavcodeApp {
         });
     }
 
-    pub fn stop_active_thread(&self) {
-        if let Some(id) = self.active_thread_id.as_deref() {
-            self.stop_thread(id);
-        }
-    }
-
-    pub fn open_surface(&mut self, tab: SurfaceTab, cx: &mut Context<Self>) {
+    pub(crate) fn open_surface(&mut self, tab: SurfaceTab, cx: &mut Context<Self>) {
         self.open_surface_kind(tab, cx);
     }
 
-    pub fn refresh_drawer_data(&mut self) {
+    pub(crate) fn refresh_drawer_data(&mut self) {
         let Some(thread) = self.active_thread().cloned() else {
             return;
         };
@@ -3937,7 +3720,7 @@ impl TavcodeApp {
         }
     }
 
-    pub fn load_diff_file(&self, thread_id: String, path: String) {
+    pub(crate) fn load_diff_file(&self, thread_id: String, path: String) {
         let api = self.api.clone();
         let ui_tx = self.ui_tx.clone();
         let base = match self
@@ -3971,7 +3754,7 @@ impl TavcodeApp {
 
     /// Handles a click on a file or folder of the conversation. The path text alone cannot tell a
     /// folder from a file, so the owning device is asked before anything opens.
-    pub fn open_quick_look(
+    pub(crate) fn open_quick_look(
         &mut self,
         file_ref: ParsedFileRef,
         event_id: Option<String>,
@@ -4200,7 +3983,7 @@ impl TavcodeApp {
         cx.notify();
     }
 
-    pub fn navigate_quick_look_subpath(&mut self, next_subpath: String, next_name: String, is_folder: bool, cx: &mut Context<Self>) {
+    pub(crate) fn navigate_quick_look_subpath(&mut self, next_subpath: String, next_name: String, is_folder: bool, cx: &mut Context<Self>) {
         let req_id = self.next_quick_look_req_id;
         self.next_quick_look_req_id = self.next_quick_look_req_id.wrapping_add(1);
         let is_local = self
@@ -4231,7 +4014,7 @@ impl TavcodeApp {
         cx.notify();
     }
 
-    pub fn quick_look_go_back(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn quick_look_go_back(&mut self, cx: &mut Context<Self>) {
         let req_id = self.next_quick_look_req_id;
         self.next_quick_look_req_id = self.next_quick_look_req_id.wrapping_add(1);
         let is_local = self
@@ -4475,7 +4258,7 @@ impl TavcodeApp {
         });
     }
 
-    pub fn turn_pdf_page(&mut self, step: i32) {
+    pub(crate) fn turn_pdf_page(&mut self, step: i32) {
         let Some(QuickLookState { request_id, body: QuickLookBody::Pdf { bytes, page, pages, .. }, .. }) =
             &self.quick_look
         else {
@@ -4492,7 +4275,7 @@ impl TavcodeApp {
         });
     }
 
-    pub fn quick_look_local_open(&mut self) {
+    pub(crate) fn quick_look_local_open(&mut self) {
         let Some(ql) = &self.quick_look else { return };
         if !ql.authorized
             || ql.resolved_path.is_empty()
@@ -4518,7 +4301,7 @@ impl TavcodeApp {
         }
     }
 
-    pub fn quick_look_local_reveal(&mut self) {
+    pub(crate) fn quick_look_local_reveal(&mut self) {
         let Some(ql) = &self.quick_look else { return };
         if !ql.authorized
             || ql.resolved_path.is_empty()
@@ -4544,7 +4327,7 @@ impl TavcodeApp {
         }
     }
 
-    pub fn quick_look_local_open_folder(&mut self) {
+    pub(crate) fn quick_look_local_open_folder(&mut self) {
         let Some(ql) = &self.quick_look else { return };
         if !ql.authorized
             || ql.resolved_path.is_empty()
@@ -4570,12 +4353,12 @@ impl TavcodeApp {
         }
     }
 
-    pub fn quick_look_remote_download(&mut self) {
+    pub(crate) fn quick_look_remote_download(&mut self) {
         self.fetch_quick_look(false);
     }
 
     /// Opens the file in the system's own viewer.
-    pub fn quick_look_view(&mut self) {
+    pub(crate) fn quick_look_view(&mut self) {
         self.fetch_quick_look(true);
     }
 
@@ -4689,18 +4472,18 @@ impl TavcodeApp {
     }
 
     /// Changes the colours and keeps following the system when that is chosen.
-    pub fn persist_theme(&mut self, theme_id: &str, cx: &mut Context<Self>) {
+    pub(crate) fn persist_theme(&mut self, theme_id: &str, cx: &mut Context<Self>) {
         let appearance = self.settings.appearance.clone();
         self.persist_appearance(&appearance, theme_id, cx);
     }
 
-    pub fn toggle_appearance(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_appearance(&mut self, cx: &mut Context<Self>) {
         let next = if self.dark_mode { "light" } else { "dark" };
         let theme = self.theme_id.clone();
         self.persist_appearance(next, &theme, cx);
     }
 
-    pub fn persist_appearance(&mut self, appearance: &str, theme_id: &str, cx: &mut Context<Self>) {
+    pub(crate) fn persist_appearance(&mut self, appearance: &str, theme_id: &str, cx: &mut Context<Self>) {
         self.settings.appearance = appearance.to_string();
         self.settings.active_theme_id = theme_id.to_string();
         self.apply_saved_theme(cx);
@@ -4715,14 +4498,14 @@ impl TavcodeApp {
     }
 
     /// Opens the usage dialog on the quotas.
-    pub fn open_quota(&mut self) {
+    pub(crate) fn open_quota(&mut self) {
         self.usage_tokens_open = false;
         self.active_modal = ActiveModal::Usage;
         self.refresh_old_usage();
     }
 
     /// Opens the quick setup flow for 0.7.0 (also reachable from settings).
-    pub fn open_quick_setup(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn open_quick_setup(&mut self, cx: &mut Context<Self>) {
         self.modal_state.quick_setup_step = 0;
         self.modal_state.open_select = None;
         self.active_modal = ActiveModal::QuickSetup;
@@ -4732,7 +4515,7 @@ impl TavcodeApp {
         cx.notify();
     }
 
-    pub fn mark_quick_setup_done(&mut self) {
+    pub(crate) fn mark_quick_setup_done(&mut self) {
         if self.modal_state.quick_setup_version != modals::quick_setup::QUICK_SETUP_VERSION {
             self.modal_state.quick_setup_version = modals::quick_setup::QUICK_SETUP_VERSION.to_string();
             let _ = self.modal_state.save_preferences();
@@ -4740,7 +4523,7 @@ impl TavcodeApp {
     }
 
     /// Brings quotas on screen up to date without a message. New ones arrive as live updates.
-    pub fn refresh_old_usage(&self) {
+    pub(crate) fn refresh_old_usage(&self) {
         let mut devices = vec![None];
         devices.extend(self.peer_links.keys().filter_map(|id| self.base_url_for_env(id).ok()?).map(Some));
         for base in devices {
@@ -4754,7 +4537,7 @@ impl TavcodeApp {
     }
 
     /// Shows what each device already counted, then what its newest logs add.
-    pub fn refresh_token_usage(&mut self) {
+    pub(crate) fn refresh_token_usage(&mut self) {
         if self.modal_state.tokens_refreshing {
             return;
         }
@@ -4785,7 +4568,7 @@ impl TavcodeApp {
         });
     }
 
-    pub fn refresh_usage_now(&self) {
+    pub(crate) fn refresh_usage_now(&self) {
         let api = self.api.clone();
         let ui_tx = self.ui_tx.clone();
         let peers: Vec<_> = self.peer_links.keys().filter_map(|id| {
@@ -4827,7 +4610,7 @@ impl TavcodeApp {
         self.open_settings(SettingsSection::General, cx);
     }
 
-    pub fn toggle_ql_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_ql_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.drawer_state.ql_find_open {
             self.drawer_state.ql_find_open = false;
             self.drawer_state.ql_find_query.clear();
@@ -4845,7 +4628,7 @@ impl TavcodeApp {
         cx.notify();
     }
 
-    pub fn ql_find_matches(&self) -> Vec<usize> {
+    pub(crate) fn ql_find_matches(&self) -> Vec<usize> {
         let q = self.drawer_state.ql_find_query.trim().to_lowercase();
         if q.is_empty() {
             return Vec::new();
@@ -4863,7 +4646,7 @@ impl TavcodeApp {
             .collect()
     }
 
-    pub fn scroll_ql_to_active_match(&self) {
+    pub(crate) fn scroll_ql_to_active_match(&self) {
         let matches = self.ql_find_matches();
         if matches.is_empty() {
             return;
@@ -4874,7 +4657,7 @@ impl TavcodeApp {
             .set_offset(point(px(0.0), px(-(row as f32) * quick_look::SOURCE_LINE_HEIGHT)));
     }
 
-    pub fn step_ql_find_match(&mut self, delta: isize) {
+    pub(crate) fn step_ql_find_match(&mut self, delta: isize) {
         let matches = self.ql_find_matches();
         if matches.is_empty() {
             return;
@@ -4885,7 +4668,7 @@ impl TavcodeApp {
         self.scroll_ql_to_active_match();
     }
 
-    pub fn ql_zoom_by(&mut self, factor: f32) {
+    pub(crate) fn ql_zoom_by(&mut self, factor: f32) {
         let next = (self.drawer_state.effective_ql_zoom() * factor).clamp(0.25, 6.0);
         self.drawer_state.ql_zoom = next;
         self.drawer_state.ql_zoomed = (next - 1.0).abs() > 0.02;
@@ -4896,7 +4679,7 @@ impl TavcodeApp {
     }
 
     /// A finger moves the picture from where it is shown; a wheel or trackpad zooms it.
-    pub fn ql_scroll_image(&mut self, event: &gpui::ScrollEvent, pan_x: f32, pan_y: f32) {
+    pub(crate) fn ql_scroll_image(&mut self, event: &gpui::ScrollEvent, pan_x: f32, pan_y: f32) {
         let delta = event.delta.pixel_delta(px(24.0));
         if event.source == gpui::ScrollSource::Touch {
             self.drawer_state.ql_pan_x = pan_x + f32::from(delta.x);
@@ -4908,7 +4691,7 @@ impl TavcodeApp {
         }
     }
 
-    pub fn ql_reset_zoom(&mut self) {
+    pub(crate) fn ql_reset_zoom(&mut self) {
         self.drawer_state.ql_panning = false;
         self.drawer_state.ql_pan_anchor = None;
         self.drawer_state.ql_zoom = 1.0;
@@ -4917,7 +4700,7 @@ impl TavcodeApp {
         self.drawer_state.ql_pan_y = 0.0;
     }
 
-    pub fn ql_selected_text(&self) -> Option<String> {
+    pub(crate) fn ql_selected_text(&self) -> Option<String> {
         let (a, b) = self.drawer_state.ql_selected_lines?;
         let ql = self.quick_look.as_ref()?;
         let QuickLookBody::TextFile { content, .. } = &ql.body else {
@@ -5237,7 +5020,7 @@ fn pdf_body(bytes: Arc<Vec<u8>>, page: u32) -> QuickLookBody {
 }
 
 impl TavcodeApp {
-    pub fn responsive_spec(&self, window: &Window) -> responsive::ResponsiveSpec {
+    pub(crate) fn responsive_spec(&self, window: &Window) -> responsive::ResponsiveSpec {
         let width = f32::from(window.viewport_size().width);
         tavcode_design::design().tokens.breakpoints.size_class(width).into()
     }

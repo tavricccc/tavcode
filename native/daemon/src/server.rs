@@ -345,7 +345,6 @@ pub async fn start_daemon(options: DaemonServerOptions) -> Result<RunningDaemon,
         instances.clone(),
         runtimes.clone(),
         git.clone(),
-        tracker.clone(),
     ));
     let mcp = Arc::new(McpServer::new(
         store.clone(),
