@@ -16,6 +16,40 @@ use super::Prompt;
 use crate::model::{self, Delivery, Message, ModelRef, Pending, SessionInfo};
 use crate::wire_error::WireError;
 
+/// Typed request for reading a session's message page (replaces raw `/api/session/...` paths).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessagePageRequest {
+    pub session: String,
+    /// `None` for the newest page; `Some(cursor)` for an older page (`before` seq) or single message.
+    pub cursor: Option<String>,
+    /// True when asking for one specific message id (`cursor = Some(message_id)`).
+    pub one: bool,
+}
+
+impl MessagePageRequest {
+    pub fn newest(session: impl Into<String>) -> Self {
+        Self { session: session.into(), cursor: None, one: false }
+    }
+
+    pub fn before(session: impl Into<String>, cursor: impl Into<String>) -> Self {
+        Self { session: session.into(), cursor: Some(cursor.into()), one: false }
+    }
+
+    pub fn message(session: impl Into<String>, id: impl Into<String>) -> Self {
+        Self { session: session.into(), cursor: Some(id.into()), one: true }
+    }
+}
+
+/// Typed filter for listing sessions (`Server::fetch_sessions`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionQuery {
+    pub archived: Option<bool>,
+    pub directory: Option<String>,
+    pub project: Option<String>,
+    pub search: Option<String>,
+    pub limit: Option<usize>,
+}
+
 /// Outcome of `GET /api/experimental/flag` (`packages/client/src/solid/data.ts:244-252`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FlagsOutcome {

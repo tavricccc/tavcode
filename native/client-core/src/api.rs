@@ -4,6 +4,7 @@
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use crate::protocol::*;
 use anyhow::{Context, Result, anyhow};
+pub use anyhow::Error as ApiError;
 use reqwest::Client;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -174,26 +175,14 @@ impl ApiClient {
         let status = resp.status();
         if !status.is_success() {
             let text = resp.text().await.unwrap_or_default();
-            if let Ok(v) = serde_json::from_str::<Value>(&text) {
-                if let Some(msg) = v
-                    .get("error")
-                    .or_else(|| v.get("message"))
-                    .and_then(|m| m.as_str())
-                {
-                    return Err(anyhow!("{msg}"));
-                }
-            }
-            if !text.trim_start().starts_with('<') && !text.trim().is_empty() {
-                let snippet: String = text.chars().take(200).collect();
-                return Err(anyhow!("{status}: {snippet}"));
-            }
-            return Err(match status.as_u16() {
-                502..=504 | 520..=530 => GatewayError(status).into(),
-                _ => anyhow!("{status}"),
-            });
+            return Err(api_status_error(status, &text).into());
         }
         let bytes = resp.bytes().await?;
         serde_json::from_slice(&bytes).with_context(|| "Invalid JSON response from daemon")
+    }
+
+    pub async fn create_project(&self, path: &str, base: Option<&str>) -> Result<Project> {
+        self.post_json("/api/projects", &json!({ "path": path }), base).await
     }
 
     pub async fn health(&self, base: Option<&str>) -> Result<DaemonHealthResponse> {
@@ -860,10 +849,21 @@ impl ApiClient {
                     .or_else(|| v.get("message"))
                     .and_then(|m| m.as_str())
                 {
-                    return Err(anyhow!("{msg}"));
+                    return Err(ApiStatusError {
+                        status: status.as_u16(),
+                        message: Some(msg.to_owned()),
+                        display: msg.to_owned(),
+                    }
+                    .into());
                 }
             }
-            return Err(anyhow!("讀取檔案失敗 ({status})"));
+            let display = format!("讀取檔案失敗 ({status})");
+            return Err(ApiStatusError {
+                status: status.as_u16(),
+                message: Some(display.clone()),
+                display,
+            }
+            .into());
         }
         let content_type = resp
             .headers()
@@ -1127,30 +1127,125 @@ fn in_steps(
     }))
 }
 
-/// The tunnel in front of a device answered, but the device behind it did not.
-#[derive(Debug)]
-struct GatewayError(reqwest::StatusCode);
+/// A non-2xx HTTP answer from the daemon, carrying its status code and optional explanation
+/// while keeping the exact display wording callers expect.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiStatusError {
+    pub status: u16,
+    pub message: Option<String>,
+    display: String,
+}
 
-impl std::fmt::Display for GatewayError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
+impl ApiStatusError {
+    pub fn is_gateway(&self) -> bool {
+        matches!(self.status, 502..=504 | 520..=530)
     }
 }
 
-impl std::error::Error for GatewayError {}
+impl std::fmt::Display for ApiStatusError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.display)
+    }
+}
+
+impl std::error::Error for ApiStatusError {}
+
+fn api_status_error(status: reqwest::StatusCode, text: &str) -> ApiStatusError {
+    if let Ok(v) = serde_json::from_str::<Value>(text) {
+        if let Some(msg) = v
+            .get("error")
+            .or_else(|| v.get("message"))
+            .and_then(|m| m.as_str())
+        {
+            return ApiStatusError {
+                status: status.as_u16(),
+                message: Some(msg.to_owned()),
+                display: msg.to_owned(),
+            };
+        }
+    }
+    if !text.trim_start().starts_with('<') && !text.trim().is_empty() {
+        let snippet: String = text.chars().take(200).collect();
+        return ApiStatusError {
+            status: status.as_u16(),
+            message: Some(snippet.clone()),
+            display: format!("{status}: {snippet}"),
+        };
+    }
+    ApiStatusError {
+        status: status.as_u16(),
+        message: None,
+        display: status.to_string(),
+    }
+}
+
+/// Classified transport or HTTP status failure from [`ApiClient`], so callers outside
+/// `tavcode-client-core` do not need to depend on `reqwest` directly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApiErrorKind {
+    Status { status: u16, message: Option<String> },
+    TimedOut,
+    Unreachable(String),
+    Dropped(String),
+    Other(String),
+}
+
+/// Classifies an [`ApiClient`] error for mapping into UI/wire errors.
+pub fn classify_error(error: &anyhow::Error) -> ApiErrorKind {
+    for cause in error.chain() {
+        if let Some(status_err) = cause.downcast_ref::<ApiStatusError>() {
+            return ApiErrorKind::Status {
+                status: status_err.status,
+                message: status_err.message.clone(),
+            };
+        }
+        if let Some(req_err) = cause.downcast_ref::<reqwest::Error>() {
+            if req_err.is_timeout() {
+                return ApiErrorKind::TimedOut;
+            }
+            if req_err.is_connect() {
+                return ApiErrorKind::Unreachable(req_err.to_string());
+            }
+            if req_err.is_body() || req_err.is_decode() {
+                return ApiErrorKind::Dropped(req_err.to_string());
+            }
+            return ApiErrorKind::Unreachable(req_err.to_string());
+        }
+    }
+    if is_unreachable(error) {
+        return ApiErrorKind::Unreachable(error.to_string());
+    }
+    ApiErrorKind::Other(error.to_string())
+}
 
 /// Whether a request failed on its way, so the same request can work a moment later.
 pub fn is_unreachable(error: &anyhow::Error) -> bool {
-    error.chain().any(|cause| cause.is::<reqwest::Error>() || cause.is::<GatewayError>())
+    error.chain().any(|cause| {
+        cause.is::<reqwest::Error>()
+            || cause
+                .downcast_ref::<ApiStatusError>()
+                .is_some_and(|e| e.is_gateway() && e.message.is_none())
+    })
 }
 
 #[test]
 fn only_failures_on_the_way_are_unreachable() {
-    let gateway = anyhow::Error::from(GatewayError(reqwest::StatusCode::BAD_GATEWAY));
+    let gateway = anyhow::Error::from(api_status_error(reqwest::StatusCode::BAD_GATEWAY, "<html>bad gateway</html>"));
     assert!(is_unreachable(&gateway.context("GET /api/threads")));
     let request = Client::new().get("not a url").build().unwrap_err();
     assert!(is_unreachable(&anyhow::Error::from(request).context("GET /api/threads")));
-    assert!(!is_unreachable(&anyhow!("Thread not found")));
+    let not_found = anyhow::Error::from(api_status_error(
+        reqwest::StatusCode::NOT_FOUND,
+        r#"{"error":"Thread not found"}"#,
+    ));
+    assert!(!is_unreachable(&not_found));
+    assert_eq!(not_found.to_string(), "Thread not found");
+    let status = not_found.downcast_ref::<ApiStatusError>().unwrap();
+    assert_eq!((status.status, status.message.as_deref()), (404, Some("Thread not found")));
+    let plain = api_status_error(reqwest::StatusCode::BAD_REQUEST, "bad input");
+    assert_eq!(plain.to_string(), "400 Bad Request: bad input");
+    let empty_gateway = api_status_error(reqwest::StatusCode::SERVICE_UNAVAILABLE, "");
+    assert_eq!(empty_gateway.to_string(), "503 Service Unavailable");
 }
 
 pub fn encode_segment(s: &str) -> String {

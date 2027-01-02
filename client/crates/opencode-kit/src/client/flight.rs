@@ -358,4 +358,4 @@ mod imp {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use imp::{Enter, FlightKey, RequestKey, TransportState, WaitOutcome};
+pub(crate) use imp::{RequestKey, TransportState};

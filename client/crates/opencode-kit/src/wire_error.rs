@@ -52,11 +52,54 @@ pub enum WireKind {
 /// never takes it for OpenCode's refusal.
 pub const NOT_OPENCODE: &str = "not OpenCode's answer";
 
+/// Tag on a 501 `WireError` returned when an OpenCode endpoint is not supported by the tavcode daemon.
+pub const UNSUPPORTED_TAG: &str = "UnsupportedError";
+
 impl WireError {
     #[cold]
     #[inline(never)]
     pub fn new(method: &'static str, path: &str, kind: WireKind) -> WireError {
         WireError { method, path: path.to_owned(), kind, session_not_found: false }
+    }
+
+    /// An OpenCode endpoint not supported by the tavcode daemon (no network request made).
+    #[cold]
+    #[inline(never)]
+    pub fn unsupported(method: &'static str, path: &str) -> WireError {
+        WireError::new(
+            method,
+            path,
+            WireKind::Status {
+                status: 501,
+                tag: Some(UNSUPPORTED_TAG.to_owned()),
+                message: Some("Not supported by tavcode daemon".to_owned()),
+            },
+        )
+    }
+
+    /// Whether this error is a typed 501 unsupported endpoint refusal.
+    pub fn is_unsupported(&self) -> bool {
+        matches!(
+            &self.kind,
+            WireKind::Status { status: 501, tag: Some(t), .. } if t == UNSUPPORTED_TAG
+        ) || self.status() == Some(501)
+    }
+
+    /// A 404 session-not-found refusal from the daemon.
+    #[cold]
+    #[inline(never)]
+    pub fn session_not_found(method: &'static str, path: &str) -> WireError {
+        let mut err = WireError::new(
+            method,
+            path,
+            WireKind::Status {
+                status: 404,
+                tag: Some("SessionNotFoundError".to_owned()),
+                message: Some("Thread not found".to_owned()),
+            },
+        );
+        err.set_session_not_found(true);
+        err
     }
 
     pub(crate) fn set_session_not_found(&mut self, value: bool) {

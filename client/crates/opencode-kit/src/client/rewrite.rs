@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 
 use super::{Prompt, Server, list, message_id};
 use crate::async_task::BoxFuture;
-use crate::wire_error::{WireError, WireKind};
+use crate::wire_error::WireError;
 
 /// How far a rewrite got (`MutationProgress` and the `mutation.*` events).
 #[derive(Clone, Debug, PartialEq)]
@@ -225,18 +225,33 @@ fn validate_steer_edit(pending: &[Value], original: &str, abort: &AtomicBool) ->
 // native, `!Send`-compatible on `wasm32`) to keep duplicated `Server` HTTP futures out of callers.
 // `progress` uses a separate `'p: 'a` because `&'a mut dyn FnMut(...)` is invariant in its bound.
 impl Server {
-    /// The session's inbox as the server lists it now, raw.
+    /// The session's queued/steering inbox items from the live daemon state.
     pub async fn inbox_items(&self, session: &str) -> Result<Vec<Value>, WireError> {
-        self.inbox_items_boxed(session).await
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Ok(crate::tavcode::Link::for_server(self).inbox(session))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.inbox_items_boxed(session).await
+        }
     }
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     #[cold]
     #[inline(never)]
     fn inbox_items_boxed<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Result<Vec<Value>, WireError>> {
         Box::pin(async move {
-            let path = session_inbox_path(session);
-            let res = self.read_media_refs(&path).await;
-            drop(path);
-            finish_inbox_items(res)
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                Ok(crate::tavcode::Link::for_server(self).inbox(session))
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                let path = session_inbox_path(session);
+                let res = self.read_media_refs(&path).await;
+                drop(path);
+                finish_inbox_items(res)
+            }
         })
     }
 
@@ -248,26 +263,29 @@ impl Server {
             if inbox_has_id(self.inbox_items_boxed(session).await, id) {
                 return true;
             }
-            let path = recent_messages_path(session);
-            let page = self.read_message_page(&path, true, false).await;
-            drop(path);
+            let page = self.read_message_page(&super::MessagePageRequest::newest(session), true, false).await;
             page_has_stub_id(page, id)
         })
     }
 
-    /// Withdraws queued prompt `item`, failing with a 409 when it had already been delivered. The
-    /// cancel answers 204 whether or not it withdrew anything (#56735), so only a 404 for the
-    /// message itself proves it went; any other failed read fails the removal.
+    /// Withdraws queued prompt `item`; the daemon returns 409 when it has already been delivered.
     pub async fn unqueue(&self, session: &str, item: &str) -> Result<(), WireError> {
-        self.cancel_inbox(session, item).await?;
-        match self.read_media_refs(&format!("/api/session/{session}/message/{item}")).await {
-            Err(e) if e.status() == Some(404) => return Ok(()),
-            Err(e) => return Err(e),
-            Ok(_) => {}
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::tavcode::Link::for_server(self).withdraw_queued(session, item).await
         }
-        let message = Some("It was already sent".to_owned());
-        let kind = WireKind::Status { status: 409, tag: Some("Session.InboxConflictError".to_owned()), message };
-        Err(WireError::new("DELETE", &format!("/api/session/{session}/inbox/{item}"), kind))
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.cancel_inbox(session, item).await?;
+            match self.read_media_refs(&format!("/api/session/{session}/message/{item}")).await {
+                Err(e) if e.status() == Some(404) => return Ok(()),
+                Err(e) => return Err(e),
+                Ok(_) => {}
+            }
+            let message = Some("It was already sent".to_owned());
+            let kind = WireKind::Status { status: 409, tag: Some("Session.InboxConflictError".to_owned()), message };
+            Err(WireError::new("DELETE", &format!("/api/session/{session}/inbox/{item}"), kind))
+        }
     }
 
     /// Admits `body` under `id` (`data.session.prompt`).
