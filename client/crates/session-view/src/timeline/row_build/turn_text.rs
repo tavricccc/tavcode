@@ -71,15 +71,22 @@ impl RowSpec {
         let proof = streaming.then(|| t.text_append_proof(mi, part)).flatten();
         let body_scan = text_scan_prefix(scan, (shown_body.len() < full_len).then_some(proof).flatten(), shown_body, full_len);
         let room = if streaming { self.stream_room(proj) } else { 0.0 };
+        let animate_enter = bubbles
+            && super::super::bubbles_status::may_animate(
+                s.transcript_source_id(),
+                &t.session,
+                &self.key,
+            );
         self.text_row_shown(s, p, t, TextRowShownArgs {
-            mi, part, shown_body, full_len, reveal, live: live && !bubbles, streaming, bubbles, pt,
-            footer: footer_text(t, mi, part), room, body_scan, proof, resolved_chips: None,
+            mi, part, shown_body, full_len, reveal, live: live && !bubbles, streaming, bubbles,
+            animate_enter, pt, footer: footer_text(t, mi, part), room, body_scan, proof,
+            resolved_chips: None,
         })
     }
 
     #[inline(never)]
     fn text_row_shown(&self, s: &dyn ops::TurnTextOps, p: &Pal, t: &Transcript, a: TextRowShownArgs<'_>) -> El {
-        let TextRowShownArgs { mi, part, shown_body, full_len, reveal, live, streaming, bubbles, pt, footer, room, body_scan, proof, resolved_chips } = a;
+        let TextRowShownArgs { mi, part, shown_body, full_len, reveal, live, streaming, bubbles, animate_enter, pt, footer, room, body_scan, proof, resolved_chips } = a;
         let (message, prompt) = (t.messages[mi].id(), prompt_dir(t, mi));
         let stream_key = s.for_text_part(StreamKeyArgs {
             session: &t.session, message, part, row_key: &self.key,
@@ -106,7 +113,7 @@ impl RowSpec {
         };
         let top = if shown_body.trim().is_empty() { 0.0 } else { pt };
         let body_el = if bubbles {
-            super::super::bubbles_ui::wrap_assistant_bubble(p, md_el, top)
+            super::super::bubbles_ui::wrap_assistant_bubble(p, md_el, top, animate_enter)
         } else {
             col().w_full().pt(top).child(md_el)
         };
@@ -143,6 +150,12 @@ impl RowSpec {
         let Some(Part::Text { text: body }) = a.parts.get(part) else { return None };
         let fade = ctx.fade;
         let bubbles = ctx.bubbles;
+        let animate_enter = bubbles
+            && super::super::bubbles_status::may_animate(
+                s.transcript_source_id(),
+                &t.session,
+                &self.key,
+            );
         let (paced, reveal) = if bubbles {
             (None, 0.0)
         } else {
@@ -200,7 +213,7 @@ impl RowSpec {
         let ver = (
             cx.base,
             (body_scan.hash, shown_len),
-            [live, bubbles, ui_on, claiming, footer, ctx.screen_reader && cfg!(not(target_arch = "wasm32"))],
+            [live, bubbles, animate_enter, ui_on, claiming, footer, ctx.screen_reader && cfg!(not(target_arch = "wasm32"))],
             [pt.to_bits(), reveal.to_bits(), room.to_bits()],
             dw,
             has_fence.then(|| {
@@ -213,7 +226,7 @@ impl RowSpec {
             (copied, wrap, math_gen, pictures, chips, own, (code, videos, inline_media)),
         );
         let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_TURN_TEXT, ver);
-        if let Some(w) = cache && !streaming && !claiming && !body_scan.has(FLAG_UI) && !body_scan.has(FLAG_MERMAID) && !body_scan.has(FLAG_SES) {
+        if let Some(w) = cache && !streaming && !claiming && !animate_enter && !body_scan.has(FLAG_UI) && !body_scan.has(FLAG_MERMAID) && !body_scan.has(FLAG_SES) {
             let turn_end = stamp_cache::turn_dep_end(t, message);
             let dep_end = if turn_end != usize::MAX || inline_media.is_some() { turn_end } else { message + 1 };
             s.store_cache(StoreTextArgs { t, r: self, proj, ctx, write: w, ver_hash, dep_end, has_math });
@@ -222,8 +235,8 @@ impl RowSpec {
             let full = cached_full.unwrap_or_else(|| body.as_cow());
             let shown_body = paced_slice.map_or(full.as_ref(), |n| &full[..n]);
             let shown_args = TextRowShownArgs {
-                mi: message, part, shown_body, full_len: body.len(), reveal, live, streaming, bubbles, pt,
-                footer, room, body_scan: Some(body_scan), proof, resolved_chips,
+                mi: message, part, shown_body, full_len: body.len(), reveal, live, streaming, bubbles,
+                animate_enter, pt, footer, room, body_scan: Some(body_scan), proof, resolved_chips,
             };
             if has_math {
                 rune_kit::math::collect(&self.key, || self.text_row_shown(s, p, t, shown_args))
@@ -257,7 +270,7 @@ impl RowSpec {
 
 struct TextRowShownArgs<'a> {
     mi: usize, part: usize, shown_body: &'a str, full_len: usize, reveal: f32, live: bool,
-    streaming: bool, bubbles: bool, pt: f32, footer: bool, room: f32, body_scan: Option<TextScan>,
+    streaming: bool, bubbles: bool, animate_enter: bool, pt: f32, footer: bool, room: f32, body_scan: Option<TextScan>,
     proof: Option<model::TextAppendProof>, resolved_chips: Option<Vec<crate::session_chips::ResolvedChip>>,
 }
 
@@ -315,6 +328,7 @@ mod ops {
         fn wrap_text(&self, spec: &RowSpec, a: WrapTextArgs) -> El;
         fn reduced_motion(&self) -> bool;
         fn software_decorative_reduced(&self) -> bool;
+        fn transcript_source_id(&self) -> u64;
         fn line_hold(&self) -> &Hold;
         fn code_block_lang(&self, lang: &str) -> bool;
         fn code_blocks_version(&self) -> u64;
@@ -354,6 +368,7 @@ mod ops {
         fn wrap_text(&self, spec: &RowSpec, a: WrapTextArgs) -> El { spec.wrap_text(self, a.max_w, a.pl, a.streaming, a.landing, a.el) }
         fn reduced_motion(&self) -> bool { <S as TimelineHost>::reduced_motion(self) }
         fn software_decorative_reduced(&self) -> bool { <S as TimelineHost>::software_decorative_reduced(self) }
+        fn transcript_source_id(&self) -> u64 { <S as TimelineHost>::transcript_source_id(self) }
         fn line_hold(&self) -> &Hold { <S as TimelineHost>::line_hold(self) }
         fn code_block_lang(&self, lang: &str) -> bool { <S as TimelineHost>::code_block_lang(self, lang) }
         fn code_blocks_version(&self) -> u64 { <S as TimelineHost>::code_blocks_version(self) }

@@ -13,6 +13,7 @@ use crate::turns::Entry;
 pub mod attachments;
 pub mod bubbles;
 mod bubbles_span;
+mod bubbles_status;
 pub(crate) mod bubbles_ui;
 mod chrome;
 mod delivery;
@@ -79,6 +80,9 @@ fn handle_visible_rows(
     let check_subagent = s.timeline_tiles() && s.has_running_subagent(session);
     let had_running = check_subagent
         && s.drawn_running_subagent(session, false).unwrap_or_else(|| marks.has_drawn_subagent_row());
+    if s.bubbles_mode(session) {
+        bubbles_status::note_visible_range(s.transcript_source_id(), session, specs, shown.clone());
+    }
     chrome::update_visible_rows(marks, specs, shown);
     let sticky = marks.sync_clamped_sticky_for_commit();
     let now_running = check_subagent
@@ -334,7 +338,10 @@ mod timeline_ops {
 
     pub(super) trait TimelineOps: 'static {
         fn knobs(&self) -> &Knobs;
+        fn reduced_motion(&self) -> bool;
         fn software_decorative_reduced(&self) -> bool;
+        fn bubbles_mode(&self, session: &str) -> bool;
+        fn transcript_source_id(&self) -> u64;
         fn rows(&self, t: &Transcript) -> Rc<Projection>;
         fn assistive(&self) -> bool;
         fn screen_reader(&self) -> bool;
@@ -383,7 +390,10 @@ mod timeline_ops {
 
     impl<S: TimelineHost> TimelineOps for S {
         fn knobs(&self) -> &Knobs { <S as TimelineHost>::knobs(self) }
+        fn reduced_motion(&self) -> bool { <S as TimelineHost>::reduced_motion(self) }
         fn software_decorative_reduced(&self) -> bool { <S as TimelineHost>::software_decorative_reduced(self) }
+        fn bubbles_mode(&self, session: &str) -> bool { <S as TimelineHost>::bubbles_mode(self, session) }
+        fn transcript_source_id(&self) -> u64 { <S as TimelineHost>::transcript_source_id(self) }
         fn rows(&self, t: &Transcript) -> Rc<Projection> { rows(self, t) }
         fn assistive(&self) -> bool { <S as TimelineHost>::assistive(self) }
         fn screen_reader(&self) -> bool { <S as TimelineHost>::screen_reader(self) }
@@ -560,6 +570,17 @@ fn timeline_inner_ops(
             is_running: &|| s.is_running(id),
         },
     );
+    if t.is_some() {
+        let allow_motion = !s.reduced_motion() && !s.software_decorative_reduced();
+        bubbles_status::observe_projection(
+            s.transcript_source_id(),
+            id,
+            s.bubbles_mode(id),
+            allow_motion,
+            s.is_running(id),
+            &prep.specs,
+        );
+    }
     let mut stack = prep.marks.stack(
         s.attach_selection(stack_base, Rc::clone(&prep.scroll_key))
             .whole_rows()
