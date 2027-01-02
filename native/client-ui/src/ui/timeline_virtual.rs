@@ -60,6 +60,8 @@ pub enum VirtualRow {
     WorkGroup {
         block_idx: usize,
     },
+    /// A message on its way, which the conversation does not have yet.
+    Outgoing,
     WaitingDot,
     BackgroundTaskStrip,
     PendingForms,

@@ -117,15 +117,50 @@ pub fn composer_key(target: Option<&str>) -> String {
     target.unwrap_or("new").to_string()
 }
 
+/// When the agent gets a message.
+enum Due {
+    Now,
+    /// It works already. The mode says whether the message guides that work or waits for its end.
+    Busy(String),
+    /// Once the quota is there again.
+    Scheduled,
+}
+
+/// A message on its way to the computer.
 struct OutgoingMessage {
     started: Instant,
     draft: String,
-    content: String,
-    preview: String,
+    /// What the conversation will have, so that it is drawn like every other message from the start.
+    event: ThreadEvent,
+    scheduled: bool,
     echoed: bool,
 }
 
 impl OutgoingMessage {
+    fn new(key: &str, draft: String, content: &str, attachments: Option<&[AttachmentInput]>, due: Due) -> Self {
+        let scheduled = matches!(due, Due::Scheduled);
+        let mode = if let Due::Busy(mode) = due { Some(mode) } else { None };
+        let payload = [
+            ("content", serde_json::json!(content)),
+            ("attachments", serde_json::json!(attachments)),
+            ("pending", serde_json::json!(scheduled || mode.is_some())),
+            ("mode", serde_json::json!(mode)),
+        ];
+        let event = ThreadEvent {
+            seq: 0,
+            id: format!("outgoing-{key}"),
+            thread_id: key.to_owned(),
+            kind: "user_message".into(),
+            payload: payload.into_iter().map(|(name, value)| (name.to_owned(), value)).collect(),
+            created_at: String::new(),
+        };
+        Self { started: Instant::now(), draft, event, scheduled, echoed: false }
+    }
+
+    fn content(&self) -> &str {
+        crate::timeline::event_text_ref(&self.event)
+    }
+
     fn restore(&self, current: &str) -> String {
         if self.echoed || self.draft.is_empty() {
             current.to_owned()
@@ -140,17 +175,20 @@ impl OutgoingMessage {
 
 #[test]
 fn failed_send_keeps_both_the_original_message_and_the_next_draft() {
-    let mut message = OutgoingMessage {
-        started: Instant::now(),
-        draft: "上一則".into(),
-        content: "上一則".into(),
-        preview: "上一則".into(),
-        echoed: false,
-    };
+    let mut message = OutgoingMessage::new("t", "上一則".into(), "上一則", None, Due::Now);
     assert_eq!(message.restore(""), "上一則");
     assert_eq!(message.restore("下一則"), "上一則\n\n下一則");
     message.echoed = true;
     assert_eq!(message.restore("下一則"), "下一則");
+}
+
+#[test]
+fn an_outgoing_message_waits_only_while_the_agent_cannot_take_it() {
+    let waits = |due| queue::waiting(&OutgoingMessage::new("t", String::new(), "內容", None, due).event);
+    assert!(!waits(Due::Now));
+    assert!(waits(Due::Busy("steer".into())));
+    assert!(waits(Due::Busy("queue".into())));
+    assert!(waits(Due::Scheduled));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2486,13 +2524,13 @@ impl TavcodeApp {
                         return;
                     }
                     if let Some(message) = self.sending.get_mut(&event.thread_id)
-                        && message.content == crate::timeline::event_text_ref(&event)
+                        && message.content() == crate::timeline::event_text_ref(&event)
                         && !event.payload.contains_key("source")
                     {
                         message.echoed = true;
                         started = message.started;
                     } else if let Some(message) = self.sending.get("new").or(self.first_message.as_ref().map(|(_, message)| message))
-                        && message.content == crate::timeline::event_text_ref(&event)
+                        && message.content() == crate::timeline::event_text_ref(&event)
                     {
                         // It has already come in on the new chat page.
                         started = message.started;
@@ -3293,11 +3331,21 @@ impl TavcodeApp {
         (bottom - from).max(0.0) * (1.0 - slide::curve(passed.as_secs_f32() / MOVE.as_secs_f32()))
     }
 
-    fn begin_send(&mut self, key: &str, text: &str, content: &str, cx: &mut Context<Self>) {
-        let mut preview = text.to_owned();
-        for (id, file) in self.attachments_for(key) {
-            preview = preview.replace(&attachment_marker(*id), &file.name);
-        }
+    /// The message on its way that `thread_id` does not have yet.
+    fn outgoing(&self, thread_id: &str) -> Option<&OutgoingMessage> {
+        self.sending.get(thread_id).filter(|message| !message.echoed)
+    }
+
+    /// `text` is what the reply box has, and `content` what goes to the agent.
+    fn begin_send(
+        &mut self,
+        key: &str,
+        text: &str,
+        content: &str,
+        attachments: Option<&[AttachmentInput]>,
+        due: Due,
+        cx: &mut Context<Self>,
+    ) {
         let mut draft = String::new();
         if let Some(input) = self.composer_input_existing((key != "new").then_some(key))
             && input.read(cx).text().trim() == text.trim()
@@ -3305,9 +3353,7 @@ impl TavcodeApp {
             draft = input.read(cx).text().to_owned();
             input.update(cx, |i, cx| i.clear(cx));
         }
-        self.sending.insert(key.to_owned(), OutgoingMessage {
-            started: Instant::now(), draft, content: content.to_owned(), preview, echoed: false,
-        });
+        self.sending.insert(key.to_owned(), OutgoingMessage::new(key, draft, content, attachments, due));
         cx.notify();
     }
 
@@ -3385,9 +3431,6 @@ impl TavcodeApp {
                     return;
                 }
             };
-            self.begin_send(&target_key, &sent_text, &content, cx);
-            // Whoever sends wants to see the message and its reply, wherever they had scrolled to.
-            self.timeline_state.follow_newest(&tid);
             let active_schedule_reset = thread
                 .auto_resume
                 .as_ref()
@@ -3403,7 +3446,21 @@ impl TavcodeApp {
             } else {
                 None
             };
-            if let Some(resume_at) = active_schedule_reset.or(standby_reset) {
+            let resume_at = active_schedule_reset.or(standby_reset);
+            let is_running = matches!(
+                thread.status,
+                ThreadStatus::Running | ThreadStatus::NeedsApproval | ThreadStatus::WaitingSubagent
+            );
+            let mode = is_running.then(|| self.send_mode_for(&target_key).to_string());
+            let due = match &mode {
+                _ if resume_at.is_some() => Due::Scheduled,
+                Some(mode) => Due::Busy(mode.clone()),
+                None => Due::Now,
+            };
+            self.begin_send(&target_key, &sent_text, &content, attachments.as_deref(), due, cx);
+            // Whoever sends wants to see the message and its reply, wherever they had scrolled to.
+            self.timeline_state.follow_newest(&tid);
+            if let Some(resume_at) = resume_at {
                 let reason = if thread.auto_resume.is_some() {
                     None
                 } else {
@@ -3439,15 +3496,6 @@ impl TavcodeApp {
                 });
                 return;
             }
-            let is_running = matches!(
-                thread.status,
-                ThreadStatus::Running | ThreadStatus::NeedsApproval | ThreadStatus::WaitingSubagent
-            );
-            let mode = if is_running {
-                Some(self.send_mode_for(&target_key).to_string())
-            } else {
-                None
-            };
             let input = SendMessageInput {
                 content,
                 expected_selection: Some(ExpectedSelection {
@@ -3505,7 +3553,7 @@ impl TavcodeApp {
                 }
                 None => None,
             };
-            self.begin_send(&target_key, &sent_text, &content, cx);
+            self.begin_send(&target_key, &sent_text, &content, attachments.as_deref(), Due::Now, cx);
             let standby_reset = if self.auto_resume_for(env_id.as_deref()) {
                 self.quota_exhausted_reset_at(Some(&inst_id), env_id.as_deref())
             } else {

@@ -1735,6 +1735,7 @@ struct VirtualRenderCtx {
     t: ThemeTokens,
     content: Arc<TimelineContent>,
     rows: Vec<VirtualRowSpec>,
+    outgoing: Option<(Instant, ThreadEvent)>,
     replies_by_event: HashMap<String, Rc<ParsedReply>>,
     live_id: Option<String>,
     selection: Rc<RefCell<TextSelectionState>>,
@@ -1766,7 +1767,7 @@ const CODE_FONT: f32 = 13.0;
 const CODE_LINE_HEIGHT: f32 = 20.0;
 
 /// All Markdown rows share the same clock, even if the list mounts them a frame apart.
-pub(super) fn message_in(started: Instant, key: u64, content: AnyElement) -> AnyElement {
+fn message_in(started: Instant, key: u64, content: AnyElement) -> AnyElement {
     let duration = Duration::from_millis(190);
     if started.elapsed() >= duration {
         return content;
@@ -1779,20 +1780,24 @@ pub(super) fn message_in(started: Instant, key: u64, content: AnyElement) -> Any
 }
 
 /// The message that opens a conversation, where its row will be once the conversation has it.
-pub(super) fn first_message(narrow: bool, started: Instant, text: String, t: &ThemeTokens, cx: &App) -> AnyElement {
+pub(super) fn first_message(
+    app: &TavcodeApp,
+    narrow: bool,
+    started: Instant,
+    event: &ThreadEvent,
+    t: &ThemeTokens,
+    cx: &mut Context<TavcodeApp>,
+) -> AnyElement {
     let composer = t.ui.components.composer.get(t.size);
     let inset = if narrow { composer.outer_padding_x_narrow } else { composer.outer_padding_x };
-    let bubble = div().w_full().flex().justify_end().child(
-        div()
-            .max_w(relative(0.87))
-            .min_w_0()
-            .p(px(t.ui.tokens.spacing.lg))
-            .smooth(t.card_radius(), t.message_surface)
-            .text_color(t.message_foreground)
-            .text_size(px(prose_size(t)))
-            .line_height(px(reply_line_height(t)))
-            .child(SharedString::from(text)),
-    ).into_any_element();
+    let selection = app.timeline_state.selection.clone();
+    let scope = TimelineState::scope_key(&event.id, false);
+    let texts: Vec<SharedString> = UserText::new(event_text_ref(event)).text.into_iter().collect();
+    selection.borrow_mut().begin_virtual_scope_render(&scope, &texts, GlobalFindIndex::default(), 0);
+    selection.borrow_mut().set_virtual_cursor(&scope, Some(0));
+    let click_cb = make_rich_click_cb(cx);
+    let bubble = render_user_bubble(app, event, 0, &selection, &click_cb, t, cx);
+    selection.borrow_mut().set_virtual_cursor(&scope, None);
     div()
         .flex_1()
         .min_h_0()
@@ -2233,6 +2238,14 @@ fn render_virtual_row(
                 div().into_any_element()
             }
         }
+        VirtualRow::Outgoing => match &ctx.outgoing {
+            Some((started, event)) => {
+                let bubble = render_user_bubble(app, event, ctx.content.blocks.len(), &ctx.selection, &ctx.click_cb, t, cx);
+                let bubble = if ctx.reduce_motion { bubble } else { message_in(*started, spec.key, bubble) };
+                wrap_virtual_row(bubble, ctx)
+            }
+            None => div().into_any_element(),
+        },
         VirtualRow::WaitingDot => {
             let inner = if ctx.content.bubbles {
                 let padding = t.ui.tokens.spacing.lg;
@@ -2374,6 +2387,7 @@ fn row_margins(ctx: &VirtualRenderCtx, row: &VirtualRow) -> (f32, f32) {
             }
             _ => (0.0, 0.0),
         },
+        VirtualRow::Outgoing => (user_margin_above(&ctx.t), 8.0),
         VirtualRow::WorkGroup { block_idx } => match ctx.content.blocks.get(*block_idx) {
             Some(TimelineBlock::Work { timing: Some(_), .. }) => (8.0, 8.0),
             _ => (0.0, 0.0),
@@ -2984,6 +2998,21 @@ fn render_timeline_inner(
         }
     }
 
+    let outgoing = app
+        .outgoing(&tid)
+        .filter(|message| !super::queue::waiting(&message.event))
+        .map(|message| (message.started, message.event.clone()));
+    if let Some((started, event)) = &outgoing {
+        push_row(
+            &mut rows,
+            &mut doc_texts,
+            &mut order_to_row,
+            row_key_hash(17, &(&event.id, started)),
+            VirtualRow::Outgoing,
+            UserText::new(event_text_ref(event)).text.into_iter().collect(),
+        );
+    }
+
     if let Some(imgs) = galleries.get("") {
         push_row(
             &mut rows,
@@ -3168,6 +3197,7 @@ fn render_timeline_inner(
         t: t.clone(),
         content,
         rows,
+        outgoing,
         replies_by_event,
         live_id,
         selection,

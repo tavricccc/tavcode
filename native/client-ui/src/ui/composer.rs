@@ -362,20 +362,6 @@ pub fn render_composer_with_menus(
     div()
         .w_full()
         .relative()
-        .when_some(app.sending.get(&key).filter(|m| !m.echoed && thread.is_some()), |el, message| {
-            let bubble = div().w_full().flex().justify_end().pb(px(10.0)).child(
-                div().max_w(gpui::relative(0.87)).min_w_0()
-                    .smooth(t.card_radius(), t.message_surface)
-                    .p(px(t.ui.tokens.spacing.lg)).text_color(t.message_foreground)
-                    .text_size(t.font(15.0)).line_height(px(22.0))
-                    .child(div().max_h(px(110.0)).overflow_hidden().child(message.preview.clone()))
-            ).into_any_element();
-            el.child(if cx.reduce_motion() {
-                bubble
-            } else {
-                super::messages::message_in(message.started, 0, bubble)
-            })
-        })
         .children(super::queue::render(app, thread, t, cx))
         .child(render_composer_box(app, thread, &key, input, &text, is_running, pane_width, t, cx))
         .child(app.pet.composer_marker(key.clone()))

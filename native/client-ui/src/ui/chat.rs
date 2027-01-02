@@ -60,7 +60,7 @@ pub fn render_chat_pane(
             app.floating_card.as_deref() == pane.id.as_deref()
         };
 
-    let first = app.first_message(pane.id.as_deref()).map(|message| (message.started, message.preview.clone()));
+    let first = app.first_message(pane.id.as_deref()).map(|message| (message.started, message.event.clone()));
     let composer_style = t.ui.components.composer.get(app.size_class);
     let narrow = pane.width < composer_style.narrow_below;
     let resting = f32::from(window.viewport_size().height - window.insets().effective().bottom) - composer_style.outer_padding_bottom - CARD_GAP;
@@ -135,7 +135,7 @@ pub fn render_chat_pane(
                 .flex_col()
                 .relative()
                 .map(|container| {
-                    if let (None, Some((started, text))) = (&thread, first.clone()) {
+                    if let (None, Some((started, event))) = (&thread, first.clone()) {
                         // Already laid out like the conversation it becomes, so nothing jumps when it is there.
                         container.child(
                             div()
@@ -146,7 +146,7 @@ pub fn render_chat_pane(
                                 .pr(px(reserve_right))
                                 .flex()
                                 .flex_col()
-                                .child(first_message(narrow, started, text, &t, cx))
+                                .child(first_message(app, narrow, started, &event, &t, cx))
                                 .child(lifted(lift, render_composer_zone(app, None, pane.width, &t, cx))),
                         )
                     } else if let Some(thr) = thread.clone() {
@@ -161,7 +161,7 @@ pub fn render_chat_pane(
                                     .flex()
                                     .flex_col()
                                     .child(match first {
-                                        Some((started, text)) => first_message(narrow, started, text, &t, cx),
+                                        Some((started, event)) => first_message(app, narrow, started, &event, &t, cx),
                                         None if app.opening(&thr.id) => opening_mark(&thr.id, &t),
                                         None => {
                                             let arrived = app.history_arrived.as_ref().filter(|(id, _)| *id == thr.id).map(|(_, at)| *at).filter(|_| !cx.reduce_motion());

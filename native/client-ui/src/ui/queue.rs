@@ -128,6 +128,8 @@ struct Item<'a> {
     files: usize,
     steer: bool,
     scheduled: bool,
+    /// The computer does not have it yet, so nothing can be done with it.
+    sending: bool,
 }
 
 impl Item<'_> {
@@ -141,12 +143,25 @@ impl Item<'_> {
     }
 
     fn swaps_with(&self, other: &Item) -> bool {
-        !self.steer && !other.steer && self.scheduled == other.scheduled
+        !self.sending && !other.sending && !self.steer && !other.steer && self.scheduled == other.scheduled
+    }
+}
+
+/// A message of the conversation.
+fn queued(event: &ThreadEvent, sending: bool) -> Item<'_> {
+    Item {
+        id: &event.id,
+        text: event_text_ref(event),
+        files: event.payload.get("attachments").and_then(|v| v.as_array()).map_or(0, Vec::len),
+        steer: event.payload.get("mode").and_then(|v| v.as_str()) == Some("steer"),
+        scheduled: false,
+        sending,
     }
 }
 
 fn items<'a>(app: &'a TavcodeApp, thread: &'a Thread) -> Vec<Item<'a>> {
     let mut items = Vec::new();
+    let outgoing = app.outgoing(&thread.id).filter(|message| waiting(&message.event));
     if let Some(events) = app.events_by_thread.get(&thread.id) {
         items.extend(
             events
@@ -154,21 +169,12 @@ fn items<'a>(app: &'a TavcodeApp, thread: &'a Thread) -> Vec<Item<'a>> {
                 .rev()
                 .take_while(|e| e.kind == "user_message")
                 .filter(|e| waiting(e))
-                .map(|e| Item {
-                    id: &e.id,
-                    text: event_text_ref(e),
-                    files: e
-                        .payload
-                        .get("attachments")
-                        .and_then(|v| v.as_array())
-                        .map_or(0, Vec::len),
-                    steer: e.payload.get("mode").and_then(|v| v.as_str()) == Some("steer"),
-                    scheduled: false,
-                }),
+                .map(|e| queued(e, false)),
         );
         items.reverse();
-        items.sort_by_key(|item| !item.steer);
     }
+    items.extend(outgoing.filter(|message| !message.scheduled).map(|message| queued(&message.event, true)));
+    items.sort_by_key(|item| !item.steer);
     if let Some(ar) = &thread.auto_resume {
         items.extend(ar.items.iter().filter(|m| m.attempted != Some(true)).map(|m| Item {
             id: &m.id,
@@ -176,7 +182,14 @@ fn items<'a>(app: &'a TavcodeApp, thread: &'a Thread) -> Vec<Item<'a>> {
             files: m.attachments.as_ref().map_or(0, Vec::len),
             steer: false,
             scheduled: true,
+            sending: false,
         }));
+    }
+    // The schedule can have it before the answer to the request is here.
+    if let Some(message) = outgoing.filter(|message| message.scheduled)
+        && !items.iter().any(|item| item.scheduled && item.text == message.content())
+    {
+        items.push(Item { scheduled: true, ..queued(&message.event, true) });
     }
     items
 }
@@ -272,7 +285,7 @@ fn render_list(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Cont
             list = list.child(render_editor(tid, id, input.clone(), busy, t, cx));
             continue;
         }
-        let hovered = !touch && app.queue.hovered.as_ref() == Some(id);
+        let hovered = !touch && !item.sending && app.queue.hovered.as_ref() == Some(id);
         let mut preview = item.text.replace('\n', " ");
         if item.files > 0 {
             preview.push_str(&format!("  ·  {} 個附件", item.files));
@@ -334,7 +347,7 @@ fn render_list(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Cont
                     )
                 })
                 .when(hovered, |row| row.child(render_tools(tid, &items, idx, edit.is_none() && !busy, busy, t, cx)))
-                .when(touch, |row| row.child(menu_button(tid, Some(id), if phone { 40.0 } else { 36.0 }, t, cx))),
+                .when(touch && !item.sending, |row| row.child(menu_button(tid, Some(id), if phone { 40.0 } else { 36.0 }, t, cx))),
         );
     }
     if total > 3 && edit.is_none() {
@@ -421,7 +434,7 @@ fn render_tools(
 }
 
 fn can_guide(item: &Item) -> bool {
-    !item.steer && !item.scheduled && !item.is_command()
+    !item.sending && !item.steer && !item.scheduled && !item.is_command()
 }
 
 fn render_editor(
