@@ -30,10 +30,15 @@ pub use view::view;
 
 static NEXT_DOC_ID: AtomicU64 = AtomicU64::new(1);
 
+/// The session and path of an open document.
+type DocKey = (String, String);
+/// How far a document is scrolled, the height it is shown in, and the device scale.
+type ScrollState = (f32, f32, f32);
+
 thread_local! {
     /// Scroll updates recorded by `on_scroll_offset` (which takes no `&mut H`) and drained on the
     /// next `poll` tick so visible pages enqueue immediately on scroll.
-    static PENDING_SCROLLS: RefCell<HashMap<(String, String), (f32, f32, f32)>> =
+    static PENDING_SCROLLS: RefCell<HashMap<DocKey, ScrollState>> =
         RefCell::new(HashMap::new());
 }
 
@@ -544,7 +549,7 @@ pub fn has_pending_work(host: &dyn PdfHost) -> bool {
 /// Per-frame poll: drains worker replies, applies pending scroll offsets, settles finished PNG
 /// decodes, and requests newly visible pages.
 pub fn poll(host: &mut dyn PdfHost, tx: &mut Tx) -> bool {
-    let scrolls: Vec<((String, String), (f32, f32, f32))> =
+    let scrolls: Vec<(DocKey, ScrollState)> =
         PENDING_SCROLLS.with_borrow_mut(|m| m.drain().collect());
     let replies = backend::drain_replies();
     let any_decoding = host

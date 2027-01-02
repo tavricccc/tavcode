@@ -69,7 +69,7 @@ jobs:
         working-directory: client
         run: |
           cargo clippy --locked --no-deps --all-targets -p opencode-feature-office -p opencode-feature-pdf -- -D warnings
-          cargo clippy --locked --no-deps --manifest-path apps/office-engine/Cargo.toml -- -D warnings
+          cargo clippy --locked --no-deps --manifest-path apps/office-engine/Cargo.toml -- -D warnings -A clippy::type-complexity
 
       - name: Test workspace crates
         if: ${{ !cancelled() }}

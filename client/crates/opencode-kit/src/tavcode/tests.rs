@@ -104,6 +104,7 @@ fn following_live_shows_the_same_as_reading_later() {
     for start in 0..events.len() {
         let mut live = Live::new(thread("running"), events[..start].to_vec());
         let mut shown = Transcript::default();
+        shown.session = "thr_1".into();
         shown.merge(live.messages());
         for event in &events[start..] {
             let heard = live.apply(event.clone());
