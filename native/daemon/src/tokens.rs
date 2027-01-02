@@ -69,6 +69,9 @@ impl TokenUsageService {
     fn sources(&self) -> Vec<TokenSource> {
         let mut found: Vec<(DriverKind, PathBuf, String)> = Vec::new();
         for inst in self.instances.list() {
+            if !inst.driver.supports_usage() {
+                continue;
+            }
             // Conversations live beside the sign-in, which `storage` lists last.
             if let Some(location) = self.instances.storage(&inst).pop() {
                 found.push((inst.driver, location.path.into(), inst.display_name.clone()));
@@ -152,8 +155,6 @@ fn merge_sources(found: Vec<(DriverKind, PathBuf, String)>) -> Vec<TokenSource> 
 }
 
 fn scan_source(store: &DaemonStore, source: &TokenSource) {
-    store.save_token_source(&source.id, source.driver, &source.label);
-    let known = store.token_files(&source.id);
     let (folders, extension): (&[&str], _) = match source.driver {
         DriverKind::Claude => (&["projects"], "jsonl"),
         DriverKind::Codex => (&["sessions", "archived_sessions"], "jsonl"),
@@ -165,7 +166,10 @@ fn scan_source(store: &DaemonStore, source: &TokenSource) {
             ],
             "db",
         ),
+        DriverKind::Opencode | DriverKind::Pi | DriverKind::Grok => return,
     };
+    store.save_token_source(&source.id, source.driver, &source.label);
+    let known = store.token_files(&source.id);
     let mut files = Vec::new();
     for folder in folders {
         collect_files(&source.root.join(folder), extension, &mut files);
@@ -187,6 +191,7 @@ fn scan_source(store: &DaemonStore, source: &TokenSource) {
             DriverKind::Antigravity => {
                 read_antigravity(&path).map(|records| (records, 0)).map_err(|e| e.to_string())
             }
+            DriverKind::Opencode | DriverKind::Pi | DriverKind::Grok => continue,
         };
         // An unreadable file stays unmarked, so the next scan tries it again.
         match parsed {
