@@ -1,6 +1,6 @@
 //! Which icon stands for a file.
 
-/// The Lucide icon for a file name. `fileIconName` in apps/web/src/lib/fileIcons.ts is the same list.
+/// The Lucide icon for a file name. `fileIconName` in archived/apps/web/src/lib/fileIcons.ts is the same list.
 pub fn file_icon(name: &str) -> &'static str {
     let ext = name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()).unwrap_or_default();
     match ext.as_str() {

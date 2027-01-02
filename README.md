@@ -64,53 +64,35 @@ Close the window whenever you want: `tavcode` runs a lightweight background serv
 ## Quick Start
 
 ### What You Need
-- **Node.js** 22.13+ and **npm**
+- Windows 10 or 11 (x64). [Download the installer](https://github.com/tavricccc/tavcode/releases/latest)
 - At least one supported agent (`claude`, `codex`, or `agy`), or install/update them inside **Settings → Providers**
 - *(Optional)* `cloudflared` on your `PATH` if you want remote access or multi-device pairing
 
-### Run Locally
+Use Settings → General to check GitHub, download a verified update and restart when idle.
+
+### Build from Source
+
+With Rust and PowerShell 7, build and start the [native desktop](./native/desktop/README.md):
+
+```powershell
+./native/desktop/scripts/package.ps1
+./native/desktop/scripts/run.ps1
+```
+
+`./native/desktop/scripts/installer.ps1` builds the installer into `release/native/`. It checks every file, replaces only what changed and keeps existing shortcuts and registration. For a stable GitHub release, increase the version and upload the installer and `latest.yml` from the same build. Electron installs read `latest.yml` to update to the native app.
+
+### Web and Electron Versions
+
+Both are archived in [`archived/`](./archived) and no longer developed. The native app still serves the web page to phones, from the built copy in `native/web-dist`. To run the source, use Node.js 22.13+:
 
 ```bash
+cd archived
 npm ci
+npm --workspace=@tavcode/shared run build
+npm run dev:daemon    # background service (http://127.0.0.1:4380)
+npm run dev:web       # web interface, in a second terminal
+npm run dev:desktop   # or the Electron app
 ```
-
-Start the background service and web UI in two terminals:
-
-```bash
-# Terminal 1: background service (http://127.0.0.1:4380)
-npm run dev:daemon
-
-# Terminal 2: web interface
-npm run dev:web
-```
-
-Or launch the Electron desktop app directly:
-
-```bash
-npm run dev:desktop
-```
-
-### Build & Test
-
-```bash
-npm run build
-npm run typecheck
-npm test
-```
-
-### Build the Windows Installer
-
-Run `./native/desktop/scripts/installer.ps1` in PowerShell to build the [native desktop](./native/desktop/README.md). The installer is written to `release/native/`. Use Settings → General to check GitHub, download a verified native update and restart when idle. The installer checks every file, replaces only what changed and keeps existing shortcuts and registration.
-
-To build the Electron installer, run the following command.
-
-```bash
-npm run package:win
-```
-
-The installer is saved to `release/tavcode Setup <version>.exe`. Electron is paused and is no longer released. For a stable GitHub release, increase the version and upload the native installer and `latest.yml` from the same build in `release/native/`. Electron installs read `latest.yml` to update to the native app.
-
-The Electron app checks for updates at startup and every six hours by default. It downloads updates in the background and installs on full exit when no threads are active. Settings → General offers manual checks, restart and install, and an automatic update switch.
 
 ### Conversation files
 

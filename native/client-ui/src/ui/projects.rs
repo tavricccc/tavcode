@@ -1,4 +1,4 @@
-//! Projects a new chat can start in (matching apps/web/src/lib/projectChoices.ts).
+//! Projects a new chat can start in (matching archived/apps/web/src/lib/projectChoices.ts).
 
 use super::peers::folder_name;
 use crate::project_paths::is_managed_worktree;

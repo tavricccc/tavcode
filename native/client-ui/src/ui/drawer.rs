@@ -1,5 +1,5 @@
 //! Right Surface Drawer (`Files` | `Diff` | `Tasks` | `Subagents` | `Subagent Live` | `Quick Look Preview`).
-//! Faithfully mirrors `apps/web/src/components/SurfaceDrawer.tsx` and `lib/threadSurface.ts`:
+//! Faithfully mirrors `archived/apps/web/src/components/SurfaceDrawer.tsx` and `lib/threadSurface.ts`:
 //! - Per-main-thread surface state: switching main threads saves & restores that thread's own drawer, tabs, and subagent.
 //! - Multi-tab 40px header bar with `+` launcher, expand/collapse (`65%` wide), and close button.
 //! - Nested expandable file tree, inline collapsible unified diff viewer, background tasks, subagents list,

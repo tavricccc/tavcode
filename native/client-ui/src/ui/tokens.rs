@@ -211,7 +211,7 @@ fn bar_of(day: NaiveDate, days: i64) -> (String, String, String) {
     (day.format("%Y-%m").to_string(), format!("{} 月", day.month()), day.format("%Y/%m").to_string())
 }
 
-/// Same rules as `summarizeTokens` in `apps/web/src/lib/tokens.ts`.
+/// Same rules as `summarizeTokens` in `archived/apps/web/src/lib/tokens.ts`.
 fn summarize(
     reports: &HashMap<String, TokenUsageReport>,
     device: &str,
@@ -305,7 +305,7 @@ fn summarize(
     }
 }
 
-/// The palette of `.tokens` in `apps/web/src/dialogs.css`.
+/// The palette of `.tokens` in `archived/apps/web/src/dialogs.css`.
 fn series_color(slot: usize, t: &ThemeTokens) -> Rgba {
     const LIGHT: [u32; COLORS] =
         [0x257de0, 0xf47230, 0x00b894, 0xf2a600, 0xee7fac, 0x008a17, 0x6a4ce2];

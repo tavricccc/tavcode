@@ -1,5 +1,5 @@
 //! Markdown for conversation text, producing the same structure as the web's
-//! `apps/web/src/lib/markdown.ts`: GitHub flavour, single line breaks kept, file and
+//! `archived/apps/web/src/lib/markdown.ts`: GitHub flavour, single line breaks kept, file and
 //! thread references as chips, and raw HTML shown as text.
 
 use crate::file_ref::{ParsedFileRef, find_bare_paths, parse_codespan_file_ref, parse_file_ref, parse_link_file_ref};

@@ -15,7 +15,7 @@ Native Rust implementation of the `tavcode` non-UI core: HTTP/WebSocket daemon, 
   - `TAVCODE_WEB_DIST_DIR` (optional static PWA assets directory)
   - `TAVCODE_VAPID_SUBJECT` (optional VAPID subject override)
 - **Verified against existing schema & protocol** (via isolated integration tests, local mock ACP/Chromium E2E tests, and cross-daemon benchmark):
-  - SQLite WAL schema interoperability with databases created by `apps/daemon`
+  - SQLite WAL schema interoperability with databases created by `archived/apps/daemon`
   - REST & WebSocket protocol (`/api/health`, `/api/bootstrap`, `/api/threads/*`, `/api/threads/:id/entry`, `/api/threads/:id/messages/:eventId/entry`, `/api/threads/:id/file/raw`, `/api/threads/:id/messages/:eventId/file`, `/api/push*`, `/api/peers*`, `/api/themes*`, `/api/settings`, `/api/maintenance/*`, `/ws`)
   - ACP session lifecycle: streaming deltas, live model/thinking/mode reconfiguration, image/audio/text/file attachments, approval & form elicitation, clean mid-turn stop, subagent parent notifications (`subagent_completed`), and safe managed worktree cleanup (no `--force`, preserves dirty/unmerged/shared/unmanaged worktrees)
   - Built-in MCP server (`/mcp` Bearer auth, eager/deferred tool discovery, `delegate_task`, `html_preview` headless DOM/console/PNG pipeline & `html_render`, `schedule_*`, `request_secret` with timeout cleanup, `prepare_bash`)
@@ -25,7 +25,7 @@ Native Rust implementation of the `tavcode` non-UI core: HTTP/WebSocket daemon, 
 
 ## MCP Response Compaction & Pagination
 
-Both `apps/daemon` and `native/daemon` serialize MCP JSON payloads compactly (no pretty-printing). Permission limits, tools on paired devices, search across conversations and `schedule_update`/`schedule_run_now` exist only in `native/daemon`.
+Both `archived/apps/daemon` and `native/daemon` serialize MCP JSON payloads compactly (no pretty-printing). Permission limits, tools on paired devices, search across conversations and `schedule_update`/`schedule_run_now` exist only in `native/daemon`.
 
 - **`thread_read`**:
   - `mode: "status"` (or `"progress"`): lightweight progress check (`status`, `lastSeq`, `toolCalls`, `totalEvents`, and the single latest compact message). Skips Git and full history scans.

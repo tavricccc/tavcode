@@ -1,5 +1,5 @@
 //! Floating top-right Context Card (`274px`, radius `27px`, bg `var(--muted)`)
-//! aligned with `apps/web/src/components/ContextCard.tsx` and `workspace.css`.
+//! aligned with `archived/apps/web/src/components/ContextCard.tsx` and `workspace.css`.
 
 use crate::ui::parts::Tactile;
 use crate::format::{

@@ -30,7 +30,7 @@ function Find-Built([string[]]$Paths) {
     throw "Build $($Paths -join ' or ') first"
 }
 if (-not $NativeExe) { $NativeExe = Find-Built "native\desktop\target\lab\tavcode.exe", "native\desktop\target\release\tavcode.exe" }
-if (-not $NativeOnly -and $Action -eq "start" -and -not $ElectronExe) { $ElectronExe = Find-Built "release\win-unpacked\tavcode.exe" }
+if (-not $NativeOnly -and $Action -eq "start" -and -not $ElectronExe) { $ElectronExe = Find-Built "archived\release\win-unpacked\tavcode.exe" }
 # "start" clears data folders, so -Root may only be a plain folder below %TEMP%\tavcode-parity.
 $Allowed = [IO.Path]::GetFullPath((Join-Path $env:TEMP "tavcode-parity")).TrimEnd("\") + "\"
 $Root = [IO.Path]::GetFullPath($Root).TrimEnd("\")
@@ -106,7 +106,7 @@ if ($Action -eq "start") {
     $gitDir = Split-Path (Get-Command git.exe).Source
     $daemonEnv = @{
         TAVCODE_DAEMON_HOST = "127.0.0.1"; TAVCODE_DAEMON_PORT = "$port"; TAVCODE_DATA_DIR = (Join-Path $Root "data")
-        TAVCODE_WEB_DIST_DIR = (Split-Path (Find-Built "apps\web\dist\index.html")); USERPROFILE = $sandboxHome; HOME = $sandboxHome
+        TAVCODE_WEB_DIST_DIR = (Split-Path (Find-Built "native\web-dist\index.html")); USERPROFILE = $sandboxHome; HOME = $sandboxHome
         APPDATA = $sandboxHome; LOCALAPPDATA = $sandboxHome; PATH = "$env:SystemRoot\System32;$env:SystemRoot;$gitDir"
         TAVCODE_IGNORE_REGISTRY_PATH = "1"
     }

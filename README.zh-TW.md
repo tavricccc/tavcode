@@ -64,53 +64,35 @@
 ## 快速開始
 
 ### 事前準備
-- **Node.js** 22.13 以上與 **npm**
+- Windows 10 或 11（x64），[下載安裝檔](https://github.com/tavricccc/tavcode/releases/latest)
 - 至少裝好一個支援的代理程式（`claude`、`codex` 或 `agy`），或直接從「設定 → 服務供應商」安裝／更新
 - *（選配）* 如果想遠端連線或多台電腦配對，安裝 `cloudflared` 並放進 `PATH`
 
-### 本機啟動
+可在「設定 → 一般」檢查新版，找到後按「更新並重啟」。
+
+### 從原始碼建置
+
+準備好 Rust 和 PowerShell 7，建置並啟動[原生桌面版](./native/desktop/README.md)：
+
+```powershell
+./native/desktop/scripts/package.ps1
+./native/desktop/scripts/run.ps1
+```
+
+`./native/desktop/scripts/installer.ps1` 會把安裝檔輸出到 `release/native/`。安裝程式會驗證每個檔案，只更換有變動的部分，並沿用原有捷徑和解除安裝紀錄。發布新版時，請提高版本號，並將同一次建置的安裝檔和 `latest.yml` 放到 GitHub 的正式 Release。Electron 版會讀取 `latest.yml`，更新成原生版。
+
+### 網頁版與 Electron 版
+
+兩者都封存在 [`archived/`](./archived)，不再開發。手機開啟的網頁仍由原生版提供，使用 `native/web-dist` 裡建置好的檔案。需要執行原始碼時，準備 Node.js 22.13 以上：
 
 ```bash
+cd archived
 npm ci
+npm --workspace=@tavcode/shared run build
+npm run dev:daemon    # 背景服務（http://127.0.0.1:4380）
+npm run dev:web       # 網頁介面，在另一個終端機執行
+npm run dev:desktop   # 或 Electron 桌面版
 ```
-
-開兩個終端機，分別啟動背景服務與網頁介面：
-
-```bash
-# 終端機 1：背景服務（http://127.0.0.1:4380）
-npm run dev:daemon
-
-# 終端機 2：網頁介面
-npm run dev:web
-```
-
-或直接開 Electron 桌面版：
-
-```bash
-npm run dev:desktop
-```
-
-### 建置與測試
-
-```bash
-npm run build
-npm run typecheck
-npm test
-```
-
-### 打包 Windows 安裝檔
-
-在 PowerShell 執行 `./native/desktop/scripts/installer.ps1` 可建置[原生桌面版](./native/desktop/README.md)，安裝檔會輸出到 `release/native/`。可在「設定 → 一般」檢查 GitHub 上的原生版本，找到新版後按「更新並重啟」。安裝程式會驗證每個檔案，只更換有變動的部分，並沿用原有捷徑和解除安裝紀錄。
-
-如需建置 Electron 版，請執行下列指令。
-
-```bash
-npm run package:win
-```
-
-安裝檔會輸出在 `release/tavcode Setup <version>.exe`。打包不會自動發布。Electron 版已暫停開發，不再發布。發布新版時，請提高版本號，並將 `release/native/` 裡同一次建置的原生版安裝檔和 `latest.yml` 放到 GitHub 的正式 Release。Electron 版會讀取 `latest.yml`，更新成原生版。
-
-Electron 版可在「設定 → 一般」檢查更新。自動更新預設開啟，啟動後和每六小時檢查並下載新版，完整結束程式與背景服務時安裝。也可以選「重新啟動並安裝」。仍有對話執行或等待核准時會延後安裝。
 
 ### 對話檔案
 

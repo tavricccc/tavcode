@@ -1,5 +1,5 @@
-//! Settings Modal and Usage Modal — aligned 1:1 with `apps/web/src/components/SettingsModal.tsx`,
-//! `UsageModal.tsx`, and `apps/web/src/dialogs.css`.
+//! Settings Modal and Usage Modal — aligned 1:1 with `archived/apps/web/src/components/SettingsModal.tsx`,
+//! `UsageModal.tsx`, and `archived/apps/web/src/dialogs.css`.
 
 #[path = "settings/mod.rs"]
 pub mod settings;

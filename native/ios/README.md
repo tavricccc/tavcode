@@ -37,7 +37,7 @@ scripts/package.sh simulator
 scripts/simulator-test.sh iphone "iPhone 17"
 ```
 
-The version number and icon come from `apps/desktop`, like the Windows installer.
+The version number and icon come from `native/desktop`, like the Windows installer.
 
 ## Rules for new code
 

@@ -1,5 +1,5 @@
 //! Readable text and tables from office files and archives. Port of
-//! `apps/web/src/lib/documentPreview.ts`.
+//! `archived/apps/web/src/lib/documentPreview.ts`.
 
 use std::collections::HashMap;
 use std::io::{Cursor, Read};

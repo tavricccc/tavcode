@@ -8,13 +8,14 @@
 | `native/client-ui` | 各平台共用的 GPUI 介面，平台差異集中在 `platform` 模組 | 開發中 |
 | `native/desktop` | Windows 桌面外殼：啟動、視窗、系統匣、更新與安裝 | 開發中 |
 | `native/daemon` | 原生背景服務（Rust） | 開發中 |
-| `apps/web` | 網頁版與手機 PWA，也會打包進原生版 | **暫停** |
-| `packages/shared` | 網頁版用的共用型別 | **暫停** |
-| `apps/desktop`、`apps/daemon` | Electron 桌面版與它的 Node.js 背景服務 | **暫停** |
+| `native/web-dist` | 網頁版與手機 PWA 的建置成品，打包進原生版 | 不要手改 |
+| `archived` | 網頁版（`apps/web`）、Electron 桌面版與它的 Node.js 背景服務、共用型別 | **封存** |
 
 - 使用者沒有明確要求時，不要改 Electron 版和網頁版：不加功能、不修錯、不調介面、不補齊原生版的新功能。
 - 使用者看得到的改動要同時考慮原生桌面版和 iPhone、iPad 版。只做一邊時，在回報中說明。
-- 網頁版保留，不刪除。
+- `archived` 保留，不刪除。它是獨立的 npm 專案，指令都在 `archived/` 裡執行。
+- `native` 不能讀取 `archived` 的檔案，需要的東西複製到 `native`。只有和 Electron 版比較效能、畫面的腳本例外。
+- 明確要求修改網頁版時，改完 `archived/apps/web` 並推送，再用 `Archived web and Electron` 流程產生的 `web-dist` 取代 `native/web-dist`。只改其中一邊，安裝檔裡的網頁不會更新。
 - `client-core` 和 `client-ui` 要能為 iOS 編譯。只有桌面能用的套件放在 `native/desktop`，介面要用到時先在 `platform` 加方法。
 - 網頁版接的是原生背景服務。新的 API 寫在 `native/daemon`，改動既有 API 時不要讓網頁版壞掉。
 
@@ -36,17 +37,8 @@ mbx check --workspace --all-targets --all-features --locked
 
 只發布 Rust 原生版。安裝檔由 GitHub Actions 建置，不要在本機打包：
 
-1. 改好版本號後，在本機執行 `tavcode-ui stamp --version <版本>` 和 `tavcode-ui sign --key ~/.tavcode-signing/ui-release.key`，一併提交 `bundle.json`、`bundle.lock`、`bundle.signed.json`。私鑰只留在本機。
+1. 改好 `native/desktop/Cargo.toml` 和 `native/daemon/Cargo.toml` 的版本號後（安裝檔和 iOS 版讀取前者），在本機執行 `tavcode-ui stamp --version <版本>` 和 `tavcode-ui sign --key ~/.tavcode-signing/ui-release.key`，一併提交 `bundle.json`、`bundle.lock`、`bundle.signed.json`。私鑰只留在本機。
 2. 推送到 main。`Windows` 流程產生 `tavcode-windows`（安裝檔和 `latest.yml`），`iOS` 流程產生 `tavcode-ios-unsigned-ipa`。
 3. 兩個流程都成功後，才用同一個 commit 的檔案建立發布頁。
 
 發布頁要上傳同一次建置的安裝檔和 `latest.yml`。舊的 Electron 版靠 `latest.yml` 自動更新成原生版，缺了就收不到更新。
-
-## 不要搬動或刪除 Electron 資料夾
-
-原生版的建置仍會讀取 `apps/desktop`：
-
-- `build/icon.png`、`build/icon.ico`：程式與工作列圖示
-- `package.json`：安裝檔的版本號
-
-`npm test` 和 `npm run typecheck` 也包含這兩個資料夾。改了 `packages/shared` 之後，要確認它們仍然通過。

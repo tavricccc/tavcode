@@ -10,14 +10,14 @@ $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..\..")
 $SrcNativeExe = Join-Path $RepoRoot "native\desktop\target\release\tavcode.exe"
 if ($NativeBinary) { $SrcNativeExe = $NativeBinary }
 $SrcDaemonExe = Join-Path $RepoRoot "native\daemon\target\release\tavcode-daemon.exe"
-$ElectronExe = Join-Path $RepoRoot "node_modules\electron\dist\electron.exe"
+$ElectronExe = Join-Path $RepoRoot "archived\node_modules\electron\dist\electron.exe"
 $ElectronScript = Join-Path $PSScriptRoot "electron_bench.cjs"
-$WebDistDir = Join-Path $RepoRoot "apps\web\dist"
+$WebDistDir = Join-Path $RepoRoot "native\web-dist"
 
 if (-not (Test-Path $SrcNativeExe)) { throw "Missing $SrcNativeExe; run ./native/desktop/scripts/build.ps1 first." }
 if (-not (Test-Path $SrcDaemonExe)) { throw "Missing $SrcDaemonExe; build native/daemon release first." }
-if (!$NativeIdleSeconds -and -not (Test-Path $ElectronExe)) { throw "Missing $ElectronExe; install workspace dependencies first." }
-if (-not (Test-Path (Join-Path $WebDistDir "index.html"))) { throw "Missing $WebDistDir\index.html; build apps/web first." }
+if (!$NativeIdleSeconds -and -not (Test-Path $ElectronExe)) { throw "Missing $ElectronExe; run npm ci in archived first." }
+if (-not (Test-Path (Join-Path $WebDistDir "index.html"))) { throw "Missing $WebDistDir\index.html" }
 
 if (-not $OutDir) {
     $OutDir = Join-Path ([System.IO.Path]::GetTempPath()) ("tavcode-bench-" + [System.Guid]::NewGuid().ToString("N").Substring(0, 8))

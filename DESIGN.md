@@ -1,6 +1,6 @@
 # tavcode Design & Implementation Spec
 
-`tavcode` is a personal, ACP-native Agentic Development Environment (ADE) built as a TypeScript monorepo (`shared` + `daemon` + `web` + `desktop` Electron).
+`tavcode` is a personal, ACP-native Agentic Development Environment (ADE) built in Rust under `native/`. The TypeScript version it grew out of (`shared` + `daemon` + `web` + `desktop` Electron) is kept in `archived/`.
 
 ## Core Requirements
 1. **100% ACP Execution Layer**: Supports `claude` (`@zed-industries/claude-code-acp`), `codex` (Zed `codex-acp`), and `antigravity` (`antigravity-acp`).
@@ -80,4 +80,4 @@
 
 ## Verification
 
-Run `npm run build`, `npm run typecheck` and `npm test` from the repository root. Tests cover the daemon, web client and desktop shell. Session tests use local ACP fixtures. Desktop tests simulate Electron IPC and updater events without contacting the release service.
+GitHub Actions tests the native crates. For the archived TypeScript version, run `npm run build`, `npm run typecheck` and `npm test` in `archived/`. Those tests cover the daemon, web client and desktop shell. Session tests use local ACP fixtures. Desktop tests simulate Electron IPC and updater events without contacting the release service.

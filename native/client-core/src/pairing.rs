@@ -1,5 +1,5 @@
 //! Mobile pairing input parsing, multi-host credential storage, and parallel route verification.
-//! Mirrors `apps/web/src/lib/connections.ts` and `apps/web/src/lib/api.ts` (`redeemPairCode`),
+//! Mirrors `archived/apps/web/src/lib/connections.ts` and `archived/apps/web/src/lib/api.ts` (`redeemPairCode`),
 //! while keeping tokens separated from disk when the platform supplies secure storage.
 
 use crate::api::{ApiClient, origin_of};

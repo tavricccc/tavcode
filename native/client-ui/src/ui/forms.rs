@@ -1,4 +1,4 @@
-//! Questions an agent asks in a conversation (matching apps/web/src/components/PendingForms.tsx).
+//! Questions an agent asks in a conversation (matching archived/apps/web/src/components/PendingForms.tsx).
 
 use crate::ui::shapes::Smooth;
 use crate::ui::parts::Tactile;

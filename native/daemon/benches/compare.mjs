@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Head-to-head benchmark: Original Node.js daemon (apps/daemon) vs Native Rust daemon (tavcode-daemon.exe).
+ * Head-to-head benchmark: Original Node.js daemon (archived/apps/daemon) vs Native Rust daemon (tavcode-daemon.exe).
  * Uses identical seeded SQLite data in isolated temporary directories and ephemeral ports.
  * Verifies HTTP 200 status, gzip encoding, and response content equivalence on every measured request.
  * Never touches real user data (~/.tavcode) or port 4380.
@@ -17,7 +17,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../..");
 
 const rustBin = process.argv[2] || path.join(repoRoot, "native/daemon/target/release/tavcode-daemon.exe");
-const nodeEntry = path.join(repoRoot, "apps/daemon/dist/index.js");
+const nodeEntry = path.join(repoRoot, "archived/apps/daemon/dist/index.js");
 
 if (!fs.existsSync(rustBin)) {
   console.error(`Rust release binary not found: ${rustBin}`);
@@ -26,7 +26,7 @@ if (!fs.existsSync(rustBin)) {
 }
 if (!fs.existsSync(nodeEntry)) {
   console.error(`Node daemon dist not found: ${nodeEntry}`);
-  console.error("Build it first with: npm --workspace=@tavcode/shared run build && npm --workspace=@tavcode/daemon run build");
+  console.error("Build it first in archived/ with: npm --workspace=@tavcode/shared run build && npm --workspace=@tavcode/daemon run build");
   process.exit(1);
 }
 
@@ -61,7 +61,7 @@ async function waitForHealth(url, timeoutMs = 15000) {
 }
 
 async function seedDatabase(dataDir) {
-  const storeModuleUrl = pathToFileURL(path.join(repoRoot, "apps/daemon/dist/db/store.js")).href;
+  const storeModuleUrl = pathToFileURL(path.join(repoRoot, "archived/apps/daemon/dist/db/store.js")).href;
   const { DaemonStore } = await import(storeModuleUrl);
   fs.mkdirSync(dataDir, { recursive: true });
   const store = new DaemonStore(path.join(dataDir, "tavcode.db"));

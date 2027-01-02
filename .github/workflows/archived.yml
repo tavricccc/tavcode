@@ -1,0 +1,63 @@
+name: Archived web and Electron
+
+# The web page inside the Windows installer is the built copy in native/web-dist. After a change to
+# its source, download the `web-dist` artifact and replace that folder with it.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - archived/**
+      - .github/workflows/archived.yml
+
+concurrency:
+  group: archived-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: archived
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [typecheck, test, web]
+    name: ${{ matrix.task }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: archived/package-lock.json
+      - name: Install packages
+        run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      - name: Check types
+        if: matrix.task == 'typecheck'
+        run: npm run typecheck
+      - name: Test
+        if: matrix.task == 'test'
+        run: npm test
+      - name: Build the web page
+        if: matrix.task == 'web'
+        run: |
+          npm run build --workspace=@tavcode/shared
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run build --workspace=@tavcode/web
+      - uses: actions/upload-artifact@v7
+        if: matrix.task == 'web'
+        with:
+          name: web-dist
+          path: archived/apps/web/dist
+          if-no-files-found: error

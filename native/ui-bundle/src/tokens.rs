@@ -47,7 +47,7 @@ impl Color {
     }
 
     /// Turns the hue in OKLCH and keeps lightness and, as far as sRGB allows, chroma.
-    /// The same rule as `apps/web/src/lib/color.ts`.
+    /// The same rule as `archived/apps/web/src/lib/color.ts`.
     pub fn with_hue(self, degrees: f64) -> Self {
         let to_linear = |c: f64| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
         let to_gamma = |c: f64| if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };

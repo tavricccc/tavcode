@@ -50,7 +50,7 @@ pub fn is_abbreviated_path(path: &str) -> bool {
 
 /// Drops Chinese prose typed right after a bare path, as in `C:/projects裡面所有專案`.
 /// Names that start in Chinese or keep an extension after it (`report報告.pdf`) stay whole.
-/// Keep in step with `trimTrailingProse` in `packages/shared/src/fileRef.ts`.
+/// Keep in step with `trimTrailingProse` in `archived/packages/shared/src/fileRef.ts`.
 pub fn trim_trailing_prose(path: &str) -> &str {
     let is_cjk = |c: char| matches!(c, '\u{3000}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{ff00}'..='\u{ffef}');
     let start = path.rfind(['/', '\\']).map_or(0, |at| at + 1);
