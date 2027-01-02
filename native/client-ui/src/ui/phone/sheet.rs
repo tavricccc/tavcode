@@ -254,7 +254,7 @@ impl RenderOnce for Sheet {
             .pb(insets.bottom)
             .smooth_corners(corners, t.canvas)
             .text_color(t.text)
-            .shadow(t.shadow(tavcode_ui_bundle::ShadowToken::Dialog))
+            .shadow(t.shadow(tavcode_design::ShadowToken::Dialog))
             .overflow_hidden()
             .flex()
             .flex_col()

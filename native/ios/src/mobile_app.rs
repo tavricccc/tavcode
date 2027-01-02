@@ -3,7 +3,6 @@
 use gpui::{App, TaskExt, Window, WindowOptions, prelude::*};
 use gpui_platform_ios::{StatusBarContentStyle, ios::set_status_bar_style};
 use std::sync::Arc;
-use std::time::Instant;
 use tavcode_client_core::{api::ApiClient, connection::DaemonConfig};
 use tavcode_client_ui::{
     icons::TavcodeAssets,
@@ -16,7 +15,6 @@ use tavcode_ios_system::{files, frame_rate};
 use crate::ios_platform::{IosPlatform, watch_notifications};
 
 pub fn run() {
-    let boot_started_at = Instant::now();
     if let Err(error) = files::clear_temporary() {
         eprintln!("could not clear temporary files: {error}");
     }
@@ -30,7 +28,6 @@ pub fn run() {
             .build()
             .expect("Failed to start Tokio runtime on iOS"),
     );
-    let t_rt_ms = boot_started_at.elapsed().as_secs_f64() * 1000.0;
 
     let daemon_cfg = DaemonConfig::unpaired();
     let shared_api = ApiClient::new(daemon_cfg.base_url.clone(), daemon_cfg.auth_token.clone());
@@ -67,8 +64,6 @@ pub fn run() {
                         cfg_clone,
                         api_clone,
                         false,
-                        boot_started_at,
-                        t_rt_ms,
                         None,
                     );
                     app.start_group(cx);

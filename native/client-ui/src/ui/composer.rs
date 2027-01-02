@@ -24,7 +24,7 @@ use gpui::{
     SharedString, Transformation, deferred, div, percentage, prelude::*, px,
 };
 use std::time::Duration;
-use tavcode_ui_bundle::ComposerItem;
+use tavcode_design::ComposerItem;
 
 /// Space beside the text of a reply box that is one row.
 const ONE_ROW_PADDING: f32 = 6.0;
@@ -284,7 +284,7 @@ pub fn render_composer_zone(
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> impl IntoElement {
-    let snap = app.dynamic_ui.snapshot();
+    let snap = tavcode_design::design();
     let style = snap.components.composer.get(app.size_class);
     let pad_x = if pane_width < style.narrow_below { style.outer_padding_x_narrow } else { style.outer_padding_x };
     div()
@@ -412,7 +412,7 @@ fn render_attach_menu(app: &TavcodeApp, target: Option<String>, t: &ThemeTokens,
         .child(label)
         .into_any_element()
     }).collect();
-    let title = app.dynamic_ui.snapshot().text.composer.attach.to_string();
+    let title = tavcode_design::design().text.composer.attach.to_string();
     dropdown(app, "attach-menu", title, sheet, close_attach_menu, |menu| menu.absolute().bottom(px(54.0)).left(px(8.0)).w(px(200.0)), rows, t, cx)
 }
 
@@ -427,7 +427,7 @@ fn render_composer_box(
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> impl IntoElement {
-    let snap = app.dynamic_ui.snapshot();
+    let snap = tavcode_design::design();
     let style = snap.components.composer.get(app.size_class);
     let phone = app.phone.active();
     let layout = snap.layouts.composer.get(app.size_class);

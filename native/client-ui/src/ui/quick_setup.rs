@@ -548,7 +548,7 @@ fn render_style_card(
                 .when(active, |el| {
                     el.child(
                         svg()
-                            .path(crate::icons::svg_path("icons/check.svg"))
+                            .path("icons/check.svg")
                             .size(px(16.0))
                             .text_color(t.accent),
                     )

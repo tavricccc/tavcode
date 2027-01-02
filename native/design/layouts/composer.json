@@ -1,0 +1,36 @@
+{
+  "regular": {
+    "status": [],
+    "content": [
+      "DraftEditor"
+    ],
+    "leading": [
+      "AttachmentButton",
+      "SendModeToggle"
+    ],
+    "trailing": [
+      "ModelPicker",
+      "StopButton",
+      "CancelRecordingButton",
+      "VoiceButton",
+      "SendButton"
+    ]
+  },
+  "compact": {
+    "status": [],
+    "content": [
+      "DraftEditor"
+    ],
+    "leading": [
+      "AttachmentButton",
+      "ModelPicker",
+      "SendModeToggle"
+    ],
+    "trailing": [
+      "StopButton",
+      "CancelRecordingButton",
+      "VoiceButton",
+      "SendButton"
+    ]
+  }
+}

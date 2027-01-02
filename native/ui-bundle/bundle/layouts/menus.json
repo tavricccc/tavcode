@@ -1,9 +1,0 @@
-{
-  "$schema": "../../schema/menus.layout.schema.json",
-  "thread": [
-    "OpenBeside",
-    "ToggleSettled",
-    "CopyThreadId",
-    "DeleteThread"
-  ]
-}

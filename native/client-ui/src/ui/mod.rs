@@ -5,7 +5,6 @@ pub mod context_card;
 pub mod drawer;
 mod attachments;
 mod bounce;
-mod bundle_page;
 pub mod controls;
 pub mod swipe;
 mod forms;
@@ -15,7 +14,6 @@ mod welcome;
 mod remote;
 mod resume;
 mod queue;
-mod ui_updates;
 pub mod header;
 pub mod loader_shapes;
 pub mod messages;
@@ -84,7 +82,6 @@ actions!(
         DrawerDiff,
         DrawerSubagents,
         CopySelection,
-        CycleViewportPreset,
     ]
 );
 
@@ -101,8 +98,6 @@ pub fn register_app_keybindings(cx: &mut App) {
         KeyBinding::new("ctrl-alt-right", FocusNextPane, None),
         KeyBinding::new("ctrl-c", CopySelection, None),
     ]);
-    #[cfg(feature = "dev-client")]
-    cx.bind_keys([KeyBinding::new("ctrl-shift-v", CycleViewportPreset, None)]);
 }
 
 #[derive(Debug, Clone)]
@@ -214,8 +209,6 @@ pub enum SettingsSection {
 pub enum ActiveModal {
     None,
     Settings(SettingsSection),
-    /// A page of the UI bundle, by ID.
-    Page(Arc<str>),
     Usage,
     QuickSetup,
 }
@@ -312,8 +305,6 @@ pub struct ClickedEntry {
 
 pub enum UiSignal {
     Tray(TrayAction),
-    DynamicUiUpdated,
-    UiCheckFinished(Result<String, String>),
     DaemonStopped(Result<(), String>),
     HtmlShotLoaded {
         key: String,
@@ -668,12 +659,6 @@ pub struct TavcodeApp {
     pub toasts: Vec<ToastMessage>,
     /// How much of the file being opened is here, by its request.
     pub preview_progress: Option<(u64, u8)>,
-    pub boot_started_at: Instant,
-    pub t_rt_ms: f64,
-    pub t_win_open_ms: f64,
-    pub t_bootstrap_ms: Option<f64>,
-    pub first_interactive_ms: Option<f64>,
-    pub bench_frame_scheduled: bool,
 
     // Inputs & scroll handles
     pub search_input: Entity<TextInput>,
@@ -699,21 +684,16 @@ pub struct TavcodeApp {
     pub tunnel_token_input: Entity<TextInput>,
     pub sidebar_scroll: ScrollHandle,
     pub ql_scroll: ScrollHandle,
-    #[cfg(feature = "dev-client")]
-    preview_size: usize,
     pub paired_hosts: crate::pairing::DeviceGroup,
     _network: Option<Box<dyn std::any::Any>>,
     remote: remote::RemoteSession,
     offline: offline::Offline,
-    pub dynamic_ui: crate::dynamic_ui::DynamicUi,
-    dynamic_ui_confirmed: bool,
     /// Layout class of the whole window, refreshed before every frame.
-    pub(super) size_class: tavcode_ui_bundle::SizeClass,
+    pub(super) size_class: tavcode_design::SizeClass,
     /// Height of the window without the safe areas and the keyboard, as of the last frame.
     pub(super) usable_height: f32,
     /// The text the system's own menu is for, and the menu while it is open.
     system_text_menu: (Option<(gpui::Bounds<gpui::Pixels>, String)>, Option<gpui::Task<()>>),
-    ui_check: ui_updates::UiCheck,
 }
 
 const TOAST_LIFETIME: Duration = Duration::from_secs(4);
@@ -732,11 +712,8 @@ impl TavcodeApp {
         daemon_cfg: DaemonConfig,
         api: ApiClient,
         with_tray: bool,
-        boot_started_at: Instant,
-        t_rt_ms: f64,
         mut prefetched_bootstrap: Option<tokio::sync::oneshot::Receiver<Result<BootstrapSnapshot, String>>>,
     ) -> Self {
-        let t_win_open_ms = boot_started_at.elapsed().as_secs_f64() * 1000.0;
         let (ui_tx, mut ui_rx) = mpsc::unbounded_channel::<UiSignal>();
         let network_tx = ui_tx.clone();
         let network = platform().watch_network(Box::new(move || {
@@ -859,22 +836,6 @@ impl TavcodeApp {
             .flat_map(|draft| draft.files.iter().map(|file| file.id))
             .max()
             .unwrap_or(0);
-
-        let dynamic_ui = crate::dynamic_ui::DynamicUi::start(platform().data_dir());
-        crate::icons::TavcodeAssets::attach_dynamic_ui(dynamic_ui.clone());
-        #[cfg(feature = "dev-client")]
-        dynamic_ui.spawn_dev_client_from_env(&rt, "tavcode-client".to_string());
-        {
-            let mut ui_changes = dynamic_ui.runtime().subscribe();
-            let ui_change_tx = ui_tx.clone();
-            rt.spawn(async move {
-                while ui_changes.changed().await.is_ok() {
-                    if ui_change_tx.send(UiSignal::DynamicUiUpdated).is_err() {
-                        break;
-                    }
-                }
-            });
-        }
 
         let ws_tx = (!daemon_cfg.is_unpaired()).then(|| {
             let (tx, rx) = spawn_daemon_socket(
@@ -1037,14 +998,14 @@ impl TavcodeApp {
             side_slide: Slide::new(1.0),
             drawer_slide: Slide::new(0.0),
             sidebar_open: true,
-            sidebar_width: dynamic_ui.snapshot().components.sidebar.regular.width,
+            sidebar_width: tavcode_design::design().components.sidebar.regular.width,
             context_card_open: true,
             floating_card: None,
             subagents_expanded: true,
             context_limits_open: true,
             drawer_open: false,
             drawer_tab: SurfaceTab::Diff,
-            drawer_width: dynamic_ui.snapshot().components.workspace.regular.drawer_width,
+            drawer_width: tavcode_design::design().components.workspace.regular.drawer_width,
             active_modal: initial_modal,
             model_picker_open: false,
             model_picker_target: None,
@@ -1138,12 +1099,6 @@ impl TavcodeApp {
             daemon_error: None,
             toasts: Vec::new(),
             preview_progress: None,
-            boot_started_at,
-            t_rt_ms,
-            t_win_open_ms,
-            t_bootstrap_ms: None,
-            first_interactive_ms: None,
-            bench_frame_scheduled: false,
             search_input,
             find_input,
             ql_find_input,
@@ -1166,18 +1121,13 @@ impl TavcodeApp {
             tunnel_token_input,
             sidebar_scroll: ScrollHandle::new(),
             ql_scroll: ScrollHandle::new(),
-            #[cfg(feature = "dev-client")]
-            preview_size: 0,
             paired_hosts,
             _network: network,
             remote: Default::default(),
             offline: Default::default(),
-            dynamic_ui,
-            dynamic_ui_confirmed: false,
-            size_class: tavcode_ui_bundle::SizeClass::Wide,
+            size_class: tavcode_design::SizeClass::Wide,
             usable_height: 900.0,
             system_text_menu: (None, None),
-            ui_check: Default::default(),
         };
 
         cx.observe_window_activation(window, |this, window, cx| {
@@ -1462,7 +1412,7 @@ impl TavcodeApp {
         let t = self.theme.text;
         let p = self.theme.placeholder;
         let a = self.theme.accent;
-        let snapshot = self.dynamic_ui.snapshot();
+        let snapshot = tavcode_design::design();
         self.search_input.update(cx, |inp, cx| {
             inp.set_placeholder(snapshot.text.sidebar.search_placeholder.to_string());
             inp.set_colors(t, p, a, sel);
@@ -1502,7 +1452,7 @@ impl TavcodeApp {
     pub fn apply_theme(&mut self, theme_id: &str, dark: bool, cx: &mut Context<Self>) {
         self.theme_id = theme_id.to_string();
         self.dark_mode = dark;
-        let base = self.bundle_theme(theme_id, dark);
+        let base = ThemeTokens::named(self.size_class, theme_id, dark);
         self.theme = match self.custom_themes.iter().find(|(id, _)| id == theme_id) {
             Some((_, custom)) => ThemeTokens::from_theme_json_with_base(theme_id, custom, base),
             None => base,
@@ -1835,15 +1785,6 @@ impl TavcodeApp {
     fn handle_signal(&mut self, signal: UiSignal, cx: &mut Context<Self>) {
         match signal {
             UiSignal::Tray(action) => self.handle_tray(action, cx),
-            UiSignal::DynamicUiUpdated => {
-                self.dynamic_ui_confirmed = false;
-                self.apply_saved_theme(cx);
-                cx.notify();
-            }
-            UiSignal::UiCheckFinished(result) => {
-                self.ui_check.finish(result);
-                cx.notify();
-            }
             UiSignal::DaemonStopped(Ok(())) => self.quit(cx),
             UiSignal::DaemonStopped(Err(e)) => {
                 self.quitting = false;
@@ -1851,7 +1792,6 @@ impl TavcodeApp {
                 self.toast(format!("未能停止背景服務：{e}"), true);
             }
             UiSignal::Tick => {
-                self.check_ui_update(false);
                 self.save_offline(false);
                 if self.remote.retry {
                     self.resume_pairing();
@@ -1866,10 +1806,6 @@ impl TavcodeApp {
                 });
             }
             UiSignal::BootstrapLoaded(snap) => {
-                if self.t_bootstrap_ms.is_none() {
-                    self.t_bootstrap_ms =
-                        Some(self.boot_started_at.elapsed().as_secs_f64() * 1000.0);
-                }
                 self.daemon_error = None;
                 self.primary_environment = Some(snap.environment.clone());
                 // Only treat the connected daemon's environment as truly local when ALL of these hold:
@@ -1969,10 +1905,6 @@ impl TavcodeApp {
                         tray.set_daemon_online(s == WsConnectionState::Connected);
                     }
                     self.ws_state = s;
-                    if s == WsConnectionState::Connected {
-                        self.ui_check.reconnected = true;
-                        self.check_ui_update(false);
-                    }
                     if s == WsConnectionState::Disconnected {
                         if self.remote.connected && !self.primary_was_lost {
                             self.connect_members(None, false);
@@ -4762,6 +4694,12 @@ impl TavcodeApp {
         self.persist_appearance(&appearance, theme_id, cx);
     }
 
+    pub fn toggle_appearance(&mut self, cx: &mut Context<Self>) {
+        let next = if self.dark_mode { "light" } else { "dark" };
+        let theme = self.theme_id.clone();
+        self.persist_appearance(next, &theme, cx);
+    }
+
     pub fn persist_appearance(&mut self, appearance: &str, theme_id: &str, cx: &mut Context<Self>) {
         self.settings.appearance = appearance.to_string();
         self.settings.active_theme_id = theme_id.to_string();
@@ -4787,7 +4725,6 @@ impl TavcodeApp {
     pub fn open_quick_setup(&mut self, cx: &mut Context<Self>) {
         self.modal_state.quick_setup_step = 0;
         self.modal_state.open_select = None;
-        self.modal_state.open_sheet = None;
         self.active_modal = ActiveModal::QuickSetup;
         if let Some(env_id) = self.local_environment.as_ref().map(|e| e.id.clone()) {
             modals::settings::providers::fetch_tools_for_device(self, &env_id);
@@ -5302,12 +5239,12 @@ fn pdf_body(bytes: Arc<Vec<u8>>, page: u32) -> QuickLookBody {
 impl TavcodeApp {
     pub fn responsive_spec(&self, window: &Window) -> responsive::ResponsiveSpec {
         let width = f32::from(window.viewport_size().width);
-        self.dynamic_ui.snapshot().tokens.breakpoints.size_class(width).into()
+        tavcode_design::design().tokens.breakpoints.size_class(width).into()
     }
 
     /// Smallest comfortable size of a button for the current layout.
     pub(super) fn touch_target(&self) -> f32 {
-        use tavcode_ui_bundle::SizeClass;
+        use tavcode_design::SizeClass;
         if matches!(self.size_class, SizeClass::Compact | SizeClass::Medium) { 42.0 } else { 0.0 }
     }
 
@@ -5324,17 +5261,8 @@ impl TavcodeApp {
             || self.floating_card.is_some()
             || self.find.is_some()
             || self.modal_state.open_select.is_some()
-            || self.modal_state.open_sheet.is_some()
     }
 
-    #[cfg(feature = "dev-client")]
-    fn on_cycle_viewport_preset(&mut self, _: &CycleViewportPreset, window: &mut Window, cx: &mut Context<Self>) {
-        let (name, width, height) = responsive::PREVIEW_SIZES[self.preview_size % responsive::PREVIEW_SIZES.len()];
-        self.preview_size += 1;
-        window.resize(gpui::size(px(width), px(height)));
-        self.toast(format!("視窗大小：{name}"), false);
-        cx.notify();
-    }
 }
 
 impl Render for TavcodeApp {
@@ -5342,22 +5270,12 @@ impl Render for TavcodeApp {
         // A single window owns GPUI's motion flag. Never restore a snapshot taken while hidden.
         cx.set_reduce_motion(!window.visibility().is_visible() || platform().reduce_motion());
         platform().frame_drawn();
-        if !self.dynamic_ui_confirmed {
-            self.dynamic_ui_confirmed = true;
-            let dynamic_ui = self.dynamic_ui.clone();
-            let shown = dynamic_ui.snapshot();
-            window.on_next_frame(move |_window, _cx| {
-                if Arc::ptr_eq(&shown, &dynamic_ui.snapshot()) {
-                    dynamic_ui.confirm_shown();
-                }
-            });
-        }
         let spec = self.responsive_spec(window);
         if self.size_class != spec.class {
             self.size_class = spec.class;
             self.theme.size = spec.class;
         }
-        let snap = self.dynamic_ui.snapshot();
+        let snap = tavcode_design::design();
         let workspace = snap.components.workspace.get(self.size_class);
         self.set_phone_layout(spec.overlay);
         phone::sheet::begin_frame();
@@ -5369,7 +5287,7 @@ impl Render for TavcodeApp {
                 window.blur(cx);
                 window.replace_root(cx, |window, cx| {
                     let mut app = Self::new(window, cx, rt, DaemonConfig::unpaired(),
-                        ApiClient::new("", None), false, Instant::now(), 0.0, None);
+                        ApiClient::new("", None), false, None);
                     app.remote.error = reason;
                     app
                 });
@@ -5378,30 +5296,6 @@ impl Render for TavcodeApp {
         }
         if self.daemon_cfg.is_unpaired() && !self.offline.active() {
             return self.render_welcome(insets, cx);
-        }
-        // Record first-interactive ONLY after threads are actually rendered and presented on GPU
-        if !self.bench_frame_scheduled && !self.threads.is_empty() {
-            self.bench_frame_scheduled = true;
-            let boot = self.boot_started_at;
-            let t_rt = self.t_rt_ms;
-            let t_win = self.t_win_open_ms;
-            let t_boot = self.t_bootstrap_ms.unwrap_or(0.0);
-            let n_threads = self.threads.len();
-            let entity = cx.entity().clone();
-            window.on_next_frame(move |_window, cx| {
-                let ms = boot.elapsed().as_secs_f64() * 1000.0;
-                entity.update(cx, |this, _| {
-                    this.first_interactive_ms = Some(ms);
-                });
-                if let Ok(path) = std::env::var("TAVCODE_BENCH_OUT") {
-                    let _ = std::fs::write(
-                        path,
-                        format!(
-                            "{{\"interactive_ms\":{ms:.2},\"t_rt_ms\":{t_rt:.2},\"t_win_open_ms\":{t_win:.2},\"t_bootstrap_ms\":{t_boot:.2},\"threads\":{n_threads}}}\n"
-                        ),
-                    );
-                }
-            });
         }
         self.mark_viewed_read(window);
         self.display_scale = window.scale_factor();
@@ -5486,11 +5380,6 @@ impl Render for TavcodeApp {
             .on_action(cx.listener(Self::on_focus_prev_pane))
             .on_action(cx.listener(Self::on_focus_next_pane))
             .on_action(cx.listener(Self::on_copy_selection))
-            .map(|el| {
-                #[cfg(feature = "dev-client")]
-                let el = el.on_action(cx.listener(Self::on_cycle_viewport_preset));
-                el
-            })
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
                 let mut selection = this.timeline_state.selection.borrow_mut();
                 // A tap ends a selection made by touch, wherever it lands.
@@ -5536,7 +5425,7 @@ impl Render for TavcodeApp {
                     };
                     let width = this.workspace_width(window);
                     let shown = this.pane_capacity(window).min(this.layout.panes.len());
-                    let min = this.dynamic_ui.snapshot().components.workspace.get(this.size_class).min_pane_width;
+                    let min = tavcode_design::design().components.workspace.get(this.size_class).min_pane_width;
                     let rel_x = f32::from(ev.position.x) - left;
                     this.layout.resize_visible(this.first_pane, shown, ix, rel_x, width, min);
                     cx.notify();
@@ -5582,7 +5471,7 @@ impl Render for TavcodeApp {
                                     cx.stop_propagation();
                                     this.resizing_sidebar = ev.click_count == 1;
                                     if ev.click_count == 2 {
-                                        this.sidebar_width = this.dynamic_ui.snapshot().components.sidebar.regular.width;
+                                        this.sidebar_width = tavcode_design::design().components.sidebar.regular.width;
                                     }
                                     cx.notify();
                                 })),
@@ -5644,7 +5533,7 @@ impl Render for TavcodeApp {
                                             cx.stop_propagation();
                                             this.resizing_drawer = ev.click_count == 1;
                                             if ev.click_count == 2 {
-                                                this.drawer_width = this.dynamic_ui.snapshot().components.workspace.regular.drawer_width;
+                                                this.drawer_width = tavcode_design::design().components.workspace.regular.drawer_width;
                                             }
                                             cx.notify();
                                         })),
@@ -5704,7 +5593,7 @@ impl Render for TavcodeApp {
                                 .bg(t.surface_raised)
                                 .border_1()
                                 .border_color(parts::alpha(t.text, if t.dark { 0.14 } else { 0.08 }))
-                                .shadow(t.shadow(tavcode_ui_bundle::ShadowToken::FindBar))
+                                .shadow(t.shadow(tavcode_design::ShadowToken::FindBar))
                                 .flex()
                                 .items_center()
                                 .gap(px(8.0))

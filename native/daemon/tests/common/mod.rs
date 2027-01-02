@@ -13,7 +13,6 @@ pub async fn start(dir: &TempDir, port: u16) -> RunningDaemon {
         host: "127.0.0.1".into(),
         port,
         web_dist_dir: None,
-        ui_dist_dir: None,
         extra_theme_dirs: vec![],
         enable_background_timers: false,
     })

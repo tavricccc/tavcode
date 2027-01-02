@@ -1,0 +1,58 @@
+{
+  "regular": {
+    "header": [
+      "CollapseButton",
+      "SearchField",
+      "FilterButton"
+    ],
+    "toolbar": [
+      "NewThreadButton",
+      "UsageButton"
+    ],
+    "footer": [
+      "SettingsButton",
+      "ProcessesButton",
+      "AppearanceButton"
+    ],
+    "rowTop": [
+      "ProviderMark",
+      "ThreadTitle",
+      "StatusChip",
+      "RelativeTime"
+    ],
+    "rowBottom": [
+      "ProjectName",
+      "Place",
+      "DeviceIcon",
+      "DeviceName",
+      "SubagentCount"
+    ]
+  },
+  "compact": {
+    "header": [
+      "Brand"
+    ],
+    "toolbar": [
+      "AppearanceButton",
+      "SearchField"
+    ],
+    "footer": [
+      "UsageButton",
+      "SettingsButton",
+      "NewThreadButton"
+    ],
+    "rowTop": [
+      "ProviderMark",
+      "ThreadTitle",
+      "StatusChip",
+      "RelativeTime"
+    ],
+    "rowBottom": [
+      "ProjectName",
+      "Place",
+      "DeviceIcon",
+      "DeviceName",
+      "SubagentCount"
+    ]
+  }
+}

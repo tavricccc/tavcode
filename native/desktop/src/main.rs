@@ -4,7 +4,7 @@ use gpui::{
     App, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, point, size,
 };
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tavcode_client_core::{api::ApiClient, connection::DaemonConfig};
 use tavcode_client_ui::icons::TavcodeAssets;
 use tavcode_client_ui::platform::{self, Platform as _};
@@ -31,7 +31,6 @@ fn uninstall(silent: bool) {
 }
 
 fn main() {
-    let boot_started_at = Instant::now();
     let args: Vec<String> = std::env::args().skip(1).collect();
     #[cfg(windows)]
     if args.iter().any(|a| a == "--uninstall") {
@@ -62,7 +61,6 @@ fn main() {
             .build()
             .expect("Failed to start Tokio runtime"),
     );
-    let t_rt_ms = boot_started_at.elapsed().as_secs_f64() * 1000.0;
     let daemon_cfg = DaemonConfig::from_env();
     let shared_api = ApiClient::new(daemon_cfg.base_url.clone(), daemon_cfg.auth_token.clone());
 
@@ -168,8 +166,6 @@ fn main() {
                             cfg_clone,
                             api_clone,
                             !disable_tray,
-                            boot_started_at,
-                            t_rt_ms,
                             boot_rx_owned,
                         )
                     });

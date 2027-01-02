@@ -110,7 +110,7 @@ pub fn button(
                 .gap(px(c.button_gap))
                 .when(busy, |s| s.opacity(0.0))
                 .when_some(icon, |el, path| {
-                    el.child(svg().path(crate::icons::svg_path(path)).size(px(c.button_icon_size)).flex_none().text_color(text))
+                    el.child(svg().path(path).size(px(c.button_icon_size)).flex_none().text_color(text))
                 })
                 .child(label.into()),
         )
@@ -135,7 +135,7 @@ pub fn icon_only(
     shell(id.into(), variant, disabled, t, Box::new(on_click))
         .size(px(size))
         .rounded_full()
-        .child(svg().path(crate::icons::svg_path(icon)).size(px(c.icon_size)).flex_none().text_color(text))
+        .child(svg().path(icon).size(px(c.icon_size)).flex_none().text_color(text))
 }
 
 /// A switch whose thumb slides.

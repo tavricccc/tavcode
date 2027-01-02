@@ -301,7 +301,7 @@ pub fn render_processes_section(
                         driver_mark(drv, 16.0, t).into_any_element()
                     } else {
                         let path = if mode == ProcessGrouping::Project { "icons/folder.svg" } else { "icons/bot.svg" };
-                        svg().path(crate::icons::svg_path(path)).size(px(16.0)).text_color(t.text_muted).into_any_element()
+                        svg().path(path).size(px(16.0)).text_color(t.text_muted).into_any_element()
                     };
 
                     div()
@@ -333,11 +333,11 @@ pub fn render_processes_section(
                                 }))
                                 .child(
                                     svg()
-                                        .path(crate::icons::svg_path(if open {
+                                        .path(if open {
                                             "icons/chevron-down.svg"
                                         } else {
                                             "icons/chevron-right.svg"
-                                        }))
+                                        })
                                         .size(px(14.0))
                                         .text_color(t.text_muted),
                                 )

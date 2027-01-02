@@ -77,7 +77,7 @@ pub fn render_context_card(
         .is_some_and(|e| !e.id.is_empty() && e.id == thread.environment_id);
     let percent = context_percent(thread);
 
-    let snap = app.dynamic_ui.snapshot();
+    let snap = tavcode_design::design();
     let style = snap.components.workspace.get(app.size_class);
     let in_sheet = app.phone.active();
     // Rows, padding of a section, and icons (`.context-in-sheet`).
@@ -105,7 +105,7 @@ pub fn render_context_card(
         .flex()
         .flex_col()
         .when(floating && !in_sheet, |el| {
-            el.shadow(t.shadow(tavcode_ui_bundle::ShadowToken::FloatingCard))
+            el.shadow(t.shadow(tavcode_design::ShadowToken::FloatingCard))
         });
     let mut card = crate::ui::bounce::bouncy_box("context-card-bounce", card);
 

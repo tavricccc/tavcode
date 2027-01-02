@@ -11,7 +11,7 @@ use crate::ui::modals::settings::leave::Leave;
 use crate::ui::modals::{self, settings::ProviderDetail, usage};
 use crate::ui::parts::{caption_space, icon, icon_button, tap_while_gliding, title_bar};
 use crate::ui::slide::Slide;
-use crate::ui::{ActiveModal, CloseOverlay, TavcodeApp, bundle_page, drawer, panes};
+use crate::ui::{ActiveModal, SettingsSection, CloseOverlay, TavcodeApp, drawer, panes};
 use gpui::{
     AnyElement, BackGestureEvent, BackGesturePhase, Context, FontWeight, MouseButton, ScrollHandle, SharedString, Window, deferred,
     div, prelude::*, px,
@@ -36,7 +36,7 @@ enum Page {
     Subagent,
     /// A child conversation opened from another one.
     Nested,
-    /// Settings, usage or a page of the UI bundle.
+    /// Settings or usage.
     Modal,
     /// An account or runtime opened from its list in the settings.
     Detail,
@@ -219,7 +219,7 @@ impl TavcodeApp {
 
     fn detail_open(&self) -> bool {
         self.modal_state.provider_detail.is_some()
-            && modals::Open::of(&self.active_modal).is_some_and(|open| open.is_providers())
+            && matches!(self.active_modal, ActiveModal::Settings(SettingsSection::Providers))
     }
 
     fn leave_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
@@ -391,7 +391,7 @@ impl TavcodeApp {
             .into_any_element()
     }
 
-    /// A page of its own for settings, usage and pages of the UI bundle.
+    /// A page of its own for settings and usage.
     fn render_modal_page(&self, modal: &ActiveModal, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = &self.theme;
         let style = &t.ui.components.phone;
@@ -403,14 +403,14 @@ impl TavcodeApp {
         if matches!(modal, ActiveModal::QuickSetup) {
             return modals::quick_setup::render_quick_setup_phone_page(self, window, cx);
         }
-        let Some(open) = modals::Open::of(modal) else {
+        let ActiveModal::Settings(section) = *modal else {
             let button = back(window, cx);
             return self.render_usage_page(Some(button.into_any_element()), window, cx);
         };
-        let detail = self.modal_state.provider_detail.as_ref().filter(|_| open.is_providers()).map(|detail| match detail {
+        let detail = self.modal_state.provider_detail.as_ref().filter(|_| section == SettingsSection::Providers).map(|detail| match detail {
             ProviderDetail::Account { title, .. } | ProviderDetail::Runtime { title, .. } => SharedString::from(title.clone()),
         });
-        let title = detail.unwrap_or_else(|| open.title(self));
+        let title = detail.unwrap_or_else(|| SharedString::from(modals::page_of(section).label));
         page_frame()
             .child(
                 title_bar()
@@ -434,13 +434,12 @@ impl TavcodeApp {
                     .child(tap_while_gliding()),
             )
             .child(
-                bouncy_area(SharedString::from(format!("phone-modal-bounce-{}", open.key())), page_body(SharedString::from(format!("phone-modal-{}", open.key())))
+                bouncy_area(SharedString::from(format!("phone-modal-bounce-{}", modals::page_of(section).id)), page_body(SharedString::from(format!("phone-modal-{}", modals::page_of(section).id)))
                     .pt(px(10.0))
                     .px(px(style.page_padding_x))
                     .pb(window.insets().effective().bottom + px(28.0))
-                    .child(modals::render_section(self, open, t, window, cx))),
+                    .child(modals::render_section(self, section, t, window, cx))),
             )
-            .children(bundle_page::render_sheet(self, t, cx))
             .into_any_element()
     }
 
@@ -524,7 +523,7 @@ fn page_layer(id: &'static str, away: f32, pushed: f32, width: f32, t: &ThemeTok
         .flex_col()
         .bg(t.canvas)
         .when(pushed > 0.0, |el| el.opacity(1.0 - pushed * (1.0 - style.pushed_opacity)))
-        .when(away > 0.0, |el| el.shadow(t.shadow(tavcode_ui_bundle::ShadowToken::Dialog)))
+        .when(away > 0.0, |el| el.shadow(t.shadow(tavcode_design::ShadowToken::Dialog)))
         .on_mouse_down(MouseButton::Left, |_, window, cx| {
             blur_beside_input(window, cx);
             cx.stop_propagation();
@@ -646,8 +645,8 @@ fn thread_filters_fit_a_phone_and_take_taps_above_the_label(cx: &mut gpui::TestA
     }
     impl gpui::Render for Filters {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let ui = tavcode_ui_bundle::UiSnapshot::builtin();
-            let t = &ThemeTokens::from_bundle(ui.clone(), tavcode_ui_bundle::SizeClass::Compact, "default", false);
+            let ui = tavcode_design::design();
+            let t = &ThemeTokens::named(tavcode_design::SizeClass::Compact, "default", false);
             let labels = &ui.text.sidebar;
             let device = if self.with_agents { "DESKTOP-LONG-DEVICE-NAME" } else { &labels.all_devices };
             div().w(px(375.0)).child(

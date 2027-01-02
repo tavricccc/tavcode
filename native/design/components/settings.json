@@ -1,0 +1,37 @@
+{
+  "regular": {
+    "width": 1250,
+    "height": 938,
+    "maxWidthShare": 0.95,
+    "maxHeightShare": 0.92,
+    "radius": 24,
+    "shadow": "dialog",
+    "navWidth": 235,
+    "sectionGap": 24,
+    "sectionTitleFontSize": 16,
+    "sectionTitleGap": 12,
+    "rowGap": 2,
+    "rowMinHeight": 64,
+    "rowPaddingX": 16,
+    "rowPaddingY": 12,
+    "rowContentGap": 16,
+    "rowOuterRadius": 16,
+    "rowInnerRadius": 4,
+    "rowLabelFontSize": 14,
+    "rowDetailFontSize": 12
+  },
+  "compact": {
+    "maxWidthShare": 1,
+    "maxHeightShare": 1,
+    "radius": 0,
+    "sectionTitleFontSize": 14,
+    "sectionTitleGap": 8,
+    "rowGap": 0,
+    "rowMinHeight": 44,
+    "rowPaddingX": 16,
+    "rowPaddingY": 10,
+    "rowContentGap": 8,
+    "rowInnerRadius": 0,
+    "rowLabelFontSize": 14
+  }
+}

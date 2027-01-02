@@ -4,8 +4,7 @@
 use crate::protocol::ThemeJsonV1;
 use gpui::{BoxShadow, Font, FontFallbacks, Hsla, Pixels, Rgba, point, px, rgb, rgba};
 use std::borrow::Cow;
-use std::sync::Arc;
-use tavcode_ui_bundle::{ColorToken, ControlStyle, MenuStyle, Motion, SettingsStyle, ShadowToken, SizeClass, ThemeStyle, UiSnapshot};
+use tavcode_design::{ColorToken, ControlStyle, MenuStyle, Motion, SettingsStyle, ShadowToken, SizeClass, ThemeStyle, Design, design};
 
 pub const FONT_SANS: &str = "SweiInter";
 pub const FONT_MONO: &str = "JetBrains Mono";
@@ -87,7 +86,7 @@ pub struct ThemeTokens {
     pub success: Rgba,
     pub style: ThemeStyle,
     /// Sizes, shadows and motion come from here, picked for `size`.
-    pub ui: Arc<UiSnapshot>,
+    pub ui: &'static Design,
     pub size: SizeClass,
 }
 
@@ -146,10 +145,12 @@ impl ThemeTokens {
 
     /// The colors and sizes compiled into the program, for screens shown before the app runs.
     pub fn builtin(theme_id: &str, dark: bool) -> Self {
-        Self::from_bundle(UiSnapshot::builtin(), SizeClass::Wide, theme_id, dark)
+        Self::named(SizeClass::Wide, theme_id, dark)
     }
 
-    pub fn from_bundle(ui: Arc<UiSnapshot>, size: SizeClass, theme_id: &str, dark: bool) -> Self {
+    /// A built-in theme or color scheme at the sizes for `size`.
+    pub fn named(size: SizeClass, theme_id: &str, dark: bool) -> Self {
+        let ui = design();
         let palette = ui.tokens.colors.palette(theme_id, dark);
         Self {
             id: theme_id.to_string(),

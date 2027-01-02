@@ -1,7 +1,6 @@
 //! The GPUI interface every tavcode client shares. What it needs from the system it runs on goes
 //! through [`platform`].
 
-pub mod dynamic_ui;
 pub mod icons;
 pub mod platform;
 mod selection_handle;

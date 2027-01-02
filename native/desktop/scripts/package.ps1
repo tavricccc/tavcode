@@ -69,29 +69,6 @@ if (Test-Path -LiteralPath $OutDir) {
 
 $env:_LINK_ = "/DEBUG:NONE"
 
-# 0. The interface carries the desktop version, and a new revision whenever it changed.
-#    This comes first because the program embeds the same files.
-#    Without the key, as on GitHub, the committed bundle.signed.json has to match them.
-$UiKey = if ($env:TAVCODE_UI_SIGNING_KEY) { $env:TAVCODE_UI_SIGNING_KEY } else { Join-Path $env:USERPROFILE ".tavcode-signing\ui-release.key" }
-$HasUiKey = Test-Path -LiteralPath $UiKey -PathType Leaf
-if ($env:TAVCODE_UI_SIGNING_KEY -and -not $HasUiKey) {
-    throw "Interface signing key not found at $UiKey"
-}
-$UiCrate = Join-Path $RepoRootNorm "native\ui-bundle"
-$UiSource = Join-Path $UiCrate "bundle"
-$Version = & (Join-Path $PSScriptRoot "version.ps1")
-& cargo build --locked --release --manifest-path (Join-Path $UiCrate "Cargo.toml")
-if ($LASTEXITCODE -ne 0) { throw "cargo build failed for native/ui-bundle (exit code $LASTEXITCODE)" }
-$UiTool = Join-Path $UiCrate "target\release\tavcode-ui.exe"
-if ($HasUiKey) {
-    & $UiTool stamp $UiSource --version $Version
-} else {
-    $UiVersion = (Get-Content (Join-Path $UiSource "bundle.json") -Raw | ConvertFrom-Json).bundleVersion
-    if ($UiVersion -ne $Version) { throw "The interface is stamped $UiVersion, not $Version" }
-    & $UiTool validate $UiSource
-}
-if ($LASTEXITCODE -ne 0) { throw "The interface bundle is not valid" }
-
 # 1. Ensure fresh native Rust daemon release binary (auto-build if missing, stale, or -RebuildDaemon)
 $DaemonManifest = Join-Path $RepoRootNorm "native\daemon\Cargo.toml"
 $DaemonExe = Join-Path $RepoRootNorm "native\daemon\target\release\tavcode-daemon.exe"
@@ -149,18 +126,6 @@ if (Test-Path -LiteralPath $WebDistDest) {
 }
 Copy-Item -LiteralPath (Join-Path $RepoRootNorm "native\web-dist") -Destination $WebDistDest -Recurse -Force
 
-$UiDist = Join-Path $OutDir "ui-dist"
-Assert-NotReparsePoint $UiDist
-if (Test-Path -LiteralPath $UiDist) {
-    Remove-Item -LiteralPath $UiDist -Recurse -Force
-}
-if ($HasUiKey) {
-    & $UiTool pack $UiSource --out $UiDist --key $UiKey
-} else {
-    & $UiTool assemble $UiSource --out $UiDist
-}
-if ($LASTEXITCODE -ne 0) { throw "Failed to sign the interface bundle" }
-
 $IconPng = Join-Path $RepoRootNorm "native\desktop\assets\icon.png"
 if (Test-Path -LiteralPath $IconPng) {
     Copy-Item -LiteralPath $IconPng -Destination (Join-Path $OutDir "icon.png") -Force
@@ -174,8 +139,7 @@ if (Test-Path -LiteralPath $IconIco) {
 foreach ($required in @(
     (Join-Path $OutDir "tavcode.exe"),
     (Join-Path $OutDir "tavcode-daemon.exe"),
-    (Join-Path $OutDir "web-dist\index.html"),
-    (Join-Path $OutDir "ui-dist\manifest.json")
+    (Join-Path $OutDir "web-dist\index.html")
 )) {
     if (-not (Test-Path -LiteralPath $required)) {
         throw "Portable bundle verification failed: missing $required"

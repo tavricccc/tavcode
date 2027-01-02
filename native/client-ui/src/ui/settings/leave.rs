@@ -9,7 +9,6 @@ use gpui::{Context, Entity};
 #[derive(Debug, Clone)]
 pub enum Leave {
     Close,
-    Page(std::sync::Arc<str>),
     Section(SettingsSection),
     ProviderList,
 }
@@ -18,11 +17,6 @@ impl TavcodeApp {
     /// Opens a settings page with fresh data, unless it would lose edits.
     pub fn open_settings(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
         self.leave_settings(Leave::Section(section), cx);
-    }
-
-    /// Opens a page that comes from the UI bundle.
-    pub fn open_page(&mut self, id: std::sync::Arc<str>, cx: &mut Context<Self>) {
-        self.leave_settings(Leave::Page(id), cx);
     }
 
     pub fn leave_settings(&mut self, to: Leave, cx: &mut Context<Self>) {
@@ -51,7 +45,6 @@ pub fn leave_now(app: &mut TavcodeApp, to: Leave, cx: &mut Context<TavcodeApp>) 
         }
     }
     app.modal_state.open_select = None;
-    app.modal_state.open_sheet = None;
     app.modal_state.provider_detail = None;
     match to {
         Leave::ProviderList => {}
@@ -61,7 +54,6 @@ pub fn leave_now(app: &mut TavcodeApp, to: Leave, cx: &mut Context<TavcodeApp>) 
             }
             app.active_modal = ActiveModal::None;
         }
-        Leave::Page(id) => app.active_modal = ActiveModal::Page(id),
         Leave::Section(section) => {
             app.active_modal = ActiveModal::Settings(section);
             on_open_settings_section(app, section, cx);

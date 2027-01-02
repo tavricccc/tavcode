@@ -509,7 +509,7 @@ fn picture_bar(
         .bg(look.background)
         .text_color(text)
         .when(look.floating, |s| {
-            s.border_1().border_color(look.line).shadow(t.shadow(tavcode_ui_bundle::ShadowToken::FindBar))
+            s.border_1().border_color(look.line).shadow(t.shadow(tavcode_design::ShadowToken::FindBar))
         })
         .flex()
         .items_center()
@@ -1336,7 +1336,7 @@ pub(crate) fn render_quick_look_in_drawer(
                         .bg(t.surface_overlay)
                         .border_1()
                         .border_color(t.border)
-                        .shadow(t.shadow(tavcode_ui_bundle::ShadowToken::FindBar))
+                        .shadow(t.shadow(tavcode_design::ShadowToken::FindBar))
                         .flex()
                         .items_center()
                         .gap(px(6.0))

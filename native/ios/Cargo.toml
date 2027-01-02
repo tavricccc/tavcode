@@ -9,10 +9,6 @@ description = "Native Rust + GPUI iPhone and iPad application for tavcode"
 license = "AGPL-3.0-or-later"
 publish = false
 
-[features]
-default = []
-dev-client = ["tavcode-client-ui/dev-client"]
-
 [target.'cfg(target_os = "ios")'.dependencies]
 anyhow = "1"
 futures-channel = "0.3"
@@ -51,7 +47,7 @@ codegen-units = 16
 [profile.release.package.tavcode-client-ui]
 codegen-units = 16
 
-[profile.release.package.tavcode-ui-bundle]
+[profile.release.package.tavcode-design]
 codegen-units = 16
 
 # Quick builds for simulator checks; ship with `release`.

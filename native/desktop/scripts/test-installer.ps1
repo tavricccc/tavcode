@@ -40,7 +40,7 @@ function Assert-Installed {
     Assert ((Get-ItemProperty $apps).DisplayVersion -eq $version) 'wrong version in Installed apps'
     Assert ((Get-ItemProperty $apps).UninstallString -eq "`"$dir\tavcode.exe`" --uninstall") 'wrong uninstall command'
     Assert ((Get-ItemProperty "HKCU:\Software\$key").InstallLocation -eq $dir) 'wrong install location'
-    foreach ($file in 'tavcode.exe', 'tavcode-daemon.exe', 'web-dist\index.html', 'ui-dist\manifest.json', '.tavcode-files') {
+    foreach ($file in 'tavcode.exe', 'tavcode-daemon.exe', 'web-dist\index.html', '.tavcode-files') {
         Assert (Test-Path -LiteralPath "$dir\$file") "missing $file"
     }
     foreach ($left in 'Uninstall tavcode.exe', '.tavcode-update', '.tavcode-update.lock') {

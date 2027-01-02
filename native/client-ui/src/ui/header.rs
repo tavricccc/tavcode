@@ -10,7 +10,7 @@ use crate::ui::sidebar::DISMISS;
 use crate::ui::parts::{TooltipExt, alpha, caption_space, icon, icon_button, tap_while_gliding, title_bar};
 use crate::platform::{Feature, supports};
 use crate::ws::WsConnectionState;
-use tavcode_ui_bundle::HeaderItem;
+use tavcode_design::HeaderItem;
 use gpui::{
     AnyElement, ClipboardItem, Context, FontWeight, PathBuilder, Window, canvas, div, point, prelude::*, px,
 };
@@ -59,7 +59,7 @@ pub(super) fn render_chat_header(
     t: &ThemeTokens,
     cx: &mut Context<TavcodeApp>,
 ) -> impl IntoElement + use<> {
-    let snap = app.dynamic_ui.snapshot();
+    let snap = tavcode_design::design();
     let style = snap.components.header.get(app.size_class);
     let layout = snap.layouts.header.get(app.size_class);
     let labels = &snap.text.header;

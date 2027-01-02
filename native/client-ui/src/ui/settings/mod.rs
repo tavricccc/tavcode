@@ -158,8 +158,6 @@ pub struct ModalState {
     pub settings_search_input: Entity<TextInput>,
     pub settings_search_query: String,
     pub open_select: Option<&'static str>,
-    /// The sheet shown over a page of the UI bundle.
-    pub open_sheet: Option<std::sync::Arc<str>>,
     pub confirm: Option<PendingConfirm>,
     /// The sheet that asks was answered with yes and is on its way out.
     pub confirm_accepted: bool,
@@ -309,7 +307,6 @@ impl ModalState {
             settings_search_input,
             settings_search_query: String::new(),
             open_select: None,
-            open_sheet: None,
             confirm: None,
             confirm_accepted: false,
             usage_refreshing: false,
@@ -502,10 +499,6 @@ pub fn on_escape(app: &mut TavcodeApp, cx: &mut Context<TavcodeApp>) -> bool {
     }
     if app.modal_state.open_select.is_some() {
         app.modal_state.open_select = None;
-        cx.notify();
-        return true;
-    }
-    if app.modal_state.open_sheet.take().is_some() {
         cx.notify();
         return true;
     }
@@ -1052,7 +1045,7 @@ pub fn render_md_status(
     t: &ThemeTokens,
 ) -> impl IntoElement {
     tone.chip(t, |size, fg| {
-        icon.map(|path| svg().path(crate::icons::svg_path(path)).size(px(size)).text_color(fg).into_any_element())
+        icon.map(|path| svg().path(path).size(px(size)).text_color(fg).into_any_element())
     })
     .child(label.into())
 }
@@ -1183,7 +1176,7 @@ pub fn render_confirm_overlay(
         .p(px(20.0))
         .smooth(t.panel_radius(), t.surface_raised)
         .text_color(t.text)
-        .shadow(t.shadow(tavcode_ui_bundle::ShadowToken::Alert))
+        .shadow(t.shadow(tavcode_design::ShadowToken::Alert))
         .flex()
         .flex_col()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

@@ -247,9 +247,9 @@ impl TavcodeApp {
         let spec = self.responsive_spec(window);
         let vp_w = super::parts::usable_width(window);
         if spec.overlay {
-            return vp_w.min(self.dynamic_ui.snapshot().components.phone.sheet_max_width);
+            return vp_w.min(tavcode_design::design().components.phone.sheet_max_width);
         }
-        let snap = self.dynamic_ui.snapshot();
+        let snap = tavcode_design::design();
         let style = snap.components.workspace.get(self.size_class);
         let min = style.drawer_min_width;
         if self.drawer_state.expanded {
@@ -887,7 +887,7 @@ fn render_launcher(t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement 
                         .on_tap(cx.listener(move |this, _, _, cx| {
                             this.open_surface_kind(k, cx);
                         }))
-                        .child(svg().path(crate::icons::svg_path(*icon)).size(px(16.0)).text_color(t.text_muted))
+                        .child(svg().path(*icon).size(px(16.0)).text_color(t.text_muted))
                         .child(div().flex_1().child(*label))
                         .child(
                             div()
@@ -1138,7 +1138,7 @@ fn render_diff_surface(
                         }))
                         .child(
                             svg()
-                                .path(crate::icons::svg_path("icons/rotate-cw.svg"))
+                                .path("icons/rotate-cw.svg")
                                 .size(px(14.0))
                                 .text_color(t.text_muted),
                         ),
@@ -1459,7 +1459,7 @@ fn render_tasks_surface(
                                         .items_center()
                                         .gap(px(5.0))
                                         .flex_none()
-                                        .child(svg().path(crate::icons::svg_path(icon)).size(px(12.0)).text_color(fg))
+                                        .child(svg().path(icon).size(px(12.0)).text_color(fg))
                                         .child(task.status),
                                 )
                                 .child(

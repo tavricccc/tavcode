@@ -11,7 +11,7 @@ use crate::ui::slide::curve;
 use crate::ui::{TavcodeApp, sidebar};
 use gpui::{AnyElement, Context, FontWeight, ScrollHandle, Window, div, prelude::*, px};
 use std::time::Instant;
-use tavcode_ui_bundle::SidebarItem;
+use tavcode_design::SidebarItem;
 
 impl TavcodeApp {
     /// The scrolled area of a tab.
@@ -51,7 +51,7 @@ impl TavcodeApp {
     fn render_threads_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme.clone();
         let t = &t;
-        let snap = self.dynamic_ui.snapshot();
+        let snap = tavcode_design::design();
         let layout = &snap.layouts.sidebar.compact;
         let has_query = !self.filter_query.trim().is_empty();
         let searching = self.search_open || has_query;
@@ -77,7 +77,7 @@ impl TavcodeApp {
 
     /// The search field opens from a button, so the list has the room until then.
     fn render_top_button(&self, item: SidebarItem, searching: bool, t: &ThemeTokens, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let snap = self.dynamic_ui.snapshot();
+        let snap = tavcode_design::design();
         let labels = &snap.text.sidebar;
         let size = snap.components.phone.top_button_size;
         Some(match item {
@@ -91,13 +91,13 @@ impl TavcodeApp {
                 cx.listener(|this, _, _, cx| this.toggle_appearance(cx)),
             )
             .into_any_element(),
-            SidebarItem::SearchField => sidebar::search_button(self, size, searching, t, cx),
+            SidebarItem::SearchField => sidebar::search_button(size, searching, t, cx),
             _ => return None,
         })
     }
 
     fn render_thread_filters(&self, t: &ThemeTokens, cx: &mut Context<Self>) -> impl IntoElement {
-        let snap = self.dynamic_ui.snapshot();
+        let snap = tavcode_design::design();
         let labels = &snap.text.sidebar;
         let devices = self.environments();
         let toggle = |id: &'static str, label: &str, on: bool, flip: fn(&mut Self), cx: &mut Context<Self>| {
@@ -135,9 +135,9 @@ impl TavcodeApp {
             if groups.is_empty() || (groups.len() == 1 && !page.group.is_empty()) {
                 groups.push(Vec::new());
             }
-            let target = page.open.clone();
+            let section = page.section;
             let row = div()
-                .id(page.id.clone())
+                .id(page.id)
                 .w_full()
                 .min_h(px(style.list_row_height))
                 .px(px(padding))
@@ -146,8 +146,8 @@ impl TavcodeApp {
                 .gap(px(ICON_GAP))
                 .text_size(px(style.list_font_size))
                 .active(|s| s.bg(alpha(t.text, 0.08)))
-                .on_pick(cx.listener(move |this, _, _, cx| modals::go(this, &target, cx)))
-                .child(gpui::svg().path(crate::icons::svg_path(&page.icon)).size(px(ICON)).flex_none().text_color(t.text_muted))
+                .on_pick(cx.listener(move |this, _, _, cx| this.open_settings(section, cx)))
+                .child(gpui::svg().path(page.icon).size(px(ICON)).flex_none().text_color(t.text_muted))
                 .child(div().flex_1().min_w_0().truncate().child(page.label))
                 .child(icon("chevron-right", 16.0, alpha(t.text_muted, 0.6)));
             groups.last_mut().expect("pushed above").push(row);
@@ -183,7 +183,7 @@ impl TavcodeApp {
     fn render_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme.clone();
         let t = &t;
-        let snap = self.dynamic_ui.snapshot();
+        let snap = tavcode_design::design();
         let style = &snap.components.phone;
         let labels = &snap.text;
         let mut tabs = vec![(PhoneTab::Threads, "message-square", labels.phone.threads.clone())];
@@ -278,5 +278,5 @@ impl TavcodeApp {
 
 /// Floats over the page (`.m-tabbar`, `.m-fab`).
 fn surface(t: &ThemeTokens) -> gpui::Div {
-    div().occlude().rounded_full().bg(t.canvas).shadow(t.shadow(tavcode_ui_bundle::ShadowToken::FloatingCard)).flex().items_center()
+    div().occlude().rounded_full().bg(t.canvas).shadow(t.shadow(tavcode_design::ShadowToken::FloatingCard)).flex().items_center()
 }

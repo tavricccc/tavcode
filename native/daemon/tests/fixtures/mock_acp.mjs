@@ -404,12 +404,6 @@ rl.on("line", async (line) => {
       return;
     }
 
-    if (text === "benchmark_wait") {
-      await new Promise((resolve) => { cancelResolve = resolve; });
-      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "cancelled" } });
-      return;
-    }
-
     if (text === "slow_stop") {
       sessionUpdate(sessionId, {
         sessionUpdate: "agent_message_chunk",

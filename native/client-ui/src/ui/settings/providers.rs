@@ -613,7 +613,7 @@ fn render_providers_list(
                         )
                         .child(
                             svg()
-                                .path(crate::icons::svg_path("icons/chevron-right.svg"))
+                                .path("icons/chevron-right.svg")
                                 .size(px(16.0))
                                 .text_color(t.text_muted),
                         )
@@ -747,7 +747,7 @@ fn render_providers_list(
                         )
                         .child(
                             svg()
-                                .path(crate::icons::svg_path("icons/chevron-right.svg"))
+                                .path("icons/chevron-right.svg")
                                 .size(px(16.0))
                                 .text_color(t.text_muted),
                         )
@@ -824,7 +824,7 @@ pub(crate) fn render_tool_row(
         .gap(px(14.0))
         .child(
             svg()
-                .path(crate::icons::svg_path("icons/terminal.svg"))
+                .path("icons/terminal.svg")
                 .size(px(18.0))
                 .text_color(if status == "installed" {
                     t.success
@@ -1294,11 +1294,11 @@ fn render_account_detail(
                         }))
                         .child(
                             svg()
-                                .path(crate::icons::svg_path(if show_advanced {
+                                .path(if show_advanced {
                                     "icons/chevron-down.svg"
                                 } else {
                                     "icons/chevron-right.svg"
-                                }))
+                                })
                                 .size(px(14.0))
                                 .text_color(t.text_muted),
                         )

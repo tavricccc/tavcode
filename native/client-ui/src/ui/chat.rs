@@ -331,7 +331,7 @@ fn render_find_bar(
         .flex()
         .items_center()
         .gap(px(if phone { 2.0 } else { 6.0 }))
-        .shadow(t.shadow(tavcode_ui_bundle::ShadowToken::FindBar))
+        .shadow(t.shadow(tavcode_design::ShadowToken::FindBar))
         .child(div().mr(px(4.0)).child(icon("search", 14.0, t.text_muted)))
         .child(div().flex_1().min_w_0().text_size(t.font(13.0)).child(app.find_input.clone()))
         .when(!label.is_empty(), |el| {

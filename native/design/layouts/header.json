@@ -1,0 +1,33 @@
+{
+  "regular": {
+    "leading": [
+      "SidebarButton",
+      "ProviderMark",
+      "ProjectName",
+      "ThreadTitle"
+    ],
+    "trailing": [
+      "ConnectionStatus",
+      "FindButton",
+      "SettleButton",
+      "DetailsButton",
+      "PaneCounter",
+      "SplitButton",
+      "ClosePaneButton",
+      "DrawerButton"
+    ]
+  },
+  "compact": {
+    "leading": [
+      "BackButton",
+      "ProviderMark",
+      "ThreadTitle"
+    ],
+    "trailing": [
+      "ConnectionStatus",
+      "FindButton",
+      "DetailsButton",
+      "DrawerButton"
+    ]
+  }
+}

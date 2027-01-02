@@ -8,6 +8,7 @@
 | `native/client-ui` | 各平台共用的 GPUI 介面，平台差異集中在 `platform` 模組 | 開發中 |
 | `native/desktop` | Windows 桌面外殼：啟動、視窗、系統匣、更新與安裝 | 開發中 |
 | `native/daemon` | 原生背景服務（Rust） | 開發中 |
+| `native/design` | 介面的尺寸、顏色、動畫、排列與固定文字（JSON），編譯時放進程式 | 開發中 |
 | `native/web-dist` | 網頁版與手機 PWA 的建置成品，打包進原生版 | 不要手改 |
 | `archived` | 網頁版（`apps/web`）、Electron 桌面版與它的 Node.js 背景服務、共用型別 | **封存** |
 
@@ -30,14 +31,13 @@ mbx check --workspace --all-targets --all-features --locked
 - 測試、clippy、debug 與 release 建置、安裝檔、iOS 和 npm 建置都交給 GitHub Actions。推送後看結果，失敗就修正再推。
 - 需要執行程式時，下載 Actions 產生的檔案來跑，不要在本機建置。
 - Actions 還沒涵蓋的檢查，加進 `.github/workflows/`，不要改在本機跑。
-- 唯一例外是發布前編譯 `native/ui-bundle` 的 `tavcode-ui` 來簽章，因為私鑰只留在本機。
 - 回報時分清楚哪些只在本機檢查過，哪些已由 Actions 測試。
 
 ## 發布
 
 只發布 Rust 原生版。安裝檔由 GitHub Actions 建置，不要在本機打包：
 
-1. 改好 `native/desktop/Cargo.toml` 和 `native/daemon/Cargo.toml` 的版本號後（安裝檔和 iOS 版讀取前者），在本機執行 `tavcode-ui stamp --version <版本>` 和 `tavcode-ui sign --key ~/.tavcode-signing/ui-release.key`，一併提交 `bundle.json`、`bundle.lock`、`bundle.signed.json`。私鑰只留在本機。
+1. 改好 `native/desktop/Cargo.toml` 和 `native/daemon/Cargo.toml` 的版本號（安裝檔和 iOS 版讀取前者）並提交。
 2. 推送到 main。`Windows` 流程產生 `tavcode-windows`（安裝檔和 `latest.yml`），`iOS` 流程產生 `tavcode-ios-unsigned-ipa`。
 3. 兩個流程都成功後，才用同一個 commit 的檔案建立發布頁。
 

@@ -146,7 +146,7 @@ impl TavcodeApp {
         if self.responsive_spec(window).overlay {
             return 1;
         }
-        let snap = self.dynamic_ui.snapshot();
+        let snap = tavcode_design::design();
         let style = snap.components.workspace.get(self.size_class);
         ((self.workspace_width(window) / style.min_pane_width) as usize).clamp(1, style.max_panes.into())
     }

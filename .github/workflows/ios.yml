@@ -15,7 +15,7 @@ on:
       - native/daemon/**
       - native/client-core/**
       - native/client-ui/**
-      - native/ui-bundle/**
+      - native/design/**
       - .github/workflows/ios.yml
       - native/desktop/assets/icon.png
 
@@ -133,9 +133,6 @@ jobs:
           name: simulator-host
           path: native/daemon/target/debug/tavcode-daemon.exe
           if-no-files-found: error
-      - name: Test distribution
-        working-directory: native/daemon
-        run: cargo test --locked --lib ui_distribution
       - name: Test group membership
         working-directory: native/daemon
         run: cargo test --locked --lib peers::group
@@ -151,7 +148,7 @@ jobs:
       - name: Test shared crates
         if: ${{ !cancelled() }}
         run: |
-          foreach ($crate in 'ui-bundle','client-core','client-ui') {
+          foreach ($crate in 'design','client-core','client-ui') {
             Push-Location "native/$crate"
             cargo test --locked
             if ($LASTEXITCODE) { exit $LASTEXITCODE }

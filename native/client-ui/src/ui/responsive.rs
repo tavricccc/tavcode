@@ -1,7 +1,7 @@
-//! What changes with the width of the window. Sizes come from the UI bundle; this only decides
+//! What changes with the width of the window. Sizes come from `tavcode_design`; this only decides
 //! which panels lie on top of the conversation.
 
-use tavcode_ui_bundle::SizeClass;
+use tavcode_design::SizeClass;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ResponsiveSpec {
@@ -16,22 +16,13 @@ impl From<SizeClass> for ResponsiveSpec {
     }
 }
 
-/// Window sizes to try the phone and tablet layouts with during development.
-#[cfg(feature = "dev-client")]
-pub const PREVIEW_SIZES: [(&str, f32, f32); 4] = [
-    ("iPhone", 393.0, 852.0),
-    ("iPad 直向", 820.0, 1180.0),
-    ("iPad 橫向", 1180.0, 820.0),
-    ("桌面", 1360.0, 900.0),
-];
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn phones_and_upright_tablets_cover_the_conversation() {
-        let breakpoints = &tavcode_ui_bundle::UiSnapshot::builtin().tokens.breakpoints;
+        let breakpoints = &tavcode_design::design().tokens.breakpoints;
         let at = |width| ResponsiveSpec::from(breakpoints.size_class(width));
         assert_eq!((at(393.0).class, at(393.0).overlay), (SizeClass::Compact, true));
         assert_eq!((at(820.0).class, at(820.0).overlay), (SizeClass::Medium, true));

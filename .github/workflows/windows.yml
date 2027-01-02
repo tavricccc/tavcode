@@ -16,7 +16,7 @@ on:
       - native/daemon/**
       - native/client-core/**
       - native/client-ui/**
-      - native/ui-bundle/**
+      - native/design/**
       - native/project_paths.rs
       - native/web-dist/**
       - .github/workflows/windows.yml
@@ -55,8 +55,7 @@ jobs:
             ~/.cargo/registry/cache
             native/desktop/target/release
             native/daemon/target/release
-            native/ui-bundle/target/release
-          key: windows-rust${{ env.RUST_VERSION }}-${{ hashFiles('native/desktop/Cargo.lock', 'native/daemon/Cargo.lock', 'native/ui-bundle/Cargo.lock') }}
+          key: windows-rust${{ env.RUST_VERSION }}-${{ hashFiles('native/desktop/Cargo.lock', 'native/daemon/Cargo.lock') }}
           restore-keys: windows-rust${{ env.RUST_VERSION }}-
 
       # The restored programs may look newer than the sources.
@@ -75,7 +74,6 @@ jobs:
             ~/.cargo/registry/cache
             native/desktop/target/release
             native/daemon/target/release
-            native/ui-bundle/target/release
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
       - uses: actions/upload-artifact@v7

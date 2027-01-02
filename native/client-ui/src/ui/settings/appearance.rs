@@ -1,10 +1,10 @@
-//! The native parts of the appearance page. `pages/settings.appearance.json` arranges them.
+//! The appearance page: how messages look, light or dark, and the theme.
 
 use crate::ui::shapes::Smooth;
 use crate::ui::parts::Tactile;
 use crate::protocol::ThemeJsonV1;
 use crate::theme::{ThemeTokens, parse_hex_color};
-use crate::ui::modals::settings::{BtnVariant, ConfirmActionKind, PendingConfirm, render_md_btn, render_setting_group, render_setting_row, render_switch};
+use crate::ui::modals::settings::{BtnVariant, ConfirmActionKind, PendingConfirm, render_md_btn, render_setting_group, render_md_segmented, render_setting_row, render_switch};
 use crate::ui::parts::{TooltipExt, icon_button};
 use crate::ui::{TavcodeApp, UiSignal};
 use gpui::{AnyElement, Context, FontWeight, Rgba, SharedString, div, prelude::*, px, rgb, svg};
@@ -47,43 +47,73 @@ pub fn render_appearance_section(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Con
             true,
             t,
         )], t))
-        .child(crate::ui::bundle_page::render_page(app, "settings.appearance", t, cx))
+        .child(render_setting_group(vec![render_setting_row(
+            "外觀模式",
+            None,
+            render_md_segmented(
+                "appearance-mode",
+                &[("system", "系統"), ("light", "淺色"), ("dark", "深色")],
+                &app.settings.appearance,
+                None,
+                t,
+                cx,
+                |this, mode, cx| {
+                    let theme_id = this.theme_id.clone();
+                    this.persist_appearance(mode, &theme_id, cx);
+                },
+            )
+            .into_any_element(),
+            true,
+            true,
+            t,
+        )], t))
+        .child(theme_section(app, t, cx))
+        .when(uses_default_theme(app), |el| {
+            el.child(render_setting_group(
+                vec![render_setting_row("配色", None, scheme_picker(app, t, cx), true, true, t)],
+                t,
+            ))
+        })
         .into_any_element()
 }
 
-pub fn interface_update(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
-    use tavcode_ui_bundle::UiSource;
-    let state = app.dynamic_ui.state();
-    let label = match state.source {
-        UiSource::Builtin => "內建介面",
-        UiSource::Installed => "已安裝介面",
-        UiSource::Dev => "開發介面",
-    };
-    let check = &app.ui_check;
-    let mut group = div().flex().flex_col().gap(px(8.0))
-        .child(format!("{label} {} · r{}", state.snapshot.version, state.snapshot.revision));
-    if let Some(problem) = state.problems.first() {
-        group = group.child(div().text_color(t.error).child(problem.to_string()));
-    }
-    if !check.message.is_empty() {
-        group = group.child(div().text_color(t.text_muted).text_size(t.font(13.0)).child(check.message.clone()));
-    }
-    if state.source != UiSource::Dev {
-        group = group.child(div().flex().flex_wrap().gap(px(8.0))
-            .child(render_md_btn("ui-check", "檢查介面更新", None, BtnVariant::Tonal, false, check.busy, t,
-                cx.listener(|this, _, _, cx| {
-                    this.check_ui_update(true);
-                    cx.notify();
-                })))
-            .when(state.source == UiSource::Installed, |el| {
-                el.child(render_md_btn("ui-rollback", "退回上一版", None, BtnVariant::Secondary, false, check.busy, t,
-                    cx.listener(|this, _, _, cx| {
-                        this.rollback_ui();
-                        cx.notify();
-                    })))
-            }));
-    }
-    group.into_any_element()
+fn theme_section(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> impl IntoElement {
+    let d = t.dialog();
+    let reload = render_md_btn(
+        "app-reload-themes",
+        "重新載入",
+        Some("icons/rotate-cw.svg"),
+        BtnVariant::Secondary,
+        false,
+        false,
+        t,
+        cx.listener(|this, _, _, cx| {
+            this.fetch_custom_themes();
+            this.toast("已重新載入主題", false);
+            cx.notify();
+        }),
+    );
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(d.section_title_gap))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_size(px(d.section_title_font_size))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("主題"),
+                )
+                .child(div().flex().flex_wrap().gap(px(8.0)).child(reload).child(import_theme_button(t, cx))),
+        )
+        .child(theme_picker(app, t, cx))
 }
 
 /// Whether the default theme is in use, the only one with color schemes to pick from.
@@ -97,11 +127,13 @@ pub fn theme_picker(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeA
 
     // Build theme card entries: default MD3 Expressive, the other built-in themes, then any custom themes
     let mut cards: Vec<(String, String, Rgba, Rgba, Rgba, Rgba, bool)> = Vec::new();
-    let builtin_light = app.bundle_theme(
+    let builtin_light = ThemeTokens::named(
+        app.size_class,
         if is_default_active { cur_theme_id } else { "default" },
         false,
     );
-    let builtin_dark = app.bundle_theme(
+    let builtin_dark = ThemeTokens::named(
+        app.size_class,
         if is_default_active { cur_theme_id } else { "default" },
         true,
     );
@@ -184,7 +216,7 @@ pub fn theme_picker(app: &TavcodeApp, t: &ThemeTokens, cx: &mut Context<TavcodeA
     div().flex().flex_col().gap(px(8.0)).children(rows).into_any_element()
 }
 
-pub fn import_theme_button(t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
+fn import_theme_button(t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
     render_md_btn(
         "app-import-theme",
         "匯入主題",
@@ -296,7 +328,7 @@ fn render_theme_card(
         .when(active, |s| {
             s.child(
                 svg()
-                    .path(crate::icons::svg_path("icons/check.svg"))
+                    .path("icons/check.svg")
                     .size(px(16.0))
                     .text_color(t.accent),
             )

@@ -102,36 +102,6 @@ impl ApiClient {
         Ok(format!("{base}{path}"))
     }
 
-    /// Only the primary daemon may serve UI. Never follow a manifest-supplied URL.
-    pub async fn ui_file(&self, path: &str, limit: u64) -> Result<Option<Vec<u8>>> {
-        let object = path.strip_prefix("objects/").is_some_and(|hash| {
-            hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
-        });
-        if path != "manifest.json" && !object {
-            return Err(anyhow!("介面檔案路徑無效"));
-        }
-        let url = self.resolve_url(&format!("/api/ui/{path}"), None)?;
-        let mut req = self.http.get(&url);
-        if let Some(token) = self.token_for_url(&url) {
-            req = req.bearer_auth(token);
-        }
-        let mut response = req.send().await?;
-        if response.status() == reqwest::StatusCode::NOT_FOUND && !object {
-            return Ok(None);
-        }
-        if response.status() != reqwest::StatusCode::OK || response.url().as_str() != Url::parse(&url)?.as_str() {
-            return Err(anyhow!("介面下載失敗（{}）", response.status()));
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await? {
-            if (bytes.len() + chunk.len()) as u64 > limit {
-                return Err(anyhow!("介面檔案過大"));
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        Ok(Some(bytes))
-    }
-
     async fn get_json<T: DeserializeOwned>(&self, path: &str, base: Option<&str>) -> Result<T> {
         let url = self.resolve_url(path, base)?;
         let mut req = self.http.get(&url).header("Accept", "application/json");

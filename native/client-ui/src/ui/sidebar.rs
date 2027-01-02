@@ -22,7 +22,7 @@ use gpui::{
     SharedString, Stateful, Window, deferred, div, img, linear_color_stop, linear_gradient, prelude::*, px,
 };
 use std::rc::Rc;
-use tavcode_ui_bundle::{SidebarItem, ThreadMenuItem, ThreadRowItem};
+use tavcode_design::{SidebarItem, ThreadMenuItem, ThreadRowItem};
 
 /// Takes a conversation out of those that need the user.
 pub(super) const DISMISS: &str = "不用處理";
@@ -34,7 +34,7 @@ impl TavcodeApp {
     }
 
     pub(super) fn clamp_sidebar_width(&self, width: f32, window: &Window) -> f32 {
-        let snap = self.dynamic_ui.snapshot();
+        let snap = tavcode_design::design();
         let style = &snap.components.sidebar.regular;
         let max = (super::parts::usable_width(window) * style.max_share).min(style.max_width);
         width.clamp(style.min_width, max.max(style.min_width))
@@ -92,7 +92,7 @@ pub fn render_sidebar(app: &mut TavcodeApp, window: &mut Window, cx: &mut Contex
     let t = app.theme.clone();
     let threads = app.filtered_threads();
     let has_query = !app.filter_query.trim().is_empty();
-    let snap = app.dynamic_ui.snapshot();
+    let snap = tavcode_design::design();
     let style = snap.components.sidebar.get(app.size_class);
     let layout = snap.layouts.sidebar.get(app.size_class);
     let searching = app.search_open || has_query;
@@ -104,7 +104,7 @@ pub fn render_sidebar(app: &mut TavcodeApp, window: &mut Window, cx: &mut Contex
         .header
         .iter()
         .map(|item| match item {
-            SidebarItem::SearchField => search_button(app, style.filter_button_size, searching, &t, cx),
+            SidebarItem::SearchField => search_button(style.filter_button_size, searching, &t, cx),
             _ => render_part(app, *item, has_query, &t, cx),
         })
         .collect();
@@ -184,8 +184,8 @@ pub fn render_sidebar(app: &mut TavcodeApp, window: &mut Window, cx: &mut Contex
 }
 
 /// Opens the search field and closes it again.
-pub(super) fn search_button(app: &TavcodeApp, size: f32, searching: bool, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
-    let snap = app.dynamic_ui.snapshot();
+pub(super) fn search_button(size: f32, searching: bool, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
+    let snap = tavcode_design::design();
     let labels = &snap.text.sidebar;
     let (name, tip) = if searching { ("x", &labels.search_clear) } else { ("search", &labels.search_placeholder) };
     icon_button("toggle-search", name, tip.to_string(), size, searching, t, cx.listener(|this, _, window, cx| this.toggle_search(window, cx)))
@@ -201,7 +201,7 @@ struct NavButton {
 }
 
 fn button_of(app: &TavcodeApp, item: SidebarItem) -> Option<NavButton> {
-    let snap = app.dynamic_ui.snapshot();
+    let snap = tavcode_design::design();
     let labels = &snap.text.sidebar;
     let button = |id, icon, label: &std::sync::Arc<str>, act| Some(NavButton { id, icon, label: label.clone(), act });
     match item {
@@ -221,7 +221,7 @@ fn button_of(app: &TavcodeApp, item: SidebarItem) -> Option<NavButton> {
 
 /// In line with the conversations below.
 fn nav_row(app: &TavcodeApp, button: NavButton, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
-    let snap = app.dynamic_ui.snapshot();
+    let snap = tavcode_design::design();
     let style = snap.components.sidebar.get(app.size_class);
     let (label, keys) = match shortcut_hint(&button.label) {
         Some((label, keys)) => (label.to_owned(), Some(keys.to_owned())),
@@ -249,7 +249,7 @@ fn nav_row(app: &TavcodeApp, button: NavButton, t: &ThemeTokens, cx: &mut Contex
 
 /// One part of the header, the toolbar or the footer. The bundle decides where each one goes.
 pub(super) fn render_part(app: &TavcodeApp, item: SidebarItem, has_query: bool, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
-    let snap = app.dynamic_ui.snapshot();
+    let snap = tavcode_design::design();
     let style = snap.components.sidebar.get(app.size_class);
     let labels = &snap.text.sidebar;
     let size = style.footer_button_size;
@@ -344,7 +344,7 @@ pub(super) fn render_list(
 ) -> AnyElement {
     let frame = div().flex_1().min_h_0().w_full().relative().overflow_hidden();
     if threads.is_empty() {
-        let snapshot = app.dynamic_ui.snapshot();
+        let snapshot = tavcode_design::design();
         let labels = &snapshot.text.sidebar;
         let message = if app.threads.is_empty() {
             &labels.empty
@@ -403,7 +403,7 @@ pub(super) fn render_list(
             .into_any_element();
     }
 
-    let snap = app.dynamic_ui.snapshot();
+    let snap = tavcode_design::design();
     let style = snap.components.sidebar.get(app.size_class);
     let today = chrono::Local::now().date_naive();
     // Results of a search are single conversations.
@@ -574,7 +574,7 @@ fn render_grip(
                             .bg(t.surface_overlay)
                             .border_1()
                             .border_color(t.border)
-                            .shadow(t.shadow(tavcode_ui_bundle::ShadowToken::Menu))
+                            .shadow(t.shadow(tavcode_design::ShadowToken::Menu))
                             .flex()
                             .items_center()
                             .text_size(t.font(14.0))
@@ -718,7 +718,7 @@ fn below_height(app: &TavcodeApp) -> f32 {
 
 /// Line `at` of those below `parent`. Its logo starts where the title of `parent` does.
 fn render_below(app: &TavcodeApp, parent: &Thread, lines: &[Below], at: usize, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
-    let snap = app.dynamic_ui.snapshot();
+    let snap = tavcode_design::design();
     let style = snap.components.sidebar.get(app.size_class);
     let below = &lines[at];
     let id = match below {
@@ -798,7 +798,7 @@ fn logo_stack(drivers: &[DriverKind], group: &SharedString, behind: gpui::Rgba, 
 }
 
 fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement {
-    let snap = app.dynamic_ui.snapshot();
+    let snap = tavcode_design::design();
     let style = snap.components.sidebar.get(app.size_class);
     let layout = snap.layouts.sidebar.get(app.size_class);
     let active = app.is_open(thread);
@@ -1091,7 +1091,7 @@ fn render_row(app: &TavcodeApp, thread: &Thread, t: &ThemeTokens, cx: &mut Conte
 
 /// `top` and `right` are where it opens, below its button.
 fn render_filter(app: &TavcodeApp, top: f32, right: f32, t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> impl IntoElement {
-    let snap = app.dynamic_ui.snapshot();
+    let snap = tavcode_design::design();
     let labels = &snap.text.sidebar;
     let menu = snap.components.menu.get(app.size_class);
     let envs = app.environments();
@@ -1153,7 +1153,7 @@ pub fn render_row_menu(app: &TavcodeApp, window: &Window, cx: &mut Context<Tavco
     let (at, id) = app.row_menu.clone()?;
     let thread = app.threads.iter().find(|t| t.id == id)?.clone();
     let t = &app.theme;
-    let snap = app.dynamic_ui.snapshot();
+    let snap = tavcode_design::design();
     let labels = &snap.text.thread_menu;
     let menu = snap.components.menu.get(app.size_class);
     // A phone shows one conversation at a time.

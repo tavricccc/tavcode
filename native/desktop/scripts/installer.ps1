@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..\..").Path
 $bundle = "$root\native\desktop\target\bundle"
 if (!$UseExistingBundle) { & "$PSScriptRoot\package.ps1" }
-foreach ($file in '.tavcode-bundle','tavcode.exe','tavcode-daemon.exe','web-dist\index.html','web-dist\sw.js','ui-dist\manifest.json','icon.ico') {
+foreach ($file in '.tavcode-bundle','tavcode.exe','tavcode-daemon.exe','web-dist\index.html','web-dist\sw.js','icon.ico') {
     if (!(Test-Path -LiteralPath "$bundle\$file" -PathType Leaf)) { throw "Missing $file" }
 }
 $version = & "$PSScriptRoot\version.ps1"

@@ -19,7 +19,7 @@ use gpui::{
 };
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
-use tavcode_ui_bundle::{Entrance, ShadowToken};
+use tavcode_design::{Entrance, ShadowToken};
 
 /// Height of every top bar; the first 40px of the window double as its title bar.
 pub const BAR_HEIGHT: f32 = 40.0;
@@ -45,7 +45,7 @@ pub fn mix(a: Rgba, b: Rgba, share: f32) -> Rgba {
 
 pub fn icon(name: &str, size: f32, color: impl Into<Hsla>) -> Svg {
     svg()
-        .path(crate::icons::svg_path(&format!("icons/{name}.svg")))
+        .path(format!("icons/{name}.svg"))
         .size(px(size))
         .flex_none()
         .text_color(color.into())

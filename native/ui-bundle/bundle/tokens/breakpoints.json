@@ -1,6 +1,0 @@
-{
-  "$schema": "../../schema/breakpoints.schema.json",
-  "medium": 600,
-  "expanded": 900,
-  "wide": 1180
-}

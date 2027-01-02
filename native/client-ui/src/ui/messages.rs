@@ -3265,7 +3265,7 @@ fn render_timeline_inner(
                     }))
                     .child(
                         svg()
-                            .path(crate::icons::svg_path("icons/arrow-down.svg"))
+                            .path("icons/arrow-down.svg")
                             .size(px(16.0))
                             .text_color(t.text),
                     );
@@ -3674,7 +3674,7 @@ fn render_work_batch(
                 }))
                 .child(
                     svg()
-                        .path(crate::icons::svg_path(icon_path))
+                        .path(icon_path)
                         .size(px(14.0))
                         .text_color(rgba_alpha(t.text_muted, 0.85)),
                 )
@@ -3755,7 +3755,7 @@ fn render_work_step(
                 .gap(px(8.0))
                 .text_size(t.font(13.0))
                 .text_color(row_color)
-                .child(svg().path(crate::icons::svg_path("icons/check.svg")).size(px(14.0)).text_color(t.text_muted))
+                .child(svg().path("icons/check.svg").size(px(14.0)).text_color(t.text_muted))
                 .child("已詢問問題")
                 .into_any_element(),
         );
@@ -3791,13 +3791,13 @@ fn render_work_step(
                             .when(in_prog, |s| s.font_weight(FontWeight::SEMIBOLD))
                             .child(match status {
                                 "completed" => svg()
-                                    .path(crate::icons::svg_path("icons/check.svg"))
+                                    .path("icons/check.svg")
                                     .size(px(16.0))
                                     .mt(px(2.0))
                                     .text_color(t.accent)
                                     .into_any_element(),
                                 "in_progress" => svg()
-                                    .path(crate::icons::svg_path("icons/circle-dot.svg"))
+                                    .path("icons/circle-dot.svg")
                                     .size(px(16.0))
                                     .mt(px(2.0))
                                     .text_color(t.accent)
@@ -3876,7 +3876,7 @@ fn render_work_step(
                         }))
                         .child(
                             svg()
-                                .path(crate::icons::svg_path("icons/brain.svg"))
+                                .path("icons/brain.svg")
                                 .size(px(14.0))
                                 .text_color(rgba_alpha(t.text_muted, 0.85)),
                         )
@@ -3924,7 +3924,7 @@ fn render_work_step(
                         }))
                         .child(
                             svg()
-                                .path(crate::icons::svg_path("icons/square-pen.svg"))
+                                .path("icons/square-pen.svg")
                                 .size(px(14.0))
                                 .text_color(rgba_alpha(t.text_muted, 0.85)),
                         )
@@ -3932,7 +3932,7 @@ fn render_work_step(
                         .when(meta.failed, |s| {
                             s.child(
                                 svg()
-                                    .path(crate::icons::svg_path("icons/circle-alert.svg"))
+                                    .path("icons/circle-alert.svg")
                                     .size(px(14.0))
                                     .text_color(t.error),
                             )
@@ -4038,7 +4038,7 @@ fn render_work_step(
                     })
                     .child(
                         svg()
-                            .path(crate::icons::svg_path(icon_path))
+                            .path(icon_path)
                             .size(px(14.0))
                             .text_color(rgba_alpha(t.text_muted, 0.85)),
                     )
@@ -4052,7 +4052,7 @@ fn render_work_step(
                     .when(meta.failed, |s| {
                         s.child(
                             svg()
-                                .path(crate::icons::svg_path("icons/circle-alert.svg"))
+                                .path("icons/circle-alert.svg")
                                 .size(px(14.0))
                                 .text_color(t.error),
                         )
@@ -4197,7 +4197,7 @@ pub(super) fn render_subagent_row(
             driver_mark(d, 15.0, &t).into_any_element()
         } else {
             svg()
-                .path(crate::icons::svg_path("icons/bot.svg"))
+                .path("icons/bot.svg")
                 .size(px(16.0))
                 .text_color(t.text_muted)
                 .into_any_element()
@@ -4234,7 +4234,7 @@ pub(super) fn render_subagent_row(
                 })
                 .child(
                     svg()
-                        .path(crate::icons::svg_path(status_icon))
+                        .path(status_icon)
                         .size(px(14.0))
                         .text_color(meta_color),
                 ),
@@ -5036,7 +5036,7 @@ fn render_approval_card(
                         .text_color(t.text)
                         .child(
                             svg()
-                                .path(crate::icons::svg_path("icons/shield-alert.svg"))
+                                .path("icons/shield-alert.svg")
                                 .size(px(16.0))
                                 .text_color(if resolved { t.text_muted } else { t.accent }),
                         )
@@ -5060,11 +5060,11 @@ fn render_approval_card(
                             .flex_none()
                             .child(
                                 svg()
-                                    .path(crate::icons::svg_path(if is_deny {
+                                    .path(if is_deny {
                                         "icons/x.svg"
                                     } else {
                                         "icons/check.svg"
-                                    }))
+                                    })
                                     .size(px(12.0))
                                     .text_color(fg),
                             )
@@ -5199,7 +5199,7 @@ fn render_secret_card(
                         .text_color(t.text)
                         .child(
                             svg()
-                                .path(crate::icons::svg_path("icons/key-round.svg"))
+                                .path("icons/key-round.svg")
                                 .size(px(16.0))
                                 .text_color(if resolved { t.text_muted } else { t.accent }),
                         )
@@ -5227,11 +5227,11 @@ fn render_secret_card(
                         .gap(px(5.0))
                         .child(
                             svg()
-                                .path(crate::icons::svg_path(if submitted {
+                                .path(if submitted {
                                     "icons/check.svg"
                                 } else {
                                     "icons/circle-stop.svg"
-                                }))
+                                })
                                 .size(px(12.0))
                                 .text_color(fg),
                         )
@@ -5323,7 +5323,7 @@ fn render_turn_notice(icon: &'static str, label: String, t: &ThemeTokens) -> Any
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(svg().path(crate::icons::svg_path(icon)).size(px(14.0)).text_color(t.text_muted))
+                .child(svg().path(icon).size(px(14.0)).text_color(t.text_muted))
                 .child(SharedString::from(label)),
         )
         .into_any_element()
@@ -5427,11 +5427,11 @@ fn render_turn_alert(
                         .flex_none()
                         .child(
                             svg()
-                                .path(crate::icons::svg_path(if limit {
+                                .path(if limit {
                                     "icons/gauge.svg"
                                 } else {
                                     "icons/circle-alert.svg"
-                                }))
+                                })
                                 .size(px(18.0))
                                 .text_color(mix_rgba(tone, t.text, 0.60)),
                         ),
