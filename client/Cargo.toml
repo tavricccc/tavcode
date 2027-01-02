@@ -78,7 +78,7 @@ members = [
     "crates/ureq-web",
     "crates/win-install",
 ]
-exclude = []
+exclude = ["apps/office-engine", "crates/office-preview"]
 
 [workspace.package]
 edition = "2024"
