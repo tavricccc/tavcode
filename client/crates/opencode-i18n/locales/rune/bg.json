@@ -301,6 +301,7 @@
   "rune.plugins.settingsError.title": "Неуспешно визуализиране на настройките на {{name}}",
   "rune.plugins.settingsError.description": "Тази страница с настройки спря след грешка в скрипт. Презаредете плъгина, за да опитате отново.",
   "rune.codemode.interrupted": "Изпълнението на инструмента беше прекъснато",
+  "rune.office.openFailed": "Този файл не може да бъде показан.",
   "rune.sidecar.startFailed": "Неуспешно стартиране на сървъра: {{error}}",
   "rune.sidecar.missingCommand": "Липсва команда за услугата",
   "rune.sidecar.exitedWithCode": "Сървърният процес завърши с код {{code}}",

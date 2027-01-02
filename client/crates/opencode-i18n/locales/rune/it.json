@@ -301,6 +301,7 @@
   "rune.plugins.settingsError.title": "Impossibile visualizzare le impostazioni di {{name}}",
   "rune.plugins.settingsError.description": "Questa pagina delle impostazioni si è interrotta in seguito a un errore di script. Ricarica il plugin per riprovare.",
   "rune.codemode.interrupted": "Esecuzione dello strumento interrotta",
+  "rune.office.openFailed": "Impossibile visualizzare questo file.",
   "rune.sidecar.startFailed": "Avvio del server non riuscito: {{error}}",
   "rune.sidecar.missingCommand": "Comando del servizio mancante",
   "rune.sidecar.exitedWithCode": "Il processo del server è terminato con codice {{code}}",

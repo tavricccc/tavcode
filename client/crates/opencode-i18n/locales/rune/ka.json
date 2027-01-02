@@ -301,6 +301,7 @@
   "rune.plugins.settingsError.title": "{{name}}: პარამეტრების ჩვენება ვერ მოხერხდა",
   "rune.plugins.settingsError.description": "პარამეტრების ამ გვერდმა მუშაობა სკრიპტის შეცდომის გამო შეწყვიტა. ხელახლა საცდელად გადატვირთეთ პლაგინი.",
   "rune.codemode.interrupted": "ხელსაწყოს შესრულება შეწყდა",
+  "rune.office.openFailed": "ამ ფაილის ჩვენება ვერ მოხერხდა.",
   "rune.sidecar.startFailed": "სერვერის გაშვება ვერ მოხერხდა: {{error}}",
   "rune.sidecar.missingCommand": "სერვისის ბრძანება აკლია",
   "rune.sidecar.exitedWithCode": "სერვერის პროცესი დასრულდა კოდით {{code}}",

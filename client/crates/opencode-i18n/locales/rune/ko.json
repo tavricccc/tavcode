@@ -301,6 +301,7 @@
   "rune.plugins.settingsError.title": "{{name}} 설정을 렌더링하지 못했습니다",
   "rune.plugins.settingsError.description": "스크립트 오류로 인해 이 설정 페이지가 중단되었습니다. 플러그인을 다시 로드하여 다시 시도하세요.",
   "rune.codemode.interrupted": "도구 실행이 중단되었습니다",
+  "rune.office.openFailed": "이 파일을 표시할 수 없습니다.",
   "rune.sidecar.startFailed": "서버를 시작하지 못했습니다: {{error}}",
   "rune.sidecar.missingCommand": "서비스 명령이 없습니다",
   "rune.sidecar.exitedWithCode": "서버 프로세스가 코드 {{code}}(으)로 종료되었습니다",

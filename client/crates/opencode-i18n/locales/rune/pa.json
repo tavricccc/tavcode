@@ -301,6 +301,7 @@
   "rune.plugins.settingsError.title": "{{name}} دیاں سیٹنگاں رینڈر کرنا ناکام ہویا",
   "rune.plugins.settingsError.description": "اسکرپٹ دی خرابی توں بعد ایہ سیٹنگاں دا صفحہ رک گیا۔ فیر کوشش کرن لئی پلگ ان مڑ لوڈ کرو۔",
   "rune.codemode.interrupted": "ٹول دا چلنا وچکار رک گیا",
+  "rune.office.openFailed": "ایہ فائل نہیں دکھائی جا سکی۔",
   "rune.sidecar.startFailed": "سرور شروع کرنا ناکام ہویا: {{error}}",
   "rune.sidecar.missingCommand": "سروس کمانڈ غائب اے",
   "rune.sidecar.exitedWithCode": "سرور پروسیس کوڈ {{code}} نال بند ہویا",

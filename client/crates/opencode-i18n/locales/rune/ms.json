@@ -301,6 +301,7 @@
   "rune.plugins.settingsError.title": "Tetapan {{name}} gagal dipaparkan",
   "rune.plugins.settingsError.description": "Halaman tetapan ini terhenti selepas ralat skrip. Muat semula pemalam untuk cuba semula.",
   "rune.codemode.interrupted": "Pelaksanaan alat terganggu",
+  "rune.office.openFailed": "Fail ini tidak dapat dipaparkan.",
   "rune.sidecar.startFailed": "Gagal memulakan pelayan: {{error}}",
   "rune.sidecar.missingCommand": "Perintah perkhidmatan tiada",
   "rune.sidecar.exitedWithCode": "Proses pelayan keluar dengan kod {{code}}",

@@ -301,6 +301,7 @@
   "rune.plugins.settingsError.title": "Instellingen van {{name}} konden niet worden weergegeven",
   "rune.plugins.settingsError.description": "Deze instellingenpagina is gestopt na een scriptfout. Herlaad de plug-in om het opnieuw te proberen.",
   "rune.codemode.interrupted": "Uitvoering van tool onderbroken",
+  "rune.office.openFailed": "Dit bestand kon niet worden weergegeven.",
   "rune.sidecar.startFailed": "Starten van server mislukt: {{error}}",
   "rune.sidecar.missingCommand": "Serviceopdracht ontbreekt",
   "rune.sidecar.exitedWithCode": "Serverproces is afgesloten met code {{code}}",

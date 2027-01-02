@@ -301,6 +301,7 @@
   "rune.plugins.settingsError.title": "Innstillingar fyri {{name}} kundu ikki vísast",
   "rune.plugins.settingsError.description": "Henda innstillingarsíðan steðgaði eftir eina skriptvillu. Endurinnles ískoytið fyri at royna aftur.",
   "rune.codemode.interrupted": "Koyring av amboði avbrotin",
+  "rune.office.openFailed": "Henda fílan kundi ikki vísast.",
   "rune.sidecar.startFailed": "Eydnaðist ikki at byrja ambætaran: {{error}}",
   "rune.sidecar.missingCommand": "Vantandi tænastuboð",
   "rune.sidecar.exitedWithCode": "Ambætaratilgongdin endaði við kotu {{code}}",

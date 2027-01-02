@@ -26,6 +26,7 @@ const checks = [
   { name: "external-open", script: join(here, "external-open.mjs") },
   { name: "net-trust", script: join(here, "net-trust.mjs") },
   { name: "engine-revision", script: join(here, "engine-revision.mjs") },
+  { name: "office-engine-revision", script: join(here, "office-engine-revision.mjs") },
   { name: "cursor-allow", script: join(here, "cursor-allow.mjs") },
   { name: "text-clip", script: join(here, "text-clip.mjs") },
   { name: "private-strings", script: join(here, "private-strings.mjs") },
@@ -58,6 +59,7 @@ const DISPATCH_PRIORITY = [
   "motion-check",
   "engine-revision",
   "folder-shape",
+  "office-engine-revision",
 ];
 const DISPATCH_RANK = new Map(DISPATCH_PRIORITY.map((name, i) => [name, i]));
 

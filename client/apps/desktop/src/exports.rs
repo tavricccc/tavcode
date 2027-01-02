@@ -68,6 +68,8 @@ pub(crate) use crate::workspace::system::bundle;
 
 #[allow(unused_imports)]
 pub(crate) use crate::surfaces::{browser, files, glitch, review, terminal, updater};
+#[cfg(feature = "office")]
+pub(crate) use crate::surfaces::office;
 
 #[allow(unused_imports)]
 pub(crate) use crate::dialogs::{connect, mcp, model_picker, model_prefs, settings};

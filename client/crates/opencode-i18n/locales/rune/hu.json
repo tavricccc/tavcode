@@ -301,6 +301,7 @@
   "rune.plugins.settingsError.title": "A(z) {{name}} beállításainak megjelenítése nem sikerült",
   "rune.plugins.settingsError.description": "Ez a beállítási oldal szkripthiba miatt leállt. Az újrapróbáláshoz töltse újra a bővítményt.",
   "rune.codemode.interrupted": "Az eszköz futtatása megszakadt",
+  "rune.office.openFailed": "Ez a fájl nem jeleníthető meg.",
   "rune.sidecar.startFailed": "A szerver indítása nem sikerült: {{error}}",
   "rune.sidecar.missingCommand": "Hiányzó szolgáltatásparancs",
   "rune.sidecar.exitedWithCode": "A szerverfolyamat kilépett a következő kóddal: {{code}}",

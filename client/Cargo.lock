@@ -994,6 +994,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "office-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1044,6 +1052,7 @@ dependencies = [
  "opencode-feature-mentions",
  "opencode-feature-narrow",
  "opencode-feature-notifications",
+ "opencode-feature-office",
  "opencode-feature-open-in",
  "opencode-feature-panels",
  "opencode-feature-plugin-boot",
@@ -1370,6 +1379,30 @@ dependencies = [
  "rune-notify",
  "serde_json",
  "win-install",
+]
+
+[[package]]
+name = "opencode-feature-office"
+version = "0.0.1"
+dependencies = [
+ "authenticode",
+ "browser-policy",
+ "getrandom 0.4.3",
+ "harness-log",
+ "net-trust",
+ "office-protocol",
+ "opencode-i18n",
+ "opencode-kernel",
+ "opencode-ui",
+ "rune",
+ "rune-sha",
+ "rune-theme-opencode",
+ "rustc-hash",
+ "serde_json",
+ "tar-zst",
+ "ureq",
+ "ureq-web",
+ "windows",
 ]
 
 [[package]]

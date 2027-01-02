@@ -301,6 +301,7 @@
   "rune.plugins.settingsError.title": "{{name}} parametrləri göstərilə bilmədi",
   "rune.plugins.settingsError.description": "Bu parametrlər səhifəsi skript xətasından sonra dayandı. Təkrar cəhd etmək üçün plagini yenidən yükləyin.",
   "rune.codemode.interrupted": "Alətin icrası yarımçıq kəsildi",
+  "rune.office.openFailed": "Bu fayl göstərilə bilmədi.",
   "rune.sidecar.startFailed": "Server işə salına bilmədi: {{error}}",
   "rune.sidecar.missingCommand": "Xidmət əmri çatışmır",
   "rune.sidecar.exitedWithCode": "Server prosesi {{code}} kodu ilə başa çatdı",

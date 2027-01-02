@@ -224,6 +224,8 @@ pub fn build() -> Kernel<App> {
     b.add_escape_bands(crate::overlays::escape_band::ALL);
     register_core_systems(&mut b);
     b.with_feature(&crate::surfaces::automations::AutomationsFeature);
+    #[cfg(feature = "office")]
+    b.with_feature(&crate::surfaces::office::OfficeFeature);
     b.with_feature(&crate::surfaces::updater::UpdaterFeature);
     #[cfg(not(target_arch = "wasm32"))]
     b.with_feature(&crate::surfaces::browser::BrowserFeature);

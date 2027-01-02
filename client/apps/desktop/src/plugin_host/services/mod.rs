@@ -20,6 +20,8 @@ mod i18n;
 pub mod images;
 mod net;
 pub mod notifications;
+#[cfg(all(feature = "office", not(target_arch = "wasm32")))]
+pub(crate) mod office;
 mod plugins;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod power;
@@ -82,6 +84,8 @@ pub fn reap(half: &Half, keep_vm: Option<u64>) {
     half.retain_store_defaults(keep_vm);
     #[cfg(not(target_arch = "wasm32"))]
     process::reap(half, keep_vm);
+    #[cfg(all(feature = "office", not(target_arch = "wasm32")))]
+    office::reap(half, keep_vm);
     websocket::reap(half, keep_vm);
     workspace::reap(half, keep_vm);
     app_meta::reap_plugin_badge(Rc::as_ptr(&half.token) as usize, keep_vm);
@@ -155,6 +159,8 @@ pub fn get_service(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult
         "Images" => images::build(ctx, vmx, obj)?,
         "Video" => video::build(ctx, vmx, obj)?,
         "Audio" => audio::build(ctx, vmx, obj)?,
+        #[cfg(all(feature = "office", not(target_arch = "wasm32")))]
+        "Office" => office::build(ctx, vmx, obj)?,
         "Diff" | "Terminal" | "Composer" => super::native::build(ctx, vmx, name, obj)?,
         #[cfg(not(target_arch = "wasm32"))]
         "Browser" | "Embeds" => super::native::build(ctx, vmx, name, obj)?,
@@ -586,6 +592,10 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         Dep::VideoControls(plugin, id) => {
             app.plugins.shared.videos.borrow().controls_tick(plugin, *id).hash(&mut h)
         }
+        #[cfg(feature = "office")]
+        Dep::Office(id) => crate::office::registry::version(*id).hash(&mut h),
+        #[cfg(not(feature = "office"))]
+        Dep::Office(_) => 0.hash(&mut h),
         Dep::Browser => super::native::browser::version(app).hash(&mut h),
         Dep::EmbedEngine => super::native::embeds::engine_version(app).hash(&mut h),
         Dep::Embed(plugin, id) => super::native::embeds::version(app, plugin, id).hash(&mut h),

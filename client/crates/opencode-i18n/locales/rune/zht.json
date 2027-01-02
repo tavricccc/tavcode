@@ -301,6 +301,7 @@
   "rune.plugins.settingsError.title": "{{name}} 設定無法顯示",
   "rune.plugins.settingsError.description": "此設定頁面因指令碼錯誤而停止。請重新載入外掛後再試一次。",
   "rune.codemode.interrupted": "工具執行已中斷",
+  "rune.office.openFailed": "無法顯示此檔案。",
   "rune.sidecar.startFailed": "無法啟動伺服器：{{error}}",
   "rune.sidecar.missingCommand": "缺少服務指令",
   "rune.sidecar.exitedWithCode": "伺服器處理程序已結束，代碼為 {{code}}",

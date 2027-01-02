@@ -301,6 +301,7 @@
   "rune.plugins.settingsError.title": "Ekki tókst að birta stillingar fyrir {{name}}",
   "rune.plugins.settingsError.description": "Þessi stillingasíða stöðvaðist vegna skriftuvillu. Endurhladdu viðbótinni til að reyna aftur.",
   "rune.codemode.interrupted": "Keyrsla verkfæris rofin",
+  "rune.office.openFailed": "Ekki var hægt að birta þessa skrá.",
   "rune.sidecar.startFailed": "Ekki tókst að ræsa þjón: {{error}}",
   "rune.sidecar.missingCommand": "Þjónustuskipun vantar",
   "rune.sidecar.exitedWithCode": "Þjónsferlið hætti með kóðanum {{code}}",

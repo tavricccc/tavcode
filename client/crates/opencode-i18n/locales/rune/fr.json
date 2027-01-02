@@ -301,6 +301,7 @@
   "rune.plugins.settingsError.title": "Échec de l’affichage des paramètres de {{name}}",
   "rune.plugins.settingsError.description": "Cette page de paramètres s’est arrêtée suite à une erreur de script. Rechargez le plugin pour réessayer.",
   "rune.codemode.interrupted": "Exécution de l’outil interrompue",
+  "rune.office.openFailed": "Impossible d’afficher ce fichier.",
   "rune.sidecar.startFailed": "Échec du démarrage du serveur : {{error}}",
   "rune.sidecar.missingCommand": "Commande de service manquante",
   "rune.sidecar.exitedWithCode": "Le processus du serveur s’est arrêté avec le code {{code}}",

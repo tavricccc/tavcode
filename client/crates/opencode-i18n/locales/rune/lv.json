@@ -301,6 +301,7 @@
   "rune.plugins.settingsError.title": "Neizdevās attēlot {{name}} iestatījumus",
   "rune.plugins.settingsError.description": "Šīs iestatījumu lapas darbība apstājās skripta kļūdas dēļ. Pārlādējiet spraudni, lai mēģinātu vēlreiz.",
   "rune.codemode.interrupted": "Rīka izpilde pārtraukta",
+  "rune.office.openFailed": "Šo failu nevarēja parādīt.",
   "rune.sidecar.startFailed": "Neizdevās palaist serveri: {{error}}",
   "rune.sidecar.missingCommand": "Trūkst pakalpojuma komandas",
   "rune.sidecar.exitedWithCode": "Servera process beidzās ar kodu {{code}}",

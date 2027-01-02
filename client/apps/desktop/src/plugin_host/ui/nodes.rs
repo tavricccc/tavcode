@@ -45,6 +45,8 @@ pub fn all() -> Vec<HostNode> {
         ui_nodes::node_fn("genUi", gen_ui),
     ]);
     all.extend(native::nodes());
+    #[cfg(feature = "office")]
+    all.extend(super::office_nodes::all());
     all
 }
 

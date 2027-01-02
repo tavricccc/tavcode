@@ -559,9 +559,10 @@ const readPluginBuf = (rel, full) => {
         .map((d) => d.name)
         .sort(cmpUtf8)
     : [];
+  // `apps/web/Cargo.toml` builds `opencode-desktop` without the `office` feature (`embed_plugins.rs`).
   const webIds = exclM
     ? nativeIds.filter((id) => {
-        if (wasmExcluded.has(id)) return false;
+        if (wasmExcluded.has(id) || id === "microsoft-office") return false;
         const osList = parseManifestOs(readPluginBuf(`plugins/${id}/plugin.toml`, join(pluginsDir, id, "plugin.toml")).toString("utf8"));
         return osList.length === 0 || osList.includes("web");
       })

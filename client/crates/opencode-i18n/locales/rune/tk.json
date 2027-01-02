@@ -301,6 +301,7 @@
   "rune.plugins.settingsError.title": "{{name}} sazlamalaryny görkezip bolmady",
   "rune.plugins.settingsError.description": "Bu sazlamalar sahypasy skript ýalňyşlygy sebäpli togtady. Täzeden synanyşmak üçin plagini täzeden ýükläň.",
   "rune.codemode.interrupted": "Guralyň ýerine ýetirilişi kesildi",
+  "rune.office.openFailed": "Bu faýly görkezip bolmady.",
   "rune.sidecar.startFailed": "Serweri işledip bolmady: {{error}}",
   "rune.sidecar.missingCommand": "Hyzmat buýrugy ýok",
   "rune.sidecar.exitedWithCode": "Serwer prosesi {{code}} kody bilen tamamlandy",

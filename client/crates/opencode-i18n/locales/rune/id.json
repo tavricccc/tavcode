@@ -301,6 +301,7 @@
   "rune.plugins.settingsError.title": "Pengaturan {{name}} gagal dirender",
   "rune.plugins.settingsError.description": "Halaman pengaturan ini berhenti karena kesalahan skrip. Muat ulang plugin untuk mencoba lagi.",
   "rune.codemode.interrupted": "Eksekusi alat terinterupsi",
+  "rune.office.openFailed": "File ini tidak dapat ditampilkan.",
   "rune.sidecar.startFailed": "Gagal memulai server: {{error}}",
   "rune.sidecar.missingCommand": "Perintah layanan tidak ditemukan",
   "rune.sidecar.exitedWithCode": "Proses server keluar dengan kode {{code}}",

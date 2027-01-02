@@ -301,6 +301,7 @@
   "rune.plugins.settingsError.title": "{{name}} の設定の表示に失敗しました",
   "rune.plugins.settingsError.description": "スクリプトエラーにより、この設定ページは停止しました。プラグインを再読み込みしてもう一度お試しください。",
   "rune.codemode.interrupted": "ツールの実行が中断されました",
+  "rune.office.openFailed": "このファイルを表示できませんでした。",
   "rune.sidecar.startFailed": "サーバーの起動に失敗しました: {{error}}",
   "rune.sidecar.missingCommand": "サービスコマンドが見つかりません",
   "rune.sidecar.exitedWithCode": "サーバープロセスがコード {{code}} で終了しました",

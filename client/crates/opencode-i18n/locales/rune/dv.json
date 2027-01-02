@@ -176,6 +176,7 @@
   "rune.plugins.settingsError.title": "{{name}} ގެ ސެޓިންގްސް ރެންޑަރްކުރުން ނާކާމިޔާބުވެއްޖެ",
   "rune.plugins.settingsError.description": "ސްކްރިޕްޓް މައްސަލައެއްގެ ސަބަބުން މި ސެޓިންގްސް ޞަފްޙާ ހުއްޓިއްޖެއެވެ. އަލުން މަސައްކަތްކުރުމަށް ޕްލަގިން ރީލޯޑްކުރައްވާށެވެ.",
   "rune.codemode.interrupted": "ޓޫލް ހިންގުން މެދުކެނޑިއްޖެ",
+  "rune.office.openFailed": "މި ފައިލް ނުދެއްކުނެވެ.",
   "rune.sidecar.startFailed": "ސާވަރު ފެށުން ނާކާމިޔާބުވެއްޖެ: {{error}}",
   "rune.sidecar.missingCommand": "ސާވިސް ކޮމާންޑް ނެތް",
   "rune.sidecar.exitedWithCode": "ސާވަރު ޕްރޮސެސް ކޯޑް {{code}} އާއެކު ނިމިއްޖެ",

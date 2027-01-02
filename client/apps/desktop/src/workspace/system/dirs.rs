@@ -107,6 +107,9 @@ pub fn config() -> Option<PathBuf> {
 pub fn cache() -> Option<PathBuf> {
     Some(app()?.cache().to_owned())
 }
+#[cfg(all(target_arch = "wasm32", feature = "office"))]
+#[inline]
+pub fn cache() -> Option<PathBuf> { None }
 
 /// The log folder: the motion log (and any historical `perf/` logs), what Export logs packs.
 /// macOS keeps the folder it always had on dev (and under `RUNE_DIRS_ROOT`); each other channel's

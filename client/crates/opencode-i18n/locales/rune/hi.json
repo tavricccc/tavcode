@@ -301,6 +301,7 @@
   "rune.plugins.settingsError.title": "{{name}} सेटिंग्स रेंडर नहीं हो सकीं",
   "rune.plugins.settingsError.description": "स्क्रिप्ट त्रुटि के बाद यह सेटिंग्स पृष्ठ रुक गया। पुन: प्रयास करने के लिए प्लगइन को रीलोड करें।",
   "rune.codemode.interrupted": "टूल निष्पादन बाधित हुआ",
+  "rune.office.openFailed": "यह फ़ाइल दिखाई नहीं जा सकी।",
   "rune.sidecar.startFailed": "सर्वर शुरू करने में विफल: {{error}}",
   "rune.sidecar.missingCommand": "सेवा कमांड अनुपलब्ध है",
   "rune.sidecar.exitedWithCode": "सर्वर प्रक्रिया कोड {{code}} के साथ बंद हो गई",

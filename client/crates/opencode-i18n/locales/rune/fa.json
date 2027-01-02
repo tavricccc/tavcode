@@ -301,6 +301,7 @@
   "rune.plugins.settingsError.title": "نمایش تنظیمات {{name}} ناموفق بود",
   "rune.plugins.settingsError.description": "این صفحه تنظیمات پس از یک خطای اسکریپت متوقف شد. برای تلاش دوباره، افزونه را بارگذاری مجدد کنید.",
   "rune.codemode.interrupted": "اجرای ابزار قطع شد",
+  "rune.office.openFailed": "امکان نمایش این فایل وجود نداشت.",
   "rune.sidecar.startFailed": "راه‌اندازی سرور ناموفق بود: {{error}}",
   "rune.sidecar.missingCommand": "دستور سرویس یافت نشد",
   "rune.sidecar.exitedWithCode": "فرایند سرور با کد {{code}} خارج شد",

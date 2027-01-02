@@ -301,6 +301,7 @@
   "rune.plugins.settingsError.title": "Не удалось отобразить настройки {{name}}",
   "rune.plugins.settingsError.description": "Эта страница настроек перестала работать из-за ошибки скрипта. Перезагрузите плагин, чтобы повторить попытку.",
   "rune.codemode.interrupted": "Выполнение инструмента прервано",
+  "rune.office.openFailed": "Не удалось отобразить этот файл.",
   "rune.sidecar.startFailed": "Не удалось запустить сервер: {{error}}",
   "rune.sidecar.missingCommand": "Отсутствует команда службы",
   "rune.sidecar.exitedWithCode": "Процесс сервера завершился с кодом {{code}}",
