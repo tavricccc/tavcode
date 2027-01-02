@@ -402,6 +402,9 @@
   "rune.rename.auto": "自動",
   "rune.sections.addTo": "新增至區段",
   "rune.sidebar.unsentDraft": "未傳送的草稿",
+  "rune.settings.appearance.row.chatBubbles.title": "聊天氣泡模式",
+  "rune.settings.appearance.row.chatBubbles.description": "每段 AI 回覆各用一個氣泡，隱藏思考和工具紀錄",
   "rune.settings.appearance.row.screenReader.title": "螢幕閱讀器",
-  "rune.settings.appearance.row.screenReader.description": "播報聊天狀態並啟用螢幕閱讀器支援，或自動偵測"
+  "rune.settings.appearance.row.screenReader.description": "播報聊天狀態並啟用螢幕閱讀器支援，或自動偵測",
+  "rune.timeline.bubbles.replyFailed": "回覆失敗"
 }
