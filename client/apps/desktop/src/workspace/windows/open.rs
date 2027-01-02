@@ -546,9 +546,6 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
     // What this window's view read from layout when it last rested or closed: its first view
     // is given the same rects, and runs once when the layout agrees with them.
     let layout = life.saved().then(|| (store::load_layout(&id), id.clone()));
-    let perf_handle = crate::shell::perf::WindowHandle::new();
-    let perf_init = perf_handle.clone();
-    let perf_obs = perf_handle.clone();
     let preview_popup = crate::view::tab_preview::PopupBridge::new();
     let preview_init = preview_popup.clone();
     #[cfg(not(target_arch = "wasm32"))]
@@ -569,7 +566,6 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
         },
         move |boot| {
             let mut app = App::new_in_prewarmed(w, boot);
-            crate::shell::perf::install(&mut app, perf_init);
             crate::view::tab_preview::install(&mut app, preview_init);
             app
         },
@@ -584,7 +580,6 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
     let handle = app.handle();
     // `on_ready` fires on every native window creation (including reopen after `release_gpu_when_closed`).
     let mut ready_handle = Some(handle.clone());
-    let mut motion_log = crate::motion_log::Log::default();
     let display_hz = std::rc::Rc::new(std::cell::Cell::new(None::<f64>));
     let display_hz_enc = display_hz.clone();
     // The first frame draws with the appearance the last run saw; the portal's answer follows.
@@ -616,10 +611,8 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
                 crate::launch::ready(s, tx)
             })
         })
-        .on_frame_observation_when(perf_handle.gate(), move |ev| perf_obs.observe(ev))
         .on_frame_encoded(move |f| {
             if let Some(hz) = f.refresh_hz() { display_hz_enc.set(Some(hz)); }
-            crate::telemetry::encoded(f);
             crate::files::trace::frame(f);
         })
         .on_frame_drawn(move |rt| {
@@ -637,14 +630,7 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
             {
                 crate::launch::last_exit::mark_restore_settled(sid);
             }
-            if let Some(frame) = crate::telemetry::last_frame() {
-                crate::telemetry::drawn(rt.state.painted_session(), frame);
-                crate::telemetry::stream_drawn(&rt.state.window.id, frame.0);
-            }
             crate::launch::trace::drawn(rt);
-            motion_log.frame(rt);
-            crate::shell::perf::on_frame_drawn(rt);
-            crate::diag_capture::on_frame_drawn(rt);
             crate::view::pose::on_frame_drawn(&rt.state);
             crate::view::tab_preview::on_frame_drawn(&rt.state);
         })

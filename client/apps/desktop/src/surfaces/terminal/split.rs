@@ -644,10 +644,6 @@ pub(crate) fn close_tab(s: &mut App, wk: &str, id: &str, tx: &mut Tx) {
 pub(crate) fn speech_generation(s: &App, wk: &str, id: &str) -> Option<u64> { ready_module(s).and_then(|m| (m.speech_generation)(s, wk, id)) }
 pub(crate) fn speech_snapshot(s: &App, wk: &str, id: &str) -> Option<SpeechSnap> { ready_module(s).and_then(|m| (m.speech_snapshot)(s, wk, id)) }
 pub(crate) fn speech_cursor_row(s: &App, wk: &str, id: &str) -> Option<u128> { ready_module(s).and_then(|m| (m.speech_cursor_row)(s, wk, id)) }
-#[cfg(feature = "perf-monitor")]
-pub(crate) fn estimated_bytes(s: &App) -> usize { ready_module(s).map_or(0, |m| (m.estimated_bytes)(s)) }
-#[cfg(all(target_arch = "wasm32", feature = "perf-monitor"))]
-pub(crate) fn guest_scratch_bytes(s: &App) -> usize { ready_module(s).map_or(0, |m| (m.guest_scratch_bytes)()) }
 
 #[inline]
 pub(crate) fn sync_or_ready(s: &mut App) -> Option<TerminalSurfaceModule> {

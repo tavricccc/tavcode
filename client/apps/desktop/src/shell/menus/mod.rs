@@ -12,12 +12,6 @@ pub mod menubar {
         let _run = crate::plugin_host::run_menubar;
     };
 
-    #[cfg(feature = "perf-monitor")]
-    #[inline]
-    pub(crate) const fn estimated_bytes() -> usize {
-        0
-    }
-
     #[inline]
     pub(crate) const fn is_active() -> bool {
         false

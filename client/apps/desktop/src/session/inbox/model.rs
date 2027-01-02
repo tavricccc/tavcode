@@ -455,9 +455,6 @@ fn sync_branches(
     changed
 }
 
-#[cfg(feature = "perf-monitor")]
-pub(crate) use super::snap::project_heap_bytes;
-
 /// `runtime::poll`, for a server the window isn't checked out on: branches and archived roots load.
 pub fn poll_branches(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     needs_archived(s) && load_archived(s, now, tx)

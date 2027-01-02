@@ -135,10 +135,6 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
             crate::panels::width::set_panel_compact(app, &sid, &key, compact);
             tx.instant();
         }
-        #[cfg(feature = "perf-monitor")]
-        Request::PerfControl(control) => {
-            crate::shell::perf::apply_control(app, control, tx);
-        }
         Request::ClosePanel { panel, instance } => {
             if let Some(key) = validated_panel_key(app, plugin, &panel, instance.as_deref()) {
                 app.close_side_tab(&key, tx);

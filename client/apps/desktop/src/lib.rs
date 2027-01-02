@@ -236,7 +236,7 @@ mod turn_errors { pub use session_view::turn_errors::*; }
 mod working { pub use session_view::working::*; }
 
 #[allow(unused_imports)]
-pub(crate) use opencode_platform::{askpass, telemetry, wall, wall_ms, web_fetch};
+pub(crate) use opencode_platform::{askpass, wall, wall_ms, web_fetch};
 
 #[path = "workspace/lifecycle/launch/boot/stdio.rs"]
 #[macro_use]
@@ -498,8 +498,7 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
         .virtual_row_cold_budget(NATIVE_VIRTUAL_ROW_COLD_BUDGET.0, NATIVE_VIRTUAL_ROW_COLD_BUDGET.1)
         .lazy_pua_fonts(lazy_pua_fonts())
         .release_gpu_when_minimized(std::time::Duration::from_secs(30))
-        .release_gpu_when_closed()
-        .on_open_files(diag_viewer::on_open_files);
+        .release_gpu_when_closed();
     // Windows: a later launch's task flag from the Electron app's jump list (`deep_links::task`).
     #[cfg(windows)]
     let app = app.on_open_args(deep_links::open_args);
@@ -559,7 +558,6 @@ pub fn run_native() {
         unsafe { std::env::set_var("RUNE_DIRS_ROOT", root) };
     }
     launch::trace::begin();
-    telemetry::launched();
     init_features();
     #[cfg(windows)]
     install::run_if_asked();
@@ -624,7 +622,7 @@ pub fn run_native() {
     // `Renderer::Cpu` (and arms `renderer-gpu-probe` before spawning `rune-gpu-prewarm`).
     #[cfg(target_os = "macos")]
     if !headless() && !drive && appearance::effective_launch_renderer() != settings::Renderer::Cpu {
-        telemetry::startup("launch.gpu", rune::prewarm_gpu);
+        rune::prewarm_gpu();
     }
     notifications::take_activation(rune::extra_args());
     // A jump list from before the swap from OpenCode Desktop's Electron app starts the app with a task flag.
@@ -659,21 +657,14 @@ pub fn run_native() {
         rune::handoff::signal_ready();
         return launch::drive::run();
     }
-    telemetry::startup("launch.platform", rune_mac::launch);
-    telemetry::startup("launch.notifications", notifications::identify);
-    // Windows/Linux: `rune::prewarm_gpu()` spawns `rune-gpu-warm` (DX12/Vulkan) with
-    // `CpuFirst::Auto`. Resolve `effective_launch_renderer()` first to skip saved/recovered
-    // `Renderer::Cpu` and arm `renderer-gpu-probe` before GPU init starts; headless runs wait
-    // until after `launch::defer()` below so `LAUNCH` isn't cached early.
+    rune_mac::launch();
+    notifications::identify();
     #[cfg(not(target_os = "macos"))]
     if !headless() && appearance::effective_launch_renderer() != settings::Renderer::Cpu {
-        telemetry::startup("launch.gpu", rune::prewarm_gpu);
+        rune::prewarm_gpu();
     }
-    // Linux: warms fontconfig's shared collection and common fallback families (symbols, emoji,
-    // CJK, monospace) on a background thread before the first frame so live layouts hit memory
-    // instead of falling back asynchronously. No-op on macOS and Windows.
-    telemetry::startup("launch.fonts", rune::text::prewarm_system_fonts);
-    telemetry::startup("launch.icon", launch::apply_app_icon);
+    rune::text::prewarm_system_fonts();
+    launch::apply_app_icon();
     #[cfg(target_os = "macos")]
     rune::handoff::drain_prev_pid_asn();
     if !headless() {
@@ -698,17 +689,13 @@ pub fn run_native() {
         launch::defer();
     }
     if appearance::effective_launch_renderer() != settings::Renderer::Cpu {
-        telemetry::startup("launch.gpu", rune::prewarm_gpu);
+        rune::prewarm_gpu();
     }
-    let perf_handle = crate::shell::perf::WindowHandle::new();
-    let perf_init = perf_handle.clone();
-    let perf_obs = perf_handle.clone();
     let preview_popup = crate::view::tab_preview::PopupBridge::new();
     let (preview_init, preview_win, preview_rel) = (preview_popup.clone(), preview_popup.clone(), preview_popup);
     let app = rune_app(AppSpec { families: appearance::launch_families(), ..spec(App::new) })
         .init_send(App::prewarm_initial, move |(w, boot)| {
             let mut s = App::new_in_prewarmed(w, boot);
-            crate::shell::perf::install(&mut s, perf_init);
             crate::view::tab_preview::install(&mut s, preview_init);
             s
         })
@@ -717,7 +704,6 @@ pub fn run_native() {
     #[cfg(target_os = "macos")]
     let app = app.titlebar(view::saved_mac_titlebar());
     let mut ready_handle = Some(app.handle());
-    let mut motion_log = motion_log::Log::default();
     let display_hz = std::rc::Rc::new(std::cell::Cell::new(None::<f64>));
     let display_hz_enc = display_hz.clone();
     let app = app
@@ -733,10 +719,8 @@ pub fn run_native() {
                 launch::ready(s, tx)
             });
         })
-        .on_frame_observation_when(perf_handle.gate(), move |ev| perf_obs.observe(ev))
         .on_frame_encoded(move |f| {
             if let Some(hz) = f.refresh_hz() { display_hz_enc.set(Some(hz)); }
-            telemetry::encoded(f);
             files::trace::frame(f);
         })
         .on_frame_drawn(move |rt| {
@@ -746,10 +730,6 @@ pub fn run_native() {
                 rt.state.set_display_hz(hz);
                 rt.state.workspace_panes.browser.host.set_display_hz(hz);
             }
-            if let Some(frame) = telemetry::last_frame() { telemetry::drawn(rt.state.painted_session(), frame); }
-            motion_log.frame(rt);
-            shell::perf::on_frame_drawn(rt);
-            diag_capture::on_frame_drawn(rt);
             crate::view::pose::on_frame_drawn(&rt.state);
             crate::view::tab_preview::on_frame_drawn(&rt.state);
         })

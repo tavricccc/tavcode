@@ -284,16 +284,14 @@ pub(crate) fn effective_next_cursor(
 pub(super) async fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>, wake: &Waker, images: &rune::ImageCache, foreground: bool, mut job: Job) -> bool {
     if stopped(q) { return false; }
     let explicit_open = job.explicit_open();
-    let publish = |job: &mut Job, wire: WireMessagePage, mut read: crate::telemetry::Read, asked: usize| {
+    let publish = |job: &mut Job, wire: WireMessagePage, read_bytes: usize, asked: usize| {
         if stopped(q) { return; }
-        let parsing = Instant::now();
         let cursor = effective_next_cursor(wire.next_cursor, wire.stubs.len(), asked, job.one);
         let stubs = if job.one { Vec::new() } else { wire.stubs };
         let mut messages = wire.messages;
         // Shrink excess parser slack off the UI thread so initial adoption and merges never reallocate.
         messages.shrink_to_fit();
         let msg_count = messages.len();
-        let preparing = Instant::now();
         // Decode thumbnails eagerly only while this foreground job is still the active routed
         // session, never for speculative prefetches (`WARM` / hover) or tabs already left behind.
         let still_active = foreground && job.cursor.is_none() && {
@@ -304,10 +302,8 @@ pub(super) async fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>,
             }
         };
         let prepared_imgs = if still_active { crate::attachments::prepare_images(&messages, images) } else { vec![] };
-        (read.inline_images, read.inline_image_bytes) = crate::attachments::inline_images(&messages);
-        read.prepared = prepared_imgs.iter().map(|p| p.handle()).collect();
-        read.thread = std::thread::current().name().unwrap_or("").to_owned();
-        let wire_bytes = if read.bytes > 0 { read.bytes } else { read.inline_image_bytes + msg_count * 1024 };
+        let (_, inline_image_bytes) = crate::attachments::inline_images(&messages);
+        let wire_bytes = if read_bytes > 0 { read_bytes } else { inline_image_bytes + msg_count * 1024 };
         let img_weight: usize = prepared_imgs.iter().map(|p| p.weight()).sum();
         let history = job.cursor.is_some();
         // Pre-restamp and pre-build the `Send` `TranscriptIndex` off-UI for newest pages so
@@ -320,8 +316,6 @@ pub(super) async fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>,
         } else {
             (messages, None)
         };
-        let done = Instant::now();
-        (read.parse, read.images, read.messages) = (Some((parsing, preparing)), Some((preparing, done)), msg_count);
         let owned = Box::new(OwnedPage {
             page: Page {
                 epoch: job.epoch,
@@ -330,7 +324,6 @@ pub(super) async fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>,
                 cursor, history, read_of: bridge::ReadOf::of(job.cursor.as_deref(), job.one),
                 bytes: wire_bytes + img_weight,
                 images: prepared_imgs,
-                read,
             },
             prepared: prepared_transcript,
         });
@@ -359,16 +352,14 @@ pub(super) async fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>,
     };
     let mut effective_limit = job.limit.max(1);
     let first = foreground && job.cursor.is_none();
-    if let Some((value, asked, ended)) = job.preloaded.take() {
+    if let Some((value, _asked, _ended)) = job.preloaded.take() {
         mark_answered(q, job.epoch);
         if first { rune::marks::mark("session.read.received"); }
-        let read = crate::telemetry::Read { source: "server", fetch: Some((asked, ended)), ..Default::default() };
-        publish(&mut job, value, read, effective_limit);
+        publish(&mut job, value, 0, effective_limit);
         return true;
     }
     let mut single_large = false;
     if first && matches!(job.retry, RetryState::Ready) { rune::marks::mark("session.read.sent"); }
-    let mut start;
     #[cfg(target_arch = "wasm32")]
     let mut attempt = 0u32;
     #[cfg(target_arch = "wasm32")]
@@ -383,8 +374,7 @@ pub(super) async fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>,
             Some(cursor) => format!("/api/session/{}/message?limit={effective_limit}&cursor={}", job.key.id, crate::switcher::encode(cursor)),
             None => format!("/api/session/{}/message?limit={effective_limit}&order=desc", job.key.id),
         };
-        start = Instant::now();
-        crate::telemetry::take_read();
+        super::early::take_read_bytes();
         #[cfg(target_arch = "wasm32")]
         let (fetched, tag_aborted) = {
             let lane_tag = if foreground && job.cursor.is_none() { "fg" } else { "bg" };
@@ -534,13 +524,8 @@ pub(super) async fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>,
     match answer {
         Ok(value) => {
             if first { rune::marks::mark("session.read.received"); }
-            let end = Instant::now();
-            let mut read = crate::telemetry::Read { source: "server", fetch: Some((start, end)), ..Default::default() };
-            if let Some((first_byte, bytes, parsing)) = crate::telemetry::take_read() {
-                (read.first_byte, read.bytes, read.json) = (Some(first_byte), bytes, Some((parsing, end)));
-                read.fetch = Some((start, parsing));
-            }
-            publish(&mut job, value, read, effective_limit);
+            let read_bytes = super::early::take_read_bytes();
+            publish(&mut job, value, read_bytes, effective_limit);
         }
         Err(error) => {
             {

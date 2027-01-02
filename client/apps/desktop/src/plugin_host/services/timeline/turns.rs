@@ -593,11 +593,3 @@ pub(crate) fn prune_turns_cache(
     removed || evicted
 }
 
-/// Approximate heap bytes retained by this window's `TurnsCache` (`0` when absent or borrowed).
-#[cfg(feature = "perf-monitor")]
-pub(crate) fn estimated_bytes(app: &App) -> usize {
-    let Some(slot) = app.kernel.slots.try_untracked(&TIMELINE_NAV) else {
-        return 0;
-    };
-    slot.turns_cache.try_borrow().map_or(0, |cache| cache.estimated_bytes())
-}

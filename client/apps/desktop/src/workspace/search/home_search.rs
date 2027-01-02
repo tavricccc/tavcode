@@ -12,9 +12,6 @@ use opencode_feature_workspace_tools::home_search::HomePages;
 use opencode_feature_workspace_tools::home_search::Status;
 use opencode_feature_workspace_tools::home_search::{HomeSearch, HomeSearchHost};
 
-#[cfg(feature = "perf-monitor")]
-use std::collections::HashSet;
-
 use opencode_kit::model::{Project, SessionInfo};
 use opencode_kit::servers::ServerKey;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -52,20 +49,6 @@ fn session_in_project(s: &App, session: &SessionInfo, project: &Project) -> bool
     // fall back to direct `session.project` match only for non-"global" git projects (never
     // `project_containing`, so nested repos cannot leak into a parent git project).
     project.id != "global" && !session.project.is_empty() && session.project == project.id
-}
-
-/// Approximate heap bytes retained by [`HOME_SEARCH`], deduplicating shared session interner
-/// handles via `seen_bytes`.
-#[cfg(feature = "perf-monitor")]
-pub(crate) fn estimated_bytes(
-    app: &App,
-    seen_bytes: &mut HashSet<usize>,
-    session_bytes: fn(&SessionInfo, &mut HashSet<usize>) -> usize,
-) -> usize {
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    { (split::eager_module().home_search_estimated_bytes)(app, seen_bytes, session_bytes) }
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    { split::ready_module(app).map_or(0, |m| (m.home_search_estimated_bytes)(app, seen_bytes, session_bytes)) }
 }
 
 impl HomeSearchHost for App {

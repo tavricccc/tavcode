@@ -365,15 +365,6 @@ pub(crate) fn trim_session(session: &Session, app: Option<&App>, full_rest: bool
     });
 }
 
-/// Approximate process-wide heap bytes retained across all per-VM `PtySession` handle caches
-/// (sum of `size_of::<(PtyKey, JsObj)>() + 1 + sid.len() + id.len()`; disjoint from
-/// `app.plugins.vm_*`, `app.plugins.host_tables`, off-allocator rows, and `memory.residency`).
-#[cfg(feature = "perf-monitor")]
-#[inline]
-pub(crate) fn estimated_bytes() -> usize {
-    PTY_HANDLES_BYTES.load(Ordering::Relaxed)
-}
-
 /// Returns a frozen `PtySession` for terminal `id` of session `sid`, reusing the per-VM cache when
 /// present (oversized keys over [`MAX_KEY_BYTES`] are still frozen and returned uncached).
 fn session(ctx: &mut HostCtx<'_>, sid: &str, id: &str) -> Val {

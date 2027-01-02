@@ -29,7 +29,7 @@ pub(crate) mod move_recovery;
 mod narrow;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod narrow_story;
-mod palette_sync;
+pub(crate) mod palette_sync;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod peek_story;
 mod regions;
@@ -244,15 +244,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         }
         None if s.window.is_settings() => { clear_rendered_dock(s); settings_window::shell(s, cx) }
         None if crate::servers::connect_screen::should_show(s) => { clear_rendered_dock(s); crate::servers::connect_screen::view(s, p, cx) }
-        None => {
-            let perf_spans = crate::shell::perf::active_span_handle(s);
-            crate::shell::perf::spans::record_opt(
-                perf_spans.as_ref(),
-                crate::shell::perf::spans::VIEW_SHELL,
-                None,
-                || shell(s, p, cx, zoom),
-            )
-        }
+        None => shell(s, p, cx, zoom),
     };
     inner = inner
         .children(s.kernel.overlay_dispatcher.render_all(s, cx))

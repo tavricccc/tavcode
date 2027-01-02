@@ -110,11 +110,6 @@ pub(crate) fn screen(el: El, covered: bool) -> El {
     el.on_drop_files(drop)
         .accepts_files(|path| !session_view::images::drag::is_own(path))
         .accepts_drag(move |s: &App, paths| {
-            // Captures open even without a composer. A tree drag of a .runecap
-            // stays a mention and doesn't fall back to the diagnostic viewer.
-            if crate::diag_viewer::is_single_external_runecap_for(s, paths) {
-                return true;
-            }
             if tree_drag(s, paths) {
                 return false;
             }
@@ -131,8 +126,6 @@ pub(crate) fn composer(el: El) -> El {
 }
 
 pub fn hover(s: &mut App, over: bool, tx: &mut Tx) {
-    #[cfg(not(target_arch = "wasm32"))]
-    let over = over && !tx.drag_paths().is_some_and(|paths| crate::diag_viewer::is_single_external_runecap_for(s, paths));
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     (crate::attachments::split::eager_module().dropzone_hover)(s, over, tx);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -167,10 +160,6 @@ fn mention(s: &mut App, paths: &[PathBuf], tx: &mut Tx) {
 }
 
 pub fn drop(s: &mut App, paths: &[PathBuf], tx: &mut Tx) {
-    #[cfg(not(target_arch = "wasm32"))]
-    if crate::diag_viewer::try_open_dropped_paths(s, paths, tx) {
-        return;
-    }
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     (crate::attachments::split::eager_module().dropzone_drop)(s, paths, tx);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]

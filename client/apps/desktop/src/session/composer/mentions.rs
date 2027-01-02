@@ -16,8 +16,6 @@
 mod split;
 
 use std::borrow::Cow;
-#[cfg(feature = "perf-monitor")]
-use std::collections::HashSet;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use std::ops::Range;
 use std::rc::Rc;
@@ -150,19 +148,6 @@ pub fn query(app: &App) -> Option<String> {
 /// The highlighted row key in the open `@` list (synchronous, no `dyn MentionsHost`).
 pub fn active(app: &App) -> Option<String> {
     app.kernel.slots.get(&crate::suggestions::SUGGEST).state.context().and_then(|l| l.active.id()).map(str::to_owned)
-}
-
-/// Approximate heap bytes retained by [`MENTIONS`] and [`SESSION_REFS`], deduplicating shared
-/// session interner handles via `seen_bytes`.
-#[cfg(feature = "perf-monitor")]
-pub(crate) fn estimated_bytes(
-    app: &App,
-    seen_bytes: &mut HashSet<usize>,
-    session_bytes: fn(&SessionInfo, &mut HashSet<usize>) -> usize,
-) -> usize {
-    let mentions = app.kernel.slots.try_untracked(&MENTIONS).map_or(0, |m| m.estimated_bytes(seen_bytes, session_bytes));
-    let refs = app.kernel.slots.try_untracked(&SESSION_REFS).map_or(0, |r| r.estimated_bytes(seen_bytes));
-    mentions.saturating_add(refs)
 }
 
 /// Drops cached mentions and session-ref lookups belonging to `key` (or an equivalent peer)

@@ -21,7 +21,7 @@ use crate::{
     history, inbox_model, jobs, knobs, launch, layout_state, model_prefs, plugin_host, popup,
     projects, recent_page, restore, send_failed, servers, session_catalog, session_pages,
     session_status, settings, shortcuts, start_location, status_toast, stop, switcher, tabs,
-    telemetry, turn_diffs, view, wall_ms, windows,
+    turn_diffs, view, wall_ms, windows,
 };
 
 // A static, not a const: a const's bytes are copied into every codegen unit that names it.
@@ -343,7 +343,7 @@ impl App {
     /// `new`, for window `window`: its own tabs and page.
     pub(crate) fn new_window(window: windows::Window) -> App {
         rune::marks::mark("state.load");
-        let mut app = telemetry::startup("launch.load", || Self::load(window));
+        let mut app = Self::load(window);
         if app.persists() {
             knobs::restore(&mut app);
         }
@@ -442,7 +442,7 @@ impl App {
             servers::runtime::bind(self, server)
         };
         let is_settings = self.window.is_settings();
-        let mut doc = if is_settings { Default::default() } else { telemetry::startup("launch.window_doc", || restore::read_window(self)) };
+        let mut doc = if is_settings { Default::default() } else { restore::read_window(self) };
         let explicit_session = arg("--session");
         let saved_session_server = launch::boot::evict::prepare_explicit_session_doc(&mut doc, explicit_session.as_deref());
         if !is_settings {
@@ -475,7 +475,7 @@ impl App {
         crate::pickers::saved::restore(self);
         let boot_previews_deferred = !is_settings && deferred && !local_disabled;
         if !is_settings {
-            telemetry::startup("launch.restore_ui", || self.restore_ui(&doc, &server.base));
+            self.restore_ui(&doc, &server.base);
             launch::boot::evict::apply_explicit_session_route(self, explicit_session.as_deref(), saved_session_server);
             if local_disabled {
                 let on_sidecar = match &*self.route {

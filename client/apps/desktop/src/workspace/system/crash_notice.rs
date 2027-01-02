@@ -167,7 +167,7 @@ pub fn poll(s: &mut App) -> bool {
         (Reason::Fatal, Some(sk)) => t!("rune.crash.fatal.skipped", session = display_session_name(s, sk)),
     };
     let restored_line = restored.then(|| t!("rune.crash.restored").to_owned());
-    let buttons = if skipped.is_some() { vec![NativeButton::OpenSkippedSession, NativeButton::ExportLogs] } else { vec![NativeButton::ExportLogs] };
+    let buttons = if skipped.is_some() { vec![NativeButton::OpenSkippedSession] } else { Vec::new() };
     let id = crate::status_toast::crash_notice(s, title, description, restored_line, buttons);
     let _ = step(s.kernel.slots.get_mut(&CRASH_NOTICE), Event::ToastBound { id });
     true

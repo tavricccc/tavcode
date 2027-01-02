@@ -644,7 +644,6 @@ mod imp {
         let mut wakes = Collected::None;
         {
             let mut members = peer.members.borrow_mut();
-            let motion_wanted = members.len() > 1 && crate::motion_log::wanted();
             for m in members.iter_mut() {
                 if m.token == token || m.wake_state.mode.is_visible() {
                     m.heard.extend(applied.iter().cloned());
@@ -655,7 +654,7 @@ mod imp {
                     }
                     continue;
                 }
-                let wants = if motion_wanted { STREAM_ALL } else { m.wake_state.stream_wants };
+                let wants = m.wake_state.stream_wants;
                 let (mut pushed, mut skipped) = (false, false);
                 if wants == STREAM_ALL {
                     m.heard.extend(applied.iter().cloned());

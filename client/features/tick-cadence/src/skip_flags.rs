@@ -28,27 +28,20 @@ pub const SKIP_DROPZONE_QUIET: u64 = 1 << 18;
 pub const SKIP_HISTORY_QUIET: u64 = 1 << 19;
 pub const SKIP_LAUNCH_QUIET: u64 = 1 << 20;
 pub const SKIP_LAYOUT_QUIET: u64 = 1 << 21;
-pub const SKIP_DIAG_VIEWER_QUIET: u64 = 1 << 22;
-pub const SKIP_POPUP_QUIET: u64 = 1 << 23;
-pub const SKIP_PLUGINS_QUIET: u64 = 1 << 24;
-pub const SKIP_BROWSER_IDLE: u64 = 1 << 25;
-pub const SKIP_RUNE_MCP_QUIET: u64 = 1 << 26;
-pub const SKIP_LINE_REVEAL_QUIET: u64 = 1 << 27;
-pub const SKIP_NAV_IDLE: u64 = 1 << 28;
-pub const SKIP_SERVERS_RUNTIME_QUIET: u64 = 1 << 29;
-const SKIP_DRAFT_QUIET: u64 = 1 << 30;
-pub const SKIP_BG_SERVERS_QUIESCENT: u64 = 1 << 31;
-const SKIP_UPDATER_QUIET: u64 = 1 << 32;
+pub const SKIP_POPUP_QUIET: u64 = 1 << 22;
+pub const SKIP_PLUGINS_QUIET: u64 = 1 << 23;
+pub const SKIP_BROWSER_IDLE: u64 = 1 << 24;
+pub const SKIP_RUNE_MCP_QUIET: u64 = 1 << 25;
+pub const SKIP_LINE_REVEAL_QUIET: u64 = 1 << 26;
+pub const SKIP_NAV_IDLE: u64 = 1 << 27;
+pub const SKIP_SERVERS_RUNTIME_QUIET: u64 = 1 << 28;
+const SKIP_DRAFT_QUIET: u64 = 1 << 29;
+pub const SKIP_BG_SERVERS_QUIESCENT: u64 = 1 << 30;
+const SKIP_UPDATER_QUIET: u64 = 1 << 31;
 
-/// Every quiet-mode skip bit (all `SKIP_*` flags in `0..=32` except `SKIP_DRAG`, plus omitting the
-/// native-only `SKIP_DIAG_VIEWER_QUIET` bit on `wasm32`).
-/// Required in `PollCadenceDecision::skip_mask` before `tick::poll` may fast-exit before `SpanBatch`.
-#[cfg(not(target_arch = "wasm32"))]
-pub const FAST_EXIT_REQUIRED_SKIP_MASK: u64 = ((1u64 << 33) - 1) & !SKIP_DRAG;
-
-#[cfg(target_arch = "wasm32")]
-pub const FAST_EXIT_REQUIRED_SKIP_MASK: u64 =
-    ((1u64 << 33) - 1) & !(SKIP_DRAG | SKIP_DIAG_VIEWER_QUIET);
+/// Every quiet-mode skip bit (all `SKIP_*` flags in `0..=31` except `SKIP_DRAG`).
+/// Required in `PollCadenceDecision::skip_mask` before `tick::poll` may fast-exit.
+pub const FAST_EXIT_REQUIRED_SKIP_MASK: u64 = ((1u64 << 32) - 1) & !SKIP_DRAG;
 
 /// Scheduled system names not covered by [`FAST_EXIT_REQUIRED_SKIP_MASK`] whose idle/deadline
 /// invariants are explicitly verified by `tick::poll`'s pre-`SpanBatch` fast exit. Any newly
@@ -141,8 +134,8 @@ pub fn system_skip_flags(name: &'static str) -> u64 {
         "windows.persist" | "restore.persist" | "tab_hibernate.poll" | "keep_awake.poll" | "annotations.poll_saved"
         | "updater.poll_owed" | "windows.peer.behind" | "reconnect.audit"
         | "servers.health" | "projects.home" | "launch.trace"
-        | "appearance.poll" | "text_rendering.poll" | "language.poll" | "diag_capture.poll"
-        | "export_logs.poll" | "install_cli.poll"
+        | "appearance.poll" | "text_rendering.poll" | "language.poll"
+        | "install_cli.poll"
         | "glitch.poll" | "open_in.poll"
         | "automations.poll" | "snooze-tabs.poll"
         | "session_menu.unread" | "session_menu.preferences" => {
@@ -180,7 +173,6 @@ pub fn system_skip_flags(name: &'static str) -> u64 {
         "history.jump" | "history.fork" => SKIP_HISTORY_QUIET,
         "launch.poll" => SKIP_LAUNCH_QUIET,
         "layout_state.poll" => SKIP_LAYOUT_QUIET,
-        "diag_viewer.poll" => SKIP_DIAG_VIEWER_QUIET,
         "popup.poll" => SKIP_POPUP_QUIET,
         "plugin_host.poll" => SKIP_PLUGINS_QUIET,
         "switcher.poll" => SKIP_SWITCHER_IDLE | SKIP_DRAG,

@@ -11,8 +11,6 @@ pub use opencode_ui::toast::{
 pub(crate) use opencode_ui::toast::noted;
 
 use std::path::Path;
-#[cfg(all(not(target_arch = "wasm32"), feature = "perf-monitor"))]
-use std::path::PathBuf;
 
 use rune::{El, LiveRegion, Tx};
 
@@ -26,7 +24,6 @@ use crate::rewind::UndoRewind;
 pub enum NativeButton {
     OpenSkippedSession,
     OpenAppearanceSettings,
-    ExportLogs,
 }
 
 /// A plugin toast's button (`ToastAction` with `run`): it closes the toast, then runs `run` in its
@@ -66,9 +63,6 @@ pub enum DesktopToastAction {
     /// Stops an adopted mismatched local background service and starts the bundled CLI.
     #[cfg(not(target_arch = "wasm32"))]
     RestartLocalServer,
-    /// Copies a saved local file to the OS clipboard when the user clicks the toast button.
-    #[cfg(all(not(target_arch = "wasm32"), feature = "perf-monitor"))]
-    CopyFile(PathBuf),
     /// Opens Settings › Extensions › Plugins revealed to the plugin that failed to start.
     OpenPluginSettings(String),
     /// Plugin toast button.
@@ -158,12 +152,6 @@ impl ToastHost for App {
                 label: opencode_i18n::t!("rune.sidecar.versionMismatch.restart").to_owned(),
                 dedup: "restart-local-server".to_owned(),
             },
-            #[cfg(all(not(target_arch = "wasm32"), feature = "perf-monitor"))]
-            DesktopToastAction::CopyFile(_) => ActionMeta {
-                key: "toast-copy-file",
-                label: "Copy file".to_owned(),
-                dedup: "copy-file".to_owned(),
-            },
             DesktopToastAction::OpenPluginSettings(plugin_id) => ActionMeta {
                 key: "toast-open-plugin-settings",
                 label: opencode_i18n::t!("rune.plugins.startFailed.action").to_owned(),
@@ -193,16 +181,10 @@ impl ToastHost for App {
                     dismiss_id(self, id);
                     self.open_settings_page(crate::settings::pages::Page::Appearance, tx);
                 }
-                NativeButton::ExportLogs => self.export_logs(),
             },
             DesktopToastAction::Updater(button) => crate::updater::toast_pressed(self, id, button, tx),
             #[cfg(not(target_arch = "wasm32"))]
             DesktopToastAction::RestartLocalServer => crate::servers::sidecar::restart_from_toast(self, tx),
-            #[cfg(all(not(target_arch = "wasm32"), feature = "perf-monitor"))]
-            DesktopToastAction::CopyFile(path) => {
-                dismiss_id(self, id);
-                tx.copy_formats(rune::ClipboardOffer::new().files([path]));
-            }
             DesktopToastAction::OpenPluginSettings(plugin_id) => {
                 dismiss_id(self, id);
                 crate::plugin_host::ui::view::open_plugin_settings(self, &plugin_id, tx);
@@ -282,7 +264,6 @@ pub fn crash_notice(
             let (key, label) = match b {
                 NativeButton::OpenSkippedSession => ("toast-open-anyway", opencode_i18n::t!("rune.crash.openAnyway")),
                 NativeButton::OpenAppearanceSettings => ("toast-open-appearance-settings", opencode_i18n::t!("command.settings.open")),
-                NativeButton::ExportLogs => ("toast-export-logs", opencode_i18n::t!("command.logs.export")),
             };
             let btn = if i > 0 {
                 ToastButton::secondary(label, DesktopToastAction::Native(b))
@@ -321,18 +302,6 @@ pub fn plugin_start_failed(s: &mut App, plugin_id: String, name: &str) -> u64 {
     );
     s.kernel.slots.get_mut(&crate::speech::SPEECH).urgent();
     id
-}
-
-/// Shows `title` for [`DURATION`] s with a "Copy file" button that copies `path` to the OS
-/// clipboard when clicked.
-#[cfg(all(not(target_arch = "wasm32"), feature = "perf-monitor"))]
-pub fn say_copy_file(s: &mut App, title: impl Into<String>, path: PathBuf) -> u64 {
-    let (title, description) = noted(s, title.into(), String::new());
-    let e = Entry {
-        action: Some(ToastAction::Custom(DesktopToastAction::CopyFile(path))),
-        ..Entry::new(title, description, false)
-    };
-    show(s, e, Some(DURATION))
 }
 
 /// Shows `"Reverted"` with an `"Undo"` button bound to `undo`.

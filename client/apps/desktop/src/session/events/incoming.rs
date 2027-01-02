@@ -14,8 +14,6 @@ mod batch;
 mod deleted;
 mod resync;
 
-#[cfg(feature = "perf-monitor")]
-pub(crate) use batch::backlog_bytes;
 pub(crate) use batch::{
     begin_frame_slice, has_backlog, has_backlog_or_catch_up, poll, poll_background,
     stream_slice_exhausted,
@@ -64,7 +62,7 @@ fn is_non_heard(m: &Incoming) -> bool {
     ) || matches!(m, Incoming::DefaultDirectory(_, d) if d.is_empty())
 }
 
-fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_heard_check: &mut bool, tx: &mut Tx) -> bool {
+fn react_heard(s: &mut App, h: &crate::events::Heard, need_heard_check: &mut bool, tx: &mut Tx) -> bool {
     let mut changed = false;
     let is_status = matches!(h, crate::events::Heard::Message(m) if is_non_heard(m));
     if is_status {
@@ -75,7 +73,6 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
     }
     changed |= match h {
         crate::events::Heard::Event(e) => {
-            if motion_wanted { s.diag.motion_events.note(&e.ty); }
             let deleted = (e.ty == "session.deleted")
                 .then(|| e.data["sessionID"].as_str().filter(|sid| !sid.is_empty()))
                 .flatten()
@@ -612,7 +609,6 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             return admitted;
         }
         Incoming::Event { ty, data } => {
-            if crate::motion_log::wanted() { s.diag.motion_events.note(&ty); }
             return s.live_event(ty, data, tx);
         }
         m @ (Incoming::Delta(_)
@@ -624,7 +620,6 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             let crate::events::Heard::Event(e) = s.apply_shared(m) else {
                 return false;
             };
-            if crate::motion_log::wanted() { s.diag.motion_events.note(&e.ty); }
             return s.react_live(&e, tx);
         }
         Incoming::Status(e) => status_toast::from_server(s, e),

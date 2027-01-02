@@ -346,7 +346,7 @@ impl App {
                 .cloned()
                 .unwrap_or_default();
         }
-        let mut quotes = if command.is_none() { self.kernel.slots.get(&crate::quote::QUOTE).quotes() } else { Vec::new() };
+        let quotes = if command.is_none() { self.kernel.slots.get(&crate::quote::QUOTE).quotes() } else { Vec::new() };
         // A file comment attaches its lines (`request.ts:186-207`), before the file context.
         // Comments touching removed diff lines omit the file attachment on all targets (the
         // prompt text carries the path and side, and the working-tree file lacks removed lines

@@ -200,26 +200,6 @@ impl AddMenu {
         self.bump_pending_gen();
     }
 
-    /// Approximate heap bytes retained by parked draft shell modes, pending command/shell writes,
-    /// and `Slash` command slots and projection buffers.
-    #[cfg(feature = "perf-monitor")]
-    pub(crate) fn estimated_bytes(&self) -> usize {
-        let mut total = self
-            .parked
-            .capacity()
-            .saturating_mul(size_of::<String>() + size_of::<Mode>() + 1);
-        for key in self.parked.keys() {
-            total = total.saturating_add(key.capacity());
-        }
-        total = total
-            .saturating_add(
-                self.pending_exec
-                    .capacity()
-                    .saturating_mul(size_of::<(String, PendingExec)>()),
-            )
-            .saturating_add(self.slash.estimated_bytes());
-        total
-    }
 }
 
 impl App {

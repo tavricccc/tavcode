@@ -40,8 +40,6 @@ pub(crate) struct SessionOverlaysModule {
     pub(super) todos_shown: fn(&App, &str) -> Vec<Todo>,
     pub(super) todos_rest: fn(&App, &dyn Fn(&str) -> bool),
     pub(super) todos_close: fn(&App),
-    #[cfg(feature = "perf-monitor")]
-    pub(super) todos_plan_cache_bytes: fn() -> usize,
     #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
     pub(super) todos_session_todos: fn(&Transcript, Option<&str>) -> Vec<Todo>,
     pub(super) todos_sync: fn(&mut App, f64, &mut Tx) -> bool,
@@ -92,8 +90,6 @@ pub(super) fn build_module() -> SessionOverlaysModule {
         todos_shown: |s, id| todos::shown_todos(s, id),
         todos_rest: todos_rest_impl,
         todos_close: |s| todos::close(s),
-        #[cfg(feature = "perf-monitor")]
-        todos_plan_cache_bytes: todos::plan_cache_bytes,
         #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
         todos_session_todos: todos::session_todos,
         todos_sync: |s, now, tx| todos::sync(s, now, tx),

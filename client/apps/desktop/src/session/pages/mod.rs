@@ -283,8 +283,6 @@ pub(crate) struct Page {
     pub(crate) read_of: bridge::ReadOf,
     pub(crate) images: Vec<crate::attachments::PreparedImage>,
     pub(crate) bytes: usize,
-    /// How the reader got it, for the open's trace.
-    pub(crate) read: crate::telemetry::Read,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -618,9 +616,7 @@ impl crate::App {
 
     fn show_page_with(&mut self, page: &Page, owned: Option<OwnedMessages>, from_cache: bool, tx: &mut rune::Tx) {
         self.tail_page(&page.key.id);
-        let shown = Instant::now();
         self.merge_page(page, owned, from_cache, tx);
-        crate::telemetry::page(&page.key.id, page.history, &page.read, (shown, Instant::now()));
     }
 
     fn merge_joined(&mut self, page: &Page, mut owned: Option<OwnedMessages>, from_cache: bool, tx: &mut rune::Tx) {

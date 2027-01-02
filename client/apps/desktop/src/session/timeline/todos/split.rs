@@ -26,7 +26,7 @@ mod unloaded;
 mod vtable;
 
 use std::sync::Arc;
-#[cfg(any(not(all(target_arch = "wasm32", rune_wasm_split)), feature = "perf-monitor"))]
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 use std::sync::OnceLock;
 
 use opencode_feature_timeline_extras::todos::Todo;
@@ -46,9 +46,6 @@ use crate::{App, Route};
 
 /// Per-window split slot and deferred interaction state (`0` new `App` fields).
 pub(super) static SESSION_OVERLAYS_SPLIT: Slot<SessionOverlaysSplit> = Slot::new_untracked_mut();
-
-#[cfg(all(target_arch = "wasm32", rune_wasm_split, feature = "perf-monitor"))]
-static PLAN_CACHE_BYTES: OnceLock<fn() -> usize> = OnceLock::new();
 
 /// Per-window loader slot and lazy coordination state stored in [`SESSION_OVERLAYS_SPLIT`].
 pub(super) struct SessionOverlaysSplit {
@@ -270,16 +267,6 @@ pub(super) fn todos_close(s: &mut App) {
         }
         lazy::on_close(s);
     }
-}
-
-#[cfg(feature = "perf-monitor")]
-pub(super) fn todos_plan_cache_bytes() -> usize {
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    {
-        (eager_module().todos_plan_cache_bytes)()
-    }
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    PLAN_CACHE_BYTES.get().map_or(0, |f| f())
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]

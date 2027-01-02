@@ -34,13 +34,6 @@ use super::search::split::{self, Target};
 use crate::pickers::PickerHost as _;
 use crate::{App, Route, Source};
 
-/// Session-import state types for memory accounting; `App::import_session` dispatches behind
-/// `#[rune::split("switcher")]`.
-#[cfg(feature = "perf-monitor")]
-pub mod import {
-    pub use opencode_feature_projects::import::State;
-}
-
 /// Remote directory picker types and split-aware entrypoints behind `#[rune::split("switcher")]`.
 pub mod remote_picker {
     use std::rc::Rc;

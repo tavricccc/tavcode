@@ -316,17 +316,9 @@ impl App {
             if matches!(ty, "session.text.delta" | "session.step.streamed") {
                 crate::speech::event(self, ty, data, sid);
             }
-            let shows_family = (ty == "session.text.delta").then(|| {
-                let shows = self.shows_transcript(sid);
-                if shows {
-                    crate::telemetry::streamed_at(&self.window.id, sid, e.hub_at);
-                }
-                shows
-            });
             return done.transcript
                 && (self.showing_transcript_directly(sid)
-                    || (done.child_summary
-                        && shows_family.unwrap_or_else(|| self.shows_transcript(sid))));
+                    || (done.child_summary && self.shows_transcript(sid)));
         }
         let mut changed = (is_execution_ended(ty)
             || matches!(

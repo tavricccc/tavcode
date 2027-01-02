@@ -127,13 +127,21 @@ impl Early {
     }
 }
 
+thread_local! {
+    static READ_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(super) fn take_read_bytes() -> usize {
+    READ_BYTES.with(|b| b.replace(0))
+}
+
 /// The live reader's direct HTTP reads of `server`.
 pub(super) fn fetch(server: Server) -> Fetch {
     Arc::new(move |path, opts: FetchOpts| {
         let (server, path) = (server.clone(), path.to_owned());
         Box::pin(async move {
             server.read_message_page(&path, opts.explicit_open, opts.single_message).await.map(|(page, t)| {
-                crate::telemetry::note_read(t.first_byte, t.bytes, t.parsing);
+                READ_BYTES.with(|b| b.set(t.bytes));
                 page
             })
         })

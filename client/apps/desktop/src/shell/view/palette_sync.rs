@@ -1,10 +1,16 @@
 //! Per-window palette, contrast, readability, accessibility, and `RenderTier` thread-local sync
 //! shared between `view::app` and isolated `RetainedRegion` builders.
 
+use std::cell::Cell;
+
+use opencode_kernel::Slot;
 use rune::Cx;
 
 use crate::App;
 use crate::palette::{Pal, pal};
+
+/// Per-window accessibility state latched in root `view::app()` for multi-window retained palette sync.
+pub(crate) static A11Y_ACTIVE: Slot<Cell<bool>> = Slot::new_untracked_mut();
 
 /// Active shared palette paired with RAII guards restoring the thread-local `RenderTier` and
 /// (for isolated `RetainedRegion` splices) the prior thread-local `a11y_active` flag.
@@ -51,8 +57,8 @@ pub(crate) fn sync_window_palette(s: &App, cx: &Cx<App>) -> WindowPalette {
     // Subscribe the root view so OS screen-reader toggles (e.g. `SPI_GETSCREENREADER`) trigger a
     // redraw immediately and let `speech::poll` refresh `speech::screen_reader`.
     let _ = cx.system_screen_reader();
-    if let Some(slot) = s.kernel.slots.try_untracked(&crate::shell::perf::PERF) {
-        slot.a11y_active.set(a11y_active);
+    if let Some(slot) = s.kernel.slots.try_untracked(&A11Y_ACTIVE) {
+        slot.set(a11y_active);
     }
     opencode_ui::style::set_a11y_active(a11y_active);
     sync_window_palette_inner(s, cx, None)
@@ -68,8 +74,8 @@ pub(crate) fn sync_retained_window_palette(s: &App, cx: &Cx<App>) -> WindowPalet
     let window_a11y = s
         .kernel
         .slots
-        .try_untracked(&crate::shell::perf::PERF)
-        .map_or(prev_a11y, |slot| slot.a11y_active.get());
+        .try_untracked(&A11Y_ACTIVE)
+        .map_or(prev_a11y, Cell::get);
     opencode_ui::style::set_a11y_active(window_a11y);
     sync_window_palette_inner(s, cx, Some(prev_a11y))
 }

@@ -244,10 +244,6 @@ pub fn deferred() -> bool { DEFERRED.load(Ordering::Relaxed) }
 /// `LocationMiddleware` fan-out. The projects' answer says whether the server is OpenCode's.
 const TIER0_READS: [&str; 3] = ["/api/project", opencode_kit::client::SESSION_INDEX_PATH, "/api/session/active"];
 
-/// Telemetry path labels for Tier-1 boot catalogs (matched 1:1 with `PickerList::ALL`).
-#[cfg(not(target_arch = "wasm32"))]
-const TIER1_TELEMETRY_PATHS: [&str; 4] = ["/api/provider", "/api/config", "/api/model", "/api/agent"];
-
 /// True when `boot.js` stashed a settled 2xx `${base}/api/info` entry in `window.opencodeStarted`
 /// (before adoption) matching `server`'s auth header, keeping offline setup cards clean.
 #[cfg(target_arch = "wasm32")]
@@ -300,22 +296,13 @@ impl First {
 
     async fn fetch_with_tier1(server: &Server, include_tier1: bool) -> Result<First, String> {
         let get_projects = |path: &'static str| async move {
-            let start = Instant::now();
-            let r = server.get_json_with(path, parse_projects_wire_bytes).await;
-            crate::telemetry::launch_read(path, start);
-            r
+            server.get_json_with(path, parse_projects_wire_bytes).await
         };
         let get_sessions = |path: &'static str| async move {
-            let start = Instant::now();
-            let r = server.fetch_sessions(path).await;
-            crate::telemetry::launch_read(path, start);
-            r
+            server.fetch_sessions(path).await
         };
         let get_active = |path: &'static str| async move {
-            let start = Instant::now();
-            let r = server.get_json_with(path, parse_active_session_ids_bytes).await.map(|ids| ids.into_iter().collect::<HashSet<String>>());
-            crate::telemetry::launch_read(path, start);
-            r
+            server.get_json_with(path, parse_active_session_ids_bytes).await.map(|ids| ids.into_iter().collect::<HashSet<String>>())
         };
         let [projects_path, sessions_path, active_path] = TIER0_READS;
         #[cfg(target_arch = "wasm32")]
@@ -337,12 +324,9 @@ impl First {
                 let s = scope.spawn(move || block_on_fast(get_sessions(sessions_path)));
                 let ac = scope.spawn(move || block_on_fast(get_active(active_path)));
                 let t1 = include_tier1.then(|| {
-                    crate::connect::PickerList::ALL.into_iter().zip(TIER1_TELEMETRY_PATHS).map(|(list, path)| {
+                    crate::connect::PickerList::ALL.into_iter().map(|list| {
                         scope.spawn(move || {
-                            let start = Instant::now();
-                            let r = block_on_fast(crate::connect::picker_reads::fetch_boot_staged(server, list));
-                            crate::telemetry::launch_read(path, start);
-                            r
+                            block_on_fast(crate::connect::picker_reads::fetch_boot_staged(server, list))
                         })
                     }).collect::<Vec<_>>()
                 });

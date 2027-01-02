@@ -53,12 +53,6 @@ thread_local! { static TEXT_W: StampCache<(Box<str>, StyleKey), f32, TEXT_W_CACH
 /// Releases the narrow-chrome text-width cache and its backing map allocation.
 pub(crate) fn clear_text_w_cache() { TEXT_W.try_with(StampCache::clear).ok(); }
 
-/// Approximate heap bytes retained by the narrow-chrome text-width measurement cache.
-#[cfg(feature = "perf-monitor")]
-pub(crate) fn text_w_cache_bytes() -> usize {
-    TEXT_W.try_with(|cache| cache.estimated_bytes(|(text, _)| text.len())).unwrap_or(0)
-}
-
 /// `text`'s width in `style`, as layout will set it on one line.
 pub(super) fn text_w(text: &str, style: TextStyle) -> f32 {
     if text.len() > TEXT_W_MAX_BYTES { return rune::text::measure(text, &[], style, None).0; }

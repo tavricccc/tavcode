@@ -11,9 +11,7 @@ members = [
     "features/cold-pack",
     "features/composer-input",
     "features/connect",
-    "features/diag",
     "features/dictation",
-    "features/export-logs",
     "features/files",
     "features/find",
     "features/history",
@@ -62,7 +60,6 @@ members = [
     "crates/opencode-servers",
     "crates/opencode-storage",
     "crates/opencode-ui",
-    "crates/otlp-lite",
     "crates/project-icon",
     "crates/rune-drive",
     "crates/rune-parts",
@@ -140,7 +137,6 @@ procwatch = { git = "https://github.com/anomalyco/rune", rev = "5f6a44bebfe71ff0
 rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "5f6a44bebfe71ff04f8e9eadd8fa63f0735800f2" }
 rune-mac = { git = "https://github.com/anomalyco/rune", rev = "5f6a44bebfe71ff04f8e9eadd8fa63f0735800f2" }
 rune-notify = { git = "https://github.com/anomalyco/rune", rev = "5f6a44bebfe71ff04f8e9eadd8fa63f0735800f2" }
-rune-perf-monitor = { git = "https://github.com/anomalyco/rune", rev = "5f6a44bebfe71ff04f8e9eadd8fa63f0735800f2", features = ["ui"] }
 rune-register = { git = "https://github.com/anomalyco/rune", rev = "5f6a44bebfe71ff04f8e9eadd8fa63f0735800f2" }
 rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "5f6a44bebfe71ff04f8e9eadd8fa63f0735800f2" }
 rune-sha = { git = "https://github.com/anomalyco/rune", rev = "5f6a44bebfe71ff04f8e9eadd8fa63f0735800f2" }
@@ -318,7 +314,7 @@ opt-level = 0
 # GPU upload stays in `rune-gpu`/`rune-render-core`, `rune-preview` serves `rune-devtools`, and
 # `rune-runtime-a11y` builds the tree only on assistive-client queries. Hot `rune-host`,
 # `rune-gpu`, `rune-objc`, `rune-render-*`, `rune-present`, `rune-audio`, `rune-highlights`,
-# `rune-perf-monitor`, `rune-knobs`, and `rune-i18n` stay at -O2/-O3.
+# `rune-knobs`, and `rune-i18n` stay at -O2/-O3.
 [profile.dev.package.rune-media-av]
 opt-level = 0
 [profile.dev.package.rune-window]

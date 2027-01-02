@@ -111,11 +111,6 @@ pub fn rest(s: &App, keep: &dyn Fn(&str) -> bool) {
     split::todos_rest(s, keep);
 }
 
-#[cfg(feature = "perf-monitor")]
-pub fn plan_cache_bytes() -> usize {
-    split::todos_plan_cache_bytes()
-}
-
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub fn session_todos(t: &Transcript, boundary: Option<&str>) -> Vec<Todo> {
     split::todos_session_todos(t, boundary)

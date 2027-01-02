@@ -25,10 +25,6 @@ use crate::App;
 /// chunk initializes (only compiled with `perf-monitor`).
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub mod tools {
-    #[cfg(feature = "perf-monitor")]
-    pub fn catalog() -> std::sync::Arc<[opencode_kit::client_mcp::McpTool]> {
-        super::split::tools_catalog()
-    }
 
     #[inline]
     pub fn generation() -> u64 {

@@ -78,7 +78,7 @@ pub use surfaces::{
     home_main_slots, message_footer_slots, message_footer_version, message_menu_slots, pill_views, popover_view,
     settings_page, settings_page_actions, settings_page_icon, settings_page_ids, settings_page_key,
     settings_page_title, settings_pages, sidebar_footer_slots, sidebar_header_slots, sidebar_items, sidebar_section_slots, slot_with_orders, titlebar_items,
-    invalidate_perf_window_slots, window_overlay_slots, window_slot,
+    window_overlay_slots, window_slot,
 };
 pub(crate) use surfaces::WINDOW_SLOT_REGIONS;
 pub use ui::slots::{composer_before_slots, composer_toolbar_slots, draft_pill_views, location_menu_slots, panel_end_slots, panel_end_slots_version, panel_new_list_slots, panel_new_slots};

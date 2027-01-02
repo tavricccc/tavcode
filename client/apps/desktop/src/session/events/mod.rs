@@ -32,8 +32,6 @@ pub(crate) use edits::TranscriptEdits;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use tool_progress::PluginWantsStamp;
 pub(crate) use tool_progress::{EventDataWants, RawPreparedTool, RawToolProgress};
-#[cfg(feature = "perf-monitor")]
-pub(crate) use tool_progress::rc_heard_bytes;
 
 /// A stream message after `apply_shared`, for each window's `react`.
 pub enum Heard {
@@ -59,7 +57,6 @@ pub(crate) static TAIL_CHANGE: opencode_kernel::Slot<TailChange> = opencode_kern
 pub struct StreamEvent {
     pub ty: Cow<'static, str>,
     pub session_id: Box<str>,
-    pub hub_at: Option<rune::time::Instant>,
     pub data: Arc<Value>,
     /// Deferred raw `session.tool.progress` payload materialized lazily only on windows that listen.
     pub raw_progress: Option<Box<RawToolProgress>>,
@@ -230,13 +227,9 @@ impl App {
                     tool_progress::strip_tool_progress_metadata(&mut data, keep.tool_progress_meta);
                 }
                 let session_id = Box::from(data["sessionID"].as_str().unwrap_or(""));
-                let hub_at = (ty == "session.text.delta")
-                    .then(|| opencode_kit::client::heard_at(&data))
-                    .flatten();
                 Heard::Event(StreamEvent {
                     ty: Cow::Owned(ty),
                     session_id,
-                    hub_at,
                     data: Arc::new(data),
                     raw_progress: None,
                     prepared_tool: None,

@@ -223,8 +223,6 @@ pub fn build() -> Kernel<App> {
     b.add_overlay_key_bands(crate::overlays::key_band::ALL);
     b.add_escape_bands(crate::overlays::escape_band::ALL);
     register_core_systems(&mut b);
-    #[cfg(not(target_arch = "wasm32"))]
-    b.with_feature(&crate::diag_viewer::CaptureViewerFeature);
     b.with_feature(&crate::surfaces::automations::AutomationsFeature);
     b.with_feature(&crate::surfaces::updater::UpdaterFeature);
     #[cfg(not(target_arch = "wasm32"))]
@@ -358,7 +356,7 @@ pub fn build() -> Kernel<App> {
         crate::shell::view::sidebar::SIDEBAR_LIVE,
         crate::events::TAIL_CHANGE,
         crate::speech::SPEECH, crate::crash_notice::CRASH_NOTICE, crate::deep_links::LOOKUPS,
-        crate::diag_capture::DIAG_CAPTURE, crate::export_logs::EXPORT_LOGS, crate::install_cli::INSTALL_CLI,
+        crate::install_cli::INSTALL_CLI,
         crate::key_sequence::SEQUENCE, crate::servers::connect_screen::CONNECT_SCREEN, crate::servers::dialog::DIALOG, crate::servers::remove::REMOVE,
         crate::shell::memory_reclaim::SWEEP, crate::shell::tab_hibernate::HIBERNATE,
         crate::servers::health::HEALTH_WAKE, crate::plugin_host::native::embeds::EMBEDS,
@@ -392,13 +390,10 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     b.register_slot(&crate::session_viewed::VIEWING);
     b.register_slot(&crate::view::sidebar::rows::SIDEBAR_TOP_ANCHORS);
     b.register_slot(&crate::view::home::tip::PROVIDER_TIP);
-    b.register_slot(&crate::shell::perf::PERF);
+    b.register_slot(&crate::view::palette_sync::A11Y_ACTIVE);
     b.register_slot(&WORKING_STAMP);
     b.register_slot(&DOCK_MORPH_STAMP);
     b.register_slot(&crate::keep_awake::KEEP_AWAKE);
-    b.add_visibility("perf.visibility", |s, shown, tx| crate::shell::perf::on_visibility(s, shown, tx));
-    b.add_close("perf.closing", |s| crate::shell::perf::on_close(s));
-    b.add_close("diag_capture.closing", |s| crate::diag_capture::on_close(s));
     b.add_close("keep_awake.closing", crate::keep_awake::on_close);
     b.add_visibility("status_toast.visibility", |s, shown, tx| crate::status_toast::visibility(s, shown, tx));
     b.add_visibility("tab_hints.visibility", |s, shown, tx| {
@@ -447,10 +442,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     language_poll.after("updater.poll");
     #[cfg(target_arch = "wasm32")]
     let _ = language_poll;
-    // Precaution: `export_logs.poll`, `install_cli.poll`, and `diag_capture.poll` format toasts via `I18N`.
-    b.schedule(stage::INGEST_LOCAL, "export_logs.poll", |s, _, _| crate::export_logs::poll(s)).after("language.poll");
     b.schedule(stage::INGEST_LOCAL, "install_cli.poll", |s, _, _| crate::install_cli::poll(s)).after("language.poll");
-    b.schedule(stage::INGEST_LOCAL, "diag_capture.poll", |s, _, tx| crate::diag_capture::poll(s, tx)).after("language.poll");
 
     // Precaution: `notifications.poll` can change `route` or answer `pending`/`requests` read by `speech.poll`.
     let speech_poll = b.schedule(stage::INGEST_DISPATCH, "speech.poll", |s, _, tx| crate::speech::poll(s, tx));

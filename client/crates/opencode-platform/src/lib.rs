@@ -14,7 +14,6 @@
 pub mod askpass;
 pub mod host;
 pub mod storage;
-pub mod telemetry;
 pub mod wall;
 pub mod web_fetch;
 

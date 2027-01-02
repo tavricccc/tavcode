@@ -588,7 +588,7 @@ try {
         # keeping every other default feature and any caller-supplied `-Features` (for example
         # `alloc-sites`, `frame-profile`, or opting back into `stories`).
         $merged = [System.Collections.Generic.List[string]]::new()
-        foreach ($feat in @('embed-plugins', 'knobs', 'office', 'perf-monitor') + @($Features -split '[,\s]+' | Where-Object { $_ })) {
+        foreach ($feat in @('embed-plugins', 'knobs') + @($Features -split '[,\s]+' | Where-Object { $_ })) {
             if (-not $merged.Contains($feat)) { $merged.Add($feat) }
         }
         $featureArgs = @('--no-default-features', '--features', ($merged -join ','))

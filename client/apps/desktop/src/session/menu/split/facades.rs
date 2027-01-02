@@ -11,8 +11,6 @@ pub mod unread {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     use opencode_feature_session_menu::unread::{ReadOp, StoreOp};
     pub use opencode_feature_session_menu::unread::current_generation;
-    #[cfg(feature = "perf-monitor")]
-    pub use opencode_feature_session_menu::unread::estimated_bytes;
     use opencode_kit::servers::ServerKey;
 
     use crate::App;
@@ -105,8 +103,6 @@ pub mod unread {
 pub mod preferences {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     use opencode_feature_session_menu::preferences::StoreOp;
-    #[cfg(feature = "perf-monitor")]
-    pub use opencode_feature_session_menu::preferences::estimated_bytes;
     pub use opencode_feature_session_menu::preferences::{
         Kind, current_generation, has_hidden, has_hidden_until_reply, hidden, hidden_at,
         hidden_until, muted, timed_hide_due,

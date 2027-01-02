@@ -77,28 +77,6 @@ impl SessionLookups {
     }
 }
 
-#[cfg(all(not(target_arch = "wasm32"), feature = "perf-monitor"))]
-impl SessionLookups {
-    pub(crate) fn estimated_bytes(&self) -> usize {
-        if let LookupState::Probing { queued, .. } = &self.state {
-            let mut total = queued.capacity().saturating_mul(size_of::<String>());
-            for sid in queued {
-                total = total.saturating_add(sid.capacity());
-            }
-            return total;
-        }
-        0
-    }
-}
-
-#[cfg(all(target_arch = "wasm32", feature = "perf-monitor"))]
-impl SessionLookups {
-    #[inline]
-    pub(crate) const fn estimated_bytes(&self) -> usize {
-        0
-    }
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 enum LookupState {

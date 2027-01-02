@@ -7,10 +7,10 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use opencode_feature_updater::{
-    BuildInfo, DiagnosticSnapshot, Polled, StateView, Updater, UpdaterConfig, UpdaterHost,
-    arm_relaunch_on_quit, diagnostic_snapshot, finish_quit, flush_quit_timing, handoff_quit,
+    BuildInfo, Polled, StateView, Updater, UpdaterConfig, UpdaterHost,
+    arm_relaunch_on_quit, finish_quit, flush_quit_timing, handoff_quit,
     installs_on_quit, mark_quit_timing, mark_quit_timing_once, poll, poll_owed,
-    read_store_diagnostic_with, shared_enabled, supports_install_on_quit, wake_seq,
+    shared_enabled, supports_install_on_quit, wake_seq,
 };
 
 #[cfg(not(target_arch = "wasm32"))]

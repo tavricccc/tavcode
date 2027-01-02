@@ -162,60 +162,6 @@ impl PdfPreviews {
 pub struct PdfPreviews;
 
 impl PdfPreviews {
-    /// Approximate heap bytes retained by active PDF preview registrations and the loopback PDF
-    /// server (excluding PDF payloads already accounted under `app.files.docs`).
-    #[cfg(feature = "perf-monitor")]
-    pub(crate) fn estimated_bytes(&self) -> usize {
-        #[cfg(target_arch = "wasm32")]
-        {
-            0
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            use std::mem::size_of;
-            let mut total = self
-                .entries
-                .capacity()
-                .saturating_mul(size_of::<(String, HashMap<String, PdfPreviewEntry>)>() + 1)
-                .saturating_add(
-                    self.tab_to_file
-                        .capacity()
-                        .saturating_mul(size_of::<(u64, (String, String))>() + 1),
-                )
-                .saturating_add(PdfHttpServer::estimated_bytes_if_started());
-            for (sid, by_path) in &self.entries {
-                total = total.saturating_add(sid.capacity()).saturating_add(
-                    by_path
-                        .capacity()
-                        .saturating_mul(size_of::<(String, PdfPreviewEntry)>() + 1),
-                );
-                for (path, entry) in by_path {
-                    total = total
-                        .saturating_add(path.capacity())
-                        .saturating_add(entry.token.capacity())
-                        .saturating_add(entry.url.capacity())
-                        .saturating_add(entry.surface_key.capacity());
-                    match &entry.phase {
-                        PdfPreviewPhase::Spawning => {}
-                        PdfPreviewPhase::Attached { last_load_error, pending, .. } => {
-                            total = total
-                                .saturating_add(last_load_error.as_ref().map_or(0, String::capacity))
-                                .saturating_add(pending.capacity());
-                        }
-                        PdfPreviewPhase::Failed(err) => {
-                            total = total.saturating_add(err.capacity());
-                        }
-                    }
-                }
-            }
-            for (sid, path) in self.tab_to_file.values() {
-                total = total
-                    .saturating_add(sid.capacity())
-                    .saturating_add(path.capacity());
-            }
-            total
-        }
-    }
 }
 
 /// Returns `true` when no inline PDF preview entries are active (fast-path guard).

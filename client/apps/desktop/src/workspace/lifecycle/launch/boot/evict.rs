@@ -135,7 +135,6 @@ pub(super) fn on_live_connected(
     // pending requests, and worktree land ahead of background tab metadata lookups.
     if let Route::Session { id, server } = (*s.route).clone() && server == *active_srv {
         rune::marks::mark("session.server.answered");
-        crate::telemetry::open_restored(&id, s.transcripts.get(&id).map_or(0, |t| t.messages.len()));
         s.open(&id, tx);
     }
     s.reconcile_archived_closed_projects();

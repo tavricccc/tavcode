@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::{
     appearance, attachments, background, browser, copied, deep_links, demo, diagram,
-    disclosure, glitch, jump, language, line_reveal, motion_log, new_session, pickers,
+    disclosure, glitch, jump, language, line_reveal, new_session, pickers,
     pinch, plugin_host, reconnect, served, session_state, stories, submit, tabs, text_rendering,
     tool_open, undo, view, working,
 };
@@ -40,8 +40,6 @@ pub struct DiagState {
     pub knobs: rune::Tracked<Box<rune_knobs::Knobs>>,
     /// The frame recorder and its scrubber, for animation glitches (⌘⇧⌥R).
     pub glitch: rune::Tracked<glitch::Glitch>,
-    /// The live server events taken, for the motion log (`motion_log.rs`).
-    pub(crate) motion_events: rune::Tracked<motion_log::Events>,
 }
 
 /// Host-owned workspace panes and plugin panel sidebar.

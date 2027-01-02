@@ -54,24 +54,6 @@ impl State {
         }
     }
 
-    #[cfg(feature = "perf-monitor")]
-    #[inline]
-    pub(crate) fn estimated_bytes(&self) -> usize {
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        { self.estimated_bytes_impl() }
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        { split::estimated_bytes(self) }
-    }
-
-    #[cfg(feature = "perf-monitor")]
-    fn estimated_bytes_impl(&self) -> usize {
-        self.key().map_or(0, |k| k.session.len())
-            + match &self.phase {
-                Phase::Ready(_, index) => index.estimated_bytes(),
-                _ => 0,
-            }
-    }
-
     // Only a Show transition launches I/O. Events arriving during a page walk coalesce into one refresh.
     fn step(&mut self, event: Event<'_>) -> Option<u64> {
         match event {
@@ -279,15 +261,11 @@ mod split {
     use session_view::diagram::{LightboxLoadState, lightbox_state, request_lightbox_load};
     use session_view::media::index::ReplyIndex;
 
-    #[cfg(feature = "perf-monitor")]
-    use super::State;
     use super::{forget_server_impl, index_impl, invalidate_impl, poll_impl, version_impl};
     use crate::App;
 
     #[derive(Clone, Copy)]
     struct MediaIndexHooks {
-        #[cfg(feature = "perf-monitor")]
-        estimated_bytes: fn(&State) -> usize,
         index: for<'a> fn(&'a App, &str) -> Option<&'a ReplyIndex>,
         version: fn(&App, &str) -> u64,
         invalidate: fn(&mut App, Option<&str>),
@@ -319,8 +297,6 @@ mod split {
 
     pub(crate) fn install_split_hooks() {
         HOOKS.set(Some(MediaIndexHooks {
-            #[cfg(feature = "perf-monitor")]
-            estimated_bytes: State::estimated_bytes_impl,
             index: index_impl,
             version: version_impl,
             invalidate: invalidate_impl,
@@ -336,12 +312,6 @@ mod split {
         MEMO_GEN.with(|cell| cell.set(cell.get().wrapping_add(1)));
         READY_GEN.with(Tracked::touch);
         true
-    }
-
-    #[cfg(feature = "perf-monitor")]
-    #[inline]
-    pub(super) fn estimated_bytes(state: &State) -> usize {
-        HOOKS.get().map_or(0, |h| (h.estimated_bytes)(state))
     }
 
     #[inline]

@@ -131,40 +131,6 @@ pub enum DeepLinkEffect {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl DeepLinks {
-    /// Approximate heap bytes owned by queued/asking deep links and pending prompt handoffs.
-    #[cfg(feature = "perf-monitor")]
-    pub(crate) fn estimated_bytes(&self) -> usize {
-        let queued_bytes = |q: &Queued| {
-            q.server
-                .capacity()
-                .saturating_add(q.dir.capacity())
-                .saturating_add(q.prompt.as_ref().map_or(0, String::capacity))
-        };
-        let mut total = self.waiting.capacity().saturating_mul(size_of::<DeepLink>());
-        if let DeepLinkConfirm::Asking { link, queued, .. } = &self.confirm {
-            total = total
-                .saturating_add(queued_bytes(link))
-                .saturating_add(queued.capacity().saturating_mul(size_of::<Queued>()));
-            for q in queued {
-                total = total.saturating_add(queued_bytes(q));
-            }
-        }
-        for link in &self.waiting {
-            match link {
-                DeepLink::Folder(q) => total = total.saturating_add(queued_bytes(q)),
-                DeepLink::Session { session_id } => {
-                    total = total.saturating_add(session_id.capacity());
-                }
-            }
-        }
-        if let Some(p) = &self.prompt {
-            total = total
-                .saturating_add(p.dir.capacity())
-                .saturating_add(p.prompt.capacity())
-                .saturating_add(p.before.as_ref().map_or(0, String::capacity));
-        }
-        total
-    }
 
     #[inline]
     pub fn step(&mut self, event: DeepLinkEvent, ready: impl Fn(&str) -> bool) -> Effects<DeepLinkEffect> {
@@ -573,15 +539,8 @@ fn type_prompt(s: &mut App) -> bool {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DeepLinks;
 
-#[cfg(all(target_arch = "wasm32", any(feature = "perf-monitor", rune_wasm_split)))]
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 impl DeepLinks {
-    #[cfg(feature = "perf-monitor")]
-    #[inline]
-    pub(crate) const fn estimated_bytes(&self) -> usize {
-        0
-    }
-
-    #[cfg(rune_wasm_split)]
     #[inline]
     pub(crate) const fn has_waiting_or_prompt(&self) -> bool {
         false

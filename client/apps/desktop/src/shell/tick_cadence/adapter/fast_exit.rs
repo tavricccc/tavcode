@@ -172,7 +172,6 @@ fn cert_still_valid(
             Tracked::untracked(&s.unsent).parked_readiness(None, now),
             OutboxReadiness::ReadyNow
         )
-        || !crate::shell::perf::can_fast_exit(s, now)
     {
         return CertCheck::MissKeepCadence;
     }
@@ -396,7 +395,6 @@ pub(crate) fn try_certify_fast_exit(
         && crate::model_picker::split::is_idle(s)
         && !crate::plugin_host::runtime::engine::needs_poll(s)
         && fast_channels_clean(s)
-        && crate::shell::perf::can_fast_exit(s, now)
         && super::cert::capture_cert_key(s, tx, bseq, pseq, dormancy) == key
         && super::cert::cert_queues_clean(s, tx, skip_mask);
     if !unskipped_idle {

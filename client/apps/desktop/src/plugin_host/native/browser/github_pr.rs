@@ -324,27 +324,6 @@ pub(crate) fn prune_expired() {
     let _ = step(&mut guard, CacheEvent::Prune { now: Instant::now() });
 }
 
-/// Approximate heap bytes retained by the process-wide GitHub PR metadata cache.
-#[cfg(feature = "perf-monitor")]
-pub(crate) fn estimated_bytes() -> usize {
-    let Ok(guard) = cache().try_lock() else {
-        return 0;
-    };
-    let mut total = guard
-        .entries
-        .capacity()
-        .saturating_mul(size_of::<String>() + size_of::<PrEntry>() + 1);
-    for (k, entry) in &guard.entries {
-        total = total.saturating_add(k.capacity());
-        if let PrEntry::Cached { info: Some(info), .. } = entry
-            && let Some(title) = &info.title
-        {
-            total = total.saturating_add(title.capacity());
-        }
-    }
-    total
-}
-
 /// Triggers a non-blocking background fetch for `url` when stale or missing, waking `waker` on
 /// completion.
 pub fn load(url: &str, waker: Option<rune::Waker>) {

@@ -1,7 +1,5 @@
 //! Desktop host adapter for `opencode-feature-mcp` (`features/mcp`).
 
-#[cfg(feature = "perf-monitor")]
-pub use opencode_feature_mcp::Detail;
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub use opencode_feature_mcp::view;
 pub use opencode_feature_mcp::{OVERLAY_ID, SIGN_IN_OVERLAY_ID, SIGN_OUT_OVERLAY_ID};

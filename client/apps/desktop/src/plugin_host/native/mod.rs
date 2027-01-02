@@ -17,7 +17,6 @@ pub mod embeds;
 pub mod files;
 pub mod icons;
 pub mod open_in;
-pub mod perf;
 pub mod sidebar;
 pub mod terminal;
 pub(crate) mod thread;
@@ -48,7 +47,6 @@ pub fn nodes() -> Vec<HostNode> {
         ui_nodes::node_fn("browserSurface", browser::view),
         #[cfg(not(target_arch = "wasm32"))]
         ui_nodes::node_fn("embed", embeds::view),
-        ui_nodes::node_fn("perfChart", perf::view),
     ]
 }
 

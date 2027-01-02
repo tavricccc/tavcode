@@ -27,8 +27,8 @@ use super::keep::{
 #[cfg(target_arch = "wasm32")]
 use super::maintenance::drop_transcripts_now as drop_transcripts_sync;
 use super::maintenance::{
-    SweepMode, begin_maintenance_reclaim, drop_transcripts_off_ui as offload_transcripts,
-    end_maintenance_reclaim, run_active_gc_and_heap, run_active_tail_hooks,
+    SweepMode, drop_transcripts_off_ui as offload_transcripts,
+    run_active_gc_and_heap, run_active_tail_hooks,
     run_maintenance_gc_and_heap, run_maintenance_quiet_tail, sweep_media_store,
 };
 use super::{SWEEP, forget_files_session_all, soak, trim};
@@ -82,7 +82,6 @@ impl MaintenanceBracket {
                 id
             });
             owner.set(Some(token));
-            begin_maintenance_reclaim();
             Some(Self(token))
         })
     }
@@ -93,7 +92,6 @@ impl Drop for MaintenanceBracket {
         ACTIVE_BRACKET_OWNER.with(|owner| {
             if owner.get() == Some(self.0) {
                 owner.set(None);
-                end_maintenance_reclaim();
             }
         });
     }

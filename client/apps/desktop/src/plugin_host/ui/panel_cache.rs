@@ -195,7 +195,6 @@ impl<'a> DepDeduper<'a> {
             cx::Dep::Server => 8,
             cx::Dep::Servers => 9,
             cx::Dep::Console => 10,
-            cx::Dep::Perf => 11,
             cx::Dep::DiffMode => 12,
             cx::Dep::Updater => 13,
             cx::Dep::Browser => 14,

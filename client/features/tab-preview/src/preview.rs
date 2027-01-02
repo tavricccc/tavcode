@@ -197,10 +197,6 @@ impl Preview {
         CardMeasureCache::clear(&self.measure_cache);
     }
 
-    #[cfg(feature = "perf-monitor")]
-    pub(super) fn measure_cache_bytes(&self) -> usize {
-        CardMeasureCache::estimated_bytes(&self.measure_cache)
-    }
 }
 
 fn resolved_anchor_key(id: &str, raw_anchor: &str, vertical: bool) -> String {

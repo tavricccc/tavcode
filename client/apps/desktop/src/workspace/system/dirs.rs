@@ -122,12 +122,6 @@ pub fn logs() -> Option<PathBuf> {
     Some(logs)
 }
 
-/// The motion log (`motion.jsonl`).
-#[cfg(not(target_arch = "wasm32"))]
-pub fn motion_log() -> Option<PathBuf> {
-    Some(logs()?.join("motion.jsonl"))
-}
-
 /// Where the updater downloads a release and keeps its records: the team bundle's caches on
 /// macOS (`ai.opencode.desktop` on stable, `ai.opencode.desktop.dev` on dev, beta its own), the
 /// app's cache folder elsewhere.

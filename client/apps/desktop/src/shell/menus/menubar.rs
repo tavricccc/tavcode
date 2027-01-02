@@ -66,14 +66,6 @@ struct RegisteredHandle {
 
 static HANDLES: Mutex<Vec<RegisteredHandle>> = Mutex::new(Vec::new());
 
-/// Approximate heap bytes retained by registered native menubar window handles (non-blocking).
-#[cfg(feature = "perf-monitor")]
-pub(crate) fn estimated_bytes() -> usize {
-    HANDLES
-        .try_lock()
-        .map_or(0, |h| h.capacity().saturating_mul(size_of::<RegisteredHandle>()))
-}
-
 /// Whether periodic `app_half` menubar polling is active (macOS AppKit menu bar, or headless
 /// runs where scripts can dispatch menu items on any OS). On live Windows (custom titlebar,
 /// Win32 menu bar unattached), Linux, and web, `app_menu` builds on open instead.
@@ -180,7 +172,6 @@ fn app(
                 crate::background_notice::relaunch(tx);
             })
             .id("App/Restart"),
-            act_item(None, "App/ExportLogs", t!("desktop.menu.exportLogs"), Act::ExportLogs),
         ])
         .chain(after_builtin.into_iter().map(|e| build_plugin_native_item(e, all_plugins)))
         .collect()
@@ -240,7 +231,6 @@ fn resolve_native_after(
         ("app", "settings") => "App/Settings",
         ("app", "reload-webview" | "reload") => "App/ReloadWebview",
         ("app", "restart") => "App/Restart",
-        ("app", "export-logs") => "App/ExportLogs",
         ("file", "new-session") => "File/NewSession",
         ("file", "new-window") => "File/NewWindow",
         ("file", "close-tab") => "File/CloseTab",
@@ -265,7 +255,6 @@ fn resolve_native_after(
         ("go", "next-session") => "Go/NextSession",
         ("help", "documentation") => "Help/Documentation",
         ("help", "support-forum") => "Help/SupportForum",
-        ("help", "export-logs") => "Help/ExportLogs",
         ("help", "share-feedback") => "Help/ShareFeedback",
         ("help", "report-bug") => "Help/ReportBug",
         _ => after,
@@ -341,7 +330,6 @@ fn help() -> Vec<MenuItem<App>> {
     vec![
         act_item(m, "Help/Documentation", t!("desktop.menu.documentation"), Act::Open("https://opencode.ai/docs")),
         act_item(m, "Help/SupportForum", t!("desktop.menu.supportForum"), Act::Open("https://discord.com/invite/opencode")),
-        act_item(m, "Help/ExportLogs", t!("desktop.menu.exportLogs"), Act::ExportLogs),
         MenuItem::separator().menu("Help"),
         act_item(m, "Help/ShareFeedback", t!("desktop.menu.shareFeedback"), Act::Open(FEEDBACK_URL)),
         act_item(m, "Help/ReportBug", t!("desktop.menu.reportBug"), Act::Open(BUG_URL)),

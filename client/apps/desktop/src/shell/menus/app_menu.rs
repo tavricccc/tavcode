@@ -56,7 +56,6 @@ pub(crate) enum Act {
     NextSession,
     Minimize,
     Maximize,
-    ExportLogs,
     /// macOS's App › Install CLI…, linking the bundled `opencode-cli` onto `PATH`.
     InstallCli,
     /// Check for Updates…, which macOS keeps in its app menu (`updater`'s menubar item).
@@ -143,7 +142,6 @@ const MENUS: [(&str, opencode_i18n::Key, &[Row]); 6] = [
     ("Help", opencode_i18n::key!("desktop.menu.help"), &[
         it(opencode_i18n::key!("desktop.menu.documentation"), Act::Open("https://opencode.ai/docs"), Keys::None),
         it(opencode_i18n::key!("desktop.menu.supportForum"), Act::Open("https://discord.com/invite/opencode"), Keys::None),
-        it(opencode_i18n::key!("desktop.menu.exportLogs"), Act::ExportLogs, Keys::None),
         it(opencode_i18n::key!("plugin.updater.menu.check"), Act::CheckForUpdates, Keys::None),
         None,
         it(opencode_i18n::key!("desktop.menu.shareFeedback"), Act::Open(FEEDBACK_URL), Keys::None),
@@ -362,7 +360,6 @@ fn act_slug(act: Act) -> &'static str {
         Act::NextSession => "next-session",
         Act::Minimize => "minimize",
         Act::Maximize => "maximize",
-        Act::ExportLogs => "export-logs",
         Act::InstallCli => "install-cli",
         Act::CheckForUpdates => "check-for-updates",
         Act::Open(_) => "open",
@@ -432,7 +429,7 @@ fn enabled(s: &App, act: Act) -> bool {
 
 pub(crate) fn run(s: &mut App, act: Act, tx: &mut Tx) {
     // An item that acts in the window brings back the last window Close Window hid.
-    let revealed = !matches!(act, Act::CloseWindow | Act::CloseAll | Act::Quit | Act::Open(_) | Act::ExportLogs) && s.reveal();
+    let revealed = !matches!(act, Act::CloseWindow | Act::CloseAll | Act::Quit | Act::Open(_)) && s.reveal();
     match act {
         Act::NewSession => s.new_session(tx),
         Act::Settings => {
@@ -489,7 +486,6 @@ pub(crate) fn run(s: &mut App, act: Act, tx: &mut Tx) {
         Act::NextSession => s.select_adjacent(1, tx),
         Act::Minimize => tx.minimize(),
         Act::Maximize => tx.toggle_maximized(),
-        Act::ExportLogs => s.export_logs(),
         Act::InstallCli => s.install_cli(),
         // Its words never change, so it only ever checks: a ready update answers with Update
         // Ready (Restart Now / Later), never a restart the label didn't promise.

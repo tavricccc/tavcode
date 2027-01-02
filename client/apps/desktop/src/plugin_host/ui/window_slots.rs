@@ -15,7 +15,7 @@ use std::hash::{Hash, Hasher};
 
 use opencode_kernel::Slot;
 use opencode_plugin_spec::SlotName;
-use rune::{Cx, El, RetainedRegion, Tx, col, row};
+use rune::{Cx, El, RetainedRegion, col, row};
 use rune_psychoscript::Data;
 
 use super::slots::{active_context, find_slots, hash_f64_bits, hash_of, norm_opt_str, opt_str};
@@ -23,7 +23,7 @@ use super::surfaces::{hash_dep_scoped, render_opt_lazy};
 use crate::App;
 use crate::palette::Pal;
 use crate::plugin_host::services::map;
-use crate::plugin_host::{Plugin, Tier, cx, dormant, window_slots_epoch};
+use crate::plugin_host::{Plugin, Tier, dormant, window_slots_epoch};
 use crate::route::Route;
 
 /// Explicit per-edge lifecycle state machine for `window.bottom` and `window.right`.
@@ -425,72 +425,3 @@ pub fn window_slot(
     WindowSlotRender { elements: vec![mounted], visible }
 }
 
-/// Routes an isolated telemetry publish to the mounted `window.bottom` / `window.right` plugin
-/// [`RetainedRegion`] handle(s) and/or the native `PerfPanel`'s [`RetainedRegion`], returning
-/// `true` when every live `Dep::Perf` reader (and the active native panel) sits inside a currently
-/// mounted edge region so the caller can skip root `view::app()` (`CommitKind::Retained`).
-///
-/// Returns `false` (triggering a normal full rebuild) whenever an auxiliary window is open, any
-/// plugin surface outside `window.bottom` / `window.right` reads `Dep::Perf`, the native panel
-/// pushed a root-overlay toast or is not yet mounted on its active edge, or nothing matched.
-pub fn invalidate_perf_window_slots(app: &App, tx: &mut Tx) -> bool {
-    if crate::plugin_host::aux_windows::has_open(app) {
-        return false;
-    }
-    let native_edge = crate::shell::perf::active_edge(app);
-    let native_region = match native_edge {
-        Some(edge) => match crate::shell::perf::try_mounted_region(app, edge) {
-            Some(region) => Some(region),
-            None => return false,
-        },
-        None => {
-            if crate::shell::perf::take_needs_root_rebuild(app) {
-                return false;
-            }
-            None
-        }
-    };
-    let plugins = rune::Tracked::untracked(&app.plugins);
-    let (mut need_bottom, mut need_right) = (false, false);
-    for (_, pl) in plugins.running() {
-        let reads = pl.half.reads.borrow();
-        for (surface, deps) in reads.iter() {
-            if !deps.contains(&cx::Dep::Perf) {
-                continue;
-            }
-            if surface.starts_with("slot:window.bottom:") {
-                need_bottom = true;
-            } else if surface.starts_with("slot:window.right:") {
-                need_right = true;
-            } else {
-                return false;
-            }
-        }
-    }
-    if !need_bottom && !need_right && native_region.is_none() {
-        return false;
-    }
-    let regions = if need_bottom || need_right {
-        let Some(r) = app.kernel.slots.try_untracked(&WINDOW_SLOT_REGIONS) else {
-            return false;
-        };
-        if (need_bottom && !r.bottom.is_mounted()) || (need_right && !r.right.is_mounted()) {
-            return false;
-        }
-        Some(r)
-    } else {
-        None
-    };
-    if let Some(r) = regions {
-        if need_bottom {
-            tx.invalidate_region(r.bottom.token());
-        }
-        if need_right {
-            tx.invalidate_region(r.right.token());
-        }
-    }
-    if let Some(region) = native_region {
-        tx.invalidate_region(region.token());
-    }
-    true
-}

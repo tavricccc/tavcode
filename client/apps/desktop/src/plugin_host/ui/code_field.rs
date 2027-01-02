@@ -43,20 +43,6 @@ impl PluginKey {
     }
 }
 
-/// Approximate UI-thread heap bytes retained in `GUTTER_CACHE`.
-#[cfg(feature = "perf-monitor")]
-pub(crate) fn estimated_bytes() -> usize {
-    GUTTER_CACHE.with(|cell| {
-        cell.try_borrow().map_or(0, |map| {
-            let table = map
-                .capacity()
-                .saturating_mul(std::mem::size_of::<(usize, Rc<str>)>() + 1);
-            map.values()
-                .fold(table, |acc, s| acc.saturating_add(s.len()))
-        })
-    })
-}
-
 fn gutter_numbers(lines: usize) -> (Rc<str>, usize) {
     let digits = (lines.max(1).ilog10() as usize + 1).max(2);
     let cached = GUTTER_CACHE.with(|cache| {

@@ -30,17 +30,12 @@ mod imp {
     use rune::El;
     use rune_psychoscript::NodeArgs;
 
-    #[cfg(feature = "perf-monitor")]
-    use super::super::estimated_bytes_impl;
     use super::super::{node_impl, trim_cache_impl};
 
     #[inline]
     pub(in super::super) fn node(a: &mut NodeArgs) -> Result<El, String> { node_impl(a) }
     #[inline]
     pub(in super::super) fn trim_cache(clear_all: bool) -> bool { trim_cache_impl(clear_all) }
-    #[cfg(feature = "perf-monitor")]
-    #[inline]
-    pub(in super::super) fn estimated_bytes() -> usize { estimated_bytes_impl() }
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -56,8 +51,6 @@ mod imp {
     use rune_kit::ButtonVariant;
     use rune_psychoscript::NodeArgs;
 
-    #[cfg(feature = "perf-monitor")]
-    use super::super::estimated_bytes_impl;
     use super::super::{node_impl, trim_cache_impl};
     use crate::App;
     use crate::palette::{kit, pal};
@@ -74,8 +67,6 @@ mod imp {
 
     type NodeFn = fn(&mut NodeArgs) -> Result<El, String>;
     type TrimCacheFn = fn(bool) -> bool;
-    #[cfg(feature = "perf-monitor")]
-    type EstimatedBytesFn = fn() -> usize;
 
     static DRIVER: Slot<HookSplitDriver> = Slot::new_untracked_mut();
 
@@ -96,8 +87,6 @@ mod imp {
     struct CanvasModule {
         node: NodeFn,
         trim_cache: TrimCacheFn,
-        #[cfg(feature = "perf-monitor")]
-        estimated_bytes: EstimatedBytesFn,
     }
 
     static SPEC: HookSplitSpec = HookSplitSpec {
@@ -127,8 +116,6 @@ mod imp {
         MODULE.set(Some(CanvasModule {
             node: node_impl,
             trim_cache: trim_cache_impl,
-            #[cfg(feature = "perf-monitor")]
-            estimated_bytes: estimated_bytes_impl,
         }));
         clear_requests();
         STATE.set(BridgeState::Ready);
@@ -328,12 +315,6 @@ mod imp {
         MODULE.get().is_some_and(|m| (m.trim_cache)(clear_all))
     }
 
-    #[cfg(feature = "perf-monitor")]
-    pub(in super::super) fn estimated_bytes() -> usize {
-        MODULE.get().map_or(0, |m| (m.estimated_bytes)())
-    }
 }
 
-#[cfg(feature = "perf-monitor")]
-pub(super) use imp::estimated_bytes;
 pub(super) use imp::{node, trim_cache};

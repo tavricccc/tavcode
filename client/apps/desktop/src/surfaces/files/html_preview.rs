@@ -63,28 +63,6 @@ impl HtmlPreviewEntry {
 }
 
 impl HtmlPreviews {
-    #[cfg(feature = "perf-monitor")]
-    pub(crate) fn estimated_bytes(&self) -> usize {
-        let mut total = self
-            .entries
-            .capacity()
-            .saturating_mul(std::mem::size_of::<((String, String), HtmlPreviewEntry)>() + 1)
-            .saturating_add(
-                self.tab_to_file
-                    .capacity()
-                    .saturating_mul(std::mem::size_of::<(u64, (String, String))>() + 1),
-            );
-        for ((sid, path), entry) in &self.entries {
-            total = total
-                .saturating_add(sid.capacity())
-                .saturating_add(path.capacity())
-                .saturating_add(entry.error().map_or(0, str::len));
-        }
-        for (sid, path) in self.tab_to_file.values() {
-            total = total.saturating_add(sid.capacity()).saturating_add(path.capacity());
-        }
-        total
-    }
 }
 
 fn is_html_path(path: &str) -> bool {

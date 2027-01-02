@@ -30,11 +30,6 @@ impl PlatformPaths {
             home_dir: None,
         }
     }
-
-    /// Path to the motion log (`motion.jsonl`) inside `logs_dir`, if configured.
-    pub fn motion_log(&self) -> Option<PathBuf> {
-        Some(self.logs_dir.as_ref()?.join("motion.jsonl"))
-    }
 }
 
 /// Host runtime environment metadata passed down to decoupled feature crates.

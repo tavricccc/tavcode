@@ -761,12 +761,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "jpeg-encoder"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b454d911ac55068f53495488d8ccd0646eaa540c033a28ee15b07838afafb01f"
-
-[[package]]
 name = "js-sys"
 version = "0.3.106"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1030,7 +1024,6 @@ dependencies = [
  "getrandom 0.4.3",
  "harness-log",
  "hex-client",
- "jpeg-encoder",
  "js-sys",
  "libc",
  "mimalloc",
@@ -1042,9 +1035,7 @@ dependencies = [
  "opencode-feature-cold-pack",
  "opencode-feature-composer-input",
  "opencode-feature-connect",
- "opencode-feature-diag",
  "opencode-feature-dictation",
- "opencode-feature-export-logs",
  "opencode-feature-files",
  "opencode-feature-find",
  "opencode-feature-history",
@@ -1097,7 +1088,6 @@ dependencies = [
  "rune-mac",
  "rune-notify",
  "rune-parts",
- "rune-perf-monitor",
  "rune-psychoscript",
  "rune-register",
  "rune-sha",
@@ -1245,22 +1235,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "opencode-feature-diag"
-version = "0.0.1"
-dependencies = [
- "opencode-i18n",
- "opencode-kernel",
- "opencode-platform",
- "opencode-ui",
- "rune",
- "rune-kit-core",
- "rune-theme-opencode",
- "rustc-hash",
- "serde_json",
- "session-view",
-]
-
-[[package]]
 name = "opencode-feature-dictation"
 version = "0.0.1"
 dependencies = [
@@ -1271,25 +1245,6 @@ dependencies = [
  "opencode-kernel",
  "opencode-ui",
  "rune",
-]
-
-[[package]]
-name = "opencode-feature-export-logs"
-version = "0.0.1"
-dependencies = [
- "browser-pane",
- "harness-log",
- "libc",
- "net-trust",
- "opencode-i18n",
- "opencode-plugin-spec",
- "opencode-servers",
- "opencode-storage",
- "procwatch",
- "rune",
- "rune-deflate",
- "rune-perf-monitor",
- "serde_json",
 ]
 
 [[package]]
@@ -1776,7 +1731,6 @@ dependencies = [
  "browser-policy",
  "net-trust",
  "opencode-kit",
- "otlp-lite",
  "rune",
  "serde",
  "serde_json",
@@ -1907,16 +1861,6 @@ name = "openssl-probe"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
-
-[[package]]
-name = "otlp-lite"
-version = "0.0.1"
-dependencies = [
- "libc",
- "serde_json",
- "web-time",
- "windows-sys 0.61.2",
-]
 
 [[package]]
 name = "oxc_allocator"
@@ -2906,26 +2850,6 @@ dependencies = [
 name = "rune-patch"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=5f6a44bebfe71ff04f8e9eadd8fa63f0735800f2#5f6a44bebfe71ff04f8e9eadd8fa63f0735800f2"
-
-[[package]]
-name = "rune-perf"
-version = "0.1.0"
-source = "git+https://github.com/anomalyco/rune?rev=5f6a44bebfe71ff04f8e9eadd8fa63f0735800f2#5f6a44bebfe71ff04f8e9eadd8fa63f0735800f2"
-dependencies = [
- "procwatch",
- "rune-json",
-]
-
-[[package]]
-name = "rune-perf-monitor"
-version = "0.1.0"
-source = "git+https://github.com/anomalyco/rune?rev=5f6a44bebfe71ff04f8e9eadd8fa63f0735800f2#5f6a44bebfe71ff04f8e9eadd8fa63f0735800f2"
-dependencies = [
- "procwatch",
- "rune",
- "rune-perf",
- "rune-present",
-]
 
 [[package]]
 name = "rune-present"

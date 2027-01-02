@@ -41,8 +41,6 @@ mod place;
 pub(crate) use codec::{decode_record, encode_record};
 #[cfg(not(target_arch = "wasm32"))]
 use codec::{decode_raw_fields, hash_session};
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) use fault_log::format_utc_iso;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) const SKIP_MAGIC: u32 = 0x534B_4950; // "SKIP"
@@ -532,16 +530,6 @@ mod imp {
         }
     }
 
-    /// Non-destructively returns the previous session's exit record once `<data>/last-exit.bin`
-    /// has been opened, without mutating `taken`. Used by `Export Logs`.
-    pub fn peek_previous() -> Option<Previous> {
-        let guard = STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        match *guard {
-            State::Active { previous, .. } => Some(previous),
-            State::Unopened | State::Closed { .. } => None,
-        }
-    }
-
     fn is_blocked_by_peer(holds: Option<bool>) -> bool {
         holds == Some(false) || (holds.is_none() && opencode_storage::held_by_another_copy())
     }
@@ -747,5 +735,5 @@ pub use drill::poll_debug_drill;
 #[cfg(not(target_arch = "wasm32"))]
 pub use imp::{
     OomGuard, alloc_failed, init_hooks, mark_clean, mark_restore_settled, note_restoring_session,
-    peek_previous, poll_previous, presented, set_active_session, take_skip_restore,
+    poll_previous, presented, set_active_session, take_skip_restore,
 };

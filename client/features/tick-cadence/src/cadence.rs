@@ -30,14 +30,9 @@ pub const QUIET_BG_SRV_INTERVAL_SECS: f64 = 0.10;
 pub const SAME_FRAME_FLUSH_DELAY_SECS: f64 = 0.016;
 /// Maximum interval (seconds) covered by `tick::poll`'s pre-`SpanBatch` fast exit on certified quiet ticks.
 pub const FAST_EXIT_INTERVAL_SECS: f64 = QUIET_FULL_INTERVAL_SECS;
-/// Maximum interval (seconds) between live `perf::poll` shared-feed / OS-sample passes (`4 Hz`).
-#[cfg(feature = "perf-monitor")]
-pub const PERF_POLL_CADENCE_SECS: f64 = 0.25;
 
 pub const CADENCE_WAKE_KEY: WakeKey = WakeKey::new(0x5449_434B_504F_4C4C);
 pub const BG_SRV_WAKE_KEY: WakeKey = WakeKey::new(0x4247_5352_5650_4F4C);
-#[cfg(feature = "perf-monitor")]
-pub const PERF_POLL_WAKE_KEY: WakeKey = WakeKey::new(0x5045_5246_504F_4C4C);
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum PollMode { #[default] Full, Quiet, Drag, SameFrame }

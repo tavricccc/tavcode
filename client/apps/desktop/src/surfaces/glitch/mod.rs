@@ -177,16 +177,6 @@ impl Glitch {
         self.active_scrub_any_mut()?.downcast_mut::<Scrub>()
     }
 
-    /// Approximate heap bytes retained by the attached [`Rewind`] tape (`0` when detached).
-    #[cfg(feature = "perf-monitor")]
-    pub(crate) fn estimated_bytes(&self) -> usize {
-        match &self.state {
-            State::Detached => 0,
-            State::Recording { rewind }
-            | State::Freezing { rewind, .. }
-            | State::Scrubbing { rewind, .. } => rewind.bytes(),
-        }
-    }
 }
 
 /// True when `glitch.split` has neither a freeze request nor a pending devtools split load.

@@ -11,7 +11,6 @@
 //! - [`cert`]: `PreambleCache`, `DockFaceSnap`, `ScaleKey`, `HistoryKey`, `wrap_waker`,
 //!   `ensure_wrapped_inbox_wake`, `run_preamble`, and `CadenceCertState` clean-frame certification.
 //! - [`inputs`]: `QuietStamp`, `SlashPollStamp`, and `str_hash`.
-//! - `perf` (`perf-monitor` feature): `PerfPollClock` 4 Hz cadence and trailing-wake state machine.
 //! - [`rpc`]: `hash_pair`, `LineRevealStamp`, and
 //!   `LineRevealQuiet`.
 //! - [`second_clock`]: demand-driven 1 Hz `SecondClock` and `SecondClockUpdate`.
@@ -32,8 +31,6 @@ pub mod cadence;
 pub mod cert;
 pub mod host;
 pub mod inputs;
-#[cfg(feature = "perf-monitor")]
-pub mod perf;
 pub mod rpc;
 pub mod second_clock;
 pub mod skip_flags;

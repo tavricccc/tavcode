@@ -51,31 +51,6 @@ impl PdfHttpServer {
         SERVER.get_or_init(Self::start).clone()
     }
 
-    /// Approximate heap bytes retained by the loopback PDF preview server when already started,
-    /// counting `PdfEntry::bytes` only when exclusively owned here so bytes shared with
-    /// `SessionFiles::pdfs` are never double-counted.
-    #[cfg(feature = "perf-monitor")]
-    pub(super) fn estimated_bytes_if_started() -> usize {
-        let Some(Ok(srv)) = SERVER.get() else {
-            return 0;
-        };
-        let Ok(map) = srv.entries.try_read() else {
-            return 0;
-        };
-        let mut total = map
-            .capacity()
-            .saturating_mul(std::mem::size_of::<(String, PdfEntry)>() + 1);
-        for (tok, entry) in map.iter() {
-            total = total
-                .saturating_add(tok.capacity())
-                .saturating_add(entry.safe_name.capacity());
-            if Arc::strong_count(&entry.bytes) == 1 {
-                total = total.saturating_add(entry.bytes.len());
-            }
-        }
-        total
-    }
-
     fn start() -> Result<Arc<Self>, String> {
         let listener = TcpListener::bind("127.0.0.1:0")
             .map_err(|e| format!("Failed to start local PDF preview server: {e}"))?;
@@ -496,13 +471,6 @@ pub(in super::super) enum PendingNav {
 }
 
 impl PendingNav {
-    #[cfg(feature = "perf-monitor")]
-    pub(super) fn capacity(&self) -> usize {
-        match self {
-            Self::Idle => 0,
-            Self::Awaiting { from, .. } => from.capacity(),
-        }
-    }
 
     pub(super) fn note_retry(&mut self) {
         if let Self::Awaiting { retries, .. } = self {

@@ -39,5 +39,3 @@ use self::cold_pack::{
     ACTIVE_MIN_PACK_EXTRA, ACTIVE_VIEWPORT_MARGIN, ANCHOR_MARGIN, BG_HEAVY_KEEP_TAIL,
     BG_HEAVY_MIN_BYTES, BG_IDLE, BG_KEEP_TAIL, BG_MIN_PACK_EXTRA, CHUNK_PACE, UNPACK_GRACE,
 };
-#[cfg(feature = "perf-monitor")]
-use self::inspect::ColdPackTiming;
