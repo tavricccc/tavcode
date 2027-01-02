@@ -7,7 +7,7 @@ use gpui::{
     Rgba, ScrollEvent, ShapedLine, SharedString, Style, Task, TextRun, TouchDragEvent, TouchPhase, UTF16Selection, UnderlineStyle,
     Window, WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
 };
-use crate::file_ref::find_bare_paths;
+use crate::file_ref::{find_bare_paths, ref_icon};
 use crate::markdown::{file_label, next_file_link};
 use crate::platform::{TextAction, has_text_menu, platform};
 use crate::selection_handle;
@@ -267,7 +267,7 @@ fn inline_tokens(text: &str, attachment_names: &HashMap<u64, String>) -> Vec<Inl
     files.extend(find_bare_paths(text));
     for (range, file) in files {
         if tokens.iter().all(|t| range.end <= t.range.start || range.start >= t.range.end) {
-            let icon = format!("icons/{}.svg", file.icon()).into();
+            let icon = format!("icons/{}.svg", ref_icon(&file)).into();
             tokens.push(InlineToken { range, label: short_name(&file_label(&file)), icon, attachment: None });
         }
     }

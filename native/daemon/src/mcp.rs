@@ -1129,8 +1129,7 @@ impl McpServer {
                         initial_prompt: prompt,
                         attachments: None,
                         auto_pull: None,
-                        report_to: None,
-                    })
+                    }, None)
                     .await?;
                 Ok(tool_result(
                     json!({
@@ -1264,8 +1263,7 @@ impl McpServer {
                         initial_prompt: Some(prompt),
                         attachments: None,
                         auto_pull: None,
-                        report_to,
-                    })
+                    }, report_to)
                     .await?;
                 Ok(tool_result(
                     json!({

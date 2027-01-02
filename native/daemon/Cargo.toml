@@ -15,6 +15,7 @@ name = "tavcode-daemon"
 path = "src/main.rs"
 
 [dependencies]
+tavcode-protocol.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "process", "io-util", "time", "sync", "signal", "macros", "fs"] }
 axum = { version = "0.8", features = ["ws", "json", "query"] }
 tower-http = { version = "0.6", features = ["cors", "fs"] }

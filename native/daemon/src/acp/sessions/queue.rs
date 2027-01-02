@@ -1,12 +1,11 @@
 use super::*;
 
-impl ThreadAutoResume {
-    pub(super) fn snoozed(&self) -> bool {
-        self.snoozed_until
-            .as_deref()
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .is_some_and(|at| at > Utc::now())
-    }
+pub(super) fn snoozed(schedule: &ThreadAutoResume) -> bool {
+    schedule
+        .snoozed_until
+        .as_deref()
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .is_some_and(|at| at > Utc::now())
 }
 
 fn move_to(index: usize, len: usize, action: &str) -> Option<usize> {
@@ -208,10 +207,10 @@ fn snooze_ends_at_the_deadline() {
         "items":[], "createdAt":"", "updatedAt":""
     }))
     .unwrap();
-    assert!(!ar.snoozed());
+    assert!(!snoozed(&ar));
     assert_eq!(ar.automatic, None);
     ar.snoozed_until = Some((Utc::now() + Duration::hours(1)).to_rfc3339());
-    assert!(ar.snoozed());
+    assert!(snoozed(&ar));
     ar.snoozed_until = Some((Utc::now() - Duration::hours(1)).to_rfc3339());
-    assert!(!ar.snoozed());
+    assert!(!snoozed(&ar));
 }

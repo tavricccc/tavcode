@@ -4,7 +4,8 @@
 
 | 位置 | 內容 | 狀態 |
 | --- | --- | --- |
-| `native/client-core` | 各平台共用的協定、連線與對話邏輯，不依賴 GPUI | 開發中 |
+| `native/protocol` | 背景服務和 App 共用的資料格式與檔案路徑規則 | 開發中 |
+| `native/client-core` | 各平台共用的連線與對話邏輯，不依賴 GPUI | 開發中 |
 | `native/client-ui` | 各平台共用的 GPUI 介面，平台差異集中在 `platform` 模組 | 開發中 |
 | `native/desktop` | Windows 桌面外殼：啟動、視窗、系統匣、更新與安裝 | 開發中 |
 | `native/daemon` | 原生背景服務（Rust） | 開發中 |

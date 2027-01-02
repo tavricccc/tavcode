@@ -9,13 +9,13 @@ publish = false
 [dependencies]
 anyhow.workspace = true
 chrono = { workspace = true, features = ["serde"] }
-dirs.workspace = true
 futures-util.workspace = true
 pulldown-cmark = { version = "0.13", default-features = false }
 reqwest = { workspace = true, features = ["json", "native-tls", "stream"] }
 roxmltree = "0.21"
 serde.workspace = true
 serde_json.workspace = true
+tavcode-protocol.workspace = true
 tokio = { workspace = true, features = ["rt", "time", "sync", "macros", "fs", "io-util"] }
 tokio-tungstenite = { workspace = true, features = ["native-tls"] }
 url.workspace = true

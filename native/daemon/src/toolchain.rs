@@ -4,6 +4,7 @@
 //! so nothing needs administrator rights or changes the system.
 
 use crate::paths::DaemonPaths;
+use crate::types::ToolInfo;
 use parking_lot::Mutex;
 use serde::Serialize;
 use serde_json::Value;
@@ -33,6 +34,13 @@ impl Tool {
             "node" => Some(Tool::Node),
             "pwsh" => Some(Tool::Pwsh),
             _ => None,
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Tool::Node => "node",
+            Tool::Pwsh => "pwsh",
         }
     }
 
@@ -91,21 +99,6 @@ pub struct ToolLocation {
     pub path: PathBuf,
     pub version: String,
     pub managed: bool,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolInfo {
-    pub id: Tool,
-    pub label: &'static str,
-    pub status: &'static str, // "installed" | "missing" | "installing" | "error"
-    pub version: Option<String>,
-    pub path: Option<String>,
-    /// True when tavcode installed this copy itself.
-    pub managed: bool,
-    /// Download progress; absent while preparing or unpacking.
-    pub percent: Option<u8>,
-    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -188,9 +181,9 @@ impl ToolManager {
     pub fn info(&self, tool: Tool) -> ToolInfo {
         let progress = self.progress.lock().get(&tool).cloned();
         let mut info = ToolInfo {
-            id: tool,
-            label: tool.label(),
-            status: "missing",
+            id: tool.id().into(),
+            label: tool.label().into(),
+            status: "missing".into(),
             version: None,
             path: None,
             managed: false,
@@ -198,15 +191,15 @@ impl ToolManager {
             error: None,
         };
         if let Some(Progress::Working(percent)) = progress {
-            info.status = "installing";
+            info.status = "installing".into();
             info.percent = percent;
         } else if let Some(found) = self.find(tool) {
-            info.status = "installed";
+            info.status = "installed".into();
             info.version = Some(found.version);
             info.path = Some(found.path.to_string_lossy().into_owned());
             info.managed = found.managed;
         } else if let Some(Progress::Failed(error)) = progress {
-            info.status = "error";
+            info.status = "error".into();
             info.error = Some(error);
         }
         info
@@ -805,7 +798,7 @@ mod tests {
         assert!(err.contains("SHA-256"), "{err}");
         assert_eq!(leftovers(tmp.path()), 0);
         let info = tools.info(Tool::Node);
-        assert_eq!((info.status, info.error), ("error", Some(err)));
+        assert_eq!((info.status.as_str(), info.error), ("error", Some(err)));
     }
 
     #[tokio::test]

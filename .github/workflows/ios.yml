@@ -19,6 +19,7 @@ on:
       - native/client-core/**
       - native/client-ui/**
       - native/design/**
+      - native/protocol/**
       - native/Cargo.toml
       - native/Cargo.lock
       - .github/workflows/ios.yml

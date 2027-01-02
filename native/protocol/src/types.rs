@@ -11,6 +11,15 @@ pub enum DriverKind {
 }
 
 impl DriverKind {
+    /// As the interface shows it.
+    pub fn label(&self) -> &'static str {
+        match self {
+            DriverKind::Claude => "Claude",
+            DriverKind::Codex => "Codex",
+            DriverKind::Antigravity => "Antigravity",
+        }
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             DriverKind::Claude => "claude",
@@ -69,6 +78,16 @@ pub enum RuntimeMode {
 }
 
 impl RuntimeMode {
+    /// As the interface shows it.
+    pub fn label(&self) -> &'static str {
+        match self {
+            RuntimeMode::ApprovalRequired => "逐次核准",
+            RuntimeMode::AutoAcceptEdits => "自動允許編輯",
+            RuntimeMode::Auto => "自動執行",
+            RuntimeMode::FullAccess => "完整存取",
+        }
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             RuntimeMode::ApprovalRequired => "approval-required",
@@ -100,6 +119,17 @@ pub enum ThinkingLevel {
 }
 
 impl ThinkingLevel {
+    /// As the interface shows it.
+    pub fn label(&self) -> &'static str {
+        match self {
+            ThinkingLevel::Low => "低",
+            ThinkingLevel::Medium => "中",
+            ThinkingLevel::High => "高",
+            ThinkingLevel::Xhigh => "極高",
+            ThinkingLevel::Max => "最大",
+        }
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             ThinkingLevel::Low => "low",
@@ -143,7 +173,9 @@ pub struct ProviderInstance {
     pub display_name: String,
     pub badge: String,
     pub driver: DriverKind,
+    #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default = "default_true")]
     pub show_in_usage: bool,
     pub config_mode: ConfigMode,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -170,7 +202,9 @@ pub struct ProviderInstance {
     pub cli_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signed_in: Option<bool>,
+    #[serde(default)]
     pub created_at: String,
+    #[serde(default)]
     pub updated_at: String,
 }
 
@@ -203,7 +237,9 @@ pub struct Project {
     pub name: String,
     pub monogram: String,
     pub path: String,
+    #[serde(default)]
     pub created_at: String,
+    #[serde(default)]
     pub updated_at: String,
 }
 
@@ -263,25 +299,29 @@ pub struct AutoResumeItem {
     pub content: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<AttachmentInput>>,
+    #[serde(default)]
     pub created_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadAutoResume {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub automatic: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub snoozed_until: Option<String>,
     pub resume_at: String,
     pub reason: String, // "limit_reached" | "quota_exhausted" | "manual"
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     pub provider_instance_id: String,
+    #[serde(default)]
     pub items: Vec<AutoResumeItem>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_count: Option<u32>,
+    #[serde(default)]
     pub created_at: String,
+    #[serde(default)]
     pub updated_at: String,
 }
 
@@ -290,11 +330,16 @@ pub struct ThreadAutoResume {
 #[serde(rename_all = "camelCase")]
 pub struct ThreadBackgroundTask {
     pub id: String,
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
     pub kind: String,
+    #[serde(default)]
     pub started_at: String,
     /// The agent continues by itself when the task ends.
+    #[serde(default)]
     pub wakes: bool,
+    #[serde(default)]
     pub can_stop: bool,
 }
 
@@ -303,41 +348,56 @@ pub struct ThreadBackgroundTask {
 pub struct Thread {
     pub id: String,
     pub environment_id: String,
+    #[serde(default)]
     pub environment_name: String,
     pub project_id: Option<String>,
     pub project_name: Option<String>,
     pub project_monogram: Option<String>,
     pub parent_thread_id: Option<String>,
     pub title: String,
+    #[serde(default)]
     pub cwd: String,
     pub worktree_path: Option<String>,
     pub branch: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_commit: Option<String>,
     pub provider_instance_id: String,
+    #[serde(default)]
     pub provider_instance_name: String,
     pub provider_driver: DriverKind,
+    #[serde(default)]
     pub provider_badge: String,
+    #[serde(default)]
     pub model: String,
+    #[serde(default = "default_thinking")]
     pub thinking_level: ThinkingLevel,
+    #[serde(default = "default_runtime_mode")]
     pub runtime_mode: RuntimeMode,
     pub acp_session_id: Option<String>,
+    #[serde(default = "default_thread_status")]
     pub status: ThreadStatus,
     /// Put away in the web app. Nothing else acts on it.
+    #[serde(default)]
     pub settled: bool,
     /// The user needs no more reminding of how it ended. Whatever happens next undoes this.
     #[serde(default)]
     pub dismissed: bool,
     #[serde(default)]
     pub bot: bool,
-    pub unread: bool,
     #[serde(default)]
+    pub unread: bool,
     pub auto_resume: Option<ThreadAutoResume>,
+    #[serde(default)]
     pub diff_added: i64,
+    #[serde(default)]
     pub diff_removed: i64,
+    #[serde(default)]
     pub active_subagents: i64,
+    #[serde(default)]
     pub total_subagents: i64,
+    #[serde(default)]
     pub context_used: i64,
+    #[serde(default)]
     pub context_max: i64,
     /// Only known while the agent's process lives, and never saved.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -345,19 +405,33 @@ pub struct Thread {
     /// The agent has put a question to the user that is still open. Never saved either.
     #[serde(default)]
     pub asks: bool,
+    #[serde(default)]
     pub created_at: String,
+    #[serde(default)]
     pub updated_at: String,
+    #[serde(default)]
     pub last_message_at: String,
 }
 
+impl Thread {
+    /// The agent has answered, but goes on when something in the background ends.
+    pub fn awaits_background(&self) -> bool {
+        self.status == ThreadStatus::Idle && self.background_tasks.iter().any(|task| task.wakes)
+    }
+}
+
+/// `P` is the payload: any JSON for the daemon, an object for the clients.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ThreadEvent {
+pub struct ThreadEvent<P = Value> {
+    #[serde(default)]
     pub seq: i64,
     pub id: String,
     pub thread_id: String,
     pub kind: String,
-    pub payload: Value,
+    #[serde(default)]
+    pub payload: P,
+    #[serde(default)]
     pub created_at: String,
 }
 
@@ -371,7 +445,7 @@ pub struct UsageWindow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<String>,
     /// Set when the quota covers one model only, so other models can keep running.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
 }
 
@@ -411,13 +485,17 @@ pub struct ProviderUsageSnapshot {
     pub provider_instance_name: String,
     pub driver: DriverKind,
     pub display_name: String,
+    #[serde(default)]
     pub badge: String,
+    #[serde(default)]
     pub available: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    #[serde(default)]
     pub windows: Vec<UsageWindow>,
+    #[serde(default)]
     pub checked_at: String,
 }
 
@@ -426,17 +504,23 @@ pub struct ProviderUsageSnapshot {
 pub struct TrackedProcess {
     pub id: String,
     pub environment_id: String,
+    #[serde(default)]
     pub environment_name: String,
     pub pid: u32,
+    #[serde(default)]
     pub creation_time: String,
     pub thread_id: Option<String>,
     pub thread_title: Option<String>,
     pub label: String,
+    #[serde(default)]
     pub command_line: String,
     pub cwd: Option<String>,
+    #[serde(default)]
     pub ports: Vec<u16>,
     pub memory_mb: Option<f64>,
+    #[serde(default)]
     pub started_at: String,
+    #[serde(default)]
     pub status: String, // "running" | "orphan" | "detached"
 }
 
@@ -445,13 +529,17 @@ pub struct TrackedProcess {
 pub struct EnvironmentPeer {
     pub id: String,
     pub name: String,
+    #[serde(default)]
     pub is_local: bool,
+    #[serde(default)]
     pub urls: Vec<String>,
     pub active_url: Option<String>,
+    #[serde(default)]
     pub status: String, // "online" | "offline" | "connecting"
     pub version: Option<String>,
     pub last_seen_at: Option<String>,
     pub tunnel_hostname: Option<String>,
+    #[serde(default)]
     pub tunnel_running: bool,
 }
 
@@ -460,7 +548,9 @@ pub struct EnvironmentPeer {
 pub struct DiffFileSummary {
     pub path: String,
     pub status: String, // "added" | "modified" | "deleted" | "renamed" | "untracked"
+    #[serde(default)]
     pub added: i64,
+    #[serde(default)]
     pub removed: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub old_path: Option<String>,
@@ -498,6 +588,7 @@ pub struct ThreadEntryResponse {
     pub name: String,
     pub path: String,
     pub root_path: String,
+    #[serde(default)]
     pub subpath: String,
     pub parent_subpath: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -520,6 +611,7 @@ pub struct ThemeJsonV1 {
     pub canvas: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accent: Option<String>,
+    #[serde(default)]
     pub colors: HashMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub variants: Option<ThemeVariants>,
@@ -537,7 +629,7 @@ pub struct ThemeVariants {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
     pub environment_name: String,
     pub appearance: String, // "light" | "dark" | "system"
@@ -660,33 +752,346 @@ pub struct FormReply {
     pub content: Option<HashMap<String, Value>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MaintenanceStats {
+    #[serde(default)]
     pub db_bytes: u64,
+    #[serde(default)]
     pub wal_bytes: u64,
+    #[serde(default)]
     pub event_count: i64,
+    #[serde(default)]
     pub temp_uploads_bytes: u64,
+    #[serde(default)]
     pub temp_uploads_count: u64,
+    #[serde(default)]
     pub worktrees_count: u64,
+    #[serde(default)]
     pub active_agent_sessions: u64,
+    #[serde(default)]
     pub idle_agent_sessions: u64,
+    #[serde(default)]
     pub daemon_memory_mb: f64,
     pub last_compacted_at: Option<String>,
     pub db_compaction_version: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MaintenanceCleanupResult {
+    #[serde(default)]
     pub before_db_bytes: u64,
+    #[serde(default)]
     pub after_db_bytes: u64,
+    #[serde(default)]
     pub reclaimed_bytes: i64,
+    #[serde(default)]
     pub events_removed: u64,
+    #[serde(default)]
     pub events_compacted: u64,
+    #[serde(default)]
     pub images_stripped: u64,
+    #[serde(default)]
     pub temp_files_removed: u64,
+    #[serde(default)]
     pub temp_bytes_reclaimed: u64,
+    #[serde(default)]
     pub idle_sessions_closed: u64,
+    #[serde(default)]
     pub stats: MaintenanceStats,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            environment_name: "Workstation".into(),
+            appearance: "light".into(),
+            active_theme_id: "default".into(),
+            auto_start_daemon: false,
+            close_to_tray: true,
+            notifications_enabled: true,
+            only_notify_when_needs_you: true,
+            default_editor: "vscode".into(),
+            auto_compact_idle_minutes: 0,
+            auto_compact_min_tokens: 0,
+            auto_resume_enabled: true,
+            auto_clean_merged_worktrees: false,
+            auto_clean_worktree_days: 7,
+            agent_idle_shutdown_minutes: 60,
+            compact_completed_turns: false,
+            auto_clean_temp_uploads_hours: 24,
+            voice_base_url: String::new(),
+            voice_model: String::new(),
+            voice_thinking_level: "off".to_string(),
+            voice_prompt: String::new(),
+            voice_record_mode: "unlimited".into(),
+            voice_segment_seconds: 60,
+            has_voice_api_key: false,
+            lan_enabled: false,
+            tunnel_enabled: false,
+            tunnel_hostname: String::new(),
+            has_tunnel_token: false,
+            remote_auth_enabled: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolInfo {
+    pub id: String,
+    pub label: String,
+    pub status: String,
+    pub version: Option<String>,
+    pub path: Option<String>,
+    #[serde(default)]
+    pub managed: bool,
+    pub percent: Option<u8>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageLocation {
+    pub kind: String,
+    pub path: String,
+    #[serde(default)]
+    pub exists: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedeemedPairing {
+    pub group_id: Option<String>,
+    pub environment_id: String,
+    #[serde(default)]
+    pub environment_name: String,
+    pub token: String,
+    #[serde(default)]
+    pub urls: Vec<String>,
+    #[serde(default)]
+    pub version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateThreadInput {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_thread_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub cwd: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub isolation: Option<String>, // "shared" | "worktree"
+    pub provider_instance_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_level: Option<ThinkingLevel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_mode: Option<RuntimeMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial_prompt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<AttachmentInput>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_pull: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpectedSelection {
+    pub provider_instance_id: String,
+    pub runtime_mode: RuntimeMode,
+    pub model: String,
+    pub thinking_level: ThinkingLevel,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendMessageInput {
+    pub content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_selection: Option<ExpectedSelection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<AttachmentInput>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_level: Option<ThinkingLevel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_mode: Option<RuntimeMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_instance_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>, // "queue" | "steer"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateInstanceInput {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub badge: Option<String>,
+    pub driver: DriverKind,
+    pub config_mode: ConfigMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub share_host_config: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config_dir: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_dir: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launch_args: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env: Option<HashMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_in_usage: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalDecisionInput {
+    pub request_id: String,
+    pub decision: String, // "approve" | "approve_always" | "deny" | "deny_always"
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub option_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingBundle {
+    pub environment_id: String,
+    pub environment_name: String,
+    #[serde(default)]
+    pub urls: Vec<String>,
+    pub pairing_code: String,
+    #[serde(default)]
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BootstrapSnapshot {
+    pub environment: EnvironmentPeer,
+    #[serde(default)]
+    pub peers: Vec<EnvironmentPeer>,
+    #[serde(default)]
+    pub settings: AppSettings,
+    #[serde(default)]
+    pub instances: Vec<ProviderInstance>,
+    #[serde(default)]
+    pub runtimes: Vec<AcpRuntimeInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub projects: Option<Vec<Project>>,
+    #[serde(default)]
+    pub threads: Vec<Thread>,
+    #[serde(default)]
+    pub usage: Vec<ProviderUsageSnapshot>,
+    #[serde(default)]
+    pub processes: Vec<TrackedProcess>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum WsClientMessage {
+    SubscribeThread {
+        #[serde(rename = "threadId")]
+        thread_id: String,
+        #[serde(rename = "afterSeq", skip_serializing_if = "Option::is_none")]
+        after_seq: Option<i64>,
+    },
+    UnsubscribeThread {
+        #[serde(rename = "threadId")]
+        thread_id: String,
+    },
+    Ping,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    bound(deserialize = "P: Deserialize<'de> + Default")
+)]
+pub enum WsServerMessage<P = Value> {
+    Hello {
+        #[serde(rename = "environmentId")]
+        environment_id: String,
+        #[serde(rename = "environmentName")]
+        environment_name: String,
+        version: String,
+        #[serde(rename = "supportsThreadResync", default)]
+        supports_thread_resync: bool,
+    },
+    Pong,
+    ThreadUpsert {
+        thread: Thread,
+        /// The start of the final reply, when the conversation has just finished.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reply: Option<String>,
+    },
+    ThreadDeleted {
+        #[serde(rename = "threadId")]
+        thread_id: String,
+    },
+    ThreadEvent {
+        event: ThreadEvent<P>,
+    },
+    ThreadResync {
+        #[serde(rename = "threadId")]
+        thread_id: String,
+    },
+    /// A question in a conversation the client does not follow, so it can still announce it.
+    FormRequested {
+        #[serde(rename = "threadId")]
+        thread_id: String,
+        #[serde(rename = "requestId")]
+        request_id: String,
+    },
+    InstancesUpdated {
+        instances: Vec<ProviderInstance>,
+    },
+    RuntimesUpdated {
+        runtimes: Vec<AcpRuntimeInfo>,
+    },
+    UsageUpdated {
+        usage: Vec<ProviderUsageSnapshot>,
+    },
+    ProcessesUpdated {
+        processes: Vec<TrackedProcess>,
+    },
+    PeersUpdated {
+        peers: Vec<EnvironmentPeer>,
+    },
+    SettingsUpdated {
+        settings: AppSettings,
+    },
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_thinking() -> ThinkingLevel {
+    ThinkingLevel::Medium
+}
+
+fn default_runtime_mode() -> RuntimeMode {
+    RuntimeMode::AutoAcceptEdits
+}
+
+fn default_thread_status() -> ThreadStatus {
+    ThreadStatus::Idle
 }

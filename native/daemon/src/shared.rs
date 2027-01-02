@@ -1,10 +1,11 @@
 use crate::types::{ProviderUsageSnapshot, ThreadAutoResume, ThreadEvent, UsageWindow};
 use chrono::DateTime;
-use percent_encoding::percent_decode_str;
 use regex::Regex;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::OnceLock;
+pub use tavcode_protocol::file_paths::parse_file_ref;
+use tavcode_protocol::file_paths::{is_known_extensionless, ParsedFileRef, RefKind};
 
 pub fn strip_agent_notices(text: &str) -> String {
     if !text.contains("**Remote Control connected:**") {
@@ -17,200 +18,7 @@ pub fn strip_agent_notices(text: &str) -> String {
     re.replace_all(text, "\n\n").trim().to_string()
 }
 
-const KNOWN_EXTENSIONLESS_FILES: &[&str] = &[
-    "makefile",
-    "dockerfile",
-    "containerfile",
-    "vagrantfile",
-    "gemfile",
-    "rakefile",
-    "procfile",
-    "justfile",
-    "brewfile",
-    "license",
-    "licence",
-    "readme",
-    "changelog",
-    "authors",
-    "contributors",
-    "notice",
-    "copying",
-    "cmakelists",
-    "hosts",
-    ".gitignore",
-    ".gitattributes",
-    ".gitmodules",
-    ".editorconfig",
-    ".dockerignore",
-    ".npmrc",
-    ".env",
-];
-
-#[derive(Debug, Clone)]
-pub struct ParsedFileRef {
-    pub path: String,
-    pub name: String,
-    pub ext: String,
-    pub image: bool,
-    pub kind: &'static str, // "file" | "image" | "folder"
-    pub is_known_extensionless: bool,
-    pub has_file_scheme: bool,
-    pub line: Option<u32>,
-    pub end_line: Option<u32>,
-}
-
-pub fn parse_file_ref(raw: &str, label: &str) -> Option<ParsedFileRef> {
-    let mut value = raw.trim().replace('\\', "/");
-    let mut has_file_scheme = false;
-    if value.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("file://")) {
-        has_file_scheme = true;
-        value = value[7..].to_string();
-        if value.get(..10).is_some_and(|p| p.eq_ignore_ascii_case("localhost/")) {
-            value = value[9..].to_string();
-        } else if !value.starts_with('/') {
-            return None;
-        }
-    }
-    let bytes = value.as_bytes();
-    if bytes.len() >= 3
-        && bytes[0] == b'/'
-        && bytes[1].is_ascii_alphabetic()
-        && bytes[2] == b':'
-        && (bytes.len() == 3 || bytes[3] == b'/')
-    {
-        value = value[1..].to_string();
-    }
-    if value.is_empty() || value.starts_with("//") || value.starts_with('#') {
-        return None;
-    }
-    // `file:///~/...` means the home folder.
-    if value.starts_with("/~/") {
-        value.remove(0);
-    }
-    static BAD_SCHEME: OnceLock<Regex> = OnceLock::new();
-    let bad = BAD_SCHEME.get_or_init(|| {
-        Regex::new(r"(?i)^(?:[a-z][\w+.-]+:|[a-z]:[^/])").unwrap()
-    });
-    let is_drive_prefix = value.len() >= 2
-        && value.as_bytes()[0].is_ascii_alphabetic()
-        && value.as_bytes()[1] == b':'
-        && (value.len() == 2 || value.as_bytes()[2] == b'/');
-    if !is_drive_prefix && bad.is_match(&value) {
-        return None;
-    }
-
-    static SUFFIX: OnceLock<Regex> = OnceLock::new();
-    let suffix_re = SUFFIX.get_or_init(|| {
-        Regex::new(r"(?i)(?:#L?|:)(\d+)(?:[-–]L?(\d+)|:\d+)?$").unwrap()
-    });
-    let cap = suffix_re.captures(&value).or_else(|| suffix_re.captures(label));
-    let line = cap
-        .as_ref()
-        .and_then(|c| c.get(1))
-        .and_then(|m| m.as_str().parse::<u32>().ok())
-        .filter(|&n| n > 0);
-    let end_line = cap
-        .as_ref()
-        .and_then(|c| c.get(2))
-        .and_then(|m| m.as_str().parse::<u32>().ok())
-        .filter(|&n| n > 0);
-
-    let stripped = suffix_re.replace(&value, "");
-    let mut decoded = percent_decode_str(&stripped)
-        .decode_utf8()
-        .ok()?
-        .replace('\\', "/");
-    if decoded.is_empty()
-        || decoded.starts_with("//")
-        || decoded.contains('\0')
-        || decoded.contains('\r')
-        || decoded.contains('\n')
-        || crate::project_paths::is_abbreviated_path(&decoded)
-    {
-        return None;
-    }
-
-    let is_win_root = decoded.len() <= 3
-        && decoded.len() >= 2
-        && decoded.as_bytes()[0].is_ascii_alphabetic()
-        && decoded.as_bytes()[1] == b':'
-        && (decoded.len() == 2 || decoded.as_bytes()[2] == b'/');
-    let is_posix_root = decoded == "/";
-    let had_trailing_slash = !is_win_root && !is_posix_root && decoded.ends_with('/');
-    if is_win_root {
-        if !decoded.ends_with('/') {
-            decoded.push('/');
-        }
-    } else if !is_posix_root {
-        decoded = decoded.trim_end_matches('/').to_string();
-    }
-    if decoded.is_empty() || decoded == "." || decoded == ".." {
-        return None;
-    }
-
-    let name = if is_posix_root || is_win_root {
-        decoded.clone()
-    } else {
-        decoded.rsplit('/').next()?.to_string()
-    };
-    if name.is_empty() {
-        return None;
-    }
-
-    let lower_name = name.to_ascii_lowercase();
-    let is_known_extensionless = KNOWN_EXTENSIONLESS_FILES.contains(&lower_name.as_str());
-    let has_slash = decoded.contains('/');
-    let ext = if !had_trailing_slash && !is_win_root && !is_posix_root {
-        if let Some((prefix, raw_ext)) = name.rsplit_once('.') {
-            if !prefix.is_empty()
-                && !raw_ext.is_empty()
-                && raw_ext.len() <= 12
-                && raw_ext.bytes().all(|b| b.is_ascii_alphanumeric())
-            {
-                raw_ext.to_ascii_lowercase()
-            } else {
-                String::new()
-            }
-        } else {
-            String::new()
-        }
-    } else {
-        String::new()
-    };
-
-    if !has_slash && ext.is_empty() && !is_known_extensionless {
-        return None;
-    }
-
-    let image = matches!(
-        ext.as_str(),
-        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "svg" | "ico" | "avif"
-    );
-    let kind = if line.is_some() {
-        if image { "image" } else { "file" }
-    } else if had_trailing_slash || is_win_root || is_posix_root {
-        "folder"
-    } else if image {
-        "image"
-    } else if !ext.is_empty() || is_known_extensionless {
-        "file"
-    } else {
-        "folder"
-    };
-
-    Some(ParsedFileRef {
-        path: decoded,
-        name,
-        ext,
-        image,
-        kind,
-        is_known_extensionless,
-        has_file_scheme,
-        line,
-        end_line,
-    })
-}
-
+/// More generous than the rules clients use to show a link: whatever one of them shows must open.
 pub fn parse_codespan_file_ref(raw: &str) -> Option<ParsedFileRef> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.contains('\r') || trimmed.contains('\n') {
@@ -231,7 +39,7 @@ pub fn parse_codespan_file_ref(raw: &str) -> Option<ParsedFileRef> {
         return None;
     }
     let file = parse_file_ref(trimmed, "")?;
-    if file.has_file_scheme || file.is_known_extensionless || file.line.is_some() {
+    if is_file_uri || is_known_extensionless(&file.name) || file.line.is_some() {
         return Some(file);
     }
     if file.path.len() >= 3
@@ -352,7 +160,7 @@ pub fn tool_image_paths(payload: &Value) -> HashSet<String> {
                                 | "uri"
                         ) {
                             if let Some(f) = parse_file_ref(s, "") {
-                                if f.image {
+                                if f.kind == RefKind::Image {
                                     out.insert(f.path);
                                 }
                             }

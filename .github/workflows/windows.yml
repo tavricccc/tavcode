@@ -157,7 +157,7 @@ jobs:
       - run: rustup default ${{ env.RUST_VERSION }}
       - run: rustup component add clippy
       - name: Check with Clippy
-        run: cargo clippy --locked --all-targets --all-features -p tavcode-daemon -p tavcode-client-core -p tavcode-client-ui -p tavcode-design
+        run: cargo clippy --locked --all-targets --all-features -p tavcode-daemon -p tavcode-client-core -p tavcode-client-ui -p tavcode-design -p tavcode-protocol
       - name: Test the shared crates
         if: ${{ !cancelled() }}
-        run: cargo test --locked --no-fail-fast -p tavcode-design -p tavcode-client-core -p tavcode-client-ui
+        run: cargo test --locked --no-fail-fast -p tavcode-design -p tavcode-protocol -p tavcode-client-core -p tavcode-client-ui

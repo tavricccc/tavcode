@@ -3,7 +3,7 @@ use crate::mcp::access::RemoteCaller;
 use crate::protocol::{PairingBundle, APP_VERSION};
 use crate::subagent_report::PendingReport;
 use crate::tunnel::TunnelManager;
-use crate::types::EnvironmentPeer;
+use crate::types::{EnvironmentPeer, RedeemedPairing};
 use crate::web_notifications::WebPushPayload;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -21,17 +21,6 @@ use url::Url;
 pub mod group;
 
 pub const DAEMON_VERSION: &str = APP_VERSION;
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RedeemedPairing {
-    pub group_id: String,
-    pub environment_id: String,
-    pub environment_name: String,
-    pub token: String,
-    pub urls: Vec<String>,
-    pub version: String,
-}
 
 struct PendingPairCode {
     expires_at_ms: i64,
@@ -335,7 +324,7 @@ impl PeerManager {
         }
         let env = self.get_local_environment().await;
         Ok(RedeemedPairing {
-            group_id: self.group().group_id,
+            group_id: Some(self.group().group_id),
             environment_id: env.id,
             environment_name: env.name,
             token: self.store.get_remote_auth_token(),

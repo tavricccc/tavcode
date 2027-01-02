@@ -5,7 +5,7 @@
 use crate::ui::shapes::{Smooth, group_corners, rule};
 use crate::ui::parts::{Tactile, TooltipExt};
 use crate::platform::{Haptic, feel};
-use crate::file_ref::{ParsedFileRef, RefKind};
+use crate::file_ref::{ref_icon, ParsedFileRef, RefKind};
 use crate::ui::bounce::contain_scroll;
 use crate::ui::controls::BtnVariant;
 use crate::ui::modals::settings::render_md_btn;
@@ -1023,7 +1023,7 @@ impl RichParagraph {
                             file: (**file).clone(),
                             event_id: event_id.clone(),
                         };
-                        (format!("icons/{}.svg", file.icon()), target)
+                        (format!("icons/{}.svg", ref_icon(&file)), target)
                     } else {
                         ("icons/message-square.svg".to_owned(), ClickTarget::ThreadRef(span.text.clone()))
                     };
@@ -4391,7 +4391,7 @@ fn render_sent_files(
                 })
         }))
         .children(files.into_iter().enumerate().map(|(i, file)| {
-            let (symbol, name, event_id) = (file.icon(), file.name.clone(), event.id.clone());
+            let (symbol, name, event_id) = (ref_icon(&file), file.name.clone(), event.id.clone());
             framed()
                 .id(SharedString::from(format!("sent-file-{idx}-{i}")))
                 .h(px(44.0))

@@ -347,8 +347,7 @@ impl SessionManager {
             initial_prompt: Some(prompt),
             attachments: None,
             auto_pull: None,
-            report_to: None,
-        })
+        }, None)
         .await;
         let (state, notice) = match &created {
             Ok(thread) => ("completed", format!("已開新對話「{title}」通知 {}", thread.provider_instance_name)),

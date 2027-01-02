@@ -19,7 +19,7 @@ use crate::scheduler::compute_next_cron_run;
 use crate::shared::{
     exhausted_reset_at, has_recovered_quota, is_quota_exhausted, measured_after, strip_agent_notices,
 };
-use crate::subagent_report::{ReportReceipt, SubagentReport};
+use crate::subagent_report::{ReportReceipt, ReportTarget, SubagentReport};
 use crate::types::*;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -384,6 +384,7 @@ impl SessionManager {
     pub async fn create_thread(
         self: &Arc<Self>,
         input: CreateThreadInput,
+        report_to: Option<ReportTarget>,
     ) -> Result<Thread, String> {
         let cwd = input.cwd.trim();
         if cwd.is_empty() {
@@ -478,7 +479,7 @@ impl SessionManager {
             acp_session_id: None,
             status: Some(ThreadStatus::Idle),
         });
-        if let Some(ref target) = input.report_to {
+        if let Some(target) = &report_to {
             self.store.set_report_target(&thread.id, target)?;
         }
         self.emit_thread_upsert(thread.clone());
@@ -2262,7 +2263,7 @@ impl SessionManager {
     async fn resume_automatically(self: &Arc<Self>, id: &str, version: &str) -> Result<(), String> {
         if !self.resuming.lock().insert(id.to_owned()) { return Ok(()); }
         let current = self.store.get_thread(id).and_then(|t| t.auto_resume);
-        let result = if current.is_some_and(|ar| ar.updated_at == version && !ar.snoozed()
+        let result = if current.is_some_and(|ar| ar.updated_at == version && !queue::snoozed(&ar)
             && (ar.reason == "manual" || ar.automatic.unwrap_or_else(|| self.store.get_app_settings().auto_resume_enabled)))
         {
             self.send_schedule(id).await.map(|_| ())
@@ -2327,7 +2328,7 @@ impl SessionManager {
                 ThreadStatus::Running | ThreadStatus::WaitingSubagent | ThreadStatus::NeedsApproval
             );
             if !ar.resume_at.is_empty() && ar.automatic.unwrap_or(global_enabled)
-                && !ar.snoozed()
+                && !queue::snoozed(&ar)
                 && !busy
                 && ar.retry_count.is_none()
                 && snap.is_some_and(|s| measured_after(s, &ar.updated_at) && has_recovered_quota(s, &thread.model))
@@ -2375,7 +2376,7 @@ impl SessionManager {
             .filter_map(|thread| {
                 let schedule = thread.auto_resume.clone()?;
                 let ready = !schedule.resume_at.is_empty() && (schedule.reason == "manual" || schedule.automatic.unwrap_or(enabled))
-                    && !schedule.snoozed()
+                    && !queue::snoozed(&schedule)
                     && schedule.provider_instance_id == thread.provider_instance_id
                     && !matches!(
                         thread.status,

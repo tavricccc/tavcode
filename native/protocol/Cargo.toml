@@ -1,0 +1,12 @@
+[package]
+name = "tavcode-protocol"
+version.workspace = true
+edition.workspace = true
+description = "Data and path rules the tavcode daemon and its clients share"
+license.workspace = true
+publish = false
+
+[dependencies]
+dirs.workspace = true
+serde.workspace = true
+serde_json.workspace = true

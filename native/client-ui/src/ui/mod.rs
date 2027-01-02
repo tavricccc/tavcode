@@ -3296,7 +3296,7 @@ impl TavcodeApp {
             if let Some(resume_at) = standby_reset {
                 let title: String = content.trim().chars().take(60).collect();
                 let input = CreateThreadInput {
-                    auto_pull: self.modal_state.auto_pull,
+                    auto_pull: Some(self.modal_state.auto_pull),
                     environment_id: env_id,
                     project_id: None,
                     parent_thread_id: None,
@@ -3354,7 +3354,7 @@ impl TavcodeApp {
                 return;
             }
             let input = CreateThreadInput {
-                auto_pull: self.modal_state.auto_pull,
+                auto_pull: Some(self.modal_state.auto_pull),
                 environment_id: env_id,
                 project_id: None,
                 parent_thread_id: None,

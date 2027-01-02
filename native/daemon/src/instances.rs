@@ -2,7 +2,7 @@ use crate::db::DaemonStore;
 use crate::paths::{get_instance_dir, DaemonPaths};
 use crate::protocol::CreateInstanceInput;
 use crate::toolchain::{find_program, get_env, same_path, set_env, ToolManager};
-use crate::types::{ConfigMode, DriverKind, ProviderInstance, ProviderModelInfo};
+use crate::types::{ConfigMode, DriverKind, ProviderInstance, ProviderModelInfo, StorageLocation};
 use parking_lot::Mutex;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -21,16 +21,6 @@ pub struct LoginLaunchResult {
     pub args: Vec<String>,
     pub pid: Option<u32>,
     pub message: String,
-}
-
-/// A folder an instance really uses, as its agent process resolves it on this host.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StorageLocation {
-    /// "config", "account", or "all" when both are the same folder.
-    pub kind: &'static str,
-    pub path: String,
-    pub exists: bool,
 }
 
 pub struct InstanceManager {
@@ -314,8 +304,8 @@ impl InstanceManager {
                 (var("XDG_CONFIG_HOME").unwrap_or_else(|| account.clone()), account)
             }
         };
-        let location = |kind, path: &Path| StorageLocation {
-            kind,
+        let location = |kind: &str, path: &Path| StorageLocation {
+            kind: kind.into(),
             path: path.to_string_lossy().into_owned(),
             exists: path.is_absolute() && path.is_dir(),
         };
@@ -515,7 +505,7 @@ mod tests {
         let mut host = host_env(f);
         host.extend(env.iter().map(|(k, v)| (k.to_string(), v.to_string())));
         let found = f.manager.storage_with_env(inst, host);
-        found.into_iter().map(|l| (l.kind, PathBuf::from(l.path), l.exists)).collect()
+        found.into_iter().map(|l| (&*l.kind.leak(), PathBuf::from(l.path), l.exists)).collect()
     }
 
     #[test]

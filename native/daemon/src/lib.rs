@@ -14,8 +14,6 @@ mod message_file;
 pub mod paths;
 mod peers;
 mod processes;
-#[path = "../../project_paths.rs"]
-mod project_paths;
 mod protocol;
 mod runtimes;
 pub mod scheduler;
@@ -27,7 +25,9 @@ mod prices;
 mod tokens;
 mod toolchain;
 mod tunnel;
-pub mod types;
 mod usage;
 mod voice;
 pub mod web_notifications;
+
+pub use tavcode_protocol as types;
+use tavcode_protocol::project_paths;

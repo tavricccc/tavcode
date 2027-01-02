@@ -48,7 +48,7 @@ pub fn render_general_section(
     };
 
     let minutes = app.modal_state.idle_minutes_input.read(cx).text().trim()
-        .parse::<u32>().ok().filter(|n| *n <= 10080);
+        .parse::<u64>().ok().filter(|n| *n <= 10080);
     let auto_compact_idle = s.auto_compact_idle_minutes.to_string();
     let auto_compact_min = s.auto_compact_min_tokens.to_string();
     let worktree_days = s.auto_clean_worktree_days.to_string();
@@ -223,7 +223,7 @@ pub fn render_general_section(
                     t,
                     cx,
                     |this, v, cx| {
-                        let n: u32 = v.parse().unwrap_or(45);
+                        let n: u64 = v.parse().unwrap_or(45);
                         this.settings.auto_compact_idle_minutes = n;
                         patch_local_setting(this, json!({ "autoCompactIdleMinutes": n }));
                         cx.notify();
@@ -255,7 +255,7 @@ pub fn render_general_section(
                     t,
                     cx,
                     |this, v, cx| {
-                        let n: u32 = v.parse().unwrap_or(30_000);
+                        let n: u64 = v.parse().unwrap_or(30_000);
                         this.settings.auto_compact_min_tokens = n;
                         patch_local_setting(this, json!({ "autoCompactMinTokens": n }));
                         cx.notify();
@@ -330,7 +330,7 @@ pub fn render_general_section(
                     t,
                     cx,
                     |this, v, cx| {
-                        let n: u32 = v.parse().unwrap_or(7);
+                        let n: u64 = v.parse().unwrap_or(7);
                         this.settings.auto_clean_worktree_days = n;
                         patch_local_setting(this, json!({ "autoCleanWorktreeDays": n }));
                         cx.notify();
@@ -359,7 +359,7 @@ pub fn render_general_section(
                     t,
                     cx,
                     |this, v, cx| {
-                        let n: u32 = v.parse().unwrap_or(72);
+                        let n: u64 = v.parse().unwrap_or(72);
                         this.settings.auto_clean_temp_uploads_hours = n;
                         patch_local_setting(this, json!({ "autoCleanTempUploadsHours": n }));
                         cx.notify();

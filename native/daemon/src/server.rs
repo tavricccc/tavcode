@@ -240,7 +240,7 @@ impl AppState {
         let question = (event.kind == "form_request")
             .then(|| {
                 let request_id = event.payload.get("requestId").and_then(|v| v.as_str());
-                serde_json::to_string(&WsServerMessage::FormRequested {
+                serde_json::to_string(&WsServerMessage::<Value>::FormRequested {
                     thread_id: event.thread_id.clone(),
                     request_id: request_id.unwrap_or(&event.id).to_owned(),
                 })
@@ -1215,7 +1215,7 @@ async fn handle_create_thread(
             return err_json(StatusCode::CONFLICT, "執行裝置不符");
         }
     }
-    match state.sessions.create_thread(input).await {
+    match state.sessions.create_thread(input, None).await {
         Ok(thread) => (StatusCode::CREATED, Json(thread)).into_response(),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }
@@ -2735,11 +2735,11 @@ async fn ws_connection_loop(
     }
 
     let env = state.peers.get_local_environment().await;
-    let hello = WsServerMessage::Hello {
+    let hello = WsServerMessage::<Value>::Hello {
         environment_id: env.id,
         environment_name: env.name,
         version: DAEMON_VERSION.to_string(),
-        supports_thread_resync: Some(true),
+        supports_thread_resync: true,
     };
     if let Ok(s) = serde_json::to_string(&hello) {
         let _ = tx.send(s);
@@ -2777,7 +2777,7 @@ async fn ws_connection_loop(
                 };
                 match client_msg {
                     WsClientMessage::Ping => {
-                        if let Ok(s) = serde_json::to_string(&WsServerMessage::Pong) {
+                        if let Ok(s) = serde_json::to_string(&WsServerMessage::<Value>::Pong) {
                             let _ = tx.send(s);
                         }
                     }
@@ -2800,7 +2800,7 @@ async fn ws_connection_loop(
                                 if let Some(entry) = state.ws_clients.lock().get_mut(&client_id) {
                                     entry.subscribed_threads.remove(&thread_id);
                                 }
-                                if let Ok(s) = serde_json::to_string(&WsServerMessage::ThreadResync {
+                                if let Ok(s) = serde_json::to_string(&WsServerMessage::<Value>::ThreadResync {
                                     thread_id: thread_id.clone(),
                                 }) {
                                     let _ = tx.send(s);
