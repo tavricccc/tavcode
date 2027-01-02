@@ -747,7 +747,6 @@ impl Feature<App> for FilesFeature {
         builder.register_slot(&split::WORKSPACE_CODE_SPLIT);
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         builder.register_slot(&FILES);
-        builder.register_slot(&pdf::PDF_PREVIEWS);
         builder.register_slot(&html_preview::HTML_PREVIEWS);
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("overlay.files.video")
