@@ -5,7 +5,7 @@ use futures_util::stream::{FuturesUnordered, StreamExt};
 use crate::protocol::*;
 use anyhow::{Context, Result, anyhow};
 use reqwest::Client;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -26,6 +26,10 @@ pub fn origin_of(raw_url: &str) -> Option<String> {
     let parsed = Url::parse(raw_url).ok()?;
     Some(parsed.origin().ascii_serialization())
 }
+
+#[derive(Deserialize)]
+#[serde(bound(deserialize = "T: DeserializeOwned"))]
+struct LossyVec<T>(#[serde(deserialize_with = "deserialize_skip_unknown")] Vec<T>);
 
 impl ApiClient {
     pub fn new(base_url: impl Into<String>, auth_token: Option<String>) -> Self {
@@ -205,7 +209,9 @@ impl ApiClient {
     }
 
     pub async fn list_threads(&self, base: Option<&str>) -> Result<Vec<Thread>> {
-        self.get_json("/api/threads", base).await
+        self.get_json::<LossyVec<Thread>>("/api/threads", base)
+            .await
+            .map(|v| v.0)
     }
 
     pub async fn search_threads(
@@ -877,7 +883,9 @@ impl ApiClient {
     // --- Providers, Runtimes, Tools, Usage, Processes, Settings ---
 
     pub async fn list_instances(&self, base: Option<&str>) -> Result<Vec<ProviderInstance>> {
-        self.get_json("/api/instances", base).await
+        self.get_json::<LossyVec<ProviderInstance>>("/api/instances", base)
+            .await
+            .map(|v| v.0)
     }
 
     pub async fn get_instance_storage(
@@ -904,7 +912,9 @@ impl ApiClient {
     }
 
     pub async fn list_runtimes(&self, base: Option<&str>) -> Result<Vec<AcpRuntimeInfo>> {
-        self.get_json("/api/runtimes", base).await
+        self.get_json::<LossyVec<AcpRuntimeInfo>>("/api/runtimes", base)
+            .await
+            .map(|v| v.0)
     }
 
     pub async fn list_processes(&self, base: Option<&str>) -> Result<Vec<TrackedProcess>> {
@@ -988,12 +998,16 @@ impl ApiClient {
     }
 
     pub async fn refresh_usage(&self, base: Option<&str>) -> Result<Vec<ProviderUsageSnapshot>> {
-        self.post_empty("/api/usage/refresh", base).await
+        self.post_empty::<LossyVec<ProviderUsageSnapshot>>("/api/usage/refresh", base)
+            .await
+            .map(|v| v.0)
     }
 
     /// For a view that opened: the service only reads again what is a few minutes old.
     pub async fn refresh_old_usage(&self, base: Option<&str>) -> Result<Vec<ProviderUsageSnapshot>> {
-        self.post_empty("/api/usage/refresh?automatic=true", base).await
+        self.post_empty::<LossyVec<ProviderUsageSnapshot>>("/api/usage/refresh?automatic=true", base)
+            .await
+            .map(|v| v.0)
     }
 
     pub async fn token_usage(&self, days: u32, base: Option<&str>) -> Result<TokenUsageReport> {

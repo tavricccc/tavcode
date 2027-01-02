@@ -183,6 +183,9 @@ model! {
         pub claude: ByMode<Color>,
         pub codex: ByMode<Color>,
         pub antigravity: ByMode<Color>,
+        pub opencode: ByMode<Color>,
+        pub pi: ByMode<Color>,
+        pub grok: ByMode<Color>,
     }
 
     /// How strongly elements react to the pointer.
