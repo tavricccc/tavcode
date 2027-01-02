@@ -27,7 +27,7 @@ pub fn save_ids(ids: &[String]) {
 /// A new window's id (Desktop's `randomUUID`).
 pub fn new_id() -> String {
     let id = opencode_kit::client::session_id();
-    id.strip_prefix("ses_").unwrap_or(&id).to_owned()
+    id.strip_prefix("thr_").unwrap_or(&id).to_owned()
 }
 
 /// Maximum number of inactive per-tab browser window namespaces retained per server before pruning.

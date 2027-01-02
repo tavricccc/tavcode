@@ -332,7 +332,7 @@ fn is_iso_stamp(s: &str) -> bool {
 /// A fresh draft id, unique as a session id is (Desktop uses a UUID).
 pub fn draft_id() -> String {
     let id = opencode_kit::client::session_id();
-    format!("draft_{}", id.strip_prefix("ses_").unwrap_or(&id))
+    format!("draft_{}", id.strip_prefix("thr_").unwrap_or(&id))
 }
 
 /// How many closed tabs Desktop keeps for reopening (`CLOSED_TAB_LIMIT`).

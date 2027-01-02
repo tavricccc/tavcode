@@ -1,16 +1,17 @@
 //! Ids the app makes before the server has seen them, as the server makes its own.
 
-/// A new `SessionMessage.ID` as the server makes them (`Identifier.ascending`): `msg_`, 12 hex
-/// digits of `ms * 0x1000 + counter` (its low 48 bits) and 14 random base62 characters. They
-/// sort by time, so a message sent now lands after the transcript's others.
+/// A new message id the daemon accepts (`is_event_id`): `evt_`, 12 hex digits of
+/// `ms * 0x1000 + counter` (its low 48 bits) and 14 random base62 characters. They sort by time,
+/// so a message sent now lands after the others sent from here.
 pub fn message_id() -> String {
     message_id_at(now_ms())
 }
 
-/// A new `Session.ID` as the server makes them (`Identifier.descending`): `ses_`, then the
-/// message id's digits with the time inverted, so newer sessions sort first.
+/// A new conversation id the daemon accepts (`is_thread_id`): `thr_`, then the message id's
+/// digits with the time inverted, so newer sessions sort first. It names a folder and a branch,
+/// so its letters are all lowercase.
 pub fn session_id() -> String {
-    id_at("ses", now_ms(), true)
+    id_at("thr", now_ms(), true).to_ascii_lowercase()
 }
 
 fn now_ms() -> u64 {
@@ -20,7 +21,7 @@ fn now_ms() -> u64 {
 }
 
 pub(super) fn message_id_at(ms: u64) -> String {
-    id_at("msg", ms, false)
+    id_at("evt", ms, false)
 }
 
 pub(super) fn id_at(prefix: &str, ms: u64, descending: bool) -> String {
@@ -54,4 +55,26 @@ pub(super) fn id_at(prefix: &str, ms: u64, descending: bool) -> String {
         r /= 62;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The daemon refuses a conversation or message whose id breaks its rule (`is_thread_id` and
+    /// `is_event_id` in `native/daemon/src/protocol.rs`).
+    #[test]
+    fn ids_follow_the_daemons_rules() {
+        for _ in 0..200 {
+            let thread = session_id();
+            let rest = thread.strip_prefix("thr_").expect("thread prefix");
+            assert!((8..=32).contains(&rest.len()), "{thread}");
+            assert!(rest.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()), "{thread}");
+
+            let message = message_id();
+            let rest = message.strip_prefix("evt_").expect("event prefix");
+            assert!((8..=40).contains(&rest.len()), "{message}");
+            assert!(rest.bytes().all(|b| b.is_ascii_alphanumeric()), "{message}");
+        }
+    }
 }

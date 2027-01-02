@@ -548,7 +548,7 @@ pub fn send_failed(host: &mut dyn SendFailedHost, id: &str, error: &WireError) -
         if sent.journaled {
             let code = error.status();
             let not_started = match sent.operation {
-                outbox::Operation::Start(_) => error.method == "POST" && error.path == "/api/session",
+                outbox::Operation::Start(_) => error.method == "POST" && error.path == "/api/threads",
                 outbox::Operation::Worktree { .. } | outbox::Operation::Revert => false,
                 _ => true,
             };
